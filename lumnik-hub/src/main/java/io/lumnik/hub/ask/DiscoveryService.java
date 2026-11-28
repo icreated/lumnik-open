@@ -30,6 +30,7 @@ public class DiscoveryService implements DiscoveryPort {
     @Inject SchemaCardStore store;
     @Inject CredentialResolver credentials;
     @Inject EntitySchemaBuilder entityViews;
+    @Inject MetricSchemaBuilder metricViews;
 
     @Inject
     @DataSource("admin")
@@ -44,10 +45,12 @@ public class DiscoveryService implements DiscoveryPort {
     public DiscoveryResult rediscover(long tenantId, String scope) {
         Set<String> seenFqn = new HashSet<>();
         Collected hub = hubTables(tenantId, scope, seenFqn);
-        Collected views = entityViewTables(tenantId, scope, seenFqn);
+        Collected views = viewTables(entityViews.resolve(tenantId, scope), seenFqn);
+        Collected metrics = viewTables(metricViews.resolve(tenantId, scope), seenFqn);
 
         List<SchemaCard.Table> tables = new ArrayList<>(hub.tables());
         tables.addAll(views.tables());
+        tables.addAll(metrics.tables());
 
         String sourceType = hub.enriched() ? "jdbc-ad" : "registry";
         // A scope whose last table went (a connector deleted or moved out) keeps no card: the ask
@@ -55,7 +58,7 @@ public class DiscoveryService implements DiscoveryPort {
         if (tables.isEmpty()) store.delete(tenantId, scope);
         else store.save(tenantId, sourceType, new SchemaCard(scope, tables));
         return new DiscoveryResult(scope, tables.size(),
-            hub.columnCount() + views.columnCount(), hub.enriched(), sourceType);
+            hub.columnCount() + views.columnCount() + metrics.columnCount(), hub.enriched(), sourceType);
     }
 
     /** What one pass contributed: its tables, their columns, and whether AD labelled anything. */
@@ -98,11 +101,11 @@ public class DiscoveryService implements DiscoveryPort {
         return adLabels.labelsForTable(creds[0], creds[1], creds[2], sourceTable);
     }
 
-    /** The fused entity views, skipping any whose name a hub table already claimed. */
-    private Collected entityViewTables(long tenantId, String scope, Set<String> seenFqn) {
+    /** The fused entity views, or the declared metrics, skipping any whose name a table before them already claimed. */
+    private static Collected viewTables(List<SchemaCard.Table> resolved, Set<String> seenFqn) {
         int columnCount = 0;
         List<SchemaCard.Table> tables = new ArrayList<>();
-        for (SchemaCard.Table t : entityViews.resolve(tenantId, scope)) {
+        for (SchemaCard.Table t : resolved) {
             if (!seenFqn.add(t.name())) continue;
             tables.add(t);
             columnCount += t.columns().size();

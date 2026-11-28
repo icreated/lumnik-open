@@ -27,7 +27,7 @@ public final class SourceBlockValidator {
      * — a default for those would name every table alike. Described, not enforced: the merged table is what is checked.
      */
     public static ConfigDef defaultsDef() {
-        return new ConfigDef().optionalAll(perTableDef()).without(List.of("name", "target")).describesOnly();
+        return new ConfigDef().optionalAll(perTableDef()).without(List.of("name", "target", "promote")).describesOnly();
     }
 
     public static ConfigDef perTableDef() {
@@ -68,6 +68,10 @@ public final class SourceBlockValidator {
                 .hint(TargetBlockValidator.INDEXES_HINT)
             .optional("rename", Type.NESTED, Importance.LOW,
                 "Rename source columns before they become hub columns: {source: target}", null)
+            .optional("promote", Type.LIST, Importance.LOW,
+                "Read one key of a JSON column into a column of its own: "
+                    + "[{name, column, path, fallback?, type, transform?}]", null)
+                .hint("Example: promote: [{ name: name_fr, column: name, path: $.fr_FR, fallback: $.en_US, type: text }]")
             .closed();
     }
 }

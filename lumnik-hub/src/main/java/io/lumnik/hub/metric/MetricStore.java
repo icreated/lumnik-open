@@ -1,0 +1,149 @@
+package io.lumnik.hub.metric;
+
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.tenant.ManifestOwner;
+import io.quarkus.agroal.DataSource;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * The stored metrics, {@code core.metric_manifest}. A tenant reads its own and the shared ones
+ * ({@link ManifestOwner#READS}); the entity lifecycle reads and marks them by name on its own transaction.
+ */
+@ApplicationScoped
+public class MetricStore {
+
+    private static final String COLUMNS =
+        "name, entity, scope, owner_tenant_id, status, invalid_reason, definition_version, yaml_text, materialize";
+
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+
+    public record StoredMetric(String name, String entity, String scope, Long owner, String status, String invalidReason,
+                               int definitionVersion, String yaml, boolean materialize) {}
+
+    public Optional<StoredMetric> find(long tenant, String name) {
+        return Jdbc.queryOne(adminDs, "MetricStore.find", "SELECT " + COLUMNS + " FROM core.metric_manifest "
+            + "WHERE name = ? AND " + ManifestOwner.READS, ps -> {
+                ps.setString(1, name);
+                ps.setLong(2, tenant);
+            }, MetricStore::stored);
+    }
+
+    /**
+     * One metric of {@link #list}, with the title its current version cites and that citation's JSON ({@link #definition}
+     * of its current version); both null when that definition is missing.
+     */
+    public record ListedMetric(StoredMetric metric, String title, String citation) {}
+
+    /**
+     * This tenant's metrics, by name; {@code scopes} empty is an unscoped reader, one present keeps those scopes. Each
+     * title is the one its current definition cites, owned as its row is, never parsed from its YAML: a row the parser
+     * now refuses still lists.
+     */
+    public List<ListedMetric> list(long tenant, Optional<Set<String>> scopes) {
+        // the lateral exposes the citation only: the row's columns, unqualified, keep their names (READS, COLUMNS)
+        return Jdbc.query(adminDs, "MetricStore.list", "SELECT " + COLUMNS + ", d.citation->>'title', d.citation::text "
+            + "FROM core.metric_manifest m LEFT JOIN LATERAL (SELECT citation FROM core.metric_definition d "
+            + "WHERE d.name = m.name AND d.version = m.definition_version "
+            + "AND d.owner_tenant_id IS NOT DISTINCT FROM m.owner_tenant_id) d ON true "
+            + "WHERE " + ManifestOwner.READS + " AND (?::text[] IS NULL OR scope = ANY (?::text[])) ORDER BY name", ps -> {
+                ps.setLong(1, tenant);
+                ScopeGuardedUpsert.bindGrants(ps, 2, scopes.orElse(null));
+            }, rs -> new ListedMetric(stored(rs), rs.getString(10), rs.getString(11)));
+    }
+
+    /**
+     * Which of {@code names} this tenant lists ({@link #list}'s rows, by name only, no citation read): its own and the
+     * shared ones, in {@code scopes} when present.
+     */
+    public Set<String> listed(long tenant, Optional<Set<String>> scopes, Collection<String> names) {
+        return Set.copyOf(Jdbc.query(adminDs, "MetricStore.listed", "SELECT name FROM core.metric_manifest "
+            + "WHERE name = ANY (?::text[]) AND " + ManifestOwner.READS
+            + " AND (?::text[] IS NULL OR scope = ANY (?::text[]))", ps -> {
+                ps.setArray(1, ps.getConnection().createArrayOf("text", names.toArray()));
+                ps.setLong(2, tenant);
+                ScopeGuardedUpsert.bindGrants(ps, 3, scopes.orElse(null));
+            }, rs -> rs.getString(1)));
+    }
+
+    /**
+     * Every metric over this entity, whoever owns it, in name order: the order their locks are taken in. Byte order
+     * ({@code COLLATE "C"}), whatever the database's collation, so the Ask's {@code MetricReads.lock}, which sorts the
+     * names in Java, takes them in the same order.
+     */
+    public List<StoredMetric> overEntity(Connection c, String entity) {
+        return Jdbc.query(c, "MetricStore.overEntity", "SELECT " + COLUMNS + " FROM core.metric_manifest "
+            + "WHERE lower(entity) = lower(?) ORDER BY name COLLATE \"C\"", ps -> ps.setString(1, entity),
+            MetricStore::stored);
+    }
+
+    /** Invalid, with its reason; the version stays, an invalidation compiles nothing. */
+    public void markInvalid(Connection c, String name, String reason) {
+        Jdbc.update(c, "MetricStore.markInvalid", "UPDATE core.metric_manifest SET status = 'invalid', "
+            + "invalid_reason = ?, updated_at = now() WHERE name = ?", ps -> {
+                ps.setString(1, reason);
+                ps.setString(2, name);
+            });
+    }
+
+    /** Valid again, at the version just compiled. */
+    public void markValid(Connection c, String name, int version) {
+        Jdbc.update(c, "MetricStore.markValid", "UPDATE core.metric_manifest SET status = 'valid', "
+            + "invalid_reason = NULL, definition_version = ?, updated_at = now() WHERE name = ?", ps -> {
+                ps.setInt(1, version);
+                ps.setString(2, name);
+            });
+    }
+
+    /**
+     * The citation JSON of one compilation, for a reader of the metric as it stands: the definition must have the
+     * owner of the name's current row, and that row must be one this tenant reads. A name's history outlives a delete
+     * and passes to no other owner: another tenant applying the name reads its own versions only. Read on its own
+     * connection: the rows are append-only, no race.
+     */
+    public Optional<String> definition(long tenant, String name, int version) {
+        return Jdbc.queryOne(adminDs, "MetricStore.definition", "SELECT d.citation::text FROM core.metric_definition d "
+            + "WHERE d.name = ? AND d.version = ? AND EXISTS (SELECT 1 FROM core.metric_manifest "
+            + "WHERE name = d.name AND owner_tenant_id IS NOT DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS
+            + ")", ps -> {
+                ps.setString(1, name);
+                ps.setInt(2, version);
+                ps.setLong(3, tenant);
+            }, rs -> rs.getString(1));
+    }
+
+    /** Whether a row holds the name now, whoever owns it: false once it is deleted. */
+    public boolean held(String name) {
+        return Jdbc.exists(adminDs, "MetricStore.held", "SELECT 1 FROM core.metric_manifest WHERE name = ?",
+            ps -> ps.setString(1, name));
+    }
+
+    /** One compilation's citation JSON, with its version. */
+    public record Definition(int version, String citation) {}
+
+    /** The newest {@link #definition} this tenant reads of the name, as {@link #definition} owns it; empty when none. */
+    public Optional<Definition> latestDefinition(long tenant, String name) {
+        return Jdbc.queryOne(adminDs, "MetricStore.latestDefinition", "SELECT d.version, d.citation::text "
+            + "FROM core.metric_definition d WHERE d.name = ? AND EXISTS (SELECT 1 FROM core.metric_manifest "
+            + "WHERE name = d.name AND owner_tenant_id IS NOT DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS
+            + ") ORDER BY d.version DESC LIMIT 1", ps -> {
+                ps.setString(1, name);
+                ps.setLong(2, tenant);
+            }, rs -> new Definition(rs.getInt(1), rs.getString(2)));
+    }
+
+    private static StoredMetric stored(ResultSet rs) throws SQLException {
+        return new StoredMetric(rs.getString(1), rs.getString(2), rs.getString(3), rs.getObject(4, Long.class),
+            rs.getString(5), rs.getString(6), rs.getInt(7), rs.getString(8), rs.getBoolean(9));
+    }
+}

@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/textsafe"
 	"github.com/icreated/lumnik-open/lm/internal/types"
 )
@@ -34,6 +35,29 @@ func ConnectorDeleteTakes(takes types.DeleteTakes) string {
 		parts = append(parts, "credential "+takes.Credential)
 	}
 	return strings.Join(append(parts, "its run history and RAG chunks"), ", ")
+}
+
+// MetricLines cites each measure a metric's answer read (#2150): "metric: <title> — <definition> (<unit>)", the unit
+// left out when it has none or a blank one; a metric read for its groups alone, by its title. A disputed metric says
+// so on each of its lines, "(disputed)"; where the records are is the conflicts door's gesture, said once by each
+// surface. Every field is the hub's text, escaped as a cell: lm ask and the TUI's :ask say it alike.
+func MetricLines(m client.MetricCitation) []string {
+	disputed := ""
+	if m.Disputed {
+		disputed = " (disputed)"
+	}
+	if len(m.Measures) == 0 {
+		return []string{"metric: " + Cell(m.Title) + disputed}
+	}
+	lines := make([]string, 0, len(m.Measures))
+	for _, measure := range m.Measures {
+		line := "metric: " + Cell(m.Title) + " — " + Cell(measure.Definition)
+		if measure.Unit != nil && strings.TrimSpace(*measure.Unit) != "" { // a blank unit is no unit
+			line += " (" + Cell(*measure.Unit) + ")"
+		}
+		lines = append(lines, line+disputed)
+	}
+	return lines
 }
 
 // cellEscapes shows a tab or a line break inside a cell instead of obeying it: a raw one cuts the row

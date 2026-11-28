@@ -3,10 +3,12 @@ package io.lumnik.common.sql;
 import io.lumnik.common.error.Throwables;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -103,6 +105,15 @@ public final class Jdbc {
         queryOne(c, label, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", ps -> ps.setString(1, key), rs -> true);
     }
 
+    /**
+     * {@link #advisoryXactLock}, tried without waiting: true when this transaction now holds it, false when another
+     * session does. The key is hashed the same way, so it excludes {@link #advisoryXactLock} on the same key.
+     */
+    public static boolean tryAdvisoryXactLock(Connection c, String label, String key) {
+        return queryOne(c, label, "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", ps -> ps.setString(1, key),
+            rs -> rs.getBoolean(1)).orElseThrow();
+    }
+
     /** {@link #advisoryXactLock}, shared: its holders exclude only the exclusive one, never each other. */
     public static void advisoryXactLockShared(Connection c, String label, String key) {
         queryOne(c, label, "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))", ps -> ps.setString(1, key),
@@ -141,6 +152,18 @@ public final class Jdbc {
     /** {@link #instant(ResultSet, int)} by column label. */
     public static Instant instant(ResultSet rs, String col) throws SQLException {
         return instant(rs, rs.findColumn(col));
+    }
+
+    /**
+     * A value {@code getObject} read, as the hub hands a result row out: a {@code numeric} zero that
+     * {@code BigDecimal.toString} would write with an exponent is a plain {@code 0}. PostgreSQL keeps a zero's scale,
+     * and a zero with more than 6 decimals, or a negative scale, reads {@code 0E-24}. Every other value is the
+     * driver's: {@code 0.00} keeps its decimals beside {@code 12.50}, and a non-zero number keeps its exact digits and
+     * scale, never written plain, where a parsed {@code 1E+100000000} would spell out a hundred million zeros.
+     */
+    public static Object cell(Object read) {
+        return read instanceof BigDecimal n && n.signum() == 0 && (n.scale() > 6 || n.scale() < 0) ? BigDecimal.ZERO
+            : read;
     }
 
     /**
@@ -272,6 +295,40 @@ public final class Jdbc {
         }
     }
 
+    /** The one name {@link #underSavepoint} uses: PostgreSQL resolves a reused name to its newest, so nesting is safe. */
+    private static final String SAVEPOINT = "lumnik_savepoint";
+
+    /**
+     * Runs {@code body} on {@code c} under a savepoint of the transaction it is in: a failure is rolled back to the
+     * savepoint, which is released, and the transaction stays usable for what follows — PostgreSQL otherwise aborts it
+     * whole at its first failed statement. The savepoint is SQL ({@code SAVEPOINT}, {@code RELEASE},
+     * {@code ROLLBACK TO}), never {@code Connection.rollback(Savepoint)}: Agroal refuses that on a connection enlisted
+     * in a JTA transaction (#2155). On a connection in autocommit there is no transaction to keep: the body runs bare.
+     * A failure leaves as {@link #failure} says, after the rollback; a failed rollback rides on it as suppressed.
+     */
+    public static <T> T underSavepoint(Connection c, String label, TxFunction<T> body) {
+        try {
+            if (c.getAutoCommit()) return body.apply(c);
+            update(c, label, "SAVEPOINT " + SAVEPOINT, ps -> {});
+            T result;
+            try {
+                result = body.apply(c);
+            } catch (Throwable t) {
+                try {
+                    update(c, label, "ROLLBACK TO SAVEPOINT " + SAVEPOINT, ps -> {});
+                    update(c, label, "RELEASE SAVEPOINT " + SAVEPOINT, ps -> {});
+                } catch (RuntimeException rollback) {
+                    if (rollback != t) t.addSuppressed(rollback);
+                }
+                throw t;
+            }
+            update(c, label, "RELEASE SAVEPOINT " + SAVEPOINT, ps -> {});
+            return result;
+        } catch (Exception e) {
+            throw failure(label, e);
+        }
+    }
+
     /** Rolls back the transaction {@code failure} interrupted and restores autocommit — or ends the session. */
     private static void rollBack(Connection c, Throwable failure) {
         boolean reset = false;
@@ -302,5 +359,17 @@ public final class Jdbc {
      */
     public static void endSession(Connection c) throws SQLException {
         c.unwrap(Connection.class).close();
+    }
+
+    /**
+     * Makes {@code c}'s current transaction {@code REPEATABLE READ}: one snapshot for everything it reads. It must be
+     * the transaction's first statement, the level cannot change once a query has run. Never
+     * {@code Connection.setTransactionIsolation}: that changes the pooled session's default, which the next borrower
+     * of the connection would inherit.
+     */
+    public static void repeatableRead(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+        }
     }
 }

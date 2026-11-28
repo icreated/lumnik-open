@@ -73,7 +73,7 @@ class AskHubTableProjectionIT {
 
   @Test
   void a_shape_it_cannot_read_runs_nothing() {
-    AskResult r = ask("SELECT connector." + TABLE + ".code FROM connector." + TABLE);
+    AskResult r = ask("SELECT * FROM ONLY connector." + TABLE);
     assertThat(r.rows()).isEmpty();
     assertThat(r.abstained()).isTrue();
   }

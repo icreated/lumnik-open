@@ -316,6 +316,30 @@ class ViewFilterTest {
         assertThat(ViewFilter.isNumeric(null)).isFalse();
     }
 
+    /** A filter built by hand is checked as {@link ViewFilter#parse} would have built it, each field by name. */
+    @Test
+    void resolveChecksAHandBuiltFilterAsParseWould() {
+        record Case(ViewFilter f, String message) {}
+        for (Case c : List.of(
+                new Case(new ViewFilter("segment", "!=", "GOLD"), "the filter's op must be one of = ~ > < >= <="),
+                new Case(new ViewFilter("segment", null, "GOLD"), "the filter's op must be one of = ~ > < >= <="),
+                new Case(new ViewFilter(null, "=", "GOLD"), "the filter's column is required"),
+                new Case(new ViewFilter("  ", "=", "GOLD"), "the filter's column must not be blank"),
+                new Case(new ViewFilter(" segment", "=", "GOLD"), "the filter's column must not start or end with spaces (padded)"),
+                new Case(new ViewFilter("segment", "=", null), "the filter's value is required"),
+                new Case(new ViewFilter("segment", "=", ""), "the filter's value must not be blank"),
+                new Case(new ViewFilter("segment", "=", "GOLD "), "the filter's value must not start or end with spaces (padded)"),
+                new Case(new ViewFilter("segment", "=", "{name}", "name"),
+                        "the filter's operandColumn must be null: column operands are not accepted here"),
+                new Case(new ViewFilter("segment", "=", "'GOLD'"), "is quoted"),
+                new Case(new ViewFilter("name", "<", "=5"), "'=5' is not a number or ISO date"))) {
+            assertThatThrownBy(() -> ViewFilter.resolve(c.f(), rv, table)).as(c.f().toString())
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(c.message());
+        }
+        ViewFilter ok = new ViewFilter("segment", "=", "GOLD");
+        assertThat(ViewFilter.resolve(ok, rv, table)).isSameAs(ok);
+    }
+
     @Test
     void aDayOnlyIsADateWithNoTime() {
         assertThat(ViewFilter.isDayOnly("2026-07-01")).isTrue();

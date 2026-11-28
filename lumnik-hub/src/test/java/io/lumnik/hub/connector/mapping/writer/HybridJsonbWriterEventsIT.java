@@ -77,6 +77,20 @@ class HybridJsonbWriterEventsIT {
             events.get(1).payload(), "no run_id when the context carries none");
     }
 
+    /** #2164: the gated path stamps the run that changed the row, as the plain one does; an unchanged row keeps it. */
+    @Test
+    void theGatedWriteStampsTheRunThatChangedTheRow() {
+        String table = table();
+        subscribe(table);
+        UUID a = UUID.randomUUID();
+
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h1", a)));
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h1", UUID.randomUUID())));
+
+        assertEquals(a.toString(), scalarText("SELECT " + HybridJsonbSpec.RUN_COLUMN + "::text FROM " + table
+            + " WHERE external_id = 'A'"));
+    }
+
     @Test
     void changedRowStagesOneUpdateEvent() {
         String table = table();

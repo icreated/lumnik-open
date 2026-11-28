@@ -141,18 +141,12 @@ class WorkflowDormancyHybridIT {
         assertThat(decisions("decision.overdue.")).containsExactly("S-1");
     }
 
-    /** #1820: the ingestion check follows the tables a run reports as written; a hybrid table is never reported. */
+    /** #2164: a run reports the REST tables it wrote, so the ingestion check may watch one under connector too. */
     @Test
-    void anIngestionCheckOnAHybridTableUnderConnectorIsRefused() {
+    void anIngestionCheckOnAHybridTableUnderConnectorIsApplied() {
         table = "connector.t_wfh_" + System.nanoTime();
         write(TENANT, sample("S-1", "to_be_verified", OVERDUE, "s1-v1"));
-        cards.save(TENANT, "registry", new SchemaCard("lab", List.of()));
-
-        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(TENANT))
-            .contentType("application/yaml").body(manifest("external_id", "check: { trigger: ingestion }"))
-        .when().post("/api/workflows/apply")
-        .then().statusCode(400)
-            .body("error", org.hamcrest.Matchers.containsString("cannot watch " + table));
+        apply("external_id", "check: { trigger: ingestion }");
     }
 
     // ── fixtures ─────────────────────────────────────────────────────────────

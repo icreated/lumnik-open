@@ -89,7 +89,8 @@ public class RestEndpointWriter implements ItemWriter<Map<String, Object>> {
             new MappingTarget.HybridJsonb(spec.table(), spec.uniqueKeyPath(), spec.promote(), ctx.endpointId(),
                 spec.uniqueKeyTransform());
 
-        UUID runId = ctx.runId() != null ? ctx.runId() : UUID.randomUUID();
+        // A write outside a run names none (#2164): a made-up id would read as a run's provenance.
+        UUID runId = ctx.runId();
         String mappingId = "rest:" + ctx.connectorName();
         MappingSpec mapping = mappingOf(mappingId, ctx.config());
         if (mapping == null) {

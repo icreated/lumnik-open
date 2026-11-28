@@ -41,14 +41,18 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class DomainGuard {
 
-    /** A filter literal that is not a declared value of the column. */
-    public record Violation(String column, String value, List<String> allowed) {
+    /**
+     * A filter literal that is not a declared value of the column. {@code label}: the column is a metric's class, whose
+     * domain is its labels, declared in the metric's across (#2204) — not an entity's declared values.
+     */
+    public record Violation(String column, String value, List<String> allowed, boolean label) {
         public String message() {
             return message(null);
         }
 
         public String message(String lang) {
-            return AskSentences.outOfDomainValue(lang, column, value, allowed);
+            return label ? AskSentences.outOfDomainLabel(lang, column, value, allowed)
+                : AskSentences.outOfDomainValue(lang, column, value, allowed);
         }
     }
 
@@ -60,7 +64,24 @@ public class DomainGuard {
         if (sql == null || card == null) return Optional.empty();
         Map<String, Set<String>> domainByName = enforceableDomains(card);
         if (domainByName.isEmpty()) return Optional.empty();
-        return firstOutOfDomainValue(sql, domainByName);
+        return firstOutOfDomainValue(sql, domainByName)
+            .map(v -> new Violation(v.column(), v.value(), v.allowed(), isClassLabel(card, v.column())));
+    }
+
+    /**
+     * Is {@code name} a metric's class label (#2204)? Only when every table that gives it a domain lists it in its
+     * across: an entity column that shares the name is the entity's, and keeps the entity's sentence. Asked once a
+     * violation is found, never on the passing query.
+     */
+    private static boolean isClassLabel(SchemaCard card, String name) {
+        boolean seen = false;
+        for (SchemaCard.Table t : card.tables())
+            for (SchemaCard.Column c : t.columns()) {
+                if (!c.name().equals(name) || c.allowedValues() == null || c.allowedValues().isEmpty()) continue;
+                if (!t.across().contains(name)) return false;
+                seen = true;
+            }
+        return seen;
     }
 
     /**
@@ -106,7 +127,7 @@ public class DomainGuard {
             Set<String> domain = domainByName.get(declared);
             List<String> allowed = new ArrayList<>(domain);
             for (String value : f.values()) {
-                if (!domain.contains(value)) return Optional.of(new Violation(declared, value, allowed));
+                if (!domain.contains(value)) return Optional.of(new Violation(declared, value, allowed, false));
             }
         }
         return Optional.empty();

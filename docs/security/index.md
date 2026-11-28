@@ -44,7 +44,15 @@ Generated queries run as `lumnik_readonly`: `SELECT` only, one statement, `LIMIT
       database password left at its development value. `up.sh` and the Helm chart set all of them.
 
 **Response headers.** Every answer of the hub carries `X-Content-Type-Options: nosniff` and
-`Referrer-Policy: same-origin`. The PWA (`/app/`) also has a Content-Security-Policy: it runs only
+`Referrer-Policy: same-origin`, and three more:
+
+- `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`: no page of
+  the hub can ask for the camera, the microphone, the location, a payment or a USB device.
+- `Cross-Origin-Opener-Policy: same-origin`: a site that opens the PWA in a window keeps no hold on it.
+- `Cross-Origin-Resource-Policy: same-origin`: no other site can load an answer of the hub as an
+  image or a script.
+
+The PWA (`/app/`) also has a Content-Security-Policy: it runs only
 the hub's own scripts and cannot be framed by another site. It connects to the hub, and to
 Keycloak on port 8180 of the same host. HSTS is the [TLS proxy](../deploy.md#one-https-origin-the-tls-proxy)'s,
 on request.

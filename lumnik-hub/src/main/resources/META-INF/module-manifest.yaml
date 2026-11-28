@@ -18,7 +18,7 @@ flyway:
     - classpath:db/migration/platform
 
 # Tabs this module brings to the business-app PWA; offered only while the module is active.
-tabs: [fiches, inbox]
+tabs: [fiches, inbox, metrics]
 
 menu: []
 permissions:

@@ -131,6 +131,39 @@ class EntityLatestRunIT {
     assertThat(row("v_latestres", "ville", "_handle = 't_lr_erp:C1'")).isEqualTo("Valence|{}");
   }
 
+  /**
+   * #2164: a REST table names the run that last changed each row in {@code _changed_run_id}, never {@code _run_id}. It
+   * is still read whole: two rows of one key from two runs disagree, the newer does not hide the older. And the view
+   * does not carry the column: it is the hub's write provenance, not a fact of the source.
+   */
+  @Test
+  void a_rest_table_with_its_run_column_is_still_read_whole_and_never_exposes_it() throws Exception {
+    exec("CREATE TABLE connector.t_lr_erp (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, external_id text, "
+            + "code text, ville text, _changed_run_id uuid)",
+        "CREATE TABLE connector.t_lr_crm (tenant_id bigint NOT NULL, code text, ville text)",
+        "INSERT INTO connector.t_lr_erp (tenant_id, external_id, code, ville, _changed_run_id) VALUES "
+            + "(1, 'e1', 'C1', 'Grenoble', '" + RUN1 + "'), (1, 'e2', 'C1', 'Valence', '" + RUN2 + "')");
+    apply("""
+        kind: Entity
+        name: LatestRun
+        match: [code]
+        sources:
+          - table: t_lr_erp
+            map: { code: code, ville: ville }
+          - table: t_lr_crm
+            map: { code: code, ville: ville }
+        """);
+
+    assertThat(row("v_latestrun", "ville", "code = 'C1'")).as("read whole: the two rows disagree")
+        .contains("{\"ville\":");
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+         ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_attribute WHERE attrelid = 'connector.v_latestrun'"
+             + "::regclass AND attname = '_changed_run_id'")) {
+      rs.next();
+      assertThat(rs.getLong(1)).as("the view never carries the run column").isZero();
+    }
+  }
+
   /** A table shaped like the ones {@code DynamicTableWriter} creates: its system prelude, then text columns. */
   private static String history(String table, String... cols) {
     StringBuilder ddl = new StringBuilder("CREATE TABLE connector.").append(table)

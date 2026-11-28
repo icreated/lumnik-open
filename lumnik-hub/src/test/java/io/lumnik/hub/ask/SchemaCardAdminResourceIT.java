@@ -62,7 +62,10 @@ class SchemaCardAdminResourceIT {
         .then().statusCode(200)
             .body("scope", is("atelierC"))
             .body("tables[0].name", is("connector.t_c_order"))
-            .body("tables[0].columns[0].name", is("documentno"));
+            .body("tables[0].columns[0].name", is("documentno"))
+            // #2150: served as stored, through the store's own mapper: a table that is no metric says nothing of one
+            .body("tables[0]", not(hasKey("oneRow")))
+            .body("tables[0]", not(hasKey("measures")));
     }
 
     @Test

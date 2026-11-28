@@ -31,7 +31,7 @@ class WriterFailureTextTest {
             new SQLException("ERROR: invalid input syntax for type bigint: \"" + VALUE + "\"", "22P02"));
 
         assertThat(failure).hasMessage("UnseenRowSweeper.remove failed (SQLSTATE 22P02)");
-        assertThat(failure.getCause()).isInstanceOf(SQLException.class);   // the log keeps every word
+        assertThat(failure).hasRootCauseInstanceOf(SQLException.class);   // the log keeps every word
         assertThat(SqlFailureText.withCause(failure)).doesNotContain(VALUE).contains("22P02");
     }
 

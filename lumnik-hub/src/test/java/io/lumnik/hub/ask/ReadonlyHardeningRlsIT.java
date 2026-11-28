@@ -24,6 +24,8 @@ import java.sql.Statement;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 /**
@@ -119,6 +121,14 @@ class ReadonlyHardeningRlsIT {
             .hasMessageContaining("permission denied for function lo_get");
         assertThatThrownBy(() -> asReadonly("SELECT loread(lo_open(1, 262144), 10)::text"))
             .hasMessageContaining("permission denied for function lo");
+    }
+
+    /** #2132: a non-transactional logical message is written to the WAL at once, past the read-only transaction. */
+    @ParameterizedTest
+    @ValueSource(strings = {"'x'::text", "'\\x00'::bytea"})
+    void a_logical_message_to_the_wal_is_refused(String content) {
+        assertThatThrownBy(() -> asReadonly("SELECT pg_logical_emit_message(false, 'p', " + content + ")::text"))
+            .hasMessageContaining("permission denied for function pg_logical_emit_message");
     }
 
     @Test

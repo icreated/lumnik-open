@@ -99,7 +99,7 @@ class EntityViewCompilerTypingTest {
   @Test
   void aNumberDisagreesByValueAndItsLedgerSaysItsCanonicalText() {
     String sql = String.join("\n", new EntityViewCompiler().buildStatements(M, sources("int8", "numeric")));
-    assertThat(sql).contains("CASE WHEN count(DISTINCT \"d\") > 1 THEN jsonb_agg(jsonb_build_object('src', _src, 'value', \"d\"::text)");
+    assertThat(sql).contains("CASE WHEN min(\"d\") <> max(\"d\") THEN (SELECT jsonb_agg(jsonb_build_object('src', s, 'value', v::text)");
   }
 
   @Test
@@ -114,9 +114,9 @@ class EntityViewCompilerTypingTest {
   @Test
   void aDayBesideATimeDisagreesOnlyOnAnotherDay() {
     String mixed = String.join("\n", new EntityViewCompiler().buildStatements(M, sources("timestamptz", "date")));
-    assertThat(mixed).contains("count(DISTINCT \"d\") FILTER (WHERE _ord IN (0)) > 1"
-        + " OR count(DISTINCT (\"d\" AT TIME ZONE 'UTC')::date) > 1");
+    assertThat(mixed).contains("min(\"d\") FILTER (WHERE _ord IN (0)) <> max(\"d\") FILTER (WHERE _ord IN (0))"
+        + " OR min((\"d\" AT TIME ZONE 'UTC')::date) <> max((\"d\" AT TIME ZONE 'UTC')::date)");
     String instants = String.join("\n", new EntityViewCompiler().buildStatements(M, sources("timestamptz", "timestamptz")));
-    assertThat(instants).contains("CASE WHEN count(DISTINCT \"d\") > 1 THEN").doesNotContain("::date) > 1");
+    assertThat(instants).contains("CASE WHEN min(\"d\") <> max(\"d\") THEN").doesNotContain("::date)");
   }
 }

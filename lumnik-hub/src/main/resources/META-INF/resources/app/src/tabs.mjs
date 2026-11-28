@@ -18,6 +18,8 @@ import { Inbox } from './components/inbox.mjs';
 import { Chat } from './components/chat.mjs';
 import { Search } from './components/search.mjs';
 import { probeSearch } from './search.mjs';
+import { Metrics } from './components/metrics.mjs';
+import { probeMetrics } from './metrics.mjs';
 
 // An entry may carry `probe(ctx) → Promise<boolean>`: one more question, asked once before the tabs are
 // drawn, for a tab that is offered but may be worthless for this caller. false drops the tab; a probe
@@ -54,6 +56,13 @@ export const TABS = [
     // The hub OFFERS this tab when a provider module is active; the probe asks the two doors that
     // say whether it is worth showing for THIS caller (a provider that answers, an index they may read).
     probe: (ctx) => probeSearch(ctx.api),
+  },
+  {
+    id: 'metrics', label: 'Métriques', icon: '◔',
+    // The app's scope's metrics with a cut: their distribution, a class opened onto its groups (#2191).
+    screen: (ctx) => html`<${Metrics} api=${ctx.api} scope=${ctx.scope} />`,
+    // Offered by the hub module; worth showing only when the scope holds a valid metric with a cut.
+    probe: (ctx) => probeMetrics(ctx.api, ctx.scope),
   },
 ];
 

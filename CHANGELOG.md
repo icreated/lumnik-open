@@ -7,6 +7,55 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.15.0 — 2026-11-28
+
+A new kind of manifest: `kind: Metric`, a number your business declares once, which the chat reads and
+cites, and which the business app shows. Six database migrations, applied at start. `lm` 1.12.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Re-apply each Entity over several sources.** An Entity applied before keeps its old view: the same
+  answers, slower. `lm entity apply -f <file>` gives it the new one.
+- **A REST endpoint takes `method: GET` or `POST` only.** `PUT`, `PATCH` and `DELETE` are refused by
+  `lm validate` and `lm apply`. An endpoint declared `POST` now sends POST: if the source answers GET
+  only, change the manifest.
+- **Run `infra/postgres/init/02-extensions.sql` again** if you run your own PostgreSQL, the dev compose
+  file, or Helm with the bundled database. It now also stops the read-only role writing to the
+  write-ahead log. Until then Ask answers `503`.
+- **A unique index over accented columns is rebuilt per tenant.** If a tenant already holds duplicates,
+  a WARNING at start names it, with the rows.
+
+### Added
+- **`kind: Metric`.** Declare a count, a sum or an average once, over an Entity: the hub compiles it
+  into a view, the chat answers from it and cites it, `lm metric` lists and reads it.
+- **Heavy metrics are materialised.** `spec.materialize: true` computes the metric after the runs that
+  change it; the chat, `lm` and the door say its state and its date.
+- **A group's place among its peers.** `across` adds to each group its share, its rank and its class:
+  a Pareto cut (`preset: abc`) or a quantile by number of groups (`Q4` to `Q1`). The chat answers
+  "how many in A, what share do they carry", from the classes, and cites them.
+- **The Metrics tab** in the business app: each class of a metric in one line, two bars, and the class
+  opened onto its groups.
+- **JDBC:** promote one key of a JSON column into a column of its own.
+- **REST:** a JSON request body, with the offset or the page bound into it.
+- **Every answer carries `Permissions-Policy`, `Cross-Origin-Opener-Policy` and
+  `Cross-Origin-Resource-Policy`.**
+
+### Changed
+- **An Entity over several sources reads faster**, once re-applied. A filter on a typed column uses the
+  column's own type, so an index can serve it.
+- **The business app's files are checked on every load.** A new version reaches a returning visitor at
+  once.
+
+### Fixed
+- **Ask:** a filter on a total, two answer columns of one name, a reference that does not exist, a
+  question about a calendar quarter ("Q3 2026"), a class label written in the wrong case. The answer
+  adds no currency or unit the rows do not hold.
+- **"Data as of"** dates the rows the answer read.
+- **A zero reads `0`**, never `0E-8`, in views, details and the data doors. **An amount in a currency
+  keeps its cents** in the business app.
+- **A REST run** reaches everything that follows a run's end: resolution, the workflow check, metrics.
+- **A declared index name** is cut in bytes, as PostgreSQL cuts it.
+
 ## v1.14.0 — 2026-11-20
 
 A security release: Ask, the outbound connections and `lm` are stricter. Two database migrations,

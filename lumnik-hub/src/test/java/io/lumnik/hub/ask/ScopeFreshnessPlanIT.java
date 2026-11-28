@@ -18,8 +18,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * #907: each of the scope's connectors answers with ONE probe of {@code idx_run_connector_ended}
- * instead of the scope reading every run it ever had.
+ * #907: each connector that wrote what an answer read answers with ONE probe of {@code idx_run_connector_ended}
+ * instead of reading every run it ever had.
  *
  * <p>Planned as lumnik_admin, the role {@link ScopeFreshness} runs as (BYPASSRLS: no policy stands
  * between its predicates and the index), with the real SQL and its real parameters.
@@ -51,9 +51,10 @@ class ScopeFreshnessPlanIT {
             try (Statement st = c.createStatement();
                  PreparedStatement ps = c.prepareStatement("EXPLAIN (FORMAT JSON) " + ScopeFreshness.SQL)) {
                 st.execute("SET LOCAL enable_seqscan = off");
-                ps.setLong(1, 1L);
+                ps.setArray(1, c.createArrayOf("text", new String[] {"connector.t_freshness_plan"}));
                 ps.setLong(2, 1L);
-                ps.setString(3, "freshness-plan");
+                ps.setLong(3, 1L);
+                ps.setLong(4, 1L);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     List<JsonNode> nodes = new ArrayList<>();

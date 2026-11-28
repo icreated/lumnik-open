@@ -78,8 +78,8 @@ What landed in `connector.t_invoices` — every source column:
        1004 | Adventure BV  |  199.90 | draft  | 2026-09-02 16:20:00+00
 ```
 
-- **`jdbc-generic` is a 1:1 dump.** There is no column filter; `rename:` is the only per-column
-  knob. To read fewer columns or rows, [read a view](#reading-a-view).
+- **`jdbc-generic` is a 1:1 dump.** There is no column filter. The per-column knobs are
+  `rename:` and [`promote:`](#a-json-column-one-key-in-a-column-of-its-own). To read fewer columns or rows, [read a view](#reading-a-view).
 - **There is no `mapping` block.** Transformers and Kotlin scripts run on a
   [csv-file](csv.md) connector, or on a
   [REST endpoint](rest.md#run-hooks-over-the-promoted-columns). A `mapping:` here is refused:
@@ -258,6 +258,7 @@ The first run read `warehouses` (2 rows) and `price_list` (3); the second found 
 | `pk_columns` | yes (here or in `defaults`) | The paging key and the hub table's key: one row per key. It must be unique **together** |
 | `indexes` | no | Postgres indexes to create on the hub table |
 | `rename` | no | Source column name → hub column name |
+| `promote` | no | One key of a JSON column, in a column of its own: see [A JSON column](#a-json-column-one-key-in-a-column-of-its-own) |
 
 - **`chunk_size` is refused**; any other key gets a warning, `unknown key — ignored by the
   runtime` — see [Validation rules](#validation-rules).
@@ -420,6 +421,48 @@ ded8b2ac  demo-price-list  price_list  Failed     0   0    0        0           
 - The rename applies **in the hub table only**. Nothing is renamed on the source.
 - `lm validate` refuses a rename *into* one of the seven, and two source columns renamed onto the
   same hub column.
+
+### A JSON column — one key in a column of its own
+
+A JSON column lands as text, the JSON as the source holds it. An Odoo 16+ product name is one:
+`{"en_US": "Office chair", "fr_FR": "Chaise de bureau"}`. `promote:` reads one key of it into a
+column of its own:
+
+```yaml
+--8<-- "docs/connectors/jdbc/70-promote-json-key.yaml"
+```
+
+The hub table gets `name_fr` beside `name`:
+
+```
+ id |                          name                          |     name_fr
+----+--------------------------------------------------------+------------------
+  1 | {"en_US": "Office chair", "fr_FR": "Chaise de bureau"} | Chaise de bureau
+  2 | {"en_US": "Desk lamp"}                                 | Desk lamp
+  3 |                                                        |
+```
+
+| Key | Required | What it does |
+|---|---|---|
+| `name` | yes | The new column. Not the name of a source column |
+| `column` | yes | The source column that holds the JSON: `jsonb`, `json`, a CLOB, any text |
+| `path` | yes | A JSONPath to one value, e.g. `$.fr_FR` |
+| `fallback` | no | A second JSONPath, read when `path` gives nothing |
+| `type` | yes | `text`, `bigint`, `integer`, `decimal`, `boolean`, `date` or `timestamptz` |
+| `transform` | no | As on a [REST promoted value](rest.md#transform-a-promoted-value) |
+
+- **The first value found wins**: `path`, then `fallback`. Neither found, the cell is empty.
+- **The source column stays.** Every other language is still in it.
+- **Text that is not JSON, or a value that is an object or a list, gives an empty cell.** The run
+  counts it as a cell error, and still writes the row.
+- **The language is written in the manifest.** The hub never picks it from the reader's language.
+- **A `column` the table does not have fails the run**, and names it. So does a `name` the table
+  already has.
+- **`promote:` is written per table**, never in `defaults:`. `lm validate` refuses a `rename:` onto
+  a promoted column, and a misspelt key in an entry.
+- **The other way: a view in the source database** (`COALESCE(name->>'fr_FR', name->>'en_US')`),
+  [read like a table](#reading-a-view). It asks the source's DBA to write in that database;
+  `promote:` does not.
 
 ### One row per key — a changed row replaces its version
 

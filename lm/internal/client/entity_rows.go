@@ -63,14 +63,17 @@ func (r EntityRow) Columns() []string { return slices.Clone(r.cols) } // a copy:
 
 // Cell renders one column for a table: null is empty, a string is itself, anything else its JSON
 // (a json.Number prints as the digits the hub sent; & < > stay as written, not \u0026 escapes).
-func (r EntityRow) Cell(col string) string {
-	switch v := r.vals[col].(type) {
+func (r EntityRow) Cell(col string) string { return cellText(r.vals[col]) }
+
+// cellText is a decoded JSON value as a table cell: EntityRow.Cell's rule, for any row.
+func cellText(v any) string {
+	switch x := v.(type) {
 	case nil:
 		return ""
 	case string:
-		return v
+		return x
 	default:
-		b, _ := jsonText(v) // a value that just decoded from JSON encodes
+		b, _ := jsonText(x) // a value that just decoded from JSON encodes
 		return string(b)
 	}
 }

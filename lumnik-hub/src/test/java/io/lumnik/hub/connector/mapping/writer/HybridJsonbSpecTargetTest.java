@@ -15,7 +15,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The writer runs its DDL on it as {@code lumnik_admin}, so any other schema would hand an integrator the platform's
  * own tables. The rule sits in the record itself: no caller, parser or not, can build a spec around another schema.
  * Under connector, the {@code v_} names stay the entity views': a hybrid table taking one first would break the Entity
- * that later needs it. A {@code t_} name is a hybrid target's own convention there (#1820).
+ * that later needs it, and the {@code metric_} names the metric views' (#2150). A {@code t_} name is a hybrid target's
+ * own convention there (#1820), and a legacy {@code m_} name (iDempiere's {@code M_PRODUCT}) is an ordinary one.
  */
 class HybridJsonbSpecTargetTest {
 
@@ -36,8 +37,18 @@ class HybridJsonbSpecTargetTest {
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ext.<name> or connector.<name>");
     }
 
+    /** #2150: the {@code metric_} names under connector are the metric views', as the {@code v_} names are the entities'. */
+    @Test
+    void refusesMetricPrefix() {
+        assertThat(HybridJsonbSpec.targetProblem("connector.metric_x"))
+            .hasValueSatisfying(p -> assertThat(p).contains("not starting with v_ or metric_"));
+        assertThatThrownBy(() -> new HybridJsonbSpec("connector.metric_x", "$.id", List.of()))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ext.<name> or connector.<name>");
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"ext.items", "connector.items", "connector.t_orders"})
+    @ValueSource(strings = {"ext.items", "connector.items", "connector.t_orders", "connector.m_product",
+        "ext.metric_items", "ext.v_items"})
     void ext_and_connector_are_the_hybrid_schemas(String table) {
         assertThat(HybridJsonbSpec.fromTargetConfig(Map.of("table", table, "unique_key", "$.id")).table())
             .isEqualTo(table);

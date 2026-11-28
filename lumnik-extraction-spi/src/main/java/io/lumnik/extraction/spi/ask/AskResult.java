@@ -38,11 +38,14 @@ import java.util.Map;
  * <p>{@code understoodAs} (#1096): the question this result answers, when the asked one continued a previous
  * question and was resolved against it — the surface sends it back as the next {@code previous}. Null for a
  * standalone question, and for a follow-up that could not be resolved.
+ *
+ * <p>{@code metrics} (#2150): the declared metrics the executed SQL read, each with the measures it read. Empty in
+ * the common case, never null. A disputed one names {@link #DOOR_CONFLICTS}, as {@code disputed} does.
  */
 public record AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
                         String dataAsOf, List<String> otherDoors,
                         List<Disputed> disputed, boolean disputedTruncated, boolean abstained,
-                        String understoodAs) {
+                        String understoodAs, List<MetricCitation> metrics) {
 
     /** The scope declares a document lifecycle; the semantic door retrieves it, SQL never reads it. */
     public static final String DOOR_LIFECYCLE = "lifecycle";
@@ -63,12 +66,13 @@ public record AskResult(String answer, String sql, List<Map<String,Object>> rows
         disputed = disputed == null ? List.of() : List.copyOf(disputed);
         // No client renders an empty list, so a lone truncation flag would say nothing visible.
         disputedTruncated = disputedTruncated && !disputed.isEmpty();
+        metrics = metrics == null ? List.of() : List.copyOf(metrics);
     }
 
     public AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
                      String dataAsOf, List<String> otherDoors,
                      List<Disputed> disputed, boolean disputedTruncated, boolean abstained) {
-        this(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained, null);
+        this(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained, null, List.of());
     }
 
     public AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
@@ -93,21 +97,34 @@ public record AskResult(String answer, String sql, List<Map<String,Object>> rows
 
     /** This result with the disputed records attached; a non-empty list also names the conflicts door, once. */
     public AskResult withDisputed(List<Disputed> disputed, boolean truncated) {
-        List<String> doors = otherDoors;
-        if (disputed != null && !disputed.isEmpty() &&!doors.contains(DOOR_CONFLICTS)) {
-            doors = new ArrayList<>(doors);
-            doors.add(DOOR_CONFLICTS);
-        }
-        return new AskResult(answer, sql, rows, rowCount, dataAsOf, doors, disputed, truncated, abstained, understoodAs);
+        boolean opens = disputed != null && !disputed.isEmpty();
+        return new AskResult(answer, sql, rows, rowCount, dataAsOf, withConflictsDoor(opens), disputed, truncated, abstained,
+            understoodAs, metrics);
+    }
+
+    /** This result citing the metrics it read (#2150); a disputed one also names the conflicts door, once. */
+    public AskResult withMetrics(List<MetricCitation> metrics) {
+        boolean opens = metrics != null && metrics.stream().anyMatch(MetricCitation::disputed);
+        return new AskResult(answer, sql, rows, rowCount, dataAsOf, withConflictsDoor(opens), disputed, disputedTruncated,
+            abstained, understoodAs, metrics);
+    }
+
+    private List<String> withConflictsDoor(boolean opens) {
+        if (!opens || otherDoors.contains(DOOR_CONFLICTS)) return otherDoors;
+        List<String> doors = new ArrayList<>(otherDoors);
+        doors.add(DOOR_CONFLICTS);
+        return doors;
     }
 
     /** This result marked as an abstention (#915). */
     public AskResult withAbstained() {
-        return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, true, understoodAs);
+        return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, true, understoodAs,
+            metrics);
     }
 
     /** This result, answering {@code understoodAs} (#1096). */
     public AskResult withUnderstoodAs(String understoodAs) {
-        return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained, understoodAs);
+        return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained,
+            understoodAs, metrics);
     }
 }

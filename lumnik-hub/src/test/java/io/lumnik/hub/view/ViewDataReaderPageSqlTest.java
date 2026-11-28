@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,7 +30,7 @@ class ViewDataReaderPageSqlTest {
 
     private static ViewDataReader.PageSql page(ResolvedView rv, boolean hasId, List<ViewFilter> f,
                                                ViewCursor.Boundary after) {
-        return ViewDataReader.buildPageSql(rv, f, hasId, after);
+        return ViewDataReader.buildPageSql(rv, f, hasId, after, Map.of());
     }
 
     // ── relation with an id ─────────────────────────────────────────────────────

@@ -45,7 +45,9 @@ public final class EndpointsBlockValidator {
             .require("path", Type.STRING, Importance.HIGH,
                 "URL path appended to base_url, e.g. /v1/customers")
             .requireEnum("method", Importance.MEDIUM, "HTTP method",
-                "GET", "POST", "PUT", "PATCH", "DELETE")
+                "GET", "POST")
+            .optional("body", Type.NESTED, Importance.MEDIUM,
+                "JSON request body, sent with method POST; pagination.param_binding: body writes the page into it", null)
             .optional("response_format", Type.STRING, Importance.MEDIUM,
                 "What the answer is: json (the default) or xml — attributes under @, text beside them under #text", "json")
                 .oneOf("json", "xml")
@@ -129,7 +131,8 @@ public final class EndpointsBlockValidator {
     /**
      * Keys every endpoint carries itself, so a default of them is never read: {@code id}, {@code method} and
      * {@code path} come from the endpoint's own node, and the endpoint's {@code pagination}, {@code target} and SOAP
-     * {@code body} (each required on its shape) replace the defaults' whole.
+     * {@code body} (each required on its shape) replace the defaults' whole. A REST {@code body} is optional, so the
+     * run would read a default one: {@link RestConnectorValidator} refuses it there (#2121).
      */
     private static final List<String> NEVER_READ_FROM_DEFAULTS = List.of("id", "method", "path", PAGINATION_KEY, TARGET_KEY, "body");
 

@@ -28,7 +28,9 @@ import java.util.List;
  * atomic with a type change would need a coordination far heavier than the risk.
  *
  * <p><b>A datasource that reads entity views belongs in {@link #readers}.</b> {@code admin} does not: it writes
- * the views, it does not serve their reads.
+ * the views, it does not serve their reads. {@code readonly} and {@code ask} keep no server-side plan since #1594
+ * ({@code prepareThreshold=0}): their recycle is harmless, never needed. A metric view (#2150), read by them alone,
+ * recycles nothing.
  */
 @ApplicationScoped
 public class EntityPlanCacheInvalidator {

@@ -80,7 +80,7 @@ class ViewMapTest {
         ResolvedView rv = new ViewResolver().resolve(m, card(List.of(SITE)));
         assertEquals(SITE, rv.map());
         assertEquals(List.of("customer_no", "name", "latitude", "longitude"), rv.selected());
-        assertTrue(ViewDataReader.buildSql(rv, List.of()).startsWith(
+        assertTrue(ViewDataReader.buildSql(rv, List.of(), Map.of()).startsWith(
             "SELECT \"customer_no\", \"name\", \"latitude\", \"longitude\" FROM"));
     }
 

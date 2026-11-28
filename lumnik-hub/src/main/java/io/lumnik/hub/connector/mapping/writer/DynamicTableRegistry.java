@@ -51,7 +51,7 @@ public class DynamicTableRegistry {
   /** {@code mapping_id} marker {@link HybridJsonbWriter} registers its targets under — the one
    *  field that tells the two row writers apart in this table (the schema does not: a hybrid target
    *  may sit under {@code connector}, as DynamicTableWriter's {@code t_*} do, #1627). */
-  static final String HYBRID_MAPPING_PREFIX = "hybrid:";
+  public static final String HYBRID_MAPPING_PREFIX = "hybrid:";
 
   /** The column a hybrid table stamps with the time a row last changed (#903), where the others have {@code _ingested_at}. */
   public static final String HYBRID_WRITTEN_AT_COLUMN = "indexed_at";

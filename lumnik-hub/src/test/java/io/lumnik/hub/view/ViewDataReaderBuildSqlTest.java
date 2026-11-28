@@ -3,6 +3,7 @@ package io.lumnik.hub.view;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,7 +23,7 @@ class ViewDataReaderBuildSqlTest {
     }
 
     @Test void noFilters_sqlEndsWithAParameterisedLimitBoundToOneBeyondTheCap() {
-        String sql = ViewDataReader.buildSql(demoView(), List.of());
+        String sql = ViewDataReader.buildSql(demoView(), List.of(), Map.of());
 
         assertTrue(sql.trim().endsWith("LIMIT ?"),
             () -> "expected a parameterised LIMIT clause, got: " + sql);
@@ -33,7 +34,7 @@ class ViewDataReaderBuildSqlTest {
     @Test void twoFilters_theLimitPlaceholderComesAfterBothFilterPlaceholders() {
         ViewFilter f1 = new ViewFilter("name", "~", "ali");
         ViewFilter f2 = new ViewFilter("customer_code", "=", "C-2");
-        String sql = ViewDataReader.buildSql(demoView(), List.of(f1, f2));
+        String sql = ViewDataReader.buildSql(demoView(), List.of(f1, f2), Map.of());
 
         // three "?" total: one per filter, plus the LIMIT — and in exactly that order, so that
         // ps.setString(1..2, filterValue) followed by ps.setInt(3, MAX_ROWS + 1) binds correctly.
@@ -55,7 +56,7 @@ class ViewDataReaderBuildSqlTest {
 
     @Test void equality_onATextColumn_doesNotCastTheColumn() {
         String sql = ViewDataReader.buildSql(demoView(),
-                List.of(new ViewFilter("customer_code", "=", "C-2")));
+                List.of(new ViewFilter("customer_code", "=", "C-2")), Map.of());
 
         assertTrue(sql.contains("\"customer_code\" = ?"),
             () -> "a text column must be compared without a cast so its index stays usable: " + sql);
@@ -72,7 +73,7 @@ class ViewDataReaderBuildSqlTest {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("amount", "Amount", "numeric")));
 
-        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "12.5")));
+        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "12.5")), Map.of());
 
         assertTrue(sql.contains("\"amount\"::numeric = ?::numeric") && !sql.contains("CASE WHEN"),
             () -> "a number operand compares by value, natively — no per-row text and regex: " + sql);
@@ -83,7 +84,7 @@ class ViewDataReaderBuildSqlTest {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("amount", "Amount", "numeric")));
         for (String value : List.of("1e3", "1".repeat(39))) {
-            String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", value)));
+            String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", value)), Map.of());
             assertTrue(sql.contains("\"amount\"::text = ?") && !sql.contains("::numeric = "), () -> value + ": " + sql);
         }
     }
@@ -91,7 +92,7 @@ class ViewDataReaderBuildSqlTest {
     @Test void equality_onAFloatColumn_withANumber_comparesNatively() {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("ratio", "Ratio", "double precision")));
-        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("ratio", "=", "0.5")));
+        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("ratio", "=", "0.5")), Map.of());
         assertTrue(sql.contains("\"ratio\" = ?::float8"), () -> sql);
     }
 
@@ -100,7 +101,7 @@ class ViewDataReaderBuildSqlTest {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("amount", "Amount", "numeric")));
 
-        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "lots")));
+        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "lots")), Map.of());
 
         assertTrue(sql.contains("\"amount\"::text = ?"), () -> "never ?::numeric on a value that is not one: " + sql);
     }
@@ -109,7 +110,7 @@ class ViewDataReaderBuildSqlTest {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("amount", "Amount", "numeric")));
 
-        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "~", "12")));
+        String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "~", "12")), Map.of());
 
         // ILIKE genuinely needs text on a non-text column, and a %value% pattern cannot use a
         // plain btree anyway — there is nothing to win here and correctness to lose.
@@ -121,7 +122,7 @@ class ViewDataReaderBuildSqlTest {
         ResolvedView unknown = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("mystery", "Mystery", null)));
 
-        String sql = ViewDataReader.buildSql(unknown, List.of(new ViewFilter("mystery", "=", "x")));
+        String sql = ViewDataReader.buildSql(unknown, List.of(new ViewFilter("mystery", "=", "x")), Map.of());
 
         // The narrowing is opt-in: without positive knowledge that the column is textual, today's
         // behaviour is preserved exactly.
@@ -134,7 +135,7 @@ class ViewDataReaderBuildSqlTest {
             ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                     new ResolvedView.Column("ratio", "Ratio", type)));
 
-            String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("ratio", ">=", "0.5")));
+            String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("ratio", ">=", "0.5")), Map.of());
 
             // A float's text form can be scientific (1e-05, 1e+20), which the numeric text shape
             // rejects — a rejected row is silently dropped. The column is already a float and the
@@ -143,5 +144,17 @@ class ViewDataReaderBuildSqlTest {
             assertFalse(sql.contains("::text"), () -> type + " must not round-trip through text: " + sql);
             assertFalse(sql.contains("CASE WHEN"), () -> type + " needs no shape guard: " + sql);
         }
+    }
+
+    /** #2177: the native companion follows the live type the read looked up; the card's type keeps today's expression. */
+    @Test
+    void aFilterOnALiveWholeNumberColumnGetsItsNativeCompanion() {
+        ResolvedView typed = demoView();
+        String column = typed.columns().get(0).name();
+        ViewFilter f = new ViewFilter(column, "<=", "1000.5");
+        String withLive = ViewDataReader.buildSql(typed, List.of(f), Map.of(column, "bigint"));
+        assertTrue(withLive.contains("AND \"" + column + "\" <= ?::bigint"), withLive);
+        assertFalse(ViewDataReader.buildSql(typed, List.of(f), Map.of()).contains("::bigint"));
+        assertFalse(ViewDataReader.buildSql(typed, List.of(f), Map.of(column, "numeric(12,4)")).contains("::bigint"));
     }
 }

@@ -82,6 +82,26 @@ public final class TenantRlsScope {
         bind(c, tenantId);
     }
 
+    /** The backslash rule (#1988), one text for {@link #bind}'s round-trip and {@link #pinReaderSession}. */
+    static final String SCS_ON = "SET LOCAL standard_conforming_strings = on";
+
+    /**
+     * The readers' literal settings without a tenant: {@code standard_conforming_strings = on} and a UTC
+     * {@code TimeZone}, both {@code SET LOCAL}, so the caller's transaction must be open (refused otherwise).
+     * {@code search_path} is not pinned: the view's operators and casts resolve in {@code pg_catalog}, which
+     * PostgreSQL searches first unless a {@code search_path} names it explicitly later. For DDL that inlines
+     * manifest-authored values ({@code FilterSql.pinForInlining}); {@link #bind} builds the same settings in
+     * its own round-trip.
+     */
+    public static void pinReaderSession(Connection c) throws SQLException {
+        if (c.getAutoCommit())
+            throw new IllegalStateException("reader pins need a transaction: SET LOCAL would not hold");
+        try (Statement st = c.createStatement()) {
+            st.execute(SCS_ON);
+        }
+        TemporalText.utcSession(c);
+    }
+
     private static void bind(Connection c, long tenantId) throws SQLException {
         // No JDBC setReadOnly here, deliberately: Agroal (since Quarkus 3.33) refuses to
         // modify read-only state on a JTA-enlisted connection — every production caller is
@@ -94,7 +114,7 @@ public final class TenantRlsScope {
             // These three in one round-trip (the zone follows, shared with other readers). standard_conforming_strings (#1988): a backslash in a plain string is data only under it,
             // which is how the SQL guards' lexer reads it — pinned, not trusted to the server's default or the session.
             st.execute("SET LOCAL app.current_tenant = '" + tenantId + "'; SET LOCAL search_path = ''; "
-                + "SET LOCAL standard_conforming_strings = on");
+                + SCS_ON);
         }
         TemporalText.utcSession(c);
     }

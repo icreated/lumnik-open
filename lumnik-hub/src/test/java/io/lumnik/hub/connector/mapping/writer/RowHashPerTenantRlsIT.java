@@ -39,6 +39,8 @@ class RowHashPerTenantRlsIT {
   private static final String V73 = "db/migration/connector/V73__row_hash_unique_per_tenant.sql";
   private static final String V96 = "db/migration/connector/V96__declared_indexes_per_tenant.sql";
   private static final String V100 = "db/migration/connector/V100__declared_unique_indexes_partial.sql";
+  private static final String V102 = "db/migration/connector/V102__declared_index_names_in_bytes.sql";
+  private static final List<String> ACCENTED = List.of("Libellé", "Désignation", "Référence");
   private static final List<MappingTarget.Index> UNIQUE_CODE = List.of(new MappingTarget.Index(List.of("code"), true));
 
   @Inject DynamicTableWriter writer;
@@ -140,6 +142,97 @@ class RowHashPerTenantRlsIT {
     if (nameLength == 0) {
       assertThat(indexDefs(table)).anySatisfy(def -> assertThat(def).doesNotContain("UNIQUE").endsWith("(tenant_id, name)"));
     }
+  }
+
+  /**
+   * #2131: a unique index on accented columns, declared by tenants 1 and 11. Fitted in characters, both names were
+   * cut by PostgreSQL to the same 63 bytes and tenant 11's was skipped; fitted in bytes, each tenant has its own.
+   */
+  @Test
+  void two_tenants_of_an_accented_unique_index_each_get_it() throws Exception {
+    String table = table2131();
+    List<MappingTarget.Index> accented = List.of(new MappingTarget.Index(ACCENTED, true));
+    write(table, 1L, accented, accentedRows());
+    write(table, 11L, accented, accentedRows());
+
+    assertThat(indexDefs(table))
+        .anySatisfy(def -> assertThat(def).contains("UNIQUE INDEX").contains("WHERE (tenant_id = 1)"))
+        .anySatisfy(def -> assertThat(def).contains("UNIQUE INDEX").contains("WHERE (tenant_id = 11)"));
+  }
+
+  /**
+   * #2131: on a hub where the collision happened, V102 renames tenant 1's cut index to its new name and gives tenant
+   * 11, registered on the table, its missing copy. A plain index PostgreSQL cut is renamed too, so createIndexes finds
+   * it again instead of building a twin.
+   */
+  @Test
+  void the_upgrade_repairs_a_unique_index_lost_to_a_cut_name() throws Exception {
+    String table = table2131();
+    MappingTarget.Table spec = new MappingTarget.Table("connector", table, true, MappingTarget.OnConflict.SKIP, List.of());
+    String quoted = "\"Libellé\", \"Désignation\", \"Référence\"";
+    List<String> plain = List.of("Libellé", "Désignation", "Référence", "Numéro");
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE connector." + table + " (id BIGSERIAL PRIMARY KEY, _row_hash TEXT NOT NULL, "
+          + "tenant_id BIGINT NOT NULL, " + quoted.replace("\",", "\" TEXT,") + " TEXT, \"Numéro\" TEXT, UNIQUE (tenant_id, _row_hash))");
+      // what createIndexes built before #2131: the names it asked for, which PostgreSQL cut
+      String base = table + "_uidx_" + String.join("_", ACCENTED);
+      st.execute("CREATE UNIQUE INDEX \"" + base + "_1\" ON connector." + table + " (" + quoted + ") WHERE tenant_id = 1");
+      st.execute("CREATE INDEX \"" + table + "_idx_" + String.join("_", plain) + "\" ON connector." + table
+          + " (tenant_id, " + quoted + ", \"Numéro\")");
+      for (long tenant : new long[] {1, 11}) {
+        st.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred) VALUES (" + tenant + ", 'jdbc:" + table + "', 'connector', '" + table + "', '{}')");
+      }
+      replayTwice(st, V102);
+    }
+    assertThat(indexNames(table)).contains(
+        DynamicTableWriter.declaredIndexName(spec, ACCENTED, 1L),
+        DynamicTableWriter.declaredIndexName(spec, ACCENTED, 11L),
+        DynamicTableWriter.plainIndexName(spec, plain));
+    assertThat(indexDefs(table))
+        .anySatisfy(def -> assertThat(def).contains("UNIQUE INDEX").endsWith("WHERE (tenant_id = 1)"))
+        .anySatisfy(def -> assertThat(def).contains("UNIQUE INDEX").endsWith("WHERE (tenant_id = 11)"));
+  }
+
+  /**
+   * #2131: a tenant whose rows already break the lost rule gets no index; the warning hands over the SQL to make it,
+   * since no later run does. Once the duplicates are gone, that SQL builds the index.
+   */
+  @Test
+  void a_tenant_whose_rows_break_the_lost_rule_is_handed_the_sql() throws Exception {
+    String table = table2131();
+    MappingTarget.Table spec = new MappingTarget.Table("connector", table, true, MappingTarget.OnConflict.SKIP, List.of());
+    String quoted = "\"Libellé\", \"Désignation\", \"Référence\"";
+    String warnings;
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE connector." + table + " (id BIGSERIAL PRIMARY KEY, _row_hash TEXT NOT NULL, "
+          + "tenant_id BIGINT NOT NULL, " + quoted.replace("\",", "\" TEXT,") + " TEXT, UNIQUE (tenant_id, _row_hash))");
+      st.execute("CREATE UNIQUE INDEX \"" + table + "_uidx_" + String.join("_", ACCENTED) + "_1\" ON connector." + table
+          + " (" + quoted + ") WHERE tenant_id = 1");
+      st.execute("INSERT INTO connector." + table + " (_row_hash, tenant_id, " + quoted + ") VALUES "
+          + "('h1', 11, 'a', 'b', 'R'), ('h2', 11, 'a', 'b', 'R')");
+      for (long tenant : new long[] {1, 11}) {
+        st.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred) VALUES (" + tenant + ", 'jdbc:" + table + "', 'connector', '" + table + "', '{}')");
+      }
+      warnings = replayTwice(st, V102);
+      assertThat(indexNames(table)).doesNotContain(DynamicTableWriter.declaredIndexName(spec, ACCENTED, 11L));
+
+      String sql = warnings.substring(warnings.indexOf("then run: ") + "then run: ".length()).strip();
+      st.execute("DELETE FROM connector." + table + " WHERE _row_hash = 'h2'");
+      st.execute(sql);
+    }
+    assertThat(indexNames(table)).contains(DynamicTableWriter.declaredIndexName(spec, ACCENTED, 11L));
+  }
+
+  /** 23 characters, as the issue's example: the unique name fits 63 characters and not 63 bytes. */
+  private static String table2131() {
+    return "t_u2131_" + String.format("%015d", System.nanoTime() % 1_000_000_000_000_000L);
+  }
+
+  private static List<Map<String, Object>> accentedRows() {
+    return List.of(Map.of("code", "C-1", "Libellé", "a", "Désignation", "b", "Référence", "R-1"),
+        Map.of("code", "C-2", "Libellé", "a", "Désignation", "b", "Référence", "R-2"));
   }
 
   /**

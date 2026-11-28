@@ -23,4 +23,15 @@ class TenantRlsScopeOwnTransactionTest {
         verify(c).getAutoCommit();
         verifyNoMoreInteractions(c);
     }
+
+    @Test
+    void the_reader_pin_refuses_an_autocommit_connection_before_any_statement() throws Exception {
+        Connection c = mock(Connection.class);
+        when(c.getAutoCommit()).thenReturn(true);
+        assertThatThrownBy(() -> TenantRlsScope.pinReaderSession(c))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("reader pins need a transaction: SET LOCAL would not hold");
+        verify(c).getAutoCommit();
+        verifyNoMoreInteractions(c);
+    }
 }

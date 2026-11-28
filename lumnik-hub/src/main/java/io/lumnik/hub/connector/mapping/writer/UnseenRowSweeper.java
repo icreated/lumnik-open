@@ -22,8 +22,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * {@code CsvFullRefresh}, which holds the guards). The guard is how much the table would SHRINK: a
  * changed row is one version met and one unmet, so the unmet alone would refuse a refresh that
  * changed many values and lost nothing. A row another source landed is neither counted nor removed.
- * The DELETE commits on the admin datasource, as the writer's inserts do: a chunk that fails
- * afterwards does not bring the rows back.
+ * The DELETE commits on the admin datasource, as the writer's inserts do, with the run's ledger
+ * row: a chunk that fails afterwards does not bring the rows back.
  */
 @ApplicationScoped
 public class UnseenRowSweeper {
@@ -84,20 +84,28 @@ public class UnseenRowSweeper {
     }
   }
 
-  /** Removes the source's rows this run did not meet; the indexes over the table then rebuild. */
+  /**
+   * Removes the source's rows this run did not meet; the indexes over the table then rebuild. The DELETE and the
+   * run's mutation ledger row (#2168) commit together.
+   */
   public long remove(MappingTarget.Table spec, long tenantId, String source, UUID runId) {
-    try (Connection c = adminDs.getConnection();
-         PreparedStatement ps = c.prepareStatement("DELETE FROM " + table(spec) + MINE
-             + " AND " + DynamicTableWriter.SEEN_RUN + " IS DISTINCT FROM ?")) {
-      ps.setLong(1, tenantId);
-      ps.setString(2, source);
-      ps.setObject(3, runId);
-      long removed = ps.executeUpdate();
-      if (removed > 0) searchMarks.tableLostRows(tenantId, spec.name());
-      return removed;
-    } catch (SQLException e) {
+    long removed;
+    try {
+      removed = Jdbc.transaction(adminDs, "UnseenRowSweeper.remove", c -> {
+        long deleted = Jdbc.update(c, "UnseenRowSweeper.remove", "DELETE FROM " + table(spec) + MINE
+            + " AND " + DynamicTableWriter.SEEN_RUN + " IS DISTINCT FROM ?", ps -> {
+              ps.setLong(1, tenantId);
+              ps.setString(2, source);
+              ps.setObject(3, runId);
+            });
+        RunMutations.record(c, tenantId, runId, spec.schema(), spec.name(), 0, deleted);
+        return deleted;
+      });
+    } catch (RuntimeException e) {
       throw new ConnectorException(Jdbc.failureText("UnseenRowSweeper.remove", e), e);
     }
+    if (removed > 0) searchMarks.tableLostRows(tenantId, spec.name());
+    return removed;
   }
 
   private static final String MINE = " WHERE tenant_id = ? AND _source IS NOT DISTINCT FROM ?";

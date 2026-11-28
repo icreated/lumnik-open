@@ -25,7 +25,7 @@ class TableDdlTextTest {
             "CREATE TABLE ext.t (id BIGSERIAL PRIMARY KEY, tenant_id BIGINT NOT NULL, "
                 + "external_id TEXT NOT NULL, \"amount\" BIGINT, row_hash TEXT, data JSONB NOT NULL, "
                 + "indexed_at TIMESTAMPTZ DEFAULT now(), connector_id UUID NOT NULL, endpoint_id UUID NOT NULL, "
-                + "UNIQUE (tenant_id, external_id))");
+                + "_changed_run_id UUID, UNIQUE (tenant_id, external_id))");
     }
 
     @Test
@@ -34,7 +34,7 @@ class TableDdlTextTest {
             "CREATE TABLE ext.t (id BIGSERIAL PRIMARY KEY, tenant_id BIGINT NOT NULL, "
                 + "external_id TEXT NOT NULL, row_hash TEXT, data JSONB NOT NULL, "
                 + "indexed_at TIMESTAMPTZ DEFAULT now(), connector_id UUID NOT NULL, endpoint_id UUID NOT NULL, "
-                + "UNIQUE (tenant_id, external_id))");
+                + "_changed_run_id UUID, UNIQUE (tenant_id, external_id))");
     }
 
     @Test

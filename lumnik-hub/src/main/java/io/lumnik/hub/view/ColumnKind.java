@@ -98,17 +98,20 @@ public enum ColumnKind {
      * operand's shape (the incomparable) falls to ELSE false. A {@link #FLOAT} is the exception: it is
      * already numeric, and its text form can be scientific ({@code 1e-05}, {@code 1e+20}), which the
      * shape would reject, so it compares natively. The operator and shape come from closed internal
-     * sets; the value stays bound. Throws for a kind that cannot order — the filter gate refuses
+     * sets; {@code operandSql} is {@code ?} or a literal {@link FilterSql} quoted, never caller text.
+     * Throws for a kind that cannot order — the filter gate refuses
      * those first, so reaching here is a bug, never user input.
+     *
+     * <p>It stays the semantic authority: {@link NativeFilter} only adds a necessary condition beside it (#2177).
      */
-    public String orderingSql(String quotedColumn, String op, ViewFilter.OperandType operand) {
+    String orderingSql(String quotedColumn, String op, ViewFilter.OperandType operand, String operandSql) {
         if (!orders) throw new IllegalStateException(this + " cannot be ordered: " + quotedColumn + " " + op);
         boolean numeric = operand == ViewFilter.OperandType.NUMERIC;
-        if (numeric && this == FLOAT) return quotedColumn + " " + op + " ?::float8";
+        if (numeric && this == FLOAT) return quotedColumn + " " + op + " " + operandSql + "::float8";
         String shape = numeric ? ViewFilter.NUMERIC_SHAPE : ViewFilter.TEMPORAL_SHAPE;
         String cast = numeric ? "numeric" : "timestamptz";
         return "CASE WHEN " + quotedColumn + "::text ~ '" + shape + "' "
-             + "THEN (" + quotedColumn + "::text)::" + cast + " " + op + " ?::" + cast + " "
+             + "THEN (" + quotedColumn + "::text)::" + cast + " " + op + " " + operandSql + "::" + cast + " "
              + "ELSE false END";
     }
 

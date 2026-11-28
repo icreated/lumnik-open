@@ -74,6 +74,9 @@ source               REQUIRED  [NESTED, HIGH]
             default: false
       rename               optional  [NESTED, LOW]
         Rename source columns before they become hub columns: {source: target}
+      promote              optional  [LIST, LOW]
+        Read one key of a JSON column into a column of its own: [{name, column, path, fallback?, type, transform?}]
+        → Example: promote: [{ name: name_fr, column: name, path: $.fr_FR, fallback: $.en_US, type: text }]
       refused when given — the runtime never reads these:
         chunk_size           chunk_size is not a knob — jdbc chunking is fixed at 500 rows per read; remove it
           → The engine reads its chunk size from the connector type, never from the manifest

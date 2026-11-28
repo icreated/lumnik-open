@@ -30,9 +30,10 @@ class DeploymentWideInventoryTest {
 
   /** Each writer, and its methods that change what every tenant reads. */
   private static final Map<String, String> WRITES = Map.of(
-      "EntityViewCompiler", "apply|delete|reshape|afterRebuilt",
+      "EntityViewCompiler", "apply|applyReporting|delete|deleteReporting|reshape|afterRebuilt",
       "SavedViewStore", "upsert|delete",
       "AppRegistrationStore", "upsert|delete",
+      "MetricViewCompiler", "apply|delete",
       "PlatformIndexer", "reindex");
 
   /** Callers that are no door: the hub's own work, with no caller whose role could be asked. */

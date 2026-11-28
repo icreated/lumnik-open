@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 /**
  * Read-only, tenant-isolated access to a canonical entity. Reads go through the default
@@ -202,7 +203,7 @@ public class EntityReadResource {
           sql.append(quoteIdent(f.column())).append(" = CAST(?").append(i + 1).append(" AS date)");
         } else if (day) {
           sql.append(quoteIdent(f.column())).append("::timestamptz = (CAST(?").append(i + 1)
-              .append(" AS date)::timestamp AT TIME ZONE ").append(EntityViewCompiler.quoteLiteral(m.sqlZone())).append(")");
+              .append(" AS date)::timestamp AT TIME ZONE ").append(quoteLiteral(m.sqlZone())).append(")");
         } else {
           sql.append(quoteIdent(f.column())).append("::timestamptz = CAST(?").append(i + 1).append(" AS timestamptz)");
         }

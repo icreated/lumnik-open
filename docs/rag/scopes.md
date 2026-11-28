@@ -77,6 +77,8 @@ In the TUI the header shows the session scope — seeded from your default ([TUI
 - **By default a scope is a working boundary, not a security boundary between users.** A user
   with no scope grants may ask any scope; the scope keeps the answer inside the selected data set.
   To make it a need-to-know boundary too, bind the user (next section).
+- **A scope covers whole tables.** To keep one column from an audience, see
+  [Hide a column from an audience](../entities.md#hide-a-column-from-an-audience).
 
 ## Binding users to scopes (opt-in)
 
@@ -142,6 +144,8 @@ flowchart LR
 The same scope name runs the whole ladder:
 
 - a `kind: View` renders a scope's table;
+- a [`kind: Metric`](../apps/metrics.md) declares a number over an entity in one of its scopes, and the
+  chat reads it only for users who may read that scope;
 - a `kind: Process` watches a scope's raw ingest table;
 - a [`kind: Workflow`](../apps/workflows.md) declares a lifecycle in a scope, and the chat tells it
   only to users who may read that scope.
@@ -149,6 +153,7 @@ The same scope name runs the whole ladder:
 ## See also
 
 - [When Ask refuses](../transparency/ask-honesty.md)
+- [Hide a column from an audience](../entities.md#hide-a-column-from-an-audience) — one entity per audience.
 - [CSV & files](../connectors/csv.md) / [JDBC](../connectors/jdbc.md) /
   [REST](../connectors/rest.md) manifests — every kind declares `metadata.scopes` the same way.
 - [Role management — the three confusable 403s](../security/role-management.md#troubleshooting) —

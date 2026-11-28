@@ -5,7 +5,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.ObservesAsync;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -23,9 +26,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class SchemaRefreshSpy {
 
     private final List<UUID> seen = new CopyOnWriteArrayList<>();
+    private final Map<UUID, Set<String>> tables = new ConcurrentHashMap<>();
 
     void onRunCompleted(@ObservesAsync ConnectorRunCompleted ev) {
+        if (ev.tablesWritten() != null) tables.put(ev.runId(), ev.tablesWritten());
         seen.add(ev.runId());
+    }
+
+    /** The tables the run's ending named; {@code null} before it ended, or when it could not tell (#2164). */
+    public Set<String> tablesWritten(UUID runId) {
+        return tables.get(runId);
     }
 
     /** Whether a refresh was asked for this run. A method, so the proxy delegates. */
@@ -35,5 +45,6 @@ public class SchemaRefreshSpy {
 
     public void forget() {
         seen.clear();
+        tables.clear();
     }
 }

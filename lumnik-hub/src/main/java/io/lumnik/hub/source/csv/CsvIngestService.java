@@ -39,6 +39,7 @@ import io.lumnik.extraction.spi.ExtractionSink;
 import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.secret.SecretAudience;
 import io.lumnik.hub.secret.SecretNotServedException;
+import io.lumnik.hub.workflow.WorkflowIngestionCheck;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -145,6 +146,7 @@ public class CsvIngestService {
     @Inject Instance<ExtractionSink> sinks;
     @Inject @Analytic Instance<ChatPort> analyticChat;
     @Inject DynamicTableRegistry dynamicTables;
+    @Inject WorkflowIngestionCheck workflowCheck;
     @Inject TransactionSynchronizationRegistry txSync;
     @Inject TransactionManager transactionManager;
     @Inject MultiTargetWriter writer;
@@ -337,7 +339,8 @@ public class CsvIngestService {
      * the descriptor chunk (one per table — per-row indexing stays the configured
      * connector's territory) and rediscover each tag so the schema card exists. Both
      * fail soft with the SchemaCardRefresher contract: the rows are durable, and
-     * {@code lm source rediscover} remains the manual recovery.
+     * {@code lm source rediscover} remains the manual recovery. Then the workflows that check
+     * after each import check this table (#2164), failing soft the same way.
      */
     private void makeAskableAfterCommit(long tenantId, AskableMove move) {
         UUID connectorId = move.connectorId();
@@ -386,6 +389,16 @@ public class CsvIngestService {
                 LOG.warnf("one-shot rediscover failed for scope '%s' — manual `lm source rediscover` remains available: %s",
                     tag, e.getMessage());
             }
+        }
+        // An import as much as a run (#2164): the workflows that check after each import check this table. Its own
+        // transactions, with the import's suspended as for rediscover; it swallows its own failure, and so does this.
+        try {
+            TenantContext.callAsSystem(() -> SuspendedTransaction.call(transactionManager, () -> {
+                workflowCheck.checkAfterImport(tenantId, tableName);
+                return null;
+            }));
+        } catch (Exception e) {
+            LOG.warnf("one-shot workflow check failed for %s (rows are durable): %s", tableName, e.getMessage());
         }
     }
 
@@ -475,7 +488,8 @@ public class CsvIngestService {
     /** Write the buffered batch to the target and clear it. */
     private void flushBatch(MappingTarget target, List<Map<String, Object>> batch, long tenantId,
                             String name, UUID connectorId, List<String> scope) {
-        writer.write(target, new ArrayList<>(batch), tenantId, UUID.randomUUID(),
+        // No run: a one-shot ingest is none, and its rows say so (#2164) — never a made-up run id.
+        writer.write(target, new ArrayList<>(batch), tenantId, null,
             "csv:" + name, 1, "csv-ingest", connectorId, scope);
         batch.clear();
     }

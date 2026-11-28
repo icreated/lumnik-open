@@ -64,6 +64,20 @@ class ViewDetailReaderIT {
         assertThat(r.rows().get(0).conflictsJson()).contains("MARIE A.");
     }
 
+    /** #2203: a record's numeric(18,8) zero reads 0, never 0E-8; a money zero keeps its decimals. */
+    @Test
+    @Transactional
+    void aNumericZeroWrittenWithAnExponentReadsAPlainZero() {
+        exec("DROP TABLE IF EXISTS connector.t_view_detail_zero");
+        exec("CREATE TABLE connector.t_view_detail_zero (customer_code text, amount numeric(18,8), price numeric(10,2))");
+        exec("INSERT INTO connector.t_view_detail_zero VALUES ('C-0', 0, 0)");
+        ViewDetailReader.DetailRead r = reader.read(1L, new ResolvedView("Zero", "connector.t_view_detail_zero", List.of(
+                new ResolvedView.Column("customer_code", "Code", "text"),
+                new ResolvedView.Column("amount", "Amount", "numeric"),
+                new ResolvedView.Column("price", "Price", "numeric"))), "C-0");
+        assertThat(r.rows().get(0).values()).extracting(String::valueOf).containsExactly("C-0", "0", "0.00");
+    }
+
     @Test
     @Transactional
     void rawTableHasNoLedger() {

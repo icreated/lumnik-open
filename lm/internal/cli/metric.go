@@ -1,0 +1,209 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
+	"github.com/spf13/cobra"
+)
+
+// lm metric — the integrator's surface over kind:Metric manifests: apply one, list the metrics
+// of your scopes, read one's numbers, delete one. The hub decides every refusal; the CLI passes
+// them through as it words them and adds one rule of its own: a blank or padded NAME or file
+// path is refused before any request.
+
+func newMetricCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "metric",
+		Short: "Manage kind:Metric manifests and read their numbers",
+	}
+	cmd.AddCommand(newMetricApplyCmd(), newMetricListCmd(), newMetricGetCmd(), newMetricDeleteCmd())
+	return cmd
+}
+
+func newMetricApplyCmd() *cobra.Command {
+	var file string
+	cmd := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply a kind:Metric manifest (YAML) — validate, then create or update",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(file) == "" || file != strings.TrimSpace(file) {
+				return fmt.Errorf("-f must name a manifest file, or - for stdin: %q is empty or padded with whitespace", file)
+			}
+			body, err := readManifest(cmd, file)
+			if err != nil {
+				return err
+			}
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			applied, err := c.MetricApply(body)
+			if err != nil {
+				return err
+			}
+			if format := outputFormat(cmd); format != "table" {
+				return output.PrintObject(cmd.OutOrStdout(), format, applied)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied metric %q (definition version %d)\n", applied.Name, applied.DefinitionVersion)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "kind:Metric YAML manifest, or - for stdin (required)")
+	_ = cmd.MarkFlagRequired("file")
+	return cmd
+}
+
+func newMetricListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List the metrics your scopes can see, with the reason of an invalid one",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			metrics, err := c.MetricList()
+			if err != nil {
+				return err
+			}
+			headers := []string{"NAME", "TITLE", "ENTITY", "SCOPE", "STATUS", "MATERIALIZED", "REASON"}
+			toRow := func(m client.MetricSummary) []string {
+				materialized := ""
+				if m.Materialized {
+					materialized = "yes"
+				}
+				return []string{m.Name, m.Title, m.Entity, m.Scope, m.Status, materialized, m.InvalidReason}
+			}
+			if format := outputFormat(cmd); format != "table" {
+				return output.Print(cmd.OutOrStdout(), format, headers, metrics, toRow)
+			}
+			// printTable, not output.Print: it trims the padding an empty last cell leaves behind.
+			rows := make([][]string, len(metrics))
+			for i, m := range metrics {
+				rows[i] = toRow(m)
+			}
+			printTable(cmd.OutOrStdout(), "", headers, rows)
+			return nil
+		},
+	}
+}
+
+func newMetricGetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "get NAME",
+		Short: "Read a metric's numbers, with its units, definition and the age of the data",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			res, err := c.MetricGet(args[0])
+			var notYet *client.MetricNotComputedYet
+			if errors.As(err, &notYet) {
+				since := ""
+				if notYet.Since != "" {
+					since = " (since " + output.Cell(notYet.Since) + ")"
+				}
+				return fmt.Errorf("metric %s is not computed yet%s — retry in a moment", output.Cell(args[0]), since)
+			}
+			if err != nil {
+				return err
+			}
+			if format := outputFormat(cmd); format != "table" {
+				return output.PrintObject(cmd.OutOrStdout(), format, res)
+			}
+			printMetric(cmd.OutOrStdout(), res)
+			return nil
+		},
+	}
+}
+
+// printMetric renders the rows, then what qualifies them: each measure's unit and definition, the age of the data
+// (worded as `lm ask` words it) and a truncation note.
+func printMetric(out io.Writer, res *client.MetricResult) {
+	if res.Title != "" {
+		fmt.Fprintf(out, "%s\n\n", output.Cell(res.Title))
+	}
+	rows := make([][]string, len(res.Rows))
+	for r := range res.Rows {
+		rows[r] = make([]string, len(res.Columns))
+		for i, col := range res.Columns {
+			rows[r][i] = res.Cell(r, col)
+		}
+	}
+	printTable(out, "", res.Columns, rows)
+	fmt.Fprintln(out)
+	for _, m := range res.Definition.Measures {
+		if m.Unit != "" {
+			fmt.Fprintf(out, "  %s: %s\n", output.Cell(m.Column), output.Cell(m.Unit))
+		}
+	}
+	for _, a := range res.Definition.Across {
+		for _, c := range a.Columns {
+			if c.Unit != "" {
+				fmt.Fprintf(out, "  %s: %s\n", output.Cell(c.Column), output.Cell(c.Unit))
+			}
+		}
+	}
+	for _, m := range res.Definition.Measures {
+		fmt.Fprintf(out, "  %s = %s\n", output.Cell(m.Column), output.Cell(m.Definition))
+	}
+	for _, a := range res.Definition.Across {
+		fmt.Fprintf(out, "  %s = %s\n", output.Cell(a.Entry), output.Cell(a.Definition))
+	}
+	basis := asOfLastRun
+	if res.Materialization != nil && res.Materialization.State == "refreshing" {
+		basis = asOfReflected
+	}
+	printDataAsOf(out, output.Cell(res.DataAsOf), basis)
+	printMaterialization(out, res.Materialization)
+	if res.Truncated {
+		fmt.Fprintf(out, "  truncated: first %d rows shown; more exist\n", len(res.Rows))
+	}
+}
+
+// printMaterialization says when a materialised metric's generation was computed, whether it is being rebuilt
+// and the last build's error (#2156). A live metric, or a state without a computedAt, prints nothing.
+func printMaterialization(out io.Writer, m *client.MetricMaterialization) {
+	if m == nil || m.ComputedAt == "" {
+		return
+	}
+	line := "computed " + output.Cell(m.ComputedAt)
+	if m.State == "refreshing" {
+		line += ", refreshing"
+		if m.Since != "" {
+			line += " since " + output.Cell(m.Since)
+		}
+	}
+	fmt.Fprintf(out, "  %s\n", line)
+	if m.LastError != "" {
+		fmt.Fprintf(out, "  last error: %s\n", output.Cell(m.LastError))
+	}
+}
+
+func newMetricDeleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete NAME",
+		Short: "Delete a metric and its view",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			if err := c.MetricDelete(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "metric %s deleted\n", output.Cell(args[0]))
+			return nil
+		},
+	}
+}

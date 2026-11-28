@@ -7,7 +7,6 @@ import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ExtractionSink;
 import io.lumnik.extraction.spi.ask.SchemaCard;
-import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -54,7 +53,6 @@ public class WorkflowApplyResource {
     @Inject WorkflowManifestStore store;
     @Inject AuditRecorder audit;
     @Inject WorkflowDataTruth truth;
-    @Inject DynamicTableRegistry tables;
     @Inject WorkflowChunkBuilder chunkBuilder;
     @Inject SchemaCardStore cards;
     @Inject ModuleManifestRegistry modules;
@@ -150,12 +148,6 @@ public class WorkflowApplyResource {
             store.findOtherOnColumn(tenant, m.table(), m.column(), m.name());
         if (owner.isPresent()) {
             return ApiErrors.badRequest(columnTaken(m, owner.get()));
-        }
-
-        // The parser refuses an ingestion check on an ext table by its name; a hybrid table registered under connector
-        // looks like any t_ table, and only the registry knows (#1820).
-        if (m.checkOnIngestion() && tables.isHybrid(tenant, m.table())) {
-            return ApiErrors.badRequest(WorkflowManifestParser.ingestionCheckRefusal(m.table()));
         }
 
         // store.upsert / truth.check throw a bare RuntimeException on anything beyond the

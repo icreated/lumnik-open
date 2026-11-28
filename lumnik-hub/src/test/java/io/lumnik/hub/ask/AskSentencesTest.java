@@ -2,6 +2,7 @@ package io.lumnik.hub.ask;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -128,6 +129,32 @@ class AskSentencesTest {
     }
 
     @Test
+    void a_metric_already_aggregated() {
+        assertThat(AskSentences.metricAlreadyAggregated(null, "Commandes en cours", List.of("open_amount", "open_orders")))
+            .isEqualTo("I won't run this: 'Commandes en cours' is a declared metric that already holds its figures in "
+                + "one row: counting that row does not count the records. Ask for its value instead: "
+                + "open_amount, open_orders.");
+        assertThat(AskSentences.metricAlreadyAggregated("fr", "Commandes en cours", List.of("open_amount", "open_orders")))
+            .isEqualTo("Je n'exécuterai pas cette requête : « Commandes en cours » est un indicateur déclaré qui porte "
+                + "déjà ses chiffres sur une seule ligne : compter cette ligne ne compte pas les enregistrements. "
+                + "Demandez plutôt sa valeur : open_amount, open_orders.");
+    }
+
+    @Test
+    void a_metric_being_computed() {
+        Instant since = Instant.parse("2026-11-24T06:04:15Z");
+        assertThat(AskSentences.metricComputing(null, "Booked orders", since))
+            .isEqualTo("The metric 'Booked orders' is being computed since 2026-11-24T06:04:15Z; ask again in a moment.");
+        assertThat(AskSentences.metricComputing(null, "Booked orders", null))
+            .isEqualTo("The metric 'Booked orders' is being computed; ask again in a moment.");
+        assertThat(AskSentences.metricComputing("fr", "Commandes", since))
+            .isEqualTo("L'indicateur « Commandes » est en cours de calcul depuis 2026-11-24T06:04:15Z ; reposez la question "
+                + "dans un instant.");
+        assertThat(AskSentences.metricComputing("fr", "Commandes", null))
+            .isEqualTo("L'indicateur « Commandes » est en cours de calcul ; reposez la question dans un instant.");
+    }
+
+    @Test
     void out_of_domain_value() {
         assertThat(AskSentences.outOfDomainValue(null, "status", "it's", List.of("OPEN", "DONE"))).isEqualTo(
             "I won't run this: 'it''s' is not a declared value of status (known: OPEN, DONE). "
@@ -135,6 +162,19 @@ class AskSentencesTest {
         assertThat(AskSentences.outOfDomainValue("fr", "status", "it's", List.of("OPEN", "DONE"))).isEqualTo(
             "Je n'exécuterai pas cette requête : « it''s » n'est pas une valeur déclarée de status "
                 + "(connues : OPEN, DONE). Si elle devrait exister, ajoutez-la au manifeste de l'entité.");
+    }
+
+    /** #2204: a class's labels are the metric's own, declared in its across, not in an entity manifest. */
+    @Test
+    void outOfDomainLabel_namesALabelAndTheMetricsAcross() {
+        assertThat(AskSentences.outOfDomainLabel(null, "abc_class", "a", List.of("A", "B", "C"))).isEqualTo(
+            "I won't run this: 'a' is not a label of abc_class (known: A, B, C). "
+                + "A metric's labels are declared in its across.");
+        assertThat(AskSentences.outOfDomainLabel("fr", "abc_class", "a", List.of("A", "B", "C"))).isEqualTo(
+            "Je n'exécuterai pas cette requête : « a » n'est pas un label de abc_class (connus : A, B, C). "
+                + "Les labels d'une métrique se déclarent dans son across.");
+        assertThat(AskSentences.outOfDomainLabel(null, "abc_class", "it's", List.of("A"))).startsWith(
+            "I won't run this: 'it''s' is not a label");
     }
 
     @Test

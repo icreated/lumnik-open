@@ -79,7 +79,7 @@ public class DataRowResource {
         var meta = rs.getMetaData();
         Map<String, Object> out = new LinkedHashMap<>();
         for (int i = 1; i <= meta.getColumnCount(); i++) {
-          out.put(meta.getColumnLabel(i), TemporalText.render(rs.getObject(i)));
+          out.put(meta.getColumnLabel(i), TemporalText.render(Jdbc.cell(rs.getObject(i))));
         }
         return out;
       });

@@ -22,7 +22,7 @@ class CanonicalColumnsConsumersInventoryTest {
       "ask/EntitySchemaBuilder.java", "entity/EntityManifest.java", "entity/EntityManifestParser.java",
       "entity/EntityReadResource.java", "export/EntitySnapshotDownloadResource.java",
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java",
-      "export/ExportManifestParser.java", "search/SearchIndexDefinitionCheck.java");
+      "export/ExportManifestParser.java", "metric/MetricViewCompiler.java", "search/SearchIndexDefinitionCheck.java");
 
   private static final Path ROOT =
       Path.of(System.getProperty("basedir", ".")).toAbsolutePath().resolve("src/main/java/io/lumnik/hub");

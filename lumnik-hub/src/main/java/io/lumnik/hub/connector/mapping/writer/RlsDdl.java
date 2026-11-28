@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 /**
  * The tenant-isolation DDL applied to every auto-created dynamic table, in ONE place.
@@ -69,7 +70,7 @@ final class RlsDdl {
      *
      * <p>{@code polrelid = '...'::regclass} embeds the quoted identifier inside a SINGLE-QUOTED
      * string literal — a second escaping context {@code quoteIdent} does not cover (it only doubles
-     * {@code "}). A {@code '} in the identifier is doubled ({@code replace("'", "''")}) for THAT
+     * {@code "}). A {@code '} in the identifier is doubled by {@code SqlIdentifiers.quoteLiteral} for THAT
      * literal only; the {@code CREATE POLICY ... ON} clause uses the identifier unescaped, as SQL
      * identifier syntax, which is where it belongs.
      */
@@ -78,7 +79,7 @@ final class RlsDdl {
         return "DO " + TAG + " BEGIN " +
                "  IF NOT EXISTS (" +
                "    SELECT 1 FROM pg_policy " +
-               "    WHERE polname = 'tenant_isolation' AND polrelid = " + literal(t) + "::regclass" +
+               "    WHERE polname = 'tenant_isolation' AND polrelid = " + quoteLiteral(t) + "::regclass" +
                "  ) THEN " +
                "    CREATE POLICY tenant_isolation ON " + t +
                "      USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint); " +
@@ -131,7 +132,7 @@ final class RlsDdl {
      * every session's cached plans on it. So a lost grant comes back, and a healthy table is left as it is.
      */
     static List<String> hybridGrants(String schema, String table) {
-        String rel = literal(qualify(schema, table));
+        String rel = quoteLiteral(qualify(schema, table));
         // A long table's sequence is not <table>_id_seq: Postgres shortens the table part to keep 63 characters.
         String sequence = "pg_get_serial_sequence(" + rel + ", 'id')";
         return List.of(
@@ -141,9 +142,9 @@ final class RlsDdl {
                 grantReadonlySelect(schema, table)),
             ifMissing(privileges("has_sequence_privilege('lumnik_app', " + sequence, "USAGE", "SELECT"),
                 "EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s" + TO_APP_ROLE + "', " + sequence + ")"),
-            ifMissing(privileges("has_schema_privilege('lumnik_app', " + literal(schema), "USAGE"),
+            ifMissing(privileges("has_schema_privilege('lumnik_app', " + quoteLiteral(schema), "USAGE"),
                 "GRANT USAGE ON SCHEMA " + quoteIdent(schema) + TO_APP_ROLE),
-            ifMissing(privileges("has_schema_privilege('lumnik_readonly', " + literal(schema), "USAGE"),
+            ifMissing(privileges("has_schema_privilege('lumnik_readonly', " + quoteLiteral(schema), "USAGE"),
                 "GRANT USAGE ON SCHEMA " + quoteIdent(schema) + " TO lumnik_readonly"));
     }
 
@@ -159,10 +160,6 @@ final class RlsDdl {
 
     private static String ifMissing(String held, String grant) {
         return guardedAgainstMissingRole("IF NOT (" + held + ") THEN " + grant + "; END IF");
-    }
-
-    private static String literal(String text) {
-        return "'" + text.replace("'", "''") + "'";
     }
 
     /**

@@ -674,17 +674,10 @@ class WorkflowManifestParserTest {
         assertThat(parser.unknownKeys(CHECKED.replace("trigger:", "triggr:"))).containsExactly("spec.check.triggr");
     }
 
-    /**
-     * #1816: the check after a run follows the tables the run reports as written, and a hybrid write reports none.
-     * Accepted, it would never run: refused, with the table and the reason.
-     */
+    /** #2164: a run reports the REST tables it wrote too, so the check after each import watches an ext table. */
     @Test
-    void the_check_after_each_import_is_refused_on_an_ext_table() {
-        assertThatThrownBy(() -> parser.parse(CHECKED.replace("connector.t_commandes_csv", "ext.x")))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("spec.check.trigger")
-            .hasMessageContaining("ext.x")
-            .hasMessageContaining("a run does not report");
+    void the_check_after_each_import_watches_an_ext_table() {
+        assertThat(parser.parse(CHECKED.replace("connector.t_commandes_csv", "ext.x")).checkOnIngestion()).isTrue();
         assertThat(parser.parse(CHECKED.replace("connector.t_commandes_csv", "connector.t_x")).checkOnIngestion())
             .isTrue();
     }

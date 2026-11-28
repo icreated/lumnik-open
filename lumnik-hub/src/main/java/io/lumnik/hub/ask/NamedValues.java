@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import static io.lumnik.hub.ask.SqlFilters.isKeyword;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 /**
  * A value the question NAMES — « de la catégorie Pompes », "the status Validé", « le code PROMO10 » — is an equality,
@@ -47,7 +48,7 @@ final class NamedValues {
             if (value == null) continue;
             boolean negated = i > 0 && isKeyword(tokens.get(i - 1), "not");
             int start = negated ? tokens.get(i - 1).start() : op.start();
-            out.replace(start, literal.end(), (negated ? "<> '" : "= '") + value.replace("'", "''") + "'");
+            out.replace(start, literal.end(), (negated ? "<> " : "= ") + quoteLiteral(value));
         }
         return out.toString();
     }

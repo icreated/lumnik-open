@@ -25,7 +25,7 @@ import java.util.Locale;
  *       plaintext on the next page.</li>
  *   <li>Host must match (case-insensitively, trailing dot ignored) the host of the CURRENT request. The
  *       first request's host is built straight from the connector's configured {@code base_url}
- *       ({@link PaginationSupport#baseGet}), so requiring every hop to match the PREVIOUS hop's host
+ *       ({@link PaginationSupport#baseRequest}), so requiring every hop to match the PREVIOUS hop's host
  *       transitively pins the whole chain to that configured host — without the strategies needing to
  *       carry {@link EndpointConfig} through {@link PaginationStrategy#next}.</li>
  *   <li>Port must match the EFFECTIVE port of the CURRENT request — the explicit port when the URL has

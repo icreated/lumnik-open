@@ -26,9 +26,10 @@ class HubRelationProjectionTest {
 
   /** What the table holds: the card's columns, and another tenant's. */
   private static final Function<String, Set<String>> HELD =
-      t -> t.endsWith("distance_m") || t.equals("ext.code") ? Set.of() : Set.of("code", "amount", "margin", "external_id");
+      t -> t.endsWith("distance_m") || t.equals("ext.code") ? Set.of() : Set.of("code", "amount", "margin", "external_id", "name", "_canonical_key", "_conflicts");
 
   private static final String PROJECTED = "(SELECT \"code\", \"amount\" FROM connector.\"t_orders\")";
+  private static final String VIEW = "(SELECT \"name\" FROM connector.\"v_customer\")";
 
   private static String rewritten(String sql) {
     return ((Outcome.Rewritten) HubRelationProjection.rewrite(sql, CARD, HELD)).sql();
@@ -53,7 +54,7 @@ class HubRelationProjectionTest {
     assertThat(rewritten("WITH big AS (SELECT code FROM connector.t_orders WHERE amount > 9) "
         + "SELECT c.name FROM connector.v_customer c JOIN connector.t_orders o ON o.code = c.name, big"))
         .isEqualTo("WITH big AS (SELECT code FROM " + PROJECTED + " AS \"t_orders\" WHERE amount > 9) "
-            + "SELECT c.name FROM connector.v_customer c JOIN " + PROJECTED + " AS \"o\" ON o.code = c.name, big");
+            + "SELECT c.name FROM " + VIEW + " AS \"c\" JOIN " + PROJECTED + " AS \"o\" ON o.code = c.name, big");
   }
 
   /** A name off the card stays as written: PostgreSQL answers it as a column that does not exist. */
@@ -73,7 +74,7 @@ class HubRelationProjectionTest {
   @Test
   void a_function_of_the_hubs_schema_is_no_relation() {
     assertThat(rewritten("SELECT connector.distance_m(1, 2, 3, 4) FROM connector.v_customer"))
-        .isEqualTo("SELECT connector.distance_m(1, 2, 3, 4) FROM connector.v_customer");
+        .isEqualTo("SELECT connector.distance_m(1, 2, 3, 4) FROM " + VIEW + " AS \"v_customer\"");
   }
 
   /** A hybrid REST table under ext is shared too. */
@@ -87,16 +88,16 @@ class HubRelationProjectionTest {
   @Test
   void a_comma_join_after_an_as_alias_or_an_on_is_a_relation() {
     assertThat(rewritten("SELECT 1 FROM connector.v_customer AS c, connector.t_orders"))
-        .isEqualTo("SELECT 1 FROM connector.v_customer AS c, " + PROJECTED + " AS \"t_orders\"");
+        .isEqualTo("SELECT 1 FROM " + VIEW + " AS \"c\", " + PROJECTED + " AS \"t_orders\"");
     assertThat(rewritten("SELECT 1 FROM connector.v_customer c JOIN connector.v_customer d ON true, connector.t_orders"))
-        .isEqualTo("SELECT 1 FROM connector.v_customer c JOIN connector.v_customer d ON true, " + PROJECTED
+        .isEqualTo("SELECT 1 FROM " + VIEW + " AS \"c\" JOIN " + VIEW + " AS \"d\" ON true, " + PROJECTED
             + " AS \"t_orders\"");
   }
 
   /** An alias named like a hub schema, followed by a column: no table, read as it is. */
   @Test
   void an_alias_named_ext_is_no_table() {
-    assertThat(rewritten("SELECT ext.code FROM connector.v_customer ext")).isEqualTo("SELECT ext.code FROM connector.v_customer ext");
+    assertThat(rewritten("SELECT ext.code FROM connector.v_customer ext")).isEqualTo("SELECT ext.code FROM " + VIEW + " AS \"ext\"");
   }
 
   /** In a FROM list after a sub-query and a comma: still a relation. */
@@ -106,14 +107,32 @@ class HubRelationProjectionTest {
         .isEqualTo("SELECT 1 FROM (SELECT 1) s, " + PROJECTED + " AS \"t_orders\"");
   }
 
+  /** A column through the full name reads the projection, whose alias is the relation's own name (#2126). */
   @Test
-  void an_entity_view_is_read_as_it_is() {
-    assertThat(rewritten("SELECT name FROM connector.v_customer")).isEqualTo("SELECT name FROM connector.v_customer");
+  void a_column_through_the_full_name_reads_the_projection() {
+    assertThat(rewritten("SELECT connector.t_orders.code FROM connector.t_orders"))
+        .isEqualTo("SELECT \"t_orders\".code FROM " + PROJECTED + " AS \"t_orders\"");
+    assertThat(rewritten("SELECT 1 FROM connector.v_customer JOIN connector.t_orders ON connector.t_orders.code = connector.v_customer.name"))
+        .isEqualTo("SELECT 1 FROM " + VIEW + " AS \"v_customer\" JOIN " + PROJECTED
+            + " AS \"t_orders\" ON \"t_orders\".code = \"v_customer\".name");
+  }
+
+  /** One relation named unaliased in the query and in its sub-query: each level reads its own projection (#2126). */
+  @Test
+  void one_relation_named_twice_unaliased_is_projected_twice() {
+    assertThat(rewritten("SELECT name FROM connector.v_customer WHERE name = (SELECT max(name) FROM connector.v_customer)"))
+        .isEqualTo("SELECT name FROM " + VIEW + " AS \"v_customer\" WHERE name = (SELECT max(name) FROM " + VIEW
+            + " AS \"v_customer\")");
+  }
+
+  /** #2126: an Entity's view holds the hub's own columns too; a star reads the card's. */
+  @Test
+  void an_entity_view_is_projected_too() {
+    assertThat(rewritten("SELECT h.* FROM connector.v_customer h")).isEqualTo("SELECT h.* FROM " + VIEW + " AS \"h\"");
   }
 
   @ParameterizedTest
   @ValueSource(strings = {
-      "SELECT connector.t_orders.code FROM connector.t_orders",   // a column named through its table's full name
       "SELECT * FROM ONLY connector.t_orders",                     // ONLY reads no sub-query
       "SELECT * FROM connector.t_other",                           // not on the card
       "SELECT * FROM lumnik.connector.t_orders",                   // a catalog-qualified name

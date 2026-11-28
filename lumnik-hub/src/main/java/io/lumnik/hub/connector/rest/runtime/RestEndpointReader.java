@@ -388,7 +388,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     static RestRequest firstRequest(PaginationStrategy pag, Map<String, Object> cfg, ConnectorEndpoint ep,
                                     UnaryOperator<String> secrets) {
         EndpointConfig ec = new EndpointConfig((String) cfg.get("base_url"), ep.getMethod(), ep.getPath(), cfg);
-        return RequestHeaders.apply(pag.first(ec, null), cfg.get(HEADERS), secrets);
+        return PaginationSupport.withJsonContentType(RequestHeaders.apply(pag.first(ec, null), cfg.get(HEADERS), secrets));
     }
 
     /**
@@ -659,8 +659,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         if (q != null && q.isObject()) {
             q.fields().forEachRemaining(e -> query.put(e.getKey(), e.getValue().asText()));
         }
-        RestRequest req = RequestHeaders.apply(new RestRequest(method, url, Map.of(), query, text(resume, BODY)),
-            cfg.get(HEADERS), secrets);
+        RestRequest req = PaginationSupport.withJsonContentType(RequestHeaders.apply(
+            new RestRequest(method, url, Map.of(), query, text(resume, BODY)), cfg.get(HEADERS), secrets));
         JsonNode h = resume.get(HEADERS);
         if (h != null && h.isObject()) {
             for (var it = h.fields(); it.hasNext(); ) {

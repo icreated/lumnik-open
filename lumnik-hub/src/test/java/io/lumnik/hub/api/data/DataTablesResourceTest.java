@@ -5,6 +5,7 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.assertj.core.api.Assertions;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +24,7 @@ class DataTablesResourceTest {
     String t = "t_tables_it_" + System.nanoTime();
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       st.execute("CREATE TABLE connector." + t + " (id BIGSERIAL PRIMARY KEY, tenant_id bigint NOT NULL, "
-          + "_row_hash text, code text)");
+          + "_row_hash text, code text, amount numeric(18,8) DEFAULT 0)");
       st.execute("INSERT INTO connector." + t + " (tenant_id, _row_hash, code) VALUES "
           + "(" + a + ", 'h1', 'A-1'), (" + a + ", 'h2', 'A-2'), (" + a + ", 'h3', 'A-3'), (" + b + ", 'h9', 'B-1')");
       st.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred) "
@@ -56,6 +57,17 @@ class DataTablesResourceTest {
     given().headers(TestIdentity.tenantAndUser(1_115_004))
       .when().get("/api/platform/data/tables/" + mapping + "/rows")
       .then().statusCode(404); // registered for the other tenant: not this caller's table
+  }
+
+  /** #2203: a numeric(18,8) zero reads 0, never 0E-8, as a view's rows do. */
+  @Test
+  void a_numeric_zero_reads_a_plain_0() throws Exception {
+    String mapping = "m-zero-" + System.nanoTime();
+    table(1_115_005, 1_115_006, mapping);
+    String body = given().headers(TestIdentity.tenantAndUser(1_115_005))
+      .when().get("/api/platform/data/tables/" + mapping + "/rows?limit=1")
+      .then().statusCode(200).extract().asString();
+    Assertions.assertThat(body).contains("\"amount\":\"0\"").doesNotContain("E-");
   }
 
   @Test

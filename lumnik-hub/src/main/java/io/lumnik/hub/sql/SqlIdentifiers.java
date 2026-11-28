@@ -1,6 +1,8 @@
 package io.lumnik.hub.sql;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * PostgreSQL identifier quoting for the raw-JDBC layer (the readers/consumers that
@@ -19,6 +21,23 @@ public final class SqlIdentifiers {
     /** Double-quote an identifier, doubling any embedded double-quote. */
     public static String quoteIdent(String ident) {
         return '"' + ident.replace("\"", "\"\"") + '"';
+    }
+
+    /** Each name quoted as {@link #quoteIdent}, joined by {@code ", "}. */
+    public static String quoteIdents(List<String> idents) {
+        return idents.stream().map(SqlIdentifiers::quoteIdent).collect(Collectors.joining(", "));
+    }
+
+    /**
+     * Single-quote a SQL string literal, doubling any embedded single quote. A backslash stays
+     * as written, so the literal is correct under {@code standard_conforming_strings = on} (PostgreSQL's
+     * default since 9.1). Readers pin it ({@code TenantRlsScope}); DDL that inlines manifest-authored values
+     * pins it ({@code FilterSql.pinForInlining}); the hub's own admin DDL callers ({@code RlsDdl},
+     * {@code SourceKeyIndex}, {@code EntityViewCompiler}, {@code JoinKeys}) rely on the server default. A NUL is left to PostgreSQL, which refuses it in text with an
+     * SQLException callers already map.
+     */
+    public static String quoteLiteral(String s) {
+        return "'" + s.replace("'", "''") + "'";
     }
 
     /**

@@ -46,6 +46,7 @@ public class RestConnectorValidator implements ConnectorValidator {
     private static final String PAGINATION = "pagination";
     private static final String RESPONSE_PATH = "response_path";
     private static final String CURSOR_BINDING = "cursor_binding";
+    private static final String PARAM_BINDING = "param_binding";
     private static final String RELAY = "relay";
     private static final String VARIABLE = "variable";
 
@@ -249,6 +250,11 @@ public class RestConnectorValidator implements ConnectorValidator {
                 "a connector-level key in spec.defaults — spec." + key + " wins over it, and only spec." + key + " is checked",
                 List.of("Declare it once at spec." + key + ", where it is checked")));
         }
+        // A REST body in spec.defaults would be sent by every endpoint, a GET's included (#2121).
+        if (!absent(defaults.path("body"))) {
+            errs.add(new ValidationError("spec.defaults.body", Severity.ERROR,
+                "a body in spec.defaults would be sent by every endpoint", List.of("Declare body on each endpoint that sends it")));
+        }
         for (String key : EndpointsBlockValidator.SHAPE_KEYS) {
             if (absent(defaults.path(key))) continue;
             errs.add(new ValidationError("spec.defaults." + key, Severity.ERROR,
@@ -304,6 +310,7 @@ public class RestConnectorValidator implements ConnectorValidator {
         errs.addAll(connectorLevelKeysStayAtSpec(endpoint, basePath));
         validatePagination(endpoint.path(PAGINATION), basePath + ".pagination", errs);
         errs.addAll(pathLeavesThePaginationsParametersAlone(endpoint, basePath));
+        if (!isSoap && !isGraphql) errs.addAll(bodyIsSentAsDeclared(endpoint, basePath));
         PromoteEntries.check(endpoint.path("target").path("promote"), basePath + ".target.promote",
             endpoint.path("mapping").isObject(),
             List.of("Without a path, the column is filled by the endpoint's mapping — this endpoint has none"),
@@ -491,6 +498,50 @@ public class RestConnectorValidator implements ConnectorValidator {
         return errs;
     }
 
+    /**
+     * #2121: a {@code body} is sent as JSON with POST only, and {@code param_binding: body} writes offset/limit or
+     * page/size into it. A manifest that names a body believes it is sent, so each way it would not be is refused.
+     */
+    private static List<ValidationError> bodyIsSentAsDeclared(JsonNode endpoint, String basePath) {
+        List<ValidationError> errs = new ArrayList<>();
+        JsonNode body = endpoint.path("body");
+        JsonNode pag = endpoint.path(PAGINATION);
+        String binding = pag.path(PARAM_BINDING).asText("query");
+        boolean inBody = "body".equals(binding);
+        boolean post = "POST".equals(endpoint.path("method").asText());
+        // A body that is not an object is the declaration's refusal (Type.NESTED), not a second one here.
+        if ((!absent(body) || inBody) && !post) {
+            errs.add(new ValidationError(basePath + ".method", Severity.ERROR,
+                "a request body is sent with method POST only", List.of("Set method: POST")));
+        }
+        if (absent(pag.path(PARAM_BINDING))) return errs;
+        String kind = pag.path("kind").asText();
+        if (!"query".equals(binding) && !inBody) {
+            errs.add(new ValidationError(basePath + ".pagination." + PARAM_BINDING, Severity.ERROR,
+                "param_binding is query or body", List.of()));
+        } else if (!"offset".equals(kind) && !"page".equals(kind)) {
+            errs.add(new ValidationError(basePath + ".pagination." + PARAM_BINDING, Severity.ERROR,
+                "param_binding applies to pagination kind offset or page", List.of()));
+        } else if (inBody) {
+            boolean offset = "offset".equals(kind);
+            List<String> bound = offset
+                ? List.of(pag.path("offset_param").asText(), pag.path("limit_param").asText())
+                : List.of(pag.path("page_param").asText(), pag.path("size_param").asText());
+            if (!bound.get(1).isEmpty() && bound.get(0).equals(bound.get(1))) {
+                String second = offset ? "limit_param" : "size_param";
+                errs.add(new ValidationError(basePath + ".pagination." + second, Severity.ERROR,
+                    "param_binding body writes " + bound.get(0) + " once: the two parameters need two names",
+                    List.of()));
+            }
+            for (String key : bound) {
+                if (!key.isEmpty() && body.has(key)) errs.add(new ValidationError(basePath + ".body." + key,
+                    Severity.ERROR, "the body carries `" + key + "`, which pagination writes on every page",
+                    List.of("Drop `" + key + "` from the body; the pagination block sets it")));
+            }
+        }
+        return errs;
+    }
+
     /** Per-kind required pagination keys — exactly what each strategy reads to extract items + advance. */
     private void validatePagination(JsonNode pag, String p, List<ValidationError> errs) {
         String kind = pag.path("kind").asText();
@@ -565,6 +616,8 @@ public class RestConnectorValidator implements ConnectorValidator {
     private List<ValidationError> pathLeavesThePaginationsParametersAlone(JsonNode endpoint, String basePath) {
         JsonNode pag = endpoint.path(PAGINATION);
         List<String> owned = new ArrayList<>();
+        // Bound into the body, the page's parameters never reach the query string.
+        if ("body".equals(pag.path(PARAM_BINDING).asText())) return List.of();
         switch (pag.path("kind").asText()) {
             case "page"   -> owned.addAll(List.of(pag.path("page_param").asText(), pag.path("size_param").asText()));
             case "offset" -> owned.addAll(List.of(pag.path("offset_param").asText(), pag.path("limit_param").asText()));

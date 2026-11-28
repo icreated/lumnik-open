@@ -53,9 +53,14 @@ public record EntityManifest(String kind, String name, String label,
     this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, null);
   }
 
-  /** The zone the SQL names: the declared one, UTC when there is none. */
+  /** The zone the SQL names: the declared one, stripped, UTC when there is none. */
   public String sqlZone() {
-    return Text.blank(zone) ? "UTC" : zone;
+    return sqlZone(zone);
+  }
+
+  /** {@link #sqlZone()}'s rule for any declared zone: a null or blank one is UTC, a padded one is stripped. */
+  public static String sqlZone(String zone) {
+    return Text.blank(zone) ? "UTC" : zone.strip();
   }
 
   /** The pre-#846 shape: no joins. Keeps every existing call site valid. */

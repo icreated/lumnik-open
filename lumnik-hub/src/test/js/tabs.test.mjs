@@ -9,8 +9,8 @@ import {
 //                              : declared ∩ offered ∩ registry (declared order, first = landing).
 const ids = (list) => list.map((t) => t.id);
 
-test('the registry draws fiches, inbox, chat and search, in that order', () => {
-  assert.deepEqual(ids(TABS), ['fiches', 'inbox', 'chat', 'search']);
+test('the registry draws fiches, inbox, chat, search and metrics, in that order', () => {
+  assert.deepEqual(ids(TABS), ['fiches', 'inbox', 'chat', 'search', 'metrics']);
   for (const t of TABS) {
     assert.equal(typeof t.label, 'string');
     assert.equal(typeof t.icon, 'string');
@@ -210,9 +210,23 @@ test('applyProbes: no tab with a probe is a no-op that returns the same tabs', a
   assert.deepEqual(ids(await applyProbes(tabs, {})), ['a', 'b']);
 });
 
-test('the search entry carries a probe; the others do not', () => {
-  assert.equal(typeof TABS.find((t) => t.id === 'search').probe, 'function');
-  for (const t of TABS.filter((x) => x.id !== 'search')) assert.equal(t.probe, undefined, `${t.id} has no probe`);
+test('the search and metrics entries carry a probe; the others do not', () => {
+  const probed = ['search', 'metrics'];
+  for (const id of probed) assert.equal(typeof TABS.find((t) => t.id === id).probe, 'function', `${id} has a probe`);
+  for (const t of TABS.filter((x) => !probed.includes(x.id))) assert.equal(t.probe, undefined, `${t.id} has no probe`);
+});
+
+// The metrics screen and its probe read the open app's scope: a metric of another scope is never offered.
+test('the metrics entry hands its screen and its probe the open app\'s scope', async () => {
+  const seen = [];
+  const api = { json: async (path) => { seen.push(path); return [{ name: 'm', scope: 'desk', status: 'valid', cuts: ['c'] }]; } };
+  const entry = TABS.find((t) => t.id === 'metrics');
+  assert.equal(await entry.probe({ api, scope: 'desk' }), true);
+  assert.equal(await entry.probe({ api, scope: 'stock' }), false);
+  assert.deepEqual(seen, ['/api/metrics', '/api/metrics']);
+  const vnode = entry.screen({ api, scope: 'desk' });
+  assert.equal(vnode.props.scope, 'desk');
+  assert.equal(vnode.props.api, api);
 });
 
 // The search screen is handed the app's own scope, so every search it sends carries it: the hub then

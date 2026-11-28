@@ -113,7 +113,19 @@ corpus-filtered), and the LLM answers **from that context only**, citing chunks 
 ```json
 {
   "answer": "Les transitions autorisées pour une livraison correspondent à la transition d'état EN_ROUTE vers LIVREE.\n\nSelon les déclarations de workflow, seule cette transition est autorisée entre ces deux états.\n\n[No specific source is cited for the given context, but it can be inferred that it should follow a standard naming convention.",
-  "citations": []
+  "citations": [],
+  "abstained": false
+}
+```
+
+When no passage matches, the model is not asked. `answer` is a fixed sentence (French or English,
+following `lang`), `citations` is `[]` and `abstained` is `true`:
+
+```json
+{
+  "answer": "No indexed passage matches this question in your scope.",
+  "citations": [],
+  "abstained": true
 }
 ```
 
@@ -188,6 +200,58 @@ Every field is always present.
 | `counted` | `true`: counted on a disputed value; `false`: left out while a source holds `matched` |
 | `sources` | the `_conflicts` entries (`src`, `value`), in ledger order |
 
+- `metrics` (`[]` when the answer cites no declared [metric](../apps/metrics.md)) cites the
+  metrics the query read, only when each row of the answer is a row of a metric, whole: one row of
+  the metric holds every value of the answer row. Each value is checked in its own column. A value
+  read from a column of the metric must sit in that column, and a column named like another column
+  of the metric is not cited. A computed value is checked in the column it is named after; under a
+  name of its own, it must be a measure's value. A column read from another table is not the
+  metric's. A column of the metric shown under a name of its own is checked in its own column; the
+  name is not checked. Only the measures that hold a value of
+  the answer are cited. A row
+  that shows a value of a measure's kind must also show a measure: a number for a count, a sum, an
+  average, a formula or a min or max of numbers, a date for a min or max of dates; a text holding a
+  digit, like `M8 bolt`, counts as a number. So, on a row with no measure, a number found only in a
+  dimension (a warehouse number) cancels the citation when the metric has a number measure, and a
+  date found only in a date dimension does when it has a date measure. A number returned as text is
+  checked too. Any other text is
+  checked as text: it is cited only when a row of
+  the metric holds exactly that text, with the other values of its row; so `36.00 EUR` or `77 %` is
+  cited only if the metric holds that very text. A text longer than 256 characters cancels the
+  citation. A label joined from the entity, two metrics on one row, a pivot, a constant or a
+  translated value, and nothing is cited; a json or an array value cites nothing. An answer
+  without a number can be cited. A count of a metric's rows or groups is never shown as the
+  metric.
+  When the answer holds a value, a disputed metric the query read is always named, even when its
+  line cannot cite a measure, and so is one the hub could not check. The unit and the definition come from the manifest, not from the model.
+  Here the answer showed `open_amount`:
+
+```json
+  "metrics": [
+    {
+      "name": "open_orders",
+      "title": "Commandes en cours",
+      "definitionVersion": 2,
+      "disputed": false,
+      "measures": [
+        {
+          "column": "open_amount",
+          "unit": "EUR",
+          "definition": "sum(amount) where status~cours"
+        }
+      ]
+    }
+  ]
+```
+
+| `metrics[]` field | Meaning |
+|---|---|
+| `name` | the metric's name; its view is `connector.metric_<name>` |
+| `title` | its `spec.title` |
+| `definitionVersion` | the compilation the number came from: it grows on each metric apply, and on each entity apply that recompiles the metric. When the view did not say its version, the newest one, with `disputed` `true`. `0`: unknown, beside empty `measures` only |
+| `disputed` | `true` when rows behind the metric have sources that disagree on a column it reads, or when the hub could not tell; `otherDoors` then carries `conflicts` |
+| `measures` | one entry per measure that holds a value of the answer: `column`, `unit` (`null` for a count) and `definition`. Empty when the answer cites no measure of a disputed metric, when the hub could not check the answer's rows against the metric, or could not read its words (they do not read, or the metric was deleted between the read and the citation): the metric is then cited by its name, `title` is its name, and `disputed` is `true` |
+
 `lm ask -o json` prints the same fields, plus `columns`.
 
 - `rows` is the raw result, one `{column: value}` map per row, at most 500 rows.
@@ -214,7 +278,7 @@ when the model abstained before writing any):
 }
 ```
 
-`dataAsOf` is the end of the scope's last completed run; `null` when there is none, and on refusals.
+`dataAsOf` is the end of the last completed run of the connectors that wrote the tables the query read; `null` when there is none, and on refusals.
 
 `otherDoors` names the doors that *can* answer when this one abstains, as tokens; `[]` otherwise:
 
@@ -439,6 +503,197 @@ POST /api/platform/rag/reindex    (lm_admin)    lm rag reindex
   touched: they are written at ingestion and erased with their connector
   ([GDPR → erasure](../security/gdpr.md#the-rights-in-practice)).
 
+## Metric (`GET /api/metrics/{name}`)
+
+A [metric](../apps/metrics.md) answers with its rows and the definition they came from. The demo's
+[ABC metric](../apps/metrics-across.md), one row of eleven:
+
+```json
+{
+  "name": "products_abc",
+  "title": "Valeur commandée par produit",
+  "definition": {
+    "measures": [
+      {
+        "unit": "EUR",
+        "column": "order_value",
+        "definition": "sum(amount), by code",
+        "expression": "sum(amount)"
+      }
+    ],
+    "across": [
+      {
+        "entry": "weight",
+        "columns": [
+          {
+            "role": "share",
+            "unit": "%",
+            "column": "weight",
+            "meaning": "this group's share of the total"
+          },
+          {
+            "role": "total",
+            "unit": "EUR",
+            "column": "weight_total",
+            "meaning": "the total of order_value the share is taken of"
+          }
+        ],
+        "definition": "share(order_value) over every group"
+      },
+      {
+        "entry": "position",
+        "columns": [
+          {
+            "role": "rank",
+            "unit": null,
+            "column": "position",
+            "meaning": "this group's rank, 1 = largest, tie peers share a rank"
+          },
+          {
+            "role": "ranked",
+            "unit": null,
+            "column": "position_population",
+            "meaning": "groups ranked: the N of \"n of N\""
+          }
+        ],
+        "definition": "rank(order_value) over every group, 1 = largest"
+      },
+      {
+        "entry": "abc_class",
+        "labels": ["A", "B", "C"],
+        "columns": [
+          {
+            "role": "label",
+            "unit": null,
+            "column": "abc_class",
+            "meaning": "this group's class; null when unclassified"
+          },
+          {
+            "role": "before",
+            "unit": "%",
+            "column": "abc_class_before",
+            "meaning": "share of order_value held by the groups before this one: what sets its class"
+          },
+          {
+            "role": "class_count",
+            "unit": null,
+            "column": "abc_class_count",
+            "meaning": "groups in this class"
+          },
+          {
+            "role": "class_count_share",
+            "unit": "%",
+            "column": "abc_class_count_share",
+            "meaning": "share of the classified groups in this class"
+          },
+          {
+            "role": "class_share",
+            "unit": "%",
+            "column": "abc_class_share",
+            "meaning": "share of order_value this class carries"
+          },
+          {
+            "role": "classified",
+            "unit": null,
+            "column": "abc_class_population",
+            "meaning": "groups classified"
+          },
+          {
+            "role": "unclassified",
+            "unit": null,
+            "column": "abc_class_unclassified",
+            "meaning": "groups left unclassified (order_value null or ≤ 0)"
+          }
+        ],
+        "definition": "pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified"
+      }
+    ]
+  },
+  "columns": ["code", "order_value", "weight", "weight_total", "position", "position_population", "abc_class", "abc_class_before", "abc_class_count", "abc_class_count_share", "abc_class_share", "abc_class_population", "abc_class_unclassified", "_disputed"],
+  "rows": [
+    {
+      "code": "P-1008",
+      "order_value": 4100,
+      "weight": 31.7135201697988280,
+      "weight_total": 12928.24,
+      "position": 1,
+      "position_population": 11,
+      "abc_class": "A",
+      "abc_class_before": 0,
+      "abc_class_count": 4,
+      "abc_class_count_share": 36.3636363636363636,
+      "abc_class_share": 86.5547050487924110,
+      "abc_class_population": 11,
+      "abc_class_unclassified": 0,
+      "_disputed": 0
+    }
+  ],
+  "truncated": false,
+  "dataAsOf": "2026-11-26T19:10:36.612389Z",
+  "definitionVersion": 1
+}
+```
+
+- `definition.measures` holds one entry per measure: `unit` (`null` for none), `column`, `definition` and `expression`.
+- `definition.across` is there only when the metric declares `across`. It holds one entry per across entry, in the manifest's order, in its expanded form: a preset reads as the cut it is.
+- Each entry has `entry`, `columns` and `definition`. `within` is there when the metric's `across` declares one, `labels` when the entry is a cut. Each column has `role`, `unit` (`null` for none), `column` and `meaning`.
+- A metric without `across` has no `across` key.
+- `rows` holds one `{column: value}` map per row, in the order of `columns`. A zero that would print with an exponent (`0E-24`) reads `0`. Other zeros keep their decimals (`0.00`).
+
+### The distribution of a cut
+
+A metric with a cut (`pareto`, `preset: abc`, `quantile`) also answers `distributions`: one entry
+per population (`within`), each cut in the manifest's order, each declared label in its order. The
+demo's ABC, read from the same snapshot as the rows:
+
+```json
+"distributions": [
+  {
+    "within": {},
+    "selector": {},
+    "cuts": [
+      {
+        "entry": "abc_class",
+        "measure": "order_value",
+        "population": 11,
+        "unclassified": 0,
+        "classes": [
+          { "label": "A", "count": 4, "countShare": 36.36363636363637, "share": 86.55470504879241 },
+          { "label": "B", "count": 2, "countShare": 18.181818181818183, "share": 10.678096941269654 },
+          { "label": "C", "count": 5, "countShare": 45.45454545454545, "share": 2.7671980099379345 }
+        ]
+      }
+    ]
+  }
+],
+"distributionTruncated": false
+```
+
+- A label no group holds is listed, `count` 0. Its `countShare` and `share` are `0`, or `null`
+  when the population is empty or the cut's shares are (a `quantile` over a total of 0 or less).
+- `measure` is the measure the cut reads.
+- `unclassified` counts the groups the cut leaves out. They have no label.
+- At most 500 class figures are returned: every declared label of every cut counts, for each
+  population shown. As many whole populations as fit are kept, and `distributionTruncated` is
+  `true` when one is left out: never a population in part. The demo's ABC (3 labels) and quartiles
+  (4) cost 7 a population, so 71 populations fit.
+- `within` gives each key's value. `selector` gives the one text PostgreSQL holds for that
+  population (`null` for none): send it back to open a class.
+- A metric without a cut has neither key.
+
+**Open a class.** `?class=<cut>:<label>` narrows `rows` to that class, largest first. With
+`within`, name every key of it: `within.<key>=<value>`, or `withinNull=<key>` for a null one. The
+distributions stay those of the whole metric.
+
+```
+GET /api/metrics/products_abc?class=abc_class:A
+```
+
+A cut or a label the metric does not declare, a missing, extra or repeated key, a key value its
+type refuses: `400`, naming the parameter, never the value sent.
+
+`GET /api/metrics` gives each metric's cuts: `"cuts": ["abc_class"]`, `[]` for none.
+
 ## Errors
 
 | Status | Body | When |
@@ -455,6 +710,7 @@ POST /api/platform/rag/reindex    (lm_admin)    lm rag reindex
 | `409` | `{"error": "no schema discovered for scope '...' — apply an entity or run discovery first", "hint": "lm entity apply registers a schema for the scope; ask again after it lands"}` | analytic ask on a scope with no schema card at all — a fresh install, or a scope with no `kind: Entity` applied yet |
 | `429` | `{"error": "rate limit exceeded"}` + `Retry-After: <seconds>` header | bucket exhausted — honor `Retry-After` before retrying |
 | `503` | `{"error": "...", "hint": "..."}` | the model or embedding service is missing or unreachable — a deployment problem, not a caller problem. (An analytic ask whose SQL already ran is not a `503` when only the answer could not be written: it is a `200` with `abstained: true`, the rows and the SQL.) |
+| `503` | `{"error": "metric not computed yet", "since": "<instant>"}` + `Retry-After: 60` header | `GET /api/metrics/{name}` on a [materialised metric](../apps/metrics.md#heavy-metrics) with no computed result yet for your tenant; `since` is when its computation was asked for, absent when none is pending — retry after `Retry-After` |
 | `503` | `{"error": "analytic ask is unavailable: the readonly database role is not hardened", "hint": "an operator must harden the readonly database role: docs/security/rls.md#what-the-read-only-role-cannot-call"}` | analytic ask before the install step for the read-only role has run — [what to do](../security/rls.md#what-the-read-only-role-cannot-call) |
 
 Rate limits are per **(bucket, tenant)** in a fixed 60-second window. The chat and search

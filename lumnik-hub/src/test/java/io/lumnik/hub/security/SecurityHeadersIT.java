@@ -23,6 +23,23 @@ class SecurityHeadersIT {
         }
     }
 
+    /**
+     * #2137: no page may ask for a device it never uses, another site that opens the PWA keeps no handle on its
+     * window, and no other site embeds an answer. No Cross-Origin-Embedder-Policy: the map tiles come from the host
+     * the operator chose, which sends no CORP header.
+     */
+    @Test
+    void everyAnswerKeepsDevicesWindowAndEmbeddingToTheHub() {
+        for (Response r : new Response[] {given().get("/app/"), given().get("/app/src/config.mjs"),
+            given().get("/api/bff/v1/me")}) {
+            assertThat(r.header("Permissions-Policy"))
+                .isEqualTo("camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+            assertThat(r.header("Cross-Origin-Opener-Policy")).isEqualTo("same-origin");
+            assertThat(r.header("Cross-Origin-Resource-Policy")).isEqualTo("same-origin");
+            assertThat(r.header("Cross-Origin-Embedder-Policy")).isNull();
+        }
+    }
+
     @Test
     void thePwaRunsOnlyTheHubsScriptsAndNoOtherSiteFramesIt() {
         String csp = given().get("/app/").then().statusCode(200).extract().header("Content-Security-Policy");
@@ -34,13 +51,25 @@ class SecurityHeadersIT {
         assertThat(given().get("/app/src/config.mjs").header("Content-Security-Policy")).isEqualTo(csp);
     }
 
-    /** #2059: the page carries the policy, so a browser asks again on every load instead of keeping it a day. */
+    /**
+     * #2059: the page carries the policy, so a browser asks again on every load instead of keeping it a day. #2197: so
+     * does every shell file. Their names carry no version: a day-long immutable copy reached a new service worker's
+     * install and a visitor without one, and a file the worker does not list (the map's vendored Leaflet) at all.
+     */
     @Test
-    void thePwaPageIsRevalidatedOnEveryLoad() {
-        for (String page : new String[] {"/app/", "/app/index.html"}) {
-            assertThat(given().get(page).then().statusCode(200).extract().header("Cache-Control"))
-                .as(page).isEqualTo("no-cache");
+    void everyPwaFileIsRevalidatedOnEveryLoad() {
+        for (String file : new String[] {"/app/", "/app/index.html", "/app/src/config.mjs", "/app/sw.js",
+                                         "/app/vendor/leaflet.mjs"}) {
+            assertThat(given().get(file).then().statusCode(200).extract().header("Cache-Control"))
+                .as(file).isEqualTo("no-cache");
         }
-        assertThat(given().get("/app/src/config.mjs").header("Cache-Control")).as("a shell file").isNotEqualTo("no-cache");
+    }
+
+    /** #2197: revalidating an unchanged file costs a 304, not the file. */
+    @Test
+    void anUnchangedPwaFileAnswersNotModified() {
+        String lastModified = given().get("/app/src/config.mjs").then().statusCode(200).extract().header("Last-Modified");
+        assertThat(lastModified).isNotNull();
+        given().header("If-Modified-Since", lastModified).get("/app/src/config.mjs").then().statusCode(304);
     }
 }

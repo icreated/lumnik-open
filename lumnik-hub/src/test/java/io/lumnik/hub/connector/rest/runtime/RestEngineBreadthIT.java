@@ -55,6 +55,10 @@ class RestEngineBreadthIT {
 
     /** Seeds a connector + one endpoint via native SQL (tenant 1 / org 0) and returns the connector id. */
     private UUID seed(String connJson, String path, String epJson) {
+        return seed(connJson, "GET", path, epJson);
+    }
+
+    private UUID seed(String connJson, String method, String path, String epJson) {
         UUID connId = UUID.randomUUID();
         UUID epId = UUID.randomUUID();
         TenantContext.runAsSystem(() -> {
@@ -70,9 +74,10 @@ class RestEngineBreadthIT {
                     .executeUpdate();
                 em.createNativeQuery(
                         "INSERT INTO connector.connector_endpoint"
-                        + "(id, connector_id, tenant_id, org_id, name, path, config)"
-                        + " VALUES (:id, :connId, 1, 0, :name, :path, CAST(:cfg AS jsonb))")
+                        + "(id, connector_id, tenant_id, org_id, name, method, path, config)"
+                        + " VALUES (:id, :connId, 1, 0, :name, :method, :path, CAST(:cfg AS jsonb))")
                     .setParameter("id", epId)
+                    .setParameter("method", method)
                     .setParameter("connId", connId)
                     .setParameter("name", "items-" + epId)
                     .setParameter("path", path)
@@ -147,6 +152,66 @@ class RestEngineBreadthIT {
         assertInstanceOf(RunStatus.Completed.class, s);
         assertEquals(3L, count(table));
         verify(getRequestedFor(urlPathEqualTo(path)).withoutHeader("Authorization"));
+    }
+
+    /** A declared {@code method: POST} is sent as POST, on the first page and the next (#2114). */
+    @Test
+    void declared_post_is_sent_as_post() {
+        String path = "/v1/post-only";
+        String table = "ext.c2_post_" + Math.abs(System.nanoTime());
+        stubFor(any(urlPathEqualTo(path)).atPriority(10).willReturn(notFound()));
+        stubFor(post(urlPathEqualTo(path)).withQueryParam("offset", equalTo("0")).atPriority(1)
+            .willReturn(okJson("{\"total\":3,\"data\":[{\"id\":\"a\",\"name\":\"X\"},{\"id\":\"b\",\"name\":\"Y\"}]}")));
+        stubFor(post(urlPathEqualTo(path)).withQueryParam("offset", equalTo("2")).atPriority(1)
+            .willReturn(okJson("{\"total\":3,\"data\":[{\"id\":\"c\",\"name\":\"Z\"}]}")));
+
+        UUID id = seed(
+            "{\"kind\":\"rest-generic\",\"base_url\":\"http://localhost:" + wm.port()
+                + "\",\"default_rate_limit\":\"100/s\"}",
+            "POST", path,
+            "{\"pagination\":{\"kind\":\"offset\",\"offset_param\":\"offset\",\"limit_param\":\"limit\",\"limit\":2,"
+                + "\"total_path\":\"$.total\",\"response_path\":\"$.data\"},"
+                + "\"incremental\":{\"mode\":\"full\"},"
+                + "\"target\":{\"kind\":\"hybrid\",\"table\":\"" + table + "\",\"unique_key\":\"$.id\","
+                + "\"promote\":[{\"name\":\"name\",\"path\":\"$.name\",\"type\":\"text\"}]}}");
+
+        RunStatus s = TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L)));
+        assertInstanceOf(RunStatus.Completed.class, s);
+        assertEquals(3L, count(table));
+        verify(2, postRequestedFor(urlPathEqualTo(path)));
+    }
+
+    /**
+     * A JSON body, with offset and limit bound into it (#2121): Odoo 19's JSON-2 {@code search_read} reads them from
+     * the body only. The stand-in answers a page only to a body that carries them; anything else is a 400.
+     */
+    @Test
+    void offset_bound_into_a_json_body() {
+        String path = "/json/2/res.partner/search_read";
+        String table = "ext.c2_body_" + Math.abs(System.nanoTime());
+        stubFor(any(urlPathEqualTo(path)).atPriority(10).willReturn(badRequest()));
+        stubFor(post(urlEqualTo(path)).atPriority(1).withHeader("Content-Type", containing("application/json"))
+            .withRequestBody(equalToJson("{\"domain\":[],\"fields\":[\"name\"],\"offset\":0,\"limit\":2}"))
+            .willReturn(okJson("[{\"id\":1,\"name\":\"X\"},{\"id\":2,\"name\":\"Y\"}]")));
+        stubFor(post(urlEqualTo(path)).atPriority(1).withHeader("Content-Type", containing("application/json"))
+            .withRequestBody(equalToJson("{\"domain\":[],\"fields\":[\"name\"],\"offset\":2,\"limit\":2}"))
+            .willReturn(okJson("[{\"id\":3,\"name\":\"Z\"}]")));
+
+        UUID id = seed(
+            "{\"kind\":\"rest-generic\",\"base_url\":\"http://localhost:" + wm.port()
+                + "\",\"default_rate_limit\":\"100/s\"}",
+            "POST", path,
+            "{\"body\":{\"domain\":[],\"fields\":[\"name\"]},"
+                + "\"pagination\":{\"kind\":\"offset\",\"param_binding\":\"body\",\"offset_param\":\"offset\","
+                + "\"limit_param\":\"limit\",\"limit\":2,\"response_path\":\"$\"},"
+                + "\"incremental\":{\"mode\":\"full\"},"
+                + "\"target\":{\"kind\":\"hybrid\",\"table\":\"" + table + "\",\"unique_key\":\"$.id\","
+                + "\"promote\":[{\"name\":\"name\",\"path\":\"$.name\",\"type\":\"text\"}]}}");
+
+        RunStatus s = TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L)));
+        assertInstanceOf(RunStatus.Completed.class, s);
+        assertEquals(3L, count(table));
+        verify(2, postRequestedFor(urlEqualTo(path)));
     }
 
     /** page pagination (has_more) + HTTP Basic auth header. */

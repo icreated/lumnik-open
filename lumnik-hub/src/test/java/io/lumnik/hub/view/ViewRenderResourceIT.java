@@ -78,10 +78,13 @@ class ViewRenderResourceIT {
     }
 
     @Test
-    void renderCarriesTheScopesLastCompletedRunAsDataAsOf() {
-        // P6: the Fiches freshness dial. Same signal as the ask (ScopeFreshness):
-        // the scope's last completed run — absent when none, never fabricated.
-        exec("DELETE FROM connector.connector_run WHERE tenant_id = 1");
+    void renderCarriesTheLastLandedRunOfItsTableAsDataAsOf() {
+        // P6: the Fiches freshness dial. Same signal as the ask (ScopeFreshness): the last
+        // landed run of what wrote the view's table (#2146) — absent when none, never fabricated.
+        // Only this connector's runs: the date reads the table's writers alone, and a tenant-wide delete would take a run
+        // another class's REPLAYED dead letter names (connector_dead_letter_replayed_names_a_run).
+        exec("DELETE FROM connector.connector_run WHERE connector_id = '00000000-0000-0000-0000-00000000b6f2'");
+        exec("DELETE FROM connector.dynamic_table WHERE tenant_id = 1 AND table_name = 't_view_render_demo'");
         exec("DELETE FROM connector.connector WHERE tenant_id = 1 AND name = 'src-vr-asof'");
         exec("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
            + "VALUES ('00000000-0000-0000-0000-00000000b6f2', 1, 'src-vr-asof', 'csv-file', '{}'::jsonb, "
@@ -89,6 +92,8 @@ class ViewRenderResourceIT {
         exec("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at) "
            + "VALUES (1, '00000000-0000-0000-0000-00000000b6f2', 'Completed', 'Incremental', 'test', "
            + "'2026-08-21T05:00:00Z', '2026-08-21T05:04:00Z')");
+        exec("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, connector_id) "
+           + "VALUES (1, 't_view_render_demo', 'connector', 't_view_render_demo', '{}'::jsonb, '00000000-0000-0000-0000-00000000b6f2') ON CONFLICT DO NOTHING");
 
         given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(MANIFEST)
         .when().post("/api/views/render")

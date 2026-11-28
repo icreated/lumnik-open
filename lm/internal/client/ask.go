@@ -20,6 +20,23 @@ type Disputed struct {
 // DisputedSource is one ledger entry — the same shape the record detail carries.
 type DisputedSource = DetailSource
 
+// MetricCitation is a declared metric the answer read (#2150): the compilation its number came from, and the measures
+// the SQL read, each with the hub's unit and definition — never the model's words.
+type MetricCitation struct {
+	Name              string         `json:"name" yaml:"name"`
+	Title             string         `json:"title" yaml:"title"`
+	DefinitionVersion int            `json:"definitionVersion" yaml:"definitionVersion"` // 0: unknown (the hub could not read its words)
+	Disputed          bool           `json:"disputed" yaml:"disputed"`                   // a disputed record may lie behind the number
+	Measures          []CitedMeasure `json:"measures" yaml:"measures"`
+}
+
+// CitedMeasure is one measure read; Unit is nil for a count or a date, as the hub sends it.
+type CitedMeasure struct {
+	Column     string  `json:"column" yaml:"column"`
+	Unit       *string `json:"unit" yaml:"unit"`
+	Definition string  `json:"definition" yaml:"definition"`
+}
+
 // AskResult is the analytic (text-to-SQL) answer: the LLM's plain answer, the
 // SQL that ran, and the result rows flattened to ordered string columns ready
 // for table display and CSV export.
@@ -33,8 +50,8 @@ type AskResult struct {
 	// OtherDoors names, as hub tokens ("lifecycle", "conflicts"), the doors that CAN answer when
 	// this one abstains; usually empty. Rendering a token is each surface's own job — see the
 	// hub's AskResult for why the wire carries tokens and not commands.
-	OtherDoors       []string
-	Disputed         []Disputed
+	OtherDoors        []string
+	Disputed          []Disputed
 	DisputedTruncated bool
 	// Abstained is the hub's structural mark of a refusal (#915) — a withheld or unwritten answer is
 	// one, and still carries its rows. Never recognised by what the answer's words say.
@@ -42,6 +59,8 @@ type AskResult struct {
 	// UnderstoodAs is the question the hub answered when it resolved a follow-up against the previous
 	// one (#1096); "" otherwise.
 	UnderstoodAs string
+	// Metrics are the declared metrics the answer read (#2150); usually empty.
+	Metrics []MetricCitation
 	// records are the rows as the hub typed them, which -o json|yaml prints: Rows is their display form.
 	records []EntityRow
 }
@@ -50,33 +69,35 @@ type AskResult struct {
 // ({answer, sql, rowCount, rows:[{...}]}). A row is an EntityRow, which keeps
 // the column order that unmarshalling into a Go map would discard.
 type analyticWire struct {
-	Answer            string      `json:"answer"`
-	SQL               string      `json:"sql"`
-	RowCount          int         `json:"rowCount"`
-	Rows              []EntityRow `json:"rows"`
-	DataAsOf          string      `json:"dataAsOf"`
-	OtherDoors        []string    `json:"otherDoors"`
-	Disputed          []Disputed  `json:"disputed"`
-	DisputedTruncated bool        `json:"disputedTruncated"`
-	Abstained         bool        `json:"abstained"`
-	UnderstoodAs      string      `json:"understoodAs"`
+	Answer            string           `json:"answer"`
+	SQL               string           `json:"sql"`
+	RowCount          int              `json:"rowCount"`
+	Rows              []EntityRow      `json:"rows"`
+	DataAsOf          string           `json:"dataAsOf"`
+	OtherDoors        []string         `json:"otherDoors"`
+	Disputed          []Disputed       `json:"disputed"`
+	DisputedTruncated bool             `json:"disputedTruncated"`
+	Abstained         bool             `json:"abstained"`
+	UnderstoodAs      string           `json:"understoodAs"`
+	Metrics           []MetricCitation `json:"metrics"`
 }
 
 // askDocument is AskResult as -o json|yaml prints it (#1105): the hub's field names in the hub's order,
 // the rows as the hub typed them with their columns added beside them, and an empty list as [] — never
 // null.
 type askDocument struct {
-	Answer            string      `json:"answer" yaml:"answer"`
-	SQL               string      `json:"sql" yaml:"sql"`
-	RowCount          int         `json:"rowCount" yaml:"rowCount"`
-	Columns           []string    `json:"columns" yaml:"columns"`
-	Rows              []EntityRow `json:"rows" yaml:"rows"`
-	DataAsOf          *string     `json:"dataAsOf" yaml:"dataAsOf"` // null when unknown, as the hub sends it
-	OtherDoors        []string    `json:"otherDoors" yaml:"otherDoors"`
-	Disputed          []Disputed  `json:"disputed" yaml:"disputed"`
-	DisputedTruncated bool        `json:"disputedTruncated" yaml:"disputedTruncated"`
-	Abstained         bool        `json:"abstained" yaml:"abstained"`
-	UnderstoodAs      *string     `json:"understoodAs" yaml:"understoodAs"` // null when no follow-up was resolved
+	Answer            string           `json:"answer" yaml:"answer"`
+	SQL               string           `json:"sql" yaml:"sql"`
+	RowCount          int              `json:"rowCount" yaml:"rowCount"`
+	Columns           []string         `json:"columns" yaml:"columns"`
+	Rows              []EntityRow      `json:"rows" yaml:"rows"`
+	DataAsOf          *string          `json:"dataAsOf" yaml:"dataAsOf"` // null when unknown, as the hub sends it
+	OtherDoors        []string         `json:"otherDoors" yaml:"otherDoors"`
+	Disputed          []Disputed       `json:"disputed" yaml:"disputed"`
+	DisputedTruncated bool             `json:"disputedTruncated" yaml:"disputedTruncated"`
+	Abstained         bool             `json:"abstained" yaml:"abstained"`
+	UnderstoodAs      *string          `json:"understoodAs" yaml:"understoodAs"` // null when no follow-up was resolved
+	Metrics           []MetricCitation `json:"metrics" yaml:"metrics"`
 }
 
 func (r AskResult) document() askDocument {
@@ -85,6 +106,7 @@ func (r AskResult) document() askDocument {
 		Columns: orEmpty(r.Columns), Rows: orEmpty(r.records), DataAsOf: orNil(r.DataAsOf),
 		OtherDoors: orEmpty(r.OtherDoors), Disputed: orEmpty(r.Disputed),
 		DisputedTruncated: r.DisputedTruncated, Abstained: r.Abstained, UnderstoodAs: orNil(r.UnderstoodAs),
+		Metrics: orEmpty(r.Metrics),
 	}
 }
 
@@ -141,6 +163,7 @@ func (c *Client) RagAsk(question, scope, lang, previous string) (*AskResult, err
 		DisputedTruncated: wire.DisputedTruncated,
 		Abstained:         wire.Abstained,
 		UnderstoodAs:      wire.UnderstoodAs,
+		Metrics:           wire.Metrics,
 		records:           wire.Rows,
 	}, nil
 }

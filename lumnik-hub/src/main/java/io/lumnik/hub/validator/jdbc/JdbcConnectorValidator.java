@@ -2,6 +2,7 @@ package io.lumnik.hub.validator.jdbc;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.jdbc.HikariPoolRegistry;
+import io.lumnik.hub.connector.jdbc.JdbcPromote;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
 import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.jdbc.spi.JdbcDialect;
@@ -159,6 +160,11 @@ public class JdbcConnectorValidator implements ConnectorValidator {
         }
 
         validateRename(merged.path("rename"), basePath + ".rename", errs);
+        // A non-list is the ConfigDef's refusal above (Type.LIST), not a second one here.
+        if (merged.path("promote").isArray()) {
+            errs.addAll(JdbcPromote.check(merged.path("promote"), basePath + ".promote"));
+            errs.addAll(JdbcPromote.checkRename(merged.path("promote"), merged.path("rename"), basePath + ".rename"));
+        }
     }
 
     /**

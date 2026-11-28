@@ -292,10 +292,18 @@ func newEntityApplyCmd() *cobra.Command {
 			var result struct {
 				Name string `json:"name"`
 				View string `json:"view"`
+				// the metrics over the entity this apply left invalid, that the caller reads (#2150)
+				MetricsInvalidated []struct {
+					Name   string `json:"name"`
+					Reason string `json:"reason"`
+				} `json:"metricsInvalidated"`
 			}
 			if json.Unmarshal(resp, &result) == nil && result.Name != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "Applied entity %q → %s\n", result.Name, result.View)
 				printPlainWarnings(cmd, resp)
+				for _, m := range result.MetricsInvalidated {
+					fmt.Fprintf(cmd.ErrOrStderr(), "metric %s is now invalid: %s\n", output.Cell(m.Name), output.Cell(m.Reason))
+				}
 				return nil
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), string(resp))

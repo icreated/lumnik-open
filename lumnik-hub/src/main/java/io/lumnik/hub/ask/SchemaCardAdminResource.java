@@ -60,7 +60,9 @@ public class SchemaCardAdminResource {
         String scope = normalized(raw);
         Response refusal = refuseUnlessHeld(scope);
         if (refusal != null) return refusal;
-        return discovery.load(tenant, scope).<Response>map(c -> Response.ok(c).build())
+        // through the store's mapper (#2150): the card served is the card stored
+        return discovery.load(tenant, scope)
+            .<Response>map(c -> Response.ok(SchemaCardStore.json(c), MediaType.APPLICATION_JSON).build())
             .orElseGet(() -> ApiErrors.notFound("No schema card found for scope: " + scope));
     }
 

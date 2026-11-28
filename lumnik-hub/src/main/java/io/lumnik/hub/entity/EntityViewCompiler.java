@@ -10,6 +10,11 @@ import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.metric.MetricViewCompiler;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
+import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.view.ColumnKind;
@@ -25,6 +30,7 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,6 +50,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 @ApplicationScoped
 public class EntityViewCompiler {
@@ -57,6 +64,7 @@ public class EntityViewCompiler {
   @Inject EntityPlanCacheInvalidator planCaches;
   @Inject EntityManifestParser parser;
   @Inject Instance<SchemaCardRefresher> cards;
+  @Inject MetricViewCompiler metrics;
 
   /** Test seams of {@link #reshape} (#1600): after the dependency walk, and after the views are dropped. */
   private volatile ConnectionWork afterWalk = c -> {};
@@ -92,13 +100,45 @@ public class EntityViewCompiler {
    *
    * <p>The row is stamped with its owner ({@link ManifestOwner#of}), and another owner's row is
    * never rewritten: that is {@code NameTaken} (#2050).
+   *
+   * <p>The metrics over the entity follow it in the same transaction (#2150): their views are dropped before the
+   * entity's, which they read, and each is compiled again over the new one, or left invalid with its reason; a metric
+   * never refuses the entity.
+   *
+   * <p><b>Only the view and the rows.</b> It refreshes no schema card and does not register the entity in
+   * {@link EntityRegistry}: the door does both ({@code EntityApplyResource}). A caller that applies through this method
+   * alone, a test above all, leaves Ask and every registry reader blind to the entity until it does them itself
+   * (#2157).
    */
   public ScopeGuardedUpsert apply(EntityManifest m, String yaml, Set<String> callerScopes, long tenant) {
+    return applyReporting(m, yaml, callerScopes, tenant).outcome();
+  }
+
+  /**
+   * What {@link #applyReporting} did: its outcome, and what became of each metric over the entity, in name order (none
+   * when nothing was applied) — for the door's one card refresh ({@code SchemaCardRefresher#afterEntitiesChanged}).
+   */
+  public record ApplyReport(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics) {
+
+    /** The metrics it turned invalid: valid before it, invalid after; one already invalid that stays so is not here. */
+    public List<MetricOutcome.Invalidated> metricsInvalidated() {
+      return metrics.stream().filter(MetricOutcome.Invalidated.class::isInstance).map(MetricOutcome.Invalidated.class::cast)
+          .filter(MetricOutcome.Invalidated::wasValid).toList();
+    }
+  }
+
+  /**
+   * {@link #apply}, saying what became of the metrics over the entity: the door names the ones it turned invalid and
+   * refreshes their cards with the entity's, in one pass. {@link #apply} alone refreshes no card.
+   */
+  public ApplyReport applyReporting(EntityManifest m, String yaml, Set<String> callerScopes, long tenant) {
     Caller caller = new Caller(callerScopes, tenant);
     Long owner = ManifestOwner.of(tenant);
-    ScopeGuardedUpsert outcome;
+    // what the transaction did, and to the metrics over the entity: returned with its commit, never collected aside
+    record Done(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics) {}
+    Done done;
     try {
-      outcome = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
+      done = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
         // #669: a SearchIndex write validated against this definition holds the shared side until its
         // commit; rewriting the definition waits for it, so the re-check after this apply sees it.
         lockDefinitions(c, m);
@@ -121,21 +161,23 @@ public class EntityViewCompiler {
         // Refused before any change: committing the empty transaction only releases the lock. The conflicting row is
         // locked by this transaction, so asking which predicate refused is not raced.
         if (upserted == 0) {
-          return Jdbc.exists(c, "EntityViewCompiler.apply owner", "SELECT 1 FROM connector.entity_manifest "
+          return new Done(Jdbc.exists(c, "EntityViewCompiler.apply owner", "SELECT 1 FROM connector.entity_manifest "
               + "WHERE name = ? AND " + ManifestOwner.OWNED_ELSEWHERE, ps -> {
                 ps.setString(1, m.name().toLowerCase(Locale.ROOT));
                 ManifestOwner.bind(ps, 2, owner);
-              }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope();
+              }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of());
         }
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
+        List<StoredMetric> over = metrics.dropOver(c, m.name());
         for (String sql : buildStatements(m, sources(c, m))) {
           try (Statement st = c.createStatement()) {
             st.execute(sql);
           }
         }
         requirePointsAreNumbers(c, m);
-        return new ScopeGuardedUpsert.Applied();
+        return new Done(new ScopeGuardedUpsert.Applied(), metrics.recompileOver(c, m, over,
+            MetricViewCompiler.Recompilation.SEMANTIC));
       });
     } catch (RuntimeException e) {
       // 42P01 (undefined_table) naming one of the manifest's OWN source tables is the
@@ -151,8 +193,12 @@ public class EntityViewCompiler {
     }
     // Committed, and outside every transaction: plans prepared on the old view go (#1338). Nothing past the commit may
     // roll the apply back or fail it — the recycle is best-effort and never throws.
-    if (outcome instanceof ScopeGuardedUpsert.Applied) planCaches.afterEntityApplied(m.name());
-    return outcome;
+    // The metrics compiled again need none: only readonly and ask read their views, and they keep no plan (#1594).
+    if (done.outcome() instanceof ScopeGuardedUpsert.Applied) {
+      planCaches.afterEntityApplied(m.name());
+      logMetrics(done.metrics(), "entity " + m.name() + " applied");
+    }
+    return new ApplyReport(done.outcome(), done.metrics());
   }
 
   /**
@@ -203,20 +249,37 @@ public class EntityViewCompiler {
    *
    * <p>Only the Entity this tenant would own by applying it ({@link ManifestOwner#of}, #2050), asked by the DELETE itself
    * under the definition lock: false, and nothing dropped, when another owner's holds the name.
+   *
+   * <p>The metrics over it go invalid in the same transaction, "entity deleted", their views dropped first (#2150).
+   *
+   * <p><b>Only the view and the rows.</b> It refreshes no schema card and does not remove the entity from
+   * {@link EntityRegistry}: the door does both ({@code EntityWriteResource}).
    */
   public boolean delete(long tenant, String name, ConnectionWork extra) {
-    return Jdbc.transaction(adminDs, "EntityViewCompiler.delete", c -> {
+    return deleteReporting(tenant, name, extra).isPresent();
+  }
+
+  /**
+   * {@link #delete}, saying what became of the metrics over the entity (all invalid), for the door's one card refresh;
+   * empty when nothing was deleted. {@link #delete} alone refreshes no card.
+   */
+  public Optional<List<MetricOutcome>> deleteReporting(long tenant, String name, ConnectionWork extra) {
+    // the metrics it left invalid, returned with the commit; empty when nothing was deleted
+    Optional<List<MetricOutcome>> deleted = Jdbc.transaction(adminDs, "EntityViewCompiler.delete", c -> {
       EntityDefinitionLock.exclusive(c, name);
       int removed = Jdbc.update(c, "EntityViewCompiler.delete manifest row",
           "DELETE FROM connector.entity_manifest WHERE name = ? AND " + ManifestOwner.OWNED_BY, ps -> {
             ps.setString(1, name.toLowerCase(Locale.ROOT));
             ManifestOwner.bind(ps, 2, ManifestOwner.of(tenant));
           });
-      if (removed == 0) return false;
+      if (removed == 0) return Optional.empty();
+      List<MetricOutcome> invalidated = metrics.invalidateOver(c, metrics.dropOver(c, name), "entity deleted");
       Jdbc.update(c, "EntityViewCompiler.delete drop view", "DROP VIEW IF EXISTS " + viewName(name), ps -> {});
       if (extra != null) extra.run(c);
-      return true;
+      return Optional.of(invalidated);
     });
+    deleted.ifPresent(invalidated -> logMetrics(invalidated, "entity " + name + " deleted"));
+    return deleted;
   }
 
   /** A view the walk found: schema-qualified as the catalog names it, and its depth (1 = it reads the columns). */
@@ -234,34 +297,48 @@ public class EntityViewCompiler {
    *
    * <ol>
    *   <li>Every dependent at any depth is classified first. One whose name is exactly an entity's view, for a stored
-   *       manifest, is the entity's; any other refuses the change, named, before any lock or DDL.</li>
+   *       manifest, is the entity's; one whose name is a metric's view, or a materialised metric's compute view
+   *       (#2156), for a stored metric over one of those entities, is the metric's (#2150); any other refuses the
+   *       change, named, before any lock or DDL.</li>
    *   <li>The entity locks are taken by name, and the manifests read again under them, on this connection: an apply in
    *       progress holds the same lock until its commit, so the committed definition is the one compiled — never this
-   *       instance's cached copy. A manifest gone (a concurrent delete) took its view with it: skipped.</li>
-   *   <li>Views dropped deepest first, {@code ddl}, views compiled again shallowest first — compiled, not re-created
-   *       as they were: a fused column's type follows its sources'.</li>
+   *       instance's cached copy. A manifest gone (a concurrent delete) took its view with it: skipped. Then, entity by
+   *       entity, the lock of every metric over it, in name order, the order every other path keeps.</li>
+   *   <li>The metric views dropped, then the entity views deepest first, {@code ddl}, the entity views compiled again
+   *       shallowest first — compiled, not re-created as they were: a fused column's type follows its sources'. Last,
+   *       each metric over them compiled again, or left invalid with its reason: a metric never refuses the change.</li>
    * </ol>
    *
-   * One {@link Jdbc#transaction(Connection, String, Jdbc.TxFunction)} on {@code c}, the caller's admin connection,
+   * {@code ddl} must be a compatible widening: the metrics over the rebuilt entities keep their definition version
+   * (#2156) and get no new {@code core.metric_definition} row, so a change that could alter how a value reads must take
+   * the apply's (semantic) path, which bumps it.
+   *
+   * <p>One {@link Jdbc#transaction(Connection, String, Jdbc.TxFunction)} on {@code c}, the caller's admin connection,
    * which must be in autocommit. Never a second connection from the pool while the caller holds one — that shape
    * starves the admin pool under concurrent widenings (the reason {@code DynamicTableWriter.createSchema} keeps one
    * connection). A view that appears after the walk makes {@code ddl} fail (0A000): rolled back, and the next run walks
    * again.
    *
-   * @return the entities rebuilt, for {@link #afterRebuilt} — which the caller runs once it has given {@code c} back:
-   *         the cards are read on the admin pool too.
+   * @return what was rebuilt, for {@link #afterRebuilt} — which the caller runs once it has given {@code c} back: the
+   *         cards are read on the admin pool too.
    */
-  public List<EntityManifest> reshape(Connection c, String schema, String table, Collection<String> columns, ConnectionWork ddl) {
+  public Rebuilt reshape(Connection c, String schema, String table, Collection<String> columns, ConnectionWork ddl) {
     return Jdbc.transaction(c, "EntityViewCompiler.reshape", tx -> {
       List<Dependent> walk = dependents(tx, schema, table, columns);
       Map<String, String> stored = storedYaml(tx, walk.stream().map(d -> entityNameFromView(d.view()))
           .filter(Objects::nonNull).toList());
+      Map<String, String> metricEntity = storedMetricEntities(tx, walk.stream()
+          .map(d -> MetricCompiler.metricOfView(d.view())).filter(Objects::nonNull).toList());
       Map<String, Integer> depthByEntity = new TreeMap<>();
       List<Dependent> foreign = new ArrayList<>();
       for (Dependent d : walk) {
         String name = entityNameFromView(d.view());
+        String metric = MetricCompiler.metricOfView(d.view());
+        String overEntity = metric == null ? null : metricEntity.get(metric);
         if (name != null && stored.containsKey(name)) depthByEntity.merge(name, d.depth(), Math::max);
-        else foreign.add(d);
+        // a metric over an entity this change rebuilds; over any other, the hub would never compile it again here, and a
+        // materialized view under its name is never the hub's (its DROP VIEW would fail, 42809, at every run)
+        else if (overEntity == null || !stored.containsKey(overEntity) || d.materialized()) foreign.add(d);
       }
       if (!foreign.isEmpty()) {
         throw new ConfigValidationException(schema + "." + table + ": " + String.join(", ", columns)
@@ -273,6 +350,10 @@ public class EntityViewCompiler {
       afterWalk.run(tx);
       for (String name : depthByEntity.keySet()) EntityDefinitionLock.exclusive(tx, name);
       Map<String, String> locked = storedYaml(tx, depthByEntity.keySet());
+      Map<String, List<StoredMetric>> over = new HashMap<>();
+      // the entities in name order (depthByEntity is sorted), so their metrics' locks follow it too
+      for (String name : depthByEntity.keySet())
+        if (locked.containsKey(name)) over.put(name, metrics.dropOver(tx, name));
       List<String> deepestFirst = depthByEntity.keySet().stream()
           .sorted(Comparator.comparing((String n) -> depthByEntity.get(n)).reversed()).toList();
       for (String name : deepestFirst) {
@@ -293,21 +374,47 @@ public class EntityViewCompiler {
         }
         rebuilt.add(m);
       }
-      return rebuilt;
+      // after every entity view: a metric over an entity built on another's reads the rebuilt one
+      List<MetricOutcome> recompiled = new ArrayList<>();
+      for (EntityManifest m : rebuilt)
+        recompiled.addAll(metrics.recompileOver(tx, m, over.get(m.name().toLowerCase(Locale.ROOT)),
+            MetricViewCompiler.Recompilation.REPRESENTATIONAL));
+      return new Rebuilt(List.copyOf(rebuilt), List.copyOf(recompiled));
     });
   }
 
-  /** After {@link #reshape} committed and its connection is back: plan caches once, the cards, best-effort. */
-  public void afterRebuilt(List<EntityManifest> rebuilt) {
+  /** What {@link #reshape} rebuilt, for {@link #afterRebuilt}: the entities, then what became of the metrics over them. */
+  public record Rebuilt(List<EntityManifest> entities, List<MetricOutcome> metrics) {}
+
+  /**
+   * After each {@link #reshape} committed and its connection is back, best-effort: the plan caches once for the
+   * entities, then the cards. A metric compiled again needs no recycle: only readonly and ask read its view, and they
+   * keep no server-side plan (#1594).
+   */
+  public void afterRebuilt(List<Rebuilt> reshapes) {
+    List<EntityManifest> rebuilt = reshapes.stream().flatMap(r -> r.entities().stream()).toList();
     if (rebuilt.isEmpty()) return;
     planCaches.afterEntitiesRebuilt(rebuilt.stream().map(EntityManifest::name).toList());
-    for (EntityManifest m : rebuilt) {
-      try {
-        cards.get().afterEntityChanged(m.name(), null, m.scopes());
-      } catch (RuntimeException e) {
-        LOG.warnf(e, "entity %s rebuilt around a widening, but its cards could not be refreshed", m.name());
-      }
+    List<MetricOutcome> outcomes = reshapes.stream().flatMap(r -> r.metrics().stream()).toList();
+    logMetrics(outcomes, "a widening rebuilt its entities");
+    // one pass for the entities and the metrics over them: no door follows this system event
+    try {
+      cards.get().afterEntitiesChanged(rebuilt.stream().map(EntityManifest::name).toList(), null,
+          rebuilt.stream().flatMap(m -> m.scopes().stream()).distinct().toList(), outcomes);
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "entities %s rebuilt around a widening, but their cards could not be refreshed",
+          rebuilt.stream().map(EntityManifest::name).toList());
     }
+  }
+
+  /**
+   * What an entity event committed did to its metrics, for the log: a recompiled one says nothing, an invalid one why.
+   * Their cards are refreshed with the entity's, in the one pass after the event (the door's, or {@link #afterRebuilt}).
+   */
+  private static void logMetrics(List<MetricOutcome> outcomes, String cause) {
+    for (MetricOutcome metric : outcomes)
+      if (metric instanceof MetricOutcome.Invalidated i)
+        LOG.infof("%s: metric %s is invalid: %s", cause, i.name(), i.reason());
   }
 
   /**
@@ -355,6 +462,20 @@ public class EntityViewCompiler {
     return out;
   }
 
+  /**
+   * The entity each of {@code names} is over, lower-case as {@link #storedYaml}'s keys, for the stored metrics only;
+   * read on {@code c}, under no lock: the walk's classification.
+   */
+  private static Map<String, String> storedMetricEntities(Connection c, Collection<String> names) {
+    if (names.isEmpty()) return Map.of();
+    Map<String, String> out = new HashMap<>();
+    Jdbc.query(c, "EntityViewCompiler.storedMetricEntities",
+        "SELECT name, lower(entity) FROM core.metric_manifest WHERE name = ANY (?)",
+        ps -> ps.setArray(1, c.createArrayOf("text", names.toArray())),
+        rs -> out.put(rs.getString(1), rs.getString(2)));
+    return out;
+  }
+
   /** Names the lookup's physical columns once each; LIMIT 0 reads nothing but keeps the relation locked to commit. */
   static String preflightSql(EntityManifest.Join j) {
     return preflightSql(j.table(), lookupColumns(j));
@@ -380,6 +501,7 @@ public class EntityViewCompiler {
 
   private void preflight(Connection c, List<String> scopes, Caller caller, EntityManifest.Source s) throws SQLException {
     requireIngested(c, scopes, caller, "source", s.table());
+    refuseRunProvenance(c, "source", s.table(), s.map().keySet());
     Function<String, RuntimeException> missing = dbMessage -> new MissingSourceColumnException(s.table(), dbMessage);
     requireRegistered(c, caller, s.table(), s.map().keySet(), missing);
     probe(c, preflightSql(s), missing);
@@ -387,6 +509,7 @@ public class EntityViewCompiler {
 
   private void preflight(Connection c, List<String> scopes, Caller caller, EntityManifest.Join j) throws SQLException {
     requireIngested(c, scopes, caller, "lookup", j.table());
+    refuseRunProvenance(c, "lookup", j.table(), lookupColumns(j));
     Function<String, RuntimeException> missing = dbMessage -> new MissingLookupColumnException(j.table(), dbMessage);
     requireRegistered(c, caller, j.table(), lookupColumns(j), missing);
     probe(c, preflightSql(j), missing);
@@ -403,6 +526,17 @@ public class EntityViewCompiler {
   /** The columns {@link DynamicTableWriter} adds to its {@code t_*} tables beside the source's: no tenant registers them. */
   private static final Set<String> TABLE_WRITER_COLUMNS = Stream.concat(DynamicTableWriter.SYSTEM_COLUMNS.stream(),
       Stream.of(DynamicTableWriter.SEEN_RUN)).collect(Collectors.toUnmodifiableSet());
+
+  /**
+   * #2164: a REST table's run column is the hub's write provenance, never a column an entity view carries. Asked of
+   * every caller, the hub's own included (it skips {@link #requireRegistered}), and of the table's kind: a {@code t_*}
+   * table may hold a genuine source column of that name.
+   */
+  private static void refuseRunProvenance(Connection c, String role, String table, Collection<String> columns) {
+    if (columns.contains(HybridJsonbSpec.RUN_COLUMN) && DynamicTableRegistry.ownsHybridTable(c, SCHEMA, table)) {
+      throw new RunProvenanceMappedException(role, table);
+    }
+  }
 
   private static void requireRegistered(Connection c, Caller caller, String table, Collection<String> columns,
                                         Function<String, RuntimeException> missingColumn) {
@@ -716,7 +850,7 @@ public class EntityViewCompiler {
 
   public static final String SCHEMA = "connector";
   /** What every entity view's qualified name starts with: {@link #viewName} and {@link #entityNameFromView} agree on it. */
-  public static final String VIEW_PREFIX = SCHEMA + ".v_";
+  public static final String VIEW_PREFIX = SCHEMA + "." + HubRelations.ENTITY_VIEW;
   /** The output aliases of a lookup CTE (#846); EntityManifestParser refuses a joined column named like one. */
   static final String LOOKUP_KEY = "_k";
   static final String LOOKUP_COUNT = "_n";
@@ -735,11 +869,6 @@ public class EntityViewCompiler {
    * directly: it lives in a different package, scoped to the connector dynamic-table writers).
    */
   private static final String GRANT_TAG = "$lumnik_view$";
-
-  /** Quote a SQL string literal (single quotes), for table/column name literals inside the SQL text. */
-  static String quoteLiteral(String s) {
-    return "'" + s.replace("'", "''") + "'";
-  }
 
   /** #1974: each point's columns, as the view just compiled types them; a text one refuses the apply. */
   private static void requirePointsAreNumbers(Connection c, EntityManifest m) {
@@ -784,11 +913,16 @@ public class EntityViewCompiler {
    * tells Ask and views, and what an entity read filters by.
    */
   public static Map<String, String> viewColumnTypes(Connection c, String entityName) {
+    return columnTypesOf(c, viewName(entityName));
+  }
+
+  /** The column types of any relation, {@code qualifiedRelation} written as SQL names it; empty when there is none. */
+  public static Map<String, String> columnTypesOf(Connection c, String qualifiedRelation) {
     Map<String, String> types = new HashMap<>();
     Jdbc.query(c, "EntityViewCompiler.viewColumnTypes", "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod)"
         + " FROM pg_catalog.pg_attribute a WHERE a.attrelid = pg_catalog.to_regclass(?) AND a.attnum > 0"
         + " AND NOT a.attisdropped",
-        ps -> ps.setString(1, viewName(entityName)),
+        ps -> ps.setString(1, qualifiedRelation),
         rs -> new String[] {rs.getString(1), rs.getString(2)})
         .forEach(r -> types.put(r[0], r[1]));
     return types;
@@ -835,13 +969,21 @@ public class EntityViewCompiler {
     String body = m.joins().isEmpty() ? fused : joinedBody(m, fused, sources);
     String create = "CREATE VIEW " + view + " WITH (security_invoker = true) AS " + body;
 
+    List<String> statements = new ArrayList<>(List.of("DROP VIEW IF EXISTS " + view, create));
+    statements.addAll(grantStatements(view, GRANT_TAG));
+    return List.copyOf(statements);
+  }
+
+  /**
+   * The grants of a hub view: {@code SELECT} to the app role, then to the readonly role inside a {@code DO} block
+   * dollar-quoted by {@code tag}, where only the absent role (a plain %test database) is swallowed: no default
+   * privilege covers a failed grant (#2008).
+   */
+  public static List<String> grantStatements(String view, String tag) {
     return List.of(
-        "DROP VIEW IF EXISTS " + view,
-        create,
         "GRANT SELECT ON " + view + " TO " + APP_ROLE,
-        // only the absent role (a plain %test database) is swallowed: no default privilege covers a failed grant (#2008)
-        "DO " + GRANT_TAG + " BEGIN GRANT SELECT ON " + view + " TO " + READONLY_ROLE
-            + "; EXCEPTION WHEN undefined_object THEN NULL; END " + GRANT_TAG);
+        "DO " + tag + " BEGIN GRANT SELECT ON " + view + " TO " + READONLY_ROLE
+            + "; EXCEPTION WHEN undefined_object THEN NULL; END " + tag);
   }
 
   /** #846: wrap the untouched fused view in one LEFT JOIN per lookup. See the design doc §5. */
@@ -888,8 +1030,8 @@ public class EntityViewCompiler {
    *
    * <p>{@code MATERIALIZED} (#871): a plain {@code WITH lk0 AS (...)} is referenced exactly once
    * ({@code joinedBody}'s own {@code LEFT JOIN}), so Postgres 12+ is free to inline it — and a filter
-   * on any OTHER canonical column of {@code fused} (every one of them wrapped in an
-   * {@code array_agg(...)[1]} the planner cannot estimate the selectivity of) always costs that
+   * on any OTHER canonical column of {@code fused} (every one of them an aggregate the planner cannot
+   * estimate the selectivity of) always costs that
    * expression a {@code rows=1} guess. When the planner picks a Nested Loop on that guess, an inlined
    * {@code lk0} is not a relation it can cache across outer rows — it is this CTE's own
    * {@code GroupAggregate} pipeline, re-run once per outer row. Measured: 10.5 s at 10,000 fused rows
@@ -1287,19 +1429,25 @@ public class EntityViewCompiler {
    * when its values do not all fall on one UTC day, and its value is a time before a day. The source's TYPE decides,
    * never a value at midnight: a time at 00:00 is a time. {@code preferred} is the ordinal of the source the column's
    * {@code prefer} names (#1379), null when it names none. {@code compared} is false for a {@code conflicts: false}
-   * column (#1449): same value rule, no ledger.
+   * column (#1449): same value rule, no ledger. {@code holders} has one entry per source, by ordinal: its table when
+   * it maps the column, null when it does not (#2159).
    */
-  record Fusion(String type, List<Integer> timeSources, Integer preferred, boolean compared, String zone) {
+  record Fusion(String type, List<Integer> timeSources, Integer preferred, boolean compared, String zone,
+                List<String> holders) {
 
     /**
-     * The one fusion rule for a non-match column's value: the first non-null across the sources, in source order —
-     * the column's preferred source first (#1379), a time before a day when they mix, so a day never hides the hour beside it. The view and the disputed-rows
-     * probe ({@link #probeRelation}) both render it here.
+     * The one fusion rule for a non-match column's value: the first non-null across the sources, in {@link #ranked}
+     * order — the column's preferred source first (#1379), a time before a day when they mix, so a day never hides the
+     * hour beside it — and within one source its smallest value. The view and the disputed-rows probe
+     * ({@link #probeRelation}) both render it here.
+     *
+     * <p>No ordered aggregate (#2159): one {@code min} per source, which ignores NULL and orders by the column's
+     * collation as {@code ORDER BY} would, then the first that is not NULL.
      */
     String representative(String c) {
       String col = quoteIdent(c);
-      return "(array_agg(" + col + " ORDER BY " + order() + col + ") FILTER (WHERE " + col
-          + " IS NOT NULL))[1]";
+      return ranked().stream().map(o -> "min(" + col + ") FILTER (WHERE _ord = " + o + ")")
+          .collect(Collectors.joining(", ", "COALESCE(", ")"));
     }
 
     /**
@@ -1307,30 +1455,55 @@ public class EntityViewCompiler {
      * above). A typed column (#1325) disagrees by value — the same instant from a date and a timestamp is one
      * value — and its ledger still says each value as text, the form {@code DisputedRows} compares. Beside a day,
      * a time disagrees only on another day (#1327).
+     *
+     * <p>Since #2159: two distinct values exist exactly when the smallest differs from the largest, so the test is
+     * {@code min <> max}. Each source accumulates its values in an array of its own, whose order is not read; only a key that
+     * disagrees unnests them, its source and rank written beside them, and sorts them by rank then value — the
+     * order of the value shown, so the ledger's first entry is that value. No two arrays are paired by position.
+     *
+     * <p>{@code ORDER BY _ord}, a no-op inside one source, keeps a read of {@code _conflicts} grouped sorted, never hashed
+     * (#2176): parallel, where a filter the planner misestimates made a serial hash look cheaper. Only a column two
+     * sources hold carries it: an Entity of one source, read serially, groups faster by hashing. That PostgreSQL never
+     * hashes an ordered aggregate is its implementation, not its documentation: {@code EntityFusionGroupingPlanIT} fails
+     * the day it does.
      */
     String ledger(String c) {
       if (!compared) return "NULL::jsonb";   // #1449, stripped from _conflicts
       String col = quoteIdent(c);
-      String value = type != null ? col + "::text" : col;
-      String disagree = timeSources == null ? "count(DISTINCT " + col + ") > 1"
-          : "count(DISTINCT " + col + ") FILTER (WHERE _ord IN (" + ordinals() + ")) > 1"
-              + " OR count(DISTINCT (" + col + " AT TIME ZONE " + quoteLiteral(zone) + ")::date) > 1";
-      return "CASE WHEN " + disagree + " THEN jsonb_agg(jsonb_build_object('src', _src, 'value', "
-          + value + ") ORDER BY " + order() + col + ") FILTER (WHERE " + col + " IS NOT NULL) END";
+      String disagree = timeSources == null ? differ(col, "")
+          : differ(col, " FILTER (WHERE _ord IN (" + ordinals() + "))")
+              + " OR " + differ("(" + col + " AT TIME ZONE " + quoteLiteral(zone) + ")::date", "");
+      List<Integer> ranked = ranked();
+      String order = ranked.size() > 1 ? " ORDER BY _ord" : "";
+      List<String> entries = new ArrayList<>();
+      for (int o : ranked) {
+        entries.add("SELECT " + quoteLiteral(holders.get(o)) + "::text AS s, " + (entries.size() + 1) + " AS r, unnest(array_agg("
+            + col + order + ") FILTER (WHERE _ord = " + o + " AND " + col + " IS NOT NULL)) AS v");
+      }
+      return "CASE WHEN " + disagree + " THEN (SELECT jsonb_agg(jsonb_build_object('src', s, 'value', "
+          + (type != null ? "v::text" : "v") + ") ORDER BY r, v) FROM (" + String.join(" UNION ALL ", entries) + ") t) END";
     }
 
-    /**
-     * The one order of a column's values, for the value shown and the ledger alike — so the ledger's first entry is
-     * the value shown: a time before a day when they mix (#1327), then the column's preferred source (#1379), then
-     * source order.
-     */
-    private String order() {
-      return (timeSources == null ? "" : "_ord NOT IN (" + ordinals() + "), ")
-          + (preferred == null ? "" : "_ord <> " + preferred + ", ") + "_ord, ";
+    private static String differ(String value, String filter) {
+      return "min(" + value + ")" + filter + " <> max(" + value + ")" + filter;
     }
 
     private String ordinals() {
       return timeSources.stream().map(String::valueOf).collect(Collectors.joining(", "));
+    }
+
+    /**
+     * The ordinals of the sources that map the column, in the order the fusion reads them. The terms are, in order,
+     * those of the {@code ORDER BY} the rule had before #2159 — {@code [_ord NOT IN (<time sources>), ][_ord <>
+     * <preferred>, ]_ord} — each {@code false} first as a boolean sorts: a time before a day, the preferred source,
+     * then the ordinal. {@code EntityFusionRankIT} holds it to PostgreSQL's own sort of that clause.
+     */
+    List<Integer> ranked() {
+      return IntStream.range(0, holders.size()).filter(o -> holders.get(o) != null).boxed()
+          .sorted(Comparator.<Integer, Boolean>comparing(o -> timeSources != null && !timeSources.contains(o))
+              .thenComparing(o -> preferred != null && !o.equals(preferred))
+              .thenComparingInt(o -> o))
+          .toList();
     }
   }
 
@@ -1341,16 +1514,18 @@ public class EntityViewCompiler {
     Integer preferred = meta == null || meta.prefer() == null ? null
         : m.sources().stream().map(EntityManifest.Source::table).toList().indexOf(meta.prefer());
     boolean compared = meta == null || meta.conflicts() == null || meta.conflicts();
-    if (!"timestamptz".equals(type)) return new Fusion(type, null, preferred, compared, m.sqlZone());
+    List<String> holders = new ArrayList<>();
     List<Integer> times = new ArrayList<>();
     boolean anyDay = false;
     for (int i = 0; i < m.sources().size(); i++) {
       EntityManifest.Source s = m.sources().get(i);
       String phys = validatedCanonToSrc(m, s).get(canon);
+      holders.add(phys == null ? null : s.table());
       if (phys == null) continue;
       if ("date".equals(sources.typeOf(s.table(), phys))) anyDay = true;
       else times.add(i);
     }
-    return new Fusion(type, anyDay ? List.copyOf(times) : null, preferred, compared, m.sqlZone());
+    List<Integer> timeSources = "timestamptz".equals(type) && anyDay ? List.copyOf(times) : null;
+    return new Fusion(type, timeSources, preferred, compared, m.sqlZone(), Collections.unmodifiableList(holders));
   }
 }

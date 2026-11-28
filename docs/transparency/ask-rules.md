@@ -137,6 +137,15 @@ reason over.
 **Do next:** if the value is legitimate, add it to the entity manifest's declared values and
 re-apply; if it was a typo, re-ask with a declared value.
 
+A metric's class column (an `across` cut's label) has its labels as its domain. A label it does
+not have, a lower-case `a` for `A` for instance, is refused the same way, and the refusal says
+where labels live:
+
+> I won't run this: '`<value>`' is not a label of `<column>` (known: …). A metric's labels are declared in its across.
+
+**Do next:** re-ask with a label the refusal lists; to have other classes, change the
+metric's `across` labels and re-apply the metric. An entity manifest does not hold them.
+
 ### 7. Zero-row honesty — never a confident negative
 
 **Trigger:** the query ran fine and returned 0 rows.
@@ -300,6 +309,44 @@ A question pins a value in one of two ways; the SQL under the answer shows which
   text column.
 
 A count that looks too high on a named value: check the SQL for `=` (a name) or `ILIKE` (a search).
+
+## Asking which groups do not balance
+
+A question can filter on a total. The hub then asks for one total per group, compared in `HAVING`.
+
+| You ask | The SQL |
+|---|---|
+| *« Quelles écritures ne sont pas équilibrées ? »* | `GROUP BY "entry" HAVING SUM("debit") <> SUM("credit")` |
+| *« … un total des débits différent du total des crédits ? »* | the same |
+| *"Which customers have a total amount greater than 1000?"* | `GROUP BY` the customer, `HAVING SUM(…) > 1000` |
+| *« Quel est le total des débits des lignes dont le débit est supérieur à 200 ? »* | one sum, the lines filtered in `WHERE` |
+
+- The wording says so: *pas équilibré*, *do not balance*, *unbalanced*, or a *total* / *somme* / *sum* beside a
+  comparison (*différent*, *supérieur*, *non nul*, *greater than*).
+- A comparison alone (*« un débit différent du crédit »*) compares the values of one line.
+- *« Quelles écritures sont déséquilibrées ? »* still abstains. Ask *« … ne sont pas équilibrées ? »* instead.
+- The answer may be withheld when the model writes a difference the rows do not hold. The rows and the SQL stay:
+  they are the answer.
+- Two columns of one name both show: the second is `sum_2`, the third `sum_3`. A name the query already returns is
+  skipped.
+
+## Asking which rows name something that does not exist
+
+A row can name a row of another list that the list does not hold: an order naming a deleted customer, a stop time
+naming a removed stop. Ask for it in plain words. The hub keeps the rows whose reference is missing from the other list.
+
+| You ask | The SQL |
+|---|---|
+| *« Quels horaires citent un arrêt qui n'existe pas ? »* | `… FROM "connector"."v_horaire" r WHERE r."stop_id" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "connector"."v_arret" x WHERE x."stop_id" = r."stop_id")` |
+| *« … un identifiant d'arrêt absent de la liste des arrêts ? »* | the same |
+| *"Which stop times name a stop that does not exist?"* | the same |
+| *« Quels arrêts ne sont desservis par aucun horaire ? »* | the reverse: the stops no stop time names |
+
+- The wording says so: *n'existe pas*, *inexistant*, *introuvable*, *absent de la liste*, *pas dans la liste*,
+  *orphelin*, an *identifiant inconnu*, *does not exist*, an *unknown id*, *orphan*.
+- *« statut inconnu »*, *« code postal inconnu »* are values, not missing rows: they read no such rule.
+- Both lists must be in the scope. A scope of one table abstains: there is nothing to check the reference against.
+- A row with no reference at all is not counted: it names nothing.
 
 ## Asking about a date
 

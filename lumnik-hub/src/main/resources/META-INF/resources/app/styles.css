@@ -345,3 +345,22 @@ button.more {
 .map-note { font-size: 13px; color: var(--lumen); padding: 2px 4px 8px; }
 .map-unplaced { all: unset; cursor: pointer; display: block; margin: 8px 4px; font-size: 13px; color: var(--accent); }
 .map-unplaced:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- Metrics (#2191): a distribution, one class at a time ---- */
+.card.invalid { opacity: .55; }
+.metric-head { margin: 4px 2px 10px; }
+.metric-head .title { font-size: 17px; font-weight: 650; }
+/* the sentence reads as words: not the card's monospace .sub */
+.metric-head .sub, .metric-class .sub { color: var(--dim); font-size: 13px; font-family: inherit; }
+.metric-class.on { border-color: var(--accent); }
+.metric-class .top { align-items: baseline; }
+.metric-label { font-weight: 700; font-size: 20px; color: var(--lumen); min-width: 28px; }
+.metric-bar { height: 6px; border-radius: 3px; background: var(--edge); margin-top: 6px; position: relative; overflow: hidden; }
+.metric-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+.metric-bar.groups i { background: var(--accent); }
+.metric-bar.value i { background: var(--lumen); }
+.metric-groups { margin-top: 8px; border-top: 1px solid var(--edge); padding-top: 6px; cursor: default; }
+.metric-group { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 13px;
+  font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+/* #2195: the values wrap whole (each held by no-break spaces), a value wider than the card still breaks */
+.metric-values { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; margin-left: auto; }

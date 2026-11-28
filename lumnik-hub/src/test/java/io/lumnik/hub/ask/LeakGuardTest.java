@@ -67,6 +67,14 @@ class LeakGuardTest {
     assertThat(v.get().table()).isEqualTo("core.entity_identity");
   }
 
+  /** #2156: lumnik_readonly reads core.metric_point, but a card that does not declare it never does. */
+  @Test
+  void refuses_core_metric_point_the_card_does_not_declare() {
+    var v = guard.check("SELECT group_key, measures FROM core.metric_point", card());
+    assertThat(v).isPresent();
+    assertThat(v.get().table()).isEqualTo("core.metric_point");
+  }
+
   /** #2087: a card of ext tables only still refuses another scope's entity view. */
   @Test
   void a_card_of_ext_tables_only_refuses_a_connector_view() {

@@ -1,5 +1,6 @@
 package io.lumnik.hub.ask;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -278,6 +279,52 @@ final class AskSentences {
                 + "). If it should exist, add it to the entity manifest.",
             "Je n'exécuterai pas cette requête : « " + column + " » n'est pas une colonne déclarée de ce périmètre "
                 + "(connues : " + known + "). Si elle devrait exister, ajoutez-la au manifeste de l'entité.");
+    }
+
+    /**
+     * #2156: a materialised metric read with no current generation for the tenant. {@code since}: when its build was
+     * asked for, null when none is pending yet (never invented).
+     */
+    static String metricComputing(String lang, String title, Instant since) {
+        String at = since == null ? null : since.toString();
+        return pick(lang,
+            "The metric '" + title + "' is being computed" + (at == null ? "" : " since " + at)
+                + "; ask again in a moment.",
+            "L'indicateur « " + title + " » est en cours de calcul" + (at == null ? "" : " depuis " + at)
+                + " ; reposez la question dans un instant.");
+    }
+
+    /** #2150: a count of a metric that is one row — see {@link ReaggregationGuard}. */
+    static String metricAlreadyAggregated(String lang, String title, List<String> measures) {
+        String asked = listed(lang, measures);
+        return pick(lang,
+            "I won't run this: '" + title + "' is a declared metric that already holds its figures in one row: "
+                + "counting that row does not count the records. Ask for its value instead: " + asked + ".",
+            "Je n'exécuterai pas cette requête : « " + title + " » est un indicateur déclaré qui porte déjà ses chiffres "
+                + "sur une seule ligne : compter cette ligne ne compte pas les enregistrements. Demandez plutôt sa valeur : "
+                + asked + ".");
+    }
+
+    /** #2186: a per-group sum compared for a question that may compare the rows it adds up. */
+    static String totalForRows(String lang, String metric, String measure, String column, String rows) {
+        return pick(lang,
+            "I won't run this: it compares '" + measure + "' of '" + metric + "', the sum of " + column
+                + " per group, and I cannot tell whether the question is about each row of " + rows
+                + " or about that total. For each row, ask about its " + column + "; for the total, add \"in total\".",
+            "Je n'exécuterai pas cette requête : elle compare « " + measure + " » de « " + metric + " », la somme de "
+                + column + " par groupe, et je ne sais pas si la question porte sur chaque ligne de " + rows
+                + " ou sur ce total. Pour chaque ligne, demandez son " + column + " ; pour le total, ajoutez « au total ».");
+    }
+
+    /** #2204: a class's labels are the metric's own, declared in its across, never in an entity manifest. */
+    static String outOfDomainLabel(String lang, String column, String value, List<String> allowed) {
+        String quoted = value.replace("'", "''");
+        String known = String.join(", ", allowed);
+        return pick(lang,
+            "I won't run this: '" + quoted + "' is not a label of " + column + " (known: " + known
+                + "). A metric's labels are declared in its across.",
+            "Je n'exécuterai pas cette requête : « " + quoted + " » n'est pas un label de " + column
+                + " (connus : " + known + "). Les labels d'une métrique se déclarent dans son across.");
     }
 
     static String outOfDomainValue(String lang, String column, String value, List<String> allowed) {

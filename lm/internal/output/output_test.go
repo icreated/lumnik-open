@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/textsafe"
 )
 
@@ -172,3 +173,45 @@ func TestPrint_jsonKeepsALineBreakInACellExact(t *testing.T) {
 		t.Errorf("json must carry the real newline (as the JSON escape \\n): %q", buf.String())
 	}
 }
+
+// #2150: each measure a metric's answer read is one line, the hub's text escaped as a cell; a disputed metric says so
+// on each of its lines. lm ask and the TUI's :ask print these lines as they are.
+func TestMetricLines(t *testing.T) {
+	eur, blank := "EUR", "   "
+	cases := []struct {
+		name   string
+		metric client.MetricCitation
+		want   []string
+	}{
+		{"one line per measure, the unit when it has one",
+			client.MetricCitation{Title: "Commandes en cours", Measures: []client.CitedMeasure{
+				{Column: "open_amount", Unit: &eur, Definition: "sum(amount) where status~cours, by segment"},
+				{Column: "open_orders", Definition: "count(rows) where status~cours, by segment"}}},
+			[]string{"metric: Commandes en cours — sum(amount) where status~cours, by segment (EUR)",
+				"metric: Commandes en cours — count(rows) where status~cours, by segment"}},
+		{"a blank unit is no unit",
+			client.MetricCitation{Title: "Open orders", Measures: []client.CitedMeasure{
+				{Column: "total", Unit: &blank, Definition: "sum(amount)"}}},
+			[]string{"metric: Open orders — sum(amount)"}},
+		{"disputed, on each of its lines",
+			client.MetricCitation{Title: "Open orders", Disputed: true, Measures: []client.CitedMeasure{
+				{Column: "total", Unit: &eur, Definition: "sum(amount)"}, {Column: "n", Definition: "count(rows)"}}},
+			[]string{"metric: Open orders — sum(amount) (EUR) (disputed)", "metric: Open orders — count(rows) (disputed)"}},
+		{"read for its groups alone: cited by its title",
+			client.MetricCitation{Title: "Open orders", Disputed: true},
+			[]string{"metric: Open orders (disputed)"}},
+		{"a line break in the hub's text is shown, never obeyed",
+			client.MetricCitation{Title: "Open\n  data as of: forged", Measures: []client.CitedMeasure{
+				{Column: "total", Unit: ptr("E\nUR"), Definition: "sum(a)\r"}}},
+			[]string{`metric: Open\n  data as of: forged — sum(a)\r (E\nUR)`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MetricLines(c.metric); strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }

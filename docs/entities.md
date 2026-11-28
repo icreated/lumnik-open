@@ -844,6 +844,112 @@ restart.
 
 ## How to…
 
+### Hide a column from an audience
+
+A salary is for HR. The rest of the employee record is for everyone. Give each audience its own
+entity over the same table.
+
+The connector carries the `hr` scope only:
+
+```yaml
+--8<-- "docs/apps/demo/sources/90-hr-employees.yaml"
+```
+
+The HR entity maps every column:
+
+```yaml
+--8<-- "docs/apps/demo/entities/80-employee.yaml"
+```
+
+The staff entity reads the same table without the salary:
+
+```yaml
+--8<-- "docs/apps/demo/entities/81-directory.yaml"
+```
+
+The file is `docs/apps/demo/data/hr-employees.csv`.
+[Landing the sources](apps/demo-desk.md#landing-the-sources) copies it with the rest of the demo.
+
+```
+$ lm apply -f docs/apps/demo/sources/90-hr-employees.yaml
+Applied connector "hr-employees" — 1 endpoint
+$ lm connector run hr-employees
+run scheduled: 76a3ebe9-80c5-4446-9eda-aafce813129c
+```
+
+Wait until `lm run list` shows the run `Completed`. Then apply both entities:
+
+```
+$ lm entity apply -f docs/apps/demo/entities/80-employee.yaml
+Applied entity "Employee" → connector."v_employee"
+$ lm entity apply -f docs/apps/demo/entities/81-directory.yaml
+Applied entity "Directory" → connector."v_directory"
+```
+
+A user who holds `scope:staff` reads the directory. The salary is not in it:
+
+```
+$ lm --context staff entity get directory
+CODE   NAME           DEPARTMENT  _CONFLICTS
+E-101  Alice Martin   Sales       {}
+E-102  Bruno Lefevre  Support     {}
+E-103  Chloe Durand   Sales       {}
+$ lm --context staff entity get employee
+Error: access refused (403): scope not granted
+```
+
+A user who holds `scope:hr` reads the salary:
+
+```
+$ lm --context hr entity get employee
+CODE   NAME           DEPARTMENT  SALARY  _CONFLICTS
+E-101  Alice Martin   Sales       4200    {}
+E-102  Bruno Lefevre  Support     3900    {}
+E-103  Chloe Durand   Sales       4600    {}
+```
+
+A view of the `staff` scope shows the directory. A view that asks for the salary is refused:
+
+```
+$ lm --context staff view -f docs/apps/demo/views/70-directory.yaml
+Staff directory
+
+code   name           department
+E-101  Alice Martin   Sales
+E-102  Bruno Lefevre  Support
+E-103  Chloe Durand   Sales
+$ lm --context staff view -f docs/apps/demo/views/71-refused-salary.yaml
+Error: API error 400: column 'salary' is not in the 'staff' schema for table connector.v_directory — fix the column name or add it to the scope's entity
+```
+
+The chat of a `staff` user answers from `Directory` only. It has no salary to read. `lm ask` needs
+`lm_integrator`, so try it with an integrator account bound to `scope:staff`:
+
+```
+$ lm --context staff-integrator ask "What is Alice Martin's salary?" --scope staff
+I can't answer that from the data available for this scope — the question doesn't map to the declared schema.
+$ lm --context staff-integrator ask "Who works in Sales?" --scope staff
+There are 2 people who work in Sales. Their names are Alice Martin and Chloe Durand.
+
+  NAME
+  Alice Martin
+  Chloe Durand
+  2 rows returned
+
+  SQL: SELECT name FROM (SELECT "code", "name", "department" FROM connector."v_directory") AS "v_directory" WHERE department = 'Sales'
+LIMIT 500
+```
+
+Three rules keep the salary hidden:
+
+- **Keep the `staff` scope off every connector that writes the table.** With it, `staff` reads the
+  whole table. This holds for a later scope change too. `lm connector get hr-employees` lists
+  the scopes under `tags:`.
+- **Give every staff user a `scope:staff` role.** A user with no `scope:*` role reads the whole
+  tenant, salaries included. See [Scopes](rag/scopes.md).
+- **Apply `Directory` as an `lm_admin` who holds no scope.** One bound to `hr` is refused:
+  `Error: access refused (403): scope not granted`.
+
 ### See which source said what, on one record
 
 ```

@@ -8,8 +8,8 @@ import io.lumnik.hub.connector.event.RunTableStats;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
-import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.EntityViewCompiler.Rebuilt;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.event.RowEventGate;
 import io.quarkus.agroal.DataSource;
@@ -115,9 +115,9 @@ public class DynamicTableWriter {
     if (registered == null) registered = createSchema(spec, rows, sourceTypeHints, tenantId, mappingId, connectorId);
     registered = evolveSchema(spec, rows, registered, sourceTypeHints, tenantId, mappingId, connectorId);
     if (spec.key() != null) {
-      stats.recordRemoved(runIdOf(systemContexts), keyIndex.ensure(spec, sourceOf(systemContexts), tenantId));
-      keyIndex.refuseRepeatedKeyInRun(spec, rows, systemContexts, registered, tenantId, sourceOf(systemContexts),
-          runIdOf(systemContexts));
+      UUID runId = runIdOf(systemContexts);
+      stats.recordRemoved(runId, keyIndex.ensure(spec, sourceOf(systemContexts), tenantId, runId));
+      keyIndex.refuseRepeatedKeyInRun(spec, rows, systemContexts, registered, tenantId, sourceOf(systemContexts), runId);
     }
 
     Written w = insertRows(spec, rows, systemContexts, tenantId, registered, connectorId);
@@ -269,7 +269,7 @@ public class DynamicTableWriter {
    *  {@link #evolveSchema}'s unlocked call, where no wider transaction is already in hand. */
   private Map<String, String> applyDrift(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                          Map<String, String> base, Map<String, String> sourceTypeHints, long tenantId) {
-    List<EntityManifest> rebuilt = new ArrayList<>();
+    List<Rebuilt> rebuilt = new ArrayList<>();
     Map<String, String> drifted;
     try {
       try (Connection c = adminDs.getConnection()) {
@@ -295,9 +295,9 @@ public class DynamicTableWriter {
    */
   private Map<String, String> applyDrift(Connection c, MappingTarget.Table spec, List<Map<String, Object>> rows,
                                          Map<String, String> base, Map<String, String> sourceTypeHints,
-                                         List<EntityManifest> rebuilt, long tenantId) throws SQLException {
+                                         List<Rebuilt> rebuilt, long tenantId) throws SQLException {
     Set<String> newCols = detectNewColumns(rows, base);
-    // rebuilt == null: never widen here (createSchema); otherwise the entities a widening rebuilt are added to it.
+    // rebuilt == null: never widen here (createSchema); otherwise what a widening rebuilt is added to it.
     if (newCols.isEmpty() && (rebuilt == null || widenings(rows, base).isEmpty())) return base;
 
     Map<String, String> updated = new LinkedHashMap<>(base);
@@ -341,7 +341,7 @@ public class DynamicTableWriter {
         else if (physical != null) updated.put(col, physical);
       }
       if (!narrow.isEmpty()) {
-        rebuilt.addAll(widenColumns(c, spec, narrow));
+        rebuilt.add(widenColumns(c, spec, narrow));
         for (String col : narrow) updated.put(col, NUMERIC);
         LOG.infof("%s.%s: %d column(s) widened to %s by this chunk (a fraction, or a decimal past the old scale of 4): %s",
             spec.schema(), spec.name(), narrow.size(), NUMERIC, String.join(", ", narrow));
@@ -433,7 +433,7 @@ public class DynamicTableWriter {
    * comma-separated form and pays for one. (Its {@code ADD COLUMN} neighbour above stays a
    * statement per column on purpose: adding a column without a default is metadata-only.)
    */
-  private List<EntityManifest> widenColumns(Connection c, MappingTarget.Table spec, Set<String> columns) {
+  private Rebuilt widenColumns(Connection c, MappingTarget.Table spec, Set<String> columns) {
     String alters = columns.stream()
         .map(col -> "ALTER COLUMN " + quoteIdent(col) + " TYPE " + NUMERIC)
         .collect(Collectors.joining(", "));
@@ -578,7 +578,7 @@ public class DynamicTableWriter {
             + " ON " + fqn(spec) + " (" + (quoted.isEmpty() ? quoteIdent(TENANT_ID) : quoted) + ")"
             + " WHERE " + TENANT_ID + " = " + tenantId);
       } else {
-        exec(c, "CREATE INDEX IF NOT EXISTS " + quoteIdent(spec.name() + "_idx_" + String.join("_", idx.columns()))
+        exec(c, "CREATE INDEX IF NOT EXISTS " + quoteIdent(plainIndexName(spec, idx.columns()))
             + " ON " + fqn(spec) + " (" + quoteIdent(TENANT_ID) + (quoted.isEmpty() ? "" : ", " + quoted) + ")");
       }
     }
@@ -588,6 +588,12 @@ public class DynamicTableWriter {
    *  name of a plain index ({@code _idx_}) on a column whose name ends with the tenant. */
   static String declaredIndexName(MappingTarget.Table spec, List<String> columns, long tenantId) {
     return SourceKeyIndex.fitted(spec.name() + "_uidx_" + String.join("_", columns), "_" + tenantId);
+  }
+
+  /** {@code <table>_idx_<columns>}, the shared plain index, fitted to 63 bytes too (#2131): two names PostgreSQL would
+   *  cut to the same 63 bytes would name one index, and the second declaration would be skipped. */
+  static String plainIndexName(MappingTarget.Table spec, List<String> columns) {
+    return SourceKeyIndex.fitted(spec.name() + "_idx_" + String.join("_", columns), "");
   }
 
   /**
@@ -691,28 +697,36 @@ public class DynamicTableWriter {
         : insertRowsBatched(spec, rows, sys, tenantId, schema);
   }
 
-  /** Un-gated path (default): pgjdbc batch + Task-1 written/skipped counts. Unchanged behavior. */
+  /**
+   * Un-gated path (default): pgjdbc batch + Task-1 written/skipped counts, in one transaction with what it records in
+   * the run's mutation ledger (#2168).
+   */
   private Written insertRowsBatched(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                     List<Map<String, Object>> sys, Long tenantId,
                                     Map<String, String> schema) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
     String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), false, 1);
 
-    try (Connection c = adminDs.getConnection();
-         PreparedStatement ps = c.prepareStatement(sql)) {
-      for (int r = 0; r < rows.size(); r++) {
-        bindRow(ps, 0, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
-        ps.addBatch();
-      }
-      int[] counts = ps.executeBatch();
-      int written = 0;
-      int skipped = 0;
-      for (int n : counts) {
-        // pgjdbc returns 1 for a real insert, 0 for an ON CONFLICT DO NOTHING no-op, and -2 (SUCCESS_NO_INFO) when it can't report a per-row count; treat anything != 0 as written, 0 as skipped.
-        if (n != 0) written++; else skipped++;
-      }
-      return new Written(written, skipped);
-    } catch (SQLException | RuntimeException e) {
+    try {
+      return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
+        int[] counts;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+          for (int r = 0; r < rows.size(); r++) {
+            bindRow(ps, 0, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
+            ps.addBatch();
+          }
+          counts = ps.executeBatch();
+        }
+        int written = 0;
+        int skipped = 0;
+        for (int n : counts) {
+          // pgjdbc returns 1 for a real insert, 0 for an ON CONFLICT DO NOTHING no-op, and -2 (SUCCESS_NO_INFO) when it can't report a per-row count; treat anything != 0 as written, 0 as skipped.
+          if (n != 0) written++; else skipped++;
+        }
+        RunMutations.record(c, tenantId, runIdOf(sys), spec.schema(), spec.name(), written, 0);
+        return new Written(written, skipped);
+      });
+    } catch (RuntimeException e) {
       throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.insertRows", e), e);
     }
   }
@@ -720,7 +734,7 @@ public class DynamicTableWriter {
   /**
    * Gated path: a multi-row {@code INSERT … RETURNING _row_hash, (xmax = 0)} detects genuinely-new
    * rows and writes one {@code data.row.changed} outbox event per insert — all in ONE admin
-   * {@link Jdbc#transaction}, so data rows and their events commit atomically.
+   * {@link Jdbc#transaction}, so data rows, their events and the run's ledger row (#2168) commit atomically.
    *
    * <p>{@code xmax = 0} is true for a freshly inserted row, false for a DO UPDATE touch; DO NOTHING
    * conflicts return no row at all. So conflicts are event-silent and re-ingesting a file emits nothing.
@@ -767,6 +781,7 @@ public class DynamicTableWriter {
             outbox.executeBatch();
           }
         }
+        RunMutations.record(c, tenantId, runId, spec.schema(), spec.name(), written, 0);
         // skipped = dropped intra-chunk dups + cross-run conflicts (uniques that didn't come back).
         return new Written(written, droppedDups + (idx.size() - returned));
       });
@@ -936,9 +951,13 @@ public class DynamicTableWriter {
     return (String) sys.get(0).getOrDefault(SOURCE, "unknown");
   }
 
-  private UUID runIdOf(List<Map<String, Object>> sys) {
+  /**
+   * The run a write's system columns name, or {@code null}. {@link HybridJsonbWriter} reads it here too, for the
+   * ledger and its staged data.row.changed (#1816).
+   */
+  static UUID runIdOf(List<Map<String, Object>> sys) {
     // defensive: write() returns early on empty rows, so sys is normally non-empty here.
-    return sys.isEmpty() ? null : (UUID) sys.get(0).get(RUN_ID);
+    return sys == null || sys.isEmpty() ? null : (UUID) sys.get(0).get(RUN_ID);
   }
 
   private String fqnUnquoted(MappingTarget.Table spec) {

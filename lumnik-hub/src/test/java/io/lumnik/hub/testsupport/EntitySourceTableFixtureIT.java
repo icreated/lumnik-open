@@ -65,6 +65,20 @@ class EntitySourceTableFixtureIT {
         }
     }
 
+    /** A plain name is a text column; {@code "name type"} names its type. */
+    @Test
+    void aColumnIsTextUnlessItNamesItsType() throws Exception {
+        EntitySourceTableFixture.create(adminDs, TABLE, VIEW, "cust_id", "amount numeric", "at timestamp with time zone");
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT string_agg(attname || ' ' || format_type(atttypid, atttypmod), ', ' "
+                 + "ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'connector." + TABLE + "'::regclass "
+                 + "AND attnum > 0 AND NOT attisdropped")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1))
+                .isEqualTo("tenant_id bigint, cust_id text, amount numeric, at timestamp with time zone");
+        }
+    }
+
     @Test
     void theLockBoundDoesNotOutliveTheSetupOnThePooledConnection() throws Exception {
         EntitySourceTableFixture.create(adminDs, TABLE, VIEW, "cust_id");

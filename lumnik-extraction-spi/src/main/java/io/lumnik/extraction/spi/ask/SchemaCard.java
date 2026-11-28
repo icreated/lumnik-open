@@ -1,6 +1,7 @@
 package io.lumnik.extraction.spi.ask;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Persisted, per-scope schema enriched with business labels: the level-1 registry card
@@ -30,11 +31,38 @@ public record SchemaCard(String scope, List<Table> tables) {
     /**
      * The table's declared points (#1974): two numeric columns read as one WGS84 point. Empty on every table that
      * declares none — and on a card stored before points existed, which Jackson reads with the field absent.
+     *
+     * <p>{@code oneRow} (#2150): a declared metric with no groups, one row already aggregated, which a count would
+     * answer 1 of. False on every other table, on a metric whose groups are unknown, and on a card stored before the
+     * field existed, which Jackson reads with the field absent. {@code measures}: a declared metric's measure columns,
+     * the ones an answer cites it for; empty on every other table. {@code distributions} (#2161): the class
+     * distributions a declared metric carries on every row; empty on every other table, and on a card stored before
+     * the field existed. {@code across} (#2187): a declared metric's across columns, each a position or a
+     * distribution, which an answer cites when it reads one as it is, never for a value computed under a name of its
+     * own; empty on every other table, and on a card stored before the field existed.
      */
-    public record Table(String name, String label, List<Column> columns, String description, List<Point> points) {
+    public record Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                        boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across) {
         public Table {
             requireName(name, "table name");
             points = points == null ? List.of() : List.copyOf(points);
+            measures = measures == null ? List.of() : List.copyOf(measures);
+            distributions = distributions == null ? List.of() : List.copyOf(distributions);
+            across = across == null ? List.of() : List.copyOf(across);
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures, List<Distribution> distributions) {
+            this(name, label, columns, description, points, oneRow, measures, distributions, List.of());
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures) {
+            this(name, label, columns, description, points, oneRow, measures, List.of());
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points) {
+            this(name, label, columns, description, points, false, List.of());
         }
 
         public Table(String name, String label, List<Column> columns, String description) {
@@ -43,6 +71,22 @@ public record SchemaCard(String scope, List<Table> tables) {
 
         public Table(String name, String label, List<Column> columns) {
             this(name, label, columns, null);
+        }
+    }
+
+    /**
+     * A class distribution a declared metric carries on every row (#2161): its label column, the partition it is read
+     * within, and the columns that read it (the label, then the class's count, count share and value share).
+     */
+    public record Distribution(String label, List<String> within, List<String> columns) {
+        public Distribution {
+            within = within == null ? List.of() : List.copyOf(within);
+            columns = columns == null ? List.of() : List.copyOf(columns);
+        }
+
+        /** The columns its reading names: the partition first, then its own. */
+        public List<String> readColumns() {
+            return Stream.concat(within.stream(), columns.stream()).toList();
         }
     }
 

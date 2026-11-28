@@ -4,6 +4,7 @@ import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.AskResult;
 import io.lumnik.extraction.spi.ask.Disputed;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -17,6 +18,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,7 +65,11 @@ class DisputedRowsSnapshotIT {
     }
 
     @AfterEach
-    void unhook() { agent.betweenReadsForTest(() -> {}); agent.failProbesForTest(false); }
+    void unhook() {
+        agent.betweenReadsForTest(() -> {});
+        agent.failProbesForTest(false);
+        agent.afterProbesForTest(null);
+    }
 
     @Test
     void a_write_committed_between_the_two_reads_is_invisible_to_the_probe() {
@@ -78,9 +84,23 @@ class DisputedRowsSnapshotIT {
         assertThat(r.disputed()).extracting(Disputed::key).containsExactly("P-1008");
     }
 
+    /**
+     * #2155: the probe's failure is rolled back alone, on the enlisted connection as in production: a statement after
+     * it in the same transaction still runs. A JDBC {@code rollback(Savepoint)} is refused there, which left the
+     * transaction aborted (25P02) and its commit a silent rollback.
+     */
     @Test
     void a_failed_probe_leaves_the_answer_and_its_transaction_intact() {
         agent.failProbesForTest(true);
+        AtomicReference<String> after = new AtomicReference<>();
+        agent.afterProbesForTest(c -> {
+            try {
+                Jdbc.exists(c, "DisputedRowsSnapshotIT.after", "SELECT 1", ps -> {});
+                after.set("usable");
+            } catch (RuntimeException e) {
+                after.set(Jdbc.sqlStateOf(e));
+            }
+        });
         Mockito.when(chatPort.chat(Mockito.anyString()))
             .thenReturn("SELECT COUNT(*) FROM connector.v_dspsnapcustomer WHERE city = 'Lyon'")
             .thenReturn("2 clients à Lyon.");
@@ -90,6 +110,7 @@ class DisputedRowsSnapshotIT {
         assertThat(r.answer()).isEqualTo("2 clients à Lyon.");
         assertThat(r.rowCount()).isEqualTo(1);
         assertThat(r.disputed()).isEmpty();
+        assertThat(after.get()).as("the read's transaction after the failed probe").isEqualTo("usable");
     }
 
     private void exec(String... sql) {

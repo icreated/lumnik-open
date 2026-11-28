@@ -113,6 +113,29 @@ public class SchemaInferrer {
   }
 
   /**
+   * A promoted column's declared type as value inference spells it — the hint for a chunk where every value is NULL
+   * (kafka #1777, jdbc #2120). Not {@code SqlType.ddl}: inference reads INTEGER as BIGINT and DECIMAL as NUMERIC.
+   */
+  public static Map<String, String> typeHints(List<HybridJsonbSpec.PromotedColumn> promote) {
+    Map<String, String> hints = new LinkedHashMap<>();
+    for (HybridJsonbSpec.PromotedColumn col : promote) hints.put(col.name(), pgTypeFor(col.type()));
+    return hints;
+  }
+
+  private static String pgTypeFor(HybridJsonbSpec.SqlType type) {
+    return pgTypeForSqlType(switch (type) {
+      case TEXT -> Types.VARCHAR;
+      case BIGINT -> Types.BIGINT;
+      case INTEGER -> Types.INTEGER;
+      case DECIMAL -> Types.DECIMAL;
+      case BOOLEAN -> Types.BOOLEAN;
+      case TIMESTAMPTZ -> Types.TIMESTAMP_WITH_TIMEZONE;
+      case DATE -> Types.DATE;
+      case JSONB -> Types.OTHER;   // refused where a promote list is checked: a scalar is promoted
+    });
+  }
+
+  /**
    * Maps a {@link java.sql.Types} code to the PostgreSQL DDL type string this inferrer emits,
    * so source-declared types and value-inferred types stay consistent: a source's INTEGER answers
    * BIGINT because an {@code Integer} value does, and a source's DECIMAL answers NUMERIC

@@ -42,6 +42,42 @@ func TestEntityApplyCmd_printsApplied(t *testing.T) {
 	}
 }
 
+// #2150: the metrics the apply left invalid are said, one line each, on stderr like a warning; a reason's line
+// break is shown, never obeyed.
+func TestEntityApplyCmd_printsTheMetricsItLeftInvalid(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"name":"DeskOrder","view":"connector.\"v_deskorder\"","metricsInvalidated":[`+
+			`{"name":"open_orders","reason":"spec.measures.open_amount.sum: DeskOrder has no column 'amount'"},`+
+			`{"name":"late","reason":"two\nlines"}]}`)
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	dir := t.TempDir()
+	f := filepath.Join(dir, "order.yaml")
+	if err := os.WriteFile(f, []byte("kind: Entity\nname: DeskOrder\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := NewRootCmd()
+	out, errOut := new(bytes.Buffer), new(bytes.Buffer)
+	cmd.SetOut(out)
+	cmd.SetErr(errOut)
+	cmd.SetArgs([]string{"entity", "apply", "-f", f})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := out.String(), "Applied entity \"DeskOrder\" → connector.\"v_deskorder\"\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	want := "metric open_orders is now invalid: spec.measures.open_amount.sum: DeskOrder has no column 'amount'\n" +
+		"metric late is now invalid: two\\nlines\n"
+	if got := errOut.String(); got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+}
+
 func TestEntityApplyCmd_serverError_returnsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

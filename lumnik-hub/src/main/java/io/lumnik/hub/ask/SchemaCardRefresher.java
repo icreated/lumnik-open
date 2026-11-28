@@ -6,7 +6,9 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.common.tx.SuspendedTransaction;
 import io.lumnik.hub.connector.event.ConnectorRunCompleted;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.scheduler.TenantScope;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -21,6 +23,8 @@ import org.jboss.logging.Logger;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -51,8 +55,8 @@ public class SchemaCardRefresher {
     @Inject TransactionManager transactionManager;
     @Inject Event<EntityCardsStale> entityCardsStale;
 
-    /** Other tenants' cards an entity apply or delete left stale, rebuilt after the request. */
-    public record EntityCardsStale(String entityName, Set<SchemaCardStore.Held> cards) {}
+    /** Other tenants' cards an entity or metric change left stale, rebuilt after the request; {@code what} labels the log ("entity x", "metrics [x]"). */
+    public record EntityCardsStale(String what, Set<SchemaCardStore.Held> cards) {}
 
     void onRunCompleted(@ObservesAsync ConnectorRunCompleted ev) {
         try {
@@ -108,48 +112,90 @@ public class SchemaCardRefresher {
     }
 
     /**
-     * An entity was applied or deleted. Its view is one on the hub, so it may change the cards of every
-     * tenant that lists it, not only the caller's (#1538) — another tenant's card then leaves out an entity
-     * it does not read (#2050), at the cost of the rebuild: the caller's cards of the
-     * entity's scopes (created when absent), and every stored card, in any tenant, that lists the view
-     * or describes one of those scopes — the scope a re-apply left included. Each rebuild runs as the
-     * card's own tenant, so its credentials resolve under its own RLS. Best-effort: the entity is
-     * committed, a failure is logged.
+     * Entities were applied, deleted or rebuilt, with what the event did to the metrics over them (#2150), in ONE
+     * listing and one rebuild per card. An entity's view is one on the hub, so it may change the cards of every tenant
+     * that lists it, not only the caller's (#1538) — another tenant's card then leaves out an entity it does not read
+     * (#2050), at the cost of the rebuild: the caller's cards of the entities' scopes (created when absent), and every
+     * stored card, in any tenant, that lists one of the entities' or the metrics' views or describes one of the
+     * entities' scopes — the scope a re-apply left included. An entity event never moves a metric's scope, so a card
+     * a re-apply left behind (its scope dropped, the metric of that scope invalid) is found by the metric's scope as
+     * well: its owner's card of that scope only, or every tenant's for a shared metric, never another tenant's card
+     * that reads nothing of the event. Each rebuild runs as the card's own tenant, so its credentials resolve under its
+     * own RLS. Best-effort: the entities are committed, a failure is logged.
      *
-     * <p>The caller's cards are rebuilt before the request answers, so Ask sees the entity at once.
-     * Another tenant's are handed to {@link #onEntityCardsStale}, after the request: rebuilding one
-     * can read that tenant's source again, and its source being slow or down must not hold the
-     * caller's apply.
+     * <p>The caller's cards are rebuilt before the request answers, so Ask sees the entity at once. Another tenant's
+     * are handed to {@link #onEntityCardsStale}, after the request: rebuilding one can read that tenant's source again,
+     * and its source being slow or down must not hold the caller's apply.
      *
      * @param callerTenant the tenant of the request, or null for a system caller (no card created)
-     * @param scopes       the entity's scopes now, or before its delete
+     * @param scopes       the entities' scopes now, or before their delete
      */
-    public void afterEntityChanged(String entityName, Long callerTenant, List<String> scopes) {
+    public void afterEntitiesChanged(List<String> entityNames, Long callerTenant, Collection<String> scopes,
+                                     List<MetricOutcome> metrics) {
+        List<String> tables = new ArrayList<>();
+        entityNames.forEach(e -> tables.add(EntitySchemaBuilder.cardTableName(e)));
+        Set<String> everyTenant = new LinkedHashSet<>(scopes);
+        Set<SchemaCardStore.Held> owners = new LinkedHashSet<>();
+        for (MetricOutcome metric : metrics) {
+            tables.add(MetricSchemaBuilder.cardTableName(metric.name()));
+            if (metric.owner() == null) everyTenant.add(metric.scope());
+            else owners.add(new SchemaCardStore.Held(metric.owner(), metric.scope()));
+        }
+        refresh("entity " + String.join(", ", entityNames), tables, callerTenant, List.copyOf(everyTenant),
+            List.copyOf(everyTenant), List.copyOf(owners));
+    }
+
+    /**
+     * Metrics were applied or deleted: the twin of {@link #afterEntitiesChanged}, over the metrics' views, one listing
+     * and one rebuild per card however many metrics there are. {@code scopes} is every scope they had and have, named
+     * by the caller, so a card they left is rebuilt even though the listed relations would also find it: the caller's
+     * cards of those scopes (created when absent), and every stored card that lists one of the views. A metric the
+     * caller owns is read by its owner only, and its owner is the caller (the metric doors apply and delete only the
+     * row {@link ManifestOwner#of} the caller owns), whose cards of its scopes are those rebuilt now: another tenant's
+     * card of those scopes reads nothing of it and is not listed by its scope. A shared one, applied from the hub's own
+     * tenant, is every tenant's, so its scopes are listed in every tenant. The caller's cards are rebuilt before the
+     * request answers, another tenant's after it. Best-effort: the change is committed, nothing here fails it.
+     */
+    public void afterMetricsChanged(Collection<String> metrics, Long callerTenant, Set<String> scopes) {
+        boolean shared = callerTenant == null || ManifestOwner.fromTheHub(callerTenant);
+        try {
+            refresh("metrics " + metrics, metrics.stream().map(MetricSchemaBuilder::cardTableName).toList(),
+                callerTenant, List.copyOf(scopes), shared ? List.copyOf(scopes) : List.of(), List.of());
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "metrics %s: their cards could not be refreshed", metrics);
+        }
+    }
+
+    /**
+     * {@code created}: the caller's scopes whose cards are rebuilt now, created when absent. {@code cards}: listed when
+     * stored, beside the cards of {@code scopes} in every tenant and those listing one of {@code tables}.
+     */
+    private void refresh(String what, List<String> tables, Long callerTenant, List<String> created, List<String> scopes,
+                         List<SchemaCardStore.Held> cards) {
         Set<SchemaCardStore.Held> now = new LinkedHashSet<>();
         Set<SchemaCardStore.Held> later = new LinkedHashSet<>();
-        if (callerTenant != null) scopes.forEach(s -> now.add(new SchemaCardStore.Held(callerTenant, s)));
+        if (callerTenant != null) created.forEach(s -> now.add(new SchemaCardStore.Held(callerTenant, s)));
         try {
-            for (SchemaCardStore.Held card : store.cardsListingOrIn(EntitySchemaBuilder.cardTableName(entityName), scopes)) {
+            for (SchemaCardStore.Held card : store.cardsListingAnyOrIn(tables, scopes, cards)) {
                 (callerTenant != null && card.tenantId() == callerTenant ? now : later).add(card);
             }
         } catch (RuntimeException e) {
-            LOG.warnf(e, "entity %s: listing the cards to refresh failed", entityName);
+            LOG.warnf(e, "%s: listing the cards to refresh failed", what);
         }
-        rebuild(entityName, now);
-        if (!later.isEmpty()) entityCardsStale.fireAsync(new EntityCardsStale(entityName, Set.copyOf(later)));
+        rebuild(what, now);
+        if (!later.isEmpty()) entityCardsStale.fireAsync(new EntityCardsStale(what, Set.copyOf(later)));
     }
 
     void onEntityCardsStale(@ObservesAsync EntityCardsStale ev) {
-        rebuild(ev.entityName(), ev.cards());
+        rebuild(ev.what(), ev.cards());
     }
 
-    private void rebuild(String entityName, Set<SchemaCardStore.Held> cards) {
+    private void rebuild(String what, Set<SchemaCardStore.Held> cards) {
         for (SchemaCardStore.Held card : cards) {
             try {
                 TenantScope.get(card.tenantId(), () -> discovery.rediscover(card.tenantId(), card.scope()));
             } catch (RuntimeException e) {
-                LOG.warnf(e, "entity %s: card refresh failed for scope %s (tenant %d)",
-                    entityName, card.scope(), card.tenantId());
+                LOG.warnf(e, "%s: card refresh failed for scope %s (tenant %d)", what, card.scope(), card.tenantId());
             }
         }
     }

@@ -1,6 +1,6 @@
 package io.lumnik.hub.connector.mapping.writer;
 
-import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 
 import java.util.ArrayList;
@@ -21,6 +21,13 @@ import java.util.Set;
 public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedColumn> promote,
                               Optional<Transform> uniqueKeyTransform) {
 
+    /**
+     * The run that last changed a row (#2164): the hybrid table's counterpart of a {@code t_*} table's {@code _run_id},
+     * which a run's incremental resolution reads by. Never {@code _run_id}: that name makes an entity view read the
+     * table as one keeping its row history. {@code NULL} is unknown: a row no run has changed since the column came.
+     */
+    public static final String RUN_COLUMN = "_changed_run_id";
+
     /** The columns of a hybrid table before the promoted ones, in table order. */
     static final List<TableColumn> LEADING_COLUMNS = List.of(
         new TableColumn("id", "BIGSERIAL PRIMARY KEY"),
@@ -33,7 +40,8 @@ public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedC
         new TableColumn("data", "JSONB NOT NULL"),
         new TableColumn("indexed_at", "TIMESTAMPTZ DEFAULT now()"),
         new TableColumn("connector_id", "UUID NOT NULL"),
-        new TableColumn("endpoint_id", "UUID NOT NULL"));
+        new TableColumn("endpoint_id", "UUID NOT NULL"),
+        new TableColumn(RUN_COLUMN, "UUID"));
 
     /**
      * The columns every hybrid table carries around the promoted ones — the names of {@link #LEADING_COLUMNS} and
@@ -50,20 +58,29 @@ public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedC
     private static final Set<String> TARGET_SCHEMAS =
         Set.of(DynamicTableRegistry.HYBRID_SCHEMA, DynamicTableRegistry.DYNAMIC_SCHEMA);
 
+    /** What a refusal names: the hub's reserved prefixes, as {@link HubRelations#RESERVED_PREFIXES} lists them. */
+    private static final String RESERVED = String.join(" or ", HubRelations.RESERVED_PREFIXES);
+
     /**
      * Why {@code table} cannot be a hybrid target, or empty: a plain {@code schema.table} pair under one of
-     * {@link #TARGET_SCHEMAS}, and not an entity view's name ({@link EntityViewCompiler#VIEW_PREFIX}): a hybrid table
-     * taking one first breaks the Entity that later needs it. {@code connector.t_*} is not reserved: a hybrid target
+     * {@link #TARGET_SCHEMAS}, and, under connector, not a name of the views the hub compiles
+     * ({@link HubRelations#RESERVED_PREFIXES}: the entities', the metrics', #2150): a hybrid table taking one first
+     * breaks the Entity or the Metric that later needs it. {@code connector.t_*} is not reserved: a hybrid target
      * under connector is named {@code t_<name>} on purpose, for a Workflow to watch and an Entity to fuse (#1820). The record's own
      * rule, and the validator's ({@code spec.endpoints[i].target.table}), and the purge door's.
      */
     public static Optional<String> targetProblem(String table) {
         int dot = table == null ? -1 : table.indexOf('.');
         boolean allowed = dot > 0 && SqlIdentifiers.isPlainQualifiedIdentifier(table)
-            && TARGET_SCHEMAS.contains(table.substring(0, dot))
-            && !table.startsWith(EntityViewCompiler.VIEW_PREFIX);
+            && TARGET_SCHEMAS.contains(table.substring(0, dot)) && !reservedByTheHub(table, dot);
         return allowed ? Optional.empty() : Optional.of("must be ext.<name> or connector.<name>, a connector name not"
-            + " starting with v_ (letters, digits, underscore; not starting with a digit)");
+            + " starting with " + RESERVED + " (letters, digits, underscore; not starting with a digit)");
+    }
+
+    private static boolean reservedByTheHub(String table, int dot) {
+        String name = table.substring(dot + 1);
+        return table.substring(0, dot).equals(DynamicTableRegistry.DYNAMIC_SCHEMA)
+            && HubRelations.RESERVED_PREFIXES.stream().anyMatch(name::startsWith);
     }
 
     /**

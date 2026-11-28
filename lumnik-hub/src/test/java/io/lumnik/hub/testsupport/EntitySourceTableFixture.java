@@ -27,24 +27,30 @@ public final class EntitySourceTableFixture {
     private EntitySourceTableFixture() {}
 
     /** {@code viewName} is the compiled view's own name ({@code "v_" + entity name, lowercased}),
-     *  dropped first so a re-run doesn't collide with a stale compile. */
+     *  dropped first so a re-run doesn't collide with a stale compile. A column is a name, {@code text}, or
+     *  {@code "name type"}, e.g. {@code "amount numeric"}. */
     public static void create(AgroalDataSource adminDs, String tableName, String viewName,
-                               String... textColumns) throws Exception {
-        create(adminDs, 1L, tableName, viewName, textColumns);
+                               String... columns) throws Exception {
+        create(adminDs, 1L, tableName, viewName, columns);
     }
 
     /** {@link #create(AgroalDataSource, String, String, String...)}, recorded for {@code tenant}, the tenant that
      *  applies the Entity over it. */
     public static void create(AgroalDataSource adminDs, long tenant, String tableName, String viewName,
-                               String... textColumns) throws Exception {
+                               String... columns) throws Exception {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             st.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");
             st.execute("DROP VIEW IF EXISTS connector.\"" + viewName + "\"");
             st.execute("DROP TABLE IF EXISTS connector." + tableName);
-            StringBuilder columns = new StringBuilder("tenant_id bigint NOT NULL");
-            for (String col : textColumns) columns.append(", \"").append(col).append("\" text");
-            st.execute("CREATE TABLE connector." + tableName + " (" + columns + ")");
+            StringBuilder ddl = new StringBuilder("tenant_id bigint NOT NULL");
+            for (String col : columns) {
+                int space = col.indexOf(' ');
+                String name = space < 0 ? col : col.substring(0, space);
+                String type = space < 0 ? "text" : col.substring(space + 1);
+                ddl.append(", \"").append(name).append("\" ").append(type);
+            }
+            st.execute("CREATE TABLE connector." + tableName + " (" + ddl + ")");
             st.execute("ALTER TABLE connector." + tableName + " ENABLE ROW LEVEL SECURITY");
             st.execute("CREATE POLICY " + tableName + "_iso ON connector." + tableName
                 + " USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint)");

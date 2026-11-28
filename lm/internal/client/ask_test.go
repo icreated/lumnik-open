@@ -86,7 +86,7 @@ func TestAskResult_aDocumentWithNoRowsKeepsEveryKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert.Equal(t, `{"answer":"Je ne peux pas répondre.","sql":"","rowCount":0,"columns":[],"rows":[],`+
-		`"dataAsOf":null,"otherDoors":[],"disputed":[],"disputedTruncated":false,"abstained":true,"understoodAs":null}`, string(js))
+		`"dataAsOf":null,"otherDoors":[],"disputed":[],"disputedTruncated":false,"abstained":true,"understoodAs":null,"metrics":[]}`, string(js))
 }
 
 // A jsonb cell is shown as JSON, with its characters as written: & < > are not turned into \u0026 escapes.

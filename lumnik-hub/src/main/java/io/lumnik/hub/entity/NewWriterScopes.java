@@ -2,6 +2,7 @@ package io.lumnik.hub.entity;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
 import java.util.Collection;
@@ -41,7 +42,7 @@ public final class NewWriterScopes {
       + "JOIN pg_catalog.pg_namespace vns ON vns.oid = v.relnamespace AND vns.nspname = 'connector' "
       + "JOIN connector.entity_manifest m ON left('v_' || m.name, 63) = v.relname "   // as Postgres keeps a long name
       + "WHERE tc.relname IN (SELECT left(t, 63) FROM unnest(?::text[]) t) "
-      + "AND (m.owner_tenant_id IS NULL OR m.owner_tenant_id = ?)";
+      + "AND " + ManifestOwner.READS;   // the manifest columns are the only owner_tenant_id here
 
   private NewWriterScopes() {
   }

@@ -387,7 +387,8 @@ func TestAsk_jsonAndYamlAreOneDocument(t *testing.T) {
   ],
   "disputedTruncated": false,
   "abstained": true,
-  "understoodAs": "Quoi pour A-1 ?"
+  "understoodAs": "Quoi pour A-1 ?",
+  "metrics": []
 }
 `, stdout)
 		assert.Empty(t, stderr)
@@ -425,6 +426,7 @@ disputed:
 disputedTruncated: false
 abstained: true
 understoodAs: Quoi pour A-1 ?
+metrics: []
 `, stdout)
 		assert.Empty(t, stderr)
 	})
@@ -514,3 +516,60 @@ func TestAsk_withoutPreviousNothingIsSentAndNothingIsUnderstood(t *testing.T) {
 	assert.NotContains(t, sent, "previous")
 	assert.NotContains(t, out, "understood as")
 }
+
+// #2150: each measure the answer read is cited under "data as of", with the hub's unit and definition.
+func TestAsk_printsMetricLinesUnderDataAsOf(t *testing.T) {
+	out := askWith(t, map[string]any{
+		"answer": "Here it is.", "sql": "SELECT open_amount, open_orders FROM connector.metric_open_orders",
+		"rowCount": 1, "rows": []map[string]any{{"open_amount": 30, "open_orders": 2}},
+		"dataAsOf": "2026-11-20T08:00:00Z",
+		"metrics": []map[string]any{{"name": "open_orders", "title": "Commandes en cours", "definitionVersion": 3,
+			"disputed": false, "measures": []map[string]any{
+				{"column": "open_amount", "unit": "EUR", "definition": "sum(amount) where status~cours, by segment"},
+				{"column": "open_orders", "unit": nil, "definition": "count(rows) where status~cours, by segment"}}}},
+	}, "--scope", "desk", "combien ?")
+	want := "  data as of: 2026-11-20T08:00:00Z (last completed run)\n" +
+		"  metric: Commandes en cours — sum(amount) where status~cours, by segment (EUR)\n" +
+		"  metric: Commandes en cours — count(rows) where status~cours, by segment\n"
+	assert.Contains(t, out, want)
+	assert.NotContains(t, out, "(disputed)")
+}
+
+// #2150: a disputed metric says so on its line; where the records are is the conflicts door the hub names, said once.
+func TestAsk_aDisputedMetricSaysItOnItsLineAndTheDoorOnce(t *testing.T) {
+	out := askWith(t, map[string]any{
+		"answer": "Here it is.", "sql": "SELECT total FROM connector.metric_open_orders", "rowCount": 1,
+		"rows": []map[string]any{{"total": 30}}, "otherDoors": []string{"conflicts"},
+		"metrics": []map[string]any{{"name": "open_orders", "title": "Open orders", "definitionVersion": 1,
+			"disputed": true, "measures": []map[string]any{{"column": "total", "unit": "EUR", "definition": "sum(amount)"}}}},
+	}, "combien ?")
+	assert.Contains(t, out, "Here it is.\n  metric: Open orders — sum(amount) (EUR) (disputed)\n")
+	assert.Equal(t, 1, strings.Count(out, "lm conflicts"), out)
+}
+
+// #2150: -o json carries the citation under the hub's names, a count's absent unit as the hub's null.
+func TestAsk_jsonCarriesTheMetricsAsTheHubSendsThem(t *testing.T) {
+	askServer(t, map[string]any{"answer": "2.", "sql": "SELECT orders FROM connector.metric_x", "rowCount": 1,
+		"rows": []map[string]any{{"orders": 2}},
+		"metrics": []map[string]any{{"name": "x", "title": "Open orders", "definitionVersion": 3, "disputed": true,
+			"measures": []map[string]any{{"column": "orders", "unit": nil, "definition": "count(rows)"}}}}})
+	stdout, stderr, code := runCmd(t, "ask", "-o", "json", "combien ?")
+	require.Zero(t, code, stderr)
+	assert.Contains(t, stdout, `"metrics": [
+    {
+      "name": "x",
+      "title": "Open orders",
+      "definitionVersion": 3,
+      "disputed": true,
+      "measures": [
+        {
+          "column": "orders",
+          "unit": null,
+          "definition": "count(rows)"
+        }
+      ]
+    }
+  ]`)
+}
+
+// #2150: a metric read for its groups alone (no measure named) is still cited, by its title, so a dispute behind it

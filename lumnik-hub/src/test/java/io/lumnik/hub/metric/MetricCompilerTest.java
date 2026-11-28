@@ -1,0 +1,876 @@
+package io.lumnik.hub.metric;
+
+import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
+import io.lumnik.hub.metric.AcrossMeasure.Axis;
+import io.lumnik.hub.metric.AcrossMeasure.Cut;
+import io.lumnik.hub.metric.AcrossMeasure.Rank;
+import io.lumnik.hub.metric.AcrossMeasure.Share;
+import io.lumnik.hub.metric.MetricManifest.Across;
+import io.lumnik.hub.metric.MetricManifest.Grain;
+import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.view.FilterSql;
+import io.lumnik.hub.view.ViewFilter;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class MetricCompilerTest {
+
+    private static final Map<String, String> TYPES = Map.ofEntries(
+        Map.entry("amount", "numeric"), Map.entry("quantity", "integer"),
+        Map.entry("status", "text"), Map.entry("segment", "text"),
+        Map.entry("ordered_at", "timestamp with time zone"), Map.entry("due", "date"),
+        Map.entry("ordered_at_p", "timestamp(3) with time zone"), Map.entry("seen_p", "timestamp(6) without time zone"),
+        Map.entry("seen", "timestamp without time zone"), Map.entry("score", "real"));
+
+    private static EntityColumns entity(Set<String> match, String zone) {
+        return new EntityColumns("AcmeOrder", Set.of("desk"), TYPES, Map.of("status", List.of("A", "B")), match, zone);
+    }
+
+    private static LinkedHashMap<String, Measure> measures(Object... pairs) {
+        LinkedHashMap<String, Measure> m = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) m.put((String) pairs[i], (Measure) pairs[i + 1]);
+        return m;
+    }
+
+    private static Measure agg(String fn, String expr, String unit) {
+        return new Measure.Aggregate(fn, MetricExprParser.parse(expr, false), unit);
+    }
+
+    private static Measure formula(String expr, String unit) {
+        return new Measure.Formula(MetricExprParser.parse(expr, true), unit);
+    }
+
+    private static Validated validated(EntityColumns e, List<String> where, List<String> by, Grain grain,
+                                       LinkedHashMap<String, Measure> measures) {
+        return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            where.stream().map(ViewFilter::parse).toList(), by, grain, measures), e);
+    }
+
+    /** #2156: by a dimension and a zoned grain, a sum, an average, a count and a sum over a real column. */
+    private static Validated materialised() {
+        return orders(true);
+    }
+
+    private static Validated orders(boolean materialize) {
+        return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder", List.of(),
+            List.of("segment"), new Grain("month", "ordered_at"), measures("total", agg("sum", "amount", "EUR"),
+                "mean", agg("avg", "amount", "EUR"), "n", new Measure.CountRows(), "score", agg("sum", "score", "pt")),
+            materialize, Across.NONE), entity(Set.of(), "Europe/Paris"));
+    }
+
+    /** The live SELECT, unchanged, under a name in core that only lumnik_app may read; the published name freed. */
+    @Test
+    void aMaterialisedMetricCompilesItsLiveSelectAsTheComputeView() {
+        String live = "CREATE VIEW connector.\"metric_open_orders\" WITH (security_invoker = true) AS ";
+        String liveCreate = create(MetricCompiler.buildStatements(orders(false)));
+        assertThat(liveCreate).startsWith(live);
+        assertThat(MetricCompiler.buildStatements(materialised())).containsExactly(
+            "DROP VIEW IF EXISTS connector.\"metric_open_orders\"",
+            "DROP VIEW IF EXISTS core.metric_compute_open_orders",
+            "CREATE VIEW core.metric_compute_open_orders WITH (security_invoker = true) AS "
+                + liveCreate.substring(live.length()),
+            "GRANT SELECT ON core.metric_compute_open_orders TO lumnik_app");
+    }
+
+    /** The published view: the current generation of the compiled version, each column cast back to its live type. */
+    @Test
+    void aMaterialisedMetricPublishesItsPointsUnderTheLiveTypes() {
+        Map<String, String> types = Map.of("segment", "text", "month", "timestamp without time zone",
+            "total", "numeric", "mean", "numeric", "n", "bigint", "score", "real", "_disputed", "bigint");
+        assertThat(MetricCompiler.publishedStatements(materialised(), 3, types)).containsExactly(
+            "CREATE VIEW connector.\"metric_open_orders\" WITH (security_invoker = true) AS SELECT "
+                + "(p.group_key ->> 'segment')::text AS \"segment\", "
+                + "(p.group_key ->> 'month')::timestamp without time zone AS \"month\", "
+                + "(p.measures ->> 'total')::numeric AS \"total\", (p.measures ->> 'mean')::numeric AS \"mean\", "
+                + "(p.measures ->> 'n')::bigint AS \"n\", (p.measures ->> 'score')::real AS \"score\", "
+                + "p.disputed::bigint AS \"_disputed\" "
+                + "FROM core.metric_point p JOIN core.metric_generation g "
+                + "ON g.id = p.generation_id AND g.tenant_id = p.tenant_id "
+                + "WHERE g.metric = 'open_orders' AND g.definition_version = 3 AND g.current",
+            "GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_app",
+            "DO $lumnik_metric$ BEGIN GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_readonly; "
+                + "EXCEPTION WHEN undefined_object THEN NULL; END $lumnik_metric$");
+    }
+
+    /** A column the compute view does not have is a broken compilation, never a view without it. */
+    @Test
+    void aPublishedViewNeedsEveryLiveType() {
+        assertThatThrownBy(() -> MetricCompiler.publishedStatements(materialised(), 1, Map.of("segment", "text")))
+            .isInstanceOf(IllegalStateException.class).hasMessage("the compute view has no column month");
+    }
+
+    /** Dimensions and the grain as their text, measures as JSON of their own type: no precision lost on the way. */
+    @Test
+    void pointsInsertStoresTheComputeViewsRows() {
+        assertThat(MetricCompiler.pointsInsert(materialised())).isEqualTo(
+            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) SELECT ?, ?, "
+                + "jsonb_build_object('segment', \"segment\"::text, 'month', \"month\"::text), "
+                + "jsonb_build_object('total', to_jsonb(\"total\"), 'mean', to_jsonb(\"mean\"), 'n', to_jsonb(\"n\"), "
+                + "'score', to_jsonb(\"score\")), \"_disputed\" FROM core.metric_compute_open_orders");
+    }
+
+    @Test
+    void theComputeViewOfTheLongestNameStaysUnderPostgresLimit() {
+        String name = "m" + "x".repeat(39);
+        String view = MetricCompiler.computeViewName(name);
+        assertThat(view).isEqualTo("core.metric_compute_" + name);
+        assertThat(view.substring("core.".length()).getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(63);
+    }
+
+    /** Either view a metric compiles is its own, read from the catalogue's unquoted {@code schema.relname}. */
+    @Test
+    void theMetricOfEitherOfItsViews() {
+        assertThat(MetricCompiler.metricOfView("core.metric_compute_open_orders")).isEqualTo("open_orders");
+        assertThat(MetricCompiler.metricOfView("connector.metric_open_orders")).isEqualTo("open_orders");
+        assertThat(MetricCompiler.metricOfView("core.metric_manifest")).isNull();
+        assertThat(MetricCompiler.metricOfView("connector.metric_compute_x")).isEqualTo("compute_x");
+        assertThat(MetricCompiler.metricOfView(null)).isNull();
+        assertThat(MetricCompiler.metricNameFromView("core.metric_compute_open_orders")).as("never a view a reader reads")
+            .isNull();
+    }
+
+    private static String create(List<String> statements) {
+        return statements.get(1);
+    }
+
+    @Test
+    void compilesTheSpecExample() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A"), List.of("segment"), null,
+            measures("open_amount", agg("sum", "amount", "EUR"), "open_orders", new Measure.CountRows(),
+                "avg_basket", formula("open_amount / open_orders", "EUR")));
+        assertThat(MetricCompiler.buildStatements(v)).containsExactly(
+            "DROP VIEW IF EXISTS connector.\"metric_open_orders\"",
+            "CREATE VIEW connector.\"metric_open_orders\" WITH (security_invoker = true) AS SELECT \"segment\", "
+                + "sum(\"amount\") AS \"open_amount\", count(*) AS \"open_orders\", "
+                + "(sum(\"amount\"))::numeric / nullif((count(*))::numeric, 0) AS \"avg_basket\", "
+                + "count(*) FILTER (WHERE \"_conflicts\" ?| ARRAY['amount', 'status', 'segment']) AS \"_disputed\" "
+                + "FROM connector.\"v_acmeorder\" WHERE \"status\" = 'A'::varchar GROUP BY \"segment\"",
+            "GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_app",
+            "DO $lumnik_metric$ BEGIN GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_readonly; "
+                + "EXCEPTION WHEN undefined_object THEN NULL; END $lumnik_metric$");
+    }
+
+    @Test
+    void viewNameAndTheNameReadFromTheCatalogue() {
+        assertThat(MetricCompiler.viewName("open_orders")).isEqualTo("connector.\"metric_open_orders\"");
+        assertThat(MetricCompiler.metricNameFromView("connector.metric_open_orders")).isEqualTo("open_orders");
+        assertThat(MetricCompiler.metricNameFromView("connector.v_open_orders")).isNull();
+        assertThat(MetricCompiler.metricNameFromView(null)).isNull();
+    }
+
+    @Test
+    void divisionIsDecimal() {
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("a / b", false)))
+            .isEqualTo("(\"a\")::numeric / nullif((\"b\")::numeric, 0)");
+    }
+
+    @Test
+    void aDivisionUnderAProductKeepsItsPlace() {
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("a * (b / c)", false)))
+            .isEqualTo("\"a\" * ((\"b\")::numeric / nullif((\"c\")::numeric, 0))");
+    }
+
+    @Test
+    void roundCastsNumeric() {
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("round(a, 2)", false)))
+            .isEqualTo("round((\"a\")::numeric, 2)");
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("round(a)", false)))
+            .isEqualTo("round((\"a\")::numeric)");
+    }
+
+    @Test
+    void otherNodesRender() {
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("-(a + 1.50)", false)))
+            .isEqualTo("-(\"a\" + 1.50)");
+        assertThat(MetricCompiler.sql(MetricExprParser.parse("coalesce(a, 0)", false)))
+            .isEqualTo("coalesce(\"a\", 0)");
+        assertThat(MetricCompiler.sql(new MetricExpr.Literal(new BigDecimal("0.10")))).isEqualTo("0.10");
+    }
+
+    @Test
+    void aMeasureRefIsNeverRendered() {
+        assertThatThrownBy(() -> MetricCompiler.sql(new MetricExpr.MeasureRef("n")))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void formulaInlinesItsMeasures() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("total", agg("sum", "amount", "EUR"), "n", new Measure.CountRows(),
+                "avg", formula("total / n", "EUR"), "twice", formula("avg * 2", "EUR")));
+        String sql = create(MetricCompiler.buildStatements(v));
+        assertThat(sql).contains("(sum(\"amount\"))::numeric / nullif((count(*))::numeric, 0) AS \"avg\"")
+            .contains("((sum(\"amount\"))::numeric / nullif((count(*))::numeric, 0)) * 2 AS \"twice\"")
+            .doesNotContain("\"total\"::").doesNotContain("(\"avg\")");
+    }
+
+    @Test
+    void countsAndAggregates() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("a", new Measure.CountColumn("status"), "b", new Measure.CountDistinct("segment"),
+                "c", agg("max", "due", null), "d", agg("avg", "amount * quantity", "EUR")));
+        assertThat(create(MetricCompiler.buildStatements(v)))
+            .contains("count(\"status\") AS \"a\"", "count(DISTINCT \"segment\") AS \"b\"",
+                "max(\"due\") AS \"c\"", "avg(\"amount\" * \"quantity\") AS \"d\"");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "ordered_at|Europe/Paris|date_trunc('month', \"ordered_at\" AT TIME ZONE 'Europe/Paris')",
+        "ordered_at||date_trunc('month', \"ordered_at\" AT TIME ZONE 'UTC')",
+        "ordered_at_p|Europe/Paris|date_trunc('month', \"ordered_at_p\" AT TIME ZONE 'Europe/Paris')",
+        "seen_p|Europe/Paris|date_trunc('month', (\"seen_p\" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Paris')",
+        "seen|Europe/Paris|date_trunc('month', (\"seen\" AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Paris')",
+        "seen||date_trunc('month', (\"seen\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')",
+        "due|Europe/Paris|date_trunc('month', \"due\"::timestamp)::date",
+        "due||date_trunc('month', \"due\"::timestamp)::date"})
+    void grainPerType(String column, String zone, String expression) {
+        Validated v = validated(entity(Set.of(), zone), List.of(), List.of("segment"), new Grain("month", column),
+            measures("n", new Measure.CountRows()));
+        assertThat(create(MetricCompiler.buildStatements(v)))
+            .contains("SELECT \"segment\", " + expression + " AS \"month\", count(*)")
+            .endsWith("GROUP BY \"segment\", " + expression);
+    }
+
+    @Test
+    void noByNoGroupBy() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("n", new Measure.CountRows()));
+        assertThat(create(MetricCompiler.buildStatements(v))).doesNotContain("GROUP BY").doesNotContain("WHERE");
+    }
+
+    @Test
+    void whereFiltersAreAndedThroughFilterSql() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A", "amount>=10"), List.of(), null,
+            measures("n", new Measure.CountRows()));
+        String expected = FilterSql.inlined(ViewFilter.parse("status=A"), "text") + " AND "
+            + FilterSql.inlined(ViewFilter.parse("amount>=10"), "numeric");
+        assertThat(create(MetricCompiler.buildStatements(v))).contains(" WHERE " + expected);
+    }
+
+    @Test
+    void disputedOnlyNamesNonMatchReadColumns() {
+        Validated v = validated(entity(Set.of("segment"), null), List.of("status=A"), List.of("segment"), null,
+            measures("t", agg("sum", "amount", "EUR")));
+        assertThat(create(MetricCompiler.buildStatements(v)))
+            .contains("FILTER (WHERE \"_conflicts\" ?| ARRAY['amount', 'status']) AS \"_disputed\"");
+    }
+
+    @Test
+    void aColumnReadTwiceIsNamedOnce() {
+        Validated v = validated(entity(Set.of(), null), List.of("amount>=1"), List.of(), null,
+            measures("t", agg("sum", "amount", "EUR"), "u", agg("max", "amount", "EUR")));
+        assertThat(create(MetricCompiler.buildStatements(v))).contains("ARRAY['amount']");
+    }
+
+    @Test
+    void noReadNonMatchColumnGivesZeroDisputed() {
+        Validated v = validated(entity(Set.of("amount"), null), List.of(), List.of(), null,
+            measures("t", agg("sum", "amount", "EUR"), "n", new Measure.CountRows()));
+        assertThat(create(MetricCompiler.buildStatements(v))).contains("0::bigint AS \"_disputed\"")
+            .doesNotContain("_conflicts");
+    }
+
+    @Test
+    void aNullDimensionIsItsOwnGroup() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of("segment"), null,
+            measures("n", new Measure.CountRows()));
+        assertThat(create(MetricCompiler.buildStatements(v))).doesNotContain("COALESCE").doesNotContain("IS NOT NULL");
+    }
+
+    @Test
+    void formulaExpansionIsCapped() {
+        LinkedHashMap<String, Measure> chain = measures("f0", agg("sum", "amount", "EUR"));
+        for (int i = 1; i < 16; i++) chain.put("f" + i, formula("f" + (i - 1) + " + f" + (i - 1), "EUR"));
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null, chain);
+        assertThatThrownBy(() -> MetricCompiler.buildStatements(v)).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageStartingWith("spec.measures.f")
+            .hasMessageContaining("the formula expands past 64 KiB of SQL; reference fewer measures");
+    }
+
+    @Test
+    void aRealisticSetOfFormulasStillCompiles() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("a", agg("sum", "amount", "EUR"), "b", agg("sum", "quantity", "EUR"),
+                "c", agg("avg", "amount", "EUR"), "d", new Measure.CountRows(),
+                "r1", formula("a / d", "EUR"), "r2", formula("(a + c) / (c + c)", "EUR"),
+                "r3", formula("round(r1 - r2, 2)", "EUR")));
+        assertThat(MetricCompiler.buildStatements(v)).hasSize(4);
+    }
+
+    /**
+     * What the Ask will cite: whether the view has groups, and each measure's output column, unit, expression and
+     * definition, rendered from the tree.
+     */
+    @Test
+    void citationRendersEachMeasureFromTheTree() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A", "amount>=10"), List.of("segment"), null,
+            measures("open_amount", agg("sum", "amount * (1 - -quantity)", "EUR"), "open_orders", new Measure.CountRows(),
+                "buyers", new Measure.CountDistinct("segment"), "first", agg("min", "due", null),
+                "avg_basket", formula("round(open_amount / open_orders, 2)", "EUR")));
+        String where = " where status=A and amount>=10, by segment";
+        assertThat(MetricCompiler.citation(v)).isEqualTo(Map.of("title", "T", "grouped", true, "measures", List.of(
+            measure("open_amount", "EUR", "sum(amount * (1 - (-quantity)))", where),
+            measure("open_orders", null, "count(rows)", where),
+            measure("buyers", null, "count_distinct(segment)", where),
+            measure("first", null, "min(due)", where),
+            measure("avg_basket", "EUR", "formula(round(open_amount / open_orders, 2))", where))));
+    }
+
+    @Test
+    void citationNamesTheGrainAndItsZone() {
+        Validated paris = validated(entity(Set.of(), "Europe/Paris"), List.of(), List.of(), new Grain("month", "due"),
+            measures("n", new Measure.CountColumn("amount")));
+        assertThat(MetricCompiler.citation(paris).get("measures"))
+            .isEqualTo(List.of(measure("n", null, "count(amount)", ", by month of due, Europe/Paris")));
+        Validated utc = validated(entity(Set.of(), null), List.of(), List.of("segment"), new Grain("day", "due"),
+            measures("n", new Measure.CountRows()));
+        assertThat(MetricCompiler.citation(utc).get("measures"))
+            .isEqualTo(List.of(measure("n", null, "count(rows)", ", by segment, by day of due, UTC")));
+    }
+
+    @Test
+    void citationCarriesTheDescriptionAndTheGrainAsData() {
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", "Still open", "AcmeOrder",
+            List.of(), List.of(), new Grain("month", "due"), measures("n", new Measure.CountRows())),
+            entity(Set.of(), "Europe/Paris"));
+        Map<String, Object> citation = MetricCompiler.citation(v);
+        assertThat(citation).containsEntry("description", "Still open");
+        assertThat(citation).containsEntry("grain", Map.of("unit", "month", "column", "due", "zone", "Europe/Paris"));
+        Validated none = validated(entity(Set.of(), null), List.of(), List.of(), null, measures("n", new Measure.CountRows()));
+        assertThat(MetricCompiler.citation(none)).doesNotContainKeys("description", "grain");
+    }
+
+    /** A metric is grouped by {@code by}, by a grain, or both; with neither it is one row. */
+    @Test
+    void citationSaysWhetherTheViewHasGroups() {
+        Measure n = new Measure.CountRows();
+        assertThat(MetricCompiler.citation(validated(entity(Set.of(), null), List.of("status=A"), List.of(), null,
+            measures("n", n)))).containsEntry("grouped", false);
+        assertThat(MetricCompiler.citation(validated(entity(Set.of(), null), List.of(), List.of("segment"), null,
+            measures("n", n)))).containsEntry("grouped", true);
+        assertThat(MetricCompiler.citation(validated(entity(Set.of(), null), List.of(), List.of(),
+            new Grain("month", "due"), measures("n", n)))).containsEntry("grouped", true);
+    }
+
+    /** {@code definition} is the measure's own expression, then the rows it is taken over ({@code over}). */
+    private static Map<String, Object> measure(String column, String unit, String expression, String over) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("column", column);
+        m.put("unit", unit);
+        m.put("expression", expression);
+        m.put("definition", expression + over);
+        return m;
+    }
+
+    // ── spec.across (#2161) ──────────────────────────────────────────────────────────────────────
+
+    private static final EntityColumns STOCK = new EntityColumns("stock_movement", Set.of("stock"),
+        Map.of("warehouse", "text", "article", "text", "type", "text", "quantity", "numeric", "unit_cost", "numeric",
+            "moved_at", "timestamp with time zone"), Map.of(), Set.of(), "Europe/Paris");
+
+    /** The spec's example (Part 1, "The manifest"): a share, a rank and an abc cut, each within a warehouse. */
+    private static final String STOCK_CONSUMPTION = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: stock_consumption
+        spec:
+          scope: stock
+          title: Consumption value per article and warehouse
+          source: { entity: stock_movement }
+          where: [type=sortie]
+          by: [warehouse, article]
+          measures:
+            consumption_value: { sum: quantity * unit_cost, unit: EUR }
+          across:
+            within: [warehouse]
+            weight:    { share: consumption_value }
+            position:  { rank: consumption_value }
+            abc_class: { preset: abc, of: consumption_value }
+        """;
+
+    private static Validated stock(String yaml) {
+        return MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), STOCK);
+    }
+
+    private static Validated stock(List<String> by, Grain grain, LinkedHashMap<String, Measure> ms, List<String> within,
+                                   Object... entries) {
+        LinkedHashMap<String, AcrossMeasure> across = new LinkedHashMap<>();
+        for (int i = 0; i < entries.length; i += 2) across.put((String) entries[i], (AcrossMeasure) entries[i + 1]);
+        return MetricValidator.validate(new MetricManifest("stock_consumption", "stock", "T", null, "stock_movement",
+            List.of(), by, grain, ms, false, new Across(within, across)), STOCK);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theCitationSaysWhatEachAcrossColumnHolds() {
+        List<Map<String, Object>> across = (List<Map<String, Object>>) MetricCompiler
+            .citation(stock(STOCK_CONSUMPTION)).get("across");
+
+        assertThat(across).extracting(e -> e.get("entry")).containsExactly("weight", "position", "abc_class");
+        assertThat(across.get(0).get("definition")).isEqualTo("share(consumption_value) within warehouse");
+        assertThat(across.get(0)).doesNotContainKey("labels");
+        assertThat(across.get(0).get("within")).isEqualTo(List.of("warehouse"));
+        assertThat(across.get(0).get("columns")).isEqualTo(List.of(
+            col("weight", "%", "share", "this group's share of the total"),
+            col("weight_total", "EUR", "total", "the total of consumption_value the share is taken of")));
+        assertThat(across.get(1).get("columns")).isEqualTo(List.of(
+            col("position", null, "rank", "this group's rank, 1 = largest, tie peers share a rank"),
+            col("position_population", null, "ranked", "groups ranked: the N of \"n of N\"")));
+        Map<String, Object> abc = across.get(2);
+        assertThat(abc.get("definition")).isEqualTo("pareto(consumption_value, bounds [80, 95], labels [A, B, C])"
+            + " within warehouse, prior mass, null and \u2264 0 unclassified");
+        assertThat(abc.get("within")).isEqualTo(List.of("warehouse"));
+        assertThat(abc.get("labels")).isEqualTo(List.of("A", "B", "C"));
+        List<Map<String, Object>> columns = (List<Map<String, Object>>) abc.get("columns");
+        assertThat(columns).hasSize(7);
+        assertThat(columns.get(0)).isEqualTo(col("abc_class", null, "label", "this group's class; null when unclassified"));
+        assertThat(columns.get(1)).isEqualTo(col("abc_class_before", "%", "before",
+            "share of consumption_value held by the groups before this one: what sets its class"));
+        assertThat(columns.get(2)).isEqualTo(col("abc_class_count", null, "class_count", "groups in this class"));
+        assertThat(columns.get(3)).isEqualTo(col("abc_class_count_share", "%", "class_count_share",
+            "share of the classified groups in this class"));
+        assertThat(columns.get(4)).isEqualTo(col("abc_class_share", "%", "class_share",
+            "share of consumption_value this class carries"));
+        assertThat(columns.get(5)).isEqualTo(col("abc_class_population", null, "classified", "groups classified"));
+        assertThat(columns.get(6)).isEqualTo(col("abc_class_unclassified", null, "unclassified",
+            "groups left unclassified (consumption_value null or \u2264 0)"));
+    }
+
+    private static final String STOCK_QUARTER = STOCK_CONSUMPTION.replace(
+        "abc_class: { preset: abc, of: consumption_value }",
+        "quarter: { quantile: consumption_value, bounds: [25, 50, 75], labels: [Q1, Q2, Q3, Q4] }");
+
+    /** A quantile (#2191): its expanded definition, and the two meanings its headcount changes. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aQuantilesCitationSaysItCountsHeads() {
+        Map<String, Object> quarter = ((List<Map<String, Object>>) MetricCompiler.citation(stock(STOCK_QUARTER))
+            .get("across")).get(2);
+
+        assertThat(quarter.get("definition")).isEqualTo("quantile(consumption_value, bounds [25, 50, 75], labels "
+            + "[Q1, Q2, Q3, Q4]) within warehouse, prior headcount, null unclassified");
+        assertThat(quarter.get("labels")).isEqualTo(List.of("Q1", "Q2", "Q3", "Q4"));
+        List<Map<String, Object>> columns = (List<Map<String, Object>>) quarter.get("columns");
+        assertThat(columns).extracting(c -> c.get("column")).containsExactly("quarter", "quarter_before",
+            "quarter_count", "quarter_count_share", "quarter_share", "quarter_population", "quarter_unclassified");
+        assertThat(columns.get(1)).isEqualTo(col("quarter_before", "%", "before",
+            "share of the classified groups before this one: what sets its class"));
+        assertThat(columns.get(4)).isEqualTo(col("quarter_share", "%", "class_share",
+            "share of consumption_value this class carries; null when the total is \u2264 0"));
+        assertThat(columns.get(6)).isEqualTo(col("quarter_unclassified", null, "unclassified",
+            "groups left unclassified (consumption_value null)"));
+    }
+
+    @Test
+    void withoutWithinTheCitationHasNoWithinKey() {
+        Map<String, Object> none = MetricCompiler.citation(stock(List.of("warehouse", "article"), null,
+            VALUE_AND_COUNT, List.of(), "weight", new AcrossMeasure.Share("consumption_value")));
+
+        assertThat(acrossEntries(none).get(0)).doesNotContainKey("within");
+    }
+
+    @Test
+    void aPresetAndItsExplicitFormGiveTheSameCitation() {
+        String explicit = STOCK_CONSUMPTION.replace("{ preset: abc, of: consumption_value }",
+            "{ pareto: consumption_value, bounds: [80, 95], labels: [A, B, C] }");
+
+        assertThat(explicit).isNotEqualTo(STOCK_CONSUMPTION);
+        assertThat(MetricCompiler.citation(stock(explicit))).isEqualTo(MetricCompiler.citation(stock(STOCK_CONSUMPTION)));
+    }
+
+    @Test
+    void withoutWithinTheDefinitionSaysEveryGroupAndSeveralKeysAreJoined() {
+        Map<String, Object> none = MetricCompiler.citation(stock(List.of("warehouse", "article"), null,
+            VALUE_AND_COUNT, List.of(), "weight", new AcrossMeasure.Share("consumption_value")));
+        Map<String, Object> two = MetricCompiler.citation(stock(List.of("warehouse", "article", "type"), null,
+            VALUE_AND_COUNT, List.of("warehouse", "article"), "weight", new AcrossMeasure.Share("consumption_value")));
+
+        assertThat(definitions(none)).containsExactly("share(consumption_value) over every group");
+        assertThat(definitions(two)).containsExactly("share(consumption_value) within warehouse, article");
+    }
+
+    @Test
+    void aMetricWithoutAcrossCitesNoAcrossKey() {
+        assertThat(MetricCompiler.citation(validated(entity(Set.of(), null), List.of(), List.of("segment"), null,
+            measures("n", new Measure.CountRows())))).doesNotContainKey("across");
+    }
+
+    private static Map<String, Object> col(String column, String unit, String role, String meaning) {
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("column", column);
+        c.put("unit", unit);
+        c.put("role", role);
+        c.put("meaning", meaning);
+        return c;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> acrossEntries(Map<String, Object> citation) {
+        return (List<Map<String, Object>>) citation.get("across");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> definitions(Map<String, Object> citation) {
+        return ((List<Map<String, Object>>) citation.get("across")).stream().map(e -> (String) e.get("definition")).toList();
+    }
+
+    private static Cut cut(String of, List<String> bounds, String... labels) {
+        return new Cut(of, Axis.WEIGHT, bounds.stream().map(BigDecimal::new).toList(), List.of(labels));
+    }
+
+    private static final LinkedHashMap<String, Measure> VALUE_AND_COUNT = measures(
+        "consumption_value", agg("sum", "quantity * unit_cost", "EUR"), "n", new Measure.CountRows());
+
+    /** The outer SELECT's output names: its items split at top-level commas, each named by its last identifier. */
+    private static List<String> outputNames(String sql) {
+        String outer = ") SELECT ";
+        String list = sql.substring(sql.lastIndexOf(outer) + outer.length(), sql.lastIndexOf(" FROM "));
+        List<String> names = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i <= list.length(); i++) {
+            char ch = i == list.length() ? ',' : list.charAt(i);
+            if (ch == '(') depth++;
+            else if (ch == ')') depth--;
+            else if (ch == ',' && depth == 0) {
+                String item = list.substring(start, i).strip();
+                names.add(item.substring(item.lastIndexOf('"', item.length() - 2) + 1, item.length() - 1));
+                start = i + 1;
+            }
+        }
+        return names;
+    }
+
+    /** Without {@code across}, the view's SELECT is v1's, byte for byte. */
+    @Test
+    void aMetricWithoutAcrossCompilesAsBefore() {
+        Measure n = new Measure.CountRows();
+        List<Validated> fixtures = List.of(orders(false), materialised(),
+            validated(entity(Set.of(), null), List.of("status=A"), List.of("segment"), null,
+                measures("open_amount", agg("sum", "amount", "EUR"), "open_orders", n,
+                    "avg_basket", formula("open_amount / open_orders", "EUR"))),
+            validated(entity(Set.of(), "Europe/Paris"), List.of(), List.of("segment"), new Grain("month", "seen"),
+                measures("n", n)),
+            validated(entity(Set.of("segment"), null), List.of("status=A", "amount>=10"), List.of(), null,
+                measures("t", agg("sum", "amount", "EUR"))),
+            validated(entity(Set.of("amount"), null), List.of(), List.of(), null,
+                measures("t", agg("sum", "amount", "EUR"), "n", n)));
+        for (Validated v : fixtures) {
+            assertThat(MetricCompiler.sql(v)).isEqualTo(MetricCompiler.select(v).toSql());
+            assertThat(MetricCompiler.valueColumns(v)).containsExactlyElementsOf(v.m().measures().keySet());
+        }
+    }
+
+    /** The spec's example, whole: the v1 SELECT as {@code g}, the cut's three levels, every column in view order. */
+    @Test
+    void theSpecExampleCompilesItsAcrossOverTheGroups() {
+        Validated v = stock(STOCK_CONSUMPTION);
+        String p = "PARTITION BY \"warehouse\"";
+        assertThat(MetricCompiler.sql(v)).isEqualTo("WITH g AS (" + MetricCompiler.select(v).toSql() + "), "
+            + "a AS (SELECT g.*, CASE WHEN g.\"consumption_value\" > 0 THEN g.\"consumption_value\" END "
+            + "AS \"_w0\" FROM g), "
+            + "b AS (SELECT a.*, CASE WHEN \"_w0\" IS NOT NULL THEN 100 * (sum(\"_w0\"::numeric) OVER (" + p
+            + " ORDER BY \"_w0\" DESC NULLS LAST) - sum(\"_w0\"::numeric) OVER (" + p
+            + " ORDER BY \"_w0\" DESC NULLS LAST RANGE BETWEEN CURRENT ROW AND CURRENT ROW)) / sum(\"_w0\"::numeric) "
+            + "OVER (" + p + ") END AS \"_before0\" FROM a), "
+            + "c AS (SELECT b.*, CASE WHEN \"_before0\" IS NULL THEN NULL WHEN \"_before0\" < 80 THEN 'A' "
+            + "WHEN \"_before0\" < 95 THEN 'B' ELSE 'C' END AS \"_label0\" FROM b) "
+            + "SELECT \"warehouse\", \"article\", \"consumption_value\", "
+            + "CASE WHEN sum(\"consumption_value\") OVER (" + p + ") > 0 THEN 100 * \"consumption_value\"::numeric "
+            + "/ sum(\"consumption_value\") OVER (" + p + ")::numeric END AS \"weight\", "
+            + "sum(\"consumption_value\") OVER (" + p + ") AS \"weight_total\", "
+            + "CASE WHEN \"consumption_value\" IS NOT NULL THEN rank() OVER (" + p
+            + " ORDER BY \"consumption_value\" DESC NULLS LAST) END AS \"position\", "
+            + "count(\"consumption_value\") OVER (" + p + ") AS \"position_population\", "
+            + "\"_label0\" AS \"abc_class\", \"_before0\" AS \"abc_class_before\", "
+            + "CASE WHEN \"_label0\" IS NOT NULL THEN count(*) OVER (" + p + ", \"_label0\") END "
+            + "AS \"abc_class_count\", "
+            + "CASE WHEN \"_label0\" IS NOT NULL THEN 100 * count(*) OVER (" + p + ", \"_label0\")::numeric "
+            + "/ count(\"_w0\") OVER (" + p + ") END AS \"abc_class_count_share\", "
+            + "CASE WHEN \"_label0\" IS NOT NULL THEN 100 * sum(\"_w0\"::numeric) OVER (" + p + ", \"_label0\") "
+            + "/ sum(\"_w0\"::numeric) OVER (" + p + ") END AS \"abc_class_share\", "
+            + "count(\"_w0\") OVER (" + p + ") AS \"abc_class_population\", "
+            + "count(*) OVER (" + p + ") - count(\"_w0\") OVER (" + p + ") AS \"abc_class_unclassified\", "
+            + "sum(\"_disputed\") OVER (" + p + ")::bigint AS \"_disputed\" FROM c");
+        assertThat(create(MetricCompiler.buildStatements(v)))
+            .isEqualTo("CREATE VIEW connector.\"metric_stock_consumption\" WITH (security_invoker = true) AS "
+                + MetricCompiler.sql(v));
+    }
+
+    /**
+     * A quantile (#2191): every non-null value is in the population, its coordinate the groups strictly before its tie
+     * peers ({@code rank() - 1}), never ntile's buckets; its class share is the value's, null over a total ≤ 0, as
+     * {@code share:}. Every other companion is pareto's text. Q1 is written first, so it is the head: the declared order
+     * decides, no label name is special (the usual names are written {@code [Q4, Q3, Q2, Q1]}).
+     */
+    @Test
+    void aQuantileCompilesItsHeadcountCut() {
+        String p = "PARTITION BY \"warehouse\"";
+        String sql = MetricCompiler.sql(stock(STOCK_QUARTER));
+
+        assertThat(sql).contains("a AS (SELECT g.*, g.\"consumption_value\" AS \"_w0\" FROM g)")
+            .contains("b AS (SELECT a.*, CASE WHEN \"_w0\" IS NOT NULL THEN 100 * (rank() OVER (" + p
+                + " ORDER BY \"_w0\" DESC NULLS LAST) - 1)::numeric / count(\"_w0\") OVER (" + p
+                + ") END AS \"_before0\" FROM a)")
+            .contains("WHEN \"_before0\" < 25 THEN 'Q1' WHEN \"_before0\" < 50 THEN 'Q2' WHEN \"_before0\" < 75 "
+                + "THEN 'Q3' ELSE 'Q4' END AS \"_label0\"")
+            .contains("CASE WHEN \"_label0\" IS NOT NULL AND sum(\"_w0\"::numeric) OVER (" + p + ") > 0 THEN 100 * "
+                + "sum(\"_w0\"::numeric) OVER (" + p + ", \"_label0\") / sum(\"_w0\"::numeric) OVER (" + p
+                + ") END AS \"quarter_share\"")
+            .contains("CASE WHEN \"_label0\" IS NOT NULL THEN 100 * count(*) OVER (" + p + ", \"_label0\")::numeric "
+                + "/ count(\"_w0\") OVER (" + p + ") END AS \"quarter_count_share\"")
+            .contains("count(\"_w0\") OVER (" + p + ") AS \"quarter_population\"")
+            .doesNotContain("ntile").doesNotContain("> 0 THEN g.");
+    }
+
+    /** A quantile with no {@code within}: the whole view is one population, every window unpartitioned. */
+    @Test
+    void aQuantileWithoutWithinRanksTheWholeView() {
+        String sql = MetricCompiler.sql(stock(List.of("warehouse", "article"), null, VALUE_AND_COUNT, List.of(),
+            "quarter", new Cut("consumption_value", Axis.HEADCOUNT, List.of(new BigDecimal("50")), List.of("TOP", "LOW"))));
+
+        assertThat(sql).contains("100 * (rank() OVER (ORDER BY \"_w0\" DESC NULLS LAST) - 1)::numeric / count(\"_w0\") "
+                + "OVER () END AS \"_before0\"")
+            .contains("CASE WHEN \"_label0\" IS NOT NULL AND sum(\"_w0\"::numeric) OVER () > 0 THEN 100 * "
+                + "sum(\"_w0\"::numeric) OVER (PARTITION BY \"_label0\") / sum(\"_w0\"::numeric) OVER () END")
+            .doesNotContain("PARTITION BY \"warehouse\"");
+    }
+
+    /**
+     * The prior mass: the population's values strictly before the group's tie peers, the running sum to its last peer
+     * less its peers' own, both frames peer-defined; never an exclusion, summed again for every row, nor ntile's buckets.
+     */
+    @Test
+    void aCutsPriorMassIsTheRunningSumLessItsTiePeers() {
+        String sql = MetricCompiler.sql(stock(STOCK_CONSUMPTION));
+        String descending = "OVER (PARTITION BY \"warehouse\" ORDER BY \"_w0\" DESC NULLS LAST";
+        assertThat(sql).contains("100 * (sum(\"_w0\"::numeric) " + descending + ") - sum(\"_w0\"::numeric) "
+                + descending + " RANGE BETWEEN CURRENT ROW AND CURRENT ROW)) / sum(\"_w0\"::numeric) "
+                + "OVER (PARTITION BY \"warehouse\")")
+            .contains("WHEN \"_before0\" < 80 THEN 'A' WHEN \"_before0\" < 95 THEN 'B' ELSE 'C' END")
+            .doesNotContain("EXCLUDE").doesNotContain("ROWS").doesNotContain("ntile");
+    }
+
+    /**
+     * A cut over a {@code real} measure: its weight keeps the measure's type, so distinct floats stay apart, as peers
+     * and in order; only a sum reads its {@code numeric} form. Cast whole, a real keeps 6 significant digits, and
+     * 1000001 and 1000000 would be one peer group. (Through an Entity no measure is a real: its view reads a float
+     * column as {@code numeric}.)
+     */
+    @Test
+    void aCutOrdersItsWeightInTheMeasuresTypeAndSumsItAsNumeric() {
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        entries.put("c", cut("s", List.of("80", "95"), "A", "B", "C"));
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            List.of(), List.of("segment", "status"), null, measures("s", agg("sum", "score", "EUR")), false,
+            new Across(List.of("segment"), entries)), entity(Set.of(), null));
+
+        assertThat(MetricCompiler.sql(v)).contains("CASE WHEN g.\"s\" > 0 THEN g.\"s\" END AS \"_w0\"")
+            .contains("sum(\"_w0\"::numeric) OVER (PARTITION BY \"segment\" ORDER BY \"_w0\" DESC NULLS LAST)")
+            .doesNotContain("sum(\"_w0\")");
+    }
+
+    /** No {@code within}: every window runs over the whole view; only a class partitions its own counts. */
+    @Test
+    void withinAbsentIsOnePopulation() {
+        String sql = MetricCompiler.sql(stock(List.of("warehouse", "article"), null, VALUE_AND_COUNT, List.of(),
+            "pct", new Share("consumption_value"), "pos", new Rank("n"),
+            "abc", cut("consumption_value", List.of("80", "95"), "A", "B", "C")));
+        assertThat(sql.replace("PARTITION BY \"_label0\"", "")).doesNotContain("PARTITION BY");
+        assertThat(sql).contains("sum(\"consumption_value\") OVER () AS \"pct_total\"")
+            .contains("rank() OVER (ORDER BY \"n\" DESC NULLS LAST)")
+            .contains("sum(\"_w0\"::numeric) OVER (ORDER BY \"_w0\" DESC NULLS LAST RANGE BETWEEN")
+            .contains("count(*) OVER (PARTITION BY \"_label0\") END AS \"abc_count\"")
+            .endsWith("sum(\"_disputed\") OVER ()::bigint AS \"_disputed\" FROM c");
+        String noCut = MetricCompiler.sql(stock(List.of("warehouse", "article"), null, VALUE_AND_COUNT, List.of(),
+            "pct", new Share("consumption_value")));
+        assertThat(noCut).doesNotContain("PARTITION BY").doesNotContain("_w0")
+            .endsWith("sum(\"_disputed\") OVER ()::bigint AS \"_disputed\" FROM g");
+    }
+
+    /** With a grain and a dimension, the period is the population: the grain's output column is the partition key. */
+    @Test
+    void aGrainIsAPartitionKey() {
+        Validated v = stock(List.of("article"), new Grain("month", "moved_at"), VALUE_AND_COUNT, List.of("month"),
+            "abc", cut("consumption_value", List.of("80", "95"), "A", "B", "C"));
+        String sql = MetricCompiler.sql(v);
+        assertThat(sql).contains("OVER (PARTITION BY \"month\" ORDER BY \"_w0\" DESC NULLS LAST RANGE")
+            .contains("count(*) OVER (PARTITION BY \"month\", \"_label0\")")
+            .endsWith("sum(\"_disputed\") OVER (PARTITION BY \"month\")::bigint AS \"_disputed\" FROM c")
+            .doesNotContain("PARTITION BY date_trunc");
+        assertThat(outputNames(sql)).startsWith("article", "month", "consumption_value", "n");
+    }
+
+    /** Keys, grain, measures, each entry with its companions in declared order, {@code _disputed} last. */
+    @Test
+    void theColumnsComeInViewOrder() {
+        Validated v = stock(List.of("article"), new Grain("month", "moved_at"), VALUE_AND_COUNT, List.of("month"),
+            "pct", new Share("consumption_value"), "abc", cut("n", List.of("80", "95"), "A", "B", "C"),
+            "pos", new Rank("consumption_value"));
+        List<String> values = List.of("consumption_value", "n", "pct", "pct_total", "abc", "abc_before", "abc_count",
+            "abc_count_share", "abc_share", "abc_population", "abc_unclassified", "pos", "pos_population");
+        assertThat(MetricCompiler.valueColumns(v)).containsExactlyElementsOf(values);
+        List<String> view = new ArrayList<>(List.of("article", "month"));
+        view.addAll(values);
+        view.add("_disputed");
+        assertThat(outputNames(MetricCompiler.sql(v))).containsExactlyElementsOf(view);
+    }
+
+    /** Two cuts and a share over one measure: each cut its own internal columns, no output column twice. */
+    @Test
+    void twoCutsAndAShareOfOneMeasureCompile() {
+        Validated v = stock(List.of("warehouse", "article"), null, VALUE_AND_COUNT, List.of("warehouse"),
+            "abc", cut("consumption_value", List.of("80", "95"), "A", "B", "C"),
+            "pct", new Share("consumption_value"),
+            "head", cut("consumption_value", List.of("0.0001"), "HEAD", "TAIL"));
+        String sql = MetricCompiler.sql(v);
+        for (String internal : List.of("_w0", "_w1", "_before0", "_before1", "_label0", "_label1"))
+            assertThat(sql.split("AS \"" + internal + "\"", -1)).as(internal + " defined once").hasSize(2);
+        assertThat(sql).contains("WHEN \"_before1\" < 0.0001 THEN 'HEAD' ELSE 'TAIL' END AS \"_label1\"")
+            .contains("\"_label0\" AS \"abc\"").contains("\"_label1\" AS \"head\"")
+            .contains("count(\"_w1\") OVER (PARTITION BY \"warehouse\") AS \"head_population\"");
+        List<String> names = outputNames(sql);
+        assertThat(names).doesNotHaveDuplicates().endsWith("_disputed");
+        assertThat(names.subList(0, names.size() - 1)).noneMatch(name -> name.startsWith("_"));
+        assertThat(names.subList(4, names.size() - 1)).containsExactlyElementsOf(v.across().stream()
+            .map(AcrossColumn::column).toList());
+    }
+
+    /** A point stores every value column as JSON, the label a JSON string; the published view casts each back. */
+    @Test
+    void aMaterialisedMetricStoresAndPublishesItsAcrossColumns() {
+        Validated v = stock(STOCK_CONSUMPTION.replace("  scope: stock\n", "  scope: stock\n  materialize: true\n"));
+        List<String> values = MetricCompiler.valueColumns(v);
+        assertThat(values).containsExactly("consumption_value", "weight", "weight_total", "position",
+            "position_population", "abc_class", "abc_class_before", "abc_class_count", "abc_class_count_share",
+            "abc_class_share", "abc_class_population", "abc_class_unclassified");
+        assertThat(MetricCompiler.pointsInsert(v)).isEqualTo(
+            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) SELECT ?, ?, "
+                + "jsonb_build_object('warehouse', \"warehouse\"::text, 'article', \"article\"::text), "
+                + "jsonb_build_object(" + String.join(", ", values.stream()
+                    .map(c -> "'" + c + "', to_jsonb(\"" + c + "\")").toList()) + "), "
+                + "\"_disputed\" FROM core.metric_compute_stock_consumption");
+        // the compute view's catalogue types, as MetricAcrossIT reads them
+        Map<String, String> types = new LinkedHashMap<>();
+        for (String column : List.of("warehouse text", "article text", "consumption_value numeric", "weight numeric",
+                "weight_total numeric", "position bigint", "position_population bigint", "abc_class text",
+                "abc_class_before numeric", "abc_class_count bigint", "abc_class_count_share numeric",
+                "abc_class_share numeric", "abc_class_population bigint", "abc_class_unclassified bigint",
+                "_disputed bigint")) {
+            String[] nameAndType = column.split(" ");
+            types.put(nameAndType[0], nameAndType[1]);
+        }
+        assertThat(MetricCompiler.publishedStatements(v, 2, types).getFirst()).isEqualTo(
+            "CREATE VIEW connector.\"metric_stock_consumption\" WITH (security_invoker = true) AS SELECT "
+                + "(p.group_key ->> 'warehouse')::text AS \"warehouse\", "
+                + "(p.group_key ->> 'article')::text AS \"article\", "
+                + String.join(", ", values.stream()
+                    .map(c -> "(p.measures ->> '" + c + "')::" + types.get(c) + " AS \"" + c + "\"").toList())
+                + ", p.disputed::bigint AS \"_disputed\" FROM core.metric_point p JOIN core.metric_generation g "
+                + "ON g.id = p.generation_id AND g.tenant_id = p.tenant_id "
+                + "WHERE g.metric = 'stock_consumption' AND g.definition_version = 2 AND g.current");
+        assertThat(MetricCompiler.publishedStatements(v, 2, types).getFirst())
+            .contains("(p.measures ->> 'abc_class')::text AS \"abc_class\"")
+            .contains("(p.measures ->> 'abc_class_count')::bigint AS \"abc_class_count\"")
+            .contains("(p.measures ->> 'abc_class_share')::numeric AS \"abc_class_share\"");
+    }
+
+    /**
+     * PostgreSQL passes at most 100 arguments to a function: the widest metric (every key, every measure, every entry a
+     * cut, the widest entry) still stores its keys and its values in one {@code jsonb_build_object} each.
+     */
+    @Test
+    void theWidestMetricStoresItsValuesInOneCall() {
+        LinkedHashMap<String, Measure> ms = new LinkedHashMap<>();
+        for (int i = 0; i < MetricManifestParser.MAX_MEASURES; i++) ms.put("m" + i, agg("sum", "quantity", "EUR"));
+        Object[] entries = new Object[2 * MetricManifestParser.MAX_ACROSS];
+        for (int i = 0; i < MetricManifestParser.MAX_ACROSS; i++) {
+            entries[2 * i] = "c" + i;
+            entries[2 * i + 1] = cut("m" + i, List.of("80", "95"), "A", "B", "C");
+        }
+        Validated v = stock(List.of("warehouse", "article", "type"), new Grain("month", "moved_at"), ms,
+            List.of("month"), entries);
+
+        List<Integer> arguments = jsonbBuildObjectArguments(MetricCompiler.pointsInsert(v));
+
+        assertThat(arguments).containsExactly(2 * (MetricManifestParser.MAX_BY_COLUMNS + 1),
+            2 * MetricCompiler.valueColumns(v).size());
+        assertThat(arguments).allSatisfy(n -> assertThat(n).isLessThanOrEqualTo(100));
+    }
+
+    /** The argument count of each {@code jsonb_build_object(…)} call in {@code sql}, in order. */
+    private static List<Integer> jsonbBuildObjectArguments(String sql) {
+        String call = "jsonb_build_object(";
+        List<Integer> counts = new ArrayList<>();
+        for (int at = sql.indexOf(call); at >= 0; at = sql.indexOf(call, at + 1)) {
+            int depth = 0;
+            int arguments = 1;
+            for (int i = at + call.length(); depth >= 0; i++) {
+                char ch = sql.charAt(i);
+                if (ch == '(') depth++;
+                else if (ch == ')') depth--;
+                else if (ch == ',' && depth == 0) arguments++;
+            }
+            counts.add(arguments);
+        }
+        return counts;
+    }
+
+    /**
+     * f0 a sum of 16 terms, f1 {@code k} times f0, f2 eight times f1, and four wide cuts over f0: the grouped SELECT
+     * grows by about 2 KB a step of {@code k}, less than the cuts weigh.
+     */
+    private static Validated nearTheLimit(int k) {
+        LinkedHashMap<String, Measure> ms = measures("f0", agg("sum", "quantity" + " + quantity".repeat(15), "EUR"),
+            "f1", formula(String.join(" + ", Collections.nCopies(k, "f0")), "EUR"),
+            "f2", formula(String.join(" + ", Collections.nCopies(8, "f1")), "EUR"));
+        List<String> bounds = List.of("10", "20", "30", "40", "50", "60", "70", "80", "90");
+        String[] labels = new String[10];
+        for (int i = 0; i < labels.length; i++) labels[i] = "L" + i + "x".repeat(14);
+        Object[] entries = new Object[8];
+        for (int i = 0; i < 4; i++) {
+            entries[2 * i] = "cut" + i + "_" + "x".repeat(35);
+            entries[2 * i + 1] = cut("f0", bounds, labels);
+        }
+        return stock(List.of("warehouse", "article"), null, ms, List.of("warehouse"), entries);
+    }
+
+    /** The grouped SELECT and the whole statement are each held to 64 KiB: a refusal names the part that passed it. */
+    @Test
+    void theSqlLimitNamesThePartThatPassesIt() {
+        boolean acrossRefused = false;
+        for (int k = 1; k < 40; k++) {
+            Validated v = nearTheLimit(k);
+            int grouped = MetricCompiler.select(v).toSql().length();
+            if (grouped > MetricCompiler.MAX_SQL) {
+                assertThatThrownBy(() -> MetricCompiler.buildStatements(v)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("spec.measures: the metric expands past 64 KiB of SQL; reference fewer measures");
+                assertThat(acrossRefused).as("a step whose grouped SELECT fits and whose across does not").isTrue();
+                return;
+            }
+            if (grouped > MetricCompiler.MAX_SQL - 3000) {
+                assertThatThrownBy(() -> MetricCompiler.buildStatements(v)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("spec.across: the metric and its across entries expand past 64 KiB of SQL; "
+                        + "declare fewer entries or reference fewer measures");
+                acrossRefused = true;
+            }
+        }
+        throw new AssertionError("the grouped SELECT never passed the limit");
+    }
+}

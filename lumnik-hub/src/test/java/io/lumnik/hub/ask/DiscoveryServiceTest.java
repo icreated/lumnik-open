@@ -38,6 +38,10 @@ class DiscoveryServiceTest {
         @Override public List<SchemaCard.Table> resolve(long tenantId, String scope) { return tables; }
     }
 
+    static final class NoMetrics extends MetricSchemaBuilder {
+        @Override public List<SchemaCard.Table> resolve(long tenantId, String scope) { return List.of(); }
+    }
+
     static final class RecordingLabels extends AdLabelProvider {
         int calls = 0;
         @Override public Map<String, String> labelsForTable(String url, String user, String pwd, String table) {
@@ -67,6 +71,7 @@ class DiscoveryServiceTest {
         DiscoveryService s = new DiscoveryService();
         s.registry = registry;
         s.entityViews = entityViews;
+        s.metricViews = new NoMetrics();
         s.adLabels = labels;
         s.store = store;
         return s;   // adminDs stays null → sourceCreds returns null → the no-credentials path

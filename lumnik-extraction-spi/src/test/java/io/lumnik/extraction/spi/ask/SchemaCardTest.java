@@ -90,4 +90,20 @@ class SchemaCardTest {
         assertThat(new SchemaCard("s", List.of(new SchemaCard.Table("connector.v", null, List.of(c))))
             .toPrompt()).contains("\"segment\"");
     }
+
+    /** #2161: a table with no distribution reads as none, whichever way it is built, and the list is a copy. */
+    @Test
+    void aTableWithoutDistributionsHasNone() {
+        List<SchemaCard.Column> cols = List.of(new SchemaCard.Column("a", "text", "a"));
+        List<SchemaCard.Distribution> mutable = new java.util.ArrayList<>(List.of(
+            new SchemaCard.Distribution("a", List.of(), List.of("a"))));
+
+        assertThat(new SchemaCard.Table("t", "t", cols, null, List.of(), false, List.of(), null).distributions())
+            .isEmpty();
+        assertThat(new SchemaCard.Table("t", "t", cols, null, List.of(), false, List.of()).distributions()).isEmpty();
+        SchemaCard.Table with = new SchemaCard.Table("t", "t", cols, null, List.of(), false, List.of(), mutable);
+        mutable.clear();
+        assertThat(with.distributions()).hasSize(1);
+        assertThatThrownBy(() -> with.distributions().clear()).isInstanceOf(UnsupportedOperationException.class);
+    }
 }

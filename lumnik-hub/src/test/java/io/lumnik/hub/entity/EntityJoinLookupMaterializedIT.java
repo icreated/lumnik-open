@@ -93,10 +93,22 @@ class EntityJoinLookupMaterializedIT {
    * both a {@code GroupAggregate} and a {@code HashAggregate} {@code "Aggregate"} (the
    * {@code Strategy} field, not the node type, says which) — the {@code FORMAT TEXT} labels are a
    * rendering choice, not the wire shape.
+   *
+   * <p>The conflicts ledger's own subplan is not walked (#2159): a scalar subquery the fused aggregate runs once per
+   * key whose sources disagree, by design, and only for those. It is recognised by what it is — a subplan sorting its
+   * entries by rank then value ({@code ORDER BY r, v}) — so any other subplan, a lookup's included, is still checked.
    */
   private static void collectAggregates(JsonNode plan, List<JsonNode> out) {
+    if ("SubPlan".equals(plan.path("Parent Relationship").asText()) && sortsLikeTheLedger(plan)) return;
     if ("Aggregate".equals(plan.path("Node Type").asText())) out.add(plan);
     for (JsonNode child : plan.path("Plans")) collectAggregates(child, out);
+  }
+
+  private static boolean sortsLikeTheLedger(JsonNode plan) {
+    // EXPLAIN names the ledger's derived table t, t_1, t_2… — one per fused column.
+    if (plan.path("Sort Key").toString().matches("\\[\"(t(_\\d+)?)\\.r\",\"\\1\\.v\"]")) return true;
+    for (JsonNode child : plan.path("Plans")) if (sortsLikeTheLedger(child)) return true;
+    return false;
   }
 
   /**

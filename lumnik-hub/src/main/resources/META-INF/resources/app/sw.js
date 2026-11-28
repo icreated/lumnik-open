@@ -5,7 +5,7 @@
 // shell-file change. The browser only re-installs when sw.js itself changes bytes —
 // an unchanged sw.js means returning visitors keep the OLD cached shell forever
 // (cache-first). The version bump IS the deploy signal; activate() purges old caches.
-const CACHE = 'lumnik-shell-v34';
+const CACHE = 'lumnik-shell-v38';
 
 const SHELL = [
   './',
@@ -40,6 +40,7 @@ const SHELL = [
   './src/map.mjs',
   './src/media.mjs',
   './src/search.mjs',
+  './src/metrics.mjs',
   './src/tabs.mjs',
   './src/thread.mjs',
   './src/filters.mjs',
@@ -57,6 +58,7 @@ const SHELL = [
   './src/components/pagenav.mjs',
   './src/components/refusal.mjs',
   './src/components/search.mjs',
+  './src/components/metrics.mjs',
   './src/components/tabbar.mjs',
   './src/components/table.mjs',
   './src/components/viewpicker.mjs',
@@ -68,7 +70,9 @@ const SHELL = [
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
+      // revalidated past the HTTP cache: a copy a hub before #2197 marked `immutable` for a day would
+      // otherwise land under the new CACHE, served cache-first until the next bump; unchanged, a 304
+      .then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'no-cache' }))))
       .then(() => self.skipWaiting())
   );
 });

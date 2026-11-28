@@ -190,6 +190,34 @@ final class SqlFilters {
         return t.kind() == Kind.IDENT && !t.quoted() && t.text().equalsIgnoreCase(word);
     }
 
+    /**
+     * The bare words of SQL's own syntax that an opening bracket may follow ({@code IN (…)}, {@code AS (…)},
+     * {@code EXISTS (…)}, {@code OVER (…)}): no function. A word missing here reads as a call, the coarse side.
+     */
+    private static final Set<String> SYNTAX = Set.of("all", "and", "any", "as", "between", "by", "case", "distinct",
+        "else", "except", "exists", "filter", "from", "group", "having", "ilike", "in", "intersect", "is", "join",
+        "lateral", "like", "limit", "materialized", "not", "offset", "on", "or", "over", "select", "some", "then",
+        "union", "using", "values", "when", "where", "with");
+
+    /**
+     * The function the token at {@code i} calls, or null when it calls none: a name followed by its opening bracket,
+     * as PostgreSQL reads it (a bare name folded to lower case, a quoted one exactly). Never a word of {@link #SYNTAX},
+     * nor a type or an alias ({@code ::numeric(12, 2)}, {@code AS numeric(12, 2)}, {@code AS m(a, b)}).
+     * {@code pg_catalog.max(…)} calls {@code max}; another qualifier is part of the name ({@code public.max}), never a
+     * built-in.
+     */
+    static String calledFunction(List<Token> tokens, int i) {
+        Token t = tokens.get(i);
+        if (t.kind() != Kind.IDENT || i + 1 >= tokens.size() || !isPunct(tokens.get(i + 1), "(")) return null;
+        if (!t.quoted() && SYNTAX.contains(t.text().toLowerCase(Locale.ROOT))) return null;
+        Token before = i > 0 ? tokens.get(i - 1) : null;
+        if (before != null && (isOp(before, "::") || isKeyword(before, "as"))) return null;
+        String name = SqlRelation.identifier(t);
+        if (before == null || !isPunct(before, ".") || i < 2) return name;
+        String qualifier = SqlRelation.identifier(tokens.get(i - 2));
+        return qualifier.equals("pg_catalog") ? name : qualifier + "." + name;
+    }
+
     private static boolean isComparison(Token op) {
         return op.kind() == Kind.OP
             && (op.text().equals("=") || op.text().equals("<>") || op.text().equals("!="));

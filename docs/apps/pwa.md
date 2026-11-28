@@ -84,7 +84,7 @@ The screens below are the desk app on a phone, against the demo desk.
   a chip; tap it to remove it.
 - **Tap a row:** its record opens, ending with its conflicts and ambiguities — here, the city of P-1008: *Lyon*
   in the ERP, *Villeurbanne* in the CRM.
-- The data age is the time since the last run that fed the scope.
+- The data age is the time since the last run of the connectors that wrote the rows shown.
 - **A view declared with a map** gets a **Liste · Carte** switch: one dot per row, tap a dot to open
   its record. See [On a map](views.md#on-a-map).
 
@@ -121,6 +121,31 @@ two, then **Search**: ranked results, matched words highlighted.
 - Counted values (a city, a segment) appear as chips: tap one to narrow.
 - A result opens its record, read-only, with each source's value where they disagree.
 
+### Metrics
+
+Present when the app's scope holds a [metric](metrics.md) that classifies its groups (a
+[`pareto`, `preset: abc` or `quantile`](metrics-across.md)). Tap a metric: its classes, each one
+read as a sentence, *4 · 36,4 % du nombre → 86,6 % de la valeur*, with two bars: the share of the
+groups (violet) and the share of the value (amber).
+
+![The ABC of the demo's products, class A open on its four products](img/pwa-08-metrics-abc.png){ width="260" }
+![The demo's quartiles, Q4 the upper one](img/pwa-09-metrics-quartiles.png){ width="260" }
+
+- Tap a class to see its groups, largest first. On a display they open in the side panel.
+- Each group shows its measures with their units. With more than one measure, each value says
+  its measure's name. An amount whose unit is a currency code (`EUR`, `USD`, `JPY`) shows at least
+  that currency's decimals: *315 383,70 EUR*, *1 200 JPY*. An average keeps its third decimal:
+  *1,859 EUR*.
+- A metric with `within` shows one chip per population (a warehouse, a status). A metric with
+  several classifications shows a switch.
+- Every figure is the hub's, read in one pass with the groups. A class of more than 1,000 groups
+  says *1 000 premiers sur 1 480*. When there are too many populations to show, the screen says so.
+- A bar is drawn only for a share between 0 and 100. A quartile whose value mixes positive and
+  negative amounts shows its number alone.
+- Read-only: no action on a group yet.
+
+![The same ABC on a display: class A in the side panel](img/pwa-10-metrics-display.png)
+
 ## Choosing the tabs
 
 | Tab | Shown |
@@ -129,6 +154,7 @@ two, then **Search**: ranked results, matched words highlighted.
 | Inbox | always |
 | Chat | on lumnik Pro, AI on |
 | Search | on a hub with Search, for a user who may read an index |
+| Metrics | when the app's scope holds a valid metric that classifies its groups |
 
 To show fewer, or reorder them, list them in the app's manifest:
 
@@ -137,7 +163,7 @@ spec:
   tabs: [fiches, inbox]
 ```
 
-- The manifest names are `fiches`, `inbox`, `chat`, and `search`.
+- The manifest names are `fiches`, `inbox`, `chat`, `search`, and `metrics`.
 - Refused at apply: an empty list, a tab named twice, more than 16 tabs.
 - The app opens on the first tab of the list that the hub has.
 - A tab the hub does not have is accepted, with a warning. It appears the day the hub has it, so

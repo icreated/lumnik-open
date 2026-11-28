@@ -1,0 +1,192 @@
+package client
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// MetricApplied is the hub's answer to a kind:Metric apply: the stored name and the version the apply compiled.
+type MetricApplied struct {
+	Name              string `json:"name" yaml:"name"`
+	DefinitionVersion int    `json:"definitionVersion" yaml:"definitionVersion"`
+}
+
+// MetricSummary is one row of GET /api/metrics; InvalidReason is empty while the metric is valid.
+type MetricSummary struct {
+	Name          string `json:"name" yaml:"name"`
+	Title         string `json:"title" yaml:"title"`
+	Entity        string `json:"entity" yaml:"entity"`
+	Scope         string `json:"scope" yaml:"scope"`
+	Status        string `json:"status" yaml:"status"`
+	InvalidReason string `json:"invalidReason,omitempty" yaml:"invalidReason,omitempty"`
+	// Materialized is true when the manifest asks for a precomputed generation (#2156).
+	Materialized bool `json:"materialized" yaml:"materialized"`
+}
+
+// MetricMaterialization is a materialised metric's state, absent for a live one: State is "current" or
+// "refreshing"; Since and LastError are empty when the hub has none. MetricGet trims ComputedAt, Since and
+// LastError: a blank one is empty.
+type MetricMaterialization struct {
+	State      string `json:"state" yaml:"state"`
+	ComputedAt string `json:"computedAt" yaml:"computedAt"`
+	Since      string `json:"since,omitempty" yaml:"since,omitempty"`
+	LastError  string `json:"lastError,omitempty" yaml:"lastError,omitempty"`
+}
+
+// MetricMeasure is one measure of a metric's definition: its output column, its unit (empty for a count or a
+// date) and the definition in words.
+type MetricMeasure struct {
+	Column     string `json:"column" yaml:"column"`
+	Unit       string `json:"unit,omitempty" yaml:"unit,omitempty"`
+	Definition string `json:"definition" yaml:"definition"`
+}
+
+// MetricAcrossColumn is one output column of an across entry: its unit (empty for none), its role and what it means.
+type MetricAcrossColumn struct {
+	Column  string `json:"column" yaml:"column"`
+	Unit    string `json:"unit,omitempty" yaml:"unit,omitempty"`
+	Role    string `json:"role,omitempty" yaml:"role,omitempty"`
+	Meaning string `json:"meaning,omitempty" yaml:"meaning,omitempty"`
+}
+
+// MetricAcross is one across entry in its expanded form (a preset is already its cut) and the columns it adds.
+type MetricAcross struct {
+	Entry      string               `json:"entry" yaml:"entry"`
+	Definition string               `json:"definition" yaml:"definition"`
+	Within     []string             `json:"within,omitempty" yaml:"within,omitempty"`
+	Labels     []string             `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Columns    []MetricAcrossColumn `json:"columns" yaml:"columns"`
+}
+
+// MetricDefinition is the definition of the compilation the rows were read from; Across is absent for a metric
+// that declares none.
+type MetricDefinition struct {
+	Measures []MetricMeasure `json:"measures" yaml:"measures"`
+	Across   []MetricAcross  `json:"across,omitempty" yaml:"across,omitempty"`
+}
+
+// MetricResult is GET /api/metrics/{name}: the numbers, the definition they came from and the data's age.
+type MetricResult struct {
+	Name              string           `json:"name" yaml:"name"`
+	Title             string           `json:"title" yaml:"title"`
+	Definition        MetricDefinition `json:"definition" yaml:"definition"`
+	Columns           []string         `json:"columns" yaml:"columns"`
+	Rows              []map[string]any `json:"rows" yaml:"rows"`
+	Truncated         bool             `json:"truncated" yaml:"truncated"`
+	DataAsOf          string           `json:"dataAsOf,omitempty" yaml:"dataAsOf,omitempty"`
+	DefinitionVersion int              `json:"definitionVersion" yaml:"definitionVersion"`
+
+	Materialization *MetricMaterialization `json:"materialization,omitempty" yaml:"materialization,omitempty"`
+}
+
+// Cell renders one column of row r for a table as EntityRow.Cell does: null is empty, a string is itself, anything
+// else its JSON (a number the exact text the hub sent).
+func (m *MetricResult) Cell(r int, col string) string { return cellText(m.Rows[r][col]) }
+
+// MetricApply sends a raw kind:Metric manifest, byte for byte.
+func (c *Client) MetricApply(yaml []byte) (*MetricApplied, error) {
+	data, err := c.doRaw("POST", "/api/metrics/apply", "application/yaml", "application/json", yaml)
+	if err != nil {
+		return nil, err
+	}
+	var out MetricApplied
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MetricList returns the metrics of the caller's scopes, valid or not.
+func (c *Client) MetricList() ([]MetricSummary, error) {
+	var out []MetricSummary
+	if err := c.GET("/api/metrics", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MetricGet reads one metric's numbers. A name the hub could never store is refused here, before any request.
+func (c *Client) MetricGet(name string) (*MetricResult, error) {
+	if err := checkMetricName(name); err != nil {
+		return nil, err
+	}
+	data, err := c.doRaw("GET", "/api/metrics/"+url.PathEscape(name), "", "application/json", nil)
+	if err != nil {
+		return nil, notComputedYet(err)
+	}
+	// A cell is a metric value, often money: json.Number keeps the exact text the hub sent, where float64
+	// would round a decimal of more than 15 significant digits.
+	var out MetricResult
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if m := out.Materialization; m != nil {
+		m.ComputedAt = strings.TrimSpace(m.ComputedAt)
+		m.Since = strings.TrimSpace(m.Since)
+		m.LastError = strings.TrimSpace(m.LastError)
+	}
+	return &out, nil
+}
+
+// MetricNotComputedYet is the hub's 503 for a materialised metric with no generation yet; Since, trimmed, is empty
+// when the hub names no pending build. Its text is the APIError's: the caller words it.
+type MetricNotComputedYet struct {
+	*APIError
+	Since string
+}
+
+// Unwrap lets errors.As reach the APIError, which embedding alone does not.
+func (e *MetricNotComputedYet) Unwrap() error { return e.APIError }
+
+// notComputedYet turns that 503 into a MetricNotComputedYet; any other error is returned as is.
+func notComputedYet(err error) error {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 503 {
+		return err
+	}
+	var body struct {
+		Err   string `json:"error"`
+		Since string `json:"since"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &body) != nil || body.Err != "metric not computed yet" {
+		return err
+	}
+	return &MetricNotComputedYet{APIError: apiErr, Since: strings.TrimSpace(body.Since)}
+}
+
+// MetricDelete drops a metric and its view. A name the hub could never store is refused here, before any request.
+func (c *Client) MetricDelete(name string) error {
+	if err := checkMetricName(name); err != nil {
+		return err
+	}
+	return c.DELETE("/api/metrics/" + url.PathEscape(name))
+}
+
+// metricNamePattern is the hub's rule for a metric's name (MetricManifestParser.METRIC_NAME): its view's name stays
+// under 63 bytes.
+var metricNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// checkMetricName mirrors the hub's rule for a metric's name, the path's included: the pattern, and never "apply",
+// the literal of the apply door under /api/metrics.
+func checkMetricName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("metric name must not be empty or blank")
+	}
+	if name != strings.TrimSpace(name) {
+		return fmt.Errorf("metric name %q must not start or end with whitespace", name)
+	}
+	if !metricNamePattern.MatchString(name) {
+		return fmt.Errorf("metric name %q must be lower-case letters, digits and _, start with a letter, at most 40 characters", name)
+	}
+	if name == "apply" {
+		return fmt.Errorf("metric name %q is reserved", name)
+	}
+	return nil
+}

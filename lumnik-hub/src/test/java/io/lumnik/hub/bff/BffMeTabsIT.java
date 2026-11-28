@@ -35,7 +35,8 @@ class BffMeTabsIT {
         base.removeAll(searchModules);
 
         boolean pro = "commercial".equals(me.getString("edition"));
-        List<String> expectedTabs = new ArrayList<>(pro ? List.of("chat", "fiches", "inbox") : List.of("fiches", "inbox"));
+        List<String> expectedTabs = new ArrayList<>(pro ? List.of("chat", "fiches", "inbox", "metrics")
+            : List.of("fiches", "inbox", "metrics"));
         if (!searchModules.isEmpty()) expectedTabs.add("search");
 
         assertThat(tabs).containsExactlyElementsOf(expectedTabs);

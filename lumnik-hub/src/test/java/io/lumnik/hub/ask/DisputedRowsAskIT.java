@@ -97,6 +97,16 @@ class DisputedRowsAskIT {
         assertThat(r.otherDoors()).containsOnlyOnce(AskResult.DOOR_CONFLICTS);
     }
 
+    /** #2126: the view's own columns stay the hub's (the model had copied the key's digits, which no row backed). */
+    @Test
+    void a_star_over_the_entity_view_returns_the_declared_columns_only() {
+        when("SELECT * FROM connector.v_dspcustomer WHERE code = 'P-1000'", "P-1000 est à Lyon.");
+        AskResult r = agent.ask(7L, "dsp", "le client P-1000 ?");
+        assertThat(r.rows()).singleElement().satisfies(row ->
+            assertThat(row).containsOnlyKeys("code", "city", "segment"));
+        assertThat(r.answer()).isEqualTo("P-1000 est à Lyon.");
+    }
+
     @Test
     void an_undisputed_column_names_nothing() {
         when("SELECT COUNT(*) FROM connector.v_dspcustomer WHERE segment = 'GOLD'", "2.");

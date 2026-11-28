@@ -19,6 +19,7 @@ public class PagePaginationStrategy implements PaginationStrategy {
     private final String hasMorePath;
     private final String lastPath;
     private final boolean emptyCheck;
+    private final boolean inBody;
 
     public PagePaginationStrategy(Map<String, String> c) {
         this.pageParam      = c.get("page_param");
@@ -35,21 +36,34 @@ public class PagePaginationStrategy implements PaginationStrategy {
         this.lastPath       = PaginationSupport.optional(c.get("last_path"));
         this.emptyCheck     = Boolean.parseBoolean(c.getOrDefault("empty_check", "true"));
         this.responsePath   = c.get("response_path");
+        this.inBody         = PaginationSupport.bindsInBody(c);
+        if (inBody && pageParam.equals(sizeParam)) {
+            throw new IllegalArgumentException("param_binding body writes page and size as two keys: page_param and size_param differ");
+        }
+    }
+
+    private int readParam(RestRequest r, String name, int fallback) {
+        return inBody ? PaginationSupport.bodyNumber(r, name, fallback)
+            : Integer.parseInt(r.queryParams().getOrDefault(name, String.valueOf(fallback)));
+    }
+
+    private RestRequest withParam(RestRequest r, String name, int value) {
+        return inBody ? PaginationSupport.withBodyNumbers(r, Map.of(name, (long) value)) : r.withQuery(name, String.valueOf(value));
     }
 
     @Override
     public RestRequest first(EndpointConfig cfg, Object incremental) {
-        RestRequest r = PaginationSupport.baseGet(cfg);
-        r = r.withQuery(pageParam, String.valueOf(startPage));   // page_param is required (checked in ctor)
+        RestRequest r = PaginationSupport.baseRequest(cfg);
+        r = withParam(r, pageParam, startPage);   // page_param is required (checked in ctor)
         // size_param is optional (some APIs have a fixed page size); skip it when absent —
         // withQuery(null, …) would NPE in RestRequest's Map.copyOf (null keys rejected).
-        if (sizeParam != null) r = r.withQuery(sizeParam, String.valueOf(size));
+        if (sizeParam != null) r = withParam(r, sizeParam, size);
         return r;
     }
 
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
-        int currentPage = Integer.parseInt(current.queryParams().getOrDefault(pageParam, String.valueOf(startPage)));
+        int currentPage = readParam(current, pageParam, startPage);
         if (totalPagesPath != null) {
             Long tp = PaginationSupport.number(resp.json(), totalPagesPath, "total_pages_path");
             // Stop once every page is fetched. pages-fetched = currentPage - startPage + 1, which is
@@ -74,7 +88,7 @@ public class PagePaginationStrategy implements PaginationStrategy {
             if (Boolean.TRUE.equals(last)) return null;
         }
         if (emptyCheck && page.isEmpty()) return null;
-        return current.withQuery(pageParam, String.valueOf(currentPage + 1));
+        return withParam(current, pageParam, currentPage + 1);
     }
 
     @Override

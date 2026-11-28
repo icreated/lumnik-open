@@ -1,6 +1,9 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
@@ -15,7 +18,7 @@ import java.util.regex.Pattern;
 
 /**
  * Shared bits the pagination strategies all need: extracting the item list from a response body via
- * {@code response_path}, and building the first GET to {@code base_url + path}. Keeps the strategies
+ * {@code response_path}, and building the first request to {@code base_url + path}. Keeps the strategies
  * free of the boilerplate they otherwise copy verbatim.
  */
 public final class PaginationSupport {
@@ -178,9 +181,82 @@ public final class PaginationSupport {
         };
     }
 
-    /** The first request: a GET to {@code base_url + path} (one-slash join), or the null-cfg sentinel. */
-    public static RestRequest baseGet(EndpointConfig cfg) {
-        return cfg == null ? RestRequest.get("about:blank")
-            : RestRequest.get(Urls.join(cfg.baseUrl(), cfg.path()));
+    /**
+     * The first request: the endpoint's declared method (GET when none) to {@code base_url + path} (one-slash join),
+     * or the null-cfg sentinel. The pages that follow are built from it, so they keep the method (#2114). A read sends
+     * GET or POST only: the apply refuses the others, and a row stored otherwise (by the endpoint update door, or
+     * before) is refused here, before anything reaches the source.
+     */
+    public static RestRequest baseRequest(EndpointConfig cfg) {
+        if (cfg == null) return RestRequest.get("about:blank");
+        String method = Text.blank(cfg.method()) ? "GET" : cfg.method();
+        if (!method.equals("GET") && !method.equals("POST")) {
+            throw new ConnectorException("endpoint method must be GET or POST: a read never sends another");
+        }
+        RestRequest req = new RestRequest(method, Urls.join(cfg.baseUrl(), cfg.path()), Map.of(), Map.of(), null);
+        Object body = cfg.raw() == null ? null : cfg.raw().get(BODY);
+        if (body == null) return req;
+        // A body on a GET is not sent by every server or proxy: refused, so a manifest never believes it is (#2121).
+        if (!(body instanceof Map<?, ?>) || method.equals("GET")) {
+            throw new ConnectorException("endpoint body must be an object, sent with method POST");
+        }
+        try {
+            return req.withBody(JSON.writeValueAsString(body));   // its Content-Type: withJsonContentType
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("endpoint body could not be written as JSON", e);
+        }
     }
+
+    /** {@code param_binding: body} (#2121): offset and page write their values into the JSON body, not the query. */
+    public static boolean bindsInBody(Map<String, String> c) {
+        String binding = c.getOrDefault(PARAM_BINDING, "query");
+        if (!binding.equals("query") && !binding.equals(BODY)) {
+            throw new IllegalArgumentException("param_binding must be query or body");
+        }
+        return binding.equals(BODY);
+    }
+
+    /**
+     * A JSON object body goes out as {@code application/json}: the JDK client sets no Content-Type (#2121). Called
+     * after the declared headers, on the first request and a resumed one, so a declared Content-Type, in any case,
+     * wins; the next pages carry the headers on. A SOAP envelope or a form is not a JSON object, and is left alone.
+     */
+    public static RestRequest withJsonContentType(RestRequest req) {
+        if (Text.blank(req.body()) || !req.body().stripLeading().startsWith("{")) return req;
+        if (req.headers().keySet().stream().anyMatch("Content-Type"::equalsIgnoreCase)) return req;
+        return req.withHeader("Content-Type", "application/json");
+    }
+
+    /** The request with each of {@code numbers} set as a top-level number of its JSON body. */
+    public static RestRequest withBodyNumbers(RestRequest req, Map<String, Long> numbers) {
+        // A GET sends no body: the page would never reach the API, and every page would be the first.
+        if (req.method().equals("GET")) throw new ConnectorException("param_binding body needs method POST");
+        ObjectNode root = bodyObject(req);
+        numbers.forEach(root::put);
+        try {
+            return req.withBody(JSON.writeValueAsString(root));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("request body could not be written as JSON", e);
+        }
+    }
+
+    /** The top-level number {@code key} of the request's JSON body, {@code fallback} when absent. */
+    public static int bodyNumber(RestRequest req, String key, int fallback) {
+        JsonNode v = bodyObject(req).get(key);
+        return v == null || !v.canConvertToInt() ? fallback : v.asInt();
+    }
+
+    private static ObjectNode bodyObject(RestRequest req) {
+        if (Text.blank(req.body())) return JSON.createObjectNode();
+        try {
+            if (JSON.readTree(req.body()) instanceof ObjectNode root) return root;
+        } catch (JsonProcessingException notJson) {
+            // falls through to the refusal
+        }
+        throw new ConnectorException("param_binding body needs the request body to be a JSON object");
+    }
+
+    private static final String BODY = "body";
+    private static final String PARAM_BINDING = "param_binding";
+    private static final ObjectMapper JSON = new ObjectMapper();
 }

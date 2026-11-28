@@ -129,6 +129,45 @@ Replay this scenario on your hardware at the volume and rate you expect, then ap
 [Choosing a provider](../search/search-indexes.md#choosing-a-provider). Rows per tenant is not a
 trigger: decide on the contention you observe and on your latency and freshness budgets.
 
+## Metric views
+
+A metric is a plain view, computed at read. This bench reads one at growing volumes, as an Ask does: as
+`lumnik_readonly`, under RLS. It runs on its own throwaway PostgreSQL, in memory, removed by name at the end:
+
+```bash
+./loadtest/metric-bench.sh                     # 100 000, 1 000 000 and 3 000 000 rows, about 50 min
+TIERS=100000 ./loadtest/metric-bench.sh        # one tier, ~2 min
+```
+
+Each row of the table is one metric read: `count` and `sum` over an entity, one source or two fused on
+`order_no`. The arms:
+
+| arm | the metric's `where` |
+|---|---|
+| open | `status~cours`: a column that is not a match column |
+| probe | the Ask's second statement on the same view: is any group disputed? |
+| match <= | `order_no<=1000` |
+| match = | `order_no=500` |
+
+### Observed on one machine
+
+MacBook Pro M1 Max, Docker VM with 10 CPUs, PostgreSQL 16 defaults (`work_mem` 4 MB), 2026-11-23. Every row
+belongs to one tenant. p95 in ms, 20 reads per arm (10 at 3 M):
+
+| rows | one-source open | one-source probe | fused open | fused probe | fused match <=, index | fused match =, index |
+|---|---|---|---|---|---|---|
+| 100 000 | 890 | 822 | 1 138 | 1 086 | 52 | 1 |
+| 1 000 000 | 7 888 | 7 237 | **9 801** | 9 227 | 349 | 1 |
+| 3 000 000 | 23 346 | 21 374 | 29 748 | 28 122 | 1 080 | 6 |
+
+- **The time is the entity's, not the metric's.** The entity view groups every row by its match columns and
+  builds `_conflicts`, even with one source. A filter on another column applies after that, so the whole
+  tenant is read.
+- **A filter on a match column is applied before the grouping.** An index `(tenant_id, order_no)` serves
+  `=` only. An ordering (`<=`) compares the column as text, so no index serves it.
+- **The probe costs a second read.** It reads the same view again.
+- Above about 500 000 rows (fused) or 600 000 (one source), the open read passes the hub's 5 s statement timeout.
+
 ## Caveats
 
 - **Localhost numbers size only localhost.** Size on the target hardware, over the users' network.
@@ -155,3 +194,4 @@ trigger: decide on the contention you observe and on your latency and freshness 
 | `search/stack.sh` | the throwaway `-Psearch` stack (`up`, `down`, `token`, `psql`, `pgdump`/`pgrestore`) |
 | `search/snapshot.sh` | save and restore the stack's database, with a counts proof |
 | `search/gen_corpus.py` | the deterministic corpus and query generator |
+| `metric-bench.sh` | the metric-view read bench: a throwaway in-memory PostgreSQL, then `MetricViewBench` |

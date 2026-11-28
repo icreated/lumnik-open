@@ -24,7 +24,7 @@ public class NonePaginationStrategy implements PaginationStrategy {
 
     @Override
     public RestRequest first(EndpointConfig cfg, Object incremental) {
-        return PaginationSupport.baseGet(cfg);
+        return PaginationSupport.baseRequest(cfg);
     }
 
     @Override

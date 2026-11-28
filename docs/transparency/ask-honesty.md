@@ -35,8 +35,9 @@ LIMIT 500
 | Line | Tells you |
 |---|---|
 | the first sentence | the answer, written by the model from the rows below |
-| `data as of` | the last run that fed this scope: the answer is as fresh as that |
+| `data as of` | the last run of the connectors that wrote the rows the query read: the answer is as fresh as that |
 | `disputed` | a record counted on a value its sources disagree on: here, P-1008 is Lyon in the ERP and Villeurbanne in the CRM |
+| `metric` | the answer read a declared [metric](../apps/metrics.md): its title, how each measure read is computed, and its unit, all from the manifest |
 | the rows | what the query returned. Always shown |
 | `SQL` | the query that ran. **Read it**: it is what was really asked |
 
@@ -48,11 +49,15 @@ LIMIT 500
 | *I have no data declared for this scope yet…* | the scope exists, with no table | Same |
 | *Je ne peux pas répondre à partir des données disponibles pour ce périmètre — la question ne correspond pas au schéma déclaré.* | the question names nothing the scope holds | Rephrase with the words of the columns: `lm source schema --scope <tag>` lists them |
 | *… not a declared value of segment (known: GOLD, SILVER, BRONZE)* | you asked about a value the entity does not declare | A typo: ask again. A real value: add it to the entity's `values`, re-apply |
+| *… not a label of abc_class (known: A, B, C)* | you asked about a class the metric does not have | Ask again with a label it lists (`A`, not `a`). Another class: change the metric's `across` labels, re-apply the metric |
 | *… not a declared column of this scope* | the question needs a column nobody declared | Add it to the entity, or ask with an existing column |
 | *… not a table in this scope* | the answer would read a table outside the selected scope | Ask in that scope, or add this scope to the connector |
 | *I couldn't translate that into a safe query.* | the model wrote something that is not one plain read | Ask a simpler question |
 | *La requête n'a renvoyé aucune ligne. Il peut n'y en avoir réellement aucune…* | zero rows. Maybe none exist; maybe the query missed the question | Read the SQL before saying "there are none" |
 | *La requête a renvoyé 0 ou aucune valeur. C'est peut-être la vraie réponse…* | a count of 0, or a total with no value. The same doubt | Same |
+| *… is a declared metric that already holds its figures in one row: counting that row does not count the records…* | the query counted the rows of a [metric](../apps/metrics.md) with no `by`. That metric is one row: counting that row does not count the records | Ask for the measure the message names: "What is open_orders?" |
+| No `metric` line, though the SQL reads a [metric](../apps/metrics.md) | the chat cites a metric only when each row of its answer is a row of the metric, whole. Each value is checked in its own column: a value read from a column of the metric must sit in that column, and a column named like another column of the metric loses the line. A computed value is checked in the column it is named after; under a name of its own, it must be a measure's value. A column read from another table is not the metric's. A column of the metric shown under a name of its own is checked in its own column; the name is not checked. A number returned as text is checked too. Any other text is cited only when a row of the metric holds exactly that text (such as `36.00 EUR` or `77 %`); a text longer than 256 characters cancels the line. A row loses the citation when it adds a label joined from the entity, a second metric, a pivot, a constant or a translated value, or when it is a mean, a spread, a total over the groups, or a count of another table. A count of a metric's rows or groups is never shown as the metric, even when it happens to equal one of its figures | Read the SQL. For the metric's own figure, ask for the measure as it is |
+| `metric: <name> (disputed)`, with no definition and no unit | when the answer holds a value, a disputed metric the query read is always named, even when its line cannot cite a measure: the answer did not show the metric's figure as it is, or the hub could not check it. Rows behind the metric may have sources that disagree | Read the SQL, and the conflicts the answer points to. Ask again for the measure as it is; if the line stays, `lm metric list` shows whether the metric is still valid |
 | *That filter matches N rows, so the question has no single answer…* | a name shared by several records | Ask again with the code the message lists |
 | *The answer summarises the first 48 of the 312 rows returned.* | the sentence is written from a sample; every row is still printed | For an exact figure, ask for the count |
 | *The SQL query stops at 500 rows: there may be more.* | the result was cut at the query's limit, 500 at most | Narrow the question |

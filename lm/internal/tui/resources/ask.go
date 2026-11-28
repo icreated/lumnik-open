@@ -10,6 +10,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/ask"
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/rivo/tview"
 )
@@ -205,6 +206,18 @@ func (a *Ask) render(res *client.AskResult) {
 	answerText := res.Answer
 	if res.DataAsOf != "" {
 		answerText += "\n\ndata as of: " + res.DataAsOf + " (last completed run)"
+	}
+	// #2150: the metrics the answer read, under "data as of" as lm ask cites them; a disputed one's page is the
+	// conflicts door's, below
+	var notes []string
+	for _, m := range res.Metrics {
+		notes = append(notes, output.MetricLines(m)...)
+	}
+	if len(notes) > 0 {
+		if res.DataAsOf == "" {
+			answerText += "\n"
+		}
+		answerText += "\n" + strings.Join(notes, "\n")
 	}
 	for _, g := range doorGestures(res.OtherDoors) {
 		answerText += "\n\n" + g

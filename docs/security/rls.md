@@ -55,7 +55,8 @@ that would let such a query:
 - run SQL hidden inside a text value;
 - see or stop other people's questions;
 - read connector settings, secrets or rejected rows;
-- wait, signal other sessions, or read a large object.
+- wait, signal other sessions, or read a large object;
+- write a logical message to the write-ahead log (WAL), which can fill the disk shared by every tenant.
 
 The server also stops each Ask query after 5 seconds, and the hub refuses an Ask result larger than
 16 MB. Ask then says the result is too large, and shows no row.

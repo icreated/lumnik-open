@@ -22,10 +22,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
- * {@code spec.check.trigger: ingestion} (#1589): after each completed run that wrote the watched table, the
+ * {@code spec.check.trigger: ingestion} (#1589): after each completed run that wrote the watched table, and each
+ * one-shot import of it ({@link #checkAfterImport}, #2164), the
  * declaration is confronted with the data again — the apply's comparison, its status values only
  * ({@link WorkflowDataTruth#checkValues}) — and a value no earlier report named raises one
  * {@code workflow.undeclared.<workflow>} event. Without it the check runs at apply only, and a spelling the
@@ -69,15 +71,33 @@ public class WorkflowIngestionCheck {
         }
     }
 
+    /**
+     * A one-shot import committed {@code table} (#2164): an import as much as a run, but no run, so its event says
+     * {@code "run_id": null}. Only the workflows over that table are checked. Called after the import's commit;
+     * a failure is logged and swallowed, so a check never turns an import already done into an apparent failure.
+     */
+    public void checkAfterImport(long tenantId, String table) {
+        try {
+            check(tenantId, null, Set.of(table));
+        } catch (Exception e) {
+            LOG.warnf(e, "workflow ingestion check failed for tenant %d after the import of %s — re-applying the "
+                + "workflow reports its undeclared values", tenantId, table);
+        }
+    }
+
     /** Package-private: the IT drives a run's end directly, without a connector. */
     void checkAfter(ConnectorRunCompleted ev) {
-        for (WorkflowGraph g : registry.checkedOnIngestion(ev.tenantId(), t -> touched(ev.tenantId(), t, ev.tablesWritten()))) {
+        check(ev.tenantId(), ev.runId(), ev.tablesWritten());
+    }
+
+    /** {@code runId} is {@code null} for an import that is no run; {@code written} {@code null} when a run could not tell. */
+    private void check(long tenantId, UUID runId, Set<String> written) {
+        for (WorkflowGraph g : registry.checkedOnIngestion(tenantId, t -> touched(tenantId, t, written))) {
             try {
-                checkOne(ev, g);
+                checkOne(tenantId, runId, g);
             } catch (RuntimeException e) {
                 // one broken declaration never stops the others
-                LOG.errorf(e, "workflow ingestion check failed for tenant %d workflow %s — skipped",
-                    ev.tenantId(), g.name());
+                LOG.errorf(e, "workflow ingestion check failed for tenant %d workflow %s — skipped", tenantId, g.name());
             }
         }
     }
@@ -101,8 +121,7 @@ public class WorkflowIngestionCheck {
             .anyMatch(t -> written.contains("connector." + t));
     }
 
-    private void checkOne(ConnectorRunCompleted ev, WorkflowGraph g) {
-        long tenant = ev.tenantId();
+    private void checkOne(long tenant, UUID runId, WorkflowGraph g) {
         // The check issues SET LOCAL, so it needs a transaction of its own — as at the apply door.
         WorkflowDataTruth.Report report = QuarkusTransaction.requiringNew().call(() -> truth.checkValues(tenant, g));
         // An unavailable probe logged itself; a missing table has nothing to say yet.
@@ -120,11 +139,11 @@ public class WorkflowIngestionCheck {
             }, rs -> rs.getString(1)));
             List<WorkflowDataTruth.ValueCount> news =
                 report.undeclared().stream().filter(v -> fresh.contains(v.value())).toList();
-            if (!news.isEmpty()) emit(c, ev, g, news, report);
+            if (!news.isEmpty()) emit(c, tenant, runId, g, news, report);
         });
     }
 
-    private void emit(Connection c, ConnectorRunCompleted ev, WorkflowGraph g,
+    private void emit(Connection c, long tenant, UUID runId, WorkflowGraph g,
                       List<WorkflowDataTruth.ValueCount> news, WorkflowDataTruth.Report report) throws Exception {
         Map<String, Object> p = new LinkedHashMap<>();
         String watched = g.table() + "." + g.column();
@@ -139,10 +158,10 @@ public class WorkflowIngestionCheck {
         p.put("values", news.stream().map(v -> Map.of("value", v.value(), "rows", v.rows())).toList());
         p.put("undeclared", report.undeclared().size());
         p.put("null_or_blank", report.nullOrBlank());
-        p.put("run_id", ev.runId());
+        p.put("run_id", runId);   // null after a one-shot import: said, not left out
         String payload = json.writeValueAsString(p);
         Jdbc.update(c, "WorkflowIngestionCheck.emit", WorkflowDueSweep.EMIT_SQL, ps -> {
-            ps.setLong(1, ev.tenantId());
+            ps.setLong(1, tenant);
             ps.setString(2, "workflow.undeclared." + g.name());
             ps.setString(3, "workflow:" + g.name());
             ps.setString(4, g.table());

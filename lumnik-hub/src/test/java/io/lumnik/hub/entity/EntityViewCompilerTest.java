@@ -37,12 +37,13 @@ class EntityViewCompilerTest {
   }
 
   @Test
-  void array_agg_and_jsonb_agg_have_a_deterministic_secondary_sort_key() {
-    // A secondary tie-break on the value itself keeps the representative and the ledger deterministic
-    // even when a source has multiple rows for the same match key (ties on _ord are otherwise unordered).
+  void the_value_and_the_ledger_are_deterministic_when_a_source_has_several_rows_for_a_key() {
+    // A source with several rows for one match key: its value is the smallest (min), and its ledger entries are
+    // ordered by the source's rank, then the value itself — never by physical row order (#2159). Only t_cust_erp
+    // maps "name": the source that does not has no branch.
     String create = new EntityViewCompiler().buildStatements(twoSources(), Set.of()).get(1);
-    assertThat(create).contains("array_agg(\"name\" ORDER BY _ord, \"name\")");
-    assertThat(create).contains("jsonb_agg(jsonb_build_object('src', _src, 'value', \"name\") ORDER BY _ord, \"name\")");
+    assertThat(create).contains("COALESCE(min(\"name\") FILTER (WHERE _ord = 0))");
+    assertThat(create).contains("jsonb_agg(jsonb_build_object('src', s, 'value', v) ORDER BY r, v)");
   }
 
   @Test
@@ -137,10 +138,10 @@ class EntityViewCompilerTest {
     assertThat(create).contains("NULL::text AS \"email\"");
     assertThat(create).contains("\"cust_id\" IS NOT NULL");  // erp branch filters its physical match col
     assertThat(create).contains("\"code\" IS NOT NULL");     // csv branch filters its physical match col
-    assertThat(create).contains("(array_agg(\"name\" ORDER BY _ord, \"name\") FILTER (WHERE \"name\" IS NOT NULL))[1] AS \"name\"");
-    assertThat(create).contains("count(DISTINCT \"name\") > 1");
+    assertThat(create).contains("COALESCE(min(\"name\") FILTER (WHERE _ord = 0)) AS \"name\"");
+    assertThat(create).contains("min(\"name\") <> max(\"name\")");
     assertThat(create).contains("jsonb_strip_nulls(jsonb_build_object(");
-    assertThat(create).doesNotContain("count(DISTINCT \"customer_code\")");
+    assertThat(create).doesNotContain("min(\"customer_code\") <> max(\"customer_code\")");
     assertThat(create).contains("GROUP BY \"customer_code\"");
   }
 
@@ -294,11 +295,11 @@ class EntityViewCompilerTest {
   void resolved_manifest_conflicts_ledger_still_only_flags_a_genuine_difference() {
     // No match: set carves out an "equal by construction" column in resolution mode, so every
     // canonical column — including the per-source identity ones — goes through the same
-    // count(DISTINCT …) > 1 ledger mechanism as v1's non-match columns (#618 acceptance: unchanged).
+    // min <> max ledger mechanism as v1's non-match columns (#618 acceptance: unchanged).
     String create = new EntityViewCompiler().buildStatements(resolvedTwoSources(), Set.of()).get(1);
     assertThat(create).contains("jsonb_strip_nulls(jsonb_build_object(");
-    assertThat(create).contains("count(DISTINCT \"customer_id\") > 1");
-    assertThat(create).contains("count(DISTINCT \"email\") > 1");
+    assertThat(create).contains("min(\"customer_id\") <> max(\"customer_id\")");
+    assertThat(create).contains("min(\"email\") <> max(\"email\")");
   }
 
   // The 42P01 translation must fire ONLY for the manifest's own source tables: a

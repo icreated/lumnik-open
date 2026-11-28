@@ -370,6 +370,28 @@ class JdbcConnectorValidatorTest {
             && e.message().contains("dialect")));
     }
 
+    /** #2120: a table's promote list is a key the closed table block declares, and its entries are checked. */
+    @Test void promote_isAcceptedAndItsEntriesChecked() throws Exception {
+        String entry = "{\"name\":\"name_fr\",\"column\":\"name\",\"path\":\"$.fr_FR\",\"fallback\":\"$.en_US\",\"type\":\"%s\"}";
+        String table = "{\"name\":\"product_template\",\"mode\":\"full\",\"pk_columns\":[\"id\"],\"promote\":[" + entry + "]}";
+        ValidationResult ok = service.validate(mapper.readTree(JDBC_HEAD.formatted(table.formatted("text"))));
+        assertTrue(ok.isValid(), () -> "expected valid, got: " + ok.errors());
+        assertTrue(ValidationWarnings.unknownKeyPaths(ok).isEmpty(), () -> "promote is a known key: " + ok.warnings());
+
+        ValidationResult bad = service.validate(mapper.readTree(JDBC_HEAD.formatted(table.formatted("jsonb"))));
+        assertTrue(bad.errors().stream().anyMatch(e -> e.path().equals("spec.source.tables[0].promote[0].type")),
+            () -> "a jsonb promote is refused by its path, got: " + bad.errors());
+    }
+
+    @Test void promote_aRenameOntoAPromotedColumn_isRefused() throws Exception {
+        String table = "{\"name\":\"product_template\",\"mode\":\"full\",\"pk_columns\":[\"id\"],"
+            + "\"rename\":{\"title\":\"name_fr\"},"
+            + "\"promote\":[{\"name\":\"name_fr\",\"column\":\"name\",\"path\":\"$.fr_FR\",\"type\":\"text\"}]}";
+        ValidationResult r = service.validate(mapper.readTree(JDBC_HEAD.formatted(table)));
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.source.tables[0].rename")
+            && e.message().contains("name_fr")), () -> "got: " + r.errors());
+    }
+
     @Test void rename_blessedCase_noError() throws Exception {
         ValidationResult r = service.validate(load("jdbc-rename-valid.yaml"));
         assertTrue(r.isValid(), () -> "expected valid, got: " + r.errors());

@@ -64,7 +64,12 @@ class ManifestKeyInventoryTest {
           + "already stored and already validated by SearchIndexApplyResource's own apply door — "
           + "solely to rebuild triggerRebuild's authorizedSnapshot for its stale-declaration equality "
           + "check. The apply door is the gate; this is a read of an already-applied declaration, "
-          + "never an unvalidated write path.");
+          + "never an unvalidated write path.",
+      "MetricsResource.java",
+      "GET /api/metrics re-parses core.metric_manifest.yaml_text — stored and validated by "
+          + "MetricApplyResource's own apply door, which refuses unknown keys — for each metric's title, "
+          + "and asks the parser's identifier rule of a name read from the path. Reads and a delete by name: "
+          + "no door here takes a manifest.");
 
   @Test
   void everyManifestParserNamesTheKeysItDoesNotHonour() throws IOException {

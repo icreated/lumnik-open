@@ -6,6 +6,7 @@ import io.lumnik.extraction.spi.entity.CandidateProviderException;
 import io.lumnik.extraction.spi.entity.CandidateQuery;
 import io.lumnik.extraction.spi.entity.ProposedCandidate;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -41,6 +42,7 @@ class CascadeResolverTest {
   @Inject CascadeResolver resolver;
   @Inject EntityIdentityRepository repository;
   @Inject SearchProjectionMarkStore markStore;
+  @Inject MetricRefreshStore metricRefreshes;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   private static final String ENTITY_TYPE = "customer";
@@ -72,6 +74,7 @@ class CascadeResolverTest {
     r.fingerprints = fingerprintService;
     r.repository = repository;
     r.markStore = markStore;
+    r.metricRefreshes = metricRefreshes;
     @SuppressWarnings("unchecked")
     Instance<CandidateProvider> providers = Mockito.mock(Instance.class);
     Mockito.when(providers.iterator()).thenAnswer(inv -> List.of(available).iterator());

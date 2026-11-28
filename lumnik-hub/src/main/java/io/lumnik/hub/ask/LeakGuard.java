@@ -75,7 +75,37 @@ public class LeakGuard {
     }
 
     /**
-     * Every table the card declares, schema-qualified (a legacy card without a schema gets the hub's).
+     * The card's tables {@code sql} reads, named as the card names them, {@link #withSchema}: what dates an answer
+     * (#2146). The case is the card's, so a table the hub created as {@code t_Orders} is found under that name. They
+     * are the reads {@link #check} admits, found by the same scan. Complete for a query that ran: Ask runs on an empty
+     * {@code search_path}, so every table it reads is written with its schema.
+     */
+    public static Set<String> declaredReads(String sql, SchemaCard card) {
+        return sql == null ? new LinkedHashSet<>() : declaredReads(SqlLexer.tokenize(sql), card);
+    }
+
+    /** {@link #declaredReads(String, SchemaCard)} of SQL already lexed, for a caller reading the same tokens again. */
+    public static Set<String> declaredReads(List<SqlLexer.Token> tokens, SchemaCard card) {
+        Set<String> reads = new LinkedHashSet<>();
+        if (card == null) return reads;
+        Set<String> read = new HashSet<>();
+        for (int i = 0; i + 2 < tokens.size(); i++) {
+            if (isQualifiedNameAt(tokens, i)) read.add(fqnAt(tokens, i));
+        }
+        for (SchemaCard.Table t : card.tables()) {
+            if (read.contains(qualified(t.name()))) reads.add(withSchema(t.name()));
+        }
+        return reads;
+    }
+
+    /** A card table's name with its schema, its case kept: a legacy card without a schema gets the hub's. */
+    @SuppressWarnings("java:S2692")   // see qualified
+    public static String withSchema(String table) {
+        return table.indexOf('.') > 0 ? table : HUB_SCHEMA + "." + table;
+    }
+
+    /**
+     * A card table's name, lower-case and schema-qualified, as the guard compares it: {@link #withSchema}, folded.
      *
      * <p>S2692: {@code indexOf('.') > 0}, not {@code >= 0}, is deliberate. A name whose first char is
      * a dot has no schema part to keep, and {@code >= 0} would send it to {@link #schemasOf} where
@@ -86,12 +116,14 @@ public class LeakGuard {
      * fails, and this one fails closed.
      */
     @SuppressWarnings("java:S2692")
+    public static String qualified(String table) {
+        return withSchema(table).toLowerCase(Locale.ROOT);
+    }
+
+    /** Every table the card declares, {@link #qualified}. */
     private static Set<String> declaredTables(SchemaCard card) {
         Set<String> declared = new LinkedHashSet<>();
-        for (SchemaCard.Table t : card.tables()) {
-            String name = t.name().toLowerCase(Locale.ROOT);
-            declared.add(name.indexOf('.') > 0 ? name : HUB_SCHEMA + "." + name);
-        }
+        for (SchemaCard.Table t : card.tables()) declared.add(qualified(t.name()));
         return declared;
     }
 
@@ -105,15 +137,18 @@ public class LeakGuard {
                                                            Set<String> declared, Set<String> schemas) {
         for (int i = 0; i + 2 < tokens.size(); i++) {
             if (!isQualifiedNameAt(tokens, i)) continue;
-            String schema = tokens.get(i).text().toLowerCase(Locale.ROOT);
-            if (!schemas.contains(schema)) continue;   // alias.column / other schema — not a scope-table read
-            String fqn = schema + "." + tokens.get(i + 2).text().toLowerCase(Locale.ROOT);
-            if (!declared.contains(fqn)) {
+            if (!schemas.contains(tokens.get(i).text().toLowerCase(Locale.ROOT))) continue;   // alias.column / other schema — not a scope-table read
+            if (!declared.contains(fqnAt(tokens, i))) {
                 return Optional.of(new Violation(
                     tokens.get(i).text() + "." + tokens.get(i + 2).text(), List.copyOf(declared)));
             }
         }
         return Optional.empty();
+    }
+
+    /** The {@code schema.table} read at {@code i}, lower-case. */
+    private static String fqnAt(List<SqlLexer.Token> tokens, int i) {
+        return tokens.get(i).text().toLowerCase(Locale.ROOT) + "." + tokens.get(i + 2).text().toLowerCase(Locale.ROOT);
     }
 
     /**

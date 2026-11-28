@@ -47,6 +47,41 @@ class DomainGuardTest {
     assertThat(guard.check("SELECT count(*) FROM connector.v_ticket WHERE code IN (1, 3)", card)).isEmpty();
   }
 
+  /**
+   * #2204: a metric's class column carries its labels as the domain, and the card lists it in the table's across. A
+   * wrong label is refused as a label, sent to the metric's across; an entity column keeps the entity's sentence.
+   */
+  @Test
+  void a_class_label_outside_the_labels_is_refused_as_a_label() {
+    SchemaCard card = new SchemaCard("desk", List.of(
+        new SchemaCard.Table("metric.products_abc", "products", List.of(
+            new SchemaCard.Column("code", "text", "code"),
+            new SchemaCard.Column("abc_class", "text", "abc_class", null, null, List.of("A", "B", "C")),
+            new SchemaCard.Column("abc_class_count", "bigint", "abc_class_count")),
+            null, List.of(), true, List.of(), List.of(), List.of("abc_class", "abc_class_count")),
+        new SchemaCard.Table("connector.v_customer", "customer", List.of(
+            new SchemaCard.Column("segment", "text", "segment", null, null, List.of("GOLD", "SILVER"))),
+            null)));
+    DomainGuard.Violation label = guard.check("SELECT code FROM metric.products_abc WHERE abc_class = 'a'", card).orElseThrow();
+    assertThat(label.message()).isEqualTo(AskSentences.outOfDomainLabel(null, "abc_class", "a", List.of("A", "B", "C")));
+    DomainGuard.Violation entity = guard.check("SELECT 1 FROM connector.v_customer WHERE segment = 'X'", card).orElseThrow();
+    assertThat(entity.message()).isEqualTo(AskSentences.outOfDomainValue(null, "segment", "X", List.of("GOLD", "SILVER")));
+  }
+
+  /** #2204 review: an entity column that shares a class column's name and domain keeps the entity's sentence. */
+  @Test
+  void a_name_an_entity_also_carries_is_no_label() {
+    SchemaCard card = new SchemaCard("desk", List.of(
+        new SchemaCard.Table("metric.customers_abc", "customers", List.of(
+            new SchemaCard.Column("segment", "text", "segment", null, null, List.of("GOLD", "SILVER"))),
+            null, List.of(), true, List.of(), List.of(), List.of("segment")),
+        new SchemaCard.Table("connector.v_customer", "customer", List.of(
+            new SchemaCard.Column("segment", "text", "segment", null, null, List.of("GOLD", "SILVER"))),
+            null)));
+    DomainGuard.Violation v = guard.check("SELECT 1 FROM connector.v_customer WHERE segment = 'X'", card).orElseThrow();
+    assertThat(v.message()).isEqualTo(AskSentences.outOfDomainValue(null, "segment", "X", List.of("GOLD", "SILVER")));
+  }
+
   @Test
   void a_pattern_match_is_not_an_equality_so_no_domain_applies() {
     assertThat(guard.check("SELECT 1 FROM connector.v_customer WHERE segment ILIKE '%plat%'", cardWithSegment())).isEmpty();
@@ -54,7 +89,7 @@ class DomainGuardTest {
 
   @Test
   void message_escapes_a_quote_in_the_value() {
-    DomainGuard.Violation v = new DomainGuard.Violation("segment", "O'X", List.of("GOLD"));
+    DomainGuard.Violation v = new DomainGuard.Violation("segment", "O'X", List.of("GOLD"), false);
     assertThat(v.message()).contains("'O''X'"); // SQL-style escaped — unambiguous, copy-pasteable
   }
 

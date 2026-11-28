@@ -95,6 +95,7 @@ class DiscoveryServiceAdEnrichmentTest {
         DiscoveryService s = new DiscoveryService();
         s.registry = registry;
         s.entityViews = new FakeEntityViews();
+        s.metricViews = new DiscoveryServiceTest.NoMetrics();
         s.adLabels = labels;
         s.store = store;
         s.credentials = credentials;

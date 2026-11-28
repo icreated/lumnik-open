@@ -55,16 +55,16 @@ class PaginationSupportTest {
     }
 
     @Test
-    void baseGet_joins_base_and_path_with_one_slash() {
+    void baseRequest_joins_base_and_path_with_one_slash() {
         var cfg = new EndpointConfig("http://api", "GET", "items", Map.of());   // no leading slash
-        RestRequest req = PaginationSupport.baseGet(cfg);
+        RestRequest req = PaginationSupport.baseRequest(cfg);
         assertEquals("GET", req.method());
         assertEquals("http://api/items", req.url());
     }
 
     @Test
-    void baseGet_returns_sentinel_for_null_cfg() {
-        assertEquals("about:blank", PaginationSupport.baseGet(null).url());
+    void baseRequest_returns_sentinel_for_null_cfg() {
+        assertEquals("about:blank", PaginationSupport.baseRequest(null).url());
     }
 
     // ── code-review of #1611: one value per path — a list counts only when it reads at most one ──

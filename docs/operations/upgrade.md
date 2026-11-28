@@ -68,6 +68,39 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### An Entity over several sources reads faster once re-applied { #an-entity-over-several-sources-reads-faster-once-re-applied }
+
+An Entity's view now picks each value without sorting, and builds its `_conflicts` ledger only for
+the keys whose sources disagree. Every value and every `_conflicts` entry stays the same, in the
+same order.
+
+- **How much faster depends on the disputes.** Measured on two sources and a million keys, a read
+  takes about a third of the time when most keys agree, and a little less time when every key
+  disagrees.
+- **An Entity applied before this release** keeps its old view. Its answers are the same, at the
+  old speed, until you re-apply it.
+- **Re-applying an Entity recompiles its metrics,** as any apply does. A `materialize: true`
+  metric over it rebuilds.
+- **A shared Entity** is re-applied as `hubadmin`, and on a hub with several tenants only
+  `lm_superadmin` applies an Entity: see [who changes a shared entity](#an-entity-a-view-or-an-app-belongs-to-the-tenant-that-applied-it)
+  and [who writes entities](#on-a-hub-with-several-tenants-lm-superadmin-writes-entities-views-and-apps).
+
+**The gesture:** after the upgrade, re-apply each Entity: `lm entity apply -f <file>`.
+
+### A REST endpoint sends its declared method, GET or POST { #a-rest-endpoint-sends-its-declared-method }
+
+Before, a REST endpoint always read with GET, whatever its `method` said. Now it sends the
+declared method.
+
+- **An endpoint declared `PUT`, `PATCH` or `DELETE` is refused.** `lm validate` and `lm apply`
+  refuse the manifest. An endpoint already on the hub stops at its next run, before anything is
+  sent: `endpoint method must be GET or POST: a read never sends another`. Set `method: GET`
+  (it was what the source received) and apply again.
+- **An endpoint declared `POST` now sends POST.** If the source answers GET only, the run now
+  fails with the source's status. Set `method: GET` and apply again.
+- **A POST endpoint must only read.** It is sent on every run and every page, and again after a
+  timeout or a `5xx`. Never point it at a POST that creates, sends or changes something.
+
 ### S3 connects without a proxy { #s3-connects-without-a-proxy }
 
 **Who is concerned:** a hub that reaches its S3 stores through a proxy, set with
@@ -350,12 +383,14 @@ endpoint can try passwords there.
       lm-cli: password grant now closed
     ```
 
-- **Helm:** a running Keycloak keeps the realm it imported: refresh the realm ConfigMap and
-  restart Keycloak, as in [An access token lives 5 minutes](#an-access-token-lives-5-minutes).
+- **Helm:** Keycloak keeps its realm in the release's database, and imports the realm file into an
+  empty one only: a new ConfigMap or a restart changes nothing. Close the grant in the Keycloak admin
+  console, realm `lumnik`: **Clients** → `lm-cli` → **Settings** → **Capability config**, untick
+  **Direct access grants**, **Save**. Do the same for `lumnik-spa`.
 - **`lm token` comes with `lm` 1.10.0.** Update `lm` first.
 
-**The gesture:** update `lm`; re-run `up.sh` (self-host) or refresh the realm (Helm); then replace
-each password mint in your scripts with `lm token`.
+**The gesture:** update `lm`; re-run `up.sh` (self-host) or untick the two clients' grant in the
+console (Helm); then replace each password mint in your scripts with `lm token`.
 
 ### An access token lives 5 minutes { #an-access-token-lives-5-minutes }
 
@@ -374,16 +409,12 @@ you disable in Keycloak stops within 5 minutes, even when the hub checks tokens 
       access tokens: now 5 minutes (were 3600 s)
     ```
 
-- **Helm:** a running Keycloak keeps the realm it imported at its last start. Refresh the realm
-  ConfigMap, then restart Keycloak:
+- **Helm:** Keycloak keeps its realm in the release's database, and imports the realm file into an
+  empty one only: a new ConfigMap or a restart changes nothing. Set it in the Keycloak admin
+  console, realm `lumnik`: **Realm settings** → **Tokens** → **Access Token Lifespan** = 5 minutes,
+  **Save**. Keep a shorter value if you chose one.
 
-    ```bash
-    kubectl create configmap lumnik-kc-realm --from-file=infra/keycloak/lumnik-realm.json \
-      --dry-run=client -o yaml | kubectl apply -f -
-    kubectl rollout restart deployment/<release>-keycloak
-    ```
-
-**The gesture:** self-host, re-run `up.sh`; Helm, the two commands above. Then mint the tokens your
+**The gesture:** self-host, re-run `up.sh`; Helm, the setting above. Then mint the tokens your
 scripts pin more often.
 
 ### The bundled Keycloak realm is stricter { #the-bundled-keycloak-realm-is-stricter }
@@ -401,6 +432,10 @@ A user could rewrite their own `tenant_id` from their account page once *Unmanag
       tenant_id and user_id: now admin-only (the user profile declares them)
     ```
 
+- **Helm:** Keycloak keeps its realm in the release's database, and imports the realm file into an
+  empty one only. In the console, realm **lumnik**, **Realm settings → User profile**: give
+  `tenant_id` and `user_id` (create them if absent) the permissions *view* and *edit* for **admin**
+  only; then **Realm settings → General → Unmanaged attributes:** **Admin can edit**.
 - **The rest is yours to set,** in the console (`http://localhost:8180`, realm **lumnik**):
     - **Realm settings → Events:** user events saved, expiring after 30 days; admin events saved,
       without representation.
@@ -489,6 +524,27 @@ An index declared under `indexes:` (csv-file, jdbc-generic) now starts with `ten
   constraint or a foreign key holds, or one your database administrator set up for replication or
   on another disk. The upgrade log names each one in a warning that ends `rebuild it by hand with
   tenant_id first`. Do so, with `tenant_id` as its first column. An index you built yourself in another shape is left as it is, without a warning.
+
+### A unique index over accented columns now holds for every tenant { #a-unique-index-over-accented-columns-now-holds-for-every-tenant }
+
+A connector declares `indexes:` with `unique: true`. When its columns carry accents (`Libellé`,
+`Référence`) and their names are long, two tenants writing to the same table shared one index
+name. The second tenant got no unique index, and nothing said so: it could hold two rows with the
+same values.
+
+- **The upgrade repairs it.** Each tenant gets its own unique index. Nothing to do.
+- **A tenant that never declared the index may get one too.** The hub does not record which tenant
+  declared it, so it gives it to every tenant of the table. If such a tenant's run then fails on a
+  duplicate, drop that tenant's index.
+- **A tenant that already holds duplicates gets no index.** The upgrade log names the tenant, the
+  table and the columns, and ends with the command that makes the index:
+
+    ```text
+    WARNING:  V102 (#2131): tenant 11 already holds two rows with one ("Libellé", "Désignation", "Référence") in connector.t_scenario_legacy_sud_a, so its unique index t_scenario_legacy_sud_a_uidx_Libellé_Désignat_f1a753136297_11 was not made; remove the duplicates, then run: CREATE UNIQUE INDEX "t_scenario_legacy_sud_a_uidx_Libellé_Désignat_f1a753136297_11" ON connector.t_scenario_legacy_sud_a ("Libellé", "Désignation", "Référence") WHERE tenant_id = 11;
+    ```
+
+    Remove that tenant's duplicate rows, then run the command with `psql` as the database owner.
+    A new run of the connector does not make the index.
 
 ### A REST target is a table under ext or connector { #a-rest-target-is-a-table-under-ext-or-connector }
 
@@ -679,6 +735,9 @@ works meanwhile.
 - **From 1.14.0 the file also takes sleeps, notify and large objects** from the role. Run it again
   where the hub does not: Ask answers `503` until then, and the hub's log names what the role still
   holds: `Ask is closed: the readonly role still holds …`.
+- **The file now also stops the role writing a logical message to the write-ahead log (WAL)**,
+  which can fill the disk shared by every tenant. Same gesture: run it again where the hub does
+  not, and Ask opens by itself.
 - **A query of Ask stops after 5 seconds**, and a result over 16 MB is refused:
   `The result of this query is too large to read. Ask for fewer rows or shorter columns.`
 - **A backup role that is not a superuser** needs `set_config` back for `pg_dump`:

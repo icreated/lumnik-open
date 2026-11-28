@@ -299,7 +299,7 @@ P-1008  Filtration Lyon 1008
 | `answer` | the sentence |
 | `abstained` | `true` for a refusal. Test this, never the wording of `answer` |
 | `sql`, `columns`, `rows`, `rowCount` | the query and what it returned; numbers stay numbers |
-| `dataAsOf` | the last run that fed the scope |
+| `dataAsOf` | the last run of the connectors that wrote the rows read |
 | `understoodAs` | the full question, when `--previous` was used |
 | `disputed`, `disputedTruncated` | the disputed rows, and whether the list was cut |
 | `otherDoors` | the `try:` suggestions printed under the answer |

@@ -76,10 +76,10 @@ class ColumnKindTest {
         for (ColumnKind k : ColumnKind.values()) {
             for (var operand : ViewFilter.OperandType.values()) {
                 if (k.orders()) {
-                    String sql = k.orderingSql("\"c\"", ">=", operand);
+                    String sql = k.orderingSql("\"c\"", ">=", operand, "?");
                     assertThat(sql).as(k + "/" + operand).contains("\"c\"").contains(">=").contains("?");
                 } else {
-                    assertThatThrownBy(() -> k.orderingSql("\"c\"", ">=", operand))
+                    assertThatThrownBy(() -> k.orderingSql("\"c\"", ">=", operand, "?"))
                         .as(k + "/" + operand).isInstanceOf(IllegalStateException.class);
                 }
             }
@@ -90,17 +90,17 @@ class ColumnKindTest {
 
     @Test
     void orderingSql_shapeGuardedForTextAndExactNumbers_nativeForFloats() {
-        assertThat(ColumnKind.NUMBER.orderingSql("\"c\"", ">", ViewFilter.OperandType.NUMERIC))
+        assertThat(ColumnKind.NUMBER.orderingSql("\"c\"", ">", ViewFilter.OperandType.NUMERIC, "?"))
             .contains("CASE WHEN \"c\"::text ~").contains("::numeric").contains("ELSE false END");
-        assertThat(ColumnKind.TEXT.orderingSql("\"c\"", "<", ViewFilter.OperandType.NUMERIC))
+        assertThat(ColumnKind.TEXT.orderingSql("\"c\"", "<", ViewFilter.OperandType.NUMERIC, "?"))
             .as("a CSV-landed number is text").contains("CASE WHEN").contains("::numeric");
-        assertThat(ColumnKind.DATE.orderingSql("\"c\"", "<", ViewFilter.OperandType.TEMPORAL))
+        assertThat(ColumnKind.DATE.orderingSql("\"c\"", "<", ViewFilter.OperandType.TEMPORAL, "?"))
             .contains("::timestamptz");
         // a float is compared as a float: no text round trip, no shape guard, 1e-05 is found
-        assertThat(ColumnKind.FLOAT.orderingSql("\"c\"", ">=", ViewFilter.OperandType.NUMERIC))
+        assertThat(ColumnKind.FLOAT.orderingSql("\"c\"", ">=", ViewFilter.OperandType.NUMERIC, "?"))
             .isEqualTo("\"c\" >= ?::float8");
         // ...but a temporal operand on a float stays on the guarded text path
-        assertThat(ColumnKind.FLOAT.orderingSql("\"c\"", ">=", ViewFilter.OperandType.TEMPORAL)).contains("CASE WHEN");
+        assertThat(ColumnKind.FLOAT.orderingSql("\"c\"", ">=", ViewFilter.OperandType.TEMPORAL, "?")).contains("CASE WHEN");
     }
 
     @Test

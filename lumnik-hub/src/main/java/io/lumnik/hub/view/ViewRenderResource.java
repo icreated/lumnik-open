@@ -6,6 +6,7 @@ import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.ask.LeakGuard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.ask.ScopeFreshness;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -83,7 +84,8 @@ public class ViewRenderResource {
             return ViewFilter.resolveAll(filters, rv, table);
         });
 
-        String dataAsOf = freshness.lastCompletedRun(tenant, manifest.scope())
+        // #2146: dated by what wrote the view's table.
+        String dataAsOf = freshness.lastLandedRun(tenant, List.of(LeakGuard.withSchema(rv.table())))
             .map(Instant::toString).orElse(null);
         boolean paged = pageSize != null || Text.present(cursor);
         if (!paged) {

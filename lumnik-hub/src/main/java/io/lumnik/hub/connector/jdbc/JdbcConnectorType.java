@@ -194,21 +194,32 @@ public class JdbcConnectorType implements ConnectorType {
   public ItemWriter<?> writer(ConnectorContext ctx) {
     Map<String, String> rename = readRename(ctx.config());
     MappingSpec spec = dumpSpec(ctx.config(), rename);
+    // A promoted column joins the row before the mapping sees it (#2120): a rename reads only source columns.
+    List<JdbcPromote.Entry> promote = JdbcPromote.entries(ctx.config());
+    JdbcPromote.checkRename(MAPPER.valueToTree(ctx.config().getOrDefault("promote", List.of())),
+        MAPPER.valueToTree(rename), "rename").stream().findFirst().ifPresent(e -> {
+      throw new ConfigValidationException("config key '" + e.path() + "' " + e.message());
+    });
+    Map<String, String> promotedHints = JdbcPromote.typeHints(promote);
     // Built through MappingEngine.itemWriter — the seam that reaches the ItemWriter.prepare hook
     // (a bare write-only lambda cannot override it). dumpSpec is Table-only today (no rag target),
     // so this has no observable effect yet, but any future rag-target support in dumpSpec hoists
     // its embedding for free through this same seam.
-    return mappingEngine.itemWriter(spec, c -> {
+    return JdbcPromote.promoting(promote, mappingEngine.itemWriter(spec, c -> {
       // The reader stashes the source's declared column types on the shared context config
       // (see JdbcChunkReader); they authoritatively type all-NULL-sampled columns at DDL time.
       @SuppressWarnings("unchecked")
       Map<String, String> typeHints =
           (Map<String, String>) c.config().getOrDefault(JdbcChunkReader.SOURCE_COLUMN_TYPES_KEY, Map.of());
+      if (!promotedHints.isEmpty()) {
+        typeHints = new LinkedHashMap<>(typeHints);
+        typeHints.putAll(promotedHints);
+      }
       // The map-columns row hook (see dumpSpec) renames a row's keys BEFORE DynamicTableWriter
       // sees it, so SchemaInferrer looks the hint up by the POST-rename name — translate the
       // hint map's keys the same way, or a renamed column's hint never matches.
       return renameHintKeys(typeHints, rename);
-    });
+    }));
   }
 
   /**
@@ -219,7 +230,7 @@ public class JdbcConnectorType implements ConnectorType {
   @Override
   public StreamEnd endOfStream(ConnectorContext ctx) {
     MappingSpec spec = dumpSpec(ctx.config(), readRename(ctx.config()));
-    return new StreamEnd.Removed(keyIndex.ensure(spec.targets().table(), spec.id(), ctx.tenantId()));
+    return new StreamEnd.Removed(keyIndex.ensure(spec.targets().table(), spec.id(), ctx.tenantId(), ctx.runId()));
   }
 
   @SuppressWarnings("unchecked")

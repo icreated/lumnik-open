@@ -74,6 +74,74 @@ class RestConnectorValidatorTest {
         assertEquals(List.of(), ValidationWarnings.unknownKeyPaths(r), "refused once, not also warned as unknown");
     }
 
+    // ── #2121: a JSON request body, and offset/page bound into it (Odoo 19's JSON-2 API) ──
+
+    private ValidationResult validateBody(String method, String body, String pagination) throws Exception {
+        return service.validate(mapper.readTree(REST_HEAD.formatted(
+            "{\"id\":\"partners\",\"method\":\"" + method + "\",\"path\":\"/json/2/res.partner/search_read\","
+            + (body == null ? "" : "\"body\":" + body + ",")
+            + "\"pagination\":" + pagination + ","
+            + "\"target\":{\"kind\":\"hybrid\",\"table\":\"ext.partners\",\"unique_key\":\"$.id\"}}")));
+    }
+
+    private static final String OFFSET_IN_BODY = "{\"kind\":\"offset\",\"param_binding\":\"body\",\"offset_param\":\"offset\","
+        + "\"limit_param\":\"limit\",\"limit\":100,\"response_path\":\"$\"}";
+
+    @Test void a_post_body_with_offset_bound_into_it_is_accepted() throws Exception {
+        ValidationResult r = validateBody("POST", "{\"domain\":[],\"fields\":[\"name\"]}", OFFSET_IN_BODY);
+
+        assertTrue(r.isValid(), () -> "got: " + r.errors());
+        assertEquals(List.of(), ValidationWarnings.unknownKeyPaths(r), "body is a known key, not ignored");
+    }
+
+    @Test void a_watermark_stays_in_the_query_on_a_body_bound_endpoint() throws Exception {
+        ValidationResult r = service.validate(mapper.readTree(REST_HEAD.formatted(
+            "{\"id\":\"partners\",\"method\":\"POST\",\"path\":\"/p\",\"pagination\":" + OFFSET_IN_BODY + ","
+            + "\"incremental\":{\"mode\":\"watermark\",\"param\":\"since\",\"watermark_path\":\"$.write_date\"},"
+            + "\"target\":{\"kind\":\"hybrid\",\"table\":\"ext.partners\",\"unique_key\":\"$.id\"}}")));
+        assertEquals(List.of(), r.errors());
+    }
+
+    @Test void a_body_in_defaults_is_refused() throws Exception {
+        JsonNode doc = mapper.readTree(REST_HEAD.formatted(
+            "{\"id\":\"contacts\",\"method\":\"GET\",\"path\":\"/v1/contacts\"," + EP_TAIL + "}"));
+        ((ObjectNode) doc.path("spec")).set("defaults", mapper.readTree("{\"body\":{\"domain\":[]}}"));
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.defaults.body")), () -> "got: " + r.errors());
+    }
+
+    /** The page's own manifest is the one the hub accepts: what the docs show is what apply takes. */
+    @Test void the_docs_odoo_manifest_is_valid() throws Exception {
+        try (InputStream is = Files.newInputStream(
+                Path.of("..", "docs", "connectors", "rest", "60-offset-in-body.yaml"))) {
+            ValidationResult r = service.validate(mapper.valueToTree(new Yaml().load(is)));
+            assertTrue(r.isValid(), () -> "got: " + r.errors());
+            assertEquals(List.of(), ValidationWarnings.unknownKeyPaths(r));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        // a body on a GET, a binding on a GET
+        "GET|{\"domain\":[]}|{\"kind\":\"none\",\"response_path\":\"$\"}|spec.endpoints[0].method",
+        "GET||" + "{\"kind\":\"page\",\"param_binding\":\"body\",\"page_param\":\"page\",\"response_path\":\"$\"}|spec.endpoints[0].method",
+        // a binding on a kind that has none, or of no known name
+        "POST||{\"kind\":\"cursor\",\"param_binding\":\"body\",\"cursor_param\":\"after\",\"cursor_path\":\"$.n\",\"response_path\":\"$\"}|spec.endpoints[0].pagination.param_binding",
+        "POST||{\"kind\":\"offset\",\"param_binding\":\"header\",\"offset_param\":\"o\",\"limit_param\":\"l\",\"response_path\":\"$\"}|spec.endpoints[0].pagination.param_binding",
+        // the body already carrying a key pagination writes; one parameter for two values
+        "POST|{\"offset\":5}|" + OFFSET_IN_BODY + "|spec.endpoints[0].body.offset",
+        "POST||{\"kind\":\"offset\",\"param_binding\":\"body\",\"offset_param\":\"limit\",\"limit_param\":\"limit\",\"response_path\":\"$\"}|spec.endpoints[0].pagination.limit_param",
+        // page and size of one name
+        "POST||{\"kind\":\"page\",\"param_binding\":\"body\",\"page_param\":\"page\",\"size_param\":\"page\",\"response_path\":\"$\"}|spec.endpoints[0].pagination.size_param",
+        // a body that is not an object
+        "POST|\"offset=0\"|{\"kind\":\"none\",\"response_path\":\"$\"}|spec.endpoints[0].body"})
+    void a_body_that_would_not_be_sent_as_declared_is_refused(String row) throws Exception {
+        String[] part = row.split("\\|", -1);
+        ValidationResult r = validateBody(part[0], part[1].isEmpty() ? null : part[1], part[2]);
+
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals(part[3])), () -> "expected " + part[3] + ", got: " + r.errors());
+    }
+
     /** An endpoint reading {@code path} under the pagination {@code pagination} (raw JSON), the rest as {@link #EP_TAIL}. */
     private ValidationResult validatePathUnderPagination(String path, String pagination) throws Exception {
         return service.validate(mapper.readTree(REST_HEAD.formatted(
@@ -475,10 +543,11 @@ class RestConnectorValidatorTest {
     @Test void defaultsKeysTheRunNeverReads_areNamedUnknown() throws Exception {
         ValidationResult r = validateWithDefaults("""
             {"id":"x","method":"POST","path":"/p","pagination":{"kind":"page"},
-             "target":{"table":"ext.t","unique_key":"$.id"},"body":"<In/>","header":"<T/>"}""");
+             "target":{"table":"ext.t","unique_key":"$.id"},"header":"<T/>"}""");
 
         assertTrue(r.isValid(), () -> "an unread key is a warning, not a refusal: " + r.errors());
-        assertEquals(List.of("spec.defaults.body", "spec.defaults.id", "spec.defaults.method", "spec.defaults.pagination",
+        // body is refused there since #2121: a REST body in spec.defaults is read, and sent by every endpoint.
+        assertEquals(List.of("spec.defaults.id", "spec.defaults.method", "spec.defaults.pagination",
                 "spec.defaults.path", "spec.defaults.target"),
             ValidationWarnings.unknownKeyPaths(r), () -> "each named by its path, got: " + r.warnings());
     }

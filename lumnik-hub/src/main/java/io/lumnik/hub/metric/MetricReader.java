@@ -1,0 +1,263 @@
+package io.lumnik.hub.metric;
+
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.view.ViewDataReader;
+import io.quarkus.agroal.DataSource;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+/**
+ * Reads a metric's view as its reader may: the readonly pool, bound to the tenant ({@link TenantRlsScope}), in one
+ * transaction of its own with a local statement timeout. The view is locked first ({@code ACCESS SHARE}, which its
+ * {@code SELECT} grant allows): a re-apply's {@code DROP VIEW} waits until the commit, so the version its comment
+ * carries, {@code lumnik metric v<N>}, its columns and its rows all belong to one view. Nothing under that lock borrows
+ * another pool: a re-apply waiting for the view holds an admin connection, and a read waiting for one under the lock
+ * would close a cycle PostgreSQL cannot see. The data-as-of is not read here: the caller reads it after this commit and
+ * checks the version again, so it never dates one version's rows with another's view.
+ *
+ * <p>The transaction is {@code REPEATABLE READ} (#2156, {@code Jdbc.repeatableRead}): the availability check and the
+ * rows share one snapshot, so a write that commits between the two reads shows in neither. The snapshot starts at the
+ * transaction's first query, which comes after the {@code LOCK}: nothing that queries may move above the lock, or the
+ * snapshot would predate the version it is meant to be consistent with.
+ *
+ * <p>A materialised metric's view reads {@code core.metric_generation} ({@link #materialisedOver}): its state is read
+ * in that snapshot ({@link #inSnapshot}), then, after the commit, what its obligation says of it
+ * ({@link MetricRefreshStore#advise}, the admin pool: never under the lock).
+ */
+@ApplicationScoped
+public class MetricReader {
+
+    private static final String VERSION_PREFIX = "lumnik metric v";
+
+    @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
+    @Inject MetricRefreshStore refreshes;
+
+    /**
+     * PostgreSQL's {@code undefined_table}: a metric view (or a compute view) gone before a {@link #lockShared} on it
+     * resolved its name. What each caller makes of it is its own.
+     */
+    public static final String UNDEFINED_TABLE = "42P01";
+
+    /**
+     * Whether the view {@code regclass} (a {@code regclass} expression) reads {@code core.metric_generation}: a
+     * materialised metric's published view does, a live one never. Read from the catalogue in the reader's snapshot,
+     * under its lock on the view.
+     */
+    public static String materialisedOver(String regclass) {
+        return "EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite w "
+            + "ON w.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass AND w.ev_class = "
+            + regclass + " AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass "
+            + "AND d.refobjid = 'core.metric_generation'::pg_catalog.regclass)";
+    }
+
+    /**
+     * {@code LOCK TABLE relation IN ACCESS SHARE MODE}, which a {@code SELECT} grant allows, as the statement
+     * {@code label}: a utility statement, so it takes no snapshot, and a {@code REPEATABLE READ} snapshot taken by the
+     * next query postdates the lock. A failure is thrown as {@link Jdbc#update} throws it; each caller keeps its own
+     * policy over it.
+     */
+    public static void lockShared(Connection c, String label, String relation) {
+        Jdbc.update(c, label, "LOCK TABLE " + relation + " IN ACCESS SHARE MODE", ps -> {});
+    }
+
+    /** Test seam (#2156): runs on the read's connection between the catalogue read and the {@code SELECT}. */
+    volatile Jdbc.TxBody betweenReads = c -> {};
+
+    /** Test seam (#2191): runs on the read's connection before the lock, the plan already built. */
+    volatile Jdbc.TxBody beforeLock = c -> {};
+
+    /** Test seam (#2191): runs on the read's connection between the distribution and the rows. */
+    volatile Jdbc.TxBody betweenStatements = c -> {};
+
+    /**
+     * The view's columns and at most {@code cap} rows, ordered by every column; {@code truncated} when it cut. The
+     * dimensions lead the view (its {@code by} columns, then its grain), so a cut keeps the first groups.
+     * {@code definitionVersion} is the compilation the rows came from; {@code materialized} its state, empty for a live
+     * metric; {@code distributions} every distribution of the plan's cuts (#2191), empty without a plan.
+     */
+    public record MetricRows(List<String> columns, List<Map<String, Object>> rows, boolean truncated,
+                             int definitionVersion, Optional<Availability> materialized,
+                             Optional<MetricDistributions.Distributions> distributions) {
+        MetricRows withMaterialized(Availability state) {
+            return new MetricRows(columns, rows, truncated, definitionVersion, Optional.of(state), distributions);
+        }
+    }
+
+    /** The locked view carries another version than the plan was built from: nothing read with the plan's columns. */
+    public static final class VersionMoved extends RuntimeException {
+        VersionMoved() {
+            super("the metric changed between its plan and its lock", null, false, false);
+        }
+    }
+
+    /** The read's budget of SQL work was spent before its next statement: answered as its timeout. */
+    public static final class BudgetSpent extends RuntimeException {
+        BudgetSpent() {
+            super("the metric's read spent its budget", null, false, false);
+        }
+    }
+
+    /** A selected partition key's value does not read as the key's type; names the key, never the value. */
+    public static final class KeyRefused extends IllegalArgumentException {
+        KeyRefused(String key) {
+            super(MetricDistributions.WITHIN + key + " does not read as the type of " + key);
+        }
+    }
+
+    public MetricRows read(long tenant, String name, int cap) {
+        return read(tenant, name, cap, Optional.empty());
+    }
+
+    /**
+     * {@link #read(long, String, int)}, and with a {@code plan} its distributions, in the same snapshot; a selector
+     * narrows the rows to its class in its partition, largest first. The version is checked against the plan right
+     * after the lock, before any statement that uses the plan's columns ({@link VersionMoved}). Every statement shares
+     * one budget, {@link ViewDataReader#TIMEOUT_S} from the read's start: each gets what is left ({@link BudgetSpent}).
+     */
+    public MetricRows read(long tenant, String name, int cap, Optional<MetricDistributions.Plan> plan) {
+        String view = MetricCompiler.viewName(name);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ViewDataReader.TIMEOUT_S);
+        MetricRows read = Jdbc.transaction(readonlyDs, "MetricReader.read", c -> {
+            Jdbc.repeatableRead(c);
+            TenantRlsScope.applyToOwnTransaction(c, tenant);
+            budget(c, deadline);
+            beforeLock.run(c);
+            lockShared(c, "MetricReader.read lock", view);
+            // one catalogue round trip: the version comment, the column count and the kind of the locked view
+            record Catalogue(String comment, int width, boolean materialised) {}
+            Catalogue cat = Jdbc.queryOne(c, "MetricReader.catalogue", "SELECT pg_catalog.obj_description(r, 'pg_class'), "
+                + "(SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = r AND attnum > 0 AND NOT attisdropped), "
+                + materialisedOver("r") + " FROM pg_catalog.to_regclass(?) r", ps -> ps.setString(1, view),
+                rs -> new Catalogue(rs.getString(1), rs.getInt(2), rs.getBoolean(3))).orElseThrow();
+            int version = version(cat.comment(), view);
+            if (plan.isPresent() && plan.get().version() != version) throw new VersionMoved();
+            int width = cat.width();
+            Optional<Availability> state = cat.materialised()
+                ? Optional.of(inSnapshot(c, tenant, name, version)) : Optional.empty();
+            betweenReads.run(c);
+            Optional<MetricDistributions.Distributions> distributions = Optional.empty();
+            String where = "";
+            List<Object> binds = List.of();
+            String order = IntStream.rangeClosed(1, width).mapToObj(Integer::toString).collect(Collectors.joining(", "));
+            if (plan.isPresent()) {
+                MetricDistributions.Plan p = plan.get();
+                budget(c, deadline);
+                int limit = MetricDistributions.sqlLimit(p);
+                List<Map<String, Object>> sqlRows = rows(c, MetricDistributions.distributionSql(p, view),
+                    List.of(limit)).rows();
+                distributions = Optional.of(MetricDistributions.assemble(p, sqlRows,
+                    MetricDistributions.partitionsFitting(p), sqlRows.size() >= limit));
+                betweenStatements.run(c);
+                if (p.selector().isPresent()) {
+                    Map<String, String> types = EntityViewCompiler.columnTypesOf(c, view);
+                    budget(c, deadline);
+                    checkKeys(c, p.selector().get(), types);
+                    where = " WHERE " + MetricDistributions.rowsWhere(p, types);
+                    binds = MetricDistributions.rowsBinds(p);
+                    order = MetricDistributions.rowsOrder(p) + ", " + order;
+                }
+            }
+            budget(c, deadline);
+            List<Object> all = new ArrayList<>(binds);
+            all.add(cap + 1);
+            Read page = rows(c, "SELECT * FROM " + view + where + " ORDER BY " + order + " LIMIT ?", all);
+            List<Map<String, Object>> rows = page.rows();
+            boolean truncated = rows.size() > cap;
+            return new MetricRows(page.columns(), truncated ? rows.subList(0, cap) : rows, truncated, version, state,
+                distributions);
+        });
+        // committed: what the obligation says informs the state, never the rows
+        return read.materialized().map(decided -> read.withMaterialized(refreshes.advise(tenant, name, decided)))
+            .orElse(read);
+    }
+
+    /** {@code statement_timeout} for the next statement: what is left of the read's budget, at least a millisecond. */
+    private static void budget(Connection c, long deadline) {
+        long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (left < 1) throw new BudgetSpent();
+        Jdbc.update(c, "MetricReader.read timeout", "SET LOCAL statement_timeout = '" + left + "ms'", ps -> {});
+    }
+
+    /** What a statement read: its column labels, and each row with every cell as {@link Jdbc#cell} gives it. */
+    private record Read(List<String> columns, List<Map<String, Object>> rows) {}
+
+    private static Read rows(Connection c, String sql, List<Object> binds) throws SQLException {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < binds.size(); i++) ps.setObject(i + 1, binds.get(i));
+            try (ResultSet rs = ps.executeQuery()) {
+                ResultSetMetaData md = rs.getMetaData();
+                for (int i = 1; i <= md.getColumnCount(); i++) labels.add(md.getColumnLabel(i));
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 1; i <= labels.size(); i++) row.put(labels.get(i - 1), Jdbc.cell(rs.getObject(i)));
+                    rows.add(row);
+                }
+            }
+        }
+        return new Read(List.copyOf(labels), rows);
+    }
+
+    /**
+     * Each given key value read as its type before the rows' statement, one statement per key, so a value PostgreSQL
+     * refuses (SQLSTATE class {@code 22}) names its key, and never a fault of the view's own computation.
+     */
+    private static void checkKeys(Connection c, MetricDistributions.Selector s, Map<String, String> types)
+            throws SQLException {
+        for (Map.Entry<String, Optional<String>> k : s.within().entrySet()) {
+            if (k.getValue().isEmpty()) continue;
+            String cast = MetricDistributions.cast(types.get(k.getKey()));
+            try (PreparedStatement ps = c.prepareStatement("SELECT " + cast)) {
+                ps.setString(1, k.getValue().get());
+                ps.executeQuery().close();
+            } catch (SQLException e) {
+                if (e.getSQLState() != null && e.getSQLState().startsWith("22")) throw new KeyRefused(k.getKey());
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * A materialised metric's state for {@code tenant} at {@code version} ({@code null}: unreadable), on the reader's
+     * connection, in its snapshot: the current generation's dates, or {@link Availability#NO_GENERATION} when there is
+     * none at that version. Never inferred from an empty view.
+     */
+    public static Availability inSnapshot(Connection c, long tenant, String metric, Integer version) {
+        if (version == null) return Availability.NO_GENERATION;
+        return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at FROM core.metric_generation "
+            + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, metric);
+                ps.setInt(3, version);
+            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2))).orElse(Availability.NO_GENERATION);
+    }
+
+    /** The version a metric view's comment carries. Under the lock, none or a malformed one is a fault, not a race. */
+    public static int version(String comment, String view) {
+        if (comment == null || !comment.startsWith(VERSION_PREFIX))
+            throw new IllegalStateException(view + " carries no metric version");
+        try {
+            return Integer.parseInt(comment.substring(VERSION_PREFIX.length()));
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException(view + " carries no metric version", e);
+        }
+    }
+}

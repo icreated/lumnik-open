@@ -204,6 +204,13 @@
             "importance" : "LOW",
             "required" : false,
             "doc" : "Rename source columns before they become hub columns: {source: target}"
+          }, {
+            "name" : "promote",
+            "type" : "LIST",
+            "importance" : "LOW",
+            "required" : false,
+            "doc" : "Read one key of a JSON column into a column of its own: [{name, column, path, fallback?, type, transform?}]",
+            "recommendations" : [ "Example: promote: [{ name: name_fr, column: name, path: $.fr_FR, fallback: $.en_US, type: text }]" ]
           } ],
           "refused" : [ {
             "name" : "chunk_size",

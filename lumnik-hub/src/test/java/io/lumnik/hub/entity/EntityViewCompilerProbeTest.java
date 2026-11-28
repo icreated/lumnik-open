@@ -53,7 +53,7 @@ class EntityViewCompilerProbeTest {
     String sql = relation(TWO_SOURCES, "city", "segment").orElseThrow().sql();
     assertThat(sql)
         .contains("AS \"city\"").contains("AS \"segment\"")
-        .contains("jsonb_build_object('city', CASE WHEN count(DISTINCT \"city\")")
+        .contains("jsonb_build_object('city', CASE WHEN min(\"city\") <> max(\"city\")")
         .doesNotContain("'segment', CASE");
   }
 
@@ -62,9 +62,12 @@ class EntityViewCompilerProbeTest {
     // The two renderings must contain the SAME text for a column's representative and ledger entry.
     String view = compiler.buildStatements(parser.parse(TWO_SOURCES), Set.of()).get(1);
     String probe = relation(TWO_SOURCES, "city").orElseThrow().sql();
-    String representative = "(array_agg(\"city\" ORDER BY _ord, \"city\") FILTER (WHERE \"city\" IS NOT NULL))[1]";
-    String ledger = "CASE WHEN count(DISTINCT \"city\") > 1 THEN jsonb_agg(jsonb_build_object('src', _src, 'value', \"city\")"
-        + " ORDER BY _ord, \"city\") FILTER (WHERE \"city\" IS NOT NULL) END";
+    EntityManifest m = parser.parse(TWO_SOURCES);
+    EntityViewCompiler.Fusion city = EntityViewCompiler.fusion(m, EntityViewCompiler.Sources.of(Set.of()), "city");
+    String representative = city.representative("city");
+    String ledger = city.ledger("city");
+    assertThat(representative).startsWith("COALESCE(min(\"city\")");
+    assertThat(ledger).startsWith("CASE WHEN min(\"city\") <> max(\"city\")");
     assertThat(view).contains(representative).contains(ledger);
     assertThat(probe).contains(representative).contains(ledger);
   }

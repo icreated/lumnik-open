@@ -142,6 +142,8 @@ nav:
     - HTTP API: rag/http-api.md
   - Apps (the ladder):
     - Views — see: apps/views.md
+    - Metrics — count: apps/metrics.md
+    - Metrics — position among peers: apps/metrics-across.md
     - Processes — react: apps/processes.md
     - Workflows — declare: apps/workflows.md
     - Proposal dossiers: apps/proposal-dossier.md

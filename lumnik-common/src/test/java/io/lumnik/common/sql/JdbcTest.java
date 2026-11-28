@@ -1,13 +1,17 @@
 package io.lumnik.common.sql;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.sql.DataSource;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -16,6 +20,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchRuntimeException;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -511,6 +516,42 @@ class JdbcTest {
         assertThat(Jdbc.instant(rs, "ended_at")).isNull();
     }
 
+    /**
+     * #2161: a numeric zero keeps its scale in PostgreSQL, and BigDecimal writes 0 with more than 6 decimals, or a
+     * negative scale, with an exponent: 0E-24.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"0E-24", "0E-7", "0E+3"})
+    void cell_reads_a_numeric_zero_written_with_an_exponent_as_a_plain_0(String zero) {
+        Object read = Jdbc.cell(new BigDecimal(zero));
+
+        assertThat(read).isEqualTo(BigDecimal.ZERO);
+        assertThat(read).hasToString("0");
+    }
+
+    /**
+     * Every other number is the driver's: a money zero keeps its decimals beside 12.50, and written plain, a parsed
+     * 1E+100000000 would spell out a hundred million zeros.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"0.000000", "0.00", "31.709400", "-1.50", "86.5547050487924110", "1E+100000000", "1E-30"})
+    void cell_keeps_every_other_number_as_the_driver_read_it(String number) {
+        BigDecimal read = new BigDecimal(number);
+
+        assertThat(Jdbc.cell(read)).isSameAs(read).hasToString(number);
+    }
+
+    @Test
+    void cell_leaves_a_value_that_is_not_a_numeric_untouched() {
+        Integer intZero = 0;
+        Double doubleZero = 0.0;
+
+        assertThat(Jdbc.cell(intZero)).isSameAs(intZero);
+        assertThat(Jdbc.cell(doubleZero)).isSameAs(doubleZero);
+        assertThat(Jdbc.cell("0E-24")).isEqualTo("0E-24");
+        assertThat(Jdbc.cell(null)).isNull();
+    }
+
     /** #1658: the transaction-scoped advisory lock four stores spelled by hand. */
     @Test
     void advisoryXactLock_takes_the_transaction_lock_on_the_hash_of_the_key() throws Exception {
@@ -522,6 +563,93 @@ class JdbcTest {
 
         verify(ps).setString(1, "rag.chunk:1|s");
         verify(ps).executeQuery();
+    }
+
+    /** #2156: the same lock tried without waiting, on the same hash of the key; its answer is whether it was taken. */
+    @Test
+    void tryAdvisoryXactLock_tries_the_transaction_lock_on_the_hash_of_the_key() throws Exception {
+        PreparedStatement ps = mock(PreparedStatement.class);
+        ResultSet rs = mock(ResultSet.class);
+        when(conn.prepareStatement("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))")).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true);
+        when(rs.getBoolean(1)).thenReturn(false, true);
+
+        assertThat(Jdbc.tryAdvisoryXactLock(conn, "T.try", "metric-build:1:m")).isFalse();
+        assertThat(Jdbc.tryAdvisoryXactLock(conn, "T.try", "metric-build:1:m")).isTrue();
+        verify(ps, times(2)).setString(1, "metric-build:1:m");
+    }
+
+    /** #2155: under a savepoint written as SQL — an enlisted connection refuses {@code rollback(Savepoint)} — released. */
+    @Test
+    void under_a_savepoint_the_body_runs_between_the_savepoint_and_its_release() throws Exception {
+        when(conn.getAutoCommit()).thenReturn(false);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+
+        Integer answer = Jdbc.underSavepoint(conn, "T.probe", c -> {
+            c.prepareStatement("SELECT 1");
+            return 42;
+        });
+
+        assertThat(answer).isEqualTo(42);
+        var order = inOrder(conn);
+        order.verify(conn).prepareStatement("SAVEPOINT lumnik_savepoint");
+        order.verify(conn).prepareStatement("SELECT 1");
+        order.verify(conn).prepareStatement("RELEASE SAVEPOINT lumnik_savepoint");
+        verify(conn, never()).prepareStatement("ROLLBACK TO SAVEPOINT lumnik_savepoint");
+        verify(conn, never()).rollback(any(Savepoint.class));
+    }
+
+    /**
+     * #2155: a failure is rolled back to the savepoint, which is released: the transaction stays usable for what follows.
+     * The failure leaves with the label and the SQLSTATE, never the driver's text; a typed refusal keeps its type.
+     */
+    @Test
+    void under_a_savepoint_a_failure_rolls_back_to_it_releases_it_and_leaves_with_the_label() throws Exception {
+        when(conn.getAutoCommit()).thenReturn(false);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        SQLException boom = new SQLException("division by zero: 4111-1111", "22012");
+
+        assertThatThrownBy(() -> Jdbc.underSavepoint(conn, "T.probe", c -> { throw boom; }))
+            .hasMessage("T.probe failed (SQLSTATE 22012)")
+            .cause().isSameAs(boom);
+        IllegalArgumentException own = new IllegalArgumentException("mine");
+        assertThatThrownBy(() -> Jdbc.underSavepoint(conn, "T.probe", c -> { throw own; })).isSameAs(own);
+
+        var order = inOrder(conn);
+        order.verify(conn).prepareStatement("SAVEPOINT lumnik_savepoint");
+        order.verify(conn).prepareStatement("ROLLBACK TO SAVEPOINT lumnik_savepoint");
+        order.verify(conn).prepareStatement("RELEASE SAVEPOINT lumnik_savepoint");
+        verify(conn, never()).rollback();
+    }
+
+    /** #2155: the rollback to the savepoint failing too rides on the body's failure, which leaves. */
+    @Test
+    void under_a_savepoint_a_failed_rollback_rides_on_the_failure() throws Exception {
+        when(conn.getAutoCommit()).thenReturn(false);
+        PreparedStatement rollback = mock(PreparedStatement.class);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(conn.prepareStatement("ROLLBACK TO SAVEPOINT lumnik_savepoint")).thenReturn(rollback);
+        when(rollback.executeUpdate()).thenThrow(new SQLException("connection gone", "08006"));
+        SQLException boom = new SQLException("canceling statement due to statement timeout", "57014");
+
+        RuntimeException thrown = catchRuntimeException(() -> Jdbc.underSavepoint(conn, "T.probe", c -> { throw boom; }));
+
+        assertThat(thrown).hasMessage("T.probe failed (SQLSTATE 57014)").cause().isSameAs(boom);
+        assertThat(boom.getSuppressed()).singleElement().satisfies(s -> assertThat(s).hasMessageContaining("08006"));
+    }
+
+    /** #2155: a connection in autocommit has no transaction to keep: the body runs bare, its failure labelled. */
+    @Test
+    void in_autocommit_the_body_runs_bare() throws Exception {
+        when(conn.getAutoCommit()).thenReturn(true);
+
+        Integer bare = Jdbc.underSavepoint(conn, "T.probe", c -> 7);
+        assertThat(bare).isEqualTo(7);
+        assertThatThrownBy(() -> Jdbc.underSavepoint(conn, "T.probe", c -> { throw new SQLException("x", "42703"); }))
+            .hasMessage("T.probe failed (SQLSTATE 42703)");
+
+        verify(conn, never()).prepareStatement(anyString());
     }
 
     @Test

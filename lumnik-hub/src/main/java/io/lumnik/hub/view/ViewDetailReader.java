@@ -39,7 +39,7 @@ public class ViewDetailReader {
         String firstCol = cols.get(0).name();
         try (Connection c = readonlyDs.getConnection()) {
             TenantRlsScope.applyTo(c, tenantId);
-            ViewDataReader.refuseColumnsTheTableLost(c, rv, rv.columns().stream().map(ResolvedView.Column::name).toList());
+            ViewDataReader.liveColumnTypes(c, rv, rv.columns().stream().map(ResolvedView.Column::name).toList());
             boolean ledgerPresent = hasConflictsColumn(c, rv.table());
 
             StringBuilder sql = new StringBuilder("SELECT ");
@@ -56,7 +56,7 @@ public class ViewDetailReader {
                 ps.setString(1, key);
             }, rs -> {
                 List<Object> values = new ArrayList<>(cols.size());
-                for (int i = 1; i <= cols.size(); i++) values.add(rs.getObject(i));
+                for (int i = 1; i <= cols.size(); i++) values.add(Jdbc.cell(rs.getObject(i)));
                 return new DetailRow(values, ledgerPresent ? rs.getString(cols.size() + 1) : null);
             });
             return new DetailRead(ledgerPresent, rows);

@@ -44,7 +44,7 @@ public class RelayPaginationStrategy implements PaginationStrategy {
                 String.valueOf(query),
                 vars instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of());
         }
-        return PaginationSupport.baseGet(cfg);   // REST relay: GET
+        return PaginationSupport.baseRequest(cfg);   // REST relay: the declared method
     }
 
     @Override

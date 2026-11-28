@@ -153,7 +153,7 @@ public class DataTablesResource {
         for (int i = 1; i <= meta.getColumnCount(); i++) {
           String col = meta.getColumnLabel(i);
           if ("tenant_id".equals(col)) continue;
-          row.put(col, TemporalText.render(rs.getObject(i)));
+          row.put(col, TemporalText.render(Jdbc.cell(rs.getObject(i))));
         }
         return row;
       });

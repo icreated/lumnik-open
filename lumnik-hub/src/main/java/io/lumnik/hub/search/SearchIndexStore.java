@@ -12,6 +12,7 @@ import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.lumnik.hub.search.projection.ProjectionDefinitions;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -128,7 +129,7 @@ public class SearchIndexStore {
                   + "SELECT ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ? "
                   + "WHERE EXISTS (SELECT 1 FROM connector.entity_manifest n "
                   + "  WHERE n.name = lower(?) AND n.yaml_text = ? "
-                  + "  AND (n.owner_tenant_id IS NULL OR n.owner_tenant_id = ?) "   // #2050: the Entity this tenant reads
+                  + "  AND " + ManifestOwner.READS + " "   // #2050: the Entity this tenant reads
                   + "  AND (?::text[] IS NULL OR " + held("n") + ")) "
                   + "ON CONFLICT (tenant_id, name) DO UPDATE SET "
                   + "entity = excluded.entity, language = excluded.language, "
@@ -163,7 +164,7 @@ public class SearchIndexStore {
             // #2050), or the name is held elsewhere.
             return Jdbc.exists(conn, "SearchIndexStore.upsert(entity unchanged?)",
                     "SELECT 1 FROM connector.entity_manifest WHERE name = lower(?) AND yaml_text = ? "
-                  + "AND (owner_tenant_id IS NULL OR owner_tenant_id = ?)",
+                  + "AND " + ManifestOwner.READS,
                     ps -> {
                         ps.setString(1, entity);
                         ps.setString(2, entityYaml);

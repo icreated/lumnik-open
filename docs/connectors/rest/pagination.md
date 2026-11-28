@@ -259,13 +259,42 @@ pagination:
 
 > **A pure GraphQL API** (POST a query, cursor in `variables`): see [GraphQL](../graphql.md).
 
+## The page in a JSON body
+
+Some APIs read the page from the request body, not the query string. Odoo 19's JSON-2 API
+is one: `POST /json/2/<model>/search_read` takes `offset` and `limit` in its JSON body only. In
+the query string it ignores them, and every page answers the whole model.
+
+`body:` is the JSON the endpoint sends. `param_binding: body` writes the page into it:
+
+```yaml
+--8<-- "docs/connectors/rest/60-offset-in-body.yaml"
+```
+
+The first request sends `{"domain": [], "fields": ["name", "email"], "offset": 0, "limit": 100}`.
+The next one sends `"offset": 100`, and so on until a page comes back short.
+
+| `param_binding` | The page goes into | For |
+|---|---|---|
+| `query` (default) | the query string | `offset`, `page` |
+| `body` | the JSON body, as top-level numbers | `offset`, `page` |
+
+- **A body is sent with `method: POST` only.** `lm validate` refuses a `body:` or a
+  `param_binding: body` on a GET.
+- **The body is sent as `Content-Type: application/json`.** A header you declare wins.
+- **Pagination writes its own keys.** A `body:` that already carries `offset` or `limit` is refused.
+- **`offset` in the body needs two parameters**: `offset_param` and `limit_param` differ.
+- **`param_binding` moves the pagination parameters only.** An `incremental: watermark` still
+  sends `incremental.param` in the URL. Odoo filters through `domain` instead, which `body:` carries as written.
+- **`body:` is written on each endpoint**, never in `spec.defaults`.
+
 ## Every field
 
 | Strategy | Required fields | Optional fields (default) |
 |---|---|---|
 | `cursor` | cursor_param, cursor_path, response_path | has_more_path (none: a non-empty cursor means more), cursor_binding (query), total_path or total_header |
-| `page` | page_param, response_path | size_param, size (50), start_page (1), total_pages_path, total_path (with size_param, the read ends once the rows read reach it) or total_header, has_more_path, last_path, empty_check (true) |
-| `offset` | offset_param, limit_param, response_path | limit (100), total_path or total_header |
+| `page` | page_param, response_path | param_binding (query), size_param, size (50), start_page (1), total_pages_path, total_path (with size_param, the read ends once the rows read reach it) or total_header, has_more_path, last_path, empty_check (true) |
+| `offset` | offset_param, limit_param, response_path | param_binding (query), limit (100), total_path or total_header |
 | `link-header` | response_path | rel (next), total_header or total_path |
 | `body-link` | link_path, response_path | total_path or total_header |
 | `none` | response_path | total_path or total_header |

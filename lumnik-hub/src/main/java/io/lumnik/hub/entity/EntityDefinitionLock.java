@@ -20,7 +20,7 @@ public final class EntityDefinitionLock {
 
     private EntityDefinitionLock() {}
 
-    static String key(String entityName) {
+    public static String key(String entityName) {
         return "connector.entity_manifest:" + entityName.toLowerCase(Locale.ROOT);
     }
 

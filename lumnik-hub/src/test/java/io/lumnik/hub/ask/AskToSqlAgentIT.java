@@ -67,6 +67,18 @@ class AskToSqlAgentIT {
         });
     }
 
+    /** #2118: two unaliased aggregates are both named sum by PostgreSQL; both reach the row, the second as sum_2. */
+    @Test
+    void two_columns_with_one_name_both_reach_the_row() {
+        List<Map<String, Object>> rows = selectAsAsk("SELECT SUM(x), SUM(y), 0 AS sum_2 FROM (VALUES (24, 144)) t(x, y)");
+        assertThat(rows).singleElement().satisfies(row -> {
+            assertThat(row.keySet()).containsExactly("sum", "sum_3", "sum_2");
+            assertThat(row.get("sum")).hasToString("24");
+            assertThat(row.get("sum_3")).hasToString("144");
+            assertThat(row.get("sum_2")).hasToString("0");
+        });
+    }
+
     /** #2090: a result past Ask's byte cap is refused before it lands on the hub's heap: Ask abstains, no rows. */
     @Test
     void aResultPastTheAskCapIsRefusedAndAskAbstains() {
@@ -464,10 +476,12 @@ class AskToSqlAgentIT {
     }
 
     @Test
-    void answeredAskCarriesTheScopesLastCompletedRunAsDataAsOf() {
+    void answeredAskCarriesTheLastLandedRunOfWhatItReadAsDataAsOf() {
         // P5: the freshness dial. The signal is the run history (the doc calls it the
-        // reliable one), never a MAX over million-row mirror tables.
+        // reliable one), never a MAX over million-row mirror tables. #2146: of the connector that
+        // wrote the table the query read, never of another one the scope's tag names.
         agent.seedDdl("DELETE FROM connector.connector_run WHERE tenant_id = 7");
+        agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name IN ('t_demo_order', 't_demo_other')");
         agent.seedDdl("DELETE FROM connector.connector WHERE tenant_id = 7");
         agent.seedDdl("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
             + "VALUES ('00000000-0000-0000-0000-00000000a5f2', 7, 'src-asof', 'csv-file', '{}'::jsonb, "
@@ -475,14 +489,31 @@ class AskToSqlAgentIT {
         agent.seedDdl("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at) "
             + "VALUES (7, '00000000-0000-0000-0000-00000000a5f2', 'Completed', 'Incremental', 'test', "
             + "'2026-08-20T06:00:00Z', '2026-08-20T06:05:00Z')");
+        agent.seedDdl("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, connector_id) "
+            + "VALUES (7, 't_demo_order', 'connector', 't_demo_order', '{}'::jsonb, '00000000-0000-0000-0000-00000000a5f2') ON CONFLICT DO NOTHING");
+        // Another connector of the scope, newer, writing a table this query does not read: it dates nothing here.
+        agent.seedDdl("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
+            + "VALUES ('00000000-0000-0000-0000-00000000a5f3', 7, 'src-asof-other', 'csv-file', '{}'::jsonb, "
+            + "true, ARRAY['demo'],'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        agent.seedDdl("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at) "
+            + "VALUES (7, '00000000-0000-0000-0000-00000000a5f3', 'Completed', 'Incremental', 'test', "
+            + "'2026-08-27T06:00:00Z', '2026-08-27T06:05:00Z')");
+        agent.seedDdl("CREATE TABLE IF NOT EXISTS connector.t_demo_other (code text)");
+        agent.seedDdl("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, connector_id) "
+            + "VALUES (7, 't_demo_other', 'connector', 't_demo_other', '{}'::jsonb, '00000000-0000-0000-0000-00000000a5f3') ON CONFLICT DO NOTHING");
         Mockito.when(chatPort.chat(Mockito.anyString()))
             .thenReturn("SELECT documentno FROM connector.t_demo_order")
             .thenReturn("Two orders.");
 
-        AskResult r = agent.ask(7L, "demo", "list them");
+        try {
+            AskResult r = agent.ask(7L, "demo", "list them");
 
-        assertThat(r.dataAsOf()).as("an answered ask names how fresh its ground is")
-            .isNotNull().startsWith("2026-08-20T06:05");
+            assertThat(r.dataAsOf()).as("an answered ask names how fresh its ground is")
+                .isNotNull().startsWith("2026-08-20T06:05");
+        } finally {
+            agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name IN ('t_demo_order', 't_demo_other')");
+            agent.seedDdl("DROP TABLE IF EXISTS connector.t_demo_other");
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.lumnik.hub.view;
 
+import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.sql.TemporalText;
 
@@ -34,6 +35,7 @@ public record ViewFilter(String column, String op, String value, String operandC
 
     /** Two-char operators FIRST — a naive scan would split "montant>=10" on the '='. */
     private static final String[] OPS = {">=", "<=", ">", "<", "=", "~"};
+    private static final Set<String> OP_SET = Set.of(OPS);
     private static final Set<String> ORDERING = Set.of(">", "<", ">=", "<=");
 
     /** Plain decimal — scientific notation is "dirty" in BOTH worlds. PG-~ and Java-Pattern compatible. */
@@ -100,11 +102,8 @@ public record ViewFilter(String column, String op, String value, String operandC
                             + "needs = or an ordering operator (> < >= <=), ~ takes a text");
                     return new ViewFilter(column, op, value, operand);
                 }
-                refuseQuotedValue(column, op, value);
                 ViewFilter f = new ViewFilter(column, op, value);
-                if (f.ordering() && f.operandType() == null)
-                    throw new IllegalArgumentException(
-                        "'" + value + "' is not a number or ISO date — " + op + " needs an ordered value");
+                f.requireLiteral();
                 return f;
             }
         }
@@ -191,6 +190,14 @@ public record ViewFilter(String column, String op, String value, String operandC
             + " bare literal, so the quotes would be compared to " + column + " too" + bare);
     }
 
+    /** A literal value {@link #parse} accepts: bare, never quoted, and ordered under an ordering operator. */
+    private void requireLiteral() {
+        refuseQuotedValue(column, op, value);
+        if (ordering() && operandType() == null)
+            throw new IllegalArgumentException(
+                "'" + value + "' is not a number or ISO date — " + op + " needs an ordered value");
+    }
+
     /** True for the four comparison operators. */
     public boolean ordering() {
         return ORDERING.contains(op);
@@ -254,34 +261,70 @@ public record ViewFilter(String column, String op, String value, String operandC
     public static List<ViewFilter> resolveAll(List<String> raw, ResolvedView rv, SchemaCard.Table table) {
         if (raw == null || raw.isEmpty()) return List.of();
         List<ViewFilter> out = new ArrayList<>();
-        for (String r : raw) {
-            ViewFilter f = parse(r);
-            ResolvedView.Column shown = rv.columns().stream()
-                    .filter(c -> c.name().equals(f.column())).findFirst().orElse(null);
-            if (shown == null)
-                throw new IllegalArgumentException("cannot filter on '" + f.column()
-                    + "' — the view does not show it; declare it in spec.columns to filter on it");
-            if (f.operandType() == OperandType.NUMERIC && ColumnKind.ofType(shown.pgType()) == ColumnKind.FLOAT
-                    && !fitsADouble(f.value()))
-                throw new IllegalArgumentException("'" + f.value().strip() + "' is outside the range of a double precision number "
-                    + "(about 5e-324 to 1.8e308), which is how a " + shown.pgType() + " column is compared — use a value within it");
-            if (f.ordering() && !ColumnKind.orders(shown.pgType()))
-                throw new IllegalArgumentException("cannot order '" + f.column() + "' with " + f.op() + " — a "
-                    + shown.pgType() + " column cannot be compared that way; use = or ~ instead");
-            if (f.ordering() && !ColumnKind.ofType(shown.pgType()).accepts(f.operandType()))
-                throw new IllegalArgumentException("cannot compare '" + f.column() + "' (" + shown.pgType() + ") with '"
-                    + f.value().strip() + "' — a " + (f.operandType() == OperandType.NUMERIC ? "number" : "date")
-                    + " does not order a " + shown.pgType() + " column");
-            if ("=".equals(f.op())) {
-                SchemaCard.Column card = table.columns().stream()
-                        .filter(c -> c.name().equals(f.column())).findFirst().orElse(null);
-                if (card != null && card.allowedValues() != null && !card.allowedValues().isEmpty()
-                        && !card.allowedValues().contains(f.value()))
-                    throw new IllegalArgumentException("'" + f.value() + "' is not an allowed value for "
-                        + f.column() + " (allowed: " + String.join(", ", card.allowedValues()) + ")");
-            }
-            out.add(f);
-        }
+        for (String r : raw) out.add(resolveParsed(parse(r), rv, table));
         return out;
+    }
+
+    /**
+     * Validates one filter already built, as {@link #resolveAll} validates each it parses, in the same words: a
+     * caller holding the parsed filter never glues it back into text, which could read as another operator
+     * ({@code a< =x} is {@code <} with {@code =x}; {@code a<=x} is {@code <=}). A filter built by hand is first
+     * checked by {@link #requireWellFormed}. Returns {@code f}.
+     */
+    public static ViewFilter resolve(ViewFilter f, ResolvedView rv, SchemaCard.Table table) {
+        requireWellFormed(f);
+        return resolveParsed(f, rv, table);
+    }
+
+    /**
+     * A filter built by hand, checked as {@link #parse} would build it: one of the six operators, a column and a value
+     * neither blank nor padded, no column operand, a bare literal.
+     */
+    public static void requireWellFormed(ViewFilter f) {
+        if (f.op() == null || !OP_SET.contains(f.op()))
+            throw new IllegalArgumentException("the filter's op must be one of = ~ > < >= <=");
+        requireStripped("column", f.column());
+        requireStripped("value", f.value());
+        if (f.operandColumn() != null)
+            throw new IllegalArgumentException("the filter's operandColumn must be null: column operands are not "
+                + "accepted here");
+        f.requireLiteral();
+    }
+
+    /** What {@link #parse} guarantees of a column and a value: present, not blank, not padded. */
+    private static void requireStripped(String field, String s) {
+        if (s == null) throw new IllegalArgumentException("the filter's " + field + " is required");
+        if (Text.blank(s)) throw new IllegalArgumentException("the filter's " + field + " must not be blank");
+        if (!s.equals(s.strip()))
+            throw new IllegalArgumentException("the filter's " + field + " must not start or end with spaces (padded)");
+    }
+
+    /** The domain, range and ordering checks of a filter {@link #parse} built or {@link #requireWellFormed} checked. */
+    private static ViewFilter resolveParsed(ViewFilter f, ResolvedView rv, SchemaCard.Table table) {
+        ResolvedView.Column shown = rv.columns().stream()
+                .filter(c -> c.name().equals(f.column())).findFirst().orElse(null);
+        if (shown == null)
+            throw new IllegalArgumentException("cannot filter on '" + f.column()
+                + "' — the view does not show it; declare it in spec.columns to filter on it");
+        if (f.operandType() == OperandType.NUMERIC && ColumnKind.ofType(shown.pgType()) == ColumnKind.FLOAT
+                && !fitsADouble(f.value()))
+            throw new IllegalArgumentException("'" + f.value().strip() + "' is outside the range of a double precision number "
+                + "(about 5e-324 to 1.8e308), which is how a " + shown.pgType() + " column is compared — use a value within it");
+        if (f.ordering() && !ColumnKind.orders(shown.pgType()))
+            throw new IllegalArgumentException("cannot order '" + f.column() + "' with " + f.op() + " — a "
+                + shown.pgType() + " column cannot be compared that way; use = or ~ instead");
+        if (f.ordering() && !ColumnKind.ofType(shown.pgType()).accepts(f.operandType()))
+            throw new IllegalArgumentException("cannot compare '" + f.column() + "' (" + shown.pgType() + ") with '"
+                + f.value().strip() + "' — a " + (f.operandType() == OperandType.NUMERIC ? "number" : "date")
+                + " does not order a " + shown.pgType() + " column");
+        if ("=".equals(f.op())) {
+            SchemaCard.Column card = table.columns().stream()
+                    .filter(c -> c.name().equals(f.column())).findFirst().orElse(null);
+            if (card != null && card.allowedValues() != null && !card.allowedValues().isEmpty()
+                    && !card.allowedValues().contains(f.value()))
+                throw new IllegalArgumentException("'" + f.value() + "' is not an allowed value for "
+                    + f.column() + " (allowed: " + String.join(", ", card.allowedValues()) + ")");
+        }
+        return f;
     }
 }

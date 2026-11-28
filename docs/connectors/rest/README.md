@@ -51,7 +51,7 @@ reaches your machine. Reset the flaky counters between runs with
 `curl http://127.0.0.1:8099/admin/reset`, and clean up with
 `lm connector delete <name>` — it drops the connector's `ext.*` tables with it.
 
-## The five top-level manifests — the proof corpus
+## The top-level manifests — the proof corpus
 
 `10-offset-none.yaml` … `50-relay-basic.yaml` point at WireMock on port 8081 (the `wiremock`
 service of the repo's **development** compose file, whose stubs live in
@@ -59,3 +59,6 @@ service of the repo's **development** compose file, whose stubs live in
 and `20-page-basic.yaml` is also the template `lm new` copies for a `rest-generic` source. They
 are developer terrain: on a self-hosted install, `docker compose up` without a file argument
 picks up that development compose and replaces the running stack.
+
+`60-offset-in-body.yaml` is not part of that corpus: it shows Odoo 19's JSON-2 API and points at
+`odoo.example.com`. See [the page in a JSON body](pagination.md#the-page-in-a-json-body).

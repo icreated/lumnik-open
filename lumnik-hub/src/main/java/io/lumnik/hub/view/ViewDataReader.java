@@ -2,6 +2,7 @@ package io.lumnik.hub.view;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,11 +14,10 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -33,8 +33,10 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 @ApplicationScoped
 public class ViewDataReader {
 
-    private static final int TIMEOUT_S = 5;
-    private static final int MAX_ROWS = 1000;
+    /** The seconds a render's statement may run; a metric's get runs under the same. */
+    public static final int TIMEOUT_S = 5;
+    /** The rows a render serves at most; a metric's get serves the same. */
+    public static final int MAX_ROWS = 1000;
 
     @Inject
     @DataSource("readonly")
@@ -48,26 +50,24 @@ public class ViewDataReader {
     public record ReadResult(List<Map<String,Object>> rows, boolean truncated, List<MapPlacement.Spot> spots) {}
 
     public ReadResult read(long tenantId, ResolvedView rv, List<ViewFilter> filters) {
-        String sql = buildSql(rv, filters);
         List<Map<String,Object>> out = new ArrayList<>();
         try (Connection c = readonlyDs.getConnection()) {
             TenantRlsScope.applyTo(c, tenantId);
-            refuseColumnsTheTableLost(c, rv, rv.selected());
-            try (PreparedStatement ps = c.prepareStatement(sql)) {
+            Map<String, String> liveTypes = liveColumnTypes(c, rv, rv.selected());
+            try (PreparedStatement ps = c.prepareStatement(buildSql(rv, filters, liveTypes))) {
                 ps.setQueryTimeout(TIMEOUT_S);
                 // Fetch one row beyond the cap: the only way to tell a full 1000-row result
                 // from a truncated one — a view never lies, so the cut must be spoken.
                 ps.setMaxRows(MAX_ROWS + 1);
-                bindFilters(ps, filters, 0);
-                // LIMIT's "?" is the last placeholder buildSql emits, after every filter's — so
-                // it binds at filters.size() + 1, one past the last filter index above.
-                ps.setInt(filters.size() + 1, MAX_ROWS + 1);
+                // LIMIT's "?" is the last placeholder buildSql emits, after every filter's values (#2177: a
+                // filter may bind more than one) — so it binds one past the last index bindFilters used.
+                ps.setInt(bindFilters(ps, rv, filters, liveTypes, 0) + 1, MAX_ROWS + 1);
                 try (ResultSet rs = ps.executeQuery()) {
                     ResultSetMetaData md = rs.getMetaData();
                     int n = md.getColumnCount();
                     while (rs.next()) {
                         Map<String,Object> row = new LinkedHashMap<>();
-                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), Jdbc.cell(rs.getObject(i)));
                         out.add(row);
                     }
                 }
@@ -98,27 +98,27 @@ public class ViewDataReader {
      */
     public PageResult readPage(long tenantId, ResolvedView rv, List<ViewFilter> filters,
                                boolean relationHasId, Page page) {
-        PageSql q = buildPageSql(rv, filters, relationHasId, page.after());
         int n = rv.selected().size();
         List<Map<String,Object>> rows = new ArrayList<>();
         List<Long> ids = new ArrayList<>();
         try (Connection c = readonlyDs.getConnection()) {
             TenantRlsScope.applyTo(c, tenantId);
-            refuseColumnsTheTableLost(c, rv, rv.selected());
+            Map<String, String> liveTypes = liveColumnTypes(c, rv, rv.selected());
+            PageSql q = buildPageSql(rv, filters, relationHasId, page.after(), liveTypes);
             if (relationHasId && page.after() != null && !boundaryRowExists(c, rv, q.boundaryParams().get(0)))
                 throw new IllegalArgumentException(ViewCursor.REFUSAL);
             try (PreparedStatement ps = c.prepareStatement(q.sql())) {
                 ps.setQueryTimeout(TIMEOUT_S);
                 int at = 0;
                 for (Object p : q.boundaryParams()) ps.setObject(++at, p);
-                at = bindFilters(ps, filters, at);
+                at = bindFilters(ps, rv, filters, liveTypes, at);
                 ps.setInt(++at, page.size() + 1);
                 if (q.offset()) ps.setLong(++at, q.offsetRows());
                 try (ResultSet rs = ps.executeQuery()) {
                     ResultSetMetaData md = rs.getMetaData();
                     while (rs.next()) {
                         Map<String,Object> row = new LinkedHashMap<>();
-                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), Jdbc.cell(rs.getObject(i)));
                         rows.add(row);
                         if (relationHasId) ids.add(rs.getLong(n + 1));
                     }
@@ -153,34 +153,31 @@ public class ViewDataReader {
     }
 
     /**
-     * #1523: a view resolves against its scope's card, and a card can be older than the table. An entity re-applied
-     * without a column rebuilds only the cards of the scopes it names, for the tenant that applied it. A column the
-     * table no longer has is refused here, by name — the read would fail in SQL, a bare 500. A table this lookup cannot
-     * find is left to the read. Shared by the list, its pages and the detail.
+     * The live type of every column of the view's table, as the catalog names it (#2177: a filter's native companion
+     * trusts it, never the card), refusing a column the table lost. #1523: a view resolves against its scope's card,
+     * and a card can be older than the table. An entity re-applied without a column rebuilds only the cards of the
+     * scopes it names, for the tenant that applied it. A column the table no longer has is refused here, by name — the
+     * read would fail in SQL, a bare 500. A table this lookup cannot find is left to the read, and has no types.
+     * Shared by the list, its pages and the detail.
      */
-    static void refuseColumnsTheTableLost(Connection c, ResolvedView rv, List<String> read) throws SQLException {
-        Set<String> present = new HashSet<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT attname FROM pg_catalog.pg_attribute "
-                + "WHERE attrelid = pg_catalog.to_regclass(?) AND attnum > 0 AND NOT attisdropped")) {
-            ps.setQueryTimeout(TIMEOUT_S);
-            ps.setString(1, quoteTable(rv.table()));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) present.add(rs.getString(1));
-            }
-        }
-        if (present.isEmpty()) return;
+    static Map<String, String> liveColumnTypes(Connection c, ResolvedView rv, List<String> read) {
+        Map<String, String> present = EntityViewCompiler.columnTypesOf(c, quoteTable(rv.table()));
+        if (present.isEmpty()) return Map.of();
         List<String> lost = read.stream()
-            .filter(name -> !present.contains(name)).map(name -> "'" + name + "'").toList();
-        if (lost.isEmpty()) return;
+            .filter(name -> !present.containsKey(name)).map(name -> "'" + name + "'").toList();
+        if (lost.isEmpty()) return Map.copyOf(present);
         throw new IllegalArgumentException((lost.size() == 1 ? "column " : "columns ") + String.join(", ", lost)
             + (lost.size() == 1 ? " is" : " are") + " not in " + rv.table()
             + " — the entity changed since this view was written");
     }
 
-    /** Binds every filter value after index {@code last}; returns the last index used. */
-    private static int bindFilters(PreparedStatement ps, List<ViewFilter> filters, int last) throws SQLException {
+    /** Binds every filter's values after index {@code last}, as strings (the SQL casts them); returns the last index used. */
+    private static int bindFilters(PreparedStatement ps, ResolvedView rv, List<ViewFilter> filters,
+                                   Map<String, String> liveTypes, int last) throws SQLException {
         for (ViewFilter f : filters) {
-            ps.setString(++last, "~".equals(f.op()) ? containsPattern(f.value()) : f.value());
+            for (String value : bound(rv, f, liveTypes).values()) {
+                ps.setString(++last, value);
+            }
         }
         return last;
     }
@@ -194,7 +191,7 @@ public class ViewDataReader {
      * cursor carries a position, never row text.
      */
     static PageSql buildPageSql(ResolvedView rv, List<ViewFilter> filters, boolean relationHasId,
-                                ViewCursor.Boundary after) {
+                                ViewCursor.Boundary after, Map<String, String> liveTypes) {
         List<ResolvedView.Column> cols = rv.columns();
         List<String> key = ViewPageContract.orderKey(rv, relationHasId);
         List<Object> params = new ArrayList<>();
@@ -215,7 +212,7 @@ public class ViewDataReader {
                 offset = true;
             }
         }
-        for (ViewFilter f : filters) predicates.add(sqlFor(f, pgTypeOf(cols, f.column())));
+        for (ViewFilter f : filters) predicates.add(bound(rv, f, liveTypes).sql());
         StringBuilder where = new StringBuilder();
         for (int i = 0; i < predicates.size(); i++) where.append(i == 0 ? " WHERE " : " AND ").append(predicates.get(i));
         sb.append(where).append(" ORDER BY ");
@@ -286,14 +283,14 @@ public class ViewDataReader {
         return new RuntimeException(Jdbc.failureText("ViewDataReader.read", e), e);
     }
 
-    static String buildSql(ResolvedView rv, List<ViewFilter> filters) {
+    static String buildSql(ResolvedView rv, List<ViewFilter> filters, Map<String, String> liveTypes) {
         StringBuilder sb = new StringBuilder("SELECT ");
         List<ResolvedView.Column> cols = rv.columns();
         sb.append(String.join(", ", rv.selected().stream().map(name -> quoteIdent(name)).toList()));
         sb.append(" FROM ").append(quoteTable(rv.table()));
         for (int i = 0; i < filters.size(); i++) {
             ViewFilter f = filters.get(i);
-            sb.append(i == 0 ? " WHERE " : " AND ").append(sqlFor(f, pgTypeOf(cols, f.column())));
+            sb.append(i == 0 ? " WHERE " : " AND ").append(bound(rv, f, liveTypes).sql());
         }
         if (!cols.isEmpty()) sb.append(" ORDER BY ").append(quoteIdent(cols.get(0).name()));
         // A real LIMIT, not just the JDBC-side setMaxRows: ORDER BY is a blocking operator, so
@@ -305,47 +302,16 @@ public class ViewDataReader {
     }
 
     /** The column's declared Postgres type from the resolved view, or null when the view does not
-     *  know it — in which case {@link #sqlFor} keeps its cast (fail safe). */
+     *  know it — in which case {@link FilterSql#bound} keeps its cast (fail safe). */
+    /** A filter's SQL and values: the card's type for today's expression, the live one for its companion (#2177). */
+    private static FilterSql.Bound bound(ResolvedView rv, ViewFilter f, Map<String, String> liveTypes) {
+        return FilterSql.bound(f, pgTypeOf(rv.columns(), f.column()), liveTypes.get(f.column()));
+    }
+
     private static String pgTypeOf(List<ResolvedView.Column> cols, String name) {
         for (ResolvedView.Column c : cols) {
             if (c.name().equals(name)) return c.pgType();
         }
         return null;
-    }
-
-    /** The SQL fragment for one filter. The operator and shape come from closed internal sets; the value
-     *  stays bound. Ordering is {@link ColumnKind}'s call: the kind of the column's TYPE (a declared
-     *  domain narrows what {@code =} accepts, not how the type orders) both gates the filter
-     *  ({@link ColumnKind#orders(String)}) and builds the SQL, so the two cannot drift.
-     *
-     *  <p>A cast on the LEFT-hand side makes any btree index on that column unusable, so equality
-     *  drops it when the column is ALREADY text — same semantics, index preserved. A number against a
-     *  number column (#1338) is equal by value, natively ({@code col::numeric = ?::numeric}, a float
-     *  {@code col = ?::float8}): the numeric form is chosen only for a value {@link ViewFilter#isNumeric} reads —
-     *  the rule every reader's {@code =} shares — and the column is already a number, so no cast can fail;
-     *  any other value keeps the exact-text comparison and matches nothing, no 22P02.
-     *  ILIKE keeps its cast because it genuinely needs text semantics — and a
-     *  {@code %value%} pattern cannot use a plain btree anyway, so there is nothing to win. */
-    private static String sqlFor(ViewFilter f, String pgType) {
-        String col = quoteIdent(f.column());
-        if ("~".equals(f.op())) return col + "::text ILIKE ? ESCAPE '\\'";
-        if ("=".equals(f.op())) {
-            // A date against a date or timestamp column is equal as an instant, as a process compares it (#1310).
-            ColumnKind kind = ColumnKind.ofType(pgType);
-            if (f.temporalOperand() && kind.temporal())
-                return kind.orderingSql(col, "=", ViewFilter.OperandType.TEMPORAL);
-            // A number against a number column is equal by value, natively: 12.0 finds 12 (#1338).
-            if (kind.number() && ViewFilter.isNumeric(f.value()))
-                return kind == ColumnKind.FLOAT ? col + " = ?::float8" : col + "::numeric = ?::numeric";
-            return ColumnKind.isTextual(pgType) ? col + " = ?" : col + "::text = ?";
-        }
-        if (!f.ordering() || f.operandType() == null)
-            throw new IllegalStateException("not a valid ordering filter: " + f.op() + " " + f.value());
-        return ColumnKind.ofType(pgType).orderingSql(col, f.op(), f.operandType());
-    }
-
-    /** %value% with user \, %, _ escaped so they match literally. */
-    private static String containsPattern(String v) {
-        return "%" + v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 }

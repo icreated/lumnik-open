@@ -3,11 +3,9 @@ package io.lumnik.hub.ask;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
 import io.lumnik.extraction.spi.ask.SqlLexer.Token;
-import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.sql.SqlIdentifiers;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -21,7 +19,7 @@ import static io.lumnik.hub.ask.SqlFilters.isPunct;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
 /**
- * #2062: a hub table ({@code connector.<name>} or {@code ext.<name>}, not an Entity's view) is one physical table for
+ * #2062: a hub table ({@code connector.<name>} or {@code ext.<name>}) is one physical table for
  * every tenant ingesting under its name, and it holds every tenant's columns (#2023). The query Ask runs therefore never
  * reads it whole: each place it names one becomes a projection of the tenant's card — {@code (SELECT <the card's
  * columns> FROM <schema>.<name>) AS <its alias, or its name>} — so {@code *}, {@code t.*}, {@code row_to_json(t)} and
@@ -31,15 +29,18 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * leaves out a card column the table lost (a card behind its table would otherwise fail every query on it).
  *
  * <p>Fail-closed: a hub table named any way this cannot rewrite unambiguously refuses the query — as a type ({@code ::},
- * {@code CAST … AS}, a functional cast: its row type lists every physical column), a column through the table's full
- * name, {@code ONLY}, {@code TABLESAMPLE}, the inheritance {@code *}, a catalog-qualified name, a renamed column list
- * ({@code t(a, b)}), a table off the card, two unaliased tables that would take one alias, or a name in no {@code FROM}
+ * {@code CAST … AS}, a functional cast: its row type lists every physical column), {@code ONLY}, {@code TABLESAMPLE}, the inheritance {@code *}, a catalog-qualified name, a renamed column list
+ * ({@code t(a, b)}), a table off the card, two unaliased tables of different schemas that would take one alias, or a name in no {@code FROM}
  * position. Whether a name outside a {@code FROM} is a table at all, the catalog says: {@code ext.code} after an alias
- * {@code ext} is a column. An Entity's view is read as it is: its columns are its owner's (#2050).
+ * {@code ext} is a column. A column through the full name ({@code connector.t.code}) is read through the projection's
+ * alias, the relation's own name.
+ *
+ * <p>An Entity's view is read the same way (#2126): it carries the hub's own columns ({@code _canonical_key}, the
+ * {@code _conflicts} ledger), which the card leaves out unless the Entity declares them.
  */
 final class HubRelationProjection {
 
-  /** The schemas of the hub's shared tables: dynamic ({@code connector.t_*}) and hybrid ({@code connector}, {@code ext}). */
+  /** The schemas of the hub's relations: dynamic ({@code connector.t_*}), hybrid ({@code connector}, {@code ext}) and Entity views. */
   private static final Set<String> HUB_SCHEMAS = Set.of("connector", "ext");
 
   /** What closes a relation's clause going backwards: a relation follows FROM or JOIN, nothing else. */
@@ -62,7 +63,7 @@ final class HubRelationProjection {
     Map<String, List<String>> columns = hubTables(card);
     Map<String, Set<String>> held = new HashMap<>();
     List<Token> tokens = SqlLexer.tokenize(sql);
-    Set<String> aliases = new HashSet<>();
+    Map<String, String> aliases = new HashMap<>();   // an unaliased relation's name -> the relation it names
     StringBuilder out = new StringBuilder();
     int copied = 0;
     for (int i = 0; i + 2 < tokens.size(); i++) {
@@ -76,8 +77,15 @@ final class HubRelationProjection {
       if (i > 0 && (isOp(tokens.get(i - 1), "::") || isKeyword(tokens.get(i - 1), "as"))) {
         return new Outcome.Refused(fqn);   // a type: a table's row type lists every physical column
       }
-      boolean entityView = "connector".equals(schema) && EntityViewCompiler.entityNameFromView(fqn) != null;
-      if (entityView) continue;   // read as it is: its columns are its owner's (#2050)
+      if (i + 3 < tokens.size() && isPunct(tokens.get(i + 3), ".")) {
+        // A column through the relation's full name (connector.v_x.code): the projection takes the relation's own name as
+        // its alias, so the column is read through that. An alias named like a hub schema (ext.code.f) holds no table.
+        if (held.computeIfAbsent(fqn, physical).isEmpty()) continue;
+        out.append(sql, copied, tokens.get(i).start()).append(quoteIdent(table));
+        copied = tokens.get(i + 2).end();
+        i += 2;
+        continue;
+      }
       boolean inFrom = inFromClause(tokens, i);
       if (!inFrom || (i + 3 < tokens.size() && isPunct(tokens.get(i + 3), "("))) {
         // A function of the hub's schema, or an alias named like it (ext.code): no table, nothing to read. A table
@@ -86,15 +94,18 @@ final class HubRelationProjection {
         return new Outcome.Refused(fqn);
       }
       SqlRelation relation = SqlRelation.at(tokens, i);
-      boolean columnOfTable = i + 3 < tokens.size() && isPunct(tokens.get(i + 3), ".");
-      List<String> cardColumns = relation == null || columnOfTable || suffixed(tokens, relation) ? null : columns.get(fqn);
+      List<String> cardColumns = relation == null || suffixed(tokens, relation) ? null : columns.get(fqn);
       if (cardColumns != null) {
         Set<String> holds = held.computeIfAbsent(fqn, physical);
         cardColumns = cardColumns.stream().filter(holds::contains).toList();
       }
       if (cardColumns == null || cardColumns.isEmpty()) return new Outcome.Refused(fqn);
       String alias = relation.alias() != null ? relation.alias() : table;
-      if (relation.alias() == null && !aliases.add(alias)) return new Outcome.Refused(fqn);   // connector.x and ext.x
+      // connector.x and ext.x would take one alias; one relation named twice (a sub-query's) is the same relation
+      if (relation.alias() == null) {
+        String named = aliases.putIfAbsent(alias, fqn);
+        if (named != null && !named.equals(fqn)) return new Outcome.Refused(fqn);
+      }
       out.append(sql, copied, tokens.get(i).start())
           .append("(SELECT ").append(cardColumns.stream().map(SqlIdentifiers::quoteIdent).collect(Collectors.joining(", ")))
           .append(" FROM ").append(schema).append('.').append(quoteIdent(table)).append(") AS ")
@@ -138,15 +149,13 @@ final class HubRelationProjection {
 
   /**
    * The card's hub tables, schema-qualified as PostgreSQL folds a bare name, with their columns. A name without a schema
-   * is {@code connector}'s, as {@link LeakGuard} reads it; an Entity's view is left out.
+   * is {@code connector}'s, as {@link LeakGuard} reads it.
    */
   private static Map<String, List<String>> hubTables(SchemaCard card) {
     Map<String, List<String>> out = new HashMap<>();
     for (SchemaCard.Table t : card.tables()) {
-      String name = t.name().toLowerCase(Locale.ROOT);
-      String fqn = name.indexOf('.') > 0 ? name : "connector." + name;
+      String fqn = LeakGuard.qualified(t.name());
       if (!HUB_SCHEMAS.contains(fqn.substring(0, fqn.indexOf('.')))) continue;
-      if (EntityViewCompiler.entityNameFromView(fqn) != null) continue;
       out.put(fqn, t.columns().stream().map(SchemaCard.Column::name).toList());
     }
     return out;

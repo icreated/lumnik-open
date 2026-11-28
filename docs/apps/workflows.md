@@ -259,7 +259,7 @@ Nothing to report: `the data matches the declaration`.
 
 The report above is computed when you apply. A spelling that the next night's export brings stays
 unseen until someone re-applies. `spec.check.trigger: ingestion` runs the same comparison after
-each completed run that writes `spec.on.table`:
+each completed run that writes `spec.on.table`, and after each `lm source ingest` of it:
 
 ```yaml
 spec:
@@ -276,14 +276,10 @@ spec:
 - A re-apply resets what is known to its own report. A value the new declaration covers is forgotten,
   and is news again if a later declaration drops it.
 - A failed or cancelled run checks nothing. A fused view (`connector.v_*`) is checked after a run that
-  writes a table its entity fuses or looks up.
-- `spec.check.trigger: ingestion` is not available on a REST table, under `ext` or under `connector`.
-  The apply refuses it. Drop `spec.check`: the apply still checks.
-
-    ```
-    $ lm workflow apply -f docs/apps/demo/workflows/68-refused-check-on-rest.yaml
-    Error: API error 400: spec.check.trigger 'ingestion' cannot watch ext.lab_results: the check follows the tables a run reports as written, and a run does not report a hybrid (REST) table. Drop spec.check: the apply still checks.
-    ```
+  writes a table its entity fuses or looks up. A REST table is checked after a run that writes it, like
+  any other.
+- A one-shot `lm source ingest` is an import too: its table is checked once the ingest has committed.
+  A check that fails is logged; the ingest still succeeds.
 
 The event reaches what you subscribe to it, like any other: `lm integration add --events 'workflow.undeclared.*'`
 or an e-mail rule ([Outputs](../outputs.md)). It never appears in the inbox, which holds `decision.*` only.
@@ -296,7 +292,7 @@ Its payload:
 | `values` | the new values, each `{value, rows}` |
 | `undeclared` | how many undeclared values the column holds now, new or not |
 | `null_or_blank` | rows with no status |
-| `run_id` | the run that triggered the check |
+| `run_id` | the run that triggered the check; `null` after a one-shot `lm source ingest`, which is no run |
 
 The check costs one aggregate query on the column per completed run of the table. On a large table
 imported every minute, that is one aggregate a minute.
@@ -708,7 +704,6 @@ it into a workflow, and checking it against your data: [Proposal dossiers](propo
 | apply refused: `spec.on.order … is not a column of …` | the table exists and has no such column | name a column it has |
 | apply refused: `spec.on.order … is boolean: a date, a timestamp, a number, or ISO 8601 text with an offset can order versions` | a column of another type | order by a date, a timestamp, a number or an ISO 8601 text column |
 | apply refused: `spec.on.table is required and must name a table ingestion owns …` | another schema, or one of the hub's own tables | `connector.t_<the connector's target>` or `ext.<the REST target>` |
-| apply refused: `spec.check.trigger 'ingestion' cannot watch ext.…` | `spec.check` on a REST connector's table | drop `spec.check`: the apply still checks |
 | apply refused: `alias '…' … collides with state code` / `exactly one state must be initial` / `terminal state '…' has an outgoing transition` | a contradiction in the declaration | fix the graph |
 | apply refused: `spec.check.trigger must be 'ingestion' …` | another trigger, `apply` included: the apply always checks | write `ingestion`, or drop `spec.check` |
 | apply refused: `spec.due requires spec.on.key …` | `spec.due` without `spec.on.key` | add `spec.on.key` |

@@ -9,6 +9,8 @@ import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
 import io.lumnik.hub.search.SearchIndexRevalidator;
 import io.lumnik.hub.tenant.ManifestOwner;
@@ -25,6 +27,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @DeploymentWide
 @Path("/api/entities/apply")
@@ -40,13 +43,19 @@ public class EntityApplyResource {
   @Inject SearchIndexRevalidator searchIndexes;
   @Inject MatchIndexes matchIndexes;
   @Inject AuditRecorder audit;
+  @Inject MetricStore metrics;
 
+  /** {@code metricsInvalidated}: the metrics over the entity this apply left invalid that the caller reads (#2150). */
   public record ApplyResult(String name, String view,
-                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings) {
+                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings,
+                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<InvalidatedMetric> metricsInvalidated) {
     public ApplyResult(String name, String view) {
-      this(name, view, List.of());
+      this(name, view, List.of(), List.of());
     }
   }
+
+  /** A metric that no longer compiles over the entity, and why. */
+  public record InvalidatedMetric(String name, String reason) {}
 
   /** 63 bytes, PostgreSQL's identifier limit, less the view's {@code v_} prefix (names are ASCII). */
   static final int MAX_NAME_LENGTH = 61;
@@ -112,11 +121,12 @@ public class EntityApplyResource {
       throw new WebApplicationException(ApiErrors.badRequest(why));
     });
 
+    EntityViewCompiler.ApplyReport report;
     try {
       // granted().orElse(null) — empty Optional means unscoped, i.e. every scope. The compiler
       // rolled its whole transaction back on a refusal, DDL included, so the view is as it was.
-      ApplyScopeBoundary.refuseUnlessApplied(
-          compiler.apply(m, body, ScopeGrants.granted().orElse(null), tenant));
+      report = compiler.applyReporting(m, body, ScopeGrants.granted().orElse(null), tenant);
+      ApplyScopeBoundary.refuseUnlessApplied(report.outcome());
     } catch (SourceNotReadableException e) {
       LOG.infof("entity %s not applied: %s", m.name(), e.getMessage());   // the door answers the uniform 403 only
       throw new WebApplicationException(ApiErrors.scopeNotGranted());
@@ -124,7 +134,7 @@ public class EntityApplyResource {
       // Predictable fresh-install state — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
     } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException
-             | SourceNotIngestedException | SourceEntityScopesException e) {
+             | SourceNotIngestedException | SourceEntityScopesException | RunProvenanceMappedException e) {
       throw new WebApplicationException(ApiErrors.badRequest(e.getMessage()));
     }
     registry.put(m, ManifestOwner.of(tenant));
@@ -137,9 +147,29 @@ public class EntityApplyResource {
     // TenantContextFilter (header in dev, JWT in prod), NOT a raw header — and refresh every card, in
     // any tenant, that lists its view or describes one of its scopes: a scope it left, a column it
     // dropped, must not stay on a card Ask reads (#1538). Best-effort: the view + manifest are already
-    // committed, so a discovery failure must NOT fail the apply.
-    cardRefresher.afterEntityChanged(m.name(), tenant, m.scopes());
+    // committed, so a discovery failure must NOT fail the apply. The metrics over the entity it recompiled or invalidated
+    // follow in the same pass (#2150), their cards with the entity's: one listing, one rebuild per card.
+    cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), report.metrics());
     // #1838: a changed key expression may need an index no Process apply will ever ask for.
-    return new ApplyResult(m.name(), EntityViewCompiler.viewName(m.name()), matchIndexes.afterEntityApplied(m));
+    return new ApplyResult(m.name(), EntityViewCompiler.viewName(m.name()), matchIndexes.afterEntityApplied(m),
+        readable(tenant, report.metricsInvalidated()));
+  }
+
+  /**
+   * The invalidated metrics the caller would list ({@code GET /api/metrics}): its own and the shared ones, in the
+   * scopes it holds. A shared entity carries other tenants' metrics too; their names are theirs. The apply has
+   * committed: a list that cannot be read is logged and leaves the field out, never the answer the apply earned.
+   */
+  private List<InvalidatedMetric> readable(long tenant, List<MetricOutcome.Invalidated> invalidated) {
+    if (invalidated.isEmpty()) return List.of();
+    Set<String> listed;
+    try {
+      listed = metrics.listed(tenant, ScopeGrants.granted(), invalidated.stream().map(MetricOutcome::name).toList());
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "entity applied; the metrics it invalidated could not be listed: `lm metric list` shows them");
+      return List.of();
+    }
+    return invalidated.stream().filter(i -> listed.contains(i.name()))
+        .map(i -> new InvalidatedMetric(i.name(), i.reason())).toList();
   }
 }

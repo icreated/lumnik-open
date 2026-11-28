@@ -1,6 +1,8 @@
 package io.lumnik.hub.ask;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JacksonException;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
@@ -18,7 +20,19 @@ import java.util.Optional;
 @ApplicationScoped
 public class SchemaCardStore {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = new ObjectMapper().addMixIn(SchemaCard.Table.class, StoredTable.class);
+
+    /**
+     * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161) and {@code across} (#2187) are written only when they say something, so a
+     * table that is not a metric is stored as it was before them, and Jackson reads it back with the defaults. On this
+     * mapper, not the SPI, which carries no dependency.
+     */
+    private interface StoredTable {
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean oneRow();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> measures();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Distribution> distributions();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> across();
+    }
 
     @Inject
     @DataSource("admin")
@@ -36,6 +50,18 @@ public class SchemaCardStore {
             ps.setString(3, sourceType);
             ps.setString(4, M.writeValueAsString(card));
         });
+    }
+
+    /**
+     * The card as it is stored, for a door that serves it (#2150): one serialiser, so a table that is no metric says
+     * nothing of one.
+     */
+    public static String json(SchemaCard card) {
+        try {
+            return M.writeValueAsString(card);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("a schema card did not serialize", e);
+        }
     }
 
     /** The scope has nothing left to describe: no card, rather than one naming nothing (#1188). */
@@ -82,19 +108,24 @@ public class SchemaCardStore {
     public record Held(long tenantId, String scope) {}
 
     /**
-     * Every card, in EVERY tenant, that lists this table or describes one of these scopes. Across
-     * tenants on purpose: an entity is shared by every tenant, so a re-apply or a delete changes the
-     * cards of tenants that never applied it. It reads addresses only; each rebuild that follows
-     * runs as the card's own tenant.
+     * Every card, in EVERY tenant, that lists one of these tables or describes one of these scopes, and each of
+     * {@code cards} that is stored (one tenant's card of one scope: a metric's owner's, #2150). Across tenants on
+     * purpose: an entity is shared by every tenant, so a re-apply or a delete changes the cards of tenants that never
+     * applied it. It reads addresses only; each rebuild that follows runs as the card's own tenant. A table is asked
+     * of the stored JSON by containment, as {@link #findOtherScopeAdvertising} asks it, one test per table.
      */
-    public List<Held> cardsListingOrIn(String table, List<String> scopes) {
+    public List<Held> cardsListingAnyOrIn(List<String> tables, List<String> scopes, List<Held> cards) {
         String sql = "SELECT tenant_id, scope FROM connector.schema_card "
                    + "WHERE scope = ANY(?) "
-                   + "   OR card -> 'tables' @> jsonb_build_array(jsonb_build_object('name', ?::text)) "
+                   + "   OR (tenant_id, scope) IN (SELECT h.t, h.s FROM unnest(?::bigint[], ?::text[]) AS h(t, s)) "
+                   + "   OR card -> 'tables' @> ANY (SELECT jsonb_build_array(jsonb_build_object('name', t)) "
+                   + "                               FROM unnest(?::text[]) AS t) "
                    + "ORDER BY tenant_id, scope";
-        return Jdbc.query(adminDs, "SchemaCardStore.cardsListingOrIn", sql, ps -> {
+        return Jdbc.query(adminDs, "SchemaCardStore.cardsListingAnyOrIn", sql, ps -> {
             ps.setArray(1, ps.getConnection().createArrayOf("text", scopes.toArray()));
-            ps.setString(2, table);
+            ps.setArray(2, ps.getConnection().createArrayOf("bigint", cards.stream().map(Held::tenantId).toArray()));
+            ps.setArray(3, ps.getConnection().createArrayOf("text", cards.stream().map(Held::scope).toArray()));
+            ps.setArray(4, ps.getConnection().createArrayOf("text", tables.toArray()));
         }, rs -> new Held(rs.getLong(1), rs.getString(2)));
     }
 

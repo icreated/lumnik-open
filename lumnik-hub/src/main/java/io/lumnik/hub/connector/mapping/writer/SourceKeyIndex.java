@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 import static io.lumnik.hub.connector.mapping.writer.DynamicTableWriter.exec;
 import static io.lumnik.hub.connector.mapping.writer.DynamicTableWriter.fqn;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 /**
  * The unique index that makes a keyed table hold one row per source key (#1196), and the one-time move
@@ -65,15 +66,19 @@ public class SourceKeyIndex {
    * rows the move removed. Asked of the catalog on every chunk, not remembered: a table dropped and created
    * again (a connector deleted, then applied again) has lost its index, and the upsert cannot run without
    * one. The lock is taken only when the index is missing. A table not created yet has nothing to move.
+   * The rows removed are recorded in {@code runId}'s mutation ledger, in the move's transaction (#2168).
    */
-  public long ensure(MappingTarget.Table spec, String source, long tenantId) {
+  public long ensure(MappingTarget.Table spec, String source, long tenantId, UUID runId) {
     long removed;
     try (Connection c = adminDs.getConnection()) {
       if (spec.key().equals(indexedKey(c, spec, tenantId)) || !UnseenRowSweeper.exists(c, fqn(spec))) return 0;
       // The move is one transaction, rolled back on any failure, an Error included (#1649).
       removed = Jdbc.transaction(c, "SourceKeyIndex.ensure", tx -> {
         DynamicTableWriter.firstWriteLock(tx, spec.schema(), spec.name());
-        return spec.key().equals(indexedKey(tx, spec, tenantId)) ? 0L : move(tx, spec, source, tenantId);
+        if (spec.key().equals(indexedKey(tx, spec, tenantId))) return 0L;
+        long moved = move(tx, spec, source, tenantId);
+        RunMutations.record(tx, tenantId, runId, spec.schema(), spec.name(), 0, moved);
+        return moved;
       });
     } catch (ConfigValidationException e) {
       throw e;
@@ -208,18 +213,40 @@ public class SourceKeyIndex {
    * {@code <table>_key_<tenant>}, within what PostgreSQL keeps of a name (63 bytes), so the lookup finds
    * what it created. A table name too long for that is cut and followed by 12 hex digits of its SHA-256:
    * two long names sharing their start must not name one index, and a Java hash code collides on purpose
-   * built names. A hub table's name is a plain identifier, so a character is a byte.
+   * built names.
    */
   static String indexName(MappingTarget.Table spec, long tenantId) {
     return fitted(spec.name(), "_key_" + tenantId);
   }
 
-  /** {@code base + suffix}, or, when longer than 63 bytes, {@code base} cut and followed by 12 hex digits of its hash. */
+  /**
+   * {@code base + suffix}, or, when longer than 63 bytes, {@code base} cut and followed by 12 hex digits of its hash.
+   * Measured in UTF-8 bytes, as PostgreSQL measures, and cut on a character (#2131): an accented column name takes
+   * more bytes than characters, and a name fitted in characters lost its tenant suffix to PostgreSQL's own cut.
+   */
   static String fitted(String base, String suffix) {
     String name = base + suffix;
-    if (name.length() <= MAX_IDENTIFIER) return name;
+    if (utf8Length(name) <= MAX_IDENTIFIER) return name;
     String hash = sha256Hex(base).substring(0, 12);
-    return base.substring(0, MAX_IDENTIFIER - suffix.length() - hash.length() - 1) + "_" + hash + suffix;
+    return clip(base, MAX_IDENTIFIER - utf8Length(suffix) - hash.length() - 1) + "_" + hash + suffix;
+  }
+
+  /** The longest start of {@code s} within {@code maxBytes} UTF-8 bytes, ending on a whole character. */
+  private static String clip(String s, int maxBytes) {
+    int end = 0;
+    int bytes = 0;
+    while (end < s.length()) {
+      int cp = s.codePointAt(end);
+      int width = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (bytes + width > maxBytes) break;
+      bytes += width;
+      end += Character.charCount(cp);
+    }
+    return s.substring(0, end);
+  }
+
+  private static int utf8Length(String s) {
+    return s.getBytes(StandardCharsets.UTF_8).length;
   }
 
   private static String sha256Hex(String s) {
@@ -237,7 +264,7 @@ public class SourceKeyIndex {
 
   /** The same, its columns read through {@code alias} ({@code "t."}), or {@code ""} for the table's own. */
   private static String predicate(String alias, long tenantId, String source) {
-    return alias + "tenant_id = " + tenantId + " AND " + alias + "_source = '" + source.replace("'", "''") + "'";
+    return alias + "tenant_id = " + tenantId + " AND " + alias + "_source = " + quoteLiteral(source);
   }
 
   static String columns(MappingTarget.Table spec) {

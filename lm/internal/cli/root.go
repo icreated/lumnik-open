@@ -49,6 +49,7 @@ func buildRootCmd() *cobra.Command {
 	root.AddCommand(newProposalCmd())
 	root.AddCommand(newAppCmd())
 	root.AddCommand(newExportCmd())
+	root.AddCommand(newMetricCmd())
 	root.AddCommand(newSearchCmd())
 	root.AddCommand(newInboxCmd())
 	root.AddCommand(newScopeCmd())

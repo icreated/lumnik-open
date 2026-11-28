@@ -117,6 +117,32 @@ class ViewDataReaderIT {
         assertThat(rows.get(0).get("name")).isEqualTo("Alice");
     }
 
+    private ResolvedView zeroView() {
+        exec("DROP TABLE IF EXISTS connector.t_view_zero");
+        exec("CREATE TABLE connector.t_view_zero (code text, amount numeric(18,8), price numeric(10,2))");
+        exec("INSERT INTO connector.t_view_zero VALUES ('A', 0, 0), ('B', 12.5, 12.5)");
+        return new ResolvedView("Zero", "connector.t_view_zero", List.of(
+                new ResolvedView.Column("code", "Code", "text"),
+                new ResolvedView.Column("amount", "Amount", "numeric"),
+                new ResolvedView.Column("price", "Price", "numeric")));
+    }
+
+    /**
+     * #2203: PostgreSQL keeps a zero's scale, and a numeric(18,8) zero reads 0E-8 as a BigDecimal. It reads 0, as a
+     * metric's rows do (#2161); a money zero keeps its decimals, and every other number its exact digits.
+     */
+    @Test
+    @Transactional
+    void aNumericZeroWrittenWithAnExponentReadsAPlainZero_inBothReadPaths() {
+        ResolvedView rv = zeroView();
+        List<Map<String, Object>> read = reader.read(1L, rv, List.of()).rows();
+        List<Map<String, Object>> page = reader.readPage(1L, rv, List.of(), false, new ViewDataReader.Page(10, null)).rows();
+        for (List<Map<String, Object>> rows : List.of(read, page)) {
+            assertThat(rows).extracting(r -> String.valueOf(r.get("amount"))).containsExactly("0", "12.50000000");
+            assertThat(rows).extracting(r -> String.valueOf(r.get("price"))).containsExactly("0.00", "12.50");
+        }
+    }
+
     @Test
     @Transactional
     void equalityFilterMatchesExactly() {

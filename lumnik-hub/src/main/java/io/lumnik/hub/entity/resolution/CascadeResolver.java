@@ -8,6 +8,7 @@ import io.lumnik.extraction.spi.entity.CandidateProviderException;
 import io.lumnik.extraction.spi.entity.CandidateQuery;
 import io.lumnik.extraction.spi.entity.ProposedCandidate;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -77,6 +78,7 @@ public class CascadeResolver {
   @Inject EntityIdentityRepository repository;
   @Inject Instance<CandidateProvider> providers;
   @Inject SearchProjectionMarkStore markStore;
+  @Inject MetricRefreshStore metricRefreshes;
 
   private record RuleEvent(String ruleDeclaredId, String ruleVersion, String provider,
       List<UUID> candidates, List<ProposedCandidate> discarded, EntityResolutionState outcome,
@@ -662,6 +664,12 @@ public class CascadeResolver {
           toJson(event.candidates(), "candidatesJson"), toJson(event.discarded(), "discardedCandidatesJson"),
           event == events.get(events.size() - 1) ? setAsideJson : "[]",
           event.outcome(), decidedBy, runId, event.assertedPartnerRef(), assertion);
+    }
+
+    // #2156: a decision changes what a materialised metric over this entity sums; owed in the same transaction, as its
+    // last write, so the obligation's row lock is held for the shortest time a concurrent pass can wait on it
+    for (MetricRefreshStore.Materialised m : metricRefreshes.materialisedOverEntity(c, tenantId, entityType)) {
+      metricRefreshes.request(c, tenantId, m.metric(), m.definitionVersion(), "resolution", null);
     }
 
     boolean newlyMinted = freshMintCandidate && finalState == EntityResolutionState.RESOLVED;

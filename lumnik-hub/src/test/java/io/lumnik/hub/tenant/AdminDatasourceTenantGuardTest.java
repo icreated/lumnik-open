@@ -106,7 +106,7 @@ class AdminDatasourceTenantGuardTest {
           + "(#669); it reads definitions only (tenant, name, manifest) and each invalidating UPDATE "
           + "names that row's own tenant_id"),
       e("SchemaCardStore:select:connector.schema_card",
-          "cardsListingOrIn (#1538): an Entity is deployment-global, so its re-apply or delete changes the "
+          "cardsListingAnyOrIn (#1538): an Entity is deployment-global, so its re-apply or delete changes the "
           + "cards of every tenant that lists its view; it reads addresses only (tenant_id, scope), and "
           + "each rebuild that follows runs as that card's own tenant and writes by its own tenant_id"),
       e("SearchIndexStore:delete:core.audit_outbox,core.search_index,core.search_index_purge",
@@ -151,6 +151,20 @@ class AdminDatasourceTenantGuardTest {
           "purgeDrain's starvation-guard touchLastAttempted (code review, #671): same posture as "
           + "deletePurgeRow just above — the row is updated by its own primary key (id), already "
           + "selected under this tenant's own row"),
+      e("MetricRefreshStore:select:core.metric_refresh",
+          "due() (#2156): the materialised-metric worker claims the due obligations of ANY tenant; each build then runs "
+          + "on the default pool bound to that obligation's own tenant, and each ending names it"),
+      e("MetricRefreshStore:delete:core.metric_generation",
+          "forget/forgetOutside (#2156): a metric's invalidation or materialize: false drops its generations for EVERY "
+          + "tenant, keyed by the metric; forgetOutside keeps those of the tenants its universe names"),
+      e("MetricRefreshStore:delete:core.metric_refresh",
+          "forget/forgetOutside (#2156): the same, for the metric's obligations"),
+      e("MetricRefreshStore:select:core.metric_generation,core.metric_refresh",
+          "anyOutside (#2156): whether any tenant outside a metric's universe still has a row of it, the sweep's "
+          + "question before forgetOutside; it reads existence only"),
+      e("MetricMaterializeScheduler:select:core.metric_refresh",
+          "the sweep (#2156): a metric's pending obligations across its universe, tenant ids only; every obligation "
+          + "it writes names its tenant"),
       e("ExportRunReaper:select:connector.export_run",
           "recovery of stale Running export runs, all tenants; the failing write goes through "
           + "ExportRunLedger.fail under that run's own tenant"),

@@ -25,4 +25,24 @@ public final class LockWaits {
       Thread.sleep(50);
     }
   }
+
+  /**
+   * Until {@code n} sessions wait for the transaction-scoped advisory lock of {@code key}, the
+   * {@code pg_advisory_xact_lock(hashtextextended(key, 0))} idiom, whose bigint splits into {@code classid} (high half)
+   * and {@code objid} (low half); 30 seconds at most. A session that never asks for the lock never appears, and fails here.
+   */
+  public static void awaitAdvisoryWaiters(DataSource ds, String key, int n) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (Jdbc.queryOne(ds, "LockWaits.advisoryWaiters", "SELECT count(*) FROM pg_catalog.pg_locks "
+        + "WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 "
+        + "AND classid::bigint = (hashtextextended(?, 0) >> 32) & 4294967295 "
+        + "AND objid::bigint = hashtextextended(?, 0) & 4294967295", ps -> {
+          ps.setString(1, key);
+          ps.setString(2, key);
+        }, rs -> rs.getLong(1)).orElseThrow() < n) {
+      if (System.nanoTime() > deadline)
+        throw new AssertionError(n + " session(s) never waited on the advisory lock " + key + " within 30 s");
+      Thread.sleep(20);
+    }
+  }
 }

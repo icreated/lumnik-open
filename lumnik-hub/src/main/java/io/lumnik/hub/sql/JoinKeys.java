@@ -1,5 +1,7 @@
 package io.lumnik.hub.sql;
 
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
+
 /**
  * The one rule by which a join key is compared (#864), shared by every place that matches a lookup key:
  * the compiled entity join and the search-projection reverse scans. A key that is a canonical decimal
@@ -48,7 +50,7 @@ public final class JoinKeys {
             return switch (type) {
                 case "date" -> column;
                 case "timestamp" -> column + "::date";
-                default -> "(" + column + " AT TIME ZONE '" + zone.replace("'", "''") + "')::date";
+                default -> "(" + column + " AT TIME ZONE " + quoteLiteral(zone) + ")::date";
             };
         }
         return "timestamp".equals(type) ? "(" + column + " AT TIME ZONE 'UTC')" : column;

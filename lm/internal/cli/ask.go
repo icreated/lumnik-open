@@ -43,9 +43,8 @@ func newAskCmd() *cobra.Command {
 			if res.UnderstoodAs != "" {
 				fmt.Fprintf(out, "  understood as: %s\n", res.UnderstoodAs)
 			}
-			if res.DataAsOf != "" {
-				fmt.Fprintf(out, "  data as of: %s (last completed run)\n", res.DataAsOf)
-			}
+			printDataAsOf(out, res.DataAsOf, asOfLastRun)
+			printMetrics(out, res.Metrics)
 			printDisputed(out, res.Disputed, res.DisputedTruncated)
 			printRows(out, res)
 			// Honesty: show the SQL that actually ran, so the answer is auditable.
@@ -110,26 +109,57 @@ func printRows(out io.Writer, res *client.AskResult) {
 	}
 	fmt.Fprintln(out)
 	if len(res.Rows) > 0 {
-		var table strings.Builder
-		tw := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-		headers := make([]string, len(res.Columns))
-		for i, col := range res.Columns {
-			headers[i] = strings.ToUpper(col)
-		}
-		for _, cells := range append([][]string{headers}, res.Rows...) {
-			shown := make([]string, len(cells))
-			for i, c := range cells {
-				shown[i] = output.Cell(c)
-			}
-			fmt.Fprintln(tw, "  "+strings.Join(shown, "\t"))
-		}
-		_ = tw.Flush()
-		// tabwriter pads every cell but the last, so an empty last cell would leave the padding behind.
-		for _, l := range strings.Split(strings.TrimSuffix(table.String(), "\n"), "\n") {
-			fmt.Fprintln(out, strings.TrimRight(l, " "))
-		}
+		printTable(out, "  ", res.Columns, res.Rows)
 	}
 	fmt.Fprintf(out, "  %s\n", rowsReturned(len(res.Rows), res.RowCount))
+}
+
+// printTable tabulates the columns, upper-cased, over the rows, every cell escaped (output.Cell) and every line
+// starting with indent.
+func printTable(out io.Writer, indent string, columns []string, rows [][]string) {
+	var table strings.Builder
+	tw := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	headers := make([]string, len(columns))
+	for i, col := range columns {
+		headers[i] = strings.ToUpper(col)
+	}
+	for _, cells := range append([][]string{headers}, rows...) {
+		shown := make([]string, len(cells))
+		for i, c := range cells {
+			shown[i] = output.Cell(c)
+		}
+		fmt.Fprintln(tw, indent+strings.Join(shown, "\t"))
+	}
+	_ = tw.Flush()
+	// tabwriter pads every cell but the last, so an empty last cell would leave the padding behind.
+	for _, l := range strings.Split(strings.TrimSuffix(table.String(), "\n"), "\n") {
+		fmt.Fprintln(out, strings.TrimRight(l, " "))
+	}
+}
+
+// What a "data as of" date is: the last completed run of the sources, or, for a refreshing metric, the last completed
+// run its current result reflects, which may be newer than when that result was computed (an unchanged run moved it).
+const (
+	asOfLastRun   = "last completed run"
+	asOfReflected = "last completed run reflected"
+)
+
+// printDataAsOf says how old the data is, as the hub dated it, and what that date is; nothing when it has no date.
+// asOf is printed as given.
+func printDataAsOf(out io.Writer, asOf, basis string) {
+	if asOf != "" {
+		fmt.Fprintf(out, "  data as of: %s (%s)\n", asOf, basis)
+	}
+}
+
+// printMetrics cites the metrics the answer read, under "data as of" (#2150): one line per measure. A disputed one says
+// so on its lines; the hub then names the conflicts door, whose gesture printOtherDoors says once.
+func printMetrics(out io.Writer, metrics []client.MetricCitation) {
+	for _, m := range metrics {
+		for _, line := range output.MetricLines(m) {
+			fmt.Fprintf(out, "  %s\n", line)
+		}
+	}
 }
 
 func rowsReturned(shown, counted int) string {

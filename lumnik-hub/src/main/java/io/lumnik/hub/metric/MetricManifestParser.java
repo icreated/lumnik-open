@@ -1,0 +1,537 @@
+package io.lumnik.hub.metric;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.text.Text;
+import io.lumnik.hub.manifest.ManifestKeys;
+import io.lumnik.hub.manifest.ManifestSurface;
+import io.lumnik.hub.metric.AcrossMeasure.Axis;
+import io.lumnik.hub.metric.AcrossMeasure.Cut;
+import io.lumnik.hub.metric.AcrossMeasure.Rank;
+import io.lumnik.hub.metric.AcrossMeasure.Share;
+import io.lumnik.hub.metric.Measure.Aggregate;
+import io.lumnik.hub.metric.Measure.CountColumn;
+import io.lumnik.hub.metric.Measure.CountDistinct;
+import io.lumnik.hub.metric.Measure.CountRows;
+import io.lumnik.hub.metric.Measure.Formula;
+import io.lumnik.hub.metric.MetricExpr.Column;
+import io.lumnik.hub.metric.MetricManifest.Across;
+import io.lumnik.hub.metric.MetricManifest.Grain;
+import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.view.ViewFilter;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Parses a kind:Metric YAML manifest into a {@link MetricManifest}. Structural only: the entity's columns, the
+ * types and the units' agreement are the apply door's to check. Identifiers (name, scope, entity, measure names,
+ * column names) are refused when blank or padded, never stripped; free text (title, description, unit, a
+ * {@code where} entry, an expression) is stripped.
+ */
+public class MetricManifestParser {
+
+    /** Stateless: the one instance every door and the lifecycle share. */
+    public static final MetricManifestParser INSTANCE = new MetricManifestParser();
+
+    static final String API_VERSION = "apps.lumnik.io/v1";
+    static final int MAX_MEASURES = 16;
+    static final int MAX_BY_COLUMNS = 3;
+    static final int MAX_UNIT = 16;
+    static final int MAX_ACROSS = 4;
+    static final int MAX_BOUNDS = 9;
+    static final int MAX_BOUND_DECIMALS = 4;
+    static final int MAX_LABEL = 16;
+
+    private static final String METADATA = "metadata";
+    private static final String SPEC = "spec";
+    private static final String SPEC_BY = "spec.by";
+    private static final String SPEC_MEASURES = "spec.measures";
+
+    private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, SPEC);
+    private static final Set<String> METADATA_KEYS = Set.of("name");
+    private static final Set<String> SPEC_KEYS =
+        Set.of("scope", "title", "description", "source", "where", "by", "measures", "materialize", "across");
+    private static final Set<String> ACROSS_PRIMARY = Set.of("share", "rank", "pareto", "quantile", "preset");
+    private static final Set<String> SOURCE_KEYS = Set.of("entity");
+
+    private static final Pattern METRIC_NAME = Pattern.compile("[a-z][a-z0-9_]{0,39}");
+    private static final Pattern MEASURE_NAME = Pattern.compile("[a-z][a-z0-9_]{0,62}");
+    private static final Pattern LABEL = Pattern.compile("[A-Za-z0-9_]{1," + MAX_LABEL + "}");
+    private static final Set<String> GRAINS = Set.of("day", "week", "month", "year");
+    private static final Set<String> FUNCTIONS =
+        Set.of("count", "count_distinct", "sum", "avg", "min", "max", "formula");
+
+    private static final ManifestSurface SURFACE = ManifestSurface.builder()
+        .group("", "root", ROOT_KEYS)
+        .group(METADATA, "metadata", METADATA_KEYS)
+        .group(SPEC, "spec", SPEC_KEYS)
+        .group("spec.source", "spec.source", SOURCE_KEYS)
+        .build();
+
+    /** Every key the manifest carries that this parser does not honor, as dotted paths; empty when it does not parse. */
+    public List<String> unknownKeys(String yaml) {
+        return SURFACE.unknownKeys(yaml);
+    }
+
+    public List<String> unknownKeys(JsonNode root) {
+        return SURFACE.unknownKeys(root);
+    }
+
+    /** The honored surface, derived from the inventory above so a refusal cannot contradict what is accepted. */
+    public static String honoredSurface() {
+        return SURFACE.honoredSurface();
+    }
+
+    /** Package-visible so a door can read once and reuse the node for {@link #parse(JsonNode)} and {@link #unknownKeys(JsonNode)}. */
+    JsonNode readTree(String yaml) {
+        return SURFACE.readTree(yaml, "Metric");
+    }
+
+    public MetricManifest parse(String yaml) {
+        return parse(readTree(yaml));
+    }
+
+    public MetricManifest parse(JsonNode root) {
+        if (!"Metric".equals(ManifestKeys.text(root, "kind")))
+            throw new IllegalArgumentException("kind must be 'Metric'");
+        if (!API_VERSION.equals(ManifestKeys.text(root, "apiVersion")))
+            throw new IllegalArgumentException("apiVersion must be '" + API_VERSION + "'");
+        JsonNode spec = root.path(SPEC);
+        String name = metricName(identifierValue(root.path(METADATA).path("name"), "metadata.name"));
+        String scope = ManifestKeys.scopeTag(identifierValue(spec.path("scope"), "spec.scope"));
+        String title = title(free(spec, "title", "spec.title"));
+        String description = free(spec, "description", "spec.description");
+        String entity = identifierValue(spec.path("source").path("entity"), "spec.source.entity");
+
+        By by = parseBy(spec.path("by"));
+        return new MetricManifest(name, scope, title, description, entity, parseWhere(spec.path("where")),
+            by.columns(), by.grain(), parseMeasures(spec.path("measures")), materialize(spec.path("materialize")),
+            parseAcross(spec.path("across")));
+    }
+
+    /**
+     * {@code spec.materialize} (#2156): a YAML boolean, false when absent.
+     */
+    private static boolean materialize(JsonNode v) {
+        if (v.isMissingNode()) return false;
+        if (!v.isBoolean()) throw new IllegalArgumentException("spec.materialize must be true or false");
+        return v.booleanValue();
+    }
+
+    // ── spec.across ──────────────────────────────────────────────────────────────────────────────
+
+    private static final String SPEC_ACROSS = "spec.across";
+
+    /**
+     * {@code spec.across} (#2161): an optional {@code within} list and up to {@link #MAX_ACROSS} named entries. A
+     * preset is expanded first, then read as the explicit form. Structural only: the measures and keys are checked
+     * by the validator.
+     */
+    private static Across parseAcross(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return Across.NONE;
+        if (!node.isObject()) throw new IllegalArgumentException(SPEC_ACROSS + " must be a mapping of name to entry");
+        List<String> within = List.of();
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        for (var it = node.fields(); it.hasNext(); ) {
+            var field = it.next();
+            if (field.getKey().equals("within")) {
+                within = parseWithin(field.getValue());
+                continue;
+            }
+            String name = acrossName(field.getKey());
+            entries.put(name, parseAcrossEntry(field.getValue(), SPEC_ACROSS + "." + name));
+        }
+        if (entries.isEmpty()) throw new IllegalArgumentException(SPEC_ACROSS + " declares no entry");
+        return new Across(within, entries);
+    }
+
+    private static List<String> parseWithin(JsonNode node) {
+        String path = SPEC_ACROSS + ".within";
+        if (!node.isArray()) throw new IllegalArgumentException(path + " must be a list of keys of the metric");
+        if (node.isEmpty()) throw new IllegalArgumentException(path + " must not be empty: omit it for one population");
+        List<String> within = new ArrayList<>();
+        for (JsonNode k : node) within.add(columnValue(k, path + "[" + within.size() + "]"));
+        return List.copyOf(within);
+    }
+
+    private static AcrossMeasure parseAcrossEntry(JsonNode entry, String path) {
+        if (!entry.isObject())
+            throw new IllegalArgumentException(path + " must be a mapping, e.g. { share: <measure> }");
+        List<String> primary = new ArrayList<>();
+        entry.fieldNames().forEachRemaining(k -> {
+            if (ACROSS_PRIMARY.contains(k)) primary.add(k);
+        });
+        if (primary.isEmpty())
+            throw new IllegalArgumentException(path
+                + " declares none of share, rank, pareto, quantile or preset: exactly one");
+        if (primary.size() > 1) throw new IllegalArgumentException(path + " declares both " + primary.get(0)
+            + " and " + primary.get(1) + ": exactly one of share, rank, pareto, quantile, preset");
+        String declared = primary.get(0);
+        boolean preset = declared.equals("preset");
+        JsonNode explicit = preset ? MetricPresets.expand(entry, path) : entry;
+        String kind = preset ? "pareto" : declared;
+        Axis axis = Axis.byKey(kind);
+        List<String> keys = axis != null ? List.of(kind, "bounds", "labels") : List.of(kind);
+        for (var it = explicit.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!keys.contains(key)) throw new IllegalArgumentException(path + "." + Text.clip(key, 40)
+                + " is not a key of " + kind + " (" + String.join(", ", keys) + ")");
+        }
+        String of = measureRef(textValue(explicit.path(kind), path + "." + kind), path + "." + kind);
+        return switch (kind) {
+            case "share" -> new Share(of);
+            case "rank" -> new Rank(of);
+            case "pareto", "quantile" -> {
+                List<BigDecimal> bounds = parseBounds(explicit.path("bounds"), path + ".bounds");
+                yield new Cut(of, axis, bounds, parseLabels(explicit.path("labels"), bounds.size(), path + ".labels"));
+            }
+            default -> throw new IllegalStateException(kind);
+        };
+    }
+
+    private static List<BigDecimal> parseBounds(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) throw new IllegalArgumentException(path + " is required");
+        if (!node.isArray()) throw new IllegalArgumentException(path + " must be a list of numbers");
+        List<BigDecimal> bounds = new ArrayList<>();
+        for (JsonNode b : node) {
+            String at = path + "[" + bounds.size() + "]";
+            if (!b.isNumber() || (b.isFloatingPointNumber() && !Double.isFinite(b.doubleValue())))
+                throw new IllegalArgumentException(at + " must be a number (percentage points, unquoted)");
+            bounds.add(b.decimalValue());
+        }
+        return bounds(bounds, path);
+    }
+
+    private static List<String> parseLabels(JsonNode node, int boundsCount, String path) {
+        if (node.isMissingNode() || node.isNull()) throw new IllegalArgumentException(path + " is required");
+        if (!node.isArray()) throw new IllegalArgumentException(path + " must be a list of labels");
+        List<String> labels = new ArrayList<>();
+        for (JsonNode l : node) labels.add(identifierValue(l, path + "[" + labels.size() + "]"));
+        return labels(labels, boundsCount, path);
+    }
+
+    /**
+     * 1 to {@link #MAX_BOUNDS} bounds, strictly increasing, each in ]0, 100[ with at most {@link #MAX_BOUND_DECIMALS}
+     * decimals: the rule of the YAML and of a record. The decimals are checked first, on the value's scale, before
+     * anything compares or writes it out: {@code 1E-100000000} is a few bytes, and a hundred million zeros in plain
+     * text. Each is stored without trailing zeros, so {@code 80.0} and {@code 80} are one value.
+     */
+    static List<BigDecimal> bounds(List<BigDecimal> bounds, String path) {
+        if (bounds == null || bounds.isEmpty()) throw new IllegalArgumentException(path + " must not be empty");
+        if (bounds.size() > MAX_BOUNDS)
+            throw new IllegalArgumentException(path + " takes at most " + MAX_BOUNDS + " values");
+        BigDecimal previous = null;
+        for (int i = 0; i < bounds.size(); i++) {
+            BigDecimal b = bounds.get(i);
+            String at = path + "[" + i + "]";
+            if (b == null) throw new IllegalArgumentException(at + " is required");
+            if (b.stripTrailingZeros().scale() > MAX_BOUND_DECIMALS)
+                throw new IllegalArgumentException(at + " takes at most " + MAX_BOUND_DECIMALS
+                    + " decimals (percentage points, as 99.5)");
+            if (b.signum() <= 0 || b.compareTo(BigDecimal.valueOf(100)) >= 0)
+                throw new IllegalArgumentException(at + " must lie between 0 and 100, both excluded");
+            if (previous != null && b.compareTo(previous) <= 0)
+                throw new IllegalArgumentException(at + " must be greater than the one before: strictly increasing");
+            previous = b;
+        }
+        return bounds.stream().map(MetricManifestParser::plain).toList();
+    }
+
+    /** Without trailing zeros, and never in exponent form: {@code 80.0} is {@code 80}. */
+    private static BigDecimal plain(BigDecimal b) {
+        BigDecimal s = b.stripTrailingZeros();
+        return s.scale() < 0 ? s.setScale(0) : s;
+    }
+
+    /** One more label than bounds, each unique and a short code: the rule of the YAML and of a record. */
+    static List<String> labels(List<String> labels, int boundsCount, String path) {
+        if (labels == null || labels.size() != boundsCount + 1)
+            throw new IllegalArgumentException(path + " must hold exactly one more label than bounds ("
+                + (boundsCount + 1) + ")");
+        for (int i = 0; i < labels.size(); i++) {
+            String at = path + "[" + i + "]";
+            String l = identifier(labels.get(i), at);
+            if (!LABEL.matcher(l).matches())
+                throw new IllegalArgumentException(at + " must be 1 to " + MAX_LABEL + " letters, digits or _");
+        }
+        distinct(labels, path);
+        return List.copyOf(labels);
+    }
+
+    /** No value twice: the refusal is at the index of the second. */
+    static void distinct(List<String> values, String path) {
+        var seen = new HashSet<String>();
+        for (int i = 0; i < values.size(); i++)
+            if (!seen.add(values.get(i))) throw new IllegalArgumentException(path + "[" + i + "] is a duplicate");
+    }
+
+    /** A measure name as {@code of} reads it: not blank, not padded, the shape of a measure name. */
+    static String measureRef(String of, String path) {
+        identifier(of, path);
+        if (!MEASURE_NAME.matcher(of).matches())
+            throw new IllegalArgumentException(path + " is not a measure name (lower-case letters, digits and _, "
+                + "start with a letter, at most 63 characters)");
+        return of;
+    }
+
+    /** An entry's name: the measure-name rule, at the {@code spec.across} path. */
+    static String acrossName(String name) {
+        if (name == null || !MEASURE_NAME.matcher(name).matches())
+            throw new IllegalArgumentException(SPEC_ACROSS + ": '" + Text.clip(String.valueOf(name), 40)
+                + "' is not an entry name (lower-case letters, digits and _, start with a letter, "
+                + "at most 63 characters)");
+        return name;
+    }
+
+    /** At most {@link #MAX_ACROSS} entries: the rule of the YAML and of a caller building the record. */
+    static void acrossCount(int n) {
+        if (n > MAX_ACROSS) throw new IllegalArgumentException(SPEC_ACROSS + " takes at most " + MAX_ACROSS + " entries");
+    }
+
+    // ── strings ──────────────────────────────────────────────────────────────────────────────────
+
+    /** A text scalar that is not blank and not padded. */
+    private static String identifierValue(JsonNode v, String path) {
+        return identifier(textValue(v, path), path);
+    }
+
+    /** A present text scalar, as written. */
+    private static String textValue(JsonNode v, String path) {
+        if (v.isMissingNode() || v.isNull()) throw new IllegalArgumentException(path + " is required");
+        if (!v.isTextual()) throw new IllegalArgumentException(path + " must be a string");
+        return v.asText();
+    }
+
+    /** An identifier present, not blank and not padded: the rule of the YAML and of a caller building the record. */
+    static String identifier(String s, String path) {
+        if (s == null) throw new IllegalArgumentException(path + " is required");
+        if (Text.blank(s)) throw new IllegalArgumentException(path + " must not be blank");
+        if (!s.equals(s.strip()))
+            throw new IllegalArgumentException(path + " must not start or end with spaces");
+        return s;
+    }
+
+    /** {@link #metricName(String, String)} of {@code metadata.name}. */
+    static String metricName(String name) {
+        return metricName(name, "metadata.name");
+    }
+
+    /**
+     * {@link #identifier}, and the shape of a metric's name: its view's name stays under 63 bytes, and it is none of
+     * {@link MetricApplyResource#RESERVED_NAMES}, the doors' own literals under {@code /api/metrics}.
+     */
+    static String metricName(String name, String path) {
+        identifier(name, path);
+        if (!METRIC_NAME.matcher(name).matches())
+            throw new IllegalArgumentException(path + " must be lower-case letters, digits and _, "
+                + "start with a letter, at most 40 characters");
+        if (MetricApplyResource.RESERVED_NAMES.contains(name))
+            throw new IllegalArgumentException(path + ": '" + name + "' is reserved (it is the apply door's own path)");
+        return name;
+    }
+
+    private static String columnValue(JsonNode v, String path) {
+        return column(textValue(v, path), path);
+    }
+
+    /** {@link #identifier}, and a plain column name: the rule of the YAML and of a caller building the record. */
+    static String column(String s, String path) {
+        identifier(s, path);
+        if (!SqlIdentifiers.isPlainIdentifier(s))
+            throw new IllegalArgumentException(path + " is not a column name (letters, digits and _)");
+        return s;
+    }
+
+    /** A title present and not blank: the rule of the YAML, once stripped, and of a caller building the record. */
+    static String title(String title) {
+        if (Text.blank(title)) throw new IllegalArgumentException("spec.title is required");
+        return title;
+    }
+
+    /** A free-text scalar, stripped; null when absent or blank. */
+    private static String free(JsonNode node, String field, String path) {
+        String s = ManifestKeys.strictText(node, field, path);
+        return Text.blank(s) ? null : s.strip();
+    }
+
+    // ── spec.where ───────────────────────────────────────────────────────────────────────────────
+
+    private static List<ViewFilter> parseWhere(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return List.of();
+        if (!node.isArray()) throw new IllegalArgumentException("spec.where must be a list of filters");
+        List<ViewFilter> filters = new ArrayList<>();
+        int i = 0;
+        for (JsonNode f : node) {
+            String path = "spec.where[" + (i++) + "]";
+            if (!f.isTextual()) throw new IllegalArgumentException(path + " must be a string");
+            if (Text.blank(f.asText())) throw new IllegalArgumentException(path + " must not be blank");
+            try {
+                filters.add(ViewFilter.parse(f.asText().strip()));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(path + ": " + e.getMessage(), e);
+            }
+        }
+        return List.copyOf(filters);
+    }
+
+    // ── spec.by ──────────────────────────────────────────────────────────────────────────────────
+
+    /** {@code spec.by}: its plain columns, and its one time grain or null. */
+    private record By(List<String> columns, Grain grain) {}
+
+    private static By parseBy(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return new By(List.of(), null);
+        List<JsonNode> entries = new ArrayList<>();
+        if (node.isObject()) entries.add(node); // a bare map is a one-entry list
+        else if (node.isArray()) node.forEach(entries::add);
+        else throw new IllegalArgumentException(SPEC_BY + " must be a list of columns, or one {month: column}");
+        List<String> columns = new ArrayList<>();
+        Grain grain = null;
+        int i = 0;
+        for (JsonNode e : entries) {
+            String path = SPEC_BY + (node.isArray() ? "[" + i + "]" : "");
+            i++;
+            if (e.isObject()) {
+                if (grain != null) throw new IllegalArgumentException(SPEC_BY + " takes at most one time grain");
+                grain = parseGrain(e, path);
+            } else {
+                columns.add(columnValue(e, path));
+            }
+        }
+        if (columns.size() > MAX_BY_COLUMNS)
+            throw new IllegalArgumentException(SPEC_BY + " takes at most " + MAX_BY_COLUMNS + " columns");
+        return new By(List.copyOf(columns), grain);
+    }
+
+    private static Grain parseGrain(JsonNode e, String path) {
+        if (e.size() != 1)
+            throw new IllegalArgumentException(path + " must be one {day|week|month|year: column}");
+        Map.Entry<String, JsonNode> only = e.fields().next();
+        grainUnit(only.getKey(), path);
+        return new Grain(only.getKey(), columnValue(only.getValue(), path + "." + only.getKey()));
+    }
+
+    /** A grain's unit is day, week, month or year: the rule of the YAML and of a caller building the record. */
+    static void grainUnit(String unit, String path) {
+        if (unit == null || !GRAINS.contains(unit))
+            throw new IllegalArgumentException(path + ": the grain must be day, week, month or year");
+    }
+
+    // ── spec.measures ────────────────────────────────────────────────────────────────────────────
+
+    private static LinkedHashMap<String, Measure> parseMeasures(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) measureCount(0);
+        // before the count: a scalar's size is 0, and it is not a missing mapping but a wrong one
+        if (!node.isObject())
+            throw new IllegalArgumentException(SPEC_MEASURES + " must be a mapping of name to measure");
+        measureCount(node.size());
+        LinkedHashMap<String, Measure> measures = new LinkedHashMap<>();
+        for (var it = node.fields(); it.hasNext(); ) {
+            var entry = it.next();
+            String name = measureName(entry.getKey());
+            measures.put(name, parseMeasure(entry.getValue(), SPEC_MEASURES + "." + name));
+        }
+        return measures;
+    }
+
+    /** A measure's name, the key of its output column: the rule of the YAML and of a caller building the record. */
+    static String measureName(String name) {
+        if (name == null) throw new IllegalArgumentException(SPEC_MEASURES + ": a measure name is required");
+        if (!MEASURE_NAME.matcher(name).matches())
+            throw new IllegalArgumentException(SPEC_MEASURES + ": '" + Text.clip(name, 40) + "' is not a measure "
+                + "name (lower-case letters, digits and _, start with a letter, at most 63 characters)");
+        return name;
+    }
+
+    /** At least one measure, at most {@link #MAX_MEASURES}: the rule of the YAML and of a caller building the record. */
+    static void measureCount(int n) {
+        if (n == 0) throw new IllegalArgumentException(SPEC_MEASURES + " must declare at least one measure");
+        if (n > MAX_MEASURES)
+            throw new IllegalArgumentException(SPEC_MEASURES + " takes at most " + MAX_MEASURES + " measures");
+    }
+
+    private static Measure parseMeasure(JsonNode m, String path) {
+        if (!m.isObject()) throw new IllegalArgumentException(path + " must be a mapping, e.g. { count: rows }");
+        String fn = null;
+        for (var it = m.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (key.equals("unit")) continue;
+            if (!FUNCTIONS.contains(key))
+                throw new IllegalArgumentException(path + ": '" + Text.clip(key, 40) + "' is not a measure key "
+                    + "(count, count_distinct, sum, avg, min, max, formula, unit)");
+            if (fn != null)
+                throw new IllegalArgumentException(path + " declares both " + fn + " and " + key + ": exactly one");
+            fn = key;
+        }
+        if (fn == null) throw new IllegalArgumentException(path + " declares no function: exactly one of "
+            + "count, count_distinct, sum, avg, min, max, formula");
+        String fnPath = path + "." + fn;
+        JsonNode value = m.path(fn);
+        String unit = unit(m, path);
+        return switch (fn) {
+            case "count" -> {
+                refuseUnit(unit, path);
+                yield "rows".equals(value.asText()) && value.isTextual()
+                    ? new CountRows() : new CountColumn(columnValue(value, fnPath));
+            }
+            case "count_distinct" -> {
+                refuseUnit(unit, path);
+                yield new CountDistinct(columnValue(value, fnPath));
+            }
+            case "formula" -> new Formula(expr(m, fn, fnPath, true), requireUnit(unit, path));
+            case "sum", "avg" -> new Aggregate(fn, expr(m, fn, fnPath, false), requireUnit(unit, path));
+            default -> { // min, max: a bare column may be a date, which has no unit; the compiler knows its type
+                MetricExpr e = expr(m, fn, fnPath, false);
+                yield new Aggregate(fn, e, e instanceof Column ? unit : requireUnit(unit, path));
+            }
+        };
+    }
+
+    private static MetricExpr expr(JsonNode measure, String fn, String path, boolean formula) {
+        String text = ManifestKeys.strictRequiredText(measure, fn, path);
+        try {
+            return MetricExprParser.parse(text, formula);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(path + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The stripped unit, null when the measure carries no {@code unit} key. YAML reads {@code unit: 100} as a number
+     * and {@code unit: true} as a boolean, so such a scalar asks for quotes; a list or a mapping is not one unit.
+     */
+    private static String unit(JsonNode m, String path) {
+        if (!m.has("unit")) return null;
+        JsonNode u = m.get("unit");
+        if (u.isNull()) return unitText("", path);
+        if (u.isContainerNode())
+            throw new IllegalArgumentException(path + ".unit must be a single string such as EUR");
+        if (!u.isTextual()) throw new IllegalArgumentException(path + ".unit must be a string (quote it)");
+        return unitText(u.asText().strip(), path);
+    }
+
+    /** A unit not blank, not padded, at most {@link #MAX_UNIT} characters: the YAML's, once stripped, and a record's. */
+    static String unitText(String unit, String path) {
+        identifier(unit, path + ".unit");
+        if (unit.length() > MAX_UNIT)
+            throw new IllegalArgumentException(path + ".unit is longer than " + MAX_UNIT + " characters");
+        return unit;
+    }
+
+    /** A unit this measure must carry, and {@link #unitText}'s shape. */
+    static String requireUnit(String unit, String path) {
+        if (unit == null)
+            throw new IllegalArgumentException(path + ".unit is required for this measure, e.g. EUR, kg or %");
+        return unitText(unit, path);
+    }
+
+    private static void refuseUnit(String unit, String path) {
+        if (unit != null) throw new IllegalArgumentException(path + ".unit is not allowed on a count");
+    }
+}

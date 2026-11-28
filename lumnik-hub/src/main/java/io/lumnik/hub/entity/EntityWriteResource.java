@@ -6,6 +6,7 @@ import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.search.SearchIndexStore;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -17,7 +18,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The integrator's write door for canonical entities — global and {@code lm_admin}, the inverse of
@@ -65,15 +68,18 @@ public class EntityWriteResource {
     if (m == null) return ApiErrors.notFound("entity " + name + " not found");
     if (!ScopeGrants.allowsAll(m.scopes())) return ApiErrors.scopeNotGranted();
     Long actor = TenantContextFilter.currentUser();
-    if (!compiler.delete(tenant, m.name(), c -> searchIndexStore.purgeAllForEntity(c, m.name(), actor))) {
+    Optional<List<MetricOutcome>> metrics =
+        compiler.deleteReporting(tenant, m.name(), c -> searchIndexStore.purgeAllForEntity(c, m.name(), actor));
+    if (metrics.isEmpty()) {
       return ApiErrors.notFound("entity " + name + " not found");
     }
     registry.remove(m.name());
     // The SearchIndexes it took are audited by the purge itself, each in the tenant that owned it.
     audit.record("Entity", m.name(), "DELETE", Map.of("scopes", m.scopes()));
     // Best-effort, like apply: the view + manifest row are already gone, so a card-refresh failure
-    // must not fail the delete. Every card, in any tenant, that still lists the view loses it (#1538).
-    cardRefresher.afterEntityChanged(m.name(), tenant, m.scopes());
+    // must not fail the delete. Every card, in any tenant, that still lists the view loses it (#1538), and the views of
+    // the metrics over it, which the delete left invalid (#2150): one pass.
+    cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), metrics.get());
     return Response.status(204).build();
   }
 }

@@ -109,7 +109,7 @@ spec:
     - { name: X-Api-Version, value: "2026-01" }
   endpoints:
     - id: charges                # kebab-case, unique in the connector
-      method: GET                # GET | POST | PUT | PATCH | DELETE
+      method: GET                # GET | POST: a read never sends PUT, PATCH or DELETE
       path: /v1/charges
       pagination: { kind: stripe }
       incremental: { mode: full }          # optional, this is the default
@@ -124,6 +124,9 @@ spec:
 - The path-shaped fields (`cursor_path`, `response_path`, `unique_key`, `link_path`, …) are
   JSONPath, read against the response body. `$.data[-1:].id` is "the `id` of the last element
   of `data`".
+- `method` is GET unless the source answers POST only. A POST endpoint must only read: the
+  connector sends it on every run and every page, and sends it again after a timeout or a `5xx`
+  (see [Retry, page cap, rate limit](#retry-page-cap-rate-limit)). Never point it at a POST that creates, sends or changes something.
 - Without `schedule`, the connector runs only on `lm connector run`.
 - `window` fences the scheduled runs: a slot due outside it is skipped, and the next slot inside
   it runs. A manual run ignores the window.
@@ -145,8 +148,8 @@ $ lm validate -f my-api.yaml
 - `type` is one of `text`, `bigint`, `integer`, `decimal`, `boolean`, `date`, `timestamptz`,
   `jsonb`.
 - `name` is a new column. `lm validate` refuses a column the table already has: `id`,
-  `tenant_id`, `external_id`, `row_hash`, `data`, `indexed_at`, `connector_id`, `endpoint_id`.
-  It also refuses a name used twice.
+  `tenant_id`, `external_id`, `row_hash`, `data`, `indexed_at`, `connector_id`, `endpoint_id`,
+  `_changed_run_id`. It also refuses a name used twice.
 - `path` is a JSONPath. `lm validate` refuses one that is not, and names the entry.
 - `transform:` is optional, e.g. `from_epoch` for a number of seconds:
   [the list](#transform-a-promoted-value).
@@ -675,7 +678,8 @@ as SAP Gateway serves it, OData v4). When none fits, write one of seven strategi
 holds the whole list.
 
 **→ [Pagination](rest/pagination.md)** — the presets, the fields of each strategy, where the
-cursor goes, and the page size on the strategies that send none.
+cursor goes, the page size on the strategies that send none, and
+[the page in a JSON body](rest/pagination.md#the-page-in-a-json-body) (Odoo 19's JSON-2 API).
 
 ## Request headers
 

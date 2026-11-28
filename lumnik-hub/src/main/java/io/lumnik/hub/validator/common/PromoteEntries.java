@@ -83,7 +83,7 @@ public final class PromoteEntries {
         } else if (!none && !path.isTextual()) {
             errs.add(new ValidationError(p + ".path", Severity.ERROR, "path must be a string", List.of()));
         } else if (!none) {
-            checkJsonPath(path.asText(), p + ".path", errs);
+            checkJsonPath(path.asText(), p + ".path", "Example: path: $.object.temperature", errs);
         }
         if (none && mapped && !absent(e.path("transform"))) {
             errs.add(new ValidationError(p + ".transform", Severity.ERROR,
@@ -106,12 +106,14 @@ public final class PromoteEntries {
         }
     }
 
-    private static void checkJsonPath(String path, String p, List<ValidationError> errs) {
+    /** A path JsonPath cannot compile, refused at {@code p} with the hint {@code example}. */
+    public static void checkJsonPath(String path, String p, String example, List<ValidationError> errs) {
         try {
             JsonPath.compile(path);
-        } catch (InvalidPathException bad) {
+        } catch (InvalidPathException | IllegalArgumentException bad) {   // a blank path is the second
+            String key = p.substring(p.lastIndexOf('.') + 1);
             errs.add(new ValidationError(p, Severity.ERROR,
-                "path is not a JSONPath: " + bad.getMessage(), List.of("Example: path: $.object.temperature")));
+                key + " is not a JSONPath: " + bad.getMessage(), List.of(example)));
         }
     }
 

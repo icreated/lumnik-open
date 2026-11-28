@@ -2,6 +2,8 @@ package io.lumnik.hub.entity.resolution;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.quarkus.agroal.DataSource;
@@ -61,7 +63,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * names the tables the run wrote; every other source is skipped, and its entity still covered.
  * Ownership is deliberately NOT asked of {@code connector.dynamic_table}: a hub table is named after
  * the source table, so two connectors can write one {@code connector.t_<name>}, and a writer that
- * has not run since an upgrade may not be registered yet; the run's own record is exact.
+ * has not run since an upgrade may not be registered yet; the run's own record is exact. A REST source has no
+ * {@code _run_id}: its rows name the run that last changed them in {@link HybridJsonbSpec#RUN_COLUMN} (#2164).
  */
 @Startup
 @ApplicationScoped
@@ -224,9 +227,39 @@ public class EntityResolutionPass {
     PassSummary total = PassSummary.EMPTY;
     for (EntityManifest.Source s : m.sources()) {
       if (tablesWritten != null && !tablesWritten.contains(SCHEMA + "." + s.table())) continue;
-      total = total.plus(resolveByRunId(tenantId, m, s, runId));
+      String runColumn = runColumn(s.table());
+      if (runColumn != null) total = total.plus(resolveByRunId(tenantId, m, s, runId, runColumn));
     }
     return total;
+  }
+
+  /**
+   * The column a source's rows name their run by (#2164). The table's kind decides first: the hybrid writer's own
+   * record says it is a REST table, whose rows name their run in {@link HybridJsonbSpec#RUN_COLUMN} — even when an
+   * endpoint promoted a source field called {@code _run_id}, which the writer does not reserve. {@code null} for a
+   * REST table no write has given the column yet: none of its rows names a run, so this run has none to resolve. Any
+   * other table reads {@code _run_id}. A table that is gone, or that is not REST and has no {@code _run_id}, fails
+   * closed, so its rows are never covered in silence.
+   */
+  private String runColumn(String table) {
+    String label = "EntityResolutionPass.runColumn " + SCHEMA + "." + table;
+    String relation = SCHEMA + "." + quoteIdent(table);
+    return Jdbc.transaction(adminDs, label, (Connection c) -> {
+      if (!Jdbc.exists(c, label, "SELECT 1 WHERE to_regclass(?) IS NOT NULL", ps -> ps.setString(1, relation))) {
+        throw new IllegalStateException("source table " + SCHEMA + "." + table + " does not exist");
+      }
+      List<String> held = Jdbc.query(c, label, "SELECT attname FROM pg_catalog.pg_attribute "
+          + "WHERE attrelid = to_regclass(?) AND attname IN ('_run_id', ?) AND attnum > 0 AND NOT attisdropped",
+          ps -> {
+            ps.setString(1, relation);
+            ps.setString(2, HybridJsonbSpec.RUN_COLUMN);
+          }, rs -> rs.getString(1));
+      if (DynamicTableRegistry.ownsHybridTable(c, SCHEMA, table)) {
+        return held.contains(HybridJsonbSpec.RUN_COLUMN) ? HybridJsonbSpec.RUN_COLUMN : null;
+      }
+      if (held.contains("_run_id")) return "_run_id";
+      throw new IllegalStateException("source table " + SCHEMA + "." + table + " carries no run column");
+    });
   }
 
   /** Crosswalk rows of one entity stuck in {@code unresolved_provider} — the retry selection. */
@@ -334,9 +367,10 @@ public class EntityResolutionPass {
    * (core.entity_identity's {@code source_id} is {@code NOT NULL}, part of its PK, V49 — a row
    * with no declared identity value can never be given a crosswalk row).
    */
-  private PassSummary resolveByRunId(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId) {
+  private PassSummary resolveByRunId(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId,
+                                     String runColumn) {
     ResolveTarget t = ResolveTarget.of(tenantId, m, s, runId);
-    LatestPerIdentity q = latestPerIdentity(t, "", " AND src._run_id = ?");
+    LatestPerIdentity q = latestPerIdentity(t, "", " AND src." + quoteIdent(runColumn) + " = ?");
     return paginateByPk(q, t, List.of(tenantId, runId));
   }
 

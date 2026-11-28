@@ -1,9 +1,20 @@
 package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.error.Throwables;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.MetricViewCompiler;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
+import io.lumnik.hub.testsupport.ConnectionGate;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -22,6 +33,8 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,7 +44,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * #1600 (design: docs/superpowers/specs/2026-10-27-widen-under-view-design.md). A whole-number column is {@code bigint}
  * (#497) and widens on its first fractional value; a view over the column made Postgres refuse the {@code ALTER … TYPE},
  * and the source stopped landing rows. Entity views are rebuilt around the widening from their stored manifests; any
- * other view refuses it by name, before any DDL.
+ * other view refuses it by name, before any DDL. A metric's view over an entity's is the hub's too (#2150): dropped
+ * with the entity views and compiled again after them.
  */
 @QuarkusTest
 class WidenUnderViewIT {
@@ -40,6 +54,8 @@ class WidenUnderViewIT {
     @Inject EntityViewCompiler compiler;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject MetricViewCompiler metrics;
+    @Inject MetricStore metricStore;
 
     @AfterEach
     void seams() {
@@ -267,13 +283,14 @@ class WidenUnderViewIT {
         assertThat(type(top, "qty")).isEqualTo("numeric");
     }
 
-    /** 7: a failure after the drops rolls everything back; the entity's view is as it was. */
+    /** 7: a failure after the drops rolls everything back; the entity's view is as it was, and its metric's (#2150). */
     @Test
     void a_failure_after_the_drops_leaves_the_entity_view_as_it_was() throws Exception {
         long n = System.nanoTime();
-        String table = "t_widen_atomic_" + n, view = "v_widenatomic" + n;
+        String table = "t_widen_atomic_" + n, view = "v_widenatomic" + n, metric = "widen_atomic_" + n;
         writeChunk(table, "a1", Map.of("no", "A1", "qty", 1000));
         applyEntity(entity("WidenAtomic" + n, table, "no: no, qty: qty"));
+        applyMetric(metric(metric, "WidenAtomic" + n, "n: { count: rows }"));
         compiler.afterDrops(c -> {
             throw new IllegalStateException("injected after the drops");
         });
@@ -283,6 +300,11 @@ class WidenUnderViewIT {
 
         assertThat(type(view, "qty")).isEqualTo("bigint");
         assertThat(type(table, "qty")).isEqualTo("bigint");
+        assertThat(metricStore.find(1L, metric)).hasValueSatisfying(s -> {
+            assertThat(s.status()).isEqualTo("valid");
+            assertThat(s.definitionVersion()).isEqualTo(1);
+        });
+        consistent(metric);
     }
 
     /** 8: a column another tenant already widened needs no DDL, even under a foreign view. */
@@ -379,5 +401,232 @@ class WidenUnderViewIT {
         assertThat(one("SELECT mz::text FROM connector." + t + " WHERE _row_hash = 'z1'")).isEqualTo("524.2650");
         assertThat(one("SELECT schema_inferred->>'mz' FROM connector.dynamic_table WHERE tenant_id = 1 "
             + "AND mapping_id = '" + t + "'")).isEqualTo("NUMERIC");
+    }
+
+    /**
+     * 13 (#2150, #2156): a metric over the widened column is the hub's: the run completes and the metric is compiled
+     * again at the SAME version (a widening is representational: no new definition row). A measure's output type may
+     * change at that version, by design.
+     */
+    @Test
+    void widensUnderAMetric() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_metric_" + n, entity = "WidenMetric" + n, metric = "widen_metric_" + n;
+        writeChunk(table, "k1", Map.of("no", "K1", "qty", 1000));
+        applyEntity(entity(entity, table, "no: no, qty: qty"));
+        applyMetric(metric(metric, entity, "total: { sum: qty, unit: EUR }\ntop: { max: qty, unit: EUR }"));
+        assertThat(type("metric_" + metric, "top")).isEqualTo("bigint");
+
+        writeChunk(table, "k2", Map.of("no", "K2", "qty", 748.5d));
+
+        assertThat(type(table, "qty")).isEqualTo("numeric");
+        assertThat(metricStore.find(1L, metric)).hasValueSatisfying(s -> {
+            assertThat(s.status()).isEqualTo("valid");
+            assertThat(s.definitionVersion()).isEqualTo(1);
+        });
+        assertThat(one("SELECT obj_description(to_regclass('" + MetricCompiler.viewName(metric) + "'), 'pg_class')"))
+            .isEqualTo("lumnik metric v1");
+        assertThat(one("SELECT count(*) FROM core.metric_definition WHERE name = '" + metric + "'")).isEqualTo("1");
+        assertThat(type("metric_" + metric, "top")).as("compiled again over the widened view").isEqualTo("numeric");
+        assertThat(new BigDecimal(one("SELECT total::text FROM " + MetricCompiler.viewName(metric))))
+            .isEqualByComparingTo("1748.5");
+        consistent(metric);
+    }
+
+    /**
+     * 13b (#2150): a stored metric that no longer compiles (its measure names a column the entity does not have) is
+     * left invalid by the widening, under its own savepoint: ingestion goes on, and its neighbour compiles again at its
+     * own version (v1, a widening keeps it).
+     */
+    @Test
+    void aMetricFailingAfterAWideningNeverStopsIngestion() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_broken_" + n, entity = "WidenBroken" + n;
+        String broken = "widen_broken_" + n, sound = "widen_sound_" + n;
+        writeChunk(table, "b1", Map.of("no", "B1", "qty", 1000));
+        applyEntity(entity(entity, table, "no: no, qty: qty"));
+        applyMetric(metric(broken, entity, "total: { sum: qty, unit: EUR }"));
+        Jdbc.update(adminDs, "break the metric", "UPDATE core.metric_manifest SET yaml_text = ? WHERE name = ?", ps -> {
+            ps.setString(1, metric(broken, entity, "total: { sum: no_such_column, unit: EUR }"));
+            ps.setString(2, broken);
+        });
+        applyMetric(metric(sound, entity, "top: { max: qty, unit: EUR }"));
+
+        writeChunk(table, "b2", Map.of("no", "B2", "qty", 748.5d));
+
+        assertThat(type(table, "qty")).isEqualTo("numeric");
+        assertThat(metricStore.find(1L, broken)).hasValueSatisfying(s -> {
+            assertThat(s.status()).isEqualTo("invalid");
+            assertThat(s.invalidReason()).isNotBlank();
+            assertThat(s.definitionVersion()).isEqualTo(1);
+        });
+        consistent(broken);
+        assertThat(metricStore.find(1L, sound)).hasValueSatisfying(s -> {
+            assertThat(s.status()).isEqualTo("valid");
+            assertThat(s.definitionVersion()).isEqualTo(1);
+        });
+        assertThat(type("metric_" + sound, "top")).as("compiled again over the widened view").isEqualTo("numeric");
+        consistent(sound);
+    }
+
+    /**
+     * 13c (#2150): a materialized view made by hand under a stored metric's view name is foreign, and named as one: the
+     * hub's {@code DROP VIEW} would fail on it (42809) at every run.
+     */
+    @Test
+    void aMaterializedViewUnderAMetricNameRefuses() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_matmetric_" + n, entity = "WidenMatMetric" + n, metric = "widen_matmetric_" + n;
+        writeChunk(table, "m1", Map.of("no", "M1", "qty", 1000));
+        applyEntity(entity(entity, table, "no: no, qty: qty"));
+        applyMetric(metric(metric, entity, "n: { count: rows }"));
+        sql("DROP VIEW " + MetricCompiler.viewName(metric));
+        sql("CREATE MATERIALIZED VIEW " + MetricCompiler.viewName(metric) + " AS SELECT qty FROM connector.v_"
+            + entity.toLowerCase());
+        try {
+            assertThatThrownBy(() -> writeChunk(table, "m2", Map.of("no", "M2", "qty", 3.5d)))
+                .hasStackTraceContaining("materialized view connector.metric_" + metric
+                    + " reads it and the hub did not make it");
+            assertThat(type(table, "qty")).isEqualTo("bigint");
+        } finally {
+            sql("DROP MATERIALIZED VIEW IF EXISTS " + MetricCompiler.viewName(metric));
+        }
+    }
+
+    /** 14 (#2150): a view made by hand over a metric's view is still foreign, and named; the metric is untouched. */
+    @Test
+    void aForeignViewOverAMetricStillRefuses() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_overmetric_" + n, entity = "WidenOverMetric" + n, metric = "widen_over_" + n;
+        String report = "r_over_metric_" + n;
+        writeChunk(table, "o1", Map.of("no", "O1", "qty", 1000));
+        applyEntity(entity(entity, table, "no: no, qty: qty"));
+        applyMetric(metric(metric, entity, "n: { count: rows }"));
+        sql("CREATE VIEW connector." + report + " AS SELECT * FROM " + MetricCompiler.viewName(metric));
+        try {
+            assertThatThrownBy(() -> writeChunk(table, "o2", Map.of("no", "O2", "qty", 3.5d)))
+                .hasStackTraceContaining("cannot widen")
+                .hasStackTraceContaining("view connector." + report)
+                .satisfies(t -> assertThat(refusal(t)).as("the metric is the hub's").doesNotContain("metric_" + metric));
+            assertThat(type(table, "qty")).isEqualTo("bigint");
+            assertThat(metricStore.find(1L, metric)).hasValueSatisfying(s -> {
+                assertThat(s.status()).isEqualTo("valid");
+                assertThat(s.definitionVersion()).isEqualTo(1);
+            });
+            consistent(metric);
+        } finally {
+            sql("DROP VIEW IF EXISTS connector." + report);
+        }
+    }
+
+    /** 15 (#2150): a view only named like a metric's, with no stored metric of that name, is foreign. */
+    @Test
+    void aViewNamedLikeAMetricWithoutARowRefuses() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_fakemetric_" + n, fake = "metric_widen_fake_" + n;
+        writeChunk(table, "x1", Map.of("no", "X1", "qty", 1000));
+        sql("CREATE VIEW connector." + fake + " AS SELECT qty FROM connector." + table);
+        try {
+            assertThatThrownBy(() -> writeChunk(table, "x2", Map.of("no", "X2", "qty", 3.5d)))
+                .hasStackTraceContaining("view connector." + fake + " reads it and the hub did not make it");
+            assertThat(type(table, "qty")).isEqualTo("bigint");
+        } finally {
+            sql("DROP VIEW IF EXISTS connector." + fake);
+        }
+    }
+
+    /**
+     * 16 (#2150): a stored metric's name on a view that reads the table, while the metric is over another entity the
+     * widening does not rebuild: the hub would never compile that view again, so it is foreign, and named.
+     */
+    @Test
+    void aMetricNamedViewOverAnEntityNotRebuiltRefuses() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_elsewhere_" + n, other = "t_widen_other_" + n, entity = "WidenElsewhere" + n;
+        String metric = "widen_elsewhere_" + n;
+        writeChunk(table, "e1", Map.of("no", "E1", "qty", 1000));
+        writeChunk(other, "e1", Map.of("no", "E1", "qty", 1000));
+        applyEntity(entity(entity, other, "no: no, qty: qty"));
+        applyMetric(metric(metric, entity, "n: { count: rows }"));
+        sql("DROP VIEW " + MetricCompiler.viewName(metric));
+        sql("CREATE VIEW " + MetricCompiler.viewName(metric) + " AS SELECT qty FROM connector." + table);
+        try {
+            assertThatThrownBy(() -> writeChunk(table, "e2", Map.of("no", "E2", "qty", 3.5d)))
+                .hasStackTraceContaining("view connector.metric_" + metric + " reads it and the hub did not make it");
+            assertThat(type(table, "qty")).isEqualTo("bigint");
+        } finally {
+            sql("DROP VIEW IF EXISTS " + MetricCompiler.viewName(metric));
+        }
+    }
+
+    /**
+     * 17 (#2150): the widening holds its locks past the drops; a metric delete waits for its commit, then deletes the
+     * metric the widening compiled again: nothing is recreated after the delete, and neither waits on the other.
+     */
+    @Test
+    void metricDeleteRacingReshape() throws Exception {
+        long n = System.nanoTime();
+        String table = "t_widen_mrace_" + n, entity = "WidenMRace" + n, metric = "widen_mrace_" + n;
+        writeChunk(table, "p1", Map.of("no", "P1", "qty", 1000));
+        applyEntity(entity(entity, table, "no: no, qty: qty"));
+        applyMetric(metric(metric, entity, "n: { count: rows }"));
+        ConnectionGate gate = new ConnectionGate();
+        compiler.afterDrops(gate);
+        CompletableFuture<Void> widen;
+        CompletableFuture<MetricDelete> delete;
+        try {
+            widen = CompletableFuture.runAsync(() -> writeChunk(table, "p2", Map.of("no", "P2", "qty", 2.5d)));
+            gate.awaitReached();
+            delete = CompletableFuture.supplyAsync(() -> metrics.delete(1L, metric, null));
+            // the delete takes the entity's lock, shared, before the metric's: that is the one it waits on
+            LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(entity), 1);
+        } finally {
+            gate.release();
+        }
+
+        widen.get(10, TimeUnit.SECONDS);
+        assertThat(delete.get(10, TimeUnit.SECONDS)).isInstanceOf(MetricDelete.Deleted.class);
+        assertThat(type(table, "qty")).isEqualTo("numeric");
+        assertThat(metricStore.find(1L, metric)).isEmpty();
+        // the widening compiled the same v1 again (no new row) before the delete took the row; the history stays
+        assertThat(Jdbc.query(adminDs, "versions", "SELECT version FROM core.metric_definition WHERE name = ? "
+            + "ORDER BY version", ps -> ps.setString(1, metric), rs -> rs.getInt(1))).containsExactly(1);
+        consistent(metric);
+    }
+
+    // --- metric helpers ---
+
+    private static String metric(String name, String entity, String measures) {
+        return """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: %s
+            spec:
+              scope: widen
+              title: Widened
+              source:
+                entity: %s
+              measures:
+            """.formatted(name, entity) + measures.indent(4);
+    }
+
+    private void applyMetric(String yaml) {
+        assertThat(metrics.apply(new MetricManifestParser().parse(yaml), yaml, null, 1L))
+            .isInstanceOf(MetricApplyResult.Applied.class);
+    }
+
+    /** A view for the metric when its row is valid, none otherwise. */
+    private void consistent(String metric) throws Exception {
+        boolean valid = Jdbc.exists(adminDs, "valid", "SELECT 1 FROM core.metric_manifest WHERE name = ? "
+            + "AND status = 'valid'", ps -> ps.setString(1, metric));
+        assertThat(one("SELECT to_regclass('" + MetricCompiler.viewName(metric) + "')::text") != null)
+            .as("a view for metric " + metric + " exactly when it is valid").isEqualTo(valid);
+    }
+
+    /** The widening's refusal, as the hub words it. */
+    private static String refusal(Throwable t) {
+        return Throwables.causeChain(t).stream().filter(ConfigValidationException.class::isInstance)
+            .map(Throwable::getMessage).findFirst().orElseThrow();
     }
 }

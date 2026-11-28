@@ -10,6 +10,7 @@ import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.rest.runtime.RestPreflight;
+import io.lumnik.hub.metric.MetricRefreshStore;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -21,6 +22,7 @@ import org.hibernate.Session;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
@@ -36,6 +38,7 @@ public class EndpointResource {
     @Inject EntityManager em;
     @Inject RestPreflight preflight;
     @Inject ObjectMapper json;
+    @Inject MetricRefreshStore metricRefreshes;
 
     /**
      * The refusal for a non-hybrid endpoint, worded for the integrator (#1181): never the config key
@@ -195,7 +198,23 @@ public class EndpointResource {
                 .setParameter(1, ep.getId()).getSingleResult()).longValue()
             : em.createNativeQuery("DELETE FROM " + fqn + " WHERE endpoint_id = ?")
                 .setParameter(1, ep.getId()).executeUpdate();
+        if (!dryRun) withdrawMaterialised(ep.getTenantId(), table);
         return purged(rows, table, dryRun);
+    }
+
+    /**
+     * #2156: the purge changed what the materialised metrics over this table sum, so their current generations stop
+     * serving in this same transaction, before the purge's commit makes the rows' absence visible. Sorted by metric:
+     * two concurrent purges take the publish locks in one order. All of it on the transaction's own connection, bound
+     * to the tenant the purge's rows are: the manifests it reads (metric, entity, tenant) carry no RLS, and the
+     * withdrawals write that tenant's rows only.
+     */
+    private void withdrawMaterialised(long tenant, String table) {
+        em.unwrap(Session.class).doWork(c -> {
+            for (MetricRefreshStore.Materialised m : metricRefreshes.materialisedOver(c, tenant, Set.of(table))) {
+                metricRefreshes.withdraw(c, tenant, m.metric(), m.definitionVersion(), "purge");
+            }
+        });
     }
 
     private static Response purged(long rows, String table, boolean dryRun) {
