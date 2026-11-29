@@ -127,8 +127,7 @@ public class WebhookConsumer implements DeadLetterReplayer {
                     d.setClaimedUntil(null);
                     return new Claim(d.getId(), d.getTenantId(), null, null, null, null);
                 }
-                return new Claim(d.getId(), d.getTenantId(), ep, d.getEventType(), d.getEventId(),
-                                 d.getPayload().toString());
+                return new Claim(d.getId(), d.getTenantId(), ep, d.getEventType(), d.getEventId(), d.getPayload());
             } finally {
                 CurrentTenantHolder.clear();
                 em.createNativeQuery(SET_SYSTEM_TENANT).executeUpdate();
@@ -213,11 +212,14 @@ public class WebhookConsumer implements DeadLetterReplayer {
     }
 
     /** Reads the entity from a stored delivery payload (data events carry {entity, ...}); null when absent. */
-    private static String entityOf(WebhookDelivery d) {
-        JsonNode p = d.getPayload();
-        if (p == null) return null;
-        JsonNode e = p.get("entity");
-        return (e == null || e.isNull()) ? null : e.asText();
+    private String entityOf(WebhookDelivery d) {
+        if (d.getPayload() == null) return null;
+        try {
+            JsonNode e = mapper.readTree(d.getPayload()).get("entity");
+            return (e == null || e.isNull()) ? null : e.asText();
+        } catch (JsonProcessingException notJson) {
+            return null;   // a jsonb column holds JSON: never
+        }
     }
 
     /**
@@ -273,14 +275,9 @@ public class WebhookConsumer implements DeadLetterReplayer {
                 .toList();
         if (targets.isEmpty()) return 0;
 
-        String body;
-        try {
-            body = mapper.writeValueAsString(row.getPayload());
-        } catch (JsonProcessingException e) {
-            // The sweeper keeps it as a dead letter (#1837); a quiet skip would advance the cursor over a lost event.
-            throw new IllegalStateException("the payload of event " + row.getId() + " cannot be written as JSON", e);
-        }
-        JsonNode payloadNode = mapper.valueToTree(row.getPayload());
+        // the event's text as PostgreSQL keeps it, never its Map re-written: a number through a double loses digits (#2213)
+        String body = (String) em.createNativeQuery("SELECT payload::text FROM core.event_outbox WHERE id = :id")
+            .setParameter("id", row.getId()).getSingleResult();
 
         // Microseconds: the precision PostgreSQL stores, so extendClaim can compare it exactly.
         OffsetDateTime leasedUntil =
@@ -291,7 +288,7 @@ public class WebhookConsumer implements DeadLetterReplayer {
             d.setEndpointId(ep.getId());
             d.setEventId(row.getId());
             d.setEventType(row.getEventType());
-            d.setPayload(payloadNode);
+            d.setPayload(body);
             d.setAttempts(0);          // pending: never attempted
             d.setClaimedUntil(leasedUntil);
             deliveryRepo.persist(d);

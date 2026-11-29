@@ -228,40 +228,13 @@ lists nothing. Ask again, or read the number with `lm metric get`.
 
 ### There is no line
 
-The chat computed something the metric does not hold: a share, a spread, a count of the metric's
-rows, or a figure read from another table. A row is not a row of the metric when it adds:
+The line is there only when the answer shows the metric's own figures, as the metric holds them.
+It is not there when the chat computed something else: a share, a spread, a count of the metric's
+rows, a figure read from another table, or a row that mixes the metric with a label from the
+entity or a second metric. It is not there either when the answer shows no measure of the metric,
+only its keys. The answer may still be right, but it is not the metric's figure.
 
-- a label joined from the entity;
-- a second metric on the same row;
-- a pivot;
-- a constant or a translated value.
-
-A text is cited only when a row of the metric holds exactly that text, so a number written inside a
-text (`36.00 EUR`) is not cited unless the metric holds it as is. A text longer than 256 characters
-cancels the line. The answer may still be right, but it is not the metric's row.
-
-Each value is checked in its own column of the metric's row:
-
-- a value read from a column of the metric must sit in that column;
-- a column of the metric named like another of its columns (`qty AS warehouse_id`) cancels the line;
-- a value the chat computed is checked in the column it is named after (`sum(total) AS total`);
-  under a name of its own (`sum`), it must be a measure's value, never a dimension's;
-- a column read from another table, the entity or another metric, is not the metric's, and cancels
-  the line.
-
-A name the metric does not have, given to one of its columns (`total AS amount_due`), is not
-checked. The value is that column's, and the line names the measures only.
-
-A row can also be the metric's, whole, and still cancel the line. A row that shows a value of a
-measure's kind must also show a measure. A number measure is a count, a sum, an average, a formula,
-or a min or max of numbers. A date measure is a min or max of dates. A text holding a digit counts
-as a number. So, on a row that shows no measure:
-
-- in a metric with a number measure, a number found only in a dimension, like a warehouse number,
-  cancels the line, and so does a label holding a digit, like `M8 bolt`;
-- in a metric with a date measure, a date found only in a date dimension cancels the line.
-
-The row is the metric's, but no value it shows is a measure.
+Read the `SQL` line, then ask again in the metric's words.
 
 Ask the same question with a lower-case `commandes`. The chat sums the ERP's table on its own:
 
@@ -303,16 +276,9 @@ order. Read as `WHERE order_value > 1500`, it would name a product whose two ord
 Je n'exécuterai pas cette requête : elle compare « order_value » de « Valeur commandée par produit », la somme de amount par groupe, et je ne sais pas si la question porte sur chaque ligne de deskorder ou sur ce total. Pour chaque ligne, demandez son amount ; pour le total, ajoutez « au total ».
 ```
 
-The hub refuses when all three hold:
-
-- the question compares ("plus de", "au moins", "dépasse", "over", "at least", `>`…) and says no
-  "total", "somme", "cumulé", "en tout", "combined" or "overall";
-- the SQL compares a measure that is the `sum` of a column with a number;
-- the scope's card holds a table of rows carrying that column and the metric's keys.
-
-"…des commandes dont le montant dépasse 1500 EUR" reads the orders. "…de plus de 1500 EUR au total"
-reads the metric. A `count`, `avg`, `min` or `max` measure is never refused: "plus de 3 commandes"
-is a count. Neither is a `sum` over an expression (`sum(qty * price)`): no row carries it.
+Say which one you mean. "…des commandes dont le montant dépasse 1500 EUR" reads each order.
+"…de plus de 1500 EUR au total" reads the metric. Only a `sum` of a column is refused this way:
+"plus de 3 commandes" is a count, and reads.
 
 ## When the entity changes
 
@@ -625,17 +591,13 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
 
 - `data as of` is the newest run that ended `Completed` or `Partial` and that the numbers take
   into account. It says how fresh they are.
-- A metric that is computed and not refreshing has no known ended run that changed its rows since.
 - A run still running is not counted yet. The rows it wrote count when it ends.
-- The hub checks when a run ends, when a computation ends, and again every minute.
-- A run that changed data and ended while the metric was being computed makes it refreshing again
-  as soon as that computation ends.
+- A run that ends while the metric is being computed makes it refreshing again once that
+  computation ends.
+- While a run is still running, another run that changes nothing can move `data as of`. The rows
+  the running run already wrote are not in the numbers yet: wait until it ends.
 
-While a run is still running, another run that changes nothing can move `data as of`. The rows the
-running run already wrote are not in the numbers yet. Over the HTTP API, this date is the
-`dataAsOf` field:
-
-> dataAsOf is a completed-run freshness marker, not a transactional cutoff proving that no concurrent run has committed visible chunks.
+Over the HTTP API, this date is the `dataAsOf` field.
 
 ### The three states
 
@@ -658,6 +620,45 @@ A metric is not computed yet:
 
 It never reads as zero while it is not computed yet. Over the HTTP API, the read answers `503`
 with `Retry-After: 60` ([errors](../rag/http-api.md#errors)).
+
+### Be told when a new result is published
+
+A team's tool can learn that a new result is there, instead of asking every few minutes. Subscribe
+a webhook to `metric.published`. `$RECEIVER` is your receiver's URL, one the hub can reach
+([Wire a webhook](../outputs.md#wire-a-webhook)):
+
+```
+$ echo "$SECRET" | lm integration add metric-feed --url "$RECEIVER" --secret-stdin --events metric.published
+registered: metric-feed (id 1000) — forwards subscribed events from now on
+```
+
+When the metric's next result is computed, the webhook receives one event:
+
+```
+$ lm outputs list
+ID    INTEGRATION  EVENT             STATUS  WHEN              ERROR
+1000  metric-feed  metric.published  ok      2026-11-28 13:37
+```
+
+The body names the metric and the result. `computed_at` is the `computed` date `lm metric get`
+prints, and `as_of` its `data as of`:
+
+```json
+{"as_of":"2026-11-28T12:37:11.344813Z","metric":"orders_by_week","generation":1,"computed_at":"2026-11-28T12:37:28.036528Z","definition_version":1}
+```
+
+- One event per new result, per tenant. A run that changed no row publishes nothing.
+- An apply of the metric or of its entity computes it again, and publishes, even when no number
+  moved.
+- A purge withdraws the result without an event. Until the next one, the metric reads not computed
+  yet.
+- The event carries no number. Read the result with `lm metric get` or `GET /api/metrics/{name}`:
+  by then, a newer one may be current.
+- `as_of` is `null` when no source of the metric has landed yet.
+- A metric without `materialize: true` publishes nothing.
+
+To be told when a *group* changes, not every result: a process can watch the metric and decide
+when a group enters a condition — [Watch a metric](processes.md#watch-a-metric).
 
 ### Re-applying the same manifest
 

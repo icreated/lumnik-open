@@ -2,6 +2,8 @@ package io.lumnik.hub.process;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -14,8 +16,15 @@ import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import io.lumnik.hub.process.MetricProcessFit.Fits;
+import io.lumnik.hub.process.MetricProcessFit.Unfit;
+import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
+import io.lumnik.hub.process.ProcessManifestStore.Watching;
+import io.lumnik.hub.process.watch.ProcessWatchStore;
+import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.sql.ManagedIndex.Spec;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.Consumes;
@@ -26,13 +35,17 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -51,19 +64,34 @@ public class ProcessApplyResource {
     @Inject AuditRecorder audit;
     @Inject MatchIndexes matchIndexes;
     @Inject DynamicTableRegistry tables;
+    @Inject MetricProcessFit fit;
+    @Inject MetricWatchEvaluator evaluator;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     /** {@code event_outbox.source} is VARCHAR(120) and holds {@code process:<name>}. */
     static final int MAX_NAME_LENGTH = 120 - "process:".length();
 
     private final ProcessManifestParser parser = new ProcessManifestParser();
 
-    public record ApplyResult(String name, String table, String emit,
+    /** {@code table} for a Process on landed rows, {@code metric} for one on a metric (#2212): one of the two. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ApplyResult(String name, String table, String metric, String emit,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings) {
         public ApplyResult(String name, String table, String emit) {
-            this(name, table, emit, List.of());
+            this(name, table, null, emit, List.of());
         }
     }
-    public record ProcessInfo(String name, String table, String emit, boolean enabled) {}
+
+    /**
+     * One Process as listed. A Process on a metric carries the metric it watches, its watch's {@code state}
+     * ({@code unknown}, {@code observing}, {@code suspended}) and, suspended, the {@code reason}; one on rows carries its
+     * table and none of the three.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ProcessInfo(String name, String table, String metric, String emit, boolean enabled, String state,
+                              String reason) {}
+
+    private static final Logger LOG = Logger.getLogger(ProcessApplyResource.class);
 
     @POST
     @Path("/apply")
@@ -104,6 +132,8 @@ public class ProcessApplyResource {
         // not read which scopes exist on the way out (#582).
         ApplyScopeBoundary.refuseUnlessCallerHoldsScope(store.findScope(tenant, m.name()));
 
+        if (m.onMetric() != null) return applyOnMetric(tenant, m, body);
+
         Optional<SchemaCard> card = cards.load(tenant, m.scope());
         if (card.isEmpty()) {
             return ApiErrors.notFound("no schema for scope '" + m.scope() + "' — run discovery first");
@@ -134,12 +164,74 @@ public class ProcessApplyResource {
         // answer goes straight into the void guard, so it cannot be had and dropped.
         ApplyScopeBoundary.refuseUnlessApplied(
             store.upsert(tenant, m, body, ScopeGrants.granted().orElse(null)));
+        // a Process that watched a metric and now reads rows keeps no watch: back on a metric, it starts afresh (#2212)
+        Jdbc.transaction(adminDs, "ProcessApplyResource.dropWatch", c -> {
+            ProcessWatchStore.drop(c, tenant, store.idOf(c, tenant, m.name()));
+        });
         // The store writes raw JDBC, so nothing else records the apply (#1234).
         audit.record("Process", m.name(), "APPLY", Map.of(
             "scope", m.scope(), "table", m.onTable(), "manifest_sha256", AuditRecorder.sha256(body)));
         List<String> warnings = entity == null ? List.of() : matchIndexes.pendingAndBuild(entity, wantedIndexes);
-        return Response.ok(new ApplyResult(m.name(), m.onTable(), m.emitType(), warnings)).build();
+        return Response.ok(new ApplyResult(m.name(), m.onTable(), null, m.emitType(), warnings)).build();
     }
+
+    /**
+     * A Process on a metric (#2212, spec §6, §8). In one transaction: the fit (an unfit Process is refused and nothing
+     * is stored), the scope-guarded write, and the baseline on the generation available now, with the recheck obligation
+     * that covers a publish this snapshot did not see. The recheck runs once that transaction has committed; a failure
+     * there is the sweep's, never the caller's. The publish lock is never taken.
+     */
+    private Response applyOnMetric(long tenant, ProcessManifest m, String body) {
+        StoredProcess p = ProcessManifestStore.stored(m, true);
+        // the id of a Process whose watch starts again and owes its recheck; null when an identical re-apply kept it
+        UUID recheck = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnMetric", c -> switch (
+            fit.check(c, tenant, p, ScopeGrants::allows)) {
+            case Unfit u -> throw new WebApplicationException(ApiErrors.badRequest(u.reason()));
+            case Fits fits -> {
+                ApplyScopeBoundary.refuseUnlessApplied(
+                    store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+                UUID id = store.idOf(c, tenant, m.name());
+                yield evaluator.reset(c, tenant, new Watching(id, p), fits, null) ? id : null;
+            }
+        });
+        audit.record("Process", m.name(), "APPLY", Map.of(
+            "scope", m.scope(), "metric", m.onMetric(), "manifest_sha256", AuditRecorder.sha256(body)));
+        if (recheck != null) recheck(tenant, recheck, m.name());
+        return Response.ok(new ApplyResult(m.name(), null, m.onMetric(), m.emitType(), List.of())).build();
+    }
+
+    /** The recheck after a door's commit (spec §8): for latency only, the obligation it ends is the sweep's net. */
+    private void recheck(long tenant, UUID id, String name) {
+        try {
+            evaluator.evaluate(tenant, id);
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "the recheck of process '%s' failed — its obligation waits for the sweep", name);
+        }
+    }
+
+    /**
+     * Enables a Process on a metric: what happened while it was off was not observed, so it starts again from a new
+     * silent baseline, with its recheck (spec §12). One that no longer fits is enabled all the same: what it saw before
+     * is forgotten, and its recheck suspends it with the reason. One already enabled is left as it is: a new baseline
+     * would swallow an entry not yet evaluated.
+     */
+    private void enableOnMetric(long tenant, String name) {
+        UUID id = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnMetric", c -> {
+            UUID process = store.idOf(c, tenant, name);
+            Watching w = store.findWatching(c, tenant, process).orElseThrow();
+            if (w.process().enabled()) return null;
+            store.setEnabled(c, tenant, name, true);
+            switch (fit.check(c, tenant, w.process())) {
+                case Fits fits -> evaluator.reset(c, tenant, w, fits, ENABLED_AGAIN);
+                case Unfit u -> evaluator.forget(c, tenant, w, ENABLED_AGAIN);
+            }
+            return process;
+        });
+        if (id != null) recheck(tenant, id, name);
+    }
+
+    /** What a baseline taken at an enable says caused it. */
+    private static final String ENABLED_AGAIN = "the process was enabled again";
 
     /**
      * Why this trigger cannot fire, or null when it can. Being in the scope's card is not enough: a card also
@@ -260,7 +352,8 @@ public class ProcessApplyResource {
         Optional<String> scope = store.findScope(tenant, name);
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
-        store.setEnabled(tenant, name, body.enabled());
+        if (body.enabled() && store.onMetric(tenant, name)) enableOnMetric(tenant, name);
+        else store.setEnabled(tenant, name, body.enabled());
         // Turning a process off silences what it sends: who did it is recorded (#1234).
         audit.record("Process", name, "UPDATE", Map.of("scope", scope.get(), "enabled", body.enabled()));
         return Response.ok(new EnabledResult(name, body.enabled())).build();
@@ -281,10 +374,23 @@ public class ProcessApplyResource {
     @Transactional
     public Response list() {
         long tenant = RequireTenant.current();
-        List<ProcessInfo> out = store.listByTenant(tenant).stream()
-                .filter(p -> ScopeGrants.allows(p.scope()))  // a bound user must not learn the rest exist
-                .map(p -> new ProcessInfo(p.name(), p.onTable(), p.emitType(), p.enabled()))
+        List<Watching> processes = store.listWatching(tenant).stream()
+                .filter(w -> ScopeGrants.allows(w.process().scope()))  // a bound user must not learn the rest exist
+                .toList();
+        // the watches are read only for a tenant that has a Process on a metric: one query, never one per Process
+        Map<UUID, Watch> watches = processes.stream().noneMatch(w -> w.process().onMetric() != null) ? Map.of()
+            : Jdbc.transaction(adminDs, "ProcessApplyResource.list", c -> {
+                return ProcessWatchStore.states(c, tenant);
+            });
+        List<ProcessInfo> out = processes.stream()
+                .map(w -> info(w.process(), w.process().onMetric() == null ? null : watches.get(w.id())))
                 .toList();
         return Response.ok(out).build();
+    }
+
+    private static ProcessInfo info(StoredProcess p, Watch w) {
+        if (w == null) return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(), null, null);
+        return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(),
+            w.state().name().toLowerCase(Locale.ROOT), w.reason());
     }
 }

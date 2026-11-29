@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,6 +58,34 @@ func TestInboxCmd_header(t *testing.T) {
 	assert.Equal(t, []string{"ID", "WHEN", "PROCESS", "MESSAGE", "ENTITY_KEY"}, strings.Fields(strings.SplitN(out, "\n", 2)[0]))
 }
 
+// #2222: lm inbox get prints the decision's detail; -o json the hub's body, digits as written.
+func TestInboxGetCmd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/inbox/16", r.URL.Path)
+		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"m","entityKey":"k",` +
+			`"evidence":{"condition":["x > 4500"]},"reading":{"match":"all","endsWhen":"any","conditions":[{"column":"x",` +
+			`"operator":">","value":5090.00,"unit":"EUR","definition":null,"operand":{"kind":"numeric","value":"4500"},"endOperator":"<="}]}}`))
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	out := runRoot(t, "inbox", "get", "16")
+	assert.Contains(t, out, "WHY        x > 4500: 5090.00 EUR")
+	assert.Contains(t, out, "ENDS WHEN  x <= 4500")
+	assert.Contains(t, runRoot(t, "-o", "json", "inbox", "get", "16"), `"value": 5090.00`)
+	assert.Contains(t, runRoot(t, "-o", "yaml", "inbox", "get", "16"), `value: 5090.00`)
+}
+
+func TestInboxGetCmd_aNumericID(t *testing.T) {
+	cmd := newInboxCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"get", "x"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Equal(t, "ID must be a number (from `lm inbox`): x", err.Error())
+}
+
 func TestInboxAckCmd_requiresOneIntArg(t *testing.T) {
 	cmd := newInboxCmd()
 	var out bytes.Buffer
@@ -82,4 +111,134 @@ func TestInboxCmd_limitFlagIsWired(t *testing.T) {
 	// no context configured → fails at client resolution, NOT flag parsing
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "unknown flag")
+}
+
+// #2213: -o json and -o yaml print a metric decision's evidence, numbers as the hub wrote them; the table stays five
+// columns.
+func TestInboxCmd_jsonAndYamlKeepTheEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":1,"occurredAt":"2026-11-28T10:00:00Z","process":"p","message":"m","entityKey":"k",` +
+			`"evidence":{"margin":{"distance_inside":590.00}}}]`))
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	assert.Contains(t, runRoot(t, "-o", "json", "inbox"), `"distance_inside": 590.00`)
+	assert.Contains(t, runRoot(t, "-o", "yaml", "inbox"), `distance_inside: 590.00`)
+	out := runRoot(t, "inbox")
+	assert.Equal(t, []string{"ID", "WHEN", "PROCESS", "MESSAGE", "ENTITY_KEY"}, strings.Fields(strings.SplitN(out, "\n", 2)[0]))
+}
+
+// #2223: `inbox get --explain` asks the explanation door after the detail and prints the model's sentence below it.
+func explanationHub(t *testing.T, status int, answer string, asked *[]string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/explanation") {
+			*asked = append(*asked, r.Method+" "+r.URL.RequestURI())
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(answer))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"m","entityKey":"k",` +
+			`"evidence":{"condition":["x > 4500"],"margin":{"distance_inside":590.00}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	setupCfg(t, srv.URL)
+}
+
+func TestInboxGetCmd_explain(t *testing.T) {
+	var asked []string
+	explanationHub(t, 200, `{"text":"The order is 590.00 over 4500.","lang":"en"}`, &asked)
+	out, errOut, code := runCmd(t, "inbox", "get", "16", "--explain")
+	assert.Equal(t, 0, code, errOut)
+	assert.Contains(t, out, "MESSAGE    m\n")
+	assert.Contains(t, out, "EXPLAINED  The order is 590.00 over 4500.\n           (written by the model")
+	assert.Less(t, strings.Index(out, "MESSAGE"), strings.Index(out, "EXPLAINED"), "the detail first")
+	assert.Equal(t, []string{"POST /api/inbox/16/explanation?lang=en"}, asked)
+
+	asked = nil
+	_, _, code = runCmd(t, "inbox", "get", "16", "--explain", "--lang", "fr")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, []string{"POST /api/inbox/16/explanation?lang=fr"}, asked)
+}
+
+func TestInboxGetCmd_explainRefused(t *testing.T) {
+	var asked []string
+	explanationHub(t, 200, `{"refused":"dispute"}`, &asked)
+	out, _, code := runCmd(t, "inbox", "get", "16", "--explain")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, out, "EXPLAINED  refused (silent on the disputed rows): the detail above stands alone\n")
+}
+
+func TestInboxGetCmd_explainWithoutAModel(t *testing.T) {
+	var asked []string
+	explanationHub(t, 503, `{"error":"no model"}`, &asked)
+	out, errOut, code := runCmd(t, "inbox", "get", "16", "--explain")
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "MESSAGE    m\n", "the detail is printed first")
+	assert.NotContains(t, out, "EXPLAINED")
+	assert.Contains(t, errOut, "no model")
+}
+
+func TestInboxGetCmd_explainJSON(t *testing.T) {
+	var asked []string
+	explanationHub(t, 200, `{"text":"The order is 590.00 over 4500.","lang":"en"}`, &asked)
+	out := runRoot(t, "-o", "json", "inbox", "get", "16", "--explain")
+	var got map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Contains(t, string(got["evidence"]), "590.00", "the detail's digits as the hub wrote them")
+	assert.JSONEq(t, `{"text":"The order is 590.00 over 4500.","lang":"en"}`, string(got["explanation"]))
+	assert.Contains(t, got, "id")
+}
+
+func TestInboxGetCmd_langIsRefusedBeforeAnyCall(t *testing.T) {
+	for _, lang := range []string{"", " fr", "fr ", "FR", "de"} {
+		var asked []string
+		explanationHub(t, 200, `{"text":"x"}`, &asked)
+		err := runRootErr(t, "inbox", "get", "16", "--explain", "--lang", lang)
+		require.Error(t, err, "%q", lang)
+		assert.Equal(t, "--lang must be en or fr", err.Error())
+		assert.Empty(t, asked, "%q", lang)
+	}
+}
+
+func TestInboxGetCmd_withoutExplainNoExplanationIsAsked(t *testing.T) {
+	var asked []string
+	explanationHub(t, 200, `{"text":"x"}`, &asked)
+	out := runRoot(t, "inbox", "get", "16")
+	assert.NotContains(t, out, "EXPLAINED")
+	assert.Empty(t, asked)
+}
+
+// #2223: the model's text and an unknown refusal reason reach the terminal through lm's textsafe writers, as every hub
+// text does: a bidi override or an escape sequence written by the model is shown escaped, never obeyed.
+func TestInboxGetCmd_explanationIsSanitized(t *testing.T) {
+	var asked []string
+	explanationHub(t, 200, `{"text":"8 days ‮ left \u001b[2J","lang":"en"}`, &asked)
+	out, _, code := runCmd(t, "inbox", "get", "16", "--explain")
+	assert.Equal(t, 0, code)
+	assertSanitized(t, "the model's text", out)
+	assert.NotContains(t, out, "\x1b")
+
+	explanationHub(t, 200, `{"refused":"new‮reason"}`, &asked)
+	out, _, code = runCmd(t, "inbox", "get", "16", "--explain")
+	assert.Equal(t, 0, code)
+	assertSanitized(t, "an unknown refusal reason", out)
+}
+
+// #2223 (code review): the explanation joins the hub's detail as written — its members' order, its text unescaped.
+func TestInboxGetCmd_explainJSONKeepsTheHubsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/explanation") {
+			_, _ = w.Write([]byte(`{"text":"R&D < 4500","lang":"en"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"Pièces R&D < seuil"}`))
+	}))
+	t.Cleanup(srv.Close)
+	setupCfg(t, srv.URL)
+	out := runRoot(t, "-o", "json", "inbox", "get", "16", "--explain")
+	assert.Contains(t, out, `"message": "Pièces R&D < seuil"`)
+	assert.Contains(t, out, `"text": "R&D < 4500"`)
+	assert.Less(t, strings.Index(out, `"id"`), strings.Index(out, `"occurredAt"`), "the hub's order")
+	assert.Less(t, strings.Index(out, `"message"`), strings.Index(out, `"explanation"`), "the explanation last")
 }

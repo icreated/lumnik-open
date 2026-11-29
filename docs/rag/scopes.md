@@ -98,7 +98,7 @@ The boundary covers every read, not only the chat:
 | Surface | A bound user sees |
 |---|---|
 | views, entities, search | only their scopes; another one answers `scope not granted` |
-| the inbox (`lm inbox`, *Inbox*) | only decisions in their scopes; an id from another scope is a `404` |
+| the inbox (`lm inbox`, *Inbox*) | only decisions in their scopes; an id from another scope is a `404`. A business app's *Inbox* narrows to the app's scope |
 | workflows and their tape | only workflows in their scopes |
 | connectors, runs, dead letters | only connectors whose every scope they hold — [the details](../security/role-management.md#troubleshooting) |
 

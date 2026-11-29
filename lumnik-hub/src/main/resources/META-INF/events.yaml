@@ -60,6 +60,14 @@ events:
       run_id:        string
       error_message: string
       retryable:     boolean
+  - type: metric.published
+    description: "A materialised metric has a new current result for this tenant. Read it with GET /api/metrics/{name}: a newer one may be current by then. as_of is null when no source of the metric has landed."
+    payload:
+      metric:             string
+      generation:         long
+      definition_version: long
+      as_of:              string
+      computed_at:        string
   - type: platform.secret.created
     description: "A platform secret was created."
     payload:

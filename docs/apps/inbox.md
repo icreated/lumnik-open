@@ -9,6 +9,8 @@ lm inbox --limit 100     # 1..200, default 50
 lm inbox --all           # include disposed ones, marked [acked]
 lm inbox --process litige-ouvert         # one process's decisions (as PROCESS shows it)
 lm inbox --type decision.litige-ouvert   # one decision type
+lm inbox get 42          # one decision: why, since when, what would end it
+lm inbox get 42 --explain --lang fr   # and the model's sentence about it (Pro, the AI on)
 lm inbox ack 42          # dispose of decision 42
 ```
 
@@ -36,12 +38,23 @@ ID  WHEN  PROCESS          MESSAGE                                              
 |---|---|
 | `WHEN` | a humanized age: `just now`, `2min`, `2h`, `yesterday`, `3d` |
 | `PROCESS` | the process name, or `workflow:<name>` for a [dormancy](workflows.md#dormancy-the-memory-of-the-breathing) or [due-date](workflows.md#due-date-a-deadline-the-data-carries) alert |
-| `ENTITY_KEY` | a process decision: the row's content hash. A workflow alert: the document's business key (`SO-000014`) |
+| `ENTITY_KEY` | a process decision: the row's content hash. A process on a metric: the group (`{"code":"P-1003"}`). A workflow alert: the document's business key (`SO-000014`) |
 | `[acked]` | after the message: a disposed decision |
 
 Narrow the list: `lm inbox --limit 5 --process litige-ouvert` gives that process's five newest
 decisions. A workflow alert's process is `workflow:<name>`; `--type decision.overdue.<name>` keeps
 one kind of alert.
+
+A decision opened by a [process on a metric](processes.md#watch-a-metric) cites what made it true.
+`lm inbox -o json` shows it under `evidence`: the result read, the group, the condition, and the
+values with their units — [What a decision cites](processes.md#what-a-decision-cites).
+`lm inbox get <id>` reads it for you: why, since when, and what would end it —
+[The detail of one decision](processes.md#the-detail-of-one-decision). `--explain` adds the
+model's sentence, checked against the evidence — [The model's explanation](processes.md#the-models-explanation).
+
+Over REST, `GET /api/inbox` and `GET /api/inbox/{id}` take an optional `scope=`: that scope's decisions
+only, as an app's Décisions tab asks. A scope you do not hold answers `403 {"error":"scope not
+granted"}`, a malformed one `400`.
 
 Re-acking is harmless: it answers the same `acked.`. In the TUI, `:inbox` shows the same list
 live — `a` acks, `A` toggles disposed entries. The inbox needs the `lm_user` role.
@@ -54,8 +67,11 @@ Each decision belongs to the `scope` of the [`kind: Process`](processes.md) or
 - a user with no `scope:*` role sees the whole tenant's decisions;
 - a user holding `scope:<tag>` roles sees, and can ack, only decisions in those scopes — an id from
   another scope answers `404`, like an id that does not exist (or another tenant's);
+- a business app's [Décisions tab](pwa.md#inbox-decisions) shows the app's scope only. `lm inbox`
+  and `:inbox` belong to no app: they list every scope the user holds. A scope no app declares has
+  its decisions there only;
 - re-scope a manifest and its past decisions move with it; remove or rename it and they belong to
-  no scope, so only users with no `scope:*` role still see them.
+  no scope, so only users with no `scope:*` role still see them, in `lm inbox`.
 
 Above, `litige-ouvert` has since been removed (`lm process rm`). A user holding `scope:desk`
 therefore sees only `grosse-commande`'s decision, and a `scope:stock` user sees none:
@@ -75,7 +91,8 @@ Error: API error 404: no decision 24 in your inbox
 ## Decision sources
 
 - **`decision.<process-name>`** — a [`kind: Process`](processes.md) reacting to a row landing
-  (the end-to-end story: [How lumnik breathes](../respiration.md)).
+  (the end-to-end story: [How lumnik breathes](../respiration.md)), or to a group of a metric
+  entering its condition ([Watch a metric](processes.md#watch-a-metric)).
 - **`decision.dormant.<workflow-name>`** — a [`kind: Workflow`](workflows.md)'s dormancy sweep:
   a non-terminal document observed unchanged past its declared threshold. See
   [Dormancy](workflows.md#dormancy-the-memory-of-the-breathing) for its wording.

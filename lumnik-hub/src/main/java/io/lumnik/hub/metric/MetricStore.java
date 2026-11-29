@@ -32,11 +32,22 @@ public class MetricStore {
                                int definitionVersion, String yaml, boolean materialize) {}
 
     public Optional<StoredMetric> find(long tenant, String name) {
-        return Jdbc.queryOne(adminDs, "MetricStore.find", "SELECT " + COLUMNS + " FROM core.metric_manifest "
-            + "WHERE name = ? AND " + ManifestOwner.READS, ps -> {
-                ps.setString(1, name);
-                ps.setLong(2, tenant);
-            }, MetricStore::stored);
+        return Jdbc.queryOne(adminDs, "MetricStore.find", FIND, findBinder(tenant, name), MetricStore::stored);
+    }
+
+    /** {@link #find} on the caller's connection: a Process's fit is read in its evaluation's transaction (#2212). */
+    public Optional<StoredMetric> find(Connection c, long tenant, String name) {
+        return Jdbc.queryOne(c, "MetricStore.find", FIND, findBinder(tenant, name), MetricStore::stored);
+    }
+
+    private static final String FIND = "SELECT " + COLUMNS + " FROM core.metric_manifest WHERE name = ? AND "
+        + ManifestOwner.READS;
+
+    private static Jdbc.Binder findBinder(long tenant, String name) {
+        return ps -> {
+            ps.setString(1, name);
+            ps.setLong(2, tenant);
+        };
     }
 
     /**

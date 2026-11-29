@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -40,9 +44,9 @@ func newInboxCmd() *cobra.Command {
 		Short: "Dispose of a decision — emits annotation.decision.acked (idempotent)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := strconv.ParseInt(args[0], 10, 64)
+			id, err := decisionID(args[0])
 			if err != nil {
-				return fmt.Errorf("ID must be a number (from `lm inbox`): %s", args[0])
+				return err
 			}
 			c, err := ClientFromCmd(cmd)
 			if err != nil {
@@ -55,8 +59,99 @@ func newInboxCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(ack)
+	var explain bool
+	var lang string
+	get := &cobra.Command{
+		Use:   "get ID",
+		Short: "Show one decision — why it was opened and what would end it, from its evidence",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := decisionID(args[0])
+			if err != nil {
+				return err
+			}
+			if lang != "en" && lang != "fr" {
+				return fmt.Errorf("--lang must be en or fr")
+			}
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			raw, err := c.InboxGet(id)
+			if err != nil {
+				return err
+			}
+			if format := outputFormat(cmd); format != "table" {
+				if !explain {
+					return output.PrintObject(cmd.OutOrStdout(), format, raw) // the hub's body, its digits as written
+				}
+				explanation, err := c.InboxExplain(id, lang)
+				if err != nil {
+					if perr := output.PrintObject(cmd.OutOrStdout(), format, raw); perr != nil {
+						return perr
+					}
+					return err
+				}
+				merged, err := withExplanation(raw, explanation)
+				if err != nil {
+					return fmt.Errorf("the hub's answer for decision %d is not a decision: %w", id, err)
+				}
+				return output.PrintObject(cmd.OutOrStdout(), format, merged)
+			}
+			var d client.InboxDetail
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return fmt.Errorf("the hub's answer for decision %d is not a decision: %w", id, err)
+			}
+			fmt.Fprint(cmd.OutOrStdout(), output.DecisionDetail(d))
+			if !explain {
+				return nil
+			}
+			// The detail is printed first: a hub with no model, or one that fails, still leaves it on screen.
+			body, err := c.InboxExplain(id, lang)
+			if err != nil {
+				return err
+			}
+			var e client.Explanation
+			if err := json.Unmarshal(body, &e); err != nil {
+				return fmt.Errorf("the hub's explanation of decision %d is not one: %w", id, err)
+			}
+			fmt.Fprint(cmd.OutOrStdout(), output.DecisionExplanation(e))
+			return nil
+		},
+	}
+	get.Flags().BoolVar(&explain, "explain", false, "Ask the model for a sentence or two about the decision, from its evidence only (#2223)")
+	get.Flags().StringVar(&lang, "lang", "en", "The explanation's language: en or fr")
+	cmd.AddCommand(ack, get)
 	return cmd
+}
+
+// withExplanation is the detail's JSON with the hub's explanation as one more, last member: both bodies byte for byte as
+// the hub wrote them — the detail's order, its digits, its text unescaped.
+func withExplanation(detail, explanation json.RawMessage) (json.RawMessage, error) {
+	d, e := bytes.TrimSpace(detail), bytes.TrimSpace(explanation)
+	if len(d) < 2 || d[0] != '{' || !json.Valid(d) || !json.Valid(e) {
+		return nil, errors.New("not a JSON object")
+	}
+	inner := bytes.TrimSpace(d[1 : len(d)-1])
+	var b bytes.Buffer
+	b.WriteByte('{')
+	b.Write(inner)
+	if len(inner) > 0 {
+		b.WriteByte(',')
+	}
+	b.WriteString(`"explanation":`)
+	b.Write(e)
+	b.WriteByte('}')
+	return b.Bytes(), nil
+}
+
+// decisionID reads a decision's ID as `lm inbox` lists it.
+func decisionID(arg string) (int64, error) {
+	id, err := strconv.ParseInt(arg, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("ID must be a number (from `lm inbox`): %s", arg)
+	}
+	return id, nil
 }
 
 // inboxRow maps one entry to the table row: ID first, MESSAGE suffixed [acked] when disposed.

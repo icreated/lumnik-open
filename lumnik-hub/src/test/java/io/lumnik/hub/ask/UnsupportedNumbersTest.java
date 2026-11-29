@@ -305,4 +305,30 @@ class UnsupportedNumbersTest {
         assertThat(UnsupportedNumbers.in("Their names are longer than 12 characters, 0.012 of them.", TWO_CUSTOMERS, sql))
             .containsExactly("12", "0.012");
     }
+
+    /** #2223: a corpus that is not rows backs exactly its numbers — no row count, no column aggregate. */
+    @Test
+    void aCorpusBacksExactlyItsNumbers() {
+        assertThat(UnsupportedNumbers.in("8 jours, seuil 15, 7 sous le seuil",
+            List.of(new BigDecimal("8.0"), new BigDecimal("15"), new BigDecimal("7.0")), List.of())).isEmpty();
+        assertThat(UnsupportedNumbers.in("1 article, 23 jours", List.of(new BigDecimal("8.0")), List.of()))
+            .containsExactly("1", "23");
+    }
+
+    /** #2223: a number inside a corpus text backs the phrase only when quoted with its words, as a text cell's. */
+    @Test
+    void aCorpusQuotesItsTexts() {
+        assertThat(UnsupportedNumbers.in("le Roulement 6204", List.of(), List.of("Roulement 6204"))).isEmpty();
+        assertThat(UnsupportedNumbers.in("au-delà de 75", List.of(), List.of("quantile(nc, bounds [25, 50, 75])")))
+            .containsExactly("75");
+    }
+
+    /** #2223: a text's standalone numbers, read as an answer's are; digits joined by - / : are none. */
+    @Test
+    void numbersInReadsStandaloneNumbersOnly() {
+        assertThat(UnsupportedNumbers.numbersIn("240 unités pour 30 par jour"))
+            .containsExactly(new BigDecimal("240"), new BigDecimal("30"));
+        assertThat(UnsupportedNumbers.numbersIn("34/817 lots, le 2026-11-29 à 16:44, A-1002")).isEmpty();
+        assertThat(UnsupportedNumbers.numbersIn("8,0 j")).contains(new BigDecimal("8.0"));
+    }
 }

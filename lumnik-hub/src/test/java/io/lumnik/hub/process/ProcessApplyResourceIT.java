@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 
@@ -95,6 +96,26 @@ class ProcessApplyResourceIT {
           when: [ segment=GOLD ]
           emit: { type: decision.gold-arrive, message: "GOLD!" }
         """;
+
+    /**
+     * #2212 review: a Process that watched a metric and is applied again on a table leaves no watch behind; one
+     * applied on the metric again later starts from a fresh baseline, never from the rows of before.
+     */
+    @Test
+    void applying_on_a_table_drops_a_metric_watch() throws Exception {
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(MANIFEST)
+        .when().post("/api/processes/apply").then().statusCode(200);
+        exec("INSERT INTO core.process_watch (process_id, tenant_id, state, fingerprint) SELECT id, 1, 'UNKNOWN', '{}' "
+            + "FROM core.process_manifest WHERE tenant_id = 1 AND name = 'gold-arrive'");
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(MANIFEST)
+        .when().post("/api/processes/apply").then().statusCode(200);
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM core.process_watch w JOIN "
+                 + "core.process_manifest m ON m.id = w.process_id WHERE m.tenant_id = 1 AND m.name = 'gold-arrive'")) {
+            rs.next();
+            Assertions.assertEquals(0, rs.getLong(1));
+        }
+    }
 
     @Test
     void appliesAndLists() {

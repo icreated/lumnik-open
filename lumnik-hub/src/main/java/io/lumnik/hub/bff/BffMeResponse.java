@@ -18,6 +18,7 @@ public record BffMeResponse(
     List<ModuleSummary> modules,
     String edition,
     List<String> tabs,
+    boolean decisionExplanation,
     @JsonInclude(JsonInclude.Include.NON_NULL) MapTiles.Background map
 ) {
     public record TenantSummary(Long id, String code, String name) {}

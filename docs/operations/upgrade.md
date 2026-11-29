@@ -70,8 +70,7 @@ upgrading and what to do.
 
 ### An Entity over several sources reads faster once re-applied { #an-entity-over-several-sources-reads-faster-once-re-applied }
 
-An Entity's view now picks each value without sorting, and builds its `_conflicts` ledger only for
-the keys whose sources disagree. Every value and every `_conflicts` entry stays the same, in the
+A re-applied Entity reads faster. Every value and every `_conflicts` entry stays the same, in the
 same order.
 
 - **How much faster depends on the disputes.** Measured on two sources and a million keys, a read
@@ -89,8 +88,8 @@ same order.
 
 ### A REST endpoint sends its declared method, GET or POST { #a-rest-endpoint-sends-its-declared-method }
 
-Before, a REST endpoint always read with GET, whatever its `method` said. Now it sends the
-declared method.
+**Who is concerned:** a REST endpoint whose `method` is not `GET`. It sends the method it
+declares, where it read with GET until this release.
 
 - **An endpoint declared `PUT`, `PATCH` or `DELETE` is refused.** `lm validate` and `lm apply`
   refuse the manifest. An endpoint already on the hub stops at its next run, before anything is

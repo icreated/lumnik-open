@@ -109,6 +109,7 @@ class MetricTriggersIT {
             sql("DROP VIEW IF EXISTS " + MetricCompiler.viewName(m));
             sql("DROP VIEW IF EXISTS " + MetricCompiler.computeViewName(m));
         }
+        sql("DELETE FROM core.event_outbox WHERE event_type = 'metric.published' AND source LIKE 'metric:metric2156\\_trg%'");
         sql("DELETE FROM core.metric_manifest WHERE name LIKE 'metric2156\\_trg%'");
         sql("DELETE FROM core.metric_definition WHERE name LIKE 'metric2156\\_trg%'");
         sql("DELETE FROM core.entity_identity WHERE entity_type = 'acmetrig2156'");
@@ -366,6 +367,7 @@ class MetricTriggersIT {
         builtOverAMutatingRun();
         Generation built = generation();
         assertThat(built.asOf()).isEqualTo(T1);
+        assertThat(published()).as("the build published once").isEqualTo(1);
 
         for (Instant endedAt : List.of(T2, T3)) { // alone, then in a series
             UUID unchanged = run("Completed", endedAt);
@@ -377,6 +379,7 @@ class MetricTriggersIT {
             assertThat(List.of(now.id(), now.points(), now.computedAt()))
                 .as("the same generation, not rebuilt").isEqualTo(List.of(built.id(), 1, built.computedAt()));
             assertThat(obligation()).as("no build is owed").isNull();
+            assertThat(published()).as("a moved date publishes nothing (#2210)").isEqualTo(1);
         }
     }
 
@@ -592,6 +595,13 @@ class MetricTriggersIT {
 
     /** A current generation, as the #2168 tests compare it. */
     private record Generation(long id, int points, Instant computedAt, Instant asOf, String watermark) {}
+
+    /** Tenant 1's {@code metric.published} events of the metric. */
+    private long published() {
+        return Jdbc.queryOne(adminDs, "MetricTriggersIT.published", "SELECT count(*) FROM core.event_outbox "
+            + "WHERE tenant_id = 1 AND event_type = 'metric.published' AND source = ?",
+            ps -> ps.setString(1, "metric:" + METRIC), rs -> rs.getLong(1)).orElseThrow();
+    }
 
     private Generation generation() {
         return Jdbc.queryOne(adminDs, "MetricTriggersIT.generation", "SELECT id, points, computed_at, as_of, "

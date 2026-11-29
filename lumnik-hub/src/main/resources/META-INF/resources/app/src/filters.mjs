@@ -2,7 +2,7 @@
 // composes the raw grammar string (`col=val`, `col~text`, `col>=v`…) from a column, an operator
 // the hub announced for it, and a value — it never validates a value and never reinterprets a
 // refusal. The grammar string is what crosses the API boundary, unchanged.
-const WORDS = { '=': '=', '~': 'contient', '>=': '≥', '<=': '≤', '>': '>', '<': '<' };
+export const WORDS = { '=': '=', '~': 'contient', '>=': '≥', '<=': '≤', '>': '>', '<': '<' };
 // Two-character operators first, so `amount>=10` is never read as `amount>` + `=10`.
 const OPS = Object.keys(WORDS).sort((a, b) => b.length - a.length);
 const INPUT_TYPES = { choice: 'select', text: 'text', number: 'number', date: 'date', datetime: 'datetime-local' };

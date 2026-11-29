@@ -22,49 +22,71 @@ import java.util.regex.Pattern;
  * A native Number is compared by value (a Double whose text is 2.0E-5 is a legitimate 0.00002);
  * only a STRING is held to the strict numeric text shape, as a dirty CSV cell must not match.
  * {@code =} on a native Number against a numeric operand is equal by value too.
+ *
+ * <p>One rule, two readings (#2211). {@link #verdict} is three-valued: a filter with a null on either side is
+ * unknown, so the conditions are false as soon as one filter is false, true when all are true, unknown otherwise; a
+ * Process watching a metric reads it, where an unknown keeps a group's last state instead of reading as an exit. A
+ * Process on landed rows reads {@link #matches}: only a true verdict matches, an unknown never does.
  */
 public final class ProcessRuleEvaluator {
+
+    /** What the conditions say of one row. */
+    public enum Verdict { TRUE, FALSE, UNKNOWN }
 
     private static final Pattern NUMERIC_TEXT = Pattern.compile(ViewFilter.NUMERIC_SHAPE);
 
     private ProcessRuleEvaluator() {}
 
     public static boolean matches(Map<String, Object> row, List<ViewFilter> conditions) {
+        return verdict(row, conditions) == Verdict.TRUE;
+    }
+
+    /**
+     * The conditions AND-ed in three-valued logic: one false filter is false, whatever the others are. A filter is
+     * unknown when a side is null, or when its value cannot be compared at all (NaN, dirty text under a number, text
+     * that is no date): the row says nothing about it either way.
+     */
+    public static Verdict verdict(Map<String, Object> row, List<ViewFilter> conditions) {
+        boolean unknown = false;
         for (ViewFilter f : conditions) {
             Object v = row.get(f.column());
-            if (v == null) return false;
-            boolean ok;
-            String other = f.operandColumn();
-            if (other != null) {
-                ok = againstColumn(v, row.get(other), f.op());
-            } else if ("~".equals(f.op())) {
-                ok = String.valueOf(v).toLowerCase(Locale.ROOT)
-                        .contains(f.value().toLowerCase(Locale.ROOT));
-            } else if ("=".equals(f.op())) {
-                ok = equalsValue(v, f);
-            } else {
-                ok = ordered(v, f);
-            }
-            if (!ok) return false;
+            Boolean holds = v == null || (f.operandColumn() != null && row.get(f.operandColumn()) == null) ? null
+                : satisfies(v, row, f);
+            if (holds == null) unknown = true;
+            else if (!holds) return Verdict.FALSE;
         }
-        return true;
+        return unknown ? Verdict.UNKNOWN : Verdict.TRUE;
+    }
+
+    /**
+     * A non-null value against one filter; an operand column's value is read from the same row. Null when the two
+     * cannot be compared.
+     */
+    private static Boolean satisfies(Object v, Map<String, Object> row, ViewFilter f) {
+        String other = f.operandColumn();
+        if (other != null) return againstColumn(v, row.get(other), f.op());
+        if ("~".equals(f.op()))
+            return String.valueOf(v).toLowerCase(Locale.ROOT).contains(f.value().toLowerCase(Locale.ROOT));
+        if ("=".equals(f.op())) return equalsValue(v, f);
+        return ordered(v, f);
     }
 
     /**
      * A column against another column of the same row (#1830). {@code =} on two texts is exact text. Any
      * other pair is read as numbers, else as instants, else (for {@code =} only) as text; a pair that is
-     * none of these never matches, and neither does a null on either side. The shapes of a number and of a date are disjoint, so the first
+     * none of these is incomparable (null), and so is a null on either side. The shapes of a number and of a date are disjoint, so the first
      * reading that fits the left cell is the one the apply-time kind check announced.
      */
-    private static boolean againstColumn(Object left, Object right, String op) {
-        if (right == null) return false;
+    private static Boolean againstColumn(Object left, Object right, String op) {
+        if (right == null) return null;
         // Two texts are equal as text: "01" is not "1", whatever they would read as. Ordering still reads them.
         if ("=".equals(op) && left instanceof CharSequence && right instanceof CharSequence)
             return left.toString().equals(right.toString());
         Integer cmp = compareCells(left, right);
         if (cmp != null) return holds(op, cmp);
-        return "=".equals(op) && !(left instanceof Number) && !(right instanceof Number)
-            && String.valueOf(left).equals(String.valueOf(right));
+        if ("=".equals(op) && !(left instanceof Number) && !(right instanceof Number))
+            return String.valueOf(left).equals(String.valueOf(right));
+        return null;
     }
 
     /** Two cells as numbers, else as instants; null when the pair is neither. */
@@ -77,12 +99,12 @@ public final class ProcessRuleEvaluator {
         return y == null ? null : x.compareTo(y);
     }
 
-    /** cmp(row, operand) applied to the operator; an incomparable row value never matches. */
-    private static boolean ordered(Object v, ViewFilter f) {
+    /** cmp(row, operand) applied to the operator; an incomparable row value is null. */
+    private static Boolean ordered(Object v, ViewFilter f) {
         if (f.operandType() == null) return false;   // not a valid ordering comparison → no match
         Integer cmp = f.operandType() == ViewFilter.OperandType.NUMERIC
             ? compareNumeric(v, f.value()) : compareTemporal(v, f.value());
-        return cmp != null && holds(f.op(), cmp);
+        return cmp == null ? null : holds(f.op(), cmp);
     }
 
     private static boolean holds(String op, int cmp) {
@@ -98,14 +120,15 @@ public final class ProcessRuleEvaluator {
 
     /** {@code =}: a native Number against a numeric operand is equal by VALUE (Double 5.0 = 5, BigDecimal
      *  5.00 = 5, 2.0E-5 = 0.00002); a DATE or timestamp column against a date is equal as an INSTANT, as
-     *  the view's SQL compares it (#1310); anything else is an exact text comparison, as before. */
-    private static boolean equalsValue(Object v, ViewFilter f) {
+     *  the view's SQL compares it (#1310); anything else is an exact text comparison, as before. NaN and
+     *  ±Infinity against a number are incomparable: null. */
+    private static Boolean equalsValue(Object v, ViewFilter f) {
         return switch (v) {
             case Timestamp t when f.temporalOperand() -> compareTemporal(t, f.value()) == 0;
             case java.sql.Date d when f.temporalOperand() -> compareTemporal(d, f.value()) == 0;
             case Number n when f.numericOperand() != null -> {
                 BigDecimal left = nativeNumber(n);
-                yield left != null && left.compareTo(f.numericOperand()) == 0;
+                yield left == null ? null : left.compareTo(f.numericOperand()) == 0;
             }
             default -> String.valueOf(v).equals(f.value());
         };

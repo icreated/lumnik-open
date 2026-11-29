@@ -187,9 +187,9 @@ func flattenRows(records []EntityRow) ([]string, [][]string) {
 	return cols, out
 }
 
-// stringifyJSON renders a scalar JSON value as a plain string: null → "",
+// StringifyJSON renders a scalar JSON value as a plain string: null → "",
 // strings unquoted, numbers/bools/nested kept as their compact JSON text.
-func stringifyJSON(raw json.RawMessage) string {
+func StringifyJSON(raw json.RawMessage) string {
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" {
 		return ""

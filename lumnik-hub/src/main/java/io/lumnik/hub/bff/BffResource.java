@@ -5,6 +5,7 @@ import io.lumnik.identity.tenant.TenantRepository;
 import io.lumnik.identity.user.User;
 import io.lumnik.identity.user.UserRepository;
 import io.lumnik.hub.edition.EditionMarker;
+import io.lumnik.hub.inbox.DecisionExplainer;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.view.MapTiles;
 import io.lumnik.common.security.RequiresPermission;
@@ -31,6 +32,7 @@ public class BffResource {
     @Inject ModuleManifestRegistry manifests;
     @Inject Instance<EditionMarker> editionMarker;
     @Inject MapTiles mapTiles;
+    @Inject DecisionExplainer explainer;
 
     @GET
     @Path("/me")
@@ -65,6 +67,7 @@ public class BffResource {
             moduleList,
             editionOf(editionMarker),
             manifests.offeredTabs(),
+            explainer.available(),
             mapTiles.background().orElse(null)
         );
     }

@@ -7,8 +7,8 @@ import "github.com/rivo/tview"
 // fetched and otherwise starts ONE fetch per key off the loop. When that lands, landed (the page's
 // onSelect) redraws the open panel.
 //
-// What it fetches is fixed for the hub's life (a hook binding, a connector type's schema), so an
-// answer is kept. A failure is kept too, said in the panel — retrying on every redraw would loop
+// What it fetches is fixed for the hub's life (a hook binding, a connector type's schema), or keyed
+// so that a change is a new key (a decision and its ack, #2222), so an answer is kept. A failure is kept too, said in the panel — retrying on every redraw would loop
 // against a hub that is down — until retryFailed (the page's refresh, r).
 //
 // Every method runs on the loop (get from SelectedDescribe, the store from background's follow-up),
@@ -48,6 +48,12 @@ func (l *lazyDetail) get(app *tview.Application, key string, fetch func() (strin
 		})
 	}
 	return e.text, e.done
+}
+
+// failed is whether key's answer is a failure: its text is the error, said in the panel.
+func (l *lazyDetail) failed(key string) bool {
+	e, ok := l.entries[key]
+	return ok && e.failed
 }
 
 // retryFailed forgets the failed fetches: the next look asks the hub again.

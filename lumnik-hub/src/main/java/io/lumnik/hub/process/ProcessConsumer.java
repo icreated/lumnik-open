@@ -50,7 +50,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
 
     static final String CONSUMER_NAME = "process";
     /** A dead letter of one Process: {@code process:<name>}. */
-    private static final String TARGET_PREFIX = "process:";
+    static final String TARGET_PREFIX = "process:";
     private static final Logger LOG = Logger.getLogger(ProcessConsumer.class);
 
     private static final String EMIT_SQL =
@@ -378,7 +378,8 @@ public class ProcessConsumer implements DeadLetterReplayer {
                         String fallbackKey, String dedupKey) {
         try {
             if (ProcessRuleEvaluator.matches(content, r.conds())) {
-                emit(sink, tenantId, r.process(), content, entity, decisionKey(r.process().emitKey(), content, fallbackKey), dedupKey);
+                emit(json, sink, tenantId, r.process(), content, entity, decisionKey(r.process().emitKey(), content, fallbackKey), dedupKey,
+                    null);
             }
         } catch (RuntimeException e) {
             // a statement that failed on the caller's own transaction aborted it: the page must fail with its real cause
@@ -433,12 +434,16 @@ public class ProcessConsumer implements DeadLetterReplayer {
      * @param entity the table, or the Entity's view, the decision is about
      * @param key the decision's key, whole (the outbox column keeps a bounded form of it)
      * @param dedupKey one value per decision: a replay of the same event cannot emit it twice
+     * @param evidence what a metric decision cites (#2213), null for a decision about a row
+     *
+     * <p>A Process on a metric writes its decisions here too (#2212), on its evaluation's connection.
      */
-    private void emit(DecisionSink sink, long tenantId, ProcessManifestStore.StoredProcess p,
-                      Map<String, Object> content, String entity, String key, String dedupKey) {
+    static void emit(ObjectMapper json, DecisionSink sink, long tenantId, ProcessManifestStore.StoredProcess p,
+                     Map<String, Object> content, String entity, String key, String dedupKey,
+                     Map<String, Object> evidence) {
         String payload;
         try {
-            payload = buildPayload(json, p.emitMessage(), p.emitFields(), p.name(), entity, key, content);
+            payload = buildPayload(json, p.emitMessage(), p.emitFields(), p.name(), entity, key, content, evidence);
         } catch (JsonProcessingException e) {
             throw new RuntimeException("ProcessConsumer.emit: payload build failed: " + e.getMessage(), e);
         }
@@ -456,9 +461,11 @@ public class ProcessConsumer implements DeadLetterReplayer {
     /** The decision event payload as valid JSON — Jackson-escaped so any message text is safe.
      *  {col} placeholders render from the row; the referenced columns ride along as `fields`
      *  (structured data for webhook consumers — n8n reads data, not text), and so do the declared
-     *  {@code extra} ones, which the sentence a human reads need not name (#1365). */
+     *  {@code extra} ones, which the sentence a human reads need not name (#1365). A metric decision's
+     *  {@code evidence} comes last (#2213); a row decision has none. */
     static String buildPayload(ObjectMapper json, String template, List<String> extra, String process,
-                               String entity, String entityKey, Map<String, Object> row)
+                               String entity, String entityKey, Map<String, Object> row,
+                               Map<String, Object> evidence)
             throws JsonProcessingException {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("message", MessageTemplate.render(template, row));
@@ -468,6 +475,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
         Set<String> refs = new LinkedHashSet<>(MessageTemplate.placeholders(template));
         refs.addAll(extra);
         if (!refs.isEmpty()) m.put("fields", MessageTemplate.fields(refs, row));
+        if (evidence != null) m.put("evidence", evidence);
         return json.writeValueAsString(m);
     }
 

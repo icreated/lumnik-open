@@ -4,6 +4,7 @@ import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
+import io.lumnik.hub.process.ProcessManifestStore.Watching;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -153,7 +155,9 @@ class ProcessScopeBindingUnitTest {
 
     private static ProcessManifestStore storeWith(ProcessManifestStore.StoredProcess... rows) {
         return new ProcessManifestStore() {
-            @Override public List<StoredProcess> listByTenant(long tenantId) { return List.of(rows); }
+            @Override public List<Watching> listWatching(long tenantId) {
+                return List.of(rows).stream().map(p -> new Watching(UUID.randomUUID(), p)).toList();
+            }
             @Override public Optional<String> findScope(long tenantId, String name) {
                 return List.of(rows).stream().filter(p -> p.name().equals(name))
                     .map(StoredProcess::scope).findFirst();
@@ -166,7 +170,7 @@ class ProcessScopeBindingUnitTest {
 
     private static ProcessManifestStore.StoredProcess row(String name, String scope) {
         return new ProcessManifestStore.StoredProcess(
-            name, scope, "connector.t_x", List.of("a=b"), "decision.x", "msg", List.of(), null, true);
+            name, scope, "connector.t_x", List.of("a=b"), "decision.x", "msg", List.of(), null, true, null);
     }
 
     @Test

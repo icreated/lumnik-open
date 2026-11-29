@@ -15,6 +15,7 @@
 import { html } from './html.mjs';
 import { Fiches } from './components/fiches.mjs';
 import { Inbox } from './components/inbox.mjs';
+import { listInbox, openCount } from './inbox.mjs';
 import { Chat } from './components/chat.mjs';
 import { Search } from './components/search.mjs';
 import { probeSearch } from './search.mjs';
@@ -26,7 +27,8 @@ import { probeMetrics } from './metrics.mjs';
 // that throws keeps it (a failed read proves nothing about absence).
 //
 // ctx, built by the shell on every render: api, views, scope, can(id), openTab(id), setCount(text),
-// setBadge(id, n), chatLog, setChatLog, mapBackground (#2057: the operator's tile server or null). A boot(ctx) gets the quiet subset the shell has at start-up:
+// setBadge(id, n), chatLog, setChatLog, mapBackground (#2057: the operator's tile server or null), explains (#2223: a
+// model on the hub to explain a decision). A boot(ctx) gets the quiet subset the shell has at start-up:
 // api, views, scope, can(id) and setBadge.
 export const TABS = [
   {
@@ -35,11 +37,12 @@ export const TABS = [
   },
   {
     id: 'inbox', label: 'Décisions', icon: '⚡',
-    screen: (ctx) => html`<${Inbox} api=${ctx.api} onBadge=${(n) => ctx.setBadge('inbox', n)} />`,
+    screen: (ctx) => html`<${Inbox} api=${ctx.api} scope=${ctx.scope} onBadge=${(n) => ctx.setBadge('inbox', n)}
+      explains=${ctx.explains} />`,
     // C3: the badge shows what waits from the first frame, without visiting the tab. Quiet: a
     // failure leaves the badge as it was.
-    boot: (ctx) => ctx.api.json('/api/inbox?limit=50&all=true', { method: 'GET' })
-      .then((entries) => ctx.setBadge('inbox', entries.filter((e) => !e.acked).length))
+    boot: (ctx) => listInbox(ctx.api, ctx.scope)
+      .then((entries) => ctx.setBadge('inbox', openCount(entries)))
       .catch(() => {}),
   },
   {

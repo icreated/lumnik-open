@@ -12,35 +12,42 @@ import { Refusal } from './refusal.mjs';
 // pinned .panel instead (design doc matrix F). `wide` is decided once in fiches.mjs via
 // matchMedia so only one of the two ever mounts — a sheet AND a panel rendering the same content
 // twice would be a silent duplicate for focus/screen readers, not just a visual redundancy.
-export function Detail({ data, onClose, wide }) {
+// `body` draws a ready payload: a record's fields by default, a decision's lines from the Décisions tab (#2222).
+export function Detail({ data, onClose, wide, body = recordBody }) {
+  return html`<${Sheet} wide=${wide} onClose=${onClose}>${renderBody(data, body)}<//>`;
+}
+
+/** The sheet on a phone, the pinned panel on a wide screen. */
+function Sheet({ wide, onClose, children }) {
   useEffect(() => {
     if (wide) return; // the panel has no veil/transition dance to drive
     document.body.classList.add('sheet-open');
     return () => document.body.classList.remove('sheet-open');
   }, [wide]);
 
-  const body = renderBody(data);
-
   if (wide) {
     return html`
       <div class="panel">
         <button class="panel-close" onClick=${onClose} aria-label="Fermer">✕</button>
-        ${body}
+        ${children}
       </div>
     `;
   }
   return html`
     <${Fragment}>
       <div id="veil" onClick=${onClose}></div>
-      <div id="sheet"><div class="grab"></div><div id="sheet-body">${body}</div></div>
+      <div id="sheet"><div class="grab"></div><div id="sheet-body">${children}</div></div>
     <//>
   `;
 }
 
-function renderBody(data) {
+function renderBody(data, body) {
   if (data.status === 'loading') return html`<p>…</p>`;
   if (data.status === 'error') return html`<${Refusal} kind=${data.kind} message=${data.message} />`;
-  const d = data.payload;
+  return body(data.payload);
+}
+
+function recordBody(d) {
   return html`
     <${Fragment}>
       <h2>${d.title || ''}</h2>

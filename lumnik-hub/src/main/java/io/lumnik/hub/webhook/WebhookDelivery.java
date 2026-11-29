@@ -1,12 +1,9 @@
 package io.lumnik.hub.webhook;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
-import org.hibernate.annotations.Mutability;
-import io.lumnik.hub.connector.persistence.converters.ImmutableJsonNodePlan;
 import io.lumnik.hub.sql.PgText;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -36,10 +33,13 @@ public class WebhookDelivery {
     @Column(name = "event_type", nullable = false, length = 120)
     private String eventType;
 
+    /**
+     * The event as PostgreSQL keeps it, its text: every delivery of it — the first, a retry, a replay — sends these
+     * bytes, so a number reaches the receiver digit for digit, never through a double (#2213, spec §11).
+     */
     @JdbcTypeCode(SqlTypes.JSON)
-    @Mutability(ImmutableJsonNodePlan.class)
     @Column(name = "payload", nullable = false, columnDefinition = "jsonb")
-    private JsonNode payload;
+    private String payload;
 
     @Column(name = "http_status")
     private Integer httpStatus;

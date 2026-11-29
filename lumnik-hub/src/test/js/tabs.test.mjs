@@ -95,14 +95,14 @@ test('a failing boot never stops the others or the app', async () => {
   assert.deepEqual(calls, ['b']);
 });
 
-test('the inbox boot counts what has not been acked, and only that', async () => {
+test("the inbox boot counts what has not been acked in the app's scope, and only that", async () => {
   const inbox = TABS.find((t) => t.id === 'inbox');
   const badges = [];
   const api = { json: async (url) => {
-    assert.equal(url, '/api/inbox?limit=50&all=true');
+    assert.equal(url, '/api/inbox?limit=50&all=true&scope=veille-a'); // #2220: the app's decisions, not every scope held
     return [{ acked: false }, { acked: true }, { acked: false }];
   } };
-  await inbox.boot({ api, setBadge: (id, n) => badges.push([id, n]) });
+  await inbox.boot({ api, scope: 'veille-a', setBadge: (id, n) => badges.push([id, n]) });
   assert.deepEqual(badges, [['inbox', 2]]);
 });
 

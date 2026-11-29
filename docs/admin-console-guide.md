@@ -140,6 +140,7 @@ connector.run.completed
 connector.run.partial
 connector.run.cancelled
 connector.run.failed
+metric.published
 platform.secret.created
 platform.secret.updated
 platform.secret.scoped

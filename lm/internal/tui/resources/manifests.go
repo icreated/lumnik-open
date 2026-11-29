@@ -267,7 +267,7 @@ func (p *Manifests) SelectedYank() (string, bool) {
 // losing it (#1139).
 func ProcessesSource(c *client.Client) ManifestSource {
 	return ManifestSource{
-		Title: "processes", Kind: "Process", Columns: []string{"table", "emit"},
+		Title: "processes", Kind: "Process", Columns: []string{"on", "emit", "state"},
 		List: func() ([]ManifestRow, error) {
 			ps, err := c.ProcessList()
 			if err != nil {
@@ -276,7 +276,7 @@ func ProcessesSource(c *client.Client) ManifestSource {
 			rows := make([]ManifestRow, len(ps))
 			for i, pr := range ps {
 				on := pr.Enabled
-				rows[i] = ManifestRow{Name: pr.Name, Cells: []string{pr.Table, pr.Emit}, Enabled: &on}
+				rows[i] = ManifestRow{Name: pr.Name, Cells: []string{pr.On(), pr.Emit, pr.StateText()}, Enabled: &on}
 			}
 			return rows, nil
 		},

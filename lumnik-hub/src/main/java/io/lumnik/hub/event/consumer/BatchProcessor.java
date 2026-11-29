@@ -16,4 +16,13 @@ import java.util.function.Consumer;
 public interface BatchProcessor extends Consumer<EventOutboxRow> {
 
     default void afterCommit() {}
+
+    /**
+     * Whether {@link #accept} has anything to do with {@code row}: a row it does not want is passed by the cursor
+     * without the transaction of its own every accepted event gets. Every row, unless a consumer reads only a few kinds
+     * of event among the many (#2212).
+     */
+    default boolean wants(EventOutboxRow row) {
+        return true;
+    }
 }

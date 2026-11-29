@@ -13,6 +13,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.EntityViewCompiler.ConnectionWork;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.view.ColumnKind;
@@ -373,7 +374,8 @@ public class MetricViewCompiler {
             });
         // gone or moved meanwhile: the drop rolls back with the attempt, and the next one reads the row again
         if (deleted == 0) throw new MovedWhileWaiting();
-        // its generations and obligations went with the row (V104's foreign keys)
+        // its generations and obligations went with the row (V104's foreign keys); its watchers have nothing to read
+        ProcessWatchStore.recheckWatchersOf(c, name);
         return new MetricDelete.Deleted(scope);
     }
 

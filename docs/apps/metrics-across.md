@@ -155,9 +155,6 @@ The demo's products, in that order:
 - Products with the same value travel together. They share one `abc_class_before`: the value before
   all of them. So they land in one class, even when together they cross a bound.
 
-This is not SQL's `ntile()`, which splits equal values by row order. It is not necessarily a
-statistics package's convention either.
-
 ## Quarters by number: `quantile`
 
 `pareto` cuts by value: which products carry the first 80 % of the value. `quantile` cuts by
@@ -557,10 +554,10 @@ Three answers are not cited:
 - **A count by class.** `SELECT abc_class, count(*) … GROUP BY abc_class` counts the metric's
   rows. A count of the metric's rows is never one of its figures. `abc_class_count` holds the
   number of products per class: read it.
-- **A value computed under a name of its own.** `SELECT sum(order_value) AS total … WHERE abc_class
-  IS NULL` returns 0 EUR, and `abc_class_unclassified` is 0 on every row. A computed value is cited
-  only when a measure holds it, never an `across` column: a class size, a population or a rank
-  holds the same number on many rows by chance. The same columns read as they are stay cited.
+- **A value the chat computed.** `SELECT sum(order_value) AS total … WHERE abc_class IS NULL`
+  returns 0 EUR. No column of the metric holds that total, so nothing is cited, even when a class
+  size or a rank happens to be the same number. For a figure of the metric, ask for the column
+  that holds it.
 
 ## The matrix
 

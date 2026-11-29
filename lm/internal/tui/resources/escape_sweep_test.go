@@ -298,7 +298,17 @@ func TestRunsDescribeBodyEscapes(t *testing.T) {
 }
 
 func TestInboxDescribeBodyEscapes(t *testing.T) {
-	i := &Inbox{table: tview.NewTable(), items: []client.InboxEntry{
+	// the pane shows the decision as the hub details it (#2222): every hostile value, the row's and the detail's
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body, _ := json.Marshal(map[string]any{"id": 1, "occurredAt": evil, "process": evil, "message": evil, "entityKey": evil,
+			"evidence": map[string]any{"subject": map[string]any{evil: evil}, "metric": map[string]any{"title": evil, "generation": 1}},
+			"reading": map[string]any{"endsWhen": "any", "conditions": []any{map[string]any{"column": evil, "operator": ">",
+				"value": evil, "unit": evil, "definition": evil, "operand": map[string]any{"kind": "text", "value": evil},
+				"endOperator": "<="}}}})
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	i := &Inbox{table: tview.NewTable(), client: client.New(config.Context{Server: srv.URL}), items: []client.InboxEntry{
 		{ID: 1, OccurredAt: evil, Type: evil, Process: evil,
 			Message: evil, Entity: evil, EntityKey: evil}}}
 	i.render()

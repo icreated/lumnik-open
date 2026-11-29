@@ -126,7 +126,8 @@ that carried it again), `^D` discards it.
 Four pages answer "what needs me":
 
 - **`:inbox`** — the decisions your processes and workflows raised. `a` acks the selected one; it
-  leaves the list. `A` shows the acked ones too:
+  leaves the list. `A` shows the acked ones too. `d` shows the selected decision as `lm inbox get`
+  does:
 
   ```
    lumnik 2026 · lm @ selfhost (localhost:18080) · :inbox · scope: system · 00:34:00  [LIVE✓]

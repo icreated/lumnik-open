@@ -78,6 +78,9 @@ class AdminDatasourceTenantGuardTest {
           + "statement after the claim names the row's tenant"),
       e("LookupFanOut:delete:core.process_fanout",
           "the purge of finished fan-out rows is by age, across tenants; a finished row is read by no one"),
+      e("MetricProcessConsumer:select:core.process_manifest,core.process_watch",
+          "the recheck sweep (#2212) takes the open obligations of ANY tenant; every statement after it names the "
+          + "watch's tenant"),
       e("AuditDispatcher:select:core.audit_outbox",  "drains every tenant's audit outbox"),
       e("AuditDispatcher:update:core.audit_outbox",  "marks the row that same sweep just drained, by id"),
       e("AuditRetentionPurger:delete:core.audit_event", "operator-wide retention purge, all tenants"),

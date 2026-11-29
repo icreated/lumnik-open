@@ -70,8 +70,9 @@ public class ConnectorRunDispatcher {
         "UPDATE connector.connector_run SET status = 'Running', started_at = ?, "
       + "cursor_before = (SELECT cursor_value FROM connector.connector_cursor WHERE endpoint_id = ? AND tenant_id = ?), "
       + "resolution_fence_at = clock_timestamp(), "
-      // The tenant's processes as the run starts under them (#1351).
-      + "process_set = (SELECT " + ProcessManifestStore.FINGERPRINT + " FROM core.process_manifest WHERE tenant_id = ?) "
+      // The tenant's processes as the run starts under them (#1351); one on a metric reads no run's rows (#2212).
+      + "process_set = (SELECT " + ProcessManifestStore.FINGERPRINT + " FROM core.process_manifest WHERE tenant_id = ? "
+      + "AND " + ProcessManifestStore.ROW_PROCESSES + ") "
       + "WHERE id = ? AND tenant_id = ? AND status = 'Queued'";
 
     private static final String END =

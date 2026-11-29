@@ -5,13 +5,14 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /** How the ask pipeline reads the words of a question: accents and case folded, typographic apostrophes straightened. */
-final class QuestionWords {
+public final class QuestionWords {
 
     private static final Pattern MARKS = Pattern.compile("\\p{M}+");
 
     private QuestionWords() {}
 
-    static String fold(String question) {
+    /** Accents and case folded, apostrophes straightened: how the Ask, and a decision's explanation (#2223), read words. */
+    public static String fold(String question) {
         return MARKS.matcher(Normalizer.normalize(question, Normalizer.Form.NFD)).replaceAll("")
             .toLowerCase(Locale.ROOT).replace('’', '\'');
     }

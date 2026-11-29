@@ -21,7 +21,7 @@ class ProcessPayloadTest {
     void buildsValidJsonForAMessageWithSpecialCharacters() throws Exception {
         // a backslash, a newline, and a quote — all of which break naive quote-only escaping
         String msg = "Route to warehouse\nPriority: \"high\" \\ urgent";
-        String payload = ProcessConsumer.buildPayload(json, msg, List.of(), "gold-arrive", "connector.t_x", "hash-1", Map.of());
+        String payload = ProcessConsumer.buildPayload(json, msg, List.of(), "gold-arrive", "connector.t_x", "hash-1", Map.of(), null);
 
         JsonNode n = json.readTree(payload); // must not throw — proves valid JSON
         assertThat(n.get("message").asText()).isEqualTo(msg);   // round-trips intact
@@ -49,7 +49,7 @@ class ProcessPayloadTest {
 
     @Test
     void toleratesANullEntity() throws Exception {
-        String payload = ProcessConsumer.buildPayload(json, "msg", List.of(), "proc", null, "h", Map.of());
+        String payload = ProcessConsumer.buildPayload(json, "msg", List.of(), "proc", null, "h", Map.of(), null);
         assertThat(json.readTree(payload).get("entity").isNull()).isTrue();  // JSON null, not the text "null"
     }
 
@@ -60,7 +60,7 @@ class ProcessPayloadTest {
         row.put("ville", "Lyon");
         row.put("email", "claire@x.fr");   // NOT referenced — must not leak into fields
         String payload = ProcessConsumer.buildPayload(json,
-            "Nouveau client {cname} à {ville}", List.of(), "lyon", "connector.t_cust_csv", "h9", row);
+            "Nouveau client {cname} à {ville}", List.of(), "lyon", "connector.t_cust_csv", "h9", row, null);
 
         JsonNode n = json.readTree(payload);
         assertThat(n.get("message").asText()).isEqualTo("Nouveau client Claire Martin à Lyon");
@@ -75,7 +75,7 @@ class ProcessPayloadTest {
         Map<String, Object> row = new HashMap<>();
         row.put("cname", null);
         String payload = ProcessConsumer.buildPayload(json,
-            "Client {cname}!", List.of(), "p", "e", "k", row);
+            "Client {cname}!", List.of(), "p", "e", "k", row, null);
 
         JsonNode n = json.readTree(payload);
         assertThat(n.get("message").asText()).isEqualTo("Client !");
@@ -89,7 +89,7 @@ class ProcessPayloadTest {
         row.put("supplier_id", "SUP-0042");
         row.put("iban", "FR7630006000011234567890189");
         String payload = ProcessConsumer.buildPayload(json, "Bank account observed for {supplier_id}",
-            List.of("iban", "supplier_id"), "p", "e", "k", row);
+            List.of("iban", "supplier_id"), "p", "e", "k", row, null);
 
         JsonNode n = json.readTree(payload);
         assertThat(n.get("message").asText()).isEqualTo("Bank account observed for SUP-0042");
@@ -97,12 +97,29 @@ class ProcessPayloadTest {
         assertThat(n.get("fields").size()).isEqualTo(2);   // supplier_id once
     }
 
+    /** #2213: a Process on rows writes the payload it always did — evidence is a metric decision's. */
+    @Test
+    void a_row_decision_carries_no_evidence() throws Exception {
+        String payload = ProcessConsumer.buildPayload(json, "msg", List.of(), "p", "e", "k", Map.of(), null);
+        assertThat(json.readTree(payload).has("evidence")).isFalse();
+    }
+
+    /** #2213: a metric decision's evidence rides whole, after what the payload always carried. */
+    @Test
+    void the_evidence_is_the_last_key() throws Exception {
+        String payload = ProcessConsumer.buildPayload(json, "msg", List.of(), "p", "e", "k", Map.of(),
+            Map.of("k", "v"));
+        JsonNode n = json.readTree(payload);
+        assertThat(n.fieldNames()).toIterable().last().isEqualTo("evidence");
+        assertThat(n.get("evidence")).isEqualTo(json.readTree("{\"k\":\"v\"}"));
+    }
+
     /** #1314: a timestamp field is its UTC instant, microseconds kept — the text the message shows. */
     @Test
     void aTimestampFieldIsItsInstant_asInTheMessage() throws Exception {
         Map<String, Object> row = new HashMap<>();
         row.put("due", Timestamp.from(Instant.parse("2026-07-01T00:00:00.000500Z")));
-        String payload = ProcessConsumer.buildPayload(json, "Due {due}", List.of(), "p", "e", "k", row);
+        String payload = ProcessConsumer.buildPayload(json, "Due {due}", List.of(), "p", "e", "k", row, null);
 
         JsonNode n = json.readTree(payload);
         assertThat(n.get("message").asText()).isEqualTo("Due 2026-07-01T00:00:00.000500Z");

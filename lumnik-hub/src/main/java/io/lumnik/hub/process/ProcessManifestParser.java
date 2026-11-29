@@ -17,6 +17,8 @@ import java.util.Set;
 public class ProcessManifestParser {
 
     private static final String TRIGGER = "data.row.changed";
+    /** A materialised metric published a new result (#2212). */
+    private static final String METRIC_TRIGGER = "metric.published";
 
     // The closed inventory (C3). Kept beside parse() on purpose: a field added there without a key
     // added here is the drift that would make this check cry wolf, and the tests pin both halves.
@@ -28,7 +30,7 @@ public class ProcessManifestParser {
     private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, "spec");
     private static final Set<String> METADATA_KEYS = Set.of("name");
     private static final Set<String> SPEC_KEYS = Set.of("scope", "on", "when", "emit");
-    private static final Set<String> ON_KEYS = Set.of("event", "table");
+    private static final Set<String> ON_KEYS = Set.of("event", "table", "metric");
     private static final Set<String> EMIT_KEYS = Set.of("type", "message", "fields", "key");
 
     private static final ManifestSurface SURFACE = ManifestSurface.builder()
@@ -94,12 +96,28 @@ public class ProcessManifestParser {
         String scope = ManifestKeys.scopeTag(ManifestKeys.requiredText(spec, "scope", "spec.scope"));
         JsonNode on = spec.path("on");
         String onEvent = ManifestKeys.text(on, "event");
-        if (!TRIGGER.equals(onEvent))
-            throw new IllegalArgumentException(
-                "spec.on.event must be '" + TRIGGER + "' (the only v1 trigger), got: " + onEvent);
         String onTable = ManifestKeys.text(on, "table");
-        if (Text.blank(onTable))
-            throw new IllegalArgumentException("spec.on.table is required (the raw table whose rows trigger)");
+        String onMetric = ManifestKeys.text(on, "metric");
+        // the when (the event) stays apart from the what: a table for a row event, a metric for a publication
+        switch (onEvent) {
+            case TRIGGER -> {
+                if (onMetric != null)
+                    throw new IllegalArgumentException("spec.on.metric is for " + METRIC_TRIGGER + "; with " + TRIGGER
+                        + " the Process names spec.on.table");
+                if (Text.blank(onTable))
+                    throw new IllegalArgumentException("spec.on.table is required (the raw table whose rows trigger)");
+            }
+            case METRIC_TRIGGER -> {
+                if (Text.blank(onMetric))
+                    throw new IllegalArgumentException("spec.on.metric is required with " + METRIC_TRIGGER
+                        + " (the materialised metric whose publications trigger)");
+                if (onTable != null)
+                    throw new IllegalArgumentException("spec.on.table is for " + TRIGGER + "; with " + METRIC_TRIGGER
+                        + " the Process names spec.on.metric");
+            }
+            case null, default -> throw new IllegalArgumentException(
+                "spec.on.event must be '" + TRIGGER + "' or '" + METRIC_TRIGGER + "', got: " + onEvent);
+        }
         List<String> when = new ArrayList<>();
         for (JsonNode w : spec.path("when")) when.add(w.asText());
         if (when.isEmpty())
@@ -110,8 +128,12 @@ public class ProcessManifestParser {
             throw new IllegalArgumentException(
                 "spec.emit.type is required and must start with 'decision.' — the governed taxonomy");
         String emitMessage = ManifestKeys.requiredText(emit, "message", "spec.emit.message");
+        String emitKey = emitKey(emit.path("key"));
+        if (onMetric != null && emitKey != null)
+            throw new IllegalArgumentException(
+                "spec.emit.key is refused with spec.on.metric: the decision's subject is the metric's group");
         return new ProcessManifest(name, scope, onEvent, onTable, when, emitType, emitMessage,
-            ManifestKeys.columnNames(emit.path("fields"), "spec.emit.fields"), emitKey(emit.path("key")));
+            ManifestKeys.columnNames(emit.path("fields"), "spec.emit.fields"), emitKey, onMetric);
     }
 
     /** The decision's key column: absent or null is the row hash; anything else must be a column name. */

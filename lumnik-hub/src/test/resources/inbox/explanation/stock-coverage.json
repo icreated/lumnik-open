@@ -1,0 +1,47 @@
+{
+  "id": 34734,
+  "message": "A-1002 (Roulement 6204) à Lyon: 8 jours de stock, 240 unités pour 30 par jour",
+  "evidence": {
+    "scope": "reappro-rg1129",
+    "margin": {
+      "value": 8.0,
+      "column": "couverture",
+      "operator": "<",
+      "threshold": 15,
+      "distance_inside": 7.0
+    },
+    "metric": {
+      "by": [
+        "entrepot",
+        "article",
+        "libelle"
+      ],
+      "name": "scenario_reappro_couverture_rg1129",
+      "as_of": "2026-11-29T15:44:02.061932Z",
+      "title": "Couverture de stock par article (suivie)",
+      "generation": 12,
+      "computed_at": "2026-11-29T15:44:05.008676Z",
+      "definition_version": 1
+    },
+    "values": [
+      {
+        "unit": "j",
+        "value": 8.0,
+        "column": "couverture",
+        "definition": "formula(round(stock / conso, 1)), by entrepot, article, libelle"
+      }
+    ],
+    "subject": {
+      "article": "A-1002",
+      "libelle": "Roulement 6204",
+      "entrepot": "Lyon"
+    },
+    "disputed": 0,
+    "condition": [
+      "couverture < 15"
+    ],
+    "entered_since": {
+      "last_outside_generation": 11
+    }
+  }
+}

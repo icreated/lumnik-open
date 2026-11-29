@@ -138,6 +138,42 @@ class InboxResourceIT {
             .body("[0].message", is(""));            // fallback: empty, never a 500
     }
 
+    /** #2213: a decision opened by a metric shows what it cites, whole, numbers as written. */
+    @Test
+    void aMetricDecisionCarriesItsEvidence() {
+        insertEvent(5100, "decision.watched", "process:watched", "{\"message\": \"m\", \"process\": \"watched\", "
+            + "\"evidence\": {\"metric\": {\"generation\": 417}, \"margin\": {\"distance_inside\": 590.00}}}");
+        String raw = given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0].type", is("decision.watched"))
+            .body("[0].evidence.metric.generation", is(417))
+            .extract().asString();
+        Assertions.assertThat(raw).as("a number as the decision wrote it, never re-read as a double")
+            .contains("590.00").doesNotContain("590.0,").doesNotContain("590.0}");
+    }
+
+    /** #2213: a decision about a row has no evidence, and its entry shows none — not even a null. */
+    @Test
+    void aRowDecisionHasNoEvidence() {
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0].type", is("decision.gold-client-arrive"))
+            .body("[0]", not(hasKey("evidence")));
+    }
+
+    /** #2213: a hand-written decision whose evidence is no object lists without it, never a 500. */
+    @Test
+    void aNonObjectEvidenceIsLeftOut() {
+        insertEvent(5100, "decision.odd", "process:odd", "{\"message\": \"m\", \"evidence\": \"x\"}");
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0].type", is("decision.odd"))
+            .body("[0]", not(hasKey("evidence")));
+    }
+
     @Test
     void objectValuedPayloadFieldsDoNotEraseTheFallback() {
         // process/message present but NON-scalar (object / array): must degrade to the
@@ -160,10 +196,14 @@ class InboxResourceIT {
     }
 
     private long newestDecisionId() {
+        return newestDecisionId(5100);
+    }
+
+    private long newestDecisionId(long tenant) {
         try (Connection c = adminDs.getConnection();
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(
-                 "SELECT id FROM core.event_outbox WHERE tenant_id = 5100 "
+                 "SELECT id FROM core.event_outbox WHERE tenant_id = " + tenant + " "
                + "AND event_type LIKE 'decision.%' ORDER BY id DESC LIMIT 1")) {
             rs.next();
             return rs.getLong(1);
@@ -178,6 +218,88 @@ class InboxResourceIT {
             ps.setString(1, String.valueOf(decisionId));
             try (ResultSet rs = ps.executeQuery()) { rs.next(); return rs.getLong(1); }
         } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    /** #2222: one decision by id, with the reading of its condition — both carrying the evidence's digits. */
+    @Test
+    void aDecisionIsReadWithItsReading() {
+        insertEvent(5100, "decision.watched", "process:watched", "{\"message\": \"m\", \"evidence\": "
+            + "{\"condition\": [\"order_value > 4500\"], \"values\": [{\"column\": \"order_value\", \"value\": 5090.00, "
+            + "\"unit\": \"EUR\", \"definition\": \"sum(amount), by code\"}], \"margin\": {\"distance_inside\": 590.00}}}");
+        long id = newestDecisionId();
+        String raw = given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + id)
+        .then().statusCode(200)
+            .body("id", is((int) id))
+            .body("type", is("decision.watched"))
+            .body("process", is("watched"))
+            .body("acked", is(false))
+            .body("reading.match", is("all"))
+            .body("reading.conditions[0].endOperator", is("<="))
+            .body("reading.conditions[0].operand.value", is("4500"))
+            .extract().asString();
+        Assertions.assertThat(raw).as("the reading and the evidence keep the digits the decision wrote")
+            .contains("\"value\":5090.00").contains("590.00");
+    }
+
+    /**
+     * #2225: the outbox's jsonb sorts an object's keys by length but keeps an array in order — so the group's order
+     * travels as metric.by, and a client reorders the subject by it.
+     */
+    @Test
+    void theGroupOrderSurvivesJsonb() {
+        insertEvent(5100, "decision.watched", "process:watched", "{\"message\": \"m\", \"evidence\": "
+            + "{\"metric\": {\"by\": [\"entrepot\", \"article\", \"libelle\"]}, "
+            + "\"subject\": {\"entrepot\": \"Lyon\", \"article\": \"A-1002\", \"libelle\": \"x\"}}}");
+        String raw = given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + newestDecisionId())
+        .then().statusCode(200)
+            .extract().asString();
+        Assertions.assertThat(raw).as("by kept in order")
+            .containsPattern("\"by\":\\s*\\[\"entrepot\",\\s*\"article\",\\s*\"libelle\"\\]");
+        Assertions.assertThat(raw).as("subject sorted by jsonb: the order the clients must not trust")
+            .containsPattern("\"subject\":\\s*\\{\"article\"");
+    }
+
+    @Test
+    void aDecisionWithoutEvidenceHasNoReading() {
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + newestDecisionId())
+        .then().statusCode(200)
+            .body("message", is("Nouveau client GOLD"))
+            .body("$", not(hasKey("reading")))
+            .body("$", not(hasKey("evidence")));
+    }
+
+    @Test
+    void aMalformedEvidenceIsServedWithoutReading() {
+        insertEvent(5100, "decision.watched", "process:watched", "{\"message\": \"m\", \"evidence\": {\"condition\": [\"nope\"]}}");
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + newestDecisionId())
+        .then().statusCode(200)
+            .body("evidence.condition[0]", is("nope"))
+            .body("$", not(hasKey("reading")));
+    }
+
+    @Test
+    void anotherTenantsDecisionIs404() {
+        long foreign = newestDecisionId(5101);
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + foreign)
+        .then().statusCode(404).body("error", is("no decision " + foreign + " in your inbox"));
+    }
+
+    @Test
+    void aNonNumericIdIs404() {
+        given().header("X-Tenant-Id", "5100").when().get("/api/inbox/abc").then().statusCode(404);
+    }
+
+    @Test
+    void anUnknownIdIs404() {
+        long unknown = newestDecisionId() + 1_000_000;
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + unknown)
+        .then().statusCode(404).body("error", is("no decision " + unknown + " in your inbox"));
     }
 
     @Test

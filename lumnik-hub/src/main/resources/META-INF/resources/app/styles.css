@@ -127,16 +127,23 @@ body.sheet-open #sheet { transform: translateY(0); }
   padding: 13px 15px; margin-bottom: 10px;
 }
 .decision.done { opacity: .5; }
+.decision .open { cursor: pointer; }   /* opens the decision's detail (#2222) */
 .decision .msg { font-size: 15.5px; font-weight: 550; }
 .decision .sub { color: var(--dim); font-size: 12.5px; margin-top: 3px; }
 .decision .row { display: flex; align-items: center; gap: 10px; margin-top: 9px; }
-.ack-btn {
+.ack-btn, .explain-btn {
   background: transparent; border: 1px solid var(--ok); color: var(--ok);
   border-radius: 10px; font-size: 14px; font-weight: 600; padding: 7px 16px; cursor: pointer;
 }
 .ack-btn:active { background: rgba(111,211,154,.12); }
-.ack-btn:disabled { opacity: .5; cursor: default; }
+.ack-btn:disabled, .explain-btn:disabled { opacity: .5; cursor: default; }
 .treated { color: var(--ok); font-size: 13px; }
+/* #2223: the model's sentence, beside the detail and marked as the model's */
+.explanation { margin: 12px 0 4px; }
+.explanation .by { color: var(--dim); font-size: 12.5px; margin-bottom: 4px; }
+.explanation p { margin: 0 0 8px; font-size: 15px; line-height: 1.45; }
+.explanation .note { color: var(--dim); font-size: 13.5px; }
+.explain-btn { border-color: var(--edge); color: var(--ink); }
 /* ---- chat ---- */
 /* Matrix-F width fix: the thread stays a centered column even where `main` goes unbounded
    (≥640px, widened above for the B4 data table) — the chat root owns its own cap. */

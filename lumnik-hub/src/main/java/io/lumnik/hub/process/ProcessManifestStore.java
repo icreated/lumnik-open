@@ -9,9 +9,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.sql.Connection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /** Persists kind:Process manifests (per-tenant; RLS on the app DS, tenant bound here on admin). */
 @ApplicationScoped
@@ -25,9 +27,32 @@ public class ProcessManifestStore {
 
     private final ProcessManifestParser parser = new ProcessManifestParser();
 
+    /** Exactly one of {@code onTable} and {@code onMetric} (#2212) is set. */
     public record StoredProcess(String name, String scope, String onTable, List<String> when,
                                 String emitType, String emitMessage, List<String> emitFields, String emitKey,
-                                boolean enabled) {}
+                                boolean enabled, String onMetric) {}
+
+    /** A stored Process with its id: what a metric watch is keyed by (V108). */
+    public record Watching(UUID id, StoredProcess process) {}
+
+    /** A Process on a metric, as its row names it, before its manifest is read (#2212). */
+    public record MetricTarget(UUID id, String name) {}
+
+    /**
+     * The Processes that read landed rows: a Process on a metric reads no run's rows, so it is no part of what a run
+     * reports as evaluated (#1351, #2212).
+     */
+    public static final String ROW_PROCESSES = "on_metric IS NULL";
+
+    private static final String UPSERT_SQL = "INSERT INTO core.process_manifest "
+        + "(tenant_id, name, yaml_text, scope, on_table, on_metric, emit_type) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        + "ON CONFLICT (tenant_id, name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
+        + "scope = EXCLUDED.scope, on_table = EXCLUDED.on_table, on_metric = EXCLUDED.on_metric, "
+        + "emit_type = EXCLUDED.emit_type, "
+        + "updated_at = NOW(), revision = nextval('core.process_manifest_revision_seq') "
+        // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
+        // table name, `excluded` being the row we proposed.
+        + "WHERE (?::text[] IS NULL OR core.process_manifest.scope = ANY (?::text[]))";
 
     /**
      * Upsert this process, refusing to overwrite a name the caller's grants do not reach.
@@ -41,23 +66,59 @@ public class ProcessManifestStore {
      */
     public ScopeGuardedUpsert upsert(long tenantId, ProcessManifest m, String yamlText,
                                      Set<String> callerScopes) {
-        // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
-        // table name, `excluded` being the row we proposed.
-        String sql = "INSERT INTO core.process_manifest "
-            + "(tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES (?, ?, ?, ?, ?, ?) "
-            + "ON CONFLICT (tenant_id, name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
-            + "scope = EXCLUDED.scope, on_table = EXCLUDED.on_table, emit_type = EXCLUDED.emit_type, "
-            + "updated_at = NOW(), revision = nextval('core.process_manifest_revision_seq') "
-            + "WHERE (?::text[] IS NULL OR core.process_manifest.scope = ANY (?::text[]))";
-        return ScopeGuardedUpsert.of(Jdbc.update(adminDs, "ProcessManifestStore.upsert", sql, ps -> {
+        return ScopeGuardedUpsert.of(Jdbc.update(adminDs, "ProcessManifestStore.upsert", UPSERT_SQL,
+            upsertBinder(tenantId, m, yamlText, callerScopes)));
+    }
+
+    /** {@link #upsert} on the caller's connection, in its transaction: a metric Process's baseline rides with it. */
+    public ScopeGuardedUpsert upsert(Connection c, long tenantId, ProcessManifest m, String yamlText,
+                                     Set<String> callerScopes) {
+        return ScopeGuardedUpsert.of(Jdbc.update(c, "ProcessManifestStore.upsert", UPSERT_SQL,
+            upsertBinder(tenantId, m, yamlText, callerScopes)));
+    }
+
+    private static Jdbc.Binder upsertBinder(long tenantId, ProcessManifest m, String yamlText, Set<String> callerScopes) {
+        return ps -> {
             ps.setLong(1, tenantId);
             ps.setString(2, m.name());
             ps.setString(3, yamlText);
             ps.setString(4, m.scope());
             ps.setString(5, m.onTable());
-            ps.setString(6, m.emitType());
-            ScopeGuardedUpsert.bindGrants(ps, 7, callerScopes);
-        }));
+            ps.setString(6, m.onMetric());
+            ps.setString(7, m.emitType());
+            ScopeGuardedUpsert.bindGrants(ps, 8, callerScopes);
+        };
+    }
+
+    /** The id of a stored Process, read on the caller's connection. */
+    public UUID idOf(Connection c, long tenantId, String name) {
+        return Jdbc.queryOne(c, "ProcessManifestStore.idOf",
+            "SELECT id FROM core.process_manifest WHERE tenant_id = ? AND name = ?", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+            }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    }
+
+    /**
+     * The tenant's enabled Processes on one metric, from their columns alone: a manifest that cannot be read is found
+     * here, and fails in its own evaluation, where it becomes a dead letter of its own (#2212).
+     */
+    public List<MetricTarget> enabledOnMetric(long tenantId, String metric) {
+        return Jdbc.query(adminDs, "ProcessManifestStore.enabledOnMetric",
+            "SELECT id, name FROM core.process_manifest WHERE tenant_id = ? AND enabled AND on_metric = ? ORDER BY name",
+            ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, metric);
+            }, rs -> new MetricTarget(rs.getObject(1, UUID.class), rs.getString(2)));
+    }
+
+    /** One Process by id, enabled or not; a manifest that cannot be read throws, it is never left out in silence. */
+    public Optional<Watching> findWatching(Connection c, long tenantId, UUID id) {
+        return Jdbc.queryOne(c, "ProcessManifestStore.findWatching",
+            "SELECT id, yaml_text, enabled FROM core.process_manifest WHERE tenant_id = ? AND id = ?", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setObject(2, id);
+            }, rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3))));
     }
 
     /**
@@ -96,19 +157,43 @@ public class ProcessManifestStore {
      * no hand to reach it. Like {@link #delete}, existence is already the caller's question.
      */
     public void setEnabled(long tenantId, String name, boolean enabled) {
-        String sql = "UPDATE core.process_manifest SET enabled = ?, updated_at = NOW(), "
-            + "revision = nextval('core.process_manifest_revision_seq') "
-            + "WHERE tenant_id = ? AND name = ?";
-        Jdbc.update(adminDs, "ProcessManifestStore.setEnabled", sql, ps -> {
+        Jdbc.update(adminDs, "ProcessManifestStore.setEnabled", SET_ENABLED_SQL, setEnabledBinder(tenantId, name, enabled));
+    }
+
+    /** {@link #setEnabled} on the caller's connection: enabling a metric Process re-baselines it in the same transaction. */
+    public void setEnabled(Connection c, long tenantId, String name, boolean enabled) {
+        Jdbc.update(c, "ProcessManifestStore.setEnabled", SET_ENABLED_SQL, setEnabledBinder(tenantId, name, enabled));
+    }
+
+    private static final String SET_ENABLED_SQL = "UPDATE core.process_manifest SET enabled = ?, updated_at = NOW(), "
+        + "revision = nextval('core.process_manifest_revision_seq') WHERE tenant_id = ? AND name = ?";
+
+    private static Jdbc.Binder setEnabledBinder(long tenantId, String name, boolean enabled) {
+        return ps -> {
             ps.setBoolean(1, enabled);
             ps.setLong(2, tenantId);
             ps.setString(3, name);
-        });
+        };
     }
 
-    public List<StoredProcess> listByTenant(long tenantId) {
-        return query("SELECT yaml_text, enabled FROM core.process_manifest WHERE tenant_id = ? ORDER BY name",
-                ps -> ps.setLong(1, tenantId));
+    /**
+     * The tenant's Processes, by name, each with its id: a metric Process's watch is keyed by it (#2212). A stored
+     * manifest that cannot be read is left out and said, as {@code query()} does.
+     */
+    public List<Watching> listWatching(long tenantId) {
+        return readable("ProcessManifestStore.listWatching",
+            "SELECT id, yaml_text, enabled FROM core.process_manifest WHERE tenant_id = ? ORDER BY name",
+            ps -> ps.setLong(1, tenantId),
+            rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3))));
+    }
+
+    /** Whether the stored Process watches a metric (#2212): read from its column, its manifest not parsed. */
+    public boolean onMetric(long tenantId, String name) {
+        return Jdbc.exists(adminDs, "ProcessManifestStore.onMetric", "SELECT 1 FROM core.process_manifest "
+            + "WHERE tenant_id = ? AND name = ? AND on_metric IS NOT NULL", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+            });
     }
 
     /**
@@ -120,7 +205,7 @@ public class ProcessManifestStore {
     public ProcessSet processSet(long tenantId) {
         return Jdbc.queryOne(adminDs, "ProcessManifestStore.processSet",
                 "SELECT COALESCE(bool_or(enabled), false), " + FINGERPRINT
-                    + " FROM core.process_manifest WHERE tenant_id = ?",
+                    + " FROM core.process_manifest WHERE tenant_id = ? AND " + ROW_PROCESSES,
                 ps -> ps.setLong(1, tenantId), rs -> new ProcessSet(rs.getBoolean(1), rs.getString(2))).orElseThrow();
     }
 
@@ -174,24 +259,35 @@ public class ProcessManifestStore {
     }
 
     private List<StoredProcess> query(String sql, Jdbc.Binder binder) {
-        // A stored manifest that cannot be read (written by another version) is left out and said: one broken process must not
-        // take the others of its table with it, and the sweeper moves on whatever a consumer throws.
-        return Jdbc.query(adminDs, "ProcessManifestStore.query", sql, binder, rs -> {
+        return readable("ProcessManifestStore.query", sql, binder, rs -> stored(rs.getString(1), rs.getBoolean(2)));
+    }
+
+    /**
+     * Each row the mapper reads. A stored manifest that cannot be read (written by another version) is left out and
+     * said: one broken process must not take the others of its table with it, and the sweeper moves on whatever a
+     * consumer throws.
+     */
+    private <T> List<T> readable(String label, String sql, Jdbc.Binder binder, Jdbc.RowMapper<T> mapper) {
+        return Jdbc.query(adminDs, label, sql, binder, rs -> {
             try {
-                return Optional.of(stored(rs.getString(1), rs.getBoolean(2)));
+                return Optional.of(mapper.map(rs));
             } catch (RuntimeException e) {
                 // the parser's words quote the text it choked on, and a manifest can hold customer data: the kind only
                 LOG.errorf("a stored process cannot be read (%s) — it is left out", e.getClass().getSimpleName());
                 LOG.debug("stored process read failure", e);
-                return Optional.<StoredProcess>empty();
+                return Optional.<T>empty();
             }
         }).stream().flatMap(Optional::stream).toList();
     }
 
     /** A stored manifest's yaml, read as the process it declares. */
     StoredProcess stored(String yaml, boolean enabled) {
-        ProcessManifest m = parser.parse(yaml);
+        return stored(parser.parse(yaml), enabled);
+    }
+
+    /** A parsed manifest as the process it declares: the apply door has parsed its body already. */
+    static StoredProcess stored(ProcessManifest m, boolean enabled) {
         return new StoredProcess(m.name(), m.scope(), m.onTable(), m.when(),
-                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled);
+                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric());
     }
 }

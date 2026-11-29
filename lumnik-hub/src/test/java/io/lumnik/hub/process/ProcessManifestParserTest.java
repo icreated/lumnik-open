@@ -23,6 +23,76 @@ class ProcessManifestParserTest {
             message: "Nouveau client GOLD"
         """;
 
+    /** #2212: a Process on a materialised metric's publications. */
+    private static final String ON_METRIC = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Process
+        metadata:
+          name: low-coverage
+        spec:
+          scope: supply
+          on:
+            event: metric.published
+            metric: coverage_by_article
+          when:
+            - coverage_days < 15
+          emit:
+            type: decision.low-coverage
+            message: "{article}: {coverage_days}"
+        """;
+
+    private static void refused(String yaml, String message) {
+        assertThatThrownBy(() -> new ProcessManifestParser().parse(yaml))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
+    }
+
+    @Test
+    void a_process_on_a_metric_parses() {
+        ProcessManifest m = new ProcessManifestParser().parse(ON_METRIC);
+        assertThat(m.onMetric()).isEqualTo("coverage_by_article");
+        assertThat(m.onTable()).isNull();
+        assertThat(m.onEvent()).isEqualTo("metric.published");
+        assertThat(m.when()).containsExactly("coverage_days < 15");
+    }
+
+    @Test
+    void metric_published_needs_a_metric() {
+        refused(ON_METRIC.replace("    metric: coverage_by_article\n", ""),
+            "spec.on.metric is required with metric.published (the materialised metric whose publications trigger)");
+    }
+
+    @Test
+    void a_metric_process_names_no_table() {
+        refused(ON_METRIC.replace("    metric: coverage_by_article\n",
+                "    metric: coverage_by_article\n    table: connector.t_stock\n"),
+            "spec.on.table is for data.row.changed; with metric.published the Process names spec.on.metric");
+    }
+
+    @Test
+    void a_row_process_names_no_metric() {
+        refused(YAML.replace("    table: connector.t_cust_csv\n",
+                "    table: connector.t_cust_csv\n    metric: coverage_by_article\n"),
+            "spec.on.metric is for metric.published; with data.row.changed the Process names spec.on.table");
+    }
+
+    @Test
+    void a_metric_process_has_no_key() {
+        refused(ON_METRIC.replace("    message: \"{article}: {coverage_days}\"\n",
+                "    message: \"{article}: {coverage_days}\"\n    key: code\n"),
+            "spec.emit.key is refused with spec.on.metric: the decision's subject is the metric's group");
+    }
+
+    @Test
+    void the_trigger_is_one_of_two() {
+        refused(YAML.replace("data.row.changed", "row.deleted"),
+            "spec.on.event must be 'data.row.changed' or 'metric.published', got: row.deleted");
+    }
+
+    @Test
+    void on_metric_is_honoured() {
+        assertThat(new ProcessManifestParser().unknownKeys(ON_METRIC)).isEmpty();
+    }
+
     @Test
     void parsesANotifyProcess() {
         ProcessManifest m = new ProcessManifestParser().parse(YAML);

@@ -27,7 +27,8 @@ func (h *manifestHub) serve(t *testing.T) *client.Client {
 			_, _ = w.Write([]byte(`[{"name":"clients-desk","scope":"clients","title":"Clients"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/processes":
 			_, _ = w.Write([]byte(`[{"name":"gold-arrive","table":"connector.t_cust","emit":"decision.gold-arrive","enabled":true},` +
-				`{"name":"late-order","table":"connector.t_cmd","emit":"decision.late","enabled":false}]`))
+				`{"name":"late-order","table":"connector.t_cmd","emit":"decision.late","enabled":false},` +
+				`{"name":"low","metric":"watch2212","emit":"decision.low","enabled":true,"state":"observing"}]`))
 		case r.Method == http.MethodGet:
 			_, _ = w.Write([]byte("kind: X\n"))
 		default:
@@ -109,11 +110,15 @@ func TestProcessesSource_keepsEveryGesture(t *testing.T) {
 		}
 		return strings.Join(cells, "|")
 	}
-	if got := row(0); got != "NAME|TABLE|EMIT|ENABLED" {
+	if got := row(0); got != "NAME|ON|EMIT|STATE|ENABLED" {
 		t.Errorf("header = %q", got)
 	}
-	if got := row(2); got != "late-order|connector.t_cmd|decision.late|no" {
+	if got := row(2); got != "late-order|connector.t_cmd|decision.late||no" {
 		t.Errorf("row 2 = %q", got)
+	}
+	// #2212: a Process on a metric says what it watches and its watch's state
+	if got := row(3); got != "low|metric watch2212|decision.low|observing|yes" {
+		t.Errorf("row 3 = %q", got)
 	}
 	key := func(k tcell.Key, r rune) { p.handleKey(tcell.NewEventKey(k, r, tcell.ModNone)) }
 	p.table.Select(2, 0)
@@ -152,8 +157,8 @@ func TestManifests_filterAndYank(t *testing.T) {
 		t.Errorf("y = %q, %v", text, ok)
 	}
 	p.SetTextFilter("")
-	if len(p.items) != 2 {
-		t.Errorf("clearing the filter shows %d rows, want 2", len(p.items))
+	if len(p.items) != 3 {
+		t.Errorf("clearing the filter shows %d rows, want 3", len(p.items))
 	}
 	if h := p.Hints(); !strings.Contains(h, "/: filter") || !strings.Contains(h, "y: yank") {
 		t.Errorf("hints %q", h)

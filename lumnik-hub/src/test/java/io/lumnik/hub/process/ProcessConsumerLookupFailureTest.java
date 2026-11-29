@@ -43,7 +43,7 @@ class ProcessConsumerLookupFailureTest {
 
     private static ProcessConsumer.Rule rule(String name) {
         return new ProcessConsumer.Rule(
-            new ProcessManifestStore.StoredProcess(name, null, "connector.t_l", List.of(), "decision." + name, "m", List.of(), null, true),
+            new ProcessManifestStore.StoredProcess(name, null, "connector.t_l", List.of(), "decision." + name, "m", List.of(), null, true, null),
             List.of());
     }
 

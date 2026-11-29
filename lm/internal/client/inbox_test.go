@@ -11,6 +11,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// #2222: one decision by id, its body kept as the hub sent it; lm belongs to no app, so no scope is sent.
+func TestInboxGet(t *testing.T) {
+	body := `{"id":16,"reading":{"conditions":[{"value":5090.00}]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/inbox/16", r.URL.Path)
+		assert.Empty(t, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	raw, err := New(config.Context{Server: srv.URL}).InboxGet(16)
+	require.NoError(t, err)
+	assert.JSONEq(t, body, string(raw))
+	assert.Contains(t, string(raw), "5090.00")
+}
+
 func TestInboxList_parses(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/inbox", r.URL.Path)
@@ -67,4 +84,19 @@ func TestInboxAck_postsTheAckPath(t *testing.T) {
 	defer srv.Close()
 	c := New(config.Context{Server: srv.URL})
 	require.NoError(t, c.InboxAck(4212))
+}
+
+// #2213: a metric decision's evidence arrives as the hub wrote it, every number with its digits.
+func TestInboxList_keepsTheEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":1,"occurredAt":"2026-11-28T10:00:00Z","process":"p","message":"m",
+			"entityKey":"k","evidence":{"margin":{"distance_inside":590.00}}}]`))
+	}))
+	defer srv.Close()
+
+	entries, err := New(config.Context{Server: srv.URL}).InboxList(InboxQuery{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Contains(t, string(entries[0].Evidence), `590.00`)
 }

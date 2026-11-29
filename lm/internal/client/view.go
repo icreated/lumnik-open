@@ -52,7 +52,7 @@ func (c *Client) ViewRender(yaml []byte, filters []string) (*ViewResult, error) 
 	for _, obj := range wire.Rows {
 		row := make([]string, len(wire.Columns))
 		for j, col := range wire.Columns {
-			row[j] = stringifyJSON(obj[col.Name])
+			row[j] = StringifyJSON(obj[col.Name])
 		}
 		rows = append(rows, row)
 	}
@@ -131,7 +131,7 @@ func (c *Client) ViewDetail(yaml []byte, key string) (*ViewDetailResult, error) 
 		Conflicts:      wire.Conflicts,
 	}
 	for _, f := range wire.Fields {
-		res.Fields = append(res.Fields, DetailField{Name: f.Name, Label: f.Label, Value: stringifyJSON(f.Value)})
+		res.Fields = append(res.Fields, DetailField{Name: f.Name, Label: f.Label, Value: StringifyJSON(f.Value)})
 	}
 	return res, nil
 }

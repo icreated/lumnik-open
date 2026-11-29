@@ -17,7 +17,7 @@ const AMOUNTS = new Map();   // one formatter per currency met
  * A measure's number. In a currency, at least that currency's decimals (#2199: "315 383,70 EUR", "1 200 JPY"), and
  * never fewer digits than any other number: an average price of 1,859 EUR stays 1,859.
  */
-function amount(n, unit) {
+export function amount(n, unit) {
   if (!CURRENCIES.has(unit)) return COUNT.format(n);
   if (!AMOUNTS.has(unit)) {
     const digits = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits;
@@ -25,6 +25,12 @@ function amount(n, unit) {
     AMOUNTS.set(unit, new Intl.NumberFormat('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, most) }));
   }
   return AMOUNTS.get(unit).format(n);
+}
+
+/** A measure as the app writes it: its number and its unit, "—" when it has none (the Métriques card, a decision's detail). */
+export function measure(n, unit) {
+  if (!Number.isFinite(n)) return '—';
+  return unit ? `${amount(n, unit)} ${unit}` : COUNT.format(n);
 }
 
 /** The app scope's metrics that have a cut, in the hub's order; an invalid one is kept, the screen greys it. */
@@ -101,7 +107,7 @@ export function groupLine(row, columns, definition, omit = [], first = null) {
   const named = measures.length > 1;
   const values = measures.map((m) => {
     const n = number(row[m.column]);
-    const text = !Number.isFinite(n) ? '—' : m.unit ? `${amount(n, m.unit)} ${m.unit}` : COUNT.format(n);
+    const text = measure(n, m.unit);
     // one piece: name, number and unit held together by no-break spaces, so a value never wraps inside
     return (named ? `${m.column} ${text}` : text).replace(/ /g, '\u00a0');
   });

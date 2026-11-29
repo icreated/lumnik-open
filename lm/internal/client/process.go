@@ -5,12 +5,33 @@ import (
 	"net/url"
 )
 
-// ProcessInfo is one declared kind:Process, as listed by the hub.
+// ProcessInfo is one declared kind:Process, as listed by the hub. A Process on landed rows names
+// its Table; one on a metric (#2212) names its Metric, and its watch's State ("unknown",
+// "observing", "suspended") with the Reason when suspended.
 type ProcessInfo struct {
 	Name    string `json:"name"`
-	Table   string `json:"table"`
+	Table   string `json:"table,omitempty"`
+	Metric  string `json:"metric,omitempty"`
 	Emit    string `json:"emit"`
 	Enabled bool   `json:"enabled"`
+	State   string `json:"state,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// On is what the Process listens on: its table, or the metric it watches.
+func (p ProcessInfo) On() string {
+	if p.Metric != "" {
+		return "metric " + p.Metric
+	}
+	return p.Table
+}
+
+// StateText is the watch's state, with its reason when there is one; empty for a row Process.
+func (p ProcessInfo) StateText() string {
+	if p.Reason != "" {
+		return p.State + ": " + p.Reason
+	}
+	return p.State
 }
 
 // ProcessApply sends a kind:Process manifest for create-or-update.

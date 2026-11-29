@@ -8,6 +8,7 @@
 | Bucket | Endpoint | Used by | Default rpm | Edition |
 |---|---|---|---|---|
 | `view-generate` | `POST /api/views/generate` | `lm view generate` | **10** | all |
+| `decision-explanation` | `POST /api/inbox/{id}/explanation` | `lm inbox get --explain`, the PWA's **Expliquer** | **10** | all |
 | `search` | `GET /api/search` | `lm search query`, the PWA Search tab | 60 | all |
 | `platform-chat` | `POST /api/platform/rag/chat` | `lm chat`, `lm ask` | 60 | Pro |
 | `user-chat` | `POST /api/rag/chat` | the PWA chat | 60 | Pro |
@@ -54,11 +55,12 @@ Property form (per bucket, falling back to `default`):
 ```properties
 lumnik.ratelimit.default.rpm=60
 lumnik.ratelimit.view-generate.rpm=10
+lumnik.ratelimit.decision-explanation.rpm=10
 lumnik.ratelimit.scim.rpm=600
 lumnik.ratelimit.tenant-factor=5
 ```
 
-These are the shipped values. `view-generate` and `scim` have their own, so setting
+These are the shipped values. `view-generate`, `decision-explanation` and `scim` have their own, so setting
 `LUMNIK_RATELIMIT_DEFAULT_RPM=0` leaves them limited: set theirs to `0` too.
 
 Environment form (non-alphanumerics become underscores):

@@ -1,25 +1,28 @@
 # kind: Process — react
 
-> A **declarative watcher** on ingested rows. When a row lands that matches your conditions, the
-> process emits a `decision.*` event. It always lands in the [inbox](inbox.md). A webhook
-> subscription carries it on to n8n, Make, Zapier or your own endpoint.
+> A **declarative watcher** on ingested rows, or on a metric's results. When a row lands that
+> matches your conditions, or a group of a metric enters them, the process emits a `decision.*`
+> event. It always lands in the [inbox](inbox.md). A webhook subscription carries it on to n8n,
+> Make, Zapier or your own endpoint.
 
 | | |
 |---|---|
 | **Kind** | `Process` — `apps.lumnik.io/v1` |
-| **Trigger** | `data.row.changed` on a raw `connector.t_*` table, or on a REST connector's `ext.*` table — the only trigger |
-| **Conditions** | the [view filter grammar](views.md#filter-grammar), ANDed, over the table's own columns |
-| **Emits** | one `decision.<name>` event per matching row, `{col}`-templated, fields included |
+| **Trigger** | `data.row.changed` on a raw `connector.t_*` table, or on a REST connector's `ext.*` table; `metric.published` on a [materialised metric](#watch-a-metric) |
+| **Conditions** | the [view filter grammar](views.md#filter-grammar), ANDed, over the table's own columns, or the metric's row |
+| **Emits** | one `decision.<name>` event per matching row, or per group that enters, `{col}`-templated, fields included |
 | **Commands** | `lm process apply` · `list` · `disable` · `enable` · `rm` — all need `lm_admin` |
 | **Edition** | Open |
 
 A process changes nothing and calls no one: it says, once, that a row worth a human's attention
-just landed, in the row's own words. The complete event flow is in [How lumnik breathes](../respiration.md).
+just landed, or that a group of a metric just entered a condition, in the data's own words. The complete event flow is in [How lumnik breathes](../respiration.md).
 
 ## Features
 
 - **[Fires on rows that land, not rows that exist.](#firing-it)** Re-running the same export
   emits nothing.
+- **[Decides when a group enters, on a metric.](#watch-a-metric)** A product that enters class A
+  decides once, with the numbers that made it true. One already there decides nothing.
 - **[Conditions in the view grammar.](#the-manifest)** `status=EN LITIGE`, `amount>1000`,
   `city~lyon` — validated at apply against the trigger table.
 - **[The row's own words.](#message-templating)** `{col}` placeholders are validated at apply;
@@ -47,7 +50,7 @@ just landed, in the row's own words. The complete event flow is in [How lumnik b
 $ lm process apply -f docs/apps/demo/processes/10-litige.yaml
 Applied process "litige-ouvert" → table connector.t_acme_desk_orders, emits decision.litige-ouvert
 $ lm process list
-NAME           TABLE                         EMIT                    ENABLED
+NAME           ON                            EMIT                    ENABLED  STATE
 litige-ouvert  connector.t_acme_desk_orders  decision.litige-ouvert  true
 $ lm inbox
 ID  WHEN  PROCESS  MESSAGE  ENTITY_KEY
@@ -127,14 +130,15 @@ automation needs and the reader does not:
 | Field | Required | Meaning |
 |---|---|---|
 | `metadata.name` | yes | kebab-case (`[a-z0-9-]+`), at most 112 characters; becomes the event's `process` |
-| `spec.scope` | yes | the scope whose [schema card](../rag/http-api.md#schema-admin) declares `on.table` |
-| `spec.on.event` | yes | **must be `data.row.changed`** |
-| `spec.on.table` | yes | the table the connector fills (`connector.t_<name>`) — see [Watch the table the connector fills](#watch-the-table-the-connector-fills) |
+| `spec.scope` | yes | the scope whose [schema card](../rag/http-api.md#schema-admin) declares `on.table`; on a metric, the metric's own scope |
+| `spec.on.event` | yes | `data.row.changed` for rows, or `metric.published` for a metric's results ([Watch a metric](#watch-a-metric)) |
+| `spec.on.table` | with `data.row.changed` | the table the connector fills (`connector.t_<name>`) — see [Watch the table the connector fills](#watch-the-table-the-connector-fills) |
+| `spec.on.metric` | with `metric.published` | the [materialised metric](metrics.md#be-told-when-a-new-result-is-published) whose results the process watches |
 | `spec.when[]` | yes (≥ 1) | conditions in the [view filter grammar](views.md#filter-grammar), ANDed. The right-hand side may name another column of the row: [`{column}`](#compare-two-columns-of-the-same-row) |
 | `spec.emit.type` | yes | **must start with `decision.`** |
 | `spec.emit.message` | yes | the human sentence, `{col}`-templated |
 | `spec.emit.fields` | no | columns the payload's `fields` carries besides those the message names — what an automation needs but a reader should not see; each must be a column of `on.table` |
-| `spec.emit.key` | no | the column whose value is the decision's `ENTITY_KEY` (`key: sample`): the document a reader recognises; a column of `on.table`. Absent, or empty on the row: the row hash — [below](#key-the-decision-by-the-document) |
+| `spec.emit.key` | no | the column whose value is the decision's `ENTITY_KEY` (`key: sample`): the document a reader recognises; a column of `on.table`. Absent, or empty on the row: the row hash — [below](#key-the-decision-by-the-document). Refused on a metric: there the key is the metric's group |
 
 `apply` refuses a key it does not know and names it — a misspelled `mesage:` is a `400`, not a
 decision with no text.
@@ -361,6 +365,376 @@ ID     WHEN      PROCESS                        MESSAGE                         
 23570  just now  scenario-senaite-over-limit-c  analysisrequest-24 (Fleming group): 2400 CFU/plate, a clean plate holds at most 100 — state to_be_verified  analysisrequest-24
 ```
 
+## Watch a metric
+
+**Be told when a product enters class A.** A process can watch a materialised metric instead of a
+table. The hub keeps each new result of the metric. The process decides when a group of the
+metric *enters* its condition: once, and again only after the group has left it.
+
+The metric: each product's ordered value and its ABC class, kept after every run of the typed
+orders ([Metrics](metrics.md) builds them up):
+
+```yaml
+--8<-- "docs/apps/demo/metrics/60-product-value.yaml"
+```
+
+```
+$ lm metric apply -f docs/apps/demo/metrics/60-product-value.yaml
+Applied metric "product_value" (definition version 1)
+```
+
+Two processes watch it. The first is told about the class:
+
+```yaml
+--8<-- "docs/apps/demo/processes/50-product-enters-a.yaml"
+```
+
+The second, `51-product-over-4500.yaml`, watches the value instead: `when: [order_value > 4500]`, with its own type and
+the message `"{code} dépasse 4 500 € commandés — {order_value} €"`.
+
+```
+$ lm process apply -f docs/apps/demo/processes/50-product-enters-a.yaml
+Applied process "product-enters-a" → metric product_value, emits decision.product-enters-a
+$ lm process apply -f docs/apps/demo/processes/51-product-over-4500.yaml
+Applied process "product-over-4500" → metric product_value, emits decision.product-over-4500
+$ lm process list
+NAME               ON                    EMIT                        ENABLED  STATE
+product-enters-a   metric product_value  decision.product-enters-a   true     observing
+product-over-4500  metric product_value  decision.product-over-4500  true     observing
+$ lm inbox
+ID  WHEN  PROCESS  MESSAGE  ENTITY_KEY
+```
+
+Four products are already in class A. Nothing decides: what is true when a process is applied is
+its starting point, not news. `observing` says it has that starting point.
+
+Now load **day 3**. Product P-1003 had 90 € of orders; the new order adds 5 000 €:
+
+```
+$ docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day3.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv
+$ lm connector run acme-desk-orders-typed
+run scheduled: fbcd9c63-57de-4b7c-a14f-86b520dc7fad
+```
+
+The run lands, the metric computes its new result, and each process reads it. A few seconds later:
+
+```
+$ lm inbox
+ID  WHEN      PROCESS            MESSAGE                                    ENTITY_KEY
+11  just now  product-over-4500  P-1003 dépasse 4 500 € commandés — 5090 €  {"code":"P-1003"}
+10  just now  product-enters-a   P-1003 passe en classe A — 5090 €          {"code":"P-1003"}
+```
+
+One decision per process, for the one product that entered. `ENTITY_KEY` is the group: every key of
+the metric's `by`. The four products that stayed in A decide nothing. A product that leaves A and
+comes back decides again.
+
+### What a decision cites
+
+`-o json` shows the decision's **evidence**: the result it read, and the facts that made it true:
+
+```
+$ lm inbox --process product-over-4500 -o json
+[
+  {
+    "id": 11,
+    "occurredAt": "2026-11-29T22:15:26.057683Z",
+    "type": "decision.product-over-4500",
+    "process": "product-over-4500",
+    "message": "P-1003 dépasse 4 500 € commandés — 5090 €",
+    "entity": "connector.metric_product_value",
+    "entityKey": "{\"code\":\"P-1003\"}",
+    "acked": false,
+    "evidence": {
+      "scope": "desk",
+      "margin": {
+        "value": 5090,
+        "column": "order_value",
+        "operator": ">",
+        "threshold": 4500,
+        "distance_inside": 590
+      },
+      "metric": {
+        "by": [
+          "code"
+        ],
+        "name": "product_value",
+        "as_of": "2026-11-29T22:15:16.614971Z",
+        "title": "Valeur commandée par produit (suivie)",
+        "generation": 3,
+        "computed_at": "2026-11-29T22:15:21.016495Z",
+        "definition_version": 1
+      },
+      "values": [
+        {
+          "unit": "EUR",
+          "value": 5090,
+          "column": "order_value",
+          "definition": "sum(amount), by code"
+        }
+      ],
+      "subject": {
+        "code": "P-1003"
+      },
+      "disputed": 0,
+      "condition": [
+        "order_value > 4500"
+      ],
+      "entered_since": {
+        "last_outside_generation": 2
+      }
+    }
+  }
+]
+```
+
+| Field | Says |
+|---|---|
+| `metric` | the result read: its `generation`, `as_of` (when its data last landed, `null` if none had), `computed_at`, the metric's `definition_version`, and its `by`: the group's keys in their declared order |
+| `subject` | the group, every key. Its keys come in no fixed order: `metric.by` gives the metric's, which `lm inbox get` and the app follow |
+| `condition` | `when:` as you wrote it |
+| `values` | each column the condition read, with its unit and its definition, both from the metric |
+| `margin` | how far inside: only for one comparison with a number. `product-enters-a` has none: a class has no distance |
+| `entered_since` | the last result where the group did not meet the condition: outside it, or without a row. Here 2, the result the processes started from |
+| `disputed` | the `_disputed` count behind the group's value: the group's own rows, or its whole partition's for a metric with `across`. It never stops a decision |
+| `scope` | the process's scope, which is the metric's |
+
+A JSON object's keys come in no fixed order: read them by name. The numbers are the metric's, never
+a model's. A decision about a row has no `evidence`. `entity` names where the group lives: the
+metric's stored result, `connector.metric_<name>`.
+
+A result's number (`generation`) is the hub's: it grows with every result of every metric. Yours will
+differ from these, and two results of one metric need not be consecutive.
+
+A webhook subscribed to `decision.*` receives the same `evidence`, beside what it always carries:
+`fields`, the columns the message names. The stand-in n8n of the [WOW demo](../wow.md#7-react-to-it-kind-process)
+prints it (`evidence` shortened here: it is the one above):
+
+```
+[fake-n8n] POST /hook received:
+{
+  "entity": "connector.metric_product_value",
+  "fields": {
+    "code": "P-1003",
+    "order_value": 5090
+  },
+  "message": "P-1003 dépasse 4 500 € commandés — 5090 €",
+  "process": "product-over-4500",
+  "evidence": {
+    "scope": "desk",
+    "margin": {
+      "value": 5090,
+      …
+  },
+  "entity_key": "{\"code\":\"P-1003\"}"
+}
+```
+
+### The detail of one decision
+
+`lm inbox get <id>` reads the evidence for you: the result, the group, why, since when, and what
+would end it.
+
+```
+$ lm inbox get 11
+DECISION   11 · product-over-4500 · 2026-11-29 23:15 · open
+MESSAGE    P-1003 dépasse 4 500 € commandés — 5090 €
+METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+SUBJECT    code P-1003
+WHY        order_value > 4500: 5090 EUR, 590 inside  (sum(amount), by code)
+SINCE      not met at result 2
+ENDS WHEN  order_value <= 4500
+DISPUTED   0
+$ lm inbox get 10
+DECISION   10 · product-enters-a · 2026-11-29 23:15 · open
+MESSAGE    P-1003 passe en classe A — 5090 €
+METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+SUBJECT    code P-1003
+WHY        abc_class = A: A  (pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified)
+SINCE      not met at result 2
+ENDS WHEN  abc_class is no longer A
+DISPUTED   0
+```
+
+- `WHY`: each condition, the value that met it, its unit and its definition. `inside` is the margin,
+  when there is one.
+- `SINCE`: the last result where the condition was not met. The group was outside, or had no row.
+- `ENDS WHEN`: what makes the group leave. One condition that stops holding is enough.
+
+`-o json` adds `reading` beside the evidence: the hub's reading of the condition.
+
+```
+$ lm inbox get 11 -o json
+…
+  "reading": {
+    "match": "all",
+    "endsWhen": "any",
+    "conditions": [
+      {
+        "column": "order_value",
+        "operator": ">",
+        "value": 5090,
+        "unit": "EUR",
+        "definition": "sum(amount), by code",
+        "operand": {
+          "kind": "numeric",
+          "value": "4500"
+        },
+        "endOperator": "<="
+      }
+    ]
+  }
+```
+
+| Field | Says |
+|---|---|
+| `match`, `endsWhen` | `all`: every condition holds. `any`: the group leaves when one of them stops holding |
+| `value`, `unit`, `definition` | the value that met the condition, from the metric |
+| `operand` | what it is compared with. `kind` is `numeric` or `temporal` (after `<` `<=` `>` `>=`), `text` (after `=` and `~`, a class too), or `column`, with that column's value |
+| `endOperator` | what ends the condition: `<=`, `<`, `>=`, `>`, `not_equal`, `not_contains` |
+
+The observed value comes from the metric and keeps its type. The operand comes from the condition the
+decision recorded and keeps its writing: `1e3` stays `1e3`, `0042` stays `0042`. A decision about a
+row has no `reading`, nor one whose evidence the hub cannot read: `lm inbox get` then shows what it
+carries. The same detail opens in the business app when you [tap a decision](pwa.md#inbox-decisions).
+
+### The model's explanation
+
+On request, the model puts a decision into a sentence or two. It reads the decision's evidence and
+its message, nothing else: no row, no other decision. It decides nothing. Its sentence comes after
+the detail, never in its place, and says it is the model's.
+
+```
+$ lm inbox get 11 --explain
+DECISION   11 · product-over-4500 · 2026-11-29 23:15 · open
+MESSAGE    P-1003 dépasse 4 500 € commandés — 5090 €
+METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+SUBJECT    code P-1003
+WHY        order_value > 4500: 5090 EUR, 590 inside  (sum(amount), by code)
+SINCE      not met at result 2
+ENDS WHEN  order_value <= 4500
+DISPUTED   0
+EXPLAINED  The decision was opened because the order value for product P-1003 exceeded 4,500 €, as evidenced by the reading of 5,090 €. The decision will end when the order value is 4,500 € or less.
+           (written by the model, from this decision's evidence only)
+```
+
+`--lang fr` asks for it in French. In the business app, **Expliquer** in the decision's sheet asks
+the same, in French. The button shows on a decision of a process on a metric, when the hub has a
+model:
+
+![A decision's detail, then the model's sentence, marked as written by the model from the evidence only](img/pwa-10-decision-explained.png){ width="260" }
+
+The hub checks every sentence before you see it. The sentence may use the figures, codes and class
+of the evidence and of the message (`5090`, `4 500`, `P-1003`; `A` for decision 10). It is refused
+when it holds:
+
+- a figure that neither the evidence nor the message holds, a threshold included;
+- a date or a time: the detail shows them, in your time;
+- another class than the group's (`B` when the evidence holds `A`);
+- a column name or a code that neither holds (`stock_min`, `P-1004`);
+- nothing about disputed rows when `disputed` is above 0. The sentence must say that rows are
+  disputed, and how many, in the same clause: "2 lignes sans litige" is refused, and so is "8 lignes
+  sont contestées ; la marge est de 2 jours" when 2 rows are disputed;
+- more than 600 characters.
+
+A refused sentence is not shown, not kept, and not logged; the log keeps the reason only.
+
+```
+EXPLAINED  refused (a figure the evidence does not hold): the detail above stands alone
+```
+
+The app says « Le modèle n’a pas su l’expliquer sans s’écarter des preuves. Le détail ci-dessus fait
+foi. » Nothing is stored: each request asks the model again. A user may ask ten times a minute
+(`lumnik.ratelimit.decision-explanation.rpm`, [Rate limits](../operations/rate-limits.md)); the
+eleventh answers `Error: rate limited (429): rate limit exceeded, retry in <n>s`. A model that fails
+or does not answer gives `Error: API error 503: model unavailable`, and the app says « Explication
+indisponible pour le moment. ». Only a decision of a process on a metric has an explanation; any
+other answers `refused (not a decision its evidence can explain)`. `-o json` adds `explanation`: the
+hub's answer, `text` and `lang`, or `refused`.
+
+With the AI switched off (`LUMNIK_AI_ENABLED=false`), or in the Open edition, there is no model. The
+app shows no **Expliquer**. `lm` prints the detail, then the hub's answer:
+
+```
+$ lm inbox get 11 --explain
+DECISION   11 · product-over-4500 · 2026-11-29 23:15 · open
+MESSAGE    P-1003 dépasse 4 500 € commandés — 5090 €
+METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+SUBJECT    code P-1003
+WHY        order_value > 4500: 5090 EUR, 590 inside  (sum(amount), by code)
+SINCE      not met at result 2
+ENDS WHEN  order_value <= 4500
+DISPUTED   0
+Error: API error 503: no model
+```
+
+The decision and its detail are the same with or without the AI.
+
+What the check does not see:
+
+- a number written in words ("deux semaines");
+- a cause or advice in plain words: the model is told not to give one, nothing more;
+- a column or a thing named by an ordinary word. In the app above, the model calls the product
+  P-1003 « la commande »: the words around the figures are the model's;
+- a class label that is also a word (`A` of an ABC class) can refuse an honest sentence;
+- with disputed rows, a negation in the same clause for another reason ("lots non conformes
+  contestés") refuses the sentence.
+
+### What a process on a metric needs
+
+- The metric is materialised (`materialize: true`): a metric read live keeps no result to compare.
+- Its groups hold no period. A metric `by` week watches a week, and which week is the latest is
+  another question:
+
+    ```
+    $ lm process apply -f docs/apps/demo/processes/65-refused-period.yaml
+    Error: API error 400: spec.on.metric: orders_by_week groups by a period (week); a Process watches a metric without one: declare one without the week
+    ```
+
+- `spec.scope` is the metric's scope: a decision shows the metric's numbers.
+- `when`, the message's `{col}` and `fields` name columns of the metric's row: its keys, its
+  measures, its `across` columns, `_disputed`. A class label must be one the metric declares, and
+  `<`, `<=`, `>` or `>=` on a key or a class is refused.
+- No `emit.key`: the decision's key is the group.
+
+A value the metric could not compute (`null`) is neither inside nor outside: the group keeps what it
+was. It decides when its value is back inside, and only if it was last seen outside.
+
+### When the metric changes
+
+No metric is ever refused because a process watches it. A process that no longer fits the metric
+is **suspended**, with the reason, within a minute:
+
+```
+$ lm metric delete product_value
+metric product_value deleted
+$ lm process list
+NAME               ON                    EMIT                        ENABLED  STATE
+product-enters-a   metric product_value  decision.product-enters-a   true     suspended: spec.on.metric: no metric named product_value
+product-over-4500  metric product_value  decision.product-over-4500  true     suspended: spec.on.metric: no metric named product_value
+```
+
+It resumes by itself once the metric fits again. Unchanged, it compares the next result with what
+it last saw. P-1003 is still in A, so nothing new decides:
+
+```
+$ lm metric apply -f docs/apps/demo/metrics/60-product-value.yaml
+Applied metric "product_value" (definition version 2)
+$ lm process list
+NAME               ON                    EMIT                        ENABLED  STATE
+product-enters-a   metric product_value  decision.product-enters-a   true     observing
+product-over-4500  metric product_value  decision.product-over-4500  true     observing
+$ lm inbox
+ID  WHEN  PROCESS            MESSAGE                                    ENTITY_KEY
+11  2min  product-over-4500  P-1003 dépasse 4 500 € commandés — 5090 €  {"code":"P-1003"}
+10  2min  product-enters-a   P-1003 passe en classe A — 5090 €          {"code":"P-1003"}
+```
+
+A change to what the condition reads (the condition itself, or the definition of a column it
+depends on) starts again from the next result, silently: a class that moved because its
+definition moved is not news. So does `lm process enable` after a `disable`: what happened while
+it was off was not observed.
+
 ## Delivery is opt-in
 
 A decision always lands in [the inbox](inbox.md). Reaching an external system also needs a
@@ -445,7 +819,7 @@ must be a plain decimal (`5000.00`); a date is read as UTC.
 $ lm process disable litige-ouvert
 process litige-ouvert enabled=false
 $ lm process list
-NAME             TABLE                         EMIT                      ENABLED
+NAME             ON                            EMIT                      ENABLED  STATE
 grosse-commande  connector.t_acme_desk_orders  decision.grosse-commande  true
 litige-ouvert    connector.t_acme_desk_orders  decision.litige-ouvert    false
 $ lm process enable litige-ouvert
@@ -486,6 +860,17 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | a process never fires on a re-run | the rows were already in the table | expected: only new rows fire |
 | a declared, enabled process stopped firing | its table vanished | check the hub's log; the other processes keep firing |
 | a process still fires after you meant to turn it off | it is still enabled | `lm process disable <name>`, or `lm process rm <name>` |
+| apply refused: `spec.on.metric: no metric named …` | no such metric, or one in a scope you do not hold | `lm metric list` shows the metrics you can see |
+| apply refused: `spec.on.metric: … is not materialised …` | the metric is read live: it keeps no result | add `materialize: true` to the metric and apply it again |
+| apply refused: `spec.on.metric: … groups by a period …` | the metric's `by` holds a `week`, a `month`… | declare a metric without the period, and watch that one |
+| apply refused: `spec.scope must be the scope of …` | the process's `scope` is not the metric's | write the metric's scope |
+| apply refused: `spec.when: … is not a column of …` (or `spec.emit.message`, `spec.emit.fields`) | a name that is not a column of the metric's row | `lm metric get <name>` shows its columns |
+| apply refused: `spec.emit.key is refused with spec.on.metric …` | a `key:` on a process that watches a metric | remove it: the group is the key |
+| apply refused: `spec.when: an ordering on … is refused: it is text (a key or a class) of …` | `<`, `<=`, `>` or `>=` on a key or a class | compare a class with `=`: `abc_class=A` |
+| apply refused: `spec.when: '…' is not a number or ISO date — >= needs an ordered value` | `<`, `<=`, `>` or `>=` followed by a word, such as a class label (`abc_class >= A`) | a number or a `YYYY-MM-DD` date; a class is compared with `=`: `abc_class=A` |
+| apply refused: `spec.when: … is a class of …: its labels are …` | a label the metric does not declare (`D`, `a`) | write one of the labels the message lists |
+| `lm process list` shows `suspended: …` | the metric changed under the process: deleted, invalid, no longer materialised, a column gone | fix the metric, or apply the process again to match it; it resumes by itself |
+| a process on a metric decided nothing for groups already inside | expected: what is true at apply is its starting point | only a group that enters later decides |
 | decisions show in `lm inbox` but never reach an external system | no webhook subscription for the tenant | `lm integration add` (`lm_integrator` + `lm_admin`) |
 | `Error: access refused (403): scope not granted` | you are scope-bound and `spec.scope` is not one of your grants | ask for that `scope:` role, or declare under a granted scope |
 | `API error 403 (forbidden): no details from the server` | you do not hold `lm_admin` | ask your administrator; no `lm` command lists your roles (`GET /api/bff/v1/me` returns them under `roles`) |

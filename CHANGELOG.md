@@ -7,6 +7,25 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.16.0 — 2026-11-29
+
+A process can now watch a metric: one decision when a group enters a condition, with the evidence that made it true,
+read in full in `lm` and in the business app. Two database migrations, applied at start. `lm` 1.13.0.
+
+### Added
+- **A process on a metric.** `on: { event: metric.published, metric: <name> }` over a materialised metric: the process
+  decides when a group enters its condition, once. The groups already inside when it is applied are its starting
+  point. A metric that no longer fits suspends the process, with the reason; it resumes by itself.
+- **Each decision carries its evidence:** the result read, the group, the condition and its values, how far inside,
+  since when, the disputed rows. `lm inbox -o json` shows it; a webhook receives it.
+- **A decision read in full.** `lm inbox get <id>` says why, since when and what would end it. The TUI's `:inbox` pane
+  and the business app's decision sheet say the same.
+
+### Changed
+- **An app's Décisions tab shows its own scope only**, even to a user who holds more. `lm inbox` still lists every
+  scope the user holds.
+- **The decision webhook carries `evidence`.** Fields are added; none is removed.
+
 ## v1.15.0 — 2026-11-28
 
 A new kind of manifest: `kind: Metric`, a number your business declares once, which the chat reads and

@@ -33,7 +33,11 @@ func newProcessCmd() *cobra.Command {
 				return err
 			}
 			if err := printApplied(cmd, resp, func(w io.Writer, a processApplied) {
-				fmt.Fprintf(w, "Applied process \"%s\" → table %s, emits %s\n", a.Name, a.Table, a.Emit)
+				on := "table " + a.Table
+				if a.Metric != "" {
+					on = "metric " + a.Metric
+				}
+				fmt.Fprintf(w, "Applied process \"%s\" → %s, emits %s\n", a.Name, on, a.Emit)
 			}); err != nil {
 				return err
 			}
@@ -58,9 +62,9 @@ func newProcessCmd() *cobra.Command {
 			}
 			format, _ := cmd.Flags().GetString("output")
 			return output.Print(cmd.OutOrStdout(), format,
-				[]string{"NAME", "TABLE", "EMIT", "ENABLED"}, ps,
+				[]string{"NAME", "ON", "EMIT", "ENABLED", "STATE"}, ps,
 				func(p client.ProcessInfo) []string {
-					return []string{p.Name, p.Table, p.Emit, fmt.Sprintf("%t", p.Enabled)}
+					return []string{p.Name, p.On(), p.Emit, fmt.Sprintf("%t", p.Enabled), p.StateText()}
 				})
 		},
 	}
@@ -90,9 +94,10 @@ func newProcessCmd() *cobra.Command {
 
 // processApplied is the hub's answer to a kind:Process apply.
 type processApplied struct {
-	Name  string `json:"name"`
-	Table string `json:"table"`
-	Emit  string `json:"emit"`
+	Name   string `json:"name"`
+	Table  string `json:"table"`
+	Metric string `json:"metric"`
+	Emit   string `json:"emit"`
 }
 
 func processSetEnabled(c *client.Client, name string, enabled bool) (string, bool, error) {

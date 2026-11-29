@@ -92,12 +92,22 @@ The screens below are the desk app on a phone, against the demo desk.
 
 ### Inbox — decisions
 
-![The inbox: a late delivery and an order in dispute, each with Acknowledge](img/pwa-04-decisions.png){ width="260" }
+![The desk's inbox: two orders in dispute and a late delivery to acknowledge, a large order already acknowledged](img/pwa-04-decisions.png){ width="260" }
 
-- Newest first. **✓ Acknowledge** is the same ack as `lm inbox ack`. Acknowledged decisions are dimmed.
+- The **Décisions** tab, newest first. **✓ Traiter** is the same ack as `lm inbox ack`: a treated
+  decision is dimmed and reads « ✓ traité ».
 - The badge on the tab counts the open decisions.
-- It shows decisions from every scope the user holds, not only the open app's scope
-  ([who sees which decision](inbox.md#who-sees-which-decision)).
+- It shows the open app's scope only, even to a user who holds more. `lm inbox` lists every scope
+  the user holds ([who sees which decision](inbox.md#who-sees-which-decision)).
+- **Tap a decision:** its detail opens. A decision of a process on a metric says why, from which
+  result, since when, and what would end it ([The detail of one decision](processes.md#the-detail-of-one-decision)).
+  **✓ Traiter** is there too.
+- **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
+  detail and marked as the model's. Shown on a decision of a process on a metric, when the hub has a
+  model ([what it may say](processes.md#the-models-explanation)).
+
+![A decision's detail: why, the result, the group, since when, what would end it](img/pwa-08-decision.png){ width="260" }
+![The same detail, then the model's sentence](img/pwa-10-decision-explained.png){ width="260" }
 
 ### Chat — ask your data (Pro)
 
@@ -213,5 +223,5 @@ spec:
 ## See also
 
 - [kind: View](views.md) — the lists the Records tab shows.
-- [Inbox](inbox.md) — the decisions behind the Inbox tab.
+- [Inbox](inbox.md) — the decisions behind the Décisions tab.
 - [Scopes](../rag/scopes.md) — the boundary the whole app lives within.

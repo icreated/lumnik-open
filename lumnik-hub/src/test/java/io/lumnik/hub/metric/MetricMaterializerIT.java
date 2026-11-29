@@ -1,5 +1,7 @@
 package io.lumnik.hub.metric;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
@@ -35,6 +37,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -117,6 +120,7 @@ class MetricMaterializerIT {
         ClientProxy.unwrap(materializer).maxPoints = DEFAULT_MAX_POINTS;
         materializer.hookForTest(Stage.PUBLISH, null);
         for (String metric : List.of(METRIC, SHARED)) {
+            sql("DELETE FROM core.event_outbox WHERE event_type = 'metric.published' AND source = 'metric:" + metric + "'");
             sql("DROP VIEW IF EXISTS " + MetricCompiler.viewName(metric));
             sql("DROP VIEW IF EXISTS " + MetricCompiler.computeViewName(metric));
             sql("DELETE FROM core.metric_manifest WHERE name = '" + metric + "'"); // cascades
@@ -155,6 +159,8 @@ class MetricMaterializerIT {
         assertThat(generations(1L)).as("the old generation is deleted").singleElement()
             .satisfies(g -> assertThat(g.id()).isNotEqualTo(first.id()));
         assertThat(pointRows(1L)).isEqualTo(2);
+        assertThat(published(1L)).as("one metric.published per publication").extracting(e -> e.get("dedup_key"))
+            .containsExactly("metric-published:1:" + first.id(), "metric-published:1:" + current(1L).id());
     }
 
     @Test
@@ -222,6 +228,8 @@ class MetricMaterializerIT {
         assertThat(generations(1L)).singleElement()
             .satisfies(g -> assertThat(g.requestSeq()).isEqualTo(newerDue.get().requestSeq()));
         assertThat(read(1L)).containsExactly(List.of("retail", "2", "30"));
+        assertThat(published(1L)).as("the superseded build writes no event").extracting(e -> e.get("dedup_key"))
+            .containsExactly("metric-published:1:" + current(1L).id());
     }
 
     /** Another worker's build holds the lock: nothing is done, and the obligation is neither ended nor backed off. */
@@ -389,6 +397,9 @@ class MetricMaterializerIT {
         assertThat(Jdbc.query(adminDs, "MetricMaterializerIT.currents", "SELECT tenant_id FROM core.metric_generation "
             + "WHERE metric = ? AND current AND tenant_id IN (1, 2) ORDER BY tenant_id", ps -> ps.setString(1, SHARED),
             rs -> rs.getLong(1))).containsExactly(1L, 2L);
+        for (long tenant : List.of(1L, 2L))
+            assertThat(published(SHARED, tenant)).as("one event per tenant, under its own").extracting(e -> e.get("dedup_key"))
+                .containsExactly("metric-published:" + tenant + ":" + current(SHARED, tenant).id());
     }
 
     // --- fix round 1 (#2156 PR 2, review) ---
@@ -536,6 +547,8 @@ class MetricMaterializerIT {
         assertThat(materializer.materialize(due(1L))).isEqualTo(SUPERSEDED);
         assertThat(generations(1L)).containsExactly(published);
         assertThat(read(1L)).containsExactly(List.of("retail", "1", "10"));
+        assertThat(published(1L)).as("the rolled-back publish leaves no event").extracting(e -> e.get("dedup_key"))
+            .containsExactly("metric-published:1:" + published.id());
     }
 
     /** The withdrawal holds the publish lock: the publish waits, then sees its floor and refuses. */
@@ -554,6 +567,7 @@ class MetricMaterializerIT {
         }
         assertThat(outcome.get(30, TimeUnit.SECONDS)).isEqualTo(SUPERSEDED);
         assertThat(generations(1L)).noneMatch(Generation::current);
+        assertThat(published(1L)).as("a publish refused by the withdrawal floor writes no event").isEmpty();
     }
 
     /** The publish holds the lock: the withdrawal waits, then demotes what was just published. */
@@ -572,6 +586,7 @@ class MetricMaterializerIT {
         assertThat(generations(1L)).noneMatch(Generation::current);
         assertThat(due(1L).requestSeq()).as("the withdrawal's own token is due").isPositive();
         assertThat(read(1L)).isEmpty();
+        assertThat(published(1L)).as("the withdrawal writes no event").hasSize(1);
     }
 
     @Test
@@ -582,6 +597,7 @@ class MetricMaterializerIT {
 
         assertThat(materializer.materialize(due(1L))).isEqualTo(SUPERSEDED);
         assertThat(generations(1L)).isEmpty();
+        assertThat(published(1L)).as("a refused publish writes no event").isEmpty();
     }
 
     @Test
@@ -592,6 +608,26 @@ class MetricMaterializerIT {
 
         assertThat(materializer.materialize(due(1L))).isEqualTo(SUPERSEDED);
         assertThat(generations(1L)).isEmpty();
+        assertThat(published(1L)).as("a refused publish writes no event").isEmpty();
+    }
+
+    // --- metric.published (#2210) ---
+
+    @Test
+    void a_publish_writes_one_metric_published_event() {
+        rows(1, "('A', 'retail', 10)");
+        applied(METRIC, 1L);
+
+        assertThat(materializer.materialize(due(1L))).isEqualTo(PUBLISHED);
+        Generation g = current(1L);
+        assertThat(published(1L)).singleElement().satisfies(e -> {
+            assertThat(e.get("source")).isEqualTo("metric:" + METRIC);
+            assertThat(e.get("entity")).isEqualTo("connector.metric_" + METRIC);
+            assertThat(e.get("entity_key")).isEqualTo(METRIC);
+            assertThat(e.get("dedup_key")).isEqualTo("metric-published:1:" + g.id());
+            assertThat(json(e.get("payload"))).isEqualTo(json(MetricPublishedEvent.payload(METRIC, g.id(), g.version(),
+                g.asOf(), g.computedAt())));
+        });
     }
 
     @Test
@@ -692,7 +728,7 @@ class MetricMaterializerIT {
     // --- helpers ---
 
     record Generation(long id, long requestSeq, int version, boolean current, int points, String watermark,
-                      Instant asOf) {}
+                      Instant asOf, Instant computedAt) {}
 
     private static String metric(String name, String title) {
         return """
@@ -813,17 +849,48 @@ class MetricMaterializerIT {
     }
 
     private List<Generation> generations(long tenant) {
+        return generations(METRIC, tenant);
+    }
+
+    private List<Generation> generations(String metric, long tenant) {
         return Jdbc.query(adminDs, "MetricMaterializerIT.generations", "SELECT id, request_seq, definition_version, "
-            + "current, points, watermark::text, as_of FROM core.metric_generation WHERE tenant_id = ? AND metric = ? "
-            + "ORDER BY id", ps -> {
+            + "current, points, watermark::text, as_of, computed_at FROM core.metric_generation WHERE tenant_id = ? "
+            + "AND metric = ? ORDER BY id", ps -> {
                 ps.setLong(1, tenant);
-                ps.setString(2, METRIC);
+                ps.setString(2, metric);
             }, rs -> new Generation(rs.getLong(1), rs.getLong(2), rs.getInt(3), rs.getBoolean(4), rs.getInt(5),
-                rs.getString(6), Jdbc.instant(rs, 7)));
+                rs.getString(6), Jdbc.instant(rs, 7), Jdbc.instant(rs, 8)));
+    }
+
+    /** The tenant's {@code metric.published} events of {@code metric}, oldest first, as the admin pool reads them. */
+    private List<Map<String, String>> published(String metric, long tenant) {
+        return Jdbc.query(adminDs, "MetricMaterializerIT.published", "SELECT source, entity, entity_key, dedup_key, "
+            + "payload::text FROM core.event_outbox WHERE tenant_id = ? AND event_type = 'metric.published' "
+            + "AND source = ? ORDER BY id", ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, "metric:" + metric);
+            }, rs -> Map.of("source", rs.getString(1), "entity", rs.getString(2), "entity_key", rs.getString(3),
+                "dedup_key", rs.getString(4), "payload", rs.getString(5)));
+    }
+
+    private List<Map<String, String>> published(long tenant) {
+        return published(METRIC, tenant);
+    }
+
+    private static JsonNode json(String text) {
+        try {
+            return new ObjectMapper().readTree(text);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private Generation current(long tenant) {
-        return generations(tenant).stream().filter(Generation::current).findFirst().orElseThrow();
+        return current(METRIC, tenant);
+    }
+
+    private Generation current(String metric, long tenant) {
+        return generations(metric, tenant).stream().filter(Generation::current).findFirst().orElseThrow();
     }
 
     private long pointRows(long tenant) {

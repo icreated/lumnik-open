@@ -323,6 +323,7 @@ P-1008  Filtration Lyon 1008
 | `lm export retry NAME RUN_ID [--wait]` | a new attempt of a `Failed` run, regenerated from byte 0 |
 | `lm export runs NAME [--limit N]` / `lm export status NAME [RUN_ID]` | the export's run ledger, newest first; one run in full (latest by default) |
 | `lm inbox [--limit N] [--all] [--process NAME] [--type TYPE]` | recent `decision.*` events — [what needs you](../apps/inbox.md); `--process`/`--type` narrow the hub's read |
+| `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading`. `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr` — [the explanation](../apps/processes.md#the-models-explanation) |
 | `lm inbox ack ID` | dispose of a decision (idempotent) |
 
 ## Admin & platform

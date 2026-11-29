@@ -53,6 +53,21 @@ class RunEvaluationIT {
         assertThat(store.processSet(TENANT).fingerprint()).isNotEqualTo(reApplied);
     }
 
+    /** #2212, §13: a Process watching a metric reads no run's rows, so it changes nothing a run reports. */
+    @Test
+    void a_metric_process_is_not_evaluated_by_a_run() {
+        String name = "eval-on-metric-" + UUID.randomUUID().toString().substring(0, 8);
+        ProcessManifestStore.ProcessSet before = store.processSet(TENANT);
+        exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_metric, emit_type, enabled) "
+            + "VALUES (" + TENANT + ", '" + name + "', 'x', 'supply', 'coverage_by_article', 'decision.low', true)");
+        try {
+            assertThat(store.processSet(TENANT).anyEnabled()).isEqualTo(before.anyEnabled());
+            assertThat(store.processSet(TENANT).fingerprint()).isEqualTo(before.fingerprint());
+        } finally {
+            exec("DELETE FROM core.process_manifest WHERE tenant_id = " + TENANT + " AND name = '" + name + "'");
+        }
+    }
+
     private void apply(String name) {
         store.upsert(TENANT, new ProcessManifestParser().parse("""
             apiVersion: apps.lumnik.io/v1

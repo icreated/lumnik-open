@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/rivo/tview"
 )
@@ -62,6 +64,7 @@ type Inbox struct {
 	showError func(string)
 	toast     func(string)
 	onSelect  func()
+	detail    lazyDetail // d: the decision as `lm inbox get` shows it (#2222)
 }
 
 func NewInbox(app *tview.Application, c *client.Client, showError func(string), toast func(string)) *Inbox {
@@ -105,6 +108,7 @@ func (i *Inbox) renderList(items []client.InboxEntry, err error) {
 	} else {
 		prev := selectedKey(i.table, i.items, inboxKey)
 		i.all = items
+		i.detail.retryFailed() // a refresh asks the hub again for a detail that failed
 		i.items = filterRows(items, i.q, func(e client.InboxEntry) []string { return inboxCells(e, time.Now()) })
 		i.render()
 		reselect(i.table, i.items, inboxKey, prev)
@@ -176,8 +180,27 @@ func (i *Inbox) SelectedDescribe() (string, string, bool) {
 		return "", "", false
 	}
 	esc := tview.Escape
-	body := fmt.Sprintf("id:         %d\nwhen:       %s\ntype:       %s\nprocess:    %s\nmessage:    %s\nentity:     %s\nentity_key: %s\nacked:      %v",
-		e.ID, esc(e.OccurredAt), esc(e.Type), esc(e.Process), esc(e.Message), esc(e.Entity), esc(e.EntityKey), e.Acked)
+	// keyed by the ack too: a decision acked anywhere (the PWA, lm) is a new key once the list shows it acked
+	key := fmt.Sprintf("%d:%t", e.ID, e.Acked)
+	body, landed := i.detail.get(i.app, key, func() (string, error) {
+		raw, err := i.client.InboxGet(e.ID)
+		if err != nil {
+			return "", err
+		}
+		var d client.InboxDetail
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return "", err
+		}
+		return esc(output.DecisionDetail(d)), nil
+	}, i.onSelect)
+	if !landed || i.detail.failed(key) { // the row the list holds, then what is still awaited or what failed
+		row := fmt.Sprintf("id:         %d\nwhen:       %s\ntype:       %s\nprocess:    %s\nmessage:    %s\nentity:     %s\nentity_key: %s\nacked:      %v",
+			e.ID, esc(e.OccurredAt), esc(e.Type), esc(e.Process), esc(e.Message), esc(e.Entity), esc(e.EntityKey), e.Acked)
+		if !landed {
+			body = "[gray]fetching the decision…[white]"
+		}
+		body = row + "\n\n" + body
+	}
 	return fmt.Sprintf("decision %d", e.ID), body, true
 }
 func (i *Inbox) OnSelectionChange(cb func()) { i.onSelect = cb }

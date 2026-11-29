@@ -6,6 +6,7 @@ import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.metric.MetricFreshness.Live;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
 import io.lumnik.hub.metric.MetricWatermark.Reads;
+import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -159,6 +160,8 @@ public class MetricRefreshStore {
             ps -> ps.setString(1, metric));
         Jdbc.update(c, "MetricRefreshStore.forget obligations", "DELETE FROM core.metric_refresh WHERE metric = ?",
             ps -> ps.setString(1, metric));
+        // nothing is published: the Processes watching it are rechecked, and suspended if they no longer fit (#2212)
+        ProcessWatchStore.recheckWatchersOf(c, metric);
     }
 
     /** Whether a tenant outside {@code universe} still has a generation or an obligation of {@code metric}. */
@@ -189,6 +192,7 @@ public class MetricRefreshStore {
                 ps.setString(1, metric);
                 ps.setArray(2, ps.getConnection().createArrayOf("bigint", universe.toArray()));
             });
+        ProcessWatchStore.recheckWatchersOf(c, metric);   // as forget: a tenant that left reads the metric no more
     }
 
     /**

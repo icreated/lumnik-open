@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
  * indistinguishable from a quote of it, so an answer repeating it passes. The net closes the
  * cheaper forgery — a cell that <em>instructs</em> the count — not a cell that already reads as one.
  */
-final class UnsupportedNumbers {
+public final class UnsupportedNumbers {
 
     /**
      * A standalone number, its sign included: not glued to a letter, digit, hyphen, slash, colon or
@@ -75,9 +76,35 @@ final class UnsupportedNumbers {
         List<BigDecimal> backed = backedBy(rows);
         List<BigDecimal> kilometres = new ArrayList<>();
         backed.addAll(comparedIn(sql, kilometres));
+        return unbacked(answer, backed, kilometres, () -> foldedTextCells(rows));
+    }
+
+    /**
+     * #2223: the unbacked numbers of {@code answer} against a corpus that is not rows — exactly {@code backed}, with no
+     * row count, no column aggregate and no query; a number inside one of {@code quotable} backs only when quoted with
+     * its words, as a text cell's does.
+     */
+    public static List<String> in(String answer, List<BigDecimal> backed, List<String> quotable) {
+        if (Text.blank(answer)) return List.of();
+        return unbacked(answer, backed, List.of(),
+            () -> quotable.stream().filter(t -> !isWholeNumber(t)).map(UnsupportedNumbers::fold).toList());
+    }
+
+    /** #2223: every reading of every standalone number of {@code text}, as an answer's are read. */
+    public static List<BigDecimal> numbersIn(String text) {
+        if (Text.blank(text)) return List.of();
+        List<BigDecimal> out = new ArrayList<>();
+        Matcher m = NUMBER.matcher(LIST_MARKER.matcher(text).replaceAll(" "));
+        while (m.find()) out.addAll(readings(SPACE.matcher(m.group()).replaceAll("")));
+        return out;
+    }
+
+    /** The shared check: {@code texts} folded only if a number is not backed — the rare path. */
+    private static List<String> unbacked(String answer, List<BigDecimal> backed, List<BigDecimal> kilometres,
+                                         Supplier<List<String>> texts) {
         String text = LIST_MARKER.matcher(answer).replaceAll(" ");
         List<MatchResult> words = WORD.matcher(text).results().toList();
-        List<String> cellTexts = null;  // folded only if a number is not backed — the rare path
+        List<String> cellTexts = null;
         Set<String> out = new LinkedHashSet<>();
         Matcher m = NUMBER.matcher(text);
         int wordsBefore = 0;
@@ -86,7 +113,7 @@ final class UnsupportedNumbers {
             if (isBacked(m.group(), backed)) continue;
             // #1974: a radius said in km backs a distance the answer writes in km, never a count
             if (KM_AFTER.matcher(text).region(m.end(), text.length()).lookingAt() && isBacked(m.group(), kilometres)) continue;
-            if (cellTexts == null) cellTexts = foldedTextCells(rows);
+            if (cellTexts == null) cellTexts = texts.get();
             if (quotedFromACell(words.subList(Math.max(0, wordsBefore - 2), wordsBefore), m.group(), cellTexts)) continue;
             out.add(m.group());
         }
@@ -282,7 +309,7 @@ final class UnsupportedNumbers {
      * The values a cell may hold: one for a number, every plausible reading for a numeric text. A
      * NaN or ±Infinity — pgjdbc hands them over as a Double or Float, for numeric too — backs nothing.
      */
-    private static List<BigDecimal> numberIn(Object v) {
+    public static List<BigDecimal> numberIn(Object v) {
         if ((v instanceof Double d && !Double.isFinite(d)) || (v instanceof Float f && !Float.isFinite(f))) return List.of();
         if (v instanceof Number n) return List.of(new BigDecimal(n.toString()));
         if (v instanceof String s && isWholeNumber(s)) return readings(SPACE.matcher(s.strip()).replaceAll(""));

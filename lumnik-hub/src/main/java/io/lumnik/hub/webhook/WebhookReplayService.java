@@ -1,12 +1,9 @@
 package io.lumnik.hub.webhook;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
-import jakarta.ws.rs.InternalServerErrorException;
 
 /**
  * Re-send a delivery that is already on record, and record the attempt.
@@ -24,14 +21,10 @@ public class WebhookReplayService {
 
     @Inject WebhookDeliveryService deliveryService;
     @Inject WebhookDeliveryRepository deliveryRepo;
-    @Inject ObjectMapper mapper;
 
     @Transactional(Transactional.TxType.NEVER)
     public WebhookDeliveryService.DeliveryResult replay(WebhookEndpoint ep, WebhookDelivery original) {
-        JsonNode payloadNode = original.getPayload();
-        String payloadBody;
-        try { payloadBody = mapper.writeValueAsString(payloadNode); }
-        catch (Exception ex) { throw new InternalServerErrorException(ex); }
+        String payloadBody = original.getPayload();   // the stored text, sent as it is (#2213)
 
         var r = deliveryService.deliver(ep, original.getEventType(), original.getEventId(), payloadBody);
 
@@ -42,7 +35,7 @@ public class WebhookReplayService {
         // Carried from the original, not re-derived: a replay-of-a-replay must keep the same
         // outbox event id all the way down the chain, so every attempt correlates to the same event.
         rec.setEventId(original.getEventId());
-        rec.setPayload(payloadNode);
+        rec.setPayload(payloadBody);
         rec.setHttpStatus(r.httpStatus());
         rec.setResponseBody(r.responseBody());
         rec.setError(r.error());

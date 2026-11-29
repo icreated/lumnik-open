@@ -191,7 +191,7 @@ public final class MetricCompiler {
     }
 
     /** The output columns that key a point: the dimensions, then the grain's, named after its unit. */
-    private static List<String> groupKeys(MetricManifest m) {
+    static List<String> groupKeys(MetricManifest m) {
         List<String> keys = new ArrayList<>(m.by());
         if (m.grain() != null) keys.add(m.grain().unit());
         return keys;
@@ -211,15 +211,13 @@ public final class MetricCompiler {
      */
     public static Map<String, Object> citation(Validated v) {
         MetricManifest m = v.m();
-        String over = over(m, v.e());
         List<Map<String, Object>> measures = new ArrayList<>();
         m.measures().forEach((name, measure) -> {
             Map<String, Object> cited = new LinkedHashMap<>();
             cited.put("column", name);
             cited.put("unit", v.unitByMeasure().get(name));
-            String expression = definition(measure);
-            cited.put("expression", expression);
-            cited.put("definition", expression + over);
+            cited.put("expression", definition(measure));
+            cited.put("definition", measureDefinition(v, measure));
             measures.add(cited);
         });
         Map<String, Object> citation = new LinkedHashMap<>();
@@ -241,19 +239,9 @@ public final class MetricCompiler {
     /** Each across entry in its expanded form (a preset is already its cut) and its output columns, in view order. */
     private static List<Map<String, Object>> acrossCitation(Validated v) {
         Across across = v.m().across();
-        String scope = across.within().isEmpty() ? "over every group" : "within " + String.join(", ", across.within());
         List<Map<String, Object>> entries = new ArrayList<>();
         across.entries().forEach((name, measure) -> {
-            String definition = switch (measure) {
-                case Share s -> "share(" + s.of() + ") " + scope;
-                case Rank r -> "rank(" + r.of() + ") " + scope + ", 1 = largest";
-                case Cut c -> c.axis().key() + "(" + c.of() + ", bounds " + numbers(c.bounds()) + ", labels "
-                    + c.labels().stream().collect(Collectors.joining(", ", "[", "]")) + ") " + scope
-                    + switch (c.axis()) {
-                        case WEIGHT -> ", prior mass, null and \u2264 0 unclassified";
-                        case HEADCOUNT -> ", prior headcount, null unclassified";
-                    };
-            };
+            String definition = acrossDefinition(across, measure);
             List<Map<String, Object>> columns = new ArrayList<>();
             for (AcrossColumn c : v.across()) {
                 if (!c.entry().equals(name)) continue;
@@ -275,9 +263,32 @@ public final class MetricCompiler {
         return entries;
     }
 
+    /** One across entry in its expanded form, among the population {@code within} names. */
+    static String acrossDefinition(Across across, AcrossMeasure measure) {
+        String scope = across.within().isEmpty() ? "over every group" : "within " + String.join(", ", across.within());
+        return switch (measure) {
+            case Share s -> "share(" + s.of() + ") " + scope;
+            case Rank r -> "rank(" + r.of() + ") " + scope + ", 1 = largest";
+            case Cut c -> c.axis().key() + "(" + c.of() + ", bounds " + numbers(c.bounds()) + ", labels "
+                + c.labels().stream().collect(Collectors.joining(", ", "[", "]")) + ") " + scope
+                + switch (c.axis()) {
+                    case WEIGHT -> ", prior mass, null and ≤ 0 unclassified";
+                    case HEADCOUNT -> ", prior headcount, null unclassified";
+                };
+        };
+    }
+
     private static String numbers(List<BigDecimal> values) {
         return values.stream().map(b -> b.stripTrailingZeros().toPlainString())
             .collect(Collectors.joining(", ", "[", "]"));
+    }
+
+    /**
+     * A measure's definition: its expression, then the rows it is taken over. The one text the Ask cites and a watch
+     * compares (#2211), so the two can never drift apart.
+     */
+    static String measureDefinition(Validated v, Measure measure) {
+        return definition(measure) + over(v.m(), v.e());
     }
 
     private static String definition(Measure measure) {

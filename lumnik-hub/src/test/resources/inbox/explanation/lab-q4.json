@@ -1,0 +1,35 @@
+{
+  "id": 34489,
+  "message": "NTE-MS-01 entre en Q4 à Nantes: 34 lots non conformes sur 817",
+  "evidence": {
+    "scope": "veille-v1129",
+    "metric": {
+      "name": "scenario_veille_quartile_v1129",
+      "as_of": "2026-11-29T07:00:37.876051Z",
+      "title": "Lots non conformes par instrument (suivi)",
+      "generation": 4,
+      "computed_at": "2026-11-29T07:00:40.005940Z",
+      "definition_version": 1
+    },
+    "values": [
+      {
+        "unit": null,
+        "value": "Q4",
+        "column": "nc_quartile",
+        "definition": "quantile(lots_nc, bounds [25, 50, 75], labels [Q4, Q3, Q2, Q1]) within site, prior headcount, null unclassified: this group's class; null when unclassified"
+      }
+    ],
+    "subject": {
+      "site": "Nantes",
+      "instrument": "NTE-MS-01",
+      "mise_en_service": "2017"
+    },
+    "disputed": 0,
+    "condition": [
+      "nc_quartile=Q4"
+    ],
+    "entered_since": {
+      "last_outside_generation": 3
+    }
+  }
+}

@@ -190,6 +190,8 @@ payload carries. `decision.<name>` types are **dynamic**: your processes mint th
 workflows mint `decision.dormant.<name>`, `decision.overdue.<name>` and
 `workflow.undeclared.<name>`. A workflow decision carries `fields` like a Process's when its
 message cites columns or it declares some ([what a decision carries](apps/workflows.md#what-a-decision-carries)).
+A decision of a process on a metric also carries `evidence`: the result read, the group, the condition
+and its values ([What a decision cites](apps/processes.md#what-a-decision-cites)).
 
 ??? note "Every event type, from the registry the hub ships (`events.yaml`)"
 
@@ -197,10 +199,13 @@ message cites columns or it declares some ([what a decision carries](apps/workfl
     --8<-- "lumnik-hub/src/main/resources/META-INF/events.yaml"
     ~~~~
 
-Three emission rules worth planning around:
+Four emission rules worth planning around:
 
 - **`data.row.changed`** is emitted only when an integration, rule or process subscribes to it,
   and only for jdbc, CSV, kafka and REST ingestion ([named limits](respiration.md#named-limits-in-one-place)).
+- **`metric.published`** is emitted once per new result of a
+  [materialised metric](apps/metrics.md#be-told-when-a-new-result-is-published), per tenant. It
+  carries no value.
 - **`notification.mail.given-up`** is emitted once for each [mail given up](email.md#delivery-what-to-expect).
   A webhook can carry it. A mail rule never receives it: a mail does not tell about mails.
 - **`decision.*` is the business-event layer**: minted by [Processes](apps/processes.md) and

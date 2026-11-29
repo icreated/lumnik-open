@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -128,4 +129,43 @@ func TestEntityApply_printsTheHubsWarningsOnStderr(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, jsonOut, `"warnings"`)
 	assert.Empty(t, jsonErr)
+}
+
+// #2212: a Process on a metric says what it watches and its watch's state; a row Process keeps its table.
+func TestProcessList_showsWhatEachProcessWatchesAndItsState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/processes" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name":"late","table":"connector.t_cmd","emit":"decision.late","enabled":true},` +
+			`{"name":"low","metric":"watch2212","emit":"decision.low","enabled":true,"state":"suspended",` +
+			`"reason":"spec.when: stock is not a column of watch2212"}]`))
+	}))
+	defer srv.Close()
+
+	out, _, err := runLm(t, srv, "process", "list")
+	require.NoError(t, err)
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		lines = append(lines, strings.Join(strings.Fields(l), " "))
+	}
+	assert.Equal(t, []string{
+		"NAME ON EMIT ENABLED STATE",
+		"late connector.t_cmd decision.late true",
+		"low metric watch2212 decision.low true suspended: spec.when: stock is not a column of watch2212",
+	}, lines)
+}
+
+func TestProcessApply_onAMetricSaysTheMetric(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"low","metric":"watch2212","emit":"decision.low"}`))
+	}))
+	defer srv.Close()
+	f := filepath.Join(t.TempDir(), "p.yaml")
+	require.NoError(t, os.WriteFile(f, []byte("kind: Process\n"), 0o600))
+
+	out, _, err := runLm(t, srv, "process", "apply", "-f", f)
+	require.NoError(t, err)
+	assert.Equal(t, `Applied process "low" → metric watch2212, emits decision.low`+"\n", out)
 }

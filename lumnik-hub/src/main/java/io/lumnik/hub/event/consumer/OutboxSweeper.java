@@ -122,6 +122,10 @@ public class OutboxSweeper {
             .getResultList();
 
         for (EventOutboxRow row : batch) {
+            if (processor instanceof BatchProcessor b && !b.wants(row)) {
+                pos.advanceTo(row.getXactId(), row.getId());   // nothing to do, nothing to open
+                continue;
+            }
             try {
                 // The event's database work runs in a transaction of its own (#943): a failed
                 // statement aborts a PostgreSQL transaction, and on the batch's own one that would

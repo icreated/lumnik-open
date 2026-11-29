@@ -4,10 +4,13 @@ import io.agroal.api.AgroalDataSource;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -17,6 +20,7 @@ import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * #1209: a decision belongs to the scope of the Process or Workflow that raised it. A user bound
@@ -30,11 +34,12 @@ class InboxScopeIT {
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   private long ventes, achats, orphan;
+  private String n;
 
   /** One decision of a ventes Process, one of an achats Workflow, one whose Process is gone. */
   @BeforeEach
   void seed() throws Exception {
-    String n = String.valueOf(System.nanoTime());
+    n = String.valueOf(System.nanoTime());
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       st.execute("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) "
           + "VALUES (1, 'p-ventes-" + n + "', '-', 'ventes', 'connector.t_x', 'decision.order-on-hold')");
@@ -71,9 +76,113 @@ class InboxScopeIT {
     assertThat(inbox(as("lm_user", "scope:achats"))).contains(achats).doesNotContain(ventes, orphan);
   }
 
+  /** #2213: a Process that watches a metric names no table; its decision is still its scope's, and only that. */
+  @Test
+  void a_metric_process_decision_is_its_scope() throws Exception {
+    String n = String.valueOf(System.nanoTime());
+    long watched;
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_metric, emit_type) "
+          + "VALUES (1, 'p-metric-" + n + "', '-', 'ventes', 'm_" + n + "', 'decision.metric-watch')");
+      watched = decision(st, "decision.metric-watch", "process:p-metric-" + n);
+    }
+    assertThat(inbox(as("lm_user", "scope:ventes"))).contains(watched);
+    assertThat(inbox(as("lm_user", "scope:achats"))).doesNotContain(watched);
+  }
+
   @Test
   void an_unbound_user_keeps_the_whole_pile() {
     assertThat(inbox(as("lm_user"))).contains(ventes, achats, orphan);
+  }
+
+  /** #2220: an app sends its scope, and its pile is that scope's — for an unbound user as for one holding several. */
+  @Test
+  void an_app_scope_narrows_the_pile_to_that_scope() {
+    assertThat(inbox(as("lm_user").queryParam("scope", "ventes"))).contains(ventes).doesNotContain(achats, orphan);
+    assertThat(inbox(as("lm_user").queryParam("scope", "achats"))).contains(achats).doesNotContain(ventes, orphan);
+    assertThat(inbox(as("lm_user", "scope:ventes", "scope:achats").queryParam("scope", "ventes")))
+        .contains(ventes).doesNotContain(achats, orphan);
+  }
+
+  /** process= narrows inside the app's scope: naming another scope's process never widens the pile. */
+  @Test
+  void a_process_filter_stays_inside_the_app_scope() {
+    assertThat(inbox(as("lm_user").queryParam("scope", "achats").queryParam("process", "p-ventes-" + n))).isEmpty();
+    assertThat(inbox(as("lm_user").queryParam("scope", "ventes").queryParam("process", "p-ventes-" + n)))
+        .containsExactly(ventes);
+  }
+
+  @Test
+  void an_app_scope_the_caller_does_not_hold_is_the_uniform_refusal() {
+    as("lm_user", "scope:ventes").queryParam("scope", "achats").get("/api/inbox")
+        .then().statusCode(403).body("error", equalTo("scope not granted"));
+  }
+
+  /** Refused, never read as "no scope": a blank or padded one would otherwise widen the pile in silence. */
+  @ParameterizedTest
+  @ValueSource(strings = {"", "   ", " ventes ", "Ventes"})
+  void a_malformed_app_scope_is_refused(String scope) {
+    as("lm_user").queryParam("scope", scope).get("/api/inbox").then().statusCode(400);
+  }
+
+  @Test
+  void an_app_scope_is_given_once() {
+    as("lm_user").queryParam("scope", "ventes", "achats").get("/api/inbox").then().statusCode(400);
+  }
+
+  /** #2222: one decision by id answers within the caller's scopes, as the ack does. */
+  @Test
+  void the_detail_keeps_to_the_callers_scopes() {
+    as("lm_user", "scope:ventes").get("/api/inbox/" + achats).then().statusCode(404);
+    as("lm_user", "scope:ventes").get("/api/inbox/" + ventes).then().statusCode(200).body("id", equalTo((int) ventes));
+  }
+
+  /** #2222: from an app, knowing an id never opens another scope's decision — nor an orphan. */
+  @Test
+  void the_detail_keeps_to_the_apps_scope() {
+    as("lm_user").queryParam("scope", "ventes").get("/api/inbox/" + achats).then().statusCode(404);
+    as("lm_user").queryParam("scope", "ventes").get("/api/inbox/" + ventes).then().statusCode(200);
+    as("lm_user").get("/api/inbox/" + orphan).then().statusCode(200);
+    as("lm_user").queryParam("scope", "ventes").get("/api/inbox/" + orphan).then().statusCode(404);
+  }
+
+  @Test
+  void the_details_scope_not_held_is_the_uniform_refusal() {
+    as("lm_user", "scope:ventes").queryParam("scope", "achats").get("/api/inbox/" + ventes)
+        .then().statusCode(403).body("error", equalTo("scope not granted"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "   ", " ventes ", "Ventes"})
+  void the_details_malformed_scope_is_refused(String scope) {
+    as("lm_user").queryParam("scope", scope).get("/api/inbox/" + ventes).then().statusCode(400);
+  }
+
+  @Test
+  void the_details_scope_is_given_once() {
+    as("lm_user").queryParam("scope", "ventes", "achats").get("/api/inbox/" + ventes).then().statusCode(400);
+  }
+
+  /** #2223: the explanation door answers every scope and id case exactly as the detail door does. */
+  @Test
+  void the_explanation_keeps_to_the_details_answers() {
+    sameAnswer(as("lm_user", "scope:ventes"), achats, 404);
+    sameAnswer(as("lm_user", "scope:ventes"), ventes, 200);
+    sameAnswer(as("lm_user").queryParam("scope", "ventes"), achats, 404);
+    sameAnswer(as("lm_user").queryParam("scope", "ventes"), orphan, 404);
+    sameAnswer(as("lm_user"), orphan, 200);
+    sameAnswer(as("lm_user", "scope:ventes").queryParam("scope", "achats"), ventes, 403);
+    for (String malformed : new String[]{"", "   ", " ventes ", "Ventes"})
+      sameAnswer(as("lm_user").queryParam("scope", malformed), ventes, 400);
+    sameAnswer(as("lm_user").queryParam("scope", "ventes", "achats"), ventes, 400);
+  }
+
+  private static void sameAnswer(RequestSpecification caller, long id, int status) {
+    Response detail = caller.get("/api/inbox/" + id);
+    Response explanation = caller.post("/api/inbox/" + id + "/explanation");
+    assertThat(detail.statusCode()).isEqualTo(status);
+    assertThat(explanation.statusCode()).isEqualTo(status);
+    if (status != 200) assertThat(explanation.asString()).isEqualTo(detail.asString());
   }
 
   @Test

@@ -48,7 +48,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * order of every metric path), then this tenant and metric's publish lock, exclusive, so two publishes compare and set
  * one after the other. The generation becomes current only while the manifest is still at the version it was built at,
  * valid and materialised, and no current generation answered a request as new as its own ({@code request_seq >= S}).
- * Otherwise it is deleted and the build ends {@code superseded}.
+ * Otherwise it is deleted and the build ends {@code superseded}. A publish that promoted writes, in its transaction,
+ * one {@code metric.published} event ({@link MetricPublishedEvent}, #2210): a refused or rolled-back one writes none.
  *
  * <p><b>DDL takes precedence.</b> A build holds {@code ACCESS SHARE} on the compute view, the entity's view and its
  * {@code t_*} tables; an exclusive lock waiting behind it would queue every later reader. So the build runs under a
@@ -387,10 +388,13 @@ public class MetricMaterializer {
                 ps.setLong(1, due.tenant());
                 ps.setString(2, due.metric());
             });
-        int promoted = Jdbc.update(c, "MetricMaterializer.publish promote", "UPDATE core.metric_generation "
-            + "SET current = true WHERE id = ?", ps -> ps.setLong(1, built.generation()));
-        // its row went meanwhile: roll back the demotion with it, the current generation keeps serving
-        if (promoted != 1) throw new Refused();
+        // its row went meanwhile: roll back the demotion with it, the current generation keeps serving. The promote
+        // returns what the event says of the generation
+        String event = Jdbc.queryOne(c, "MetricMaterializer.publish promote", "UPDATE core.metric_generation "
+            + "SET current = true WHERE id = ? RETURNING definition_version, as_of, computed_at",
+            ps -> ps.setLong(1, built.generation()), rs -> MetricPublishedEvent.payload(due.metric(), built.generation(),
+                rs.getInt(1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3))).orElseThrow(Refused::new);
+        MetricPublishedEvent.write(c, due.tenant(), due.metric(), built.generation(), event);
         // no history yet: the demoted one goes, and any other no publish will ever serve (a withdrawn one, a build
         // whose publish failed, a second build of this token). A build of a newer token keeps its row: its publish decides.
         Jdbc.update(c, "MetricMaterializer.publish older", "DELETE FROM core.metric_generation "

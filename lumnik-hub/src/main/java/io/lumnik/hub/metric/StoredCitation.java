@@ -43,6 +43,11 @@ public record StoredCitation(String title, String description, Grain grain, Bool
 
         /** What it holds after {@code definition}: {@code definition: meaning}, or whichever of the two is given. */
         public String words(String definition) {
+            return words(definition, meaning);
+        }
+
+        /** The same rule, for a column the caller holds apart: a decision cites it as the Ask does (#2213). */
+        public static String words(String definition, String meaning) {
             if (!Text.present(definition)) return meaning;
             return meaning == null ? definition : definition + ": " + meaning;
         }
