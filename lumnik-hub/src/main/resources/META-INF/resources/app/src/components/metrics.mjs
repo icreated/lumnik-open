@@ -5,6 +5,7 @@ import { WIDE_QUERY } from '../layout.mjs';
 import { dataAsOfLabel } from '../format.mjs';
 import {
   scopeMetrics, classQuery, bar, classSentence, capSentence, partitionLabel, groupLine, unclassifiedText, MAX_CHIPS,
+  windowSentence,
 } from '../metrics.mjs';
 
 // The Metrics tab (#2191): the app scope's metrics with a cut; one opened shows its distribution per
@@ -86,6 +87,17 @@ export function Metrics({ api, scope }) {
     const c = p.cuts[Math.min(cut, p.cuts.length - 1)];
     const asOf = dataAsOfLabel(data.dataAsOf);
     const toggle = (k, isOpen) => (isOpen ? closeClass() : openClass(c.entry, k.label, p.selector, k.count));
+    // the groups the cut leaves out open like a class (#2249): each shows the proof of why it has none
+    function unclassifiedCard() {
+      const isOpen = Boolean(open && open.label === null);
+      const flip = () => (isOpen ? closeClass() : openClass(c.entry, null, p.selector, c.unclassified));
+      return html`
+        <div class="card metric-class ${isOpen ? 'on' : ''}" role="button" tabindex="0"
+             onClick=${flip} onKeyDown=${onActivate(flip)}>
+          <div class="top"><span class="sub">${unclassifiedText(c.unclassified)}</span></div>
+          ${isOpen && !wide ? opened : null}
+        </div>`;
+    }
     const groups = open && open.status === 'ready' ? open.rows : null;
     const cap = groups ? capSentence(groups.length, open.count) : null;
     const opened = open ? html`
@@ -104,6 +116,8 @@ export function Metrics({ api, scope }) {
       <div class="metric-head">
         <div class="title">${data.title || data.name}</div>
         <div class="sub">${c.entry} · ${c.population} classés${asOf ? ' · ' + asOf : ''}</div>
+        ${windowSentence(data.definition, data.materialization && data.materialization.coverageAsOf)
+          .map((w) => html`<div class="sub">${w}</div>`)}
       </div>
       ${parts.length > 1 && parts.length <= MAX_CHIPS ? html`
         <div class="filterbar-chips">${parts.map((q, i) => html`
@@ -133,10 +147,10 @@ export function Metrics({ api, scope }) {
             ${isOpen && !wide ? opened : null}
           </div>`;
       })}
-      <div class="data-asof">${unclassifiedText(c.unclassified)}</div>
+      ${c.unclassified > 0 ? unclassifiedCard() : html`<div class="data-asof">${unclassifiedText(c.unclassified)}</div>`}
       ${open && wide ? html`
         <div class="panel"><button class="panel-close" onClick=${closeClass} aria-label="Fermer">✕</button>
-          <div class="title">${c.entry} · ${open.label}</div>${opened}</div>` : null}
+          <div class="title">${c.entry} · ${open.label === null ? 'non classés' : open.label}</div>${opened}</div>` : null}
     `;
   }
 }

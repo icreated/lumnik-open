@@ -16,6 +16,7 @@ import io.lumnik.hub.metric.MetricExpr.MeasureRef;
 import io.lumnik.hub.metric.MetricExpr.Neg;
 import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
+import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ResolvedView;
@@ -45,7 +46,8 @@ public final class MetricValidator {
      * the columns of its {@code across} entries in view order (empty when it declares none).
      */
     public record Validated(MetricManifest m, EntityColumns e, Map<String, String> unitByMeasure,
-                            Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across) {}
+                            Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across,
+                            List<OverTimeColumn> overTime) {}
 
     public static Validated validate(MetricManifest m, EntityColumns e) {
         checkEntityAndScope(m, e);
@@ -58,7 +60,8 @@ public final class MetricValidator {
         measures.resolveAll();
         Map<String, String> units = measures.units();
         Map<String, MeasureKind> kinds = measures.kinds();
-        return new Validated(m, e, units, kinds, checkAcross(m, kinds, units, seen));
+        List<AcrossColumn> across = checkAcross(m, kinds, units, seen);
+        return new Validated(m, e, units, kinds, across, checkOverTime(m, e, seen));
     }
 
     private static void checkEntityAndScope(MetricManifest m, EntityColumns e) {
@@ -107,11 +110,7 @@ public final class MetricValidator {
             if (kinds.get(of) != MeasureKind.NUMBER)
                 throw new IllegalArgumentException(path + ": '" + of + "' is a date; an across entry needs a number");
             for (AcrossColumn c : AcrossColumns.of(entry, measure, units.get(of))) {
-                claim(seen, c.column(), path);
-                if (c.column().getBytes(StandardCharsets.UTF_8).length > SqlIdentifiers.MAX_NAME_BYTES)
-                    throw new IllegalArgumentException(path + ": the column the entry's name makes with '"
-                        + c.column().substring(entry.length()) + "' is longer than " + SqlIdentifiers.MAX_NAME_BYTES
-                        + " bytes, PostgreSQL's limit for a column name; shorten the entry's name");
+                claimEntryColumn(seen, c.column(), entry, path);
                 columns.add(c);
             }
         });
@@ -139,6 +138,62 @@ public final class MetricValidator {
         if (m.grain() != null && !m.by().isEmpty() && !across.within().contains(m.grain().unit()))
             throw new IllegalArgumentException(path + " must name " + m.grain().unit()
                 + ": with a grain and a by column, a population is one period");
+    }
+
+    /**
+     * {@code spec.over_time} (#2248): a materialised metric with no time grain in {@code by}; each entry over a
+     * {@code sum} or a {@code count} measure, cut in a period of a temporal column of the entity; every column it adds
+     * claimed in the same {@code seen} map and held to PostgreSQL's length.
+     */
+    private static List<OverTimeColumn> checkOverTime(MetricManifest m, EntityColumns e, Map<String, String> seen) {
+        OverTime overTime = m.overTime();
+        if (!overTime.declared()) return List.of();
+        if (m.grain() != null)
+            throw new IllegalArgumentException("spec.over_time: a metric with over_time has no time grain in spec.by; "
+                + "the period is the entry's own");
+        List<OverTimeColumn> columns = new ArrayList<>();
+        overTime.entries().forEach((name, entry) -> {
+            String path = "spec.over_time." + name;
+            if (!m.materialize())
+                throw new IllegalArgumentException(path + " needs materialize: true: its series is cut at the sources' "
+                    + "coverage, known when a result is built");
+            Measure measure = m.measures().get(entry.of());
+            if (measure == null)
+                throw new IllegalArgumentException(path + ": '" + Text.clip(entry.of(), 40)
+                    + "' is not a measure of this metric");
+            boolean additive = switch (measure) {
+                case CountRows c -> true;
+                case CountColumn c -> true;
+                case Aggregate a -> a.fn().equals("sum");
+                case CountDistinct c -> false;
+                case Formula f -> false;
+            };
+            if (!additive)
+                throw new IllegalArgumentException(path + ": '" + entry.of() + "' is not a sum or a count; "
+                    + "over_time reads a sum or a count, a value that adds up period by period");
+            String periodPath = path + ".period";
+            requireColumn(e, entry.period().column(), periodPath);
+            if (!ColumnKind.ofType(e.pgTypes().get(entry.period().column())).temporal())
+                throw new IllegalArgumentException(periodPath + ": " + entry.period().column() + " is a "
+                    + e.pgTypes().get(entry.period().column()) + " column; a period needs a date or a timestamp");
+            for (OverTimeColumn c : OverTimeColumns.of(entry)) {
+                claimEntryColumn(seen, c.column(), name, path);
+                columns.add(c);
+            }
+        });
+        return List.copyOf(columns);
+    }
+
+    /**
+     * Claims {@code column}, an output column entry {@code entry} names, and holds it to PostgreSQL's limit for a column
+     * name: the refusal names the part the entry's name adds to, never the name, echoed by {@code path}.
+     */
+    private static void claimEntryColumn(Map<String, String> seen, String column, String entry, String path) {
+        claim(seen, column, path);
+        if (column.getBytes(StandardCharsets.UTF_8).length > SqlIdentifiers.MAX_NAME_BYTES)
+            throw new IllegalArgumentException(path + ": the column the entry's name makes with '"
+                + column.substring(entry.length()) + "' is longer than " + SqlIdentifiers.MAX_NAME_BYTES
+                + " bytes, PostgreSQL's limit for a column name; shorten the entry's name");
     }
 
     /** {@code path} never holds the name: the name is echoed once, clipped. */

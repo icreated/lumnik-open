@@ -632,7 +632,8 @@ class SearchProjectionFullRebuildIT {
             assertThat(state.get().lastError())
                 .as("the real diagnostic, not the reaper's later generic 'reaped' message — the failing step and "
                   + "its SQLSTATE, never the database's own text, which can quote values (#1299)")
-                .contains("SearchProjectionStateStore.markReady failed (SQLSTATE P0001)") // the statement's own label (#1649)
+                .contains("a database statement failed (SQLSTATE P0001)") // in words, never the label (#2262)
+                .doesNotContain("SearchProjectionStateStore")
                 .doesNotContain("injected markReady failure");
             assertThat(state.get().liveGeneration()).as("never advanced past the failed write").isNull();
         } finally {

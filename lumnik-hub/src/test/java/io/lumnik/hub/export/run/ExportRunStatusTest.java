@@ -18,6 +18,12 @@ class ExportRunStatusTest {
     }
 
     @Test
+    void unchangedReadsBackFromSql() {
+        assertThat(ExportRunStatus.fromSql("Unchanged")).isEqualTo(ExportRunStatus.UNCHANGED);
+        assertThat(ExportTrigger.fromSql("metric")).isEqualTo(ExportTrigger.METRIC);
+    }
+
+    @Test
     void everyFailureCodeRoundTripsAsItsLowercaseName() {
         for (ExportFailureCode c : ExportFailureCode.values()) {
             assertThat(c.sqlValue()).isEqualTo(c.name().toLowerCase(Locale.ROOT));

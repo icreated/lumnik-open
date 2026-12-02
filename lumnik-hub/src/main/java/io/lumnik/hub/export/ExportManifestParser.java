@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.export.run.ArtifactName;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.workflow.WorkflowManifestParser;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.manifest.ManifestSurface;
 import io.lumnik.hub.validator.common.CronField;
@@ -27,8 +29,13 @@ public class ExportManifestParser {
     private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, "spec");
     private static final Set<String> METADATA_KEYS = Set.of("name");
     private static final Set<String> SPEC_KEYS =
-        Set.of("scope", "source", "columns", "filter", "order", "format", "destination", "mode", "schedule");
-    private static final Set<String> SOURCE_KEYS = Set.of("entity");
+        Set.of("scope", "source", "columns", "filter", "order", "format", "destination", "mode", "schedule", "on");
+    private static final Set<String> ON_KEYS = Set.of("event", "workflow", "entry", "metric");
+    /** The one event an Export subscribes to in this version (spec 2026-11-30 §5). */
+    static final String WORKFLOW_ENTERED = "workflow.entered";
+    static final String METRIC_PUBLISHED = "metric.published";
+    private static final String DOC_KEY_TOKEN = ArtifactName.DOC_KEY_TOKEN;
+    private static final Set<String> SOURCE_KEYS = Set.of("entity", "metric");
     private static final Set<String> FORMAT_KEYS = Set.of("kind", "delimiter", "encoding", "header");
     private static final Set<String> COLUMN_KEYS = Set.of("name", "as", "format");
     private static final Set<String> FILTER_KEYS = Set.of("column", "equals", "in");
@@ -63,6 +70,7 @@ public class ExportManifestParser {
         .group(METADATA, "metadata", METADATA_KEYS)
         .group("spec", "spec", SPEC_KEYS)
         .group("spec.source", "spec.source", SOURCE_KEYS)
+        .group("spec.on", "spec.on", ON_KEYS)
         .group("spec.columns[]", "columns[]", COLUMN_KEYS)
         .group("spec.filter[]", "filter[]", FILTER_KEYS)
         .group("spec.format", "spec.format", FORMAT_KEYS)
@@ -146,8 +154,12 @@ public class ExportManifestParser {
 
         String scope = ManifestKeys.scopeTag(requireText(spec, "scope", "spec.scope"));
 
-        JsonNode source = spec.path("source");
-        String entity = requireText(source, "entity", "spec.source.entity");
+        ExportManifest.Source source = readSource(spec);
+        boolean metric = source instanceof ExportManifest.Source.Metric;
+        Subscription subscription = readOn(spec, source);
+        ExportManifest.On on = subscription.entry();
+        boolean entry = on != null;
+        ArtifactName.Kind kind = metric ? ArtifactName.Kind.METRIC : entry ? ArtifactName.Kind.ENTRY : ArtifactName.Kind.PLAIN;
 
         List<ExportManifest.Column> output = readColumns(spec);
         if (output.isEmpty())
@@ -163,7 +175,7 @@ public class ExportManifestParser {
         Set<String> seenHeaders = new HashSet<>();
         for (int i = 0; i < output.size(); i++) {
             String col = output.get(i).name();
-            if (RESERVED_COLUMNS.contains(col))
+            if (RESERVED_COLUMNS.contains(col) || (metric && MetricCompiler.DISPUTED_COLUMN.equals(col)))
                 throw new IllegalArgumentException(
                     "spec.columns: '" + col + "' is an internal column and cannot be exported");
             if (!seenColumns.add(col))
@@ -173,7 +185,11 @@ public class ExportManifestParser {
                     + output.get(i).header() + "'");
         }
 
-        List<ExportManifest.Filter> filter = readFilter(spec);
+        List<ExportManifest.Filter> filter = readFilter(spec, entry);
+        // An entry's file is one document's rows: without this filter every document's rows would leave under its name.
+        if (entry && filter.stream().noneMatch(f -> f.values().equals(List.of(DOC_KEY_TOKEN))))
+            throw new IllegalArgumentException("spec.filter: an Export with spec.on must keep its document's rows only "
+                + "— declare {column: <the document's column>, equals: " + DOC_KEY_TOKEN + "}");
 
         List<String> order = readStringList(spec, "order", "spec.order");
         if (order.isEmpty())
@@ -188,21 +204,109 @@ public class ExportManifestParser {
         }
 
         ExportManifest.Format format = parseFormat(spec.path("format"));
-        ExportManifest.Destination destination = parseDestination(spec.path("destination"));
+        ExportManifest.Destination destination = parseDestination(spec.path("destination"), kind);
+        if (metric) {
+            ArtifactName.generationMissing(artifactName(destination)).ifPresent(problem -> {
+                throw new IllegalArgumentException("spec.destination: " + problem);
+            });
+        }
+        if (entry) {
+            ArtifactName.subjectMissing(artifactName(destination)).ifPresent(problem -> {
+                throw new IllegalArgumentException("spec.destination: " + problem);
+            });
+        }
 
         String mode = requireText(spec, "mode", "spec.mode");
         if (!"snapshot".equals(mode))
             throw new IllegalArgumentException("unsupported mode '" + mode + "' — only 'snapshot' is supported");
 
         String schedule = optionalText(spec, "schedule", "spec.schedule");
+        if (schedule != null && metric)
+            throw new IllegalArgumentException(
+                "spec.source.metric refuses spec.schedule: an Export of a metric sends its newest result by hand or on spec.on");
+        if (schedule != null && entry)
+            throw new IllegalArgumentException(
+                "spec.on and spec.schedule are exclusive: an Export runs on an entry or on a cron");
         if (schedule != null) {
             String scheduleValue = schedule;
             CronField.validCron(scheduleValue)
                 .ifPresent(problem -> { throw new IllegalArgumentException("spec.schedule: " + problem); });
         }
 
-        return new ExportManifest(name, scope, entity, order, format, destination, mode, schedule,
-            output, filter);
+        return new ExportManifest(name, scope, source, order, format, destination, mode, schedule,
+            output, filter, on, subscription.metric());
+    }
+
+    /** {@code spec.source}: exactly one of {@code entity} or {@code metric} (#2242), each a non-blank name. */
+    private static ExportManifest.Source readSource(JsonNode spec) {
+        JsonNode source = spec.path("source");
+        boolean entity = source.has("entity");
+        boolean metric = source.has("metric");
+        if (entity == metric)
+            throw new IllegalArgumentException("spec.source takes exactly one of entity or metric");
+        return entity ? new ExportManifest.Source.Entity(requireText(source, "entity", "spec.source.entity"))
+            : new ExportManifest.Source.Metric(requireText(source, "metric", "spec.source.metric"));
+    }
+
+    /** {@code spec.on} as read: a Workflow entry, or the source metric's publication (#2243); both null without it. */
+    private record Subscription(ExportManifest.On entry, String metric) {}
+
+    /**
+     * {@code spec.on}: absent; {@code workflow.entered} on an Export of an entity, naming the Workflow and its entry as
+     * the Workflow parser spells them (#2233); or {@code metric.published} on an Export of a metric, naming that same
+     * metric (#2243) — equality is checked, never implied. Whether they exist is the apply door's question.
+     */
+    private static Subscription readOn(JsonNode spec, ExportManifest.Source source) {
+        JsonNode on = spec.path("on");
+        if (on.isMissingNode() || on.isNull()) return new Subscription(null, null);
+        if (!on.isObject())
+            throw new IllegalArgumentException("spec.on must be a mapping {event, …}");
+        String event = requireText(on, "event", "spec.on.event");
+        return switch (event) {
+            case WORKFLOW_ENTERED -> new Subscription(entryOn(on, source), null);
+            case METRIC_PUBLISHED -> new Subscription(null, publishedOn(on, source));
+            default -> throw new IllegalArgumentException("spec.on.event: only '" + WORKFLOW_ENTERED + "' or '"
+                + METRIC_PUBLISHED + "' is supported");
+        };
+    }
+
+    /** {@code workflow.entered} (#2233): an entity's Export, the Workflow and its entry spelled as their parser does. */
+    private static ExportManifest.On entryOn(JsonNode on, ExportManifest.Source source) {
+        refuseForeign(on, WORKFLOW_ENTERED, "metric");
+        if (!(source instanceof ExportManifest.Source.Entity))
+            throw new IllegalArgumentException("spec.on.event: " + WORKFLOW_ENTERED + " needs spec.source.entity");
+        String workflow = requireText(on, "workflow", "spec.on.workflow");
+        if (!workflow.matches(WorkflowManifestParser.NAME_RX))
+            throw new IllegalArgumentException("spec.on.workflow: '" + workflow + "' is not a workflow name");
+        String entry = requireText(on, "entry", "spec.on.entry");
+        if (!entry.matches(WorkflowManifestParser.ENTRY_NAME_RX))
+            throw new IllegalArgumentException("spec.on.entry: '" + entry + "' is not an entry name");
+        return new ExportManifest.On(workflow, entry);
+    }
+
+    /** {@code metric.published} (#2243): a metric's Export, naming that same metric. */
+    private static String publishedOn(JsonNode on, ExportManifest.Source source) {
+        refuseForeign(on, METRIC_PUBLISHED, "workflow", "entry");
+        if (!(source instanceof ExportManifest.Source.Metric m))
+            throw new IllegalArgumentException("spec.on.event: " + METRIC_PUBLISHED + " needs spec.source.metric");
+        String metric = requireText(on, "metric", "spec.on.metric");
+        if (!metric.equals(m.name()))
+            throw new IllegalArgumentException("spec.on.metric: '" + metric + "' must be spec.source.metric '"
+                + m.name() + "'");
+        return metric;
+    }
+
+    private static void refuseForeign(JsonNode on, String event, String... keys) {
+        for (String key : keys)
+            if (on.has(key)) throw new IllegalArgumentException("spec.on." + key + ": not accepted with " + event);
+    }
+
+    /** The templated fields that together name the artifact: SFTP's path; S3's prefix and filename. */
+    private static List<String> artifactName(ExportManifest.Destination destination) {
+        return switch (destination) {
+            case ExportManifest.Destination.Sftp sftp -> List.of(sftp.path());
+            case ExportManifest.Destination.S3 s3 -> List.of(s3.prefix(), s3.filename());
+        };
     }
 
     /**
@@ -268,7 +372,7 @@ public class ExportManifestParser {
      * string) or {@code in} (a non-empty list of strings), entries combined with AND. Whether the
      * column is canonical is the apply door's check ({@link ExportDefinitionCheck}).
      */
-    private static List<ExportManifest.Filter> readFilter(JsonNode spec) {
+    private static List<ExportManifest.Filter> readFilter(JsonNode spec, boolean onEntry) {
         JsonNode arr = spec.path("filter");
         if (arr.isMissingNode() || arr.isNull()) return List.of();
         if (!arr.isArray())
@@ -295,10 +399,19 @@ public class ExportManifestParser {
                 if (!equals.isTextual())
                     throw new IllegalArgumentException(path + ".equals must be a string (quote it)");
                 values = List.of(equals.asText());
+                // #2233: an entry's document key is bound as the whole value, never spliced into one
+                if (values.get(0).contains(DOC_KEY_TOKEN) && !values.get(0).equals(DOC_KEY_TOKEN))
+                    throw new IllegalArgumentException(path + ".equals: " + DOC_KEY_TOKEN + " must be the whole value");
+                if (values.get(0).equals(DOC_KEY_TOKEN) && !onEntry)
+                    throw new IllegalArgumentException(path + ".equals: " + DOC_KEY_TOKEN
+                        + " is accepted only on an Export with spec.on");
             } else {
                 values = readStringList(entry, "in", path + ".in");
                 if (values.isEmpty())
                     throw new IllegalArgumentException(path + ".in must list at least one value");
+                if (values.stream().anyMatch(v -> v.contains(DOC_KEY_TOKEN)))
+                    throw new IllegalArgumentException(path + ".in: " + DOC_KEY_TOKEN
+                        + " is accepted only as the whole value of an equals");
             }
             out.add(new ExportManifest.Filter(column, values));
         }
@@ -360,11 +473,11 @@ public class ExportManifestParser {
         return c;
     }
 
-    private static ExportManifest.Destination parseDestination(JsonNode d) {
+    private static ExportManifest.Destination parseDestination(JsonNode d, ArtifactName.Kind nameKind) {
         String kind = requireText(d, "kind", "spec.destination.kind");
         return switch (kind) {
-            case "sftp" -> parseSftp(d);
-            case "s3" -> parseS3(d);
+            case "sftp" -> parseSftp(d, nameKind);
+            case "s3" -> parseS3(d, nameKind);
             default -> throw new IllegalArgumentException(
                 "spec.destination.kind must be 'sftp' or 's3': '" + kind + "'");
         };
@@ -389,12 +502,12 @@ public class ExportManifestParser {
         }
     }
 
-    private static ExportManifest.Destination.Sftp parseSftp(JsonNode d) {
+    private static ExportManifest.Destination.Sftp parseSftp(JsonNode d, ArtifactName.Kind kind) {
         refuseForeignFields(d, "sftp", S3_ONLY_KEYS);
         String host = requireText(d, "host", "spec.destination.host");
         String user = requireText(d, "user", "spec.destination.user");
         String path = requireText(d, "path", "spec.destination.path");
-        refuseBadSubstitutionTokens(path, "spec.destination.path");
+        refuseBadSubstitutionTokens(path, "spec.destination.path", kind);
         String fingerprint = requireText(
             d, "host_key_fingerprint", "spec.destination.host_key_fingerprint");
 
@@ -430,17 +543,17 @@ public class ExportManifestParser {
         return new ExportManifest.Destination.Sftp(host, port, user, path, keyEnv, passwordEnv, fingerprint);
     }
 
-    private static ExportManifest.Destination.S3 parseS3(JsonNode d) {
+    private static ExportManifest.Destination.S3 parseS3(JsonNode d, ArtifactName.Kind kind) {
         refuseForeignFields(d, "s3", SFTP_ONLY_KEYS);
         String bucket = requireText(d, "bucket", "spec.destination.bucket");
         String filename = requireText(d, "filename", "spec.destination.filename");
-        refuseBadSubstitutionTokens(filename, "spec.destination.filename");
+        refuseBadSubstitutionTokens(filename, "spec.destination.filename", kind);
 
         String prefix = optionalText(d, "prefix", "spec.destination.prefix");
         if (prefix == null) prefix = "";
         // Same token rule as filename: prefix is the other half of the final object key, so a
         // broken ${...} in it is the same deferred failure, one field over.
-        refuseBadSubstitutionTokens(prefix, "spec.destination.prefix");
+        refuseBadSubstitutionTokens(prefix, "spec.destination.prefix", kind);
         String region = optionalText(d, "region", "spec.destination.region");
         if (region == null) region = "eu-west-3";
         String endpoint = optionalText(d, "endpoint", "spec.destination.endpoint");
@@ -461,8 +574,8 @@ public class ExportManifestParser {
     }
 
     /** The artifact-name token rule is {@link ArtifactName}'s; this only names the field. */
-    private static void refuseBadSubstitutionTokens(String value, String fieldPath) {
-        ArtifactName.problem(value).ifPresent(problem -> {
+    private static void refuseBadSubstitutionTokens(String value, String fieldPath, ArtifactName.Kind kind) {
+        ArtifactName.problem(value, kind).ifPresent(problem -> {
             throw new IllegalArgumentException(fieldPath + ": " + problem);
         });
     }

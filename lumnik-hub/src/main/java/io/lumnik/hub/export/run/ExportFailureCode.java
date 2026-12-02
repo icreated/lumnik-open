@@ -6,7 +6,7 @@ import java.util.Locale;
 
 /**
  * Why a {@code connector.export_run} row is {@code Failed}. The column value is the lowercase name;
- * the V54 {@code CHECK} constraint holds the same five values.
+ * the {@code CHECK} constraint holds the same values (V54, V111).
  */
 public enum ExportFailureCode {
   /** The stored definition no longer resolves (entity gone, destination misconfigured). */
@@ -16,7 +16,9 @@ public enum ExportFailureCode {
   /** The target name already exists remotely and the destination refused to overwrite it. */
   COLLISION,
   /** The run was left {@code Running} by a dead process and reaped. */
-  INTERRUPTED;
+  INTERRUPTED,
+  /** An entry run found no row for its document: nothing was published (#2233). */
+  EMPTY;
 
   private final String sql = name().toLowerCase(Locale.ROOT);
 

@@ -333,6 +333,15 @@ public class CsvFileConnectorType implements ConnectorType {
     return new StreamEnd.Removed(Math.min(deleted, n.lost()));
   }
 
+  /**
+   * A file run attests when the newest version it read to its end was written (#2248), never the run's start: the
+   * file says when its producer cut it. A file found as last read, or no file, attests nothing.
+   */
+  @Override
+  public Optional<Instant> sourceCoverage(RunScope scope, Instant runStart) {
+    return FilesRead.newest(scope);
+  }
+
   /** The {@code _source} a csv run stamps: its mapping id, which {@link #buildSpec} names. */
   static String sourceOf(String table) {
     return "csv:" + table;
@@ -604,6 +613,7 @@ public class CsvFileConnectorType implements ConnectorType {
             startsFromCursor ? start : null);
 
         if (last.exhausted()) {
+          FilesRead.of(scope).readToItsEnd(lastStat);
           fileIndex++;
           if (fileIndex < resolvedFiles.size()) {
             currentFile = resolvedFiles.get(fileIndex).toString();

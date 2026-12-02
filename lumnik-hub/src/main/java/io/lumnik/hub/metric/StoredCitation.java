@@ -17,10 +17,37 @@ import java.util.Set;
  * {@link MetricCompiler#citation}), read in one place: the card builds its entry from it, the Ask its citation (#2150).
  * {@code description} and {@code grain} are null when the metric has none; {@code grouped} is null when the citation
  * predates it (unknown). A measure's {@code unit} is null for a count or a date. {@code across} is empty when the
- * metric declares none (the key is then absent, #2161).
+ * metric declares none (the key is then absent, #2161); so is {@code overTime} (#2248).
  */
 public record StoredCitation(String title, String description, Grain grain, Boolean grouped, List<Measure> measures,
-                             List<AcrossEntry> across) {
+                             List<AcrossEntry> across, List<OverTimeEntry> overTime) {
+
+    /**
+     * One {@code spec.over_time} entry (#2248), as its readers use it: its name, the measure its series follows, its
+     * rule in words, its preset's class labels (#2249; empty without one) and its output columns. The citation states
+     * more (the period, the horizon), which REST forwards as stored.
+     */
+    public record OverTimeEntry(String entry, String of, String definition, List<String> labels,
+                                List<SeriesColumn> columns) {
+
+        /** Its class column (#2249), the one whose role is {@code class}; null when it has none. */
+        public String classColumn() {
+            return columns.stream().filter(c -> c.role() == OverTimeColumns.Role.CLASS).map(SeriesColumn::column)
+                .findFirst().orElse(null);
+        }
+    }
+
+    /**
+     * One output column of an over_time entry; {@code unit} is the measure's for a column in its unit, null otherwise;
+     * {@code role} is null for a role this hub does not know.
+     */
+    public record SeriesColumn(String column, String unit, OverTimeColumns.Role role, String meaning) {
+
+        /** The column as an answer cites it: its entry's rule, then what it holds. */
+        public CitedMeasure cited(OverTimeEntry of) {
+            return new CitedMeasure(column, unit, CitedColumn.words(of.definition(), meaning));
+        }
+    }
 
     /**
      * One {@code spec.across} entry: its name, its definition in the expanded form, the keys it is taken within
@@ -68,6 +95,13 @@ public record StoredCitation(String title, String description, Grain grain, Bool
         }
     }
 
+    /**
+     * The over_time entries that class each group (#2249), in manifest order: those with labels and a class column.
+     */
+    public List<OverTimeEntry> seriesClasses() {
+        return overTime.stream().filter(e -> !e.labels().isEmpty() && e.classColumn() != null).toList();
+    }
+
     /** The cuts (pareto, quantile) among the across entries, in manifest order: the entries with class labels. */
     public List<AcrossEntry> cuts() {
         return across.stream().filter(a -> !a.labels().isEmpty()).toList();
@@ -78,6 +112,14 @@ public record StoredCitation(String title, String description, Grain grain, Bool
         Set<String> columns = new LinkedHashSet<>();
         for (AcrossEntry entry : across)
             for (CitedColumn column : entry.columns()) columns.add(column.column());
+        return columns;
+    }
+
+    /** The output columns of every over_time entry, in view order. */
+    public Set<String> overTimeColumns() {
+        Set<String> columns = new LinkedHashSet<>();
+        for (OverTimeEntry entry : overTime)
+            for (SeriesColumn column : entry.columns()) columns.add(column.column());
         return columns;
     }
 
@@ -112,8 +154,18 @@ public record StoredCitation(String title, String description, Grain grain, Bool
             across.add(new AcrossEntry(a.path("entry").asText(), a.path("definition").asText(),
                 strings(a.path("within")), strings(a.path("labels")), List.copyOf(columns)));
         }
+        List<OverTimeEntry> overTime = new ArrayList<>();
+        for (JsonNode o : root.path("overTime")) {
+            List<SeriesColumn> columns = new ArrayList<>();
+            for (JsonNode c : o.path("columns"))
+                columns.add(new SeriesColumn(c.path("column").asText(), c.path("unit").textValue(),
+                    OverTimeColumns.Role.ofStored(c.path("role").textValue()), c.path("meaning").textValue()));
+            overTime.add(new OverTimeEntry(o.path("entry").asText(), o.path("of").asText(), o.path("definition").asText(),
+                strings(o.path("labels")), List.copyOf(columns)));
+        }
         return new StoredCitation(root.path("title").asText(null), root.path("description").asText(null), grain,
-            grouped.isBoolean() ? grouped.booleanValue() : null, List.copyOf(measures), List.copyOf(across));
+            grouped.isBoolean() ? grouped.booleanValue() : null, List.copyOf(measures), List.copyOf(across),
+            List.copyOf(overTime));
     }
 
     private static List<String> strings(JsonNode array) {

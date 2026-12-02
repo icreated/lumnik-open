@@ -622,6 +622,66 @@ A [metric](../apps/metrics.md) answers with its rows and the definition they cam
 - A metric without `across` has no `across` key.
 - `rows` holds one `{column: value}` map per row, in the order of `columns`. A zero that would print with an exponent (`0E-24`) reads `0`. Other zeros keep their decimals (`0.00`).
 
+### A measure over time
+
+A metric with [`over_time`](../apps/metrics-over-time.md) also answers `definition.overTime`, one
+entry per `over_time` entry in the manifest's order, and the coverage its result was cut at in
+`materialization`. The demo's `weekly` entry:
+
+```json
+"overTime": [
+  {
+    "of": "order_value",
+    "entry": "weekly",
+    "period": { "unit": "week", "zone": "UTC", "column": "ordered_on" },
+    "columns": [
+      { "role": "statistic", "unit": "EUR", "column": "weekly_mean", "meaning": "the mean per period over the series of order_value" },
+      { "role": "statistic", "unit": "EUR", "column": "weekly_stddev", "meaning": "the population standard deviation per period over the series of order_value" },
+      { "role": "proof", "unit": null, "column": "weekly_period_start", "meaning": "the first day of this group's first period in the series" },
+      { "role": "proof", "unit": null, "column": "weekly_period_end", "meaning": "the first day of the last complete period the sources' coverage attests" },
+      { "role": "proof", "unit": null, "column": "weekly_period_count", "meaning": "the periods in this group's series" },
+      { "role": "proof", "unit": null, "column": "weekly_coverage_as_of", "meaning": "the end of the sources' coverage the series was cut at" }
+    ],
+    "horizon": 20,
+    "definition": "series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0"
+  }
+]
+```
+
+```json
+"materialization": {
+  "state": "current",
+  "computedAt": "2026-12-02T05:16:28.012636Z",
+  "coverageAsOf": "2026-12-02T05:16:23.883777Z"
+}
+```
+
+- `role` says what each column is:
+    - `statistic`: a value computed over the series;
+    - `proof`: what it was computed over;
+    - `class`: a preset's class, as [XYZ](../apps/metrics-over-time.md#regularity-the-xyz-class). The entry
+      then has `labels`, its classes in order.
+- `"explainsUnclassified": true` marks a column its preset shows beside an empty class, to say why. For
+  XYZ: `<entry>_negative_periods` and `<entry>_period_count`. An app shows the marked columns, whatever
+  their names.
+
+The demo's `xyz` entry ([`71-orders-xyz.yaml`](../apps/metrics-over-time.md#regularity-the-xyz-class)),
+two of its nine columns shown:
+
+```json
+{
+  "entry": "xyz",
+  "labels": ["X", "Y", "Z"],
+  "columns": [
+    { "role": "class", "unit": null, "column": "xyz", "meaning": "the regularity of this group's demand: X, Y or Z, empty when its series allows no class" },
+    { "role": "proof", "unit": null, "column": "xyz_negative_periods", "meaning": "the periods with a negative value in this group's series of order_value", "explainsUnclassified": true }
+  ]
+}
+```
+- `definition` states the rule. The instant is `coverageAsOf`, and each row's `<entry>_coverage_as_of`.
+- `coverageAsOf` is absent when no source attested a period yet, and on a metric without `over_time`.
+- A metric without `over_time` has no `overTime` key.
+
 ### The distribution of a cut
 
 A metric with a cut (`pareto`, `preset: abc`, `quantile`) also answers `distributions`: one entry
@@ -662,10 +722,34 @@ demo's ABC, read from the same snapshot as the rows:
 - `within` gives each key's value, to show. `selector` gives each key's value to send back to open
   a class, as `within.<key>=<text>`; a `null` one as `withinNull=<key>`.
 - A metric without a cut has neither key.
+- An [XYZ class](../apps/metrics-over-time.md#regularity-the-xyz-class) is distributed too, after
+  the cuts. `entry` is the over_time entry, `measure` the one its series follows.
+- Its `share` is each class's part of the demand inside the window: each group's `<entry>_mean` times
+  its `<entry>_period_count`. It is not the share of the measure over all history.
+- Its figures come from the same snapshot as the rows.
+
+  On the same demo, `xyz_daily` has no class open: every product's mean is 0 over its 104 days.
+
+  ```json
+  {
+    "entry": "xyz_daily",
+    "measure": "order_value",
+    "population": 0,
+    "unclassified": 11,
+    "classes": [
+      { "label": "X", "count": 0, "countShare": null, "share": null },
+      { "label": "Y", "count": 0, "countShare": null, "share": null },
+      { "label": "Z", "count": 0, "countShare": null, "share": null }
+    ]
+  }
+  ```
 
 **Open a class.** `?class=<cut>:<label>` narrows `rows` to that class, largest first. With
 `within`, name every key of it: `within.<key>=<value>`, or `withinNull=<key>` for a null one. The
-distributions stay those of the whole metric.
+distributions stay those of the whole metric. `?unclassified=<cut>`, in place of `class`, opens the
+groups the cut leaves out, with the same keys: they have no label to name. On the demo,
+`GET /api/metrics/demand_xyz?unclassified=xyz_daily` answers its 11 products, each with
+`xyz_daily` `null`, `xyz_daily_period_count` 104 and `xyz_daily_mean` 0.
 
 ```
 GET /api/metrics/products_abc?class=abc_class:A
@@ -674,7 +758,8 @@ GET /api/metrics/products_abc?class=abc_class:A
 A cut or a label the metric does not declare, a missing, extra or repeated key, a key value its
 type refuses: `400`, naming the parameter, never the value sent.
 
-`GET /api/metrics` gives each metric's cuts: `"cuts": ["abc_class"]`, `[]` for none.
+`GET /api/metrics` gives each metric's cuts, then its XYZ classes: `"cuts": ["abc_class", "xyz"]`,
+`[]` for none.
 
 ## Errors
 

@@ -582,6 +582,33 @@ class MetricReadsTest {
             .as("computed under a measure's name: in that measure").isEqualTo(2);
     }
 
+    /**
+     * #2248: an over_time column holds a claim read from it as it is; a value computed under its name (a sum over the
+     * period's rows, an average of averages) is none of the view's, as an across column's is not.
+     */
+    @Test
+    void anOverTimeColumnHoldsNoComputedValue() {
+        String citation = "{\"title\":\"Demand\",\"grouped\":true,\"measures\":[{\"column\":\"quantite\","
+            + "\"unit\":\"u\",\"expression\":\"sum(quantite)\",\"definition\":\"sum(quantite), by code\"}],"
+            + "\"overTime\":[{\"entry\":\"demande\",\"of\":\"quantite\",\"period\":{\"unit\":\"week\","
+            + "\"column\":\"ordered_on\",\"zone\":\"UTC\"},\"horizon\":4,\"definition\":\"series of quantite\","
+            + "\"columns\":[{\"column\":\"demande_mean\",\"unit\":\"u\",\"role\":\"statistic\",\"meaning\":\"mean\"}]}]}";
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put("code", "text");
+        types.put("quantite", "numeric");
+        types.put("demande_mean", "numeric");
+        types.put("_disputed", "bigint");
+        SchemaCard card = new SchemaCard("desk", List.of(MetricSchemaBuilder.entry("x", "Demand", types, citation,
+            null)));
+        MetricReads.Columns columns = MetricReads.columns(card, VIEW).orElseThrow();
+
+        assertThat(MetricReads.binding(MetricReads.AnswerColumn.computed("demande_mean"), VIEW, columns))
+            .isEqualTo(MetricReads.ELSEWHERE);
+        assertThat(MetricReads.binding(new MetricReads.AnswerColumn("demande_mean", VIEW, "demande_mean"), VIEW,
+            columns)).as("read as it is: its own column").isEqualTo(3);
+        assertThat(columns.family().keySet()).filteredOn(columns::cites).containsExactly("quantite", "demande_mean");
+    }
+
     /** A metric of products by code, its order value, and its share entry, as its card entry lists them. */
     private static MetricReads.Columns products() {
         String citation = "{\"title\":\"Products\",\"grouped\":true,\"measures\":[{\"column\":\"order_value\","

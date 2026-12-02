@@ -14,6 +14,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Lambda-shaped JDBC for the plain bind-execute-map case: one statement, on a fresh connection from a
@@ -211,6 +213,29 @@ public final class Jdbc {
         String why = !isDatabase(e) ? named.getClass().getSimpleName()
             : state == null ? "no SQLSTATE" : "SQLSTATE " + state;
         return label + " failed (" + why + ")";
+    }
+
+    /** A {@link #failureText} whose label is a code identifier ({@code Class.method}), wherever it sits in a message. */
+    private static final Pattern CODE_LABEL_FAILURE =
+        Pattern.compile("\\b[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]* failed \\((SQLSTATE [0-9A-Z]{5}|no SQLSTATE|[A-Z][A-Za-z0-9]*)\\)");
+
+    /**
+     * What a reader outside the hub's log is given of a {@link #failureText} (#2262): its label is a code identifier, for
+     * the log, so it becomes {@code a database statement failed (SQLSTATE x)}, the SQLSTATE kept; outside a database
+     * failure, whose parenthesis is a Java class, {@code an internal step failed}. A label already in words is kept.
+     */
+    public static String forReader(String text) {
+        if (text == null) return null;
+        Matcher m = CODE_LABEL_FAILURE.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            String why = m.group(1);
+            boolean database = why.startsWith("SQLSTATE ") || why.equals("no SQLSTATE");
+            m.appendReplacement(out, Matcher.quoteReplacement(
+                database ? "a database statement failed (" + why + ")" : "an internal step failed"));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static boolean isDatabase(Throwable e) {

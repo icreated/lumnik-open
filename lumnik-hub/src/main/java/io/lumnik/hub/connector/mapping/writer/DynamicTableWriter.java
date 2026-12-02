@@ -682,8 +682,8 @@ public class DynamicTableWriter {
   /** The outbox insert a row writer stages its {@code data.row.changed} with — the hybrid writer's too (#1816). */
   static final String OUTBOX_SQL =
       "INSERT INTO core.event_outbox "
-      + "(tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
-      + "VALUES (?, ?, ?, ?, ?, ?::jsonb, NOW(), NOW())";
+      + "(tenant_id, event_type, source, entity, entity_key, payload, carried, occurred_at, created_at) "
+      + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, NOW(), NOW())";
 
   /** What one insert path wrote: rows inserted (or touched by DO UPDATE) and rows it skipped. */
   private record Written(int written, int skipped) {}
@@ -692,8 +692,9 @@ public class DynamicTableWriter {
   private Written insertRows(MappingTarget.Table spec, List<Map<String, Object>> rows,
                              List<Map<String, Object>> sys, Long tenantId,
                              Map<String, String> schema, UUID connectorId) {
-    return gate.enabled(tenantId, fqnUnquoted(spec))
-        ? insertRowsEmitting(spec, rows, sys, tenantId, schema, connectorId)
+    RowEventGate.Emission emission = gate.emission(tenantId, fqnUnquoted(spec));
+    return emission.emits()
+        ? insertRowsEmitting(spec, rows, sys, tenantId, schema, connectorId, emission.carried())
         : insertRowsBatched(spec, rows, sys, tenantId, schema);
   }
 
@@ -741,7 +742,7 @@ public class DynamicTableWriter {
    */
   private Written insertRowsEmitting(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                      List<Map<String, Object>> sys, Long tenantId,
-                                     Map<String, String> schema, UUID connectorId) {
+                                     Map<String, String> schema, UUID connectorId, List<String> carried) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
     String fqn = fqnUnquoted(spec);
     String source = connectorId != null ? connectorId.toString() : "ingest";
@@ -772,7 +773,7 @@ public class DynamicTableWriter {
           for (int start = 0; start < idx.size(); start += sub) {
             int end = Math.min(start + sub, idx.size());
             SubBatchResult sb = writeSubBatch(c, outbox, spec, rows, sys, tenantId, schemaCols, schema,
-                                              idx, start, end, fqn, source, runId);
+                                              idx, start, end, fqn, source, runId, carried);
             written += sb.written();
             returned += sb.returned();
             // Flush the staged events per sub-batch so the outbox JDBC batch never grows past `sub`
@@ -822,10 +823,13 @@ public class DynamicTableWriter {
                             List<Map<String, Object>> rows, List<Map<String, Object>> sys,
                             Long tenantId, List<String> schemaCols, Map<String, String> schema,
                             List<Integer> idx,
-                            int start, int end, String fqn, String source, UUID runId)
+                            int start, int end, String fqn, String source, UUID runId, List<String> carried)
                             throws SQLException, JsonProcessingException {
     int n = end - start;
-    String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), true, n);
+    // A carried column the table does not have is carried as null: a Workflow never fails a write (#2232).
+    List<String> present = carried.stream().filter(schemaCols::contains).toList();
+    String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), true, n)
+        + returningCarried(null, present);
     int written = 0;
     int returned = 0;
     int colsPerRow = FIXED_COLS.size() + schemaCols.size();
@@ -843,7 +847,8 @@ public class DynamicTableWriter {
           written++;
           // A keyed table returns a row only when it changed (#1196): its new version is an event too.
           if (inserted || spec.key() != null) {
-            stageEvent(outbox, mapper, tenantId, source, fqn, hash, runId, inserted ? "insert" : "update", null);
+            stageEvent(outbox, mapper, tenantId, source, fqn, hash, runId, inserted ? "insert" : "update", null,
+                carriedOf(rs, 3, carried, present));
           }
         }
       }
@@ -858,7 +863,8 @@ public class DynamicTableWriter {
    *              a bigserial can exceed 2^53, past what a JavaScript number holds exactly.
    */
   static void stageEvent(PreparedStatement outbox, ObjectMapper mapper, Long tenantId, String source, String fqn,
-                         String hash, UUID runId, String op, Long rowId) throws SQLException, JsonProcessingException {
+                         String hash, UUID runId, String op, Long rowId, Map<String, String> carried)
+      throws SQLException, JsonProcessingException {
     outbox.setLong(1, tenantId);
     outbox.setString(2, RowEventGate.DATA_ROW_CHANGED);
     outbox.setString(3, source);
@@ -872,7 +878,31 @@ public class DynamicTableWriter {
     if (runId != null) payload.put("run_id", runId.toString());
     if (rowId != null) payload.put("row_id", rowId.toString());
     outbox.setString(6, mapper.writeValueAsString(payload));
+    outbox.setString(7, carried == null ? null : mapper.writeValueAsString(carried));
     outbox.addBatch();
+  }
+
+  /**
+   * The carried columns' text, appended to an emitting statement's RETURNING (#2232): PostgreSQL's {@code ::text},
+   * never Java's, so a key reads the same here and in a Workflow entry's baseline.
+   */
+  static String returningCarried(String alias, List<String> present) {
+    StringBuilder sql = new StringBuilder();
+    for (String column : present)
+      sql.append(", ").append(alias == null ? "" : alias + ".").append(quoteIdent(column)).append("::text");
+    return sql.toString();
+  }
+
+  /** The carried values of the row {@code rs} is on, read from column {@code first}; null when nothing is carried. */
+  static Map<String, String> carriedOf(ResultSet rs, int first, List<String> carried, List<String> present)
+      throws SQLException {
+    if (carried.isEmpty()) return null;
+    Map<String, String> values = new LinkedHashMap<>();
+    for (String column : carried) {
+      int at = present.indexOf(column);
+      values.put(column, at < 0 ? null : rs.getString(first + at));
+    }
+    return values;
   }
 
   // ── SQL / binding shared by both paths ───────────────────────────────────────

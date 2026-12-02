@@ -76,6 +76,15 @@ public class WorkflowRegistry {
             .map(WorkflowGraph::from).toList();
     }
 
+    /**
+     * The enabled workflows declaring {@code spec.entries} (#2232), read the way {@link #checkedOnIngestion} reads them:
+     * a background pass, so a manifest that no longer parses is skipped, and only those whose watched table passes.
+     */
+    public List<WorkflowGraph> withEntries(long tenantId, Predicate<String> table) {
+        return parsable(tenantId, table).stream().filter(m -> !m.entries().isEmpty())
+            .map(WorkflowGraph::from).toList();
+    }
+
     private List<WorkflowManifest> parsable(long tenantId, Predicate<String> table) {
         List<WorkflowManifest> out = new ArrayList<>();
         for (WorkflowManifestStore.StoredWorkflow w : store.listByTenant(tenantId)) {

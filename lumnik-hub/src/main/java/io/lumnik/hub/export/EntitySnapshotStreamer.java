@@ -88,15 +88,14 @@ public class EntitySnapshotStreamer {
         List<String> columns = shape.columns();
         validate(columns, orderColumns, shape.filter(), entity);
         Map<String, ColumnKind> typed = EntityViewCompiler.viewColumnKinds(c, entity.name());
-        String sql = buildSql(entity, columns, orderColumns, shape.filter(), typed);
+        String sql = snapshotSql(EntityViewCompiler.viewName(entity.name()), columns, orderColumns, List.of(),
+            shape.filter(), typed);
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < shape.filter().size(); i++)
                 ps.setArray(i + 1, c.createArrayOf("text", shape.filter().get(i).values().toArray()));
             ps.setFetchSize(FETCH_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
-                return writeCsv(shape.headers(),
-                    new FormattingIterator(new ResultSetRowIterator(rs, columns.size()), shape.formatters()),
-                    format, sink);
+                return writeCsv(shape.headers(), formatted(rs, columns.size(), shape.formatters()), format, sink);
             }
         }
     }
@@ -108,14 +107,14 @@ public class EntitySnapshotStreamer {
      * (#1338) orders by its value, a collation being text's alone — PostgreSQL refuses one on a number. See the design doc's "Column projection & the
      * deterministic ORDER BY" section for why a single term per column is correct here.
      */
-    private String buildSql(EntityManifest entity, List<String> columns, List<String> orderColumns,
-                            List<ExportManifest.Filter> filter, Map<String, ColumnKind> typed) {
+    static String snapshotSql(String relation, List<String> columns, List<String> orderColumns, List<String> tiebreak,
+                              List<ExportManifest.Filter> filter, Map<String, ColumnKind> typed) {
         StringBuilder sql = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
             if (i > 0) sql.append(", ");
             sql.append(quoteIdent(columns.get(i)));
         }
-        sql.append(" FROM ").append(EntityViewCompiler.viewName(entity.name()));
+        sql.append(" FROM ").append(relation);
 
         // spec.filter (#1090): one bound text[] per entry, AND-ed; an equals is a one-value list.
         // A NULL never matches, as in the manifest's own wording. Dates against a date or timestamp
@@ -131,8 +130,11 @@ public class EntitySnapshotStreamer {
                     : numbers ? "::numeric = ANY(?::numeric[])" : "::text = ANY(?::text[])");
         }
 
+        // #2242: a metric's keys come after the declared order and before the other columns. A key is unique per
+        // point, so no two rows tie; it need not be exported to order by it.
         List<String> orderAll = new ArrayList<>(orderColumns);
-        for (String col : columns) if (!orderColumns.contains(col)) orderAll.add(col);
+        for (String col : tiebreak) if (!orderAll.contains(col)) orderAll.add(col);
+        for (String col : columns) if (!orderAll.contains(col)) orderAll.add(col);
 
         sql.append(" ORDER BY ");
         for (int i = 0; i < orderAll.size(); i++) {
@@ -149,7 +151,12 @@ public class EntitySnapshotStreamer {
      * flushes. Counts rows and emitted bytes and computes SHA-256 over exactly those bytes in one
      * pass.
      */
-    SnapshotStats writeCsv(List<String> header, Iterator<String[]> rows, ExportManifest.Format format,
+    /** The rows of {@code rs}, {@code width} columns each, as the file shows them: each through its formatter. */
+    static Iterator<String[]> formatted(ResultSet rs, int width, List<ColumnFormatter> formatters) {
+        return new FormattingIterator(new ResultSetRowIterator(rs, width), formatters);
+    }
+
+    static SnapshotStats writeCsv(List<String> header, Iterator<String[]> rows, ExportManifest.Format format,
                            OutputStream sink) throws IOException {
         MessageDigest digest;
         try {

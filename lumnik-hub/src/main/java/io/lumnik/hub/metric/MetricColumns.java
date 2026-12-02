@@ -5,6 +5,8 @@ import io.lumnik.hub.metric.AcrossColumns.Role;
 import io.lumnik.hub.metric.AcrossMeasure.Cut;
 import io.lumnik.hub.metric.MetricExpr.MeasureRef;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
+import io.lumnik.hub.view.ColumnKind;
 
 import java.util.ArrayDeque;
 import java.util.Collections;
@@ -37,7 +39,7 @@ public final class MetricColumns {
      * One column. {@code definition} is null for a key and {@code _disputed} (a key is the group itself);
      * {@code labels} are a class column's in their declared order, empty otherwise. {@code unit} is the manifest's (a
      * share is a percentage), null for a key, {@code _disputed}, a count, a date and a class label; {@code meaning} is
-     * what an across column holds of its entry, null for any other. A watch's fingerprint reads neither.
+     * what an across or an over_time column holds of its entry, null for any other. A watch's fingerprint reads neither.
      */
     public record Column(Kind kind, String definition, List<String> labels, String unit, String meaning) {
         public Column {
@@ -92,6 +94,16 @@ public final class MetricColumns {
             boolean label = c.role() == Role.LABEL;
             return new Column(label ? Kind.LABEL : Kind.NUMBER, MetricCompiler.acrossDefinition(m.across(), entry),
                 label && entry instanceof Cut cut ? cut.labels() : List.of(), c.unit(), c.meaning());
+        }
+        for (OverTimeColumn c : v.overTime()) {
+            if (!c.column().equals(name)) continue;
+            OverTime.Entry entry = m.overTime().entries().get(c.entry());
+            dependsOn.accept(entry.of());
+            boolean isClass = c.role() == OverTimeColumns.Role.CLASS;
+            Kind kind = isClass ? Kind.LABEL : ColumnKind.ofType(c.sqlType()).temporal() ? Kind.DATE : Kind.NUMBER;
+            return new Column(kind, MetricCompiler.overTimeDefinition(entry, v.e().zone()),
+                isClass ? entry.preset().labels() : List.of(),
+                c.inMeasureUnit() ? v.unitByMeasure().get(entry.of()) : null, c.meaning());
         }
         throw new IllegalArgumentException(name + " is not a column of " + m.name());
     }

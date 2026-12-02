@@ -274,7 +274,7 @@ class RestDiscoveryResourceIT {
         .when().post("/api/platform/sources/rest/probe")
         .then().statusCode(502)
             // the kind, never the JDK's message: that can quote the source URL (#1164)
-            .body("error", equalTo("could not reach the source: connection failed (ConnectException)"));
+            .body("error", equalTo("could not reach the source: connection failed"));
     }
 
     /**

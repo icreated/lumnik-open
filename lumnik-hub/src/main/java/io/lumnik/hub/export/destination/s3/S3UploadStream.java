@@ -1,6 +1,11 @@
 package io.lumnik.hub.export.destination.s3;
 
+import io.lumnik.common.error.Throwables;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.exceptions.TransientFailureException;
+import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.export.destination.FileDestinationException;
+import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -21,6 +26,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Buffers one part in memory and owns the multipart upload that, until committed, is the S3
@@ -96,13 +102,13 @@ class S3UploadStream extends OutputStream {
      *  flushing part 10,000 here would leave the export needing part 10,001. */
     private void flushFullBuffer() {
         if (parts.size() >= MAX_PARTS - 1)
-            throw new FileDestinationException("export exceeds the S3 destination's maximum size ("
-                + MAX_PARTS + " parts of " + buffer.length + " bytes) for s3://" + bucket + "/" + key);
+            throw new FileDestinationException(Fault.DOCUMENT, "export exceeds the S3 destination's maximum size ("
+                + MAX_PARTS + " parts of " + buffer.length + " bytes) for s3://" + bucket + "/" + key, null);
         try {
             uploadBufferAsPart();
         } catch (RuntimeException e) {
             // Not only SdkException: a timed-out attempt can surface as an UncheckedIOException.
-            throw new FileDestinationException("S3 destination: part upload to s3://" + bucket + "/" + key
+            throw new FileDestinationException(fault(e), "S3 destination: part upload to s3://" + bucket + "/" + key
                 + " failed (" + describe(e) + ", uploadId=" + uploadId + ")", e);
         }
     }
@@ -189,14 +195,44 @@ class S3UploadStream extends OutputStream {
         return RequestBody.fromByteBuffer(ByteBuffer.wrap(buffer, 0, filled));
     }
 
+    /**
+     * Whose failure an S3 call is (#2234). A store that failed or asks to slow down (5xx, 408, 429, and the error codes
+     * S3 answers with a 400 for a request that timed out or was throttled), a concurrent conditional write still in
+     * flight (409), or no answer at all is unreachable — except a certificate the hub does not trust, which fails the
+     * same way every time. Any other answer about the request, the bucket or the account (a redirect to another region,
+     * 400, 403, 404…) is the configuration's.
+     */
+    static Fault fault(RuntimeException e) {
+        if (!(e instanceof AwsServiceException ase)) {
+            // no answer: the hub's own refusal of an address or a secret (the client judges each connection), a
+            // certificate it does not trust, or the network
+            for (Throwable t : Throwables.causeChain(e)) {
+                switch (t) {
+                    case TransientFailureException transientFailure -> { return Fault.UNREACHABLE; }
+                    case ConnectorException refused -> { return Fault.REFUSED; }
+                    default -> { }
+                }
+            }
+            return OutboundFailure.isCertificateRefusal(e) ? Fault.REFUSED : Fault.UNREACHABLE;
+        }
+        int status = ase.statusCode();
+        String code = ase.awsErrorDetails() == null ? null : ase.awsErrorDetails().errorCode();
+        boolean transientAnswer = status >= 500 || status == 408 || status == 409 || status == 429
+            || (code != null && TRANSIENT_CODES.contains(code));
+        return transientAnswer || status < 300 ? Fault.UNREACHABLE : Fault.REFUSED;
+    }
+
+    private static final Set<String> TRANSIENT_CODES =
+        Set.of("RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "RequestLimitExceeded");
+
     /** Status and S3 error code only — never the request, whose {@code toString()} can carry
-     *  headers. Anything that is not a store answer is named by its type only. */
+     *  headers. Anything that is not a store answer is said in words, never by its class (#2258). */
     static String describe(RuntimeException e) {
         if (e instanceof AwsServiceException ase) {
             String code = ase.awsErrorDetails() == null ? null : ase.awsErrorDetails().errorCode();
             return "HTTP " + ase.statusCode() + (code == null ? "" : " " + code);
         }
-        return e.getClass().getSimpleName();
+        return OutboundFailure.describe(e);
     }
 
     private static byte[] sha256(byte[] bytes, int length) {

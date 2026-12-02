@@ -319,9 +319,10 @@ P-1008  Filtration Lyon 1008
 | `lm workflow …` | lifecycles — see [Manifests](#manifests) |
 | `lm export apply -f FILE` | declare a [`kind: Export`](../apps/exports.md); inline credentials are refused, naming the field |
 | `lm export list` / `lm export get NAME` | the exports your scopes can see; one export's manifest YAML (`user:password@` printed as `***@`) |
-| `lm export run NAME [--wait]` | start a managed run. Without `--wait` it returns once the run is **accepted**; `--wait` follows it to `Completed` (prints the receipt) or `Failed` (exit 1). `--timeout` (default 30m) and an interrupt stop the waiting, never the run |
-| `lm export retry NAME RUN_ID [--wait]` | a new attempt of a `Failed` run, regenerated from byte 0 |
-| `lm export runs NAME [--limit N]` / `lm export status NAME [RUN_ID]` | the export's run ledger, newest first; one run in full (latest by default) |
+| `lm export run NAME [--wait]` | start a managed run. Without `--wait` it returns once the run is **accepted**; `--wait` follows it to `Completed` (prints the receipt) or `Failed` (exit 1). `--timeout` (default 30m) and an interrupt stop the waiting, never the run. On a metric, it reserves a delivery of the current result: it ends `Unchanged` when the file is the one last delivered. Refused on an export on a Workflow entry: it has no document to run by hand |
+| `lm export retry NAME RUN_ID [--wait]` | a new attempt of a `Failed` run, regenerated from byte 0. On a metric, it reserves the current result. Refused while the export's queue is paused or suspended: use `lm export resume` instead |
+| `lm export runs NAME [--limit N]` / `lm export status NAME [RUN_ID]` | the export's run ledger, newest first; one run in full (latest by default), with its export's queue when it is paused or suspended |
+| `lm export resume NAME` | an export whose queue is [paused or suspended](../apps/exports.md#when-the-destination-fails), on a Workflow entry or on a metric: its oldest waiting delivery leaves now. Refused when the queue is not held |
 | `lm inbox [--limit N] [--all] [--process NAME] [--type TYPE]` | recent `decision.*` events — [what needs you](../apps/inbox.md); `--process`/`--type` narrow the hub's read |
 | `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading`. `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr` — [the explanation](../apps/processes.md#the-models-explanation) |
 | `lm inbox ack ID` | dispose of a decision (idempotent) |

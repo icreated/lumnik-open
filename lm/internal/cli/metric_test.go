@@ -193,6 +193,56 @@ func TestMetricGet_acrossTextNeverForgesLines(t *testing.T) {
 	assert.NotContains(t, out, "\r")
 }
 
+func TestMetricGet_overTimePrintsItsWindowAndCoverage(t *testing.T) {
+	body := `{"name":"demand","title":"D","definition":{"measures":[{"column":"quantite","unit":"u","definition":"sum(quantite)"}],
+		"overTime":[{"entry":"demande","of":"quantite","period":{"unit":"week","column":"ordered_on","zone":"Europe/Paris"},"horizon":12,
+		 "definition":"series of quantite by week of ordered_on (Europe/Paris): the 12 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0",
+		 "columns":[{"column":"demande_mean","unit":"u","role":"statistic","meaning":"m"},{"column":"demande_stddev","unit":"u","role":"statistic","meaning":"s"},
+		  {"column":"demande_period_end","unit":null,"role":"proof","meaning":"e"}]}]},
+		"columns":["article","quantite","demande_mean"],"rows":[{"article":"A","quantite":1,"demande_mean":2}],"truncated":false,
+		"dataAsOf":"2026-11-25T10:00:00Z","definitionVersion":1,
+		"materialization":{"state":"current","computedAt":"2026-11-25T10:05:00Z","coverageAsOf":"2026-11-25T10:00:00Z"}}`
+	srv := metricHub(t, 200, body, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "demand")
+	require.NoError(t, err)
+	measure := strings.Index(out, "  quantite = sum(quantite)\n")
+	entry := strings.Index(out, "  demande = series of quantite by week of ordered_on (Europe/Paris): the 12 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0\n")
+	assert.True(t, measure >= 0 && entry > measure, "order wrong:\n%s", out)
+	assert.Contains(t, out, "  demande_mean: u\n")
+	assert.Contains(t, out, "  demande_stddev: u\n")
+	assert.NotContains(t, out, "  demande_period_end:")
+	assert.Contains(t, out, "  computed 2026-11-25T10:05:00Z\n  coverage 2026-11-25T10:00:00Z\n")
+}
+
+func TestMetricGet_structuredOutputKeepsEveryOverTimeKey(t *testing.T) {
+	body := `{"name":"r","title":"R","definition":{"measures":[],"overTime":[{"entry":"xyz","of":"q","labels":["X","Y","Z"],
+		"period":{"unit":"week","column":"d","zone":"UTC"},"horizon":12,"definition":"d",
+		"columns":[{"column":"xyz","unit":null,"role":"class","meaning":"the regularity"},
+		 {"column":"xyz_period_count","unit":null,"role":"proof","meaning":"periods","explainsUnclassified":true}]}]},
+		"columns":[],"rows":[],"truncated":false,"definitionVersion":1}`
+	srv := metricHub(t, 200, body, nil)
+	for _, format := range []string{"json", "yaml"} {
+		out, _, err := runLm(t, srv, "metric", "get", "r", "-o", format)
+		require.NoError(t, err)
+		for _, key := range []string{"labels", "class", "regularity", "horizon", "zone", "explainsUnclassified"} {
+			assert.Contains(t, out, key, "-o %s lost %q:\n%s", format, key, out)
+		}
+	}
+}
+
+func TestMetricGet_overTimeTextNeverForgesLines(t *testing.T) {
+	body := `{"name":"r","title":"R","definition":{"measures":[],"overTime":[{"entry":"e\nFORGED entry","definition":"d\n  forged",
+		"columns":[{"column":"c\nFORGED col","unit":"%\rX"}]}]},"columns":[],"rows":[],"truncated":false,"definitionVersion":1,
+		"materialization":{"state":"current","computedAt":"2026-11-25T10:05:00Z","coverageAsOf":"x\nFORGED coverage"}}`
+	srv := metricHub(t, 200, body, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "r")
+	require.NoError(t, err)
+	for _, l := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(l, "FORGED") || strings.HasPrefix(l, "  forged"), "forged line %q in:\n%s", l, out)
+	}
+	assert.NotContains(t, out, "\r")
+}
+
 func TestMetricGet_printsNumbersExactly(t *testing.T) {
 	body := `{"name":"r","title":"R","definition":{"measures":[]},"columns":["a","b","c"],
 		"rows":[{"a":12345678901234567.89,"b":1000000,"c":123456789012345678}],"truncated":false,"definitionVersion":1}`

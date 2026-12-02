@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 class GatedRelayTest {
 
@@ -41,7 +42,9 @@ class GatedRelayTest {
                 server.getOutputStream().flush();
                 InputStream in = client.getInputStream();
                 assertThat(in.readNBytes(5)).hasSize(5);
-                assertThat(relay.describe()).contains("downstream=5").contains("server->client: reading");
+                // The client can read the bytes before the pump that wrote them is back to reading.
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(relay.describe()).contains("downstream=5").contains("server->client: reading"));
                 relay.release();
                 server.close();
             }

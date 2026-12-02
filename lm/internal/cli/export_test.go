@@ -48,6 +48,10 @@ type exportHub struct {
 	getRun   func(call int) string
 	gets     int
 	list     string
+	pending  string                // GET .../runs/pending; "[]" when unset
+	delivery func(call int) string // GET .../deliveries/{id} (#2242), one call at a time
+	dgets    int
+	oldHub   bool // a hub before #2233: /runs/pending reaches the {id} door, which refuses "pending" with a 400
 }
 
 func (h *exportHub) serve(t *testing.T) *httptest.Server {
@@ -61,8 +65,19 @@ func (h *exportHub) serve(t *testing.T) *httptest.Server {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs"),
 			r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/retry"):
 			h.start(w)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/deliveries/") && h.delivery != nil:
+			h.dgets++
+			_, _ = fmt.Fprint(w, h.delivery(h.dgets))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs"):
 			_, _ = fmt.Fprint(w, h.list)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/pending") && h.oldHub:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":"invalid UUID: pending"}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/pending"):
+			if h.pending == "" {
+				h.pending = "[]"
+			}
+			_, _ = fmt.Fprint(w, h.pending)
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs/"):
 			h.gets++
 			_, _ = fmt.Fprint(w, h.getRun(h.gets))
@@ -460,7 +475,11 @@ func TestExportRuns_listsTheLedger(t *testing.T) {
 func TestExportStatus_latestRunOrOneByID(t *testing.T) {
 	h := &exportHub{
 		list: "[" + exportRunJSON(exportRunID2, "Failed", failedExtra) + "]",
-		getRun: func(int) string {
+		// status prints the hub's detail of the run (#2234: it carries the queue): first the latest's, then the one named
+		getRun: func(call int) string {
+			if call == 1 {
+				return exportRunJSON(exportRunID2, "Failed", failedExtra)
+			}
 			return exportRunJSON(exportRunID, "Completed", completedExtra)
 		},
 	}
@@ -539,5 +558,217 @@ func TestExportRun_waitTimeoutBoundsABlockedPoll(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("a blocked poll ran %s past a 100ms timeout", elapsed)
+	}
+}
+
+// ── #2233: an Export on a Workflow entry ─────────────────────────────────────────────────────────
+
+func TestExportList_showsTheSubscriptionAndWhyItWaits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `[{"name":"carrier-parcels","scope":"logistics","entityName":"Parcel",
+			"destinationKind":"sftp","schedule":null,"on":"loading/ready-to-ship","waiting":"workflow loading is disabled"},
+			{"name":"customers-daily","scope":"sales","entityName":"Customer","destinationKind":"sftp",
+			"schedule":"0 4 * * *","on":null,"waiting":null}]`)
+	}))
+	t.Cleanup(srv.Close)
+
+	out, _, err := runLm(t, srv, "export", "list")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	header := strings.Fields(strings.SplitN(out, "\n", 2)[0])
+	if strings.Join(header, " ") != "NAME SOURCE SCOPE DESTINATION ON STATE" {
+		t.Errorf("header = %q", header)
+	}
+	for _, want := range []string{"loading/ready-to-ship", "waiting: workflow loading is disabled", "0 4 * * *"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestExportApply_saysHowManyDeliveriesWillTakeTheDefinition(t *testing.T) {
+	for _, c := range []struct{ answer, want string }{
+		{`"waiting":3`, "3 waiting deliveries will use this definition.\n"},
+		{`"waiting":1`, "1 waiting delivery will use this definition.\n"},
+		{`"waiting":0`, ""},
+		{`"x":0`, ""},
+		{`"waiting":0,"failing":3`, "3 waiting deliveries reserved under the old subscription will fail.\n"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"name":"carrier-parcels","scope":"logistics","entity":"Parcel",`+c.answer+`}`)
+		}))
+		f := filepath.Join(t.TempDir(), "e.yaml")
+		if err := os.WriteFile(f, []byte("kind: Export\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := runLm(t, srv, "export", "apply", "-f", f)
+		srv.Close()
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		if want := "Applied export \"carrier-parcels\" → entity Parcel, scope logistics\n" + c.want; out != want {
+			t.Errorf("%s: out = %q, want %q", c.answer, out, want)
+		}
+	}
+}
+
+func TestExportRuns_showsTheDocumentAndTheWaitingDeliveries(t *testing.T) {
+	entry := exportRunJSON(exportRunID, "Completed", completedExtra+
+		`,"trigger":"entry","eventId":11,"docKey":"WH/OUT/00042","entrySeq":1`)
+	h := &exportHub{
+		list:    "[" + entry + "]",
+		pending: `[{"eventId":12,"docKey":"L\n9","entrySeq":2,"observedAt":"2026-11-30T08:00:00Z"}]`,
+	}
+	srv := h.serve(t)
+
+	out, _, err := runLm(t, srv, "export", "runs", "carrier-parcels")
+	if err != nil {
+		t.Fatalf("runs: %v", err)
+	}
+	for _, want := range []string{"DOCUMENT", "WH/OUT/00042 #1", "Pending", `L\n9 #2`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Index(out, "Pending") > strings.Index(out, exportRunID[:8]) {
+		t.Errorf("the waiting delivery leaves first, so it is listed first:\n%s", out)
+	}
+}
+
+func TestExportRuns_showsAWaitingMetricDeliveryAsTheMetrics(t *testing.T) {
+	h := &exportHub{
+		list:    "[]",
+		pending: `[{"eventId":0,"docKey":null,"entrySeq":0,"observedAt":null,"metric":"orders_by_week"}]`,
+	}
+	srv := h.serve(t)
+
+	out, _, err := runLm(t, srv, "export", "runs", "weekly-orders")
+	if err != nil {
+		t.Fatalf("runs: %v", err)
+	}
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Pending") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "metric") || strings.Contains(line, "entry") || strings.Contains(line, "#0") {
+		t.Errorf("a waiting metric delivery is the metric's, with no document:\n%s", out)
+	}
+}
+
+func TestExportRetry_ofAnEntryRunSaysItGoesNext(t *testing.T) {
+	h := &exportHub{
+		start: func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"eventId":11,"status":"Pending","retryOf":%q}`, exportRunID)
+		},
+		list: "[" + exportRunJSON(exportRunID, "Failed", failedExtra) + "]",
+	}
+	srv := h.serve(t)
+
+	_, errOut, err := runLm(t, srv, "export", "retry", "carrier-parcels", exportRunID)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !strings.Contains(errOut, "• the delivery goes next in its queue — follow it with: lm export runs carrier-parcels") {
+		t.Errorf("stderr = %q", errOut)
+	}
+}
+
+func TestExportRetry_ofAnEntryRunWaitsForItsNextAttempt(t *testing.T) {
+	failed := exportRunJSON(exportRunID, "Failed", failedExtra+`,"trigger":"entry","eventId":11,"docKey":"L-42","entrySeq":1`)
+	next := exportRunJSON(exportRunID2, "Running", `"trigger":"entry","eventId":11,"docKey":"L-42","entrySeq":1,"attempt":2,`+
+		`"retryOf":"`+exportRunID+`"`)
+	var mu sync.Mutex
+	lists := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"eventId":11,"status":"Pending","retryOf":%q}`, exportRunID)
+		case strings.HasSuffix(r.URL.Path, "/runs"):
+			lists++
+			if lists == 1 { // the delivery still waits
+				_, _ = fmt.Fprint(w, "["+failed+"]")
+				return
+			}
+			_, _ = fmt.Fprint(w, "["+next+","+failed+"]")
+		case strings.HasSuffix(r.URL.Path, "/runs/"+exportRunID2):
+			_, _ = fmt.Fprint(w, exportRunJSON(exportRunID2, "Completed", completedExtra+`,"attempt":2`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	out, _, err := runLm(t, srv, "export", "retry", "carrier-parcels", exportRunID, "--wait", "--interval", "10ms")
+	if err != nil {
+		t.Fatalf("retry --wait: %v", err)
+	}
+	if !strings.Contains(out, exportRunID2) || !strings.Contains(out, "Completed") {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestExportRun_onAnEntryExportSaysWhyNot(t *testing.T) {
+	sentence := "export 'carrier-parcels' runs when a document enters loading/ready-to-ship: it has no document to " +
+		"run by hand — lm export retry <run> redoes a failed delivery"
+	h := &exportHub{start: func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, sentence)
+	}}
+	srv := h.serve(t)
+
+	_, _, err := runLm(t, srv, "export", "run", "carrier-parcels")
+	if err == nil || !strings.Contains(err.Error(), sentence) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A hub released before #2233 has no pending door: its {id} door refuses "pending", and the runs still list.
+func TestExportRuns_onAnOlderHubStillListsTheRuns(t *testing.T) {
+	h := &exportHub{list: "[" + exportRunJSON(exportRunID, "Completed", completedExtra) + "]", oldHub: true}
+	srv := h.serve(t)
+
+	out, _, err := runLm(t, srv, "export", "runs", "customers-daily")
+	if err != nil || !strings.Contains(out, exportRunID[:8]) {
+		t.Errorf("runs: %v\n%s", err, out)
+	}
+}
+
+// --timeout bounds the whole wait: the delivery's turn and its run together, not each one in turn.
+func TestExportRetry_waitsNoLongerThanItsTimeout(t *testing.T) {
+	failed := exportRunJSON(exportRunID, "Failed", failedExtra+`,"trigger":"entry","eventId":11,"docKey":"L-42","entrySeq":1`)
+	next := exportRunJSON(exportRunID2, "Running", `"trigger":"entry","eventId":11,"docKey":"L-42","entrySeq":1,"attempt":2,`+
+		`"retryOf":"`+exportRunID+`"`)
+	began := time.Now()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"eventId":11,"status":"Pending","retryOf":%q}`, exportRunID)
+		case strings.HasSuffix(r.URL.Path, "/runs") && time.Since(began) < 300*time.Millisecond:
+			_, _ = fmt.Fprint(w, "["+failed+"]") // its turn comes after 300ms
+		case strings.HasSuffix(r.URL.Path, "/runs"):
+			_, _ = fmt.Fprint(w, "["+next+","+failed+"]")
+		default:
+			_, _ = fmt.Fprint(w, next) // and its run never ends
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, _, err := runLm(t, srv, "export", "retry", "carrier-parcels", exportRunID, "--wait", "--timeout", "500ms",
+		"--interval", "10ms")
+	if err == nil {
+		t.Fatal("a run that never ends was waited for successfully")
+	}
+	if took := time.Since(began); took > 750*time.Millisecond {
+		t.Errorf("waited %s for a 500ms timeout", took)
 	}
 }

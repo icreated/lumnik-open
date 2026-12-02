@@ -107,7 +107,8 @@ class CsvGlobListingScopeTest {
     assertThat(run.ids().get(0)).isEqualTo("a.csv-0");
     assertThat(run.ids().get(59)).isEqualTo("f.csv-9");
     assertThat(run.chunks()).as("several chunks").isGreaterThanOrEqualTo(15);
-    assertThat(scope.builds()).as("one listing for the whole run").isEqualTo(1);
+    assertThat(scope.builds(CsvFileConnectorType.LocalListingKey.class)).as("one listing for the whole run")
+        .isEqualTo(1);
   }
 
   @Test
@@ -125,7 +126,7 @@ class CsvGlobListingScopeTest {
 
     assertThat(ids).as("the run reads the folder as it stood at its first chunk").hasSize(20)
         .noneMatch(id -> id.startsWith("zzz"));
-    assertThat(scope.builds()).isEqualTo(1);
+    assertThat(scope.builds(CsvFileConnectorType.LocalListingKey.class)).isEqualTo(1);
 
     // The closing EndOfStream hands over the finished position: the next run starts there, reads
     // no tail again, and reaches zzz.csv.
@@ -186,7 +187,7 @@ class CsvGlobListingScopeTest {
     List<String> joined = new ArrayList<>(firstRun.ids());
     joined.addAll(secondRun.ids());
     assertThat(joined).as("no gap, no duplicate, same order").isEqualTo(whole);
-    assertThat(second.builds()).as("the second run lists once").isEqualTo(1);
+    assertThat(second.builds(CsvFileConnectorType.LocalListingKey.class)).as("the second run lists once").isEqualTo(1);
   }
 
   @Test
@@ -312,12 +313,12 @@ class CsvGlobListingScopeTest {
 
     Drained plain = drain(dir.resolve("only.csv").toString(), scope, 2, ConnectorCursor.empty(), 100);
     assertThat(plain.ids()).containsExactly("only.csv-0", "only.csv-1", "only.csv-2");
-    assertThat(scope.builds()).isEqualTo(1);
+    assertThat(scope.builds(CsvFileConnectorType.LocalListingKey.class)).isEqualTo(1);
 
     CountingRunScope other = run("missing");
     ReadResult<Map<String, Object>> none = readChunk(dir.resolve("absent.csv").toString(), other, 2, ConnectorCursor.empty());
     assertThat(none).isInstanceOf(ReadResult.EndOfStream.class);
-    assertThat(other.builds()).isEqualTo(1);
+    assertThat(other.builds(CsvFileConnectorType.LocalListingKey.class)).isEqualTo(1);
   }
 
   @Test
@@ -336,6 +337,7 @@ class CsvGlobListingScopeTest {
 
     assertThat(r).isInstanceOf(ReadResult.EndOfStream.class);
     assertThat(((ReadResult.EndOfStream<Map<String, Object>>) r).records()).hasSize(1);
-    assertThat(scope.builds()).as("the failed attempt and the good one").isEqualTo(2);
+    assertThat(scope.builds(CsvFileConnectorType.LocalListingKey.class)).as("the failed attempt and the good one")
+        .isEqualTo(2);
   }
 }

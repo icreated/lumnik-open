@@ -470,7 +470,7 @@ What `lm source rest test` and a failed run say:
 |---|---|
 | `client_secret_env` resolves to nothing | `OAuth2 client secret unavailable (env=SAAS_CLIENT_SECRET)` |
 | The server refuses the grant | `OAuth2 token refused by the authorization server: HTTP 401 invalid_client` |
-| `token_url` cannot be reached | `OAuth2 token request failed: host not resolved (UnknownHostException)` |
+| `token_url` cannot be reached | `OAuth2 token request failed: host not resolved` |
 | The answer carries no token | `OAuth2 token response carries no access_token` |
 
 `invalid_client` and similar codes come from the authorization server. The secret and the token
@@ -573,8 +573,8 @@ lm secret scope CLUSTER_CA <scopes>    # the connector's scopes, when it has any
 - **Only the CAs in that secret are trusted** for this connector — the public ones no longer are.
   Its runs, `lm source rest test` and `lm source rest probe` all share that trust.
 - A secret may hold several PEM certificates (a root and an intermediate): each one is trusted.
-- A certificate the trust refuses fails at once, never retried: `certificate refused
-  (SSLHandshakeException)`. Another TLS problem reads `TLS failure`, and is retried like a
+- A certificate the trust refuses fails at once, never retried: `certificate
+  refused`. Another TLS problem reads `TLS failure`, and is retried like a
   network failure.
 - **A secret nothing holds, or one that holds no certificate**, fails the run and `lm source rest
   test`. The message names the secret, never its content: `CA certificate unavailable

@@ -6,12 +6,15 @@ import io.lumnik.hub.process.watch.WatchTransition.Change;
 import io.lumnik.hub.process.watch.WatchTransition.Change.Delete;
 import io.lumnik.hub.process.watch.WatchTransition.Change.Enter;
 import io.lumnik.hub.process.watch.WatchTransition.Change.Put;
+import io.lumnik.hub.process.watch.WatchTransition.Edge;
 import io.lumnik.hub.process.watch.WatchTransition.Generation;
 import io.lumnik.hub.process.watch.WatchTransition.Next;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.view.ViewFilter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,6 +38,24 @@ class WatchTransitionTest {
     private static final WatchFingerprint G = WatchFingerprint.parse("{\"condition\":[\"a < 10\"]}");
     private static final Watch OBS = new Watch(Watch.State.OBSERVING, null, F, 1L, null, 4L, 40L);
     private static final String UNFIT = "coverage_days is no longer a column of coverage_by_article";
+
+    // ── the decision table, shared with a Workflow entry (#2232, export-on-workflow-entry spec §15.1) ──
+
+    @ParameterizedTest(name = "{0} then {1} → {2}")
+    @CsvSource({
+        "OUTSIDE, TRUE,    ENTER",
+        "INSIDE,  TRUE,    HOLD",
+        "UNKNOWN, TRUE,    INSIDE_SILENT",
+        "OUTSIDE, FALSE,   OUTSIDE_SILENT",
+        "INSIDE,  FALSE,   OUTSIDE_SILENT",
+        "UNKNOWN, FALSE,   OUTSIDE_SILENT",
+        "OUTSIDE, UNKNOWN, HOLD",
+        "INSIDE,  UNKNOWN, HOLD",
+        "UNKNOWN, UNKNOWN, HOLD",
+    })
+    void the_decision_table_is_one_answer(Row.State before, Verdict now, Edge edge) {
+        assertThat(WatchTransition.edge(before, now)).isEqualTo(edge);
+    }
 
     // ── the watch level ─────────────────────────────────────────────────────────────────────────
 

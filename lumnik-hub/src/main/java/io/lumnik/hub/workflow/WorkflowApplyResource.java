@@ -2,6 +2,7 @@ package io.lumnik.hub.workflow;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
@@ -15,6 +16,10 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.rag.chunk.WorkflowChunkBuilder;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.workflow.entry.EntryEpochs;
+import io.lumnik.hub.workflow.entry.EntryStore;
+import io.lumnik.hub.workflow.entry.EntryWriters;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -32,9 +37,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Applies a kind:Workflow manifest: structural parse, unknown-key refusal, upsert, then the
@@ -57,6 +64,9 @@ public class WorkflowApplyResource {
     @Inject SchemaCardStore cards;
     @Inject ModuleManifestRegistry modules;
     @Inject Instance<ExtractionSink> sinks;
+    @Inject EntryWriters entryWriters;
+    @Inject EntryEpochs entryEpochs;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     static final String NOT_INDEXED_AI_OFF = "not indexed for chat: the AI is switched off "
         + "(LUMNIK_AI_ENABLED=false); apply it again once it is on";
@@ -66,8 +76,17 @@ public class WorkflowApplyResource {
     /** {@code warnings}: what the apply did not do though it answers 200; absent when empty. */
     public record ApplyResult(String name, String scope, String table, String column,
                               WorkflowDataTruth.Report dataTruth,
-                              @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings) {}
-    public record WorkflowInfo(String name, String table, String column, String scope, boolean enabled) {}
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EntryInfo> entries) {}
+    public record WorkflowInfo(String name, String table, String column, String scope, boolean enabled,
+                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EntryInfo> entries) {}
+
+    /**
+     * One {@code spec.entries} entry and where its epoch stands (#2232): {@code UNKNOWN} until its baseline is taken,
+     * {@code OBSERVING}, or {@code SUSPENDED} with the reason. The list leaves {@code states} out: the manifest has them.
+     */
+    public record EntryInfo(String name, @JsonInclude(JsonInclude.Include.NON_NULL) List<String> states, String state,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String reason) {}
 
     // Deliberately NOT @Transactional: index() must run with no ambient transaction (its javadoc
     // says why). Only truth.check needs a transaction, and it gets its own below. The stores here
@@ -175,9 +194,19 @@ public class WorkflowApplyResource {
             // …and so is a cited or declared column it lacks, named the way a Process door names it.
             String contextProblem = truth.contextProblem(m);
             if (contextProblem != null) return ApiErrors.badRequest(contextProblem);
-            ApplyScopeBoundary.refuseUnlessApplied(
-                store.upsert(tenant, m, body, ScopeGrants.granted().orElse(null)));
+            // An entry promises every OUTSIDE → INSIDE: a writer that cannot see a document come back refuses it (#2232).
+            if (!m.entries().isEmpty()) {
+                Optional<String> blind = entryWriters.blindness(tenant, m.table());
+                if (blind.isPresent()) return ApiErrors.badRequest(blind.get());
+            }
             WorkflowGraph g = WorkflowGraph.from(m);
+            // The manifest and its entries' epochs in one transaction (#2232): a consumer never reads the new manifest
+            // beside an old watch, and a hub that stops between the two leaves neither.
+            List<String> warnings = new ArrayList<>(Jdbc.transaction(adminDs, "WorkflowApplyResource.apply", c -> {
+                ApplyScopeBoundary.refuseUnlessApplied(
+                    store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+                return entryEpochs.reconcile(c, tenant, g);
+            }));
             // truth.check issues SET LOCAL, which needs an ambient transaction (see
             // TenantRlsScope); index() must NOT have one. Scoping the transaction to the check
             // alone is what separates them — see the javadoc on index().
@@ -193,14 +222,21 @@ public class WorkflowApplyResource {
             // Switched off, the lifecycle is stored but nothing reaches the chat's corpus: say it, or the
             // integrator never learns the apply must be repeated once the AI is back (#1896). Not when
             // the RAG module is absent (Open): turning a setting on would never index it.
-            List<String> warnings = modules.ragSwitchedOff() ? List.of(NOT_INDEXED_AI_OFF) : List.of();
+            // An undeclared value is neither inside nor outside: a document holding one enters only once seen outside
+            // (§15.2). The report just named those values; say what they mean for each entry.
+            if (!report.checkUnavailable() && !report.undeclared().isEmpty()) {
+                m.entries().forEach(e -> warnings.add("entry " + e.name() + ": a document holding a value no state "
+                    + "declares enters only after it has been seen outside — declare it as an alias first"));
+            }
+            if (modules.ragSwitchedOff()) warnings.add(NOT_INDEXED_AI_OFF);
             // Audit P4: same rationale as ViewApplyResource — the store writes raw JDBC,
             // nothing else records the apply.
             audit.record("WorkflowManifest", m.name(), "APPLY", Map.of(
                 "scope", m.scope(), "table", m.table(), "column", m.column(),
                 "manifest_sha256", AuditRecorder.sha256(body)));
             return Response.ok(
-                new ApplyResult(m.name(), m.scope(), m.table(), m.column(), report, warnings)).build();
+                new ApplyResult(m.name(), m.scope(), m.table(), m.column(), report, warnings,
+                    entriesOf(tenant, m))).build();
         } catch (WebApplicationException e) {
             // A refusal this door already dressed is not a store failure. WebApplicationException
             // IS a RuntimeException, so without this arm the broad catch below would swallow every
@@ -255,6 +291,26 @@ public class WorkflowApplyResource {
 
     private static final String UNIQUE_VIOLATION_SQLSTATE = "23505";
 
+    /** The stored manifest's graph; empty when it no longer parses (the registry says so when it skips one). */
+    private Optional<WorkflowGraph> graphOf(String yaml) {
+        try {
+            return Optional.of(WorkflowGraph.from(parser.parse(yaml)));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** The manifest's entries, each with where its epoch stands now. */
+    private List<EntryInfo> entriesOf(long tenant, WorkflowManifest m) {
+        Map<String, EntryStore.EntryState> states = store.entryStates(tenant).stream()
+            .filter(e -> e.workflow().equals(m.name()))
+            .collect(Collectors.toMap(EntryStore.EntryState::entry, e -> e));
+        return m.entries().stream().map(e -> {
+            EntryStore.EntryState at = states.get(e.name());
+            return new EntryInfo(e.name(), e.states(), at == null ? null : at.state(), at == null ? null : at.reason());
+        }).toList();
+    }
+
     private static boolean isUniqueViolation(Throwable e) {
         return UNIQUE_VIOLATION_SQLSTATE.equals(Jdbc.sqlStateOf(e));
     }
@@ -263,9 +319,13 @@ public class WorkflowApplyResource {
     @Transactional
     public Response list() {
         long tenant = RequireTenant.current();
+        Map<String, List<EntryInfo>> entries = store.entryStates(tenant).stream().collect(
+            Collectors.groupingBy(EntryStore.EntryState::workflow, Collectors.mapping(
+                e -> new EntryInfo(e.entry(), null, e.state(), e.reason()), Collectors.toList())));
         List<WorkflowInfo> out = store.listByTenant(tenant).stream()
             .filter(w -> ScopeGrants.allows(w.scope()))   // a bound user must not learn the rest exist
-            .map(w -> new WorkflowInfo(w.name(), w.table(), w.column(), w.scope(), w.enabled()))
+            .map(w -> new WorkflowInfo(w.name(), w.table(), w.column(), w.scope(), w.enabled(),
+                entries.getOrDefault(w.name(), List.of())))
             .toList();
         return Response.ok(out).build();
     }
@@ -337,13 +397,22 @@ public class WorkflowApplyResource {
         Optional<String> scope = store.findScope(tenant, name);
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
-        store.setEnabled(tenant, name, body.enabled());
+        // a stored manifest that no longer parses can still be switched: only its entries and its index need the graph
+        Optional<WorkflowGraph> g = body.enabled() ? store.findYaml(tenant, name).flatMap(this::graphOf) : Optional.empty();
+        Jdbc.transaction(adminDs, "WorkflowApplyResource.setEnabled", c -> {
+            Optional<Boolean> was = store.setEnabled(c, tenant, name, body.enabled());
+            // Disabling closes its entries with the switch (#2232): an evaluation holding the graph publishes nothing
+            // after this commit. Enabling a disabled Workflow starts each entry's epoch again: what happened while it
+            // was off was not observed. Enabling an enabled one changes nothing.
+            if (!body.enabled()) EntryStore.suspendWorkflow(c, tenant, name, "the workflow is disabled");
+            else if (was.isPresent() && !was.get())
+                g.ifPresent(graph -> entryEpochs.restart(c, tenant, graph, "the workflow was enabled"));
+        });
         // Turning a lifecycle off silences its dormancy alerts: who did it is recorded (#1232).
         audit.record("WorkflowManifest", name, "UPDATE",
             Map.of("scope", scope.get(), "enabled", body.enabled()));
         if (body.enabled()) {
-            store.findYaml(tenant, name)
-                .ifPresent(yaml -> index(tenant, WorkflowGraph.from(parser.parse(yaml))));
+            g.ifPresent(graph -> index(tenant, graph));
         } else {
             clearIndex(tenant, name);
         }

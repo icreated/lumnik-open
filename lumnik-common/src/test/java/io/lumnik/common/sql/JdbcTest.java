@@ -661,4 +661,17 @@ class JdbcTest {
         assertThatThrownBy(() -> Jdbc.advisoryXactLock(conn, "T.lock", "k"))
             .hasMessageContaining("T.lock").hasMessageContaining("40P01").hasMessageNotContaining("deadlock detected");
     }
+
+    /** #2262: a reader outside the log gets a failed statement in words; a label already in words is kept. */
+    @Test
+    void a_code_label_reaches_a_reader_in_words_with_its_sqlstate() {
+        assertThat(Jdbc.forReader("DynamicTableWriter.insert failed (SQLSTATE 23505)"))
+            .isEqualTo("a database statement failed (SQLSTATE 23505)");
+        assertThat(Jdbc.forReader("SearchProjectionStateStore.markReady failed (no SQLSTATE)"))
+            .isEqualTo("a database statement failed (no SQLSTATE)");
+        assertThat(Jdbc.forReader("T.read failed (IOException)")).isEqualTo("an internal step failed");
+        assertThat(Jdbc.forReader("Failed processing table 't': Caller.op failed (SQLSTATE 42P01)"))
+            .isEqualTo("Failed processing table 't': a database statement failed (SQLSTATE 42P01)");
+        assertThat(Jdbc.forReader("JDBC discovery failed (SQLSTATE 08001)")).isEqualTo("JDBC discovery failed (SQLSTATE 08001)");
+    }
 }

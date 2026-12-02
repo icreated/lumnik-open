@@ -71,6 +71,8 @@ class DynamicTableWriterRollbackTest {
         writer.registry = mock(DynamicTableRegistry.class);
         writer.stats = mock(RunTableStats.class);
         writer.gate = mock(RowEventGate.class);
+        // the writer asks the gate what a write emits and carries (#2232): by default, nothing
+        when(writer.gate.emission(any(), any())).thenReturn(new RowEventGate.Emission(false, List.of()));
         writer.driftDetector = mock(DriftDetector.class);
         writer.keyIndex = mock(SourceKeyIndex.class);
         writer.viewCompiler = mock(EntityViewCompiler.class);
@@ -95,7 +97,7 @@ class DynamicTableWriterRollbackTest {
     @Test
     void an_error_after_a_gated_sub_batch_rolls_it_back() throws Exception {
         when(writer.registry.findSchema(TENANT, "m", null)).thenReturn(schema());
-        when(writer.gate.enabled(TENANT, "connector.t_orders")).thenReturn(true);
+        when(writer.gate.emission(TENANT, "connector.t_orders")).thenReturn(new RowEventGate.Emission(true, List.of()));
         ResultSet returning = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(returning);
         when(returning.next()).thenThrow(error);   // the sub-batch is inserted; reading it back fails

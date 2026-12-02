@@ -105,8 +105,8 @@ class EventDeadLetterIT {
         })));
 
         assertEquals(List.of("dlq.test.ok1", "dlq.test.boom", "dlq.test.ok2"), seen, "the cursor never blocks");
-        assertEquals(List.of(idOf("dlq.test.boom") + "|7||IllegalStateException|dlq.test.boom"), deadLetters("it-dlq"),
-            "one row for the event: its tenant, no target, the exception's class and a copy of the envelope");
+        assertEquals(List.of(idOf("dlq.test.boom") + "|7||a failure outside the database|dlq.test.boom"), deadLetters("it-dlq"),
+            "one row for the event: its tenant, no target, fixed words (never the message, never the class) and a copy of the envelope");
     }
 
     @Test

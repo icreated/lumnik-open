@@ -141,14 +141,14 @@ public class HybridJsonbWriter {
         String[] target = schemaAndTable(spec.table());
         String entity = target[0] + "." + target[1];
         // Asked once per write, as the dynamic writer does: no subscription, no events, today's write (#1816).
-        boolean emitting = gate.enabled(tenantId, entity);
+        RowEventGate.Emission emission = gate.emission(tenantId, entity);
         try (Connection c = adminDs.getConnection()) {
             boolean[] locked = {false};
             long unreadable;
             try {
                 boolean schemaChanged = ensureTable(c, spec, locked);
                 unreadable = writeLocked(c, spec, schemaChanged, items, cells, systemContexts, tenantId, connectorId,
-                    endpointId, uniqueKey, colPaths, emitting ? entity : null);
+                    endpointId, uniqueKey, colPaths, emission.emits() ? entity : null, emission.carried());
             } catch (SQLException | RuntimeException | Error failure) {
                 // A missing table or column: another replica dropped it. The next write checks it again; a failure on
                 // the data keeps the table checked, and the writes after it never wait.
@@ -287,13 +287,14 @@ public class HybridJsonbWriter {
     private long writeLocked(Connection c, HybridJsonbSpec spec, boolean schemaChanged, List<Map<String, Object>> items,
                              List<Map<String, Object>> cells,
                              List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
-                             UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, String eventEntity)
+                             UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, String eventEntity,
+                             List<String> carried)
         throws SQLException {
         if (schemaChanged) registered.removeIf(k -> k.startsWith(spec.table() + "|" + tenantId + "|"));
         registerIfNeeded(spec, tenantId, connectorId, c);
         if (eventEntity != null) {
             return writeEmitting(c, eventEntity, spec, items, cells, systemContexts,
-                tenantId, connectorId, endpointId, uniqueKey, colPaths);
+                tenantId, connectorId, endpointId, uniqueKey, colPaths, carried);
         }
         // One row per statement on purpose: this chunk is not reduced to one item per key, and a multi-row upsert
         // that meets a key twice fails ("cannot affect row a second time"). The gated path reduces it first.
@@ -353,7 +354,13 @@ public class HybridJsonbWriter {
     private long writeEmitting(Connection c, String entity, HybridJsonbSpec spec,
                                List<Map<String, Object>> items, List<Map<String, Object>> cells,
                                List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
-                               UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths) {
+                               UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, List<String> carried) {
+        // A Workflow with entries reads the table's columns: its own (external_id…) or promoted ones; any other is
+        // carried as null.
+        List<String> present = carried.stream()
+            .filter(col -> HybridJsonbSpec.RESERVED_COLUMNS.contains(col)
+                || spec.promote().stream().anyMatch(p -> p.name().equals(col)))
+            .toList();
         List<ParsedItem> parsed = new ArrayList<>(items.size());
         boolean[] shadowed = new boolean[items.size()];
         Map<String, Integer> lastOf = new HashMap<>();
@@ -386,7 +393,8 @@ public class HybridJsonbWriter {
             try (PreparedStatement outbox = tx.prepareStatement(DynamicTableWriter.OUTBOX_SQL)) {
                 for (int start = 0; start < live.size(); start += sub) {
                     int end = Math.min(start + sub, live.size());
-                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start) + returningChange(spec))) {
+                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start) + returningChange(spec)
+                        + DynamicTableWriter.returningCarried("cur", present))) {
                         int base = 0;
                         for (int k = start; k < end; k++) {
                             int r = live.get(k);
@@ -401,7 +409,8 @@ public class HybridJsonbWriter {
                                 boolean inserted = rs.getBoolean(2);
                                 if (hash != null && (inserted || !hash.equals(rs.getString(3)))) {
                                     DynamicTableWriter.stageEvent(outbox, JSON, tenantId, source, entity, hash, runId,
-                                        inserted ? "insert" : "update", rs.getLong(4));
+                                        inserted ? "insert" : "update", rs.getLong(4),
+                                        DynamicTableWriter.carriedOf(rs, 5, carried, present));
                                 }
                             }
                         }

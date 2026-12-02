@@ -41,7 +41,7 @@ class WriterFailureTextTest {
             new SQLException("ERROR: column \"_seen_run\" does not exist", "42703"));
 
         assertThat(SqlFailureText.withCause(failure))
-            .isEqualTo("UnseenRowSweeper.remove failed (SQLSTATE 42703) — ERROR: column \"_seen_run\" does not exist");
+            .isEqualTo("a database statement failed (SQLSTATE 42703) — ERROR: column \"_seen_run\" does not exist");
     }
 
     private static ConnectorException removeFailingWith(SQLException driver) throws SQLException {

@@ -590,4 +590,158 @@ class MetricValidatorTest {
         refused(acrossBySegment(across(List.of(), "a".repeat(61), new Rank("revenue"))), "63 bytes", "_population");
         MetricValidator.validate(acrossBySegment(across(List.of(), "a".repeat(52), new Rank("revenue"))), ENTITY);
     }
+
+    // ── spec.over_time (#2248) ───────────────────────────────────────────────────────────────────
+
+    private static final LinkedHashMap<String, Measure> SERIES_MEASURES = measures(
+        "revenue", agg("sum", "amount", "EUR"), "orders", new Measure.CountRows(),
+        "last_order", agg("max", "due", null), "average", agg("avg", "amount", "EUR"),
+        "customers", new Measure.CountDistinct("segment"), "margin", formula("revenue / orders", "EUR"));
+
+    private static OverTime overTime(String name, String of, Grain period, int horizon) {
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put(name, new OverTime.Entry(name, of, period, horizon));
+        return new OverTime(entries);
+    }
+
+    private static MetricManifest seriesMetric(boolean materialize, Grain grain, LinkedHashMap<String, Measure> ms,
+                                               Across across, OverTime overTime) {
+        return new MetricManifest("m", "desk", "T", null, "AcmeOrder", List.of(), List.of("segment"), grain, ms,
+            materialize, across, overTime);
+    }
+
+    private static MetricManifest series(String of) {
+        return seriesMetric(true, null, SERIES_MEASURES, Across.NONE, overTime("demande", of, new Grain("week", "due"), 12));
+    }
+
+    @Test
+    void overTimeNeedsMaterialize() {
+        refused(seriesMetric(false, null, SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "due"), 12)),
+            "spec.over_time.demande", "needs materialize: true");
+    }
+
+    @Test
+    void overTimeOfIsASumOrCountMeasure() {
+        refused(series("nope"), "spec.over_time.demande", "'nope' is not a measure of this metric");
+        for (String of : List.of("last_order", "average", "customers", "margin"))
+            refused(series(of), "spec.over_time.demande", "'" + of + "'", "a sum or a count");
+        assertThat(MetricValidator.validate(series("revenue"), ENTITY).overTime()).isNotEmpty();
+        assertThat(MetricValidator.validate(series("orders"), ENTITY).overTime()).isNotEmpty();
+    }
+
+    @Test
+    void overTimeRefusesAGrainInBy() {
+        refused(seriesMetric(true, new Grain("month", "due"), SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "due"), 12)),
+            "spec.over_time", "no time grain in spec.by");
+    }
+
+    @Test
+    void overTimePeriodColumnIsTemporal() {
+        refused(seriesMetric(true, null, SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "status"), 12)),
+            "spec.over_time.demande.period", "status", "a date or a timestamp");
+        refused(seriesMetric(true, null, SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "nope"), 12)),
+            "spec.over_time.demande.period", "AcmeOrder has no column 'nope'");
+    }
+
+    @Test
+    void overTimeColumnsAreClaimed() {
+        LinkedHashMap<String, Measure> ms = new LinkedHashMap<>(SERIES_MEASURES);
+        ms.put("demande_mean", agg("sum", "amount", "EUR"));
+        refused(seriesMetric(true, null, ms, Across.NONE, overTime("demande", "revenue", new Grain("week", "due"), 12)),
+            "spec.over_time.demande", "'demande_mean' is already an output name");
+    }
+
+    @Test
+    void acrossCannotReadAnOverTimeColumn() {
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        entries.put("rang", new Rank("demande_mean"));
+        refused(seriesMetric(true, null, SERIES_MEASURES, new Across(List.of(), entries),
+                overTime("demande", "revenue", new Grain("week", "due"), 12)),
+            "spec.across.rang", "'demande_mean' is not a measure of this metric");
+    }
+
+    @Test
+    void overTimeColumnNamesFitIn63Bytes() {
+        String name = "d".repeat(55);
+        refused(seriesMetric(true, null, SERIES_MEASURES, Across.NONE, overTime(name, "revenue", new Grain("week", "due"), 12)),
+            "spec.over_time." + name, "longer than 63 bytes");
+    }
+
+    @Test
+    void overTimeColumnsAreTheStatisticsThenTheProofs() {
+        assertThat(MetricValidator.validate(series("revenue"), ENTITY).overTime())
+            .extracting(OverTimeColumns.OverTimeColumn::column, OverTimeColumns.OverTimeColumn::role,
+                OverTimeColumns.OverTimeColumn::sqlType)
+            .containsExactly(
+                tuple("demande_mean", OverTimeColumns.Role.STATISTIC, "numeric"),
+                tuple("demande_stddev", OverTimeColumns.Role.STATISTIC, "numeric"),
+                tuple("demande_period_start", OverTimeColumns.Role.PROOF, "date"),
+                tuple("demande_period_end", OverTimeColumns.Role.PROOF, "date"),
+                tuple("demande_period_count", OverTimeColumns.Role.PROOF, "integer"),
+                tuple("demande_coverage_as_of", OverTimeColumns.Role.PROOF, "timestamptz"));
+    }
+
+    // ── preset: xyz (#2249) ──────────────────────────────────────────────────────────────────────
+
+    private static MetricManifest xyz(int horizon) {
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put("xyz", new OverTime.Entry("xyz", "revenue", new Grain("week", "due"), horizon,
+            new SeriesPreset.Xyz(SeriesPreset.Xyz.BOUNDS)));
+        return seriesMetric(true, null, SERIES_MEASURES, Across.NONE, new OverTime(entries));
+    }
+
+    @Test
+    void anXyzEntryNeedsEightPeriods() {
+        assertThatThrownBy(() -> xyz(6)).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.over_time.xyz.horizon: preset xyz classes a series of at least 8 periods; a horizon of "
+                + "6 never gives a class");
+    }
+
+    @Test
+    void anXyzEntryPublishesItsClassThenItsCvThenTheSocle() {
+        List<OverTimeColumns.OverTimeColumn> columns = MetricValidator.validate(xyz(12), ENTITY).overTime();
+        assertThat(columns).extracting(OverTimeColumns.OverTimeColumn::column, OverTimeColumns.OverTimeColumn::role,
+                OverTimeColumns.OverTimeColumn::sqlType, OverTimeColumns.OverTimeColumn::inMeasureUnit)
+            .containsExactly(
+                tuple("xyz", OverTimeColumns.Role.CLASS, "text", false),
+                tuple("xyz_cv", OverTimeColumns.Role.STATISTIC, "numeric", false),
+                tuple("xyz_mean", OverTimeColumns.Role.STATISTIC, "numeric", true),
+                tuple("xyz_stddev", OverTimeColumns.Role.STATISTIC, "numeric", true),
+                tuple("xyz_negative_periods", OverTimeColumns.Role.PROOF, "integer", false),
+                tuple("xyz_period_start", OverTimeColumns.Role.PROOF, "date", false),
+                tuple("xyz_period_end", OverTimeColumns.Role.PROOF, "date", false),
+                tuple("xyz_period_count", OverTimeColumns.Role.PROOF, "integer", false),
+                tuple("xyz_coverage_as_of", OverTimeColumns.Role.PROOF, "timestamptz", false));
+        assertThat(columns).filteredOn(OverTimeColumns.OverTimeColumn::explainsUnclassified)
+            .extracting(OverTimeColumns.OverTimeColumn::column).containsExactly("xyz_negative_periods", "xyz_period_count");
+        assertThat(columns).extracting(OverTimeColumns.OverTimeColumn::meaning).startsWith(
+            "the regularity of this group's demand: X, Y or Z, empty when its series allows no class",
+            "the coefficient of variation of this group's series: its spread over its mean, to 4 decimals",
+            "the mean per period over the series of revenue",
+            "the population standard deviation per period over the series of revenue",
+            "the periods with a negative value in this group's series of revenue");
+    }
+
+    @Test
+    void aPlainEntryHasNoNegativePeriods() {
+        assertThat(MetricValidator.validate(series("revenue"), ENTITY).overTime())
+            .extracting(OverTimeColumns.OverTimeColumn::column).hasSize(6).doesNotContain("demande_negative_periods");
+        assertThat(MetricValidator.validate(series("revenue"), ENTITY).overTime())
+            .noneMatch(OverTimeColumns.OverTimeColumn::explainsUnclassified);
+    }
+
+    @Test
+    void theClassColumnIsClaimed() {
+        LinkedHashMap<String, Measure> ms = new LinkedHashMap<>(SERIES_MEASURES);
+        ms.put("xyz", agg("sum", "amount", "EUR"));
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put("xyz", new OverTime.Entry("xyz", "revenue", new Grain("week", "due"), 12,
+            new SeriesPreset.Xyz(SeriesPreset.Xyz.BOUNDS)));
+        refused(seriesMetric(true, null, ms, Across.NONE, new OverTime(entries)),
+            "spec.over_time.xyz", "'xyz' is already an output name");
+    }
 }

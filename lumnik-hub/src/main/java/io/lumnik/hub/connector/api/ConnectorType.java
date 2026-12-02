@@ -1,7 +1,9 @@
 package io.lumnik.hub.connector.api;
 
 import io.lumnik.hub.connector.api.types.*;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @SuppressWarnings("java:S1452") // wildcards are intentional in this SPI seam — callers work through the erasure
@@ -45,6 +47,16 @@ public interface ConnectorType {
    */
   default StreamEnd endOfStream(ConnectorContext ctx) {
     return new StreamEnd.Removed(0);
+  }
+
+  /**
+   * The instant up to which a run that completed observed its source (#2248): what a metric's {@code over_time}
+   * series counts as observed, from {@code scope}, the run's own. Empty when the run saw nothing new. The engine never
+   * stores one after {@code runStart}. By default the start itself: a source the run queries answers with what it
+   * held when it was asked, whatever it returned. csv-file answers with its files ({@code FilesRead}).
+   */
+  default Optional<Instant> sourceCoverage(RunScope scope, Instant runStart) {
+    return Optional.of(runStart);
   }
 
   ItemReader<?> reader(ConnectorContext ctx);

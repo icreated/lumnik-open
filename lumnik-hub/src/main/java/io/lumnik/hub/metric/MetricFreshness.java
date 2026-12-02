@@ -1,11 +1,13 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.metric.MetricCoverage.Coverage;
 import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
 
 import java.sql.Connection;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -22,19 +24,24 @@ public final class MetricFreshness {
     /** {@link #judge}'s answer. {@code ADVANCED}: the current generation's date moved; no build is owed. */
     public enum Verdict { NOTHING, OWED, ADVANCED }
 
-    /** What the metric's tables say now: the newest landed run per table, and the ended runs that mutated them. */
-    public record Live(Watermark watermark, Digest mutations) {}
+    /**
+     * What the metric's tables say now: the newest landed run per table, and the ended runs that mutated them; the
+     * entity they were read for, whose coverage {@link #judge} walks for an {@code over_time} generation only.
+     */
+    public record Live(Watermark watermark, Digest mutations, String entity) {}
 
     /** {@link Live} for {@code entity}'s tables, in {@code c}'s snapshot; empty when the tenant reads no such entity. */
     public static Optional<Live> live(Connection c, long tenant, String entity) {
         return MetricWatermark.reads(c, tenant, entity).map(r -> new Live(MetricWatermark.read(c, tenant, r.tables()),
-            MetricMutations.read(c, tenant, r.tables())));
+            MetricMutations.read(c, tenant, r.tables()), entity));
     }
 
     /**
      * On the caller's admin transaction, in order: an obligation already pending, nothing (the build reads both in its
      * snapshot, and another path made the generation stale); no current generation at {@code definitionVersion}, or
-     * one whose mutations are not {@code live}'s, owed; one whose watermark is not, advanced; otherwise nothing. The
+     * one whose mutations are not {@code live}'s, owed; an {@code over_time} generation (#2248) whose sources' coverage
+     * now has other participants, or has reached the instant it completes a new period, owed; one whose watermark is
+     * not {@code live}'s, advanced; otherwise nothing. The
      * digests are compared as {@code jsonb}, never as Java trees, and a generation from before the ledger, its
      * mutations {@code NULL}, is owed. The advance moves the generation's {@code watermark} and {@code as_of} only, in
      * one statement guarded on it still being current with the mutations read, and on its date never moving back:
@@ -47,17 +54,25 @@ public final class MetricFreshness {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
             })) return Verdict.NOTHING;
-        record Current(long id, int version, boolean sameMutations, boolean sameWatermark) {}
+        record Current(long id, int version, boolean sameMutations, boolean sameWatermark, String fingerprint,
+                       Instant rebuildAt) {}
         Optional<Current> current = Jdbc.queryOne(c, "MetricFreshness.current", "SELECT id, definition_version, "
-            + "coalesce(mutations = ?::jsonb, false), watermark = ?::jsonb FROM core.metric_generation "
-            + "WHERE tenant_id = ? AND metric = ? AND current", ps -> {
+            + "coalesce(mutations = ?::jsonb, false), watermark = ?::jsonb, coverage_fingerprint, coverage_rebuild_at "
+            + "FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current", ps -> {
                 ps.setString(1, live.mutations().json());
                 ps.setString(2, live.watermark().json());
                 ps.setLong(3, tenant);
                 ps.setString(4, metric);
-            }, rs -> new Current(rs.getLong(1), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4)));
+            }, rs -> new Current(rs.getLong(1), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4), rs.getString(5),
+                Jdbc.instant(rs, 6)));
         if (current.isEmpty() || current.get().version() != definitionVersion || !current.get().sameMutations()) {
             return Verdict.OWED;
+        }
+        if (current.get().fingerprint() != null) {
+            Coverage now = MetricCoverage.walk(c, tenant, live.entity());
+            if (!now.fingerprint().equals(current.get().fingerprint())) return Verdict.OWED;
+            Instant rebuildAt = current.get().rebuildAt();
+            if (now.asOf() != null && (rebuildAt == null || !now.asOf().isBefore(rebuildAt))) return Verdict.OWED;
         }
         if (current.get().sameWatermark()) return Verdict.NOTHING;
         int advanced = Jdbc.update(c, "MetricFreshness.advance", "UPDATE core.metric_generation SET watermark = ?::jsonb, "

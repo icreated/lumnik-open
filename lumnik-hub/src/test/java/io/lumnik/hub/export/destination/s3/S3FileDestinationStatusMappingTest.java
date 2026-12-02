@@ -1,10 +1,15 @@
 package io.lumnik.hub.export.destination.s3;
 
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
+import io.lumnik.hub.connector.secret.SecretRefs;
+import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.export.destination.FileDestinationException;
+import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import io.lumnik.hub.testsupport.TestOutbound;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -24,6 +29,8 @@ import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
 import java.io.OutputStream;
+import java.security.cert.CertificateException;
+import javax.net.ssl.SSLHandshakeException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -234,5 +241,93 @@ class S3FileDestinationStatusMappingTest {
             .isInstanceOf(FileDestinationException.class).hasMessageContaining("'bucket' is required");
         assertThatThrownBy(() -> factory.build(Map.of("bucket", "b", "filename", " ")))
             .isInstanceOf(FileDestinationException.class).hasMessageContaining("'filename' is required");
+    }
+
+    // #2234: each failure says whose it is — a status the store answered about the request or the account is the
+    // configuration's (the queue is suspended), a server or a network that failed is unreachable (it pauses)
+
+    @ParameterizedTest(name = "HTTP {0} {1}: {2}")
+    @CsvSource({"301, PermanentRedirect, REFUSED", "400, InvalidRequest, REFUSED", "403, AccessDenied, REFUSED",
+        "404, NoSuchBucket, REFUSED", "408, RequestTimeout, UNREACHABLE", "409, ConditionalRequestConflict, UNREACHABLE",
+        "429, SlowDown, UNREACHABLE", "500, InternalError, UNREACHABLE", "503, ServiceUnavailable, UNREACHABLE",
+        "501, NotImplemented, UNREACHABLE", "507, InsufficientStorage, UNREACHABLE",
+        "400, RequestTimeout, UNREACHABLE", "400, Throttling, UNREACHABLE"})
+    void a_failure_status_maps_to_its_fault(int status, String code, Fault fault) throws Exception {
+        var stub = new StubS3();
+        stub.answer = commitFailsWith(status(status, code));
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(1);
+
+        assertThat(catchThrowable(destination::commit)).isInstanceOf(FileDestinationException.class)
+            .extracting(e -> ((FileDestinationException) e).fault()).isEqualTo(fault);
+    }
+
+    @Test
+    void a_precheck_failure_takes_its_status_fault() {
+        var stub = new StubS3();
+        stub.answer = request -> { throw status(500, "InternalError"); };
+        assertThat(faultOf(() -> S3FileDestinationFactory.precheck(stub.client(), "b", "k"))).isEqualTo(Fault.UNREACHABLE);
+
+        stub.answer = request -> { throw status(400, "InvalidBucketName"); };
+        assertThat(faultOf(() -> S3FileDestinationFactory.precheck(stub.client(), "b", "k"))).isEqualTo(Fault.REFUSED);
+    }
+
+    @Test
+    void a_client_failure_is_unreachable() throws Exception {
+        var stub = new StubS3();
+        stub.answer = request -> { throw SdkClientException.create("connection refused"); };
+        assertThat(faultOf(() -> S3FileDestinationFactory.precheck(stub.client(), "b", "k")))
+            .isEqualTo(Fault.UNREACHABLE);
+
+        stub.answer = commitFailsWith(SdkClientException.create("connection reset"));
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(1);
+        assertThat(faultOf(destination::commit)).isEqualTo(Fault.UNREACHABLE);
+    }
+
+    /** The hub refuses the address S3's own host resolves to when it connects: the configuration's (final review). */
+    @Test
+    void an_address_refused_at_connect_is_refused() {
+        var stub = new StubS3();
+        stub.answer = request -> {
+            throw SdkClientException.builder().message("connect")
+                .cause(new OutboundRefusedException("the address is private")).build();
+        };
+        assertThat(faultOf(() -> S3FileDestinationFactory.precheck(stub.client(), "b", "k"))).isEqualTo(Fault.REFUSED);
+    }
+
+    /** A certificate the hub does not trust fails the same way on every attempt: the configuration's. */
+    @Test
+    void a_certificate_refusal_is_refused() throws Exception {
+        var handshake = new SSLHandshakeException("PKIX path building failed");
+        handshake.initCause(new CertificateException("unknown CA"));
+        var stub = new StubS3();
+        stub.answer = commitFailsWith(SdkClientException.builder().message("handshake").cause(handshake).build());
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(1);
+
+        assertThat(faultOf(destination::commit)).isEqualTo(Fault.REFUSED);
+    }
+
+    @Test
+    void a_credential_less_client_is_refused() {
+        var factory = new S3FileDestinationFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+
+        Throwable thrown = catchThrowable(() -> factory.build(Map.of("bucket", "b", "filename", "x.csv")));
+
+        assertThat(thrown).isInstanceOf(FileDestinationException.class)
+            .hasMessageContaining("access_key_env=AWS_ACCESS_KEY_ID");
+        assertThat(((FileDestinationException) thrown).fault()).isEqualTo(Fault.REFUSED);
+    }
+
+    @Test
+    void a_leading_slash_key_is_refused() {
+        assertThat(faultOf(() -> S3FileDestinationFactory.resolveKey("", "/x.csv"))).isEqualTo(Fault.REFUSED);
+    }
+
+    static Fault faultOf(ThrowingCallable call) {
+        Throwable thrown = catchThrowable(call);
+        assertThat(thrown).isInstanceOf(FileDestinationException.class);
+        return ((FileDestinationException) thrown).fault();
     }
 }

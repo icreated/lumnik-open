@@ -16,11 +16,26 @@ public record WorkflowManifest(
     DormancyDef dormancy,             // nullable — requires key (parser-enforced)
     DueDef due,                       // nullable — requires key (parser-enforced, #1448)
     List<StateDef> states,
-    List<TransitionDef> transitions
+    List<TransitionDef> transitions,
+    List<EntryDef> entries            // never null — named sets of declared states (#2232)
 ) {
+    /** A manifest without entries: the shape every reader had before #2232. */
+    public WorkflowManifest(String name, String scope, String provenance, String table, String column, String key,
+                            boolean checkOnIngestion, String order, DormancyDef dormancy, DueDef due,
+                            List<StateDef> states, List<TransitionDef> transitions) {
+        this(name, scope, provenance, table, column, key, checkOnIngestion, order, dormancy, due, states, transitions,
+            List.of());
+    }
+
     public record StateDef(String code, String label, List<String> aliases,
                            boolean initial, boolean terminal) {}
     public record TransitionDef(List<String> from, String to) {}
+
+    /**
+     * {@code spec.entries[]}: a document that goes from outside {@code states} to inside them is one
+     * {@code workflow.entered.<workflow>.<name>} fact. {@code states} are declared codes, as the manifest orders them.
+     */
+    public record EntryDef(String name, List<String> states) {}
 
     /**
      * after matches [0-9]+[mhd] — validated by the parser before construction. message is the

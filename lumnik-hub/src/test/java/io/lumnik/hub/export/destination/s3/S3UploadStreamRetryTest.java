@@ -73,7 +73,8 @@ class S3UploadStreamRetryTest {
 
         assertThatThrownBy(() -> writeOnePartAndABit(stream))
             .isInstanceOf(FileDestinationException.class)
-            .hasMessageContaining("UncheckedIOException")
+            .hasMessageContaining("I/O error")
+            .hasMessageNotContaining("Exception")
             .hasCauseInstanceOf(UncheckedIOException.class);
         assertThat(s3.of(UploadPartRequest.class)).hasSize(3);
     }

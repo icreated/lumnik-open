@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import java.sql.Array;
 import java.sql.Connection;
+import java.util.List;
 
 /**
  * Emission gate for per-row data events: does ANY active subscription on this tenant
@@ -31,41 +32,72 @@ public class RowEventGate {
 
     @Inject EntityProcessTargets entityTargets;
 
+    /**
+     * What a write to {@code table} stages: whether it emits {@code data.row.changed} at all, and which of its columns
+     * each event carries beside its payload — the key and status of every enabled Workflow with entries on it (#2232).
+     * Columns carried make it emit.
+     */
+    public record Emission(boolean emits, List<String> carried) {
+        static final Emission NONE = new Emission(false, List.of());
+    }
+
     public boolean enabled(Long tenantId, String table) {
+        return emission(tenantId, table).emits();
+    }
+
+    public Emission emission(Long tenantId, String table) {
         try {
+            List<String> carried;
+            boolean subscribed;
+            try (Connection c = adminDs.getConnection()) {
+                carried = carried(c, tenantId, table);
+                subscribed = !carried.isEmpty() || subscribed(c, tenantId, table);
+            }
             // a process on an Entity wants the changes of the tables the Entity fuses (#1833)
-            return subscribed(tenantId, table) || entityTargets.anyObserving(tenantId, table);
+            boolean emits = subscribed || entityTargets.anyObserving(tenantId, table);
+            return emits ? new Emission(true, carried) : Emission.NONE;
         } catch (Exception e) {
             // Fail closed: no events rather than a failed ingestion run. Log so a gate
             // error is visible — a silent swallow would hide a misconfigured subscription path.
             LOG.warnf(e, "RowEventGate: subscription check failed for tenant %d table %s "
                 + "— emitting no events", tenantId, table);
-            return false;
+            return Emission.NONE;
         }
     }
 
-    private boolean subscribed(Long tenantId, String table) throws Exception {
-        try (Connection c = adminDs.getConnection()) {
-            if (Jdbc.query(c, "RowEventGate webhook endpoints",
-                "SELECT event_types, entity_filter FROM core.webhook_endpoint "
-                + "WHERE tenant_id = ? AND enabled = TRUE AND archived_at IS NULL AND deleted_at IS NULL",
-                ps -> ps.setLong(1, tenantId), rs -> {
-                    Array arr = rs.getArray(1);
-                    if (arr == null) return false; // event_types is NOT NULL, but never NPE on drift
-                    return EntityFilters.passes(rs.getString(2), table) && matchesAny((String[]) arr.getArray());
-                }).contains(true)) return true;
-            if (Jdbc.query(c, "RowEventGate notification rules",
-                "SELECT event_pattern, entity_filter FROM core.notification_rule "
-                + "WHERE tenant_id = ? AND enabled = TRUE",
-                ps -> ps.setLong(1, tenantId),
-                rs -> matchesRowChanged(rs.getString(1)) && EntityFilters.passes(rs.getString(2), table)).contains(true)) return true;
-            return Jdbc.exists(c, "RowEventGate process manifests",
-                "SELECT 1 FROM core.process_manifest "
-                + "WHERE tenant_id = ? AND enabled AND on_table = ? LIMIT 1", ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, table);
-                });
-        }
+    /** The key and status columns of the tenant's enabled Workflows with entries on {@code table}, each once. */
+    private static List<String> carried(Connection c, Long tenantId, String table) {
+        return Jdbc.query(c, "RowEventGate workflow entries",
+            "SELECT entries_key, on_column FROM core.workflow_manifest "
+                + "WHERE tenant_id = ? AND on_table = ? AND enabled AND entries_key IS NOT NULL ORDER BY name",
+            ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, table);
+            },
+            rs -> List.of(rs.getString(1), rs.getString(2)))
+            .stream().flatMap(List::stream).distinct().toList();
+    }
+
+    private static boolean subscribed(Connection c, Long tenantId, String table) {
+        if (Jdbc.query(c, "RowEventGate webhook endpoints",
+            "SELECT event_types, entity_filter FROM core.webhook_endpoint "
+            + "WHERE tenant_id = ? AND enabled = TRUE AND archived_at IS NULL AND deleted_at IS NULL",
+            ps -> ps.setLong(1, tenantId), rs -> {
+                Array arr = rs.getArray(1);
+                if (arr == null) return false; // event_types is NOT NULL, but never NPE on drift
+                return EntityFilters.passes(rs.getString(2), table) && matchesAny((String[]) arr.getArray());
+            }).contains(true)) return true;
+        if (Jdbc.query(c, "RowEventGate notification rules",
+            "SELECT event_pattern, entity_filter FROM core.notification_rule "
+            + "WHERE tenant_id = ? AND enabled = TRUE",
+            ps -> ps.setLong(1, tenantId),
+            rs -> matchesRowChanged(rs.getString(1)) && EntityFilters.passes(rs.getString(2), table)).contains(true)) return true;
+        return Jdbc.exists(c, "RowEventGate process manifests",
+            "SELECT 1 FROM core.process_manifest "
+            + "WHERE tenant_id = ? AND enabled AND on_table = ? LIMIT 1", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, table);
+            });
     }
 
     private static boolean matchesAny(String[] patterns) {

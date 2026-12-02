@@ -134,8 +134,8 @@ public final class GatedRelay implements AutoCloseable {
                 if (!clientToServer) downstream.addAndGet(n);
                 if (clientToServer && upstream.addAndGet(n) >= threshold) {
                     CountDownLatch gate = released;
+                    me.step("held");   // before the latch: whoever awaitHeld wakes reads "held"
                     held.countDown();
-                    me.step("held");
                     gate.await();
                 }
                 me.step("writing");

@@ -17,12 +17,19 @@ import java.util.SequencedMap;
 public record MetricManifest(String name, String scope, String title, String description, String entity,
                              List<ViewFilter> where, List<String> by, Grain grain,
                              SequencedMap<String, Measure> measures, boolean materialize,
-                             Across across) {
+                             Across across, OverTime overTime) {
 
     /** A metric that is not materialised, the default. */
     public MetricManifest(String name, String scope, String title, String description, String entity,
                           List<ViewFilter> where, List<String> by, Grain grain, SequencedMap<String, Measure> measures) {
-        this(name, scope, title, description, entity, where, by, grain, measures, false, Across.NONE);
+        this(name, scope, title, description, entity, where, by, grain, measures, false, Across.NONE, OverTime.NONE);
+    }
+
+    /** A metric with no {@code over_time} (#2248). */
+    public MetricManifest(String name, String scope, String title, String description, String entity,
+                          List<ViewFilter> where, List<String> by, Grain grain, SequencedMap<String, Measure> measures,
+                          boolean materialize, Across across) {
+        this(name, scope, title, description, entity, where, by, grain, measures, materialize, across, OverTime.NONE);
     }
 
     /**
@@ -53,6 +60,7 @@ public record MetricManifest(String name, String scope, String title, String des
         });
         measures = Collections.unmodifiableSequencedMap(declared);
         across = across == null ? Across.NONE : across;
+        overTime = overTime == null ? OverTime.NONE : overTime;
     }
 
     private static <T> List<T> copy(List<T> list, String path) {

@@ -7,6 +7,7 @@ import io.lumnik.hub.metric.MetricFreshness.Live;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
 import io.lumnik.hub.metric.MetricWatermark.Reads;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
+import io.lumnik.hub.run.Backoff;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -281,7 +282,7 @@ public class MetricRefreshStore {
                 ps.setString(2, metric);
             }, rs -> new Pending(Jdbc.instant(rs, 1), rs.getString(2)))
             .map(p -> new Availability(decided.computing() ? Availability.State.COMPUTING : Availability.State.REFRESHING,
-                decided.asOf(), decided.computedAt(), p.since(), p.lastError()))
+                decided.asOf(), decided.computedAt(), p.since(), p.lastError(), decided.coverageAsOf()))
             .orElse(decided);
     }
 
@@ -293,6 +294,11 @@ public class MetricRefreshStore {
             ps -> ps.setInt(1, limit),
             rs -> new Due(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5)));
     }
+
+    /** A failed build backs off with {@link Backoff} (#2234): one literal, so the tenant guard reads it whole. */
+    private static final String FAILED = ("UPDATE core.metric_refresh SET last_error = ?, next_attempt_at = %s, "
+        + "attempts = attempts + 1 WHERE tenant_id = ? AND metric = ? AND request_seq = ?")
+        .formatted(Backoff.nextAttemptAt("attempts"));
 
     /**
      * What became of a build that answered request {@code seq}. A publish or a supersession ends the obligation, but
@@ -312,12 +318,7 @@ public class MetricRefreshStore {
                     ps.setInt(1, PREEMPTED_RETRY_SECONDS);
                     bind(ps, tenant, metric, seq, 2);
                 });
-            // 2^6 min is past the cap already: the exponent stops there, or 1 min * 2^attempts would leave interval's
-            // range (22008) near 38 attempts, numeric's (22003) further on, and least() computes both arguments
-            case TIMEOUT, ERROR -> Jdbc.update(adminDs, "MetricRefreshStore.ended failed",
-                "UPDATE core.metric_refresh SET last_error = ?, next_attempt_at = now() "
-                + "+ least(interval '1 minute' * power(2, least(attempts, 6)), interval '1 hour'), "
-                + "attempts = attempts + 1 WHERE tenant_id = ? AND metric = ? AND request_seq = ?", ps -> {
+            case TIMEOUT, ERROR -> Jdbc.update(adminDs, "MetricRefreshStore.ended failed", FAILED, ps -> {
                     ps.setString(1, error);
                     bind(ps, tenant, metric, seq, 2);
                 });

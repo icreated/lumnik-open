@@ -704,4 +704,91 @@ class WorkflowManifestParserTest {
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining(expected);
     }
+
+    // ── spec.entries (#2232, export-on-workflow-entry spec §5) ───────────────────────────────────
+
+    private static final String LOADING = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Workflow
+        metadata:
+          name: loading
+        spec:
+          scope: logistics
+          provenance: declared
+          on:
+            table: connector.t_loading
+            column: status
+            key: loading_no
+          states:
+            - { code: PREPARING, initial: true }
+            - { code: READY, aliases: [Prêt] }
+            - { code: SHIPPED, terminal: true }
+          transitions:
+            - { from: [PREPARING], to: READY }
+            - { from: [READY], to: SHIPPED }
+          entries:
+            - name: ready-to-ship
+              states: [" ready ", shipped]
+        """;
+
+    @Test
+    void entries_keep_declared_codes() {
+        WorkflowManifest m = parser.parse(LOADING);
+        assertThat(m.entries()).containsExactly(
+            new WorkflowManifest.EntryDef("ready-to-ship", List.of("READY", "SHIPPED")));
+        assertThat(WorkflowGraph.from(m).entries()).isEqualTo(m.entries());
+    }
+
+    @Test
+    void no_entries_is_an_empty_list() {
+        assertThat(parser.parse(VALID).entries()).isEmpty();
+    }
+
+    static Stream<Arguments> entryRefusals() {
+        String entries = "    - name: ready-to-ship\n      states: [\" ready \", shipped]\n";
+        StringBuilder seventeen = new StringBuilder();
+        for (int i = 0; i < 17; i++) seventeen.append("    - { name: e").append(i).append(", states: [READY] }\n");
+        return Stream.of(
+            Arguments.of(LOADING.replace(entries, "").replace("  entries:\n", "  entries: x\n"),
+                "spec.entries must be a list of {name, states}"),
+            Arguments.of(LOADING.replace(entries, seventeen.toString()),
+                "spec.entries holds 17 entries — at most 16"),
+            Arguments.of(LOADING.replace("name: ready-to-ship", "name: \" Ready \""),
+                "spec.entries[0].name must match [a-z0-9-]+"),
+            Arguments.of(LOADING.replace(entries, entries + entries),
+                "spec.entries[1].name 'ready-to-ship' is declared twice"),
+            Arguments.of(LOADING.replace("states: [\" ready \", shipped]", "states: []"),
+                "spec.entries[0].states must name at least one state"),
+            Arguments.of(LOADING.replace("states: [\" ready \", shipped]", "states: [Prêt]"),
+                "spec.entries[0].states names 'Prêt', an alias of READY — name the code"),
+            Arguments.of(LOADING.replace("states: [\" ready \", shipped]", "states: [LOADED]"),
+                "spec.entries[0].states names an undeclared state 'LOADED' — name a state code"),
+            Arguments.of(LOADING.replace("states: [\" ready \", shipped]", "states: [READY, ready]"),
+                "spec.entries[0].states names READY twice"),
+            Arguments.of(LOADING.replace("    key: loading_no\n", ""),
+                "spec.entries requires spec.on.key: a document needs an identity"),
+            Arguments.of(LOADING.replace("connector.t_loading", "connector.v_loading"),
+                "spec.entries is not supported on a fused view (connector.v_*) yet"),
+            Arguments.of(LOADING.replace("    key: loading_no\n", "    key: loading_no\n    order: loaded_at\n"),
+                "spec.entries is not supported with spec.on.order yet: an entry reads a document's versions in the "
+                    + "order they were written"),
+            Arguments.of(LOADING.replace("name: ready-to-ship", "name: " + "r".repeat(96)),
+                "spec.entries[0].name: its event type workflow.entered.loading." + "r".repeat(96)
+                    + " is 121 characters — at most 120: shorten the entry or the workflow name"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("entryRefusals")
+    void an_entry_is_refused_with_the_fix(String yaml, String expected) {
+        assertThatThrownBy(() -> parser.parse(yaml))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage(expected);
+    }
+
+    @Test
+    void an_unknown_entry_key_is_named_and_the_surface_lists_entries() {
+        String yaml = LOADING.replace("name: ready-to-ship", "name: ready-to-ship\n      when: x");
+        assertThat(parser.unknownKeys(yaml)).hasSize(1).first().asString().contains("entries").endsWith("when");
+        assertThat(WorkflowManifestParser.honoredSurface()).contains("entries[] {name, states}");
+    }
 }

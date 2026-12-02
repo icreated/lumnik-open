@@ -5,6 +5,7 @@ import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.workflow.entry.EntryStore;
 import io.lumnik.testkit.cdi.EmptyInstance;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
@@ -227,6 +228,7 @@ class WorkflowScopeBindingUnitTest {
     private static WorkflowManifestStore storeWith(WorkflowManifestStore.StoredWorkflow... rows) {
         return new WorkflowManifestStore() {
             @Override public List<StoredWorkflow> listByTenant(long tenantId) { return List.of(rows); }
+            @Override public List<EntryStore.EntryState> entryStates(long tenantId) { return List.of(); }
             @Override public Optional<String> findScope(long tenantId, String name) {
                 return List.of(rows).stream().filter(w -> w.name().equals(name))
                     .map(StoredWorkflow::scope).findFirst();

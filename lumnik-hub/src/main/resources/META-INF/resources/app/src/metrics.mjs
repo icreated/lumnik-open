@@ -9,6 +9,8 @@ export const MAX_CHIPS = 12;
 
 const PERCENT = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
 const COUNT = new Intl.NumberFormat('fr-FR');
+// a series statistic with no unit (a cv) to the 4 decimals the hub classes it at (#2249)
+const RATIO = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
 // The ISO 4217 codes the runtime knows (none where Intl.supportedValuesOf is missing: amounts print as before)
 const CURRENCIES = new Set(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : []);
 const AMOUNTS = new Map();   // one formatter per currency met
@@ -46,10 +48,12 @@ export async function probeMetrics(api, scope) {
 
 /**
  * The query string that opens `label` of the cut `entry` in one partition: each key sent back as the hub's
- * own text (`selector`), never its displayed value; a null key as `withinNull`.
+ * own text (`selector`), never its displayed value; a null key as `withinNull`. A null `label` opens the
+ * groups the cut leaves out, by their own parameter (#2249).
  */
 export function classQuery({ entry, label, selector }) {
-  const parts = [`class=${encodeURIComponent(`${entry}:${label}`)}`];
+  const parts = [label === null ? `unclassified=${encodeURIComponent(entry)}`
+    : `class=${encodeURIComponent(`${entry}:${label}`)}`];
   for (const [key, value] of Object.entries(selector || {})) {
     parts.push(value === null ? `withinNull=${encodeURIComponent(key)}`
       : `within.${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
@@ -92,26 +96,71 @@ export function partitionLabel(within) {
 }
 
 /**
- * One group of an open class: its keys (every column that is no measure, no across column, not
- * `_disputed`, nor one of the partition keys `omit` its chip already says), then each measure with its
- * unit. With more than one measure each value says its measure's name (#2195: "48 lots · 2 400 lots"
- * read as nothing), the one the cut reads (`first`) leading. `columns` are the hub's, in view order.
+ * One group of an open class: its keys (every column that is no measure, no across or over_time column,
+ * not `_disputed`, nor one of the partition keys `omit` its chip already says), then each measure with its
+ * unit, then each over_time class (#2249) and statistic (#2248). With more than one value each says its column's name
+ * (#2195: "48 lots · 2 400 lots" read as nothing), the measure the cut reads (`first`) leading. `columns`
+ * are the hub's, in view order.
  */
 export function groupLine(row, columns, definition, omit = [], first = null) {
   const measures = [...((definition && definition.measures) || [])]
     .sort((a, b) => (b.column === first) - (a.column === first));
   const across = new Set(((definition && definition.across) || []).flatMap((a) => (a.columns || []).map((c) => c.column)));
+  const series = ((definition && definition.overTime) || []).flatMap((e) => e.columns || []);
+  const overTime = new Set(series.map((c) => c.column));
   const measured = new Set(measures.map((m) => m.column));
-  const keys = columns.filter((c) => c !== '_disputed' && !measured.has(c) && !across.has(c) && !omit.includes(c))
-    .map((c) => cell(row[c]));
-  const named = measures.length > 1;
-  const values = measures.map((m) => {
+  const keys = columns.filter((c) => c !== '_disputed' && !measured.has(c) && !across.has(c) && !overTime.has(c)
+    && !omit.includes(c)).map((c) => cell(row[c]));
+  // a class reads with its numbers (#2249): the letter, then the statistics; an empty class says so, and why, with
+  // the columns its preset marks as explaining it — this reader never knows which they are
+  const shown = [...measures];
+  for (const e of (definition && definition.overTime) || []) {
+    for (const c of e.columns || []) {
+      if (c.role === 'statistic') shown.push(c);
+      if (c.role !== 'class') continue;
+      shown.push(c);
+      if (row[c.column] == null) {
+        shown.push(...(e.columns || []).filter((p) => p.explainsUnclassified === true));
+      }
+    }
+  }
+  // one value per column, where it first comes: a marked statistic reads beside the empty class it explains, and a
+  // mark on any column already shown never shows it twice
+  const once = shown.filter((m, i) => shown.findIndex((o) => o.column === m.column) === i);
+  const named = once.length > 1;
+  const values = once.map((m) => {
     const n = number(row[m.column]);
-    const text = measure(n, m.unit);
+    const text = m.role === 'class'
+      ? (row[m.column] == null ? 'non classé' : cell(row[m.column]))
+      : m.role === 'statistic' && !m.unit && Number.isFinite(n) ? RATIO.format(n) : measure(n, m.unit);
     // one piece: name, number and unit held together by no-break spaces, so a value never wraps inside
     return (named ? `${m.column} ${text}` : text).replace(/ /g, '\u00a0');
   });
   return { keys: keys.join(' · '), values };
+}
+
+// An over_time period's unit in French: the singular, and the plural with its agreement (#2248)
+const PERIODS = {
+  day: ['le jour complet', 'jours complets'],
+  week: ['la semaine complète', 'semaines complètes'],
+  month: ['le mois complet', 'mois complets'],
+  year: ['l\u2019année complète', 'années complètes'],
+};
+
+/**
+ * Each over_time entry's window, one sentence each (#2248): how many complete periods before the
+ * sources' coverage, the coverage read as a day in the entity's zone; none yet when there is none.
+ */
+export function windowSentence(definition, coverageAsOf) {
+  return ((definition && definition.overTime) || []).map((e) => {
+    const period = e.period || {};
+    const [one, many] = PERIODS[period.unit] || [period.unit, period.unit];
+    const window = e.horizon === 1 ? one : `${e.horizon} ${many}`;
+    if (!coverageAsOf) return `${e.entry} : ${window} avant la couverture, aucune encore`;
+    const day = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeZone: period.zone || 'UTC' })
+      .format(new Date(coverageAsOf));
+    return `${e.entry} : ${window} avant la couverture du ${day}`;
+  });
 }
 
 /** The groups a cut leaves out of its population, counted. */

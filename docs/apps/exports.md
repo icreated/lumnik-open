@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | **Kind** | `Export` (`apiVersion: apps.lumnik.io/v1`, strictly checked) |
-| **Source** | one [entity](../entities.md) |
+| **Source** | one [entity](../entities.md), or the newest result of one materialised [metric](metrics.md) ([below](#deliver-a-metrics-newest-result)) |
 | **Format** | CSV, UTF-8 |
 | **Shaping** | header names, per-column formatters, a row filter ([below](#shape-the-file-for-a-partner)) |
 | **Destinations** | `sftp`, `s3` |
@@ -60,7 +60,8 @@ Location      /inbound/customers-2026-09-24.csv
 |---|---|---|
 | `metadata.name` | yes | the export's name, a slug, stored lower-cased (`Customers-Daily` becomes `customers-daily`), one per tenant. Re-applying the same name updates it |
 | `spec.scope` | yes | one of the entity's declared `scopes`, and one you hold ([below](#scope-and-tenant)) |
-| `spec.source.entity` | yes | an existing [entity](../entities.md), case-insensitive |
+| `spec.source.entity` | one of the two | an existing [entity](../entities.md), case-insensitive |
+| `spec.source.metric` | one of the two | a materialised [metric](metrics.md) of the Export's scope ([below](#deliver-a-metrics-newest-result)) |
 | `spec.columns` | yes | canonical columns of the entity, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
 | `spec.filter` | no | the rows to keep: `column` plus `equals` or `in` ([below](#keep-only-some-rows)) |
 | `spec.order` | yes | the sort, columns taken from `spec.columns` ([ordering](#ordering-and-the-receipt)) |
@@ -137,6 +138,10 @@ destination:
 A literal name (`/inbound/customers.csv`) succeeds **once**. Every later run ends in
 `collision`. Pick the token that matches your cadence: `${date}` for daily, `${timestamp}` for
 anything more frequent.
+
+An Export that delivers when a document enters a state also takes `${doc_key}` and `${entry_seq}`
+([below](#the-document-key-in-a-file-name)). An Export of a metric takes `${generation}`, and must carry it
+([below](#deliver-a-metrics-newest-result)).
 
 ## Scope and tenant
 
@@ -492,6 +497,626 @@ With the run queue on ([Turning on the run queue](../operations/upgrade.md#turni
 - A run not started within `LUMNIK_RUN_QUEUE_MAX_AGE` (an hour by default) ends `Failed`,
   `interrupted`.
 
+## Deliver when a document enters a state
+
+An Export can subscribe to a Workflow entry instead of a cron. Each time a document enters, the hub
+delivers that document's file: once per entry, one at a time, in the order the documents entered.
+The Workflow says what the states mean ([Entries](workflows.md#entries-a-document-enters-a-set-of-states)).
+The Export only subscribes.
+
+The demo sends a loading's parcels to its carrier when the loading is ready to ship. It adds
+parcels to the loadings of the Workflow page. `parcels.csv` is already in the hub's folder: the
+Workflow page copied the whole data folder. Land it, then apply the entity:
+
+```
+$ lm apply -f docs/apps/demo/sources/96-parcels.yaml
+Applied connector "acme-desk-parcels" — 1 endpoint
+$ lm connector run acme-desk-parcels
+run scheduled: 7f4ed79a-4e33-49f9-bdb3-ac8b96f496f2
+$ lm entity apply -f docs/apps/demo/entities/90-parcel.yaml
+Applied entity "Parcel" → connector."v_parcel"
+$ lm entity get parcel
+PARCEL_NO  LOADING_NO  WEIGHT_KG  CONSIGNEE            _CONFLICTS
+PC-4201    LD-0042     12.5       Boulangerie Petit    {}
+PC-4202    LD-0042     4.0        Pharmacie du Centre  {}
+PC-4401    LD-0044     30.0       Garage Moreau        {}
+```
+
+The Export:
+
+```yaml
+--8<-- "docs/apps/exports/50-carrier-parcels.yaml"
+```
+
+Store the carrier's password, scope it as the manifest's comment says, then apply:
+
+```
+$ lm secret set CARRIER_SFTP_PASSWORD - < carrier-password
+Created secret "CARRIER_SFTP_PASSWORD"
+$ lm secret scope CARRIER_SFTP_PASSWORD logistics
+scopes: logistics
+$ lm export apply -f docs/apps/exports/50-carrier-parcels.yaml
+Applied export "carrier-parcels" → entity Parcel, scope logistics
+$ lm export list
+NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship
+$ lm export run carrier-parcels
+Error: API error 409: export 'carrier-parcels' runs when a document enters loading/ready-to-ship: it has no document to run by hand — lm export retry <run> redoes a failed delivery
+```
+
+- `spec.on` and `spec.schedule` are exclusive. `spec.on.event` is `workflow.entered`.
+- The Workflow and its entry must exist. `spec.scope` must be the Workflow's scope, and one the
+  entity declares. A caller bound to scopes must hold the Workflow's.
+- The file name must carry both `${doc_key}` and `${entry_seq}`: one name per entry.
+- **`spec.filter` must keep the document's rows only**, with `equals: ${doc_key}` on the
+  document's column: without it every document's rows would leave under one document's name.
+  `${doc_key}` must be the whole value: `equals: ${doc_key}`, never `equals: LD-${doc_key}`.
+- In the TUI, `R` is off on this Export, and the footer says why.
+
+### One file per entry, in order
+
+Day 2 of the loadings is the one the [Workflow page](workflows.md#what-enters-and-what-does-not)
+lands: LD-0042 and LD-0045 enter `ready-to-ship`. LD-0045 has no parcel yet.
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/loadings-day2.csv hub:/tmp/drop/1/acme-desk/loadings.csv
+```
+
+```
+$ lm connector run acme-desk-loadings
+run scheduled: ddebe54c-05dd-4e52-b194-453cf6ad9c07
+$ lm export runs carrier-parcels
+ID        STATUS     TRIGGER  DOCUMENT    ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+a4566d07  Failed     entry    LD-0045 #1  1                     2026-12-02 14:09  2026-12-02 14:09  empty
+a1f4c530  Completed  entry    LD-0042 #1  1        2     147    2026-12-02 14:09  2026-12-02 14:09
+```
+
+The carrier's server now holds `/inbound/loading-LD-0042-1.csv`, that loading's parcels only:
+
+```
+"parcel_no","loading_no","weight_kg","consignee"
+"PC-4201","LD-0042","12.5","Boulangerie Petit"
+"PC-4202","LD-0042","4.0","Pharmacie du Centre"
+```
+
+- **One delivery per document and entry.** If LD-0042 goes back to `PREPARING` and enters again,
+  its second file is `loading-LD-0042-2.csv`.
+- **One at a time per Export, in the order the documents entered.** Ten loadings entering in one
+  run leave one after another. Another Export does not wait for this one.
+- **A document's failure does not stop the next one.** A destination that fails holds the queue
+  instead: see [When the destination fails](#when-the-destination-fails).
+- **The file holds what the hub held when the run started**, not when the loading entered. When a
+  connector run is writing the Parcel tables, the delivery waits for it to end. The loadings may
+  still land before their parcels: the hub cannot know about parcels no run has read yet.
+- **The Export subscribes from its apply on.** A loading that entered before is not delivered.
+- `lm export runs` lists the deliveries still waiting first, as `Pending`.
+- Deliveries share the scheduled runs' places (`LUMNIK_EXPORT_MAX_CONCURRENT_SCHEDULED_RUNS`).
+
+### A document with no row
+
+No file is published: an empty file could read as a valid order, or as "cancel the lot".
+
+```
+$ lm export status carrier-parcels a4566d07
+Run           a4566d07-d7fd-46d9-ae1a-64818e56f948
+Export        carrier-parcels
+Entity        Parcel
+Scope         logistics
+Destination   sftp
+Status        Failed
+Trigger       entry
+Document      LD-0045 #1
+Attempt       1
+Started       2026-12-02 14:09:36
+Ended         2026-12-02 14:09:36
+Failure       empty
+Reason        no row of entity Parcel matches this document (LD-0045): nothing was published
+✖ export run a4566d07-d7fd-46d9-ae1a-64818e56f948 failed (empty): no row of entity Parcel matches this document (LD-0045): nothing was published — retry with: lm export retry carrier-parcels a4566d07
+```
+
+Land its parcels with the same gesture, `parcels-day2.csv` in place of `parcels.csv`, then retry it:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/parcels-day2.csv hub:/tmp/drop/1/acme-desk/parcels.csv
+```
+
+```
+$ lm connector run acme-desk-parcels
+run scheduled: 79189829-46f1-4d21-8f8a-eae467a189a3
+$ lm export retry carrier-parcels a4566d07 --wait
+• the delivery goes next in its queue — waiting for its next attempt
+Run           e473234c-2543-41d4-a48c-e12b0eed0905
+Export        carrier-parcels
+Entity        Parcel
+Scope         logistics
+Destination   sftp
+Status        Completed
+Trigger       entry
+Document      LD-0045 #1
+Attempt       2
+Retry of      a4566d07-d7fd-46d9-ae1a-64818e56f948
+Started       2026-12-02 14:09:50
+Ended         2026-12-02 14:09:50
+Rows          1
+Bytes         94
+SHA-256       d720b39311ceac51197826fc0a7168325455a462fe0a3ff98c7503e223069e13
+Location      /inbound/loading-LD-0045-1.csv
+```
+
+- **A retry puts the delivery back at the head of the Export's queue.** It leaves next, before the
+  deliveries behind it. No run starts beside the queue.
+- A retry is refused:
+    - while the delivery waits
+    - while an attempt runs
+    - once it is delivered
+    - when the Export no longer subscribes as it did when the delivery was reserved: another entry,
+      entity or scope, or a cron
+    - while the queue is paused or suspended: `lm export resume` is that gesture.
+- A cron or a hand-run Export keeps its own rule: a file with only its header is published.
+
+### The document key in a file name
+
+A loading numbered `WH/OUT/0050` enters. The same gesture, with `loadings-day2-wh.csv`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/loadings-day2-wh.csv hub:/tmp/drop/1/acme-desk/loadings.csv
+```
+
+```
+$ lm connector run acme-desk-loadings
+run scheduled: d75d9100-0549-4edc-9930-fe1029c51623
+$ lm export runs carrier-parcels
+ID        STATUS     TRIGGER  DOCUMENT        ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+35282d29  Completed  entry    WH/OUT/0050 #1  1        1     98     2026-12-02 14:10  2026-12-02 14:10
+e473234c  Completed  entry    LD-0045 #1      2        1     94     2026-12-02 14:09  2026-12-02 14:09
+a4566d07  Failed     entry    LD-0045 #1      1                     2026-12-02 14:09  2026-12-02 14:09  empty
+a1f4c530  Completed  entry    LD-0042 #1      1        2     147    2026-12-02 14:09  2026-12-02 14:09
+```
+
+Its file is `/inbound/loading-WH%2FOUT%2F0050-1.csv`.
+
+- **The key becomes one safe segment of the name**: its UTF-8 bytes; `A-Z a-z 0-9 _ -` stay as
+  they are; every other byte becomes `%HH`, in upper-case hex. `/`, `\`, `.`, `%` and spaces are
+  encoded, so no key writes outside the directory.
+- **Only the name is encoded.** The filter, `lm export runs` and the event keep the key as the ERP
+  wrote it. A control character in a key is shown escaped (`\u000a`).
+- `${date}` and `${timestamp}` resolve against the moment the document entered. A retry keeps them.
+- A name longer than the destination takes (255 bytes per segment of an SFTP path, 1024 bytes for
+  a whole S3 key) fails that delivery with `definition`, and the next one goes.
+
+### When the definition changes
+
+- **A delivery takes the definition current when it starts.** A fix to the destination, the path
+  or the columns reaches every delivery not yet started. The apply's answer counts them:
+  `3 waiting deliveries will use this definition.` Each run keeps the SHA of the definition it used.
+  Deliveries reserved under another entry, entity or scope are counted apart:
+  `3 waiting deliveries reserved under the old subscription will fail.`
+- A delivery already started keeps its definition. Every later one takes the new one.
+- **Another entry, another entity, another scope, or a cron:** the deliveries still waiting end
+  `Failed`, `definition`, when their turn comes, and the queue goes on.
+- **A subscription that cannot fire says so:**
+
+    ```
+    $ lm workflow disable loading
+    workflow loading enabled=false
+    $ lm export list
+    NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+    carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship  waiting: workflow loading is disabled
+    ```
+
+    The other reasons are:
+
+    - `workflow loading does not exist`
+    - `workflow loading has no entry ready-to-ship`
+    - `scope logistics is not workflow loading's`
+    - `scope logistics is not declared by entity Parcel`
+
+    A delivery reserved or started meanwhile fails `definition` with the same sentence.
+- Deliveries already waiting when the Workflow is disabled are still delivered: the loadings did
+  enter. If the Workflow is removed, they fail: its scope can no longer be checked.
+
+The demo enables the Workflow again. Its entry starts again, silently:
+
+```
+$ lm workflow enable loading
+workflow loading enabled=true
+$ lm export list
+NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship
+```
+
+### When the destination fails
+
+Whose failure it is decides what the queue does:
+
+| Whose failure | Examples | The delivery | The Export's queue |
+|---|---|---|---|
+| **the document's** | no row (`empty`), a value a formatter cannot write, a name too long, `collision` | `Failed`; retry it once the data is fixed | goes on with the next document |
+| **the destination cannot be reached** | connection refused, timeout, a host that does not resolve, a server error | waits at its turn | **paused**: tried again after 1 minute, then twice as long after each failure, up to 1 hour |
+| **the destination refuses the configuration** | credentials, host key, private key, a missing directory, a permission, a certificate | waits at its turn | **suspended**: nothing is tried until you apply the Export again, or run `lm export resume` |
+
+- Each attempt is a run, `Failed`, with its reason: the ledger shows every try.
+- The documents behind the one that failed wait, in order. **The pause is per Export:** the other
+  Exports go on.
+- A failure the destination cannot classify counts as unreachable: the queue tries again, at most
+  every hour, rather than stopping.
+
+**Paused.** Day 3 starts: LD-0042, LD-0045 and WH/OUT/0050 go back to `PREPARING`. The file
+lists every loading: the source reads one file whole. The same gesture, with `loadings-day3-back.csv`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/loadings-day3-back.csv hub:/tmp/drop/1/acme-desk/loadings.csv
+```
+
+```
+$ lm connector run acme-desk-loadings
+run scheduled: 5183dbd6-e182-436d-9f2f-64e5440247df
+```
+
+Leaving the set is not an entry: nothing is delivered. Then the carrier's server goes down. Later
+that day, LD-0042 and LD-0045 are `READY` again. WH/OUT/0050 is still `PREPARING`. The same
+gesture, with `loadings-day3-ready.csv`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/loadings-day3-ready.csv hub:/tmp/drop/1/acme-desk/loadings.csv
+```
+
+```
+$ lm connector run acme-desk-loadings
+run scheduled: 5f4fc15c-8b1b-4f68-a8eb-23e1ea418e48
+$ lm export list
+NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship  paused: 2 waiting, next attempt 2026-12-02 14:12
+$ lm export status carrier-parcels
+Run            7b17c6b0-f019-4dc8-acb0-b361a738b9e2
+Export         carrier-parcels
+Entity         Parcel
+Scope          logistics
+Destination    sftp
+Status         Failed
+Trigger        entry
+Document       LD-0042 #2
+Attempt        1
+Started        2026-12-02 14:11:00
+Ended          2026-12-02 14:11:00
+Failure        publication
+Reason         SFTP destination: sftp.carrier.example:22 is unreachable (connection failed)
+Queue          paused since 2026-12-02 14:11:00
+Waiting        2 deliveries
+Next attempt   2026-12-02 14:12:00
+Resume         lm export resume carrier-parcels
+✖ export run 7b17c6b0-f019-4dc8-acb0-b361a738b9e2 failed (publication): SFTP destination: sftp.carrier.example:22 is unreachable (connection failed) — its queue is paused: lm export resume carrier-parcels
+```
+
+A minute later the server is still down. The next attempt waits twice as long:
+
+```
+$ lm export list
+NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship  paused: 2 waiting, next attempt 2026-12-02 14:14
+```
+
+The server comes back. There is nothing to do: at the next attempt LD-0042 leaves, then LD-0045.
+
+```
+$ lm export runs carrier-parcels
+ID        STATUS     TRIGGER  DOCUMENT        ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+b32911fc  Completed  entry    LD-0045 #2      1        1     94     2026-12-02 14:14  2026-12-02 14:14
+aff6cbec  Completed  entry    LD-0042 #2      3        2     147    2026-12-02 14:14  2026-12-02 14:14
+89ed78ab  Failed     entry    LD-0042 #2      2                     2026-12-02 14:12  2026-12-02 14:12  publication
+7b17c6b0  Failed     entry    LD-0042 #2      1                     2026-12-02 14:11  2026-12-02 14:11  publication
+…
+```
+
+**Suspended.** The carrier changed its password. Day 4: WH/OUT/0050 is `READY` again. The same
+gesture, with `loadings-day4-wh.csv`:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/loadings-day4-wh.csv hub:/tmp/drop/1/acme-desk/loadings.csv
+```
+
+```
+$ lm connector run acme-desk-loadings
+run scheduled: ddcbe432-772c-4bd6-bd9d-d427b2cedab3
+$ lm export list
+NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
+carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship  suspended: 1 waiting — lm export resume carrier-parcels
+$ lm export status carrier-parcels
+…
+Document      WH/OUT/0050 #2
+…
+Failure       publication
+Reason        SFTP destination: sftp.carrier.example:22 refused user lumnik — fix its secret (lm secret set)
+Queue         suspended since 2026-12-02 14:14:25
+Waiting       1 delivery
+Resume        lm export resume carrier-parcels
+```
+
+Nothing is tried while the queue is suspended. Store the new password, then resume:
+
+```
+$ lm secret set CARRIER_SFTP_PASSWORD - < carrier-password
+Updated secret "CARRIER_SFTP_PASSWORD"
+$ lm export resume carrier-parcels
+export carrier-parcels resumes: 1 delivery waiting, the oldest goes now.
+$ lm export runs carrier-parcels
+ID        STATUS     TRIGGER  DOCUMENT        ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+7e8878bc  Completed  entry    WH/OUT/0050 #2  2        1     98     2026-12-02 14:14  2026-12-02 14:14
+4f29c909  Failed     entry    WH/OUT/0050 #2  1                     2026-12-02 14:14  2026-12-02 14:14  publication
+…
+```
+
+**A fix in the manifest resumes the queue by itself.** Here the carrier's server now presents
+another host key than the one the Export declares. The two gestures of **Paused** are made again:
+`loadings-day3-back.csv` and its run, then `loadings-day3-ready.csv` and its run. LD-0042 and LD-0045
+enter a third time, and wait:
+
+```
+$ lm export status carrier-parcels
+…
+Document      LD-0042 #3
+…
+Failure       publication
+Reason        SFTP destination: sftp.carrier.example:22 presented host key SHA256:Jp4/4qx6zgkEEILOrU0iT6QRbDIv4v73D3RWBGszM9k, not the declared one: confirm it, then apply the Export with it
+Queue         suspended since 2026-12-02 14:15:10
+Waiting       2 deliveries
+Resume        lm export resume carrier-parcels
+$ lm export retry carrier-parcels 1fdc4f0a
+Error: API error 409: export 'carrier-parcels' is suspended: lm export resume carrier-parcels once its destination is fixed
+$ lm export apply -f docs/apps/exports/50-carrier-parcels.yaml
+Applied export "carrier-parcels" → entity Parcel, scope logistics
+2 waiting deliveries will use this definition.
+The queue was suspended: it resumes with this definition.
+$ lm export runs carrier-parcels
+ID        STATUS     TRIGGER  DOCUMENT        ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+02f4531d  Completed  entry    LD-0045 #3      1        1     94     2026-12-02 14:15  2026-12-02 14:15
+efc8b39b  Completed  entry    LD-0042 #3      2        2     147    2026-12-02 14:15  2026-12-02 14:15
+1fdc4f0a  Failed     entry    LD-0042 #3      1                     2026-12-02 14:15  2026-12-02 14:15  publication
+…
+```
+
+- **Every apply releases a held queue, even an apply that changes nothing.** Its answer says so.
+- `lm export resume` releases a paused queue too: its oldest delivery is tried now, not at the next
+  attempt. On a queue that is not held, it is refused.
+- **A retry is refused while the queue is held.** `lm export resume` is that gesture. A delivery
+  already delivered, or one with an attempt in flight, says so first.
+- If you apply while an attempt runs and that attempt fails, the queue is not held. The next
+  attempt uses the new definition at once.
+- `lm export list` says `paused` or `suspended`. `lm export status` adds the cause, the next attempt
+  and how many deliveries wait; `-o yaml` carries them too. In the TUI, `:exports` has a STATE
+  column, and `d` describes the queue.
+
+## Deliver a metric's newest result
+
+An Export can send the newest result of a materialised [metric](metrics.md) to a partner: by hand
+with `lm export run`, or [each time the metric is published](#on-each-publication). The partner
+receives the result the hub holds now, never a backlog, and never the same file twice at one address.
+
+The demo reads the typed orders: land them, apply the entity and the metric, as in
+[Metrics](metrics.md#land-the-typed-orders).
+
+```yaml
+--8<-- "docs/apps/exports/60-weekly-orders.yaml"
+```
+
+- `spec.source.metric` names a metric with `materialize: true`.
+- `spec.scope` is the metric's scope.
+- `spec.columns`, `spec.order` and `spec.filter` name the metric's columns, as `lm metric get` shows
+  them. `_disputed` is refused.
+- The file name must carry `${generation}`, the id of the result it holds. `${date}` and
+  `${timestamp}` are the result's `computed` date.
+- `spec.schedule` is refused: a file leaves for a new result, not at a fixed time.
+- Without `spec.on`, the Export is sent by hand only.
+
+```
+$ lm export apply -f docs/apps/exports/60-weekly-orders.yaml
+Applied export "weekly-orders" → metric orders_by_week, scope desk
+$ lm export list
+NAME           SOURCE                 SCOPE  DESTINATION  ON  STATE
+weekly-orders  metric orders_by_week  desk   sftp
+$ lm export run weekly-orders --wait
+• delivery a65972de accepted — waiting for the run that takes it
+Run           0e1489eb-1982-4660-af06-a001f213cd5d
+Export        weekly-orders
+Metric        orders_by_week
+Scope         desk
+Destination   sftp
+Status        Completed
+Trigger       metric
+Attempt       1
+Started       2026-12-02 13:54:23
+Ended         2026-12-02 13:54:24
+Rows          3
+Bytes         121
+SHA-256       10f948d10bd76e75d21887b4ae9a7006e824b9c711b759329aa6269fb2c25810
+Location      /inbound/orders-by-week-1.csv
+Generation    1
+```
+
+`lm export run` reserves a delivery of the current result, and the hub sends it: `--wait` follows
+that delivery to its run. Nothing leaves when the Export is applied.
+
+### On each publication
+
+`spec.on` sends the newest result each time the metric is published:
+
+```yaml
+--8<-- "docs/apps/exports/61-weekly-orders-on-publication.yaml"
+```
+
+- `spec.on.event` is `metric.published`, and `spec.on.metric` must be `spec.source.metric`.
+- A result published before the apply does not leave. `lm export run` sends it.
+- Re-applied without `spec.on`, the Export stops: a delivery a publication reserved ends as a `Failed`
+  run, `definition`. One a person reserved with `lm export run` still leaves.
+
+```
+$ lm export apply -f docs/apps/exports/61-weekly-orders-on-publication.yaml
+Applied export "weekly-orders" → metric orders_by_week, scope desk
+$ lm export list
+NAME           SOURCE                 SCOPE  DESTINATION  ON                               STATE
+weekly-orders  metric orders_by_week  desk   sftp         newest result of orders_by_week
+```
+
+A connector run that changes the orders publishes a new result, and its file leaves. Here
+`acme-orders-day2.csv` adds an order:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day2.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv
+```
+
+```
+$ lm connector run acme-desk-orders-typed
+run scheduled: 955fc0ef-6680-4ef6-9de1-f7b87ead1134
+$ lm export runs weekly-orders
+ID        STATUS     TRIGGER  DOCUMENT  ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+8309505b  Completed  metric   #2        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+0e1489eb  Completed  metric   #1        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+```
+
+A run that changes no row publishes nothing, so nothing leaves. A re-apply of the metric publishes
+the same numbers again: the run ends `Unchanged`, and the partner receives nothing.
+
+**One delivery waits at most.** While a delivery waits, a new publication adds nothing. The delivery
+reads the newest result when it leaves. Here the partner's server is down while two results are
+published: #3 by a run of `acme-orders-day3.csv`, then #4 by a re-apply of the metric:
+
+```
+$ lm export list
+NAME           SOURCE                 SCOPE  DESTINATION  ON                               STATE
+weekly-orders  metric orders_by_week  desk   sftp         newest result of orders_by_week  paused: 1 waiting, next attempt 2026-12-02 13:56
+$ lm export runs weekly-orders
+ID        STATUS     TRIGGER  DOCUMENT  ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+-         Pending    metric
+0409b749  Failed     metric             1                     2026-12-02 13:55  2026-12-02 13:55  publication
+8309505b  Completed  metric   #2        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+0e1489eb  Completed  metric   #1        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+```
+
+Once the server answers, only #4 leaves. #3 never does:
+
+```
+$ lm export resume weekly-orders
+export weekly-orders resumes: 1 delivery waiting, the oldest goes now.
+$ lm export runs weekly-orders
+ID        STATUS     TRIGGER  DOCUMENT  ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+1e4051b1  Completed  metric   #4        2        3     122    2026-12-02 13:55  2026-12-02 13:55
+0409b749  Failed     metric             1                     2026-12-02 13:55  2026-12-02 13:55  publication
+8309505b  Completed  metric   #2        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+0e1489eb  Completed  metric   #1        1        3     121    2026-12-02 13:54  2026-12-02 13:54
+```
+
+A transfer already under way finishes with the result it read. A result published meanwhile leaves
+right after it.
+
+**When a publication cannot leave**, `lm export list` says why under `STATE`. Here the metric was
+re-applied without its `weekly_orders` measure, which the Export reads:
+
+```
+$ lm metric apply -f orders-by-week-without-count.yaml
+Applied metric "orders_by_week" (definition version 3)
+$ lm export list
+NAME           SOURCE                 SCOPE  DESTINATION  ON                               STATE
+weekly-orders  metric orders_by_week  desk   sftp         newest result of orders_by_week  waiting: metric orders_by_week has no column weekly_orders
+```
+
+| `waiting:` | Fix |
+|---|---|
+| `metric M does not exist` | Apply the metric again, or point the Export at another one. Until then, nothing is published. |
+| `scope S is not metric M's` | Give the Export the metric's scope, or the metric the Export's. |
+| `metric M is not materialised` | Add `materialize: true` to the metric. |
+| `metric M has no column C` | Put the column back in the metric, or remove it from the Export. |
+| `metric M is not computed yet` | Wait for its first result, `lm metric get` shows it. |
+
+While the scope, `materialize` or a column is wrong, each publication ends as a `Failed` run with
+the reason `definition`. A metric not computed yet keeps the delivery waiting until its first result.
+Once the metric is fixed, its next result leaves. When its bytes are the same as the last file, the run ends `Unchanged`:
+
+```
+$ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
+Applied metric "orders_by_week" (definition version 4)
+$ lm export runs weekly-orders
+ID        STATUS     TRIGGER  DOCUMENT  ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
+8e38686b  Unchanged  metric   #6        1        3     122    2026-12-02 13:56  2026-12-02 13:56  same bytes as /inbound/orders-by-week-4.csv
+de7788f2  Failed     metric             1                     2026-12-02 13:55  2026-12-02 13:55  definition
+1e4051b1  Completed  metric   #4        2        3     122    2026-12-02 13:55  2026-12-02 13:55
+…
+```
+
+### The same bytes are not sent again
+
+The run renders the whole file first. When it has the same bytes as the last file this Export
+delivered to the same address, nothing is written, and the run ends `Unchanged`. Result #6 above is
+one: the metric came back with the numbers of #4.
+
+```
+$ lm export status weekly-orders 8e38686b
+Run           8e38686b-6cbf-442a-b9bf-a4a9aac115ac
+Export        weekly-orders
+Metric        orders_by_week
+Scope         desk
+Destination   sftp
+Status        Unchanged
+Trigger       metric
+Attempt       1
+Started       2026-12-02 13:56:06
+Ended         2026-12-02 13:56:06
+Rows          3
+Bytes         122
+SHA-256       fbc575edadc6b34dc660a963026634067729547e47701436ec4c8a73dbc8538a
+Generation    6
+Same as       /inbound/orders-by-week-4.csv
+```
+
+- The comparison is on the bytes. A new measure the Export does not read changes nothing, so the run
+  ends `Unchanged`. A column, an order or a formatter of the Export that changes the bytes sends the
+  next result.
+- The comparison is per address: the destination's host, port, user and path, or its endpoint,
+  bucket, region and key. No `port` and `port: 22` are one address, and so are
+  `https://s3.partner.test` and `https://s3.partner.test/`. A secret, the host key, a comment or
+  the key order are not part of it.
+- An address the Export never delivered to has nothing to compare with: its first file leaves. An
+  address it comes back to compares with its own last file.
+- An empty result sends a file with its header only. A second one in a row ends `Unchanged`.
+- A sum or an average over a floating-point column may differ in its last digit between two results.
+  Those bytes differ, so the file leaves.
+
+### When the hand run is refused
+
+The first `lm export run` was typed right after the metric's last apply, the second once result #6 had ended
+`Unchanged`:
+
+```
+$ lm export run weekly-orders
+Error: API error 409: metric orders_by_week is not computed yet
+$ lm export run weekly-orders
+Error: API error 409: already delivered: /inbound/orders-by-week-4.csv
+```
+
+- **`not computed yet`:** the metric has no result, right after its apply for instance. Run it again
+  once `lm metric get` answers.
+- **`already delivered`:** the current result was already handled at this address. The answer names
+  where its bytes are. The next result can leave.
+- **`already waiting`:** a delivery of this Export waits for its turn.
+- **`is paused` or `is suspended`:** the partner's server failed ([below](#when-the-partners-server-fails)).
+  Nothing leaves until `lm export resume`, so the hand run is refused rather than left waiting.
+
+### When the partner's server fails
+
+As for an Export on a Workflow entry ([above](#when-the-destination-fails)): an unreachable server
+pauses the queue, and a refused configuration suspends it. The delivery waits at its head. When it
+leaves, it reads the newest result then, not the one that failed. `lm export retry <run>` reserves
+the current result again, and refuses while a delivery waits or a run is in flight.
+
+### What the partner can count on
+
+- The newest result, once nothing is in flight. A transfer that already read its result may finish.
+  A newer result leaves after it.
+- One file per result at most, named by `${generation}`. The ids have gaps: above, the partner holds
+  `orders-by-week-2.csv`, then `orders-by-week-4.csv`.
+- A purge of the metric's source withdraws its result, and the hub computes it again over what
+  remains. That result leaves: when nothing remains, a file with its header only.
+- Not every result: a result that is replaced before it leaves never leaves.
+
 ## Recovering from a crash
 
 A run whose hub died is closed as `Failed / interrupted` within a minute (at startup, and on every
@@ -518,7 +1143,7 @@ left on the remote side:
 ## Not in this version
 
 - **Never overwrites** and never appends. A delivered name is final.
-- **No resume.** A retry rewrites the whole file.
+- **No partial upload.** A retry rewrites the whole file.
 - **No delta or incremental export.** `mode: snapshot` means the full entity every time.
 - **CSV only**, UTF-8 only. No JSON, Parquet or Excel, no compression, no encryption.
 - **One entity per export.** No joins. The filter knows only `equals` and `in`: no ranges, no
@@ -528,7 +1153,17 @@ left on the remote side:
 - **No other destinations:** no local disk, email or HTTP push. No sidecar or `.done` marker file.
 - **No delete or disable** of an export: [stop its schedule](#stop-a-schedule) by re-applying it
   without `spec.schedule`.
-- No back-fill of missed slots and no automatic retry.
+- No back-fill of missed slots. A scheduled or hand-run export never tries again by itself.
+- **On a Workflow entry:**
+    - only `workflow.entered`
+    - the file holds what the hub holds when the run starts, not a copy taken when the document
+      entered
+    - no resend of one document by hand
+- **Of a metric:**
+    - by hand or on each publication, never on a cron
+    - the newest result, never every result in order
+    - no resend of bytes an address already holds
+    - no file per group of the result: one Export per partner, each with its `spec.filter`
 
 ## See also
 

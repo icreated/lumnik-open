@@ -68,6 +68,18 @@ events:
       definition_version: long
       as_of:              string
       computed_at:        string
+  - type: workflow.entered
+    description: "A document entered a named set of states of its Workflow (spec.entries). The type carries .<workflow>.<entry>: subscribe to workflow.entered.<workflow>.* or to one entry. One event per entry; doc_key is the document's key, a value of the source: it reaches every tenant-wide subscriber."
+    payload:
+      workflow:     string
+      entry:        string
+      doc_key:      string
+      entry_seq:    long
+      state:        string
+      from_state:   string
+      definition:   string
+      observed_at:  string
+      source_event: long
   - type: platform.secret.created
     description: "A platform secret was created."
     payload:

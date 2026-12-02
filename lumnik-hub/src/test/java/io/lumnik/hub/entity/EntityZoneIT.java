@@ -9,6 +9,7 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -131,9 +132,9 @@ class EntityZoneIT {
     given().headers(TestIdentity.tenantAndUser(1))
         .when().get("/api/entities/conflicts")
         .then().statusCode(200)
-        .body("find { it.entity == 'ZnParis' && it.key == 'L-104' }", org.hamcrest.Matchers.nullValue())
-        .body("find { it.entity == 'ZnParis' && it.key == 'L-105' }", not(org.hamcrest.Matchers.nullValue()))
-        .body("find { it.entity == 'ZnUtc' && it.key == 'L-104' }", not(org.hamcrest.Matchers.nullValue()));
+        .body("find { it.entity == 'ZnParis' && it.key == 'L-104' }", Matchers.nullValue())
+        .body("find { it.entity == 'ZnParis' && it.key == 'L-105' }", not(Matchers.nullValue()))
+        .body("find { it.entity == 'ZnUtc' && it.key == 'L-104' }", not(Matchers.nullValue()));
   }
 
   @Test
@@ -141,11 +142,11 @@ class EntityZoneIT {
     given().headers(TestIdentity.tenantAndUser(1))
         .get("/api/entities/znparis?received=2026-11-08")
         .then().statusCode(200)
-        .body("batch_no", org.hamcrest.Matchers.contains("L-106"));
+        .body("batch_no", Matchers.contains("L-106"));
     given().headers(TestIdentity.tenantAndUser(1))
         .get("/api/entities/znutc?received=2026-11-08")
         .then().statusCode(200)
-        .body("batch_no", org.hamcrest.Matchers.contains("L-106"));
+        .body("batch_no", Matchers.contains("L-106"));
   }
 
   @Test
@@ -153,6 +154,6 @@ class EntityZoneIT {
     given().headers(TestIdentity.tenantAndUser(1))
         .get("/api/entities/zndays?received=2026-11-08")
         .then().statusCode(200)
-        .body("batch_no", org.hamcrest.Matchers.contains("L-106"));
+        .body("batch_no", Matchers.contains("L-106"));
   }
 }

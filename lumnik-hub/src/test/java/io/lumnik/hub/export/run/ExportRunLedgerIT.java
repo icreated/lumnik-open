@@ -85,7 +85,7 @@ class ExportRunLedgerIT {
     @Test
     void anOccurrenceIsDeliveredAtMostOnce() {
         UUID first = claimed(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 1))));
-        assertThat(inTenant(TENANT, () -> ledger.complete(first, Instant.now(), STATS, ARTIFACT))).isTrue();
+        assertThat(inTenant(TENANT, () -> ledger.complete(first, Instant.now(), STATS, ARTIFACT, null, null))).isTrue();
         // A retry (attempt 2) of a delivered occurrence is refused at claim time, not at complete.
         assertThat(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 2))))
             .isInstanceOf(OccurrenceTaken.class);
@@ -104,7 +104,7 @@ class ExportRunLedgerIT {
         RetrySeed seed = inTenant(TENANT, () -> ledger.retrySeed(TENANT, name, first)).orElseThrow();
         assertThat(seed.nextAttempt()).isEqualTo(4);
         assertThat(seed.status()).isEqualTo(ExportRunStatus.FAILED);
-        inTenant(TENANT, () -> ledger.complete(third, Instant.now(), STATS, ARTIFACT));
+        inTenant(TENANT, () -> ledger.complete(third, Instant.now(), STATS, ARTIFACT, null, null));
         assertThat(inTenant(TENANT, () -> ledger.retrySeed(TENANT, name, third)).orElseThrow().status())
             .isEqualTo(ExportRunStatus.COMPLETED);
         assertThat(rootOf(second)).isEqualTo(first);
@@ -131,7 +131,7 @@ class ExportRunLedgerIT {
     void completeAfterFailMovesNothing() {
         UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-late"))));
         assertThat(inTenant(TENANT, () -> ledger.fail(run, Instant.now(), ExportFailureCode.INTERRUPTED, "reaped"))).isTrue();
-        assertThat(inTenant(TENANT, () -> ledger.complete(run, Instant.now(), STATS, ARTIFACT))).isFalse();
+        assertThat(inTenant(TENANT, () -> ledger.complete(run, Instant.now(), STATS, ARTIFACT, null, null))).isFalse();
 
         ExportRunView after = inTenant(TENANT, () -> ledger.find(TENANT, "ledger-late", run)).orElseThrow();
         assertThat(after.status()).isEqualTo(ExportRunStatus.FAILED);

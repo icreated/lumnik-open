@@ -1,0 +1,83 @@
+package io.lumnik.hub.workflow.entry;
+
+import io.lumnik.hub.workflow.entry.EntryWriters.Path;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * #2232: which table an endpoint writes, and whether that writer sees a document come back to content it already had
+ * (export-on-workflow-entry spec §5) — decided from the endpoint's effective config, type by type.
+ */
+class EntryWritersTest {
+
+    private static final UUID E = UUID.fromString("00000000-0000-0000-0000-000000002232");
+
+    private static Path classify(String type, Map<String, Object> config) {
+        Optional<Path> p = EntryWriters.classify(E, "loading", "default", type, config);
+        assertThat(p).isPresent();
+        return p.get();
+    }
+
+    @Test
+    void a_csv_glob_does_not_see_a_return() {
+        Path p = classify("csv-file", Map.of("transport", Map.of("kind", "local", "path", "in/*.csv"), "name", "loading"));
+        assertThat(p.table()).isEqualTo("connector.t_loading");
+        assertThat(p.seesReturns()).isFalse();
+        assertThat(p.why()).isEqualTo("reads several files or a remote one, without a key");
+    }
+
+    @Test
+    void a_csv_on_one_local_file_is_a_full_refresh() {
+        Path p = classify("csv-file", Map.of("transport", Map.of("kind", "local", "path", "in/loading.csv"),
+            "name", "loading"));
+        assertThat(p.table()).isEqualTo("connector.t_loading");
+        assertThat(p.seesReturns()).isTrue();
+    }
+
+    @Test
+    void a_csv_on_s3_does_not_see_a_return() {
+        Path p = classify("csv-file", Map.of("transport", Map.of("kind", "s3", "path", "loading.csv"), "name", "loading"));
+        assertThat(p.seesReturns()).isFalse();
+    }
+
+    @Test
+    void a_jdbc_table_is_keyed_and_named_by_its_target() {
+        Path p = classify("jdbc-generic", Map.of("name", "LOADING", "target", "loading", "pk_columns", List.of("id")));
+        assertThat(p.table()).isEqualTo("connector.t_loading");
+        assertThat(p.seesReturns()).isTrue();
+    }
+
+    @Test
+    void a_kafka_topic_does_not_see_a_return() {
+        Path p = classify("kafka", Map.of("name", "loading"));
+        assertThat(p.table()).isEqualTo("connector.t_loading");
+        assertThat(p.seesReturns()).isFalse();
+        assertThat(p.why()).isEqualTo("a topic is written without a key");
+    }
+
+    @Test
+    void a_rest_target_is_keyed_by_its_unique_key() {
+        Path p = classify("rest-generic", Map.of("target", Map.of("table", "ext.lab", "unique_key", "$.id")));
+        assertThat(p.table()).isEqualTo("ext.lab");
+        assertThat(p.seesReturns()).isTrue();
+    }
+
+    @Test
+    void the_one_shot_import_writes_its_hybrid_target_not_a_csv_table() {
+        Path p = classify("csv-file", Map.of("kind", "local", "path", "x.csv", "dormant", true,
+            "target", Map.of("kind", "hybrid", "table", "ext.import", "unique_key", "$.id")));
+        assertThat(p.table()).isEqualTo("ext.import");
+        assertThat(p.seesReturns()).isTrue();
+    }
+
+    @Test
+    void an_endpoint_naming_no_table_writes_nothing_known() {
+        assertThat(EntryWriters.classify(E, "c", "e", "rest-generic", Map.of("path", "/x"))).isEmpty();
+    }
+}

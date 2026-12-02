@@ -280,3 +280,30 @@ func TestWorkflowHelp_namesAllVerbs(t *testing.T) {
 		assert.Contains(t, out.String(), verb)
 	}
 }
+
+// #2232: each entry the Workflow declares, its states, and where its epoch stands.
+func TestWorkflowApply_printsEachEntryAndItsState(t *testing.T) {
+	out := applyWorkflow(t, `{"name":"loading","scope":"logistics","table":"connector.t_loading","column":"status",`+
+		`"dataTruth":null,"entries":[{"name":"ready-to-ship","states":["READY","SHIPPED"],"state":"UNKNOWN"}]}`)
+	assert.Equal(t, "Applied workflow \"loading\" → connector.t_loading.status, scope logistics\n"+
+		"  entry ready-to-ship [READY, SHIPPED]: unknown\n", out)
+}
+
+// #2232: the list says where each entry stands, and why one is suspended.
+func TestWorkflowList_showsTheEntriesAndWhyOneIsSuspended(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `[{"name":"loading","table":"connector.t_loading","column":"status","scope":"logistics",`+
+			`"enabled":true,"entries":[{"name":"ready-to-ship","state":"OBSERVING"},`+
+			`{"name":"left","state":"SUSPENDED","reason":"a writer without a key"}]},`+
+			`{"name":"orders","table":"connector.t_orders","column":"status","scope":"desk","enabled":true}]`)
+	}))
+	defer srv.Close()
+
+	out, _, err := runLm(t, srv, "workflow", "list")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "ENTRIES")
+	assert.Contains(t, out, "ready-to-ship (observing), left (suspended: a writer without a key)")
+}
+

@@ -44,6 +44,10 @@ public class MetricManifestParser {
     static final int MAX_BY_COLUMNS = 3;
     static final int MAX_UNIT = 16;
     static final int MAX_ACROSS = 4;
+    /** {@code spec.over_time} entries per metric. */
+    static final int MAX_OVER_TIME = 4;
+    /** The most complete periods an {@code over_time} entry reads: two years of weeks. */
+    static final int MAX_HORIZON = 104;
     static final int MAX_BOUNDS = 9;
     static final int MAX_BOUND_DECIMALS = 4;
     static final int MAX_LABEL = 16;
@@ -56,7 +60,8 @@ public class MetricManifestParser {
     private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, SPEC);
     private static final Set<String> METADATA_KEYS = Set.of("name");
     private static final Set<String> SPEC_KEYS =
-        Set.of("scope", "title", "description", "source", "where", "by", "measures", "materialize", "across");
+        Set.of("scope", "title", "description", "source", "where", "by", "measures", "materialize", "across",
+            "over_time");
     private static final Set<String> ACROSS_PRIMARY = Set.of("share", "rank", "pareto", "quantile", "preset");
     private static final Set<String> SOURCE_KEYS = Set.of("entity");
 
@@ -112,7 +117,7 @@ public class MetricManifestParser {
         By by = parseBy(spec.path("by"));
         return new MetricManifest(name, scope, title, description, entity, parseWhere(spec.path("where")),
             by.columns(), by.grain(), parseMeasures(spec.path("measures")), materialize(spec.path("materialize")),
-            parseAcross(spec.path("across")));
+            parseAcross(spec.path("across")), parseOverTime(spec.path("over_time")));
     }
 
     /**
@@ -244,7 +249,7 @@ public class MetricManifestParser {
     }
 
     /** Without trailing zeros, and never in exponent form: {@code 80.0} is {@code 80}. */
-    private static BigDecimal plain(BigDecimal b) {
+    static BigDecimal plain(BigDecimal b) {
         BigDecimal s = b.stripTrailingZeros();
         return s.scale() < 0 ? s.setScale(0) : s;
     }
@@ -282,16 +287,121 @@ public class MetricManifestParser {
 
     /** An entry's name: the measure-name rule, at the {@code spec.across} path. */
     static String acrossName(String name) {
+        return entryName(SPEC_ACROSS, name);
+    }
+
+    /** At most {@link #MAX_ACROSS} entries: the rule of the YAML and of a caller building the record. */
+    static void acrossCount(int n) {
+        entryCount(SPEC_ACROSS, MAX_ACROSS, n);
+    }
+
+    /** An entry's name in {@code section}: the measure-name rule. */
+    private static String entryName(String section, String name) {
         if (name == null || !MEASURE_NAME.matcher(name).matches())
-            throw new IllegalArgumentException(SPEC_ACROSS + ": '" + Text.clip(String.valueOf(name), 40)
+            throw new IllegalArgumentException(section + ": '" + Text.clip(String.valueOf(name), 40)
                 + "' is not an entry name (lower-case letters, digits and _, start with a letter, "
                 + "at most 63 characters)");
         return name;
     }
 
-    /** At most {@link #MAX_ACROSS} entries: the rule of the YAML and of a caller building the record. */
-    static void acrossCount(int n) {
-        if (n > MAX_ACROSS) throw new IllegalArgumentException(SPEC_ACROSS + " takes at most " + MAX_ACROSS + " entries");
+    private static void entryCount(String section, int max, int n) {
+        if (n > max) throw new IllegalArgumentException(section + " takes at most " + max + " entries");
+    }
+
+    // ── spec.over_time ───────────────────────────────────────────────────────────────────────────
+
+    static final String SPEC_OVER_TIME = "spec.over_time";
+    private static final List<String> OVER_TIME_KEYS = List.of("of", "period", "horizon", "preset", "bounds");
+    private static final List<String> OVER_TIME_REQUIRED = List.of("of", "period", "horizon");
+
+    /**
+     * {@code spec.over_time} (#2248): up to {@link #MAX_OVER_TIME} named entries, each {@code of} a measure, cut in a
+     * {@code period} (the grain grammar) over {@code horizon} complete periods. Structural only: the measure, the period
+     * column and {@code materialize} are the validator's.
+     */
+    private static OverTime parseOverTime(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return OverTime.NONE;
+        if (!node.isObject())
+            throw new IllegalArgumentException(SPEC_OVER_TIME + " must be a mapping of name to entry");
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        for (var it = node.fields(); it.hasNext(); ) {
+            var field = it.next();
+            String name = overTimeName(field.getKey());
+            entries.put(name, parseOverTimeEntry(name, field.getValue(), SPEC_OVER_TIME + "." + name));
+        }
+        if (entries.isEmpty()) throw new IllegalArgumentException(SPEC_OVER_TIME + " declares no entry");
+        return new OverTime(entries);
+    }
+
+    private static OverTime.Entry parseOverTimeEntry(String name, JsonNode entry, String path) {
+        if (!entry.isObject())
+            throw new IllegalArgumentException(path + " must be a mapping { of, period, horizon }");
+        for (var it = entry.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!OVER_TIME_KEYS.contains(key)) throw new IllegalArgumentException(path + "." + Text.clip(key, 40)
+                + " is not a key of over_time (" + String.join(", ", OVER_TIME_KEYS) + ")");
+        }
+        for (String key : OVER_TIME_REQUIRED)
+            if (entry.path(key).isMissingNode() || entry.path(key).isNull())
+                throw new IllegalArgumentException(path + "." + key + " is required");
+        String of = measureRef(textValue(entry.path("of"), path + ".of"), path + ".of");
+        JsonNode period = entry.path("period");
+        if (!period.isObject()) throw new IllegalArgumentException(path + ".period must be one {day|week|month|year: column}");
+        Grain grain = parseGrain(period, path + ".period");
+        JsonNode h = entry.path("horizon");
+        if (!h.isIntegralNumber() || !h.canConvertToInt())
+            throw new IllegalArgumentException(path + ".horizon must be a whole number of periods from 1 to "
+                + MAX_HORIZON);
+        return new OverTime.Entry(name, of, grain, h.intValue(), parsePreset(entry, path));
+    }
+
+    /**
+     * An entry's {@code preset} (#2249), null without one; its {@code bounds} only with a preset that reads them. One
+     * line per preset in the switch: the type carries the rest.
+     */
+    private static SeriesPreset parsePreset(JsonNode entry, String path) {
+        JsonNode word = entry.path("preset");
+        JsonNode bounds = entry.path("bounds");
+        boolean noBounds = bounds.isMissingNode() || bounds.isNull();   // a null key is an absent one
+        if (word.isMissingNode() || word.isNull()) {
+            if (!noBounds) throw new IllegalArgumentException(path + ".bounds needs a preset (xyz)");
+            return null;
+        }
+        String preset = identifierValue(word, path + ".preset");
+        return switch (preset) {
+            case "xyz" -> new SeriesPreset.Xyz(noBounds ? SeriesPreset.Xyz.BOUNDS
+                : SeriesPreset.Xyz.bounds(numbers(bounds, path + ".bounds"), path + ".bounds"));
+            default -> throw new IllegalArgumentException(
+                path + ".preset: '" + Text.clip(preset, 40) + "' is not a preset of over_time (xyz)");
+        };
+    }
+
+    /** A list of plain numbers, each as written: what it may be is its reader's rule. */
+    private static List<BigDecimal> numbers(JsonNode node, String path) {
+        if (!node.isArray()) throw new IllegalArgumentException(path + " must be a list of numbers");
+        List<BigDecimal> numbers = new ArrayList<>();
+        for (JsonNode n : node) {
+            if (!n.isNumber() || (n.isFloatingPointNumber() && !Double.isFinite(n.doubleValue())))
+                throw new IllegalArgumentException(path + "[" + numbers.size() + "] must be a number, unquoted");
+            numbers.add(n.decimalValue());
+        }
+        return numbers;
+    }
+
+    /** An entry's name: the measure-name rule, at the {@code spec.over_time} path. */
+    static String overTimeName(String name) {
+        return entryName(SPEC_OVER_TIME, name);
+    }
+
+    /** At most {@link #MAX_OVER_TIME} entries: the rule of the YAML and of a caller building the record. */
+    static void overTimeCount(int n) {
+        entryCount(SPEC_OVER_TIME, MAX_OVER_TIME, n);
+    }
+
+    /** A horizon is 1 to {@link #MAX_HORIZON} complete periods: the rule of the YAML and of a caller building the record. */
+    static void horizon(int periods, String path) {
+        if (periods < 1 || periods > MAX_HORIZON)
+            throw new IllegalArgumentException(path + " must be a whole number of periods from 1 to " + MAX_HORIZON);
     }
 
     // ── strings ──────────────────────────────────────────────────────────────────────────────────

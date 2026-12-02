@@ -152,17 +152,42 @@ public final class WatchTransition {
         for (String absent : rows.keySet()) changes.accept(new Change.Delete(absent));
     }
 
-    /** One subject's transition (§7); null when nothing changes. */
+    /** What one subject's verdict does to it, whoever watches: a metric's group, a Workflow's document (#2232). */
+    public enum Edge {
+        /** Definitely outside, now inside: the one moment that is news. */
+        ENTER,
+        /** Nothing moves: still inside, or a value that says neither inside nor outside. */
+        HOLD,
+        /** Inside, but never seen outside since the baseline: not news. */
+        INSIDE_SILENT,
+        /** Definitely outside: silent, and it re-arms. */
+        OUTSIDE_SILENT
+    }
+
+    /**
+     * The decision table (§7), one answer for every watcher: {@code before} is the subject's last state, {@code OUTSIDE}
+     * for a subject without one (absent counts as outside); {@code now} its verdict. A watcher maps the edge to its own
+     * rows.
+     */
+    public static Edge edge(Row.State before, Verdict now) {
+        return switch (now) {
+            case TRUE -> switch (before) {
+                case OUTSIDE -> Edge.ENTER;
+                case INSIDE -> Edge.HOLD;
+                case UNKNOWN -> Edge.INSIDE_SILENT;
+            };
+            case FALSE -> Edge.OUTSIDE_SILENT;
+            case UNKNOWN -> Edge.HOLD;
+        };
+    }
+
+    /** One subject's transition (§7) in a metric's rows; null when nothing changes. */
     private static Change next(WatchSubject s, Map<String, Object> point, Row row, Verdict v, long last) {
-        return switch (v) {
-            case TRUE -> row == null ? new Change.Enter(s, point, last)
-                : switch (row.state()) {
-                    case INSIDE -> null;
-                    case OUTSIDE -> new Change.Enter(s, point, row.lastOutsideGeneration());
-                    case UNKNOWN -> new Change.Put(s, new Row(Row.State.INSIDE, null));   // never seen outside
-                };
-            case FALSE -> row == null ? null : new Change.Delete(s.digest());
-            case UNKNOWN -> row == null ? new Change.Put(s, new Row(Row.State.OUTSIDE, last)) : null;   // a bridge
+        return switch (edge(row == null ? Row.State.OUTSIDE : row.state(), v)) {
+            case ENTER -> new Change.Enter(s, point, row == null ? last : row.lastOutsideGeneration());
+            case INSIDE_SILENT -> new Change.Put(s, new Row(Row.State.INSIDE, null));   // never seen outside
+            case OUTSIDE_SILENT -> row == null ? null : new Change.Delete(s.digest());
+            case HOLD -> row == null ? new Change.Put(s, new Row(Row.State.OUTSIDE, last)) : null;   // a bridge
         };
     }
 }

@@ -202,8 +202,8 @@ public class RestPreflight {
         return new ConnectorException("REST pre-flight interrupted", cancelled);
     }
 
-    private static String describe(Throwable t) {
+    static String describe(Throwable t) {
         String msg = t.getMessage();
-        return Text.blank(msg) ? t.getClass().getSimpleName() : msg;
+        return Text.blank(msg) ? "no detail given" : msg;
     }
 }

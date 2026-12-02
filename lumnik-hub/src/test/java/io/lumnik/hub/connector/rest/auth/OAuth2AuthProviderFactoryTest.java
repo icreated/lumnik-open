@@ -112,7 +112,7 @@ class OAuth2AuthProviderFactoryTest {
         server.unreachable = new ConnectException("Connection refused: auth.example/10.0.0.9 user:pw");
         assertThatThrownBy(() -> provider(SECRET).probe())
             .isInstanceOf(AuthConfigException.class)
-            .hasMessage("OAuth2 token request failed: connection failed (ConnectException)");
+            .hasMessage("OAuth2 token request failed: connection failed");
     }
 
     @Test

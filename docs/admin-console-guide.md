@@ -94,8 +94,8 @@ Change the receiver's copy in the same window: the next delivery is signed with 
 ```
 $ lm outputs list
 ID    INTEGRATION  EVENT                    STATUS       WHEN              ERROR
-1006  ops-hook     connector.run.completed  no response  2026-10-19 01:46  connection failed (ConnectException)
-1005  ops-hook     connector.run.started    no response  2026-10-19 01:46  connection failed (ConnectException)
+1006  ops-hook     connector.run.completed  no response  2026-10-19 01:46  connection failed
+1005  ops-hook     connector.run.started    no response  2026-10-19 01:46  connection failed
 1001  (deleted)    connector.run.completed  no response  2026-10-19 01:44  endpoint gone, unsubscribed, or entity_filter no longer matches — retries stopped
 1000  (deleted)    connector.run.started    no response  2026-10-19 01:44  endpoint gone, unsubscribed, or entity_filter no longer matches — retries stopped
 1003  ops-hook     connector.run.completed  ok           2026-10-19 01:45
@@ -112,7 +112,7 @@ replayed: delivery 1006 — a new attempt is on record
 
 $ lm outputs list
 ID    INTEGRATION  EVENT                    STATUS       WHEN              ERROR
-1006  ops-hook     connector.run.completed  no response  2026-10-19 01:46  connection failed (ConnectException)
+1006  ops-hook     connector.run.completed  no response  2026-10-19 01:46  connection failed
 …
 1007  ops-hook     connector.run.completed  ok           2026-10-19 01:46
 ```
@@ -122,7 +122,7 @@ In `lm ui`, `:outputs` shows the same list; `^R` replays the selected delivery.
 
 | `ERROR` column | Meaning | Gesture |
 |---|---|---|
-| `connection failed (ConnectException)` | the receiver did not answer | bring it back, then `lm outputs replay ID` |
+| `connection failed` | the receiver did not answer | bring it back, then `lm outputs replay ID` |
 | `endpoint gone, unsubscribed, or entity_filter no longer matches — retries stopped` | the target was removed, disabled, or no longer subscribes to that event | re-enable or re-subscribe, then replay; a removed target accepts no replay (`404`) |
 
 ## Find the event types you can subscribe to

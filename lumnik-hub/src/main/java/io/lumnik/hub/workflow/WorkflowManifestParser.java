@@ -30,13 +30,14 @@ public class WorkflowManifestParser {
     private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, "spec");
     private static final Set<String> METADATA_KEYS = Set.of("name");
     private static final Set<String> SPEC_KEYS =
-        Set.of("scope", "provenance", "on", "check", "states", "transitions", "dormancy", "due");
+        Set.of("scope", "provenance", "on", "check", "states", "transitions", "dormancy", "due", "entries");
     private static final Set<String> ON_KEYS = Set.of("table", "column", "key", "order");
     private static final Set<String> CHECK_KEYS = Set.of("trigger");
     private static final Set<String> STATE_KEYS = Set.of("code", "label", "aliases", "initial", "terminal");
     private static final Set<String> TRANSITION_KEYS = Set.of("from", "to");
     private static final Set<String> DORMANCY_KEYS = Set.of("after", "message", "fields");
     private static final Set<String> DUE_KEYS = Set.of("column", "states", "zone", "message", "fields");
+    private static final Set<String> ENTRY_KEYS = Set.of("name", "states");
 
     private static final ManifestSurface SURFACE = ManifestSurface.builder()
         .group("", "root", ROOT_KEYS)
@@ -48,6 +49,7 @@ public class WorkflowManifestParser {
         .group("spec.due", "spec.due", DUE_KEYS)
         .group("spec.states[]", "states[]", STATE_KEYS)
         .group("spec.transitions[]", "transitions[]", TRANSITION_KEYS)
+        .group("spec.entries[]", "entries[]", ENTRY_KEYS)
         .build();
 
     /** What a workflow may watch — see {@link #requireWatchedTable}. {@code t_} is
@@ -67,6 +69,14 @@ public class WorkflowManifestParser {
     private static final String AFTER_RX = "[0-9]+[mhd]";
     /** The one trigger {@code spec.check} knows besides the apply, which always checks. */
     private static final String INGESTION_TRIGGER = "ingestion";
+    /** A Workflow's {@code metadata.name}; an Export naming one in {@code spec.on} checks it the same way (#2233). */
+    public static final String NAME_RX = "[a-z0-9-]+";
+    /** An entry's name becomes a segment of its event type: the same alphabet as {@code metadata.name}. */
+    public static final String ENTRY_NAME_RX = NAME_RX;
+    private static final int MAX_ENTRIES = 16;
+    /** An entry's event type, {@code workflow.entered.<workflow>.<entry>}, fits core.event_outbox.event_type. */
+    public static final String ENTERED_PREFIX = "workflow.entered.";
+    private static final int MAX_EVENT_TYPE = 120;
 
     /** Alias/code matching normalization — trim + lowercase. Excel reality is dirty input, not error. */
     public static String norm(String s) {
@@ -98,10 +108,11 @@ public class WorkflowManifestParser {
         Declared declared = requireStates(spec);
         List<WorkflowManifest.TransitionDef> transitions = requireTransitions(spec, declared);
         WorkflowManifest.DueDef due = optionalDue(spec, watched, declared);
+        List<WorkflowManifest.EntryDef> entries = optionalEntries(spec, name, watched, declared);
 
         return new WorkflowManifest(name, scope, provenance, watched.table(), watched.column(),
             watched.key(), checkOnIngestion(spec), watched.order(), dormancy, due,
-            List.copyOf(declared.states()), List.copyOf(transitions));
+            List.copyOf(declared.states()), List.copyOf(transitions), entries);
     }
 
     /** The column this workflow watches, the optional business key linking a document's versions, and the
@@ -134,7 +145,7 @@ public class WorkflowManifestParser {
      */
     private static String requireSimpleName(JsonNode meta) {
         String name = ManifestKeys.requiredText(meta, "name", "metadata.name");
-        if (!name.matches("[a-z0-9-]+"))
+        if (!name.matches(NAME_RX))
             throw new IllegalArgumentException(
                 "metadata.name must be a simple identifier (a-z, 0-9, -): " + name);
         return name;
@@ -346,6 +357,70 @@ public class WorkflowManifestParser {
         if (message != null) requireSaysSomething(message, "spec.due.message");
         return new WorkflowManifest.DueDef(column, states, zone, message,
             ManifestKeys.columnNames(due.path("fields"), "spec.due.fields"));
+    }
+
+    /**
+     * {@code spec.entries[]} (#2232): named sets of declared states. A document needs an identity to enter, so the key
+     * is required; a fused view is not watched this way yet. A state is named by its code: an alias is the data's
+     * spelling, resolved before the set is read.
+     */
+    private static List<WorkflowManifest.EntryDef> optionalEntries(JsonNode spec, String workflowName, Watched watched,
+                                                                   Declared declared) {
+        JsonNode node = spec.path("entries");
+        if (node.isMissingNode() || node.isNull()) return List.of();
+        if (!node.isArray()) throw new IllegalArgumentException("spec.entries must be a list of {name, states}");
+        if (node.size() > MAX_ENTRIES)
+            throw new IllegalArgumentException("spec.entries holds " + node.size() + " entries — at most " + MAX_ENTRIES);
+        if (watched.key() == null)
+            throw new IllegalArgumentException("spec.entries requires spec.on.key: a document needs an identity");
+        if (watched.table().startsWith(FUSED_VIEW_PREFIX))
+            throw new IllegalArgumentException("spec.entries is not supported on a fused view (connector.v_*) yet");
+        // a declared order says the versions do not arrive in the order they are written: an entry reads them so
+        if (watched.order() != null)
+            throw new IllegalArgumentException("spec.entries is not supported with spec.on.order yet: an entry reads "
+                + "a document's versions in the order they were written");
+        List<WorkflowManifest.EntryDef> entries = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < node.size(); i++) {
+            String at = "spec.entries[" + i + "]";
+            JsonNode e = node.get(i);
+            String name = e.path("name").isTextual() ? e.path("name").asText() : "";
+            if (!name.matches(ENTRY_NAME_RX))
+                throw new IllegalArgumentException(at + ".name must match " + ENTRY_NAME_RX);
+            if (!names.add(name))
+                throw new IllegalArgumentException(at + ".name '" + name + "' is declared twice");
+            String type = ENTERED_PREFIX + workflowName + "." + name;
+            if (type.length() > MAX_EVENT_TYPE)
+                throw new IllegalArgumentException(at + ".name: its event type " + type + " is " + type.length()
+                    + " characters — at most " + MAX_EVENT_TYPE + ": shorten the entry or the workflow name");
+            entries.add(new WorkflowManifest.EntryDef(name, requireEntryStates(e.path("states"), at, declared)));
+        }
+        return List.copyOf(entries);
+    }
+
+    private static List<String> requireEntryStates(JsonNode node, String at, Declared declared) {
+        if (!node.isArray() || node.isEmpty())
+            throw new IllegalArgumentException(at + ".states must name at least one state");
+        List<String> states = new ArrayList<>();
+        for (JsonNode n : node) {
+            String named = n.asText();
+            WorkflowManifest.StateDef state = declared.states().stream()
+                .filter(s -> norm(s.code()).equals(norm(named))).findFirst()
+                .orElseThrow(() -> aliasOrUndeclared(at, named, declared));
+            if (states.contains(state.code()))
+                throw new IllegalArgumentException(at + ".states names " + state.code() + " twice");
+            states.add(state.code());
+        }
+        return List.copyOf(states);
+    }
+
+    private static IllegalArgumentException aliasOrUndeclared(String at, String named, Declared declared) {
+        return declared.states().stream()
+            .filter(s -> s.aliases().stream().anyMatch(a -> norm(a).equals(norm(named)))).findFirst()
+            .map(s -> new IllegalArgumentException(
+                at + ".states names '" + named + "', an alias of " + s.code() + " — name the code"))
+            .orElseGet(() -> new IllegalArgumentException(
+                at + ".states names an undeclared state '" + named + "' — name a state code"));
     }
 
     private static List<String> requireDueStates(JsonNode node, Declared declared) {

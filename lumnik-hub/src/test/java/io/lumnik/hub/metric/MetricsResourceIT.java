@@ -30,6 +30,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -46,10 +47,12 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -82,7 +85,8 @@ class MetricsResourceIT {
   @BeforeEach
   void aSharedEntityOfTwoScopes() throws Exception {
     clean();
-    EntitySourceTableFixture.create(adminDs, TABLE, "v_" + ENTITY, "order_no", "status", "amount numeric", "segment");
+    EntitySourceTableFixture.create(adminDs, TABLE, "v_" + ENTITY, "order_no", "status", "amount numeric", "segment",
+        "ordered_on date");
     String yaml = """
         kind: Entity
         name: AcmeDoor2150
@@ -90,7 +94,7 @@ class MetricsResourceIT {
         match: [order_no]
         sources:
           - table: t_door2150
-            map: { order_no: order_no, status: status, amount: amount, segment: segment }
+            map: { order_no: order_no, status: status, amount: amount, segment: segment, ordered_on: ordered_on }
         """;
     assertThat(entities.apply(new EntityManifestParser().parse(yaml), yaml, null, DeploymentTenancy.HUBADMIN_TENANT))
         .isInstanceOf(ScopeGuardedUpsert.Applied.class);
@@ -671,6 +675,123 @@ class MetricsResourceIT {
         .body("materialization", not(hasKey("lastError")));
   }
 
+  // ── spec.over_time (#2248) ────────────────────────────────────────────────────────────────────
+
+  private static String series(String name) {
+    return materialised(name) + """
+          over_time:
+            demande: { of: total, period: { week: ordered_on }, horizon: 4 }
+        """;
+  }
+
+  /** The definition carries each over_time entry as stored: its rule, then its columns, each with its role. */
+  @Test
+  void definitionCarriesOverTimeWithRoles() {
+    sql("INSERT INTO connector." + TABLE + " (tenant_id, order_no, status, amount, segment, ordered_on) VALUES "
+        + "(1, 'O1', 'open', 10, 'retail', '2026-11-17')");
+    datedBy("2026-11-25T10:00:00Z");
+    applied(series("door2150_series"), 1L);
+    built("door2150_series");
+
+    user("desk").get("/api/metrics/door2150_series").then().statusCode(200)
+        .body("definition.overTime.entry", contains("demande"))
+        .body("definition.overTime[0].of", is("total"))
+        .body("definition.overTime[0].horizon", is(4))
+        .body("definition.overTime[0].definition", containsString("series of total by week of ordered_on"))
+        .body("definition.overTime[0].columns.column", contains("demande_mean", "demande_stddev",
+            "demande_period_start", "demande_period_end", "demande_period_count", "demande_coverage_as_of"))
+        .body("definition.overTime[0].columns.role", contains("statistic", "statistic", "proof", "proof", "proof",
+            "proof"))
+        .body("definition", not(hasKey("across")));
+  }
+
+  /** #2249: the definition carries a preset's labels and its class column's role, as stored. */
+  @Test
+  void definitionCarriesTheXyzClass() {
+    datedBy("2026-11-25T10:00:00Z");
+    applied(materialised("door2150_xyz") + """
+          over_time:
+            xyz: { preset: xyz, of: total, period: { week: ordered_on }, horizon: 8 }
+        """, 1L);
+    built("door2150_xyz");
+
+    user("desk").get("/api/metrics/door2150_xyz").then().statusCode(200)
+        .body("definition.overTime[0].labels", contains("X", "Y", "Z"))
+        .body("definition.overTime[0].columns.column", hasItems("xyz", "xyz_cv", "xyz_negative_periods"))
+        .body("definition.overTime[0].columns[0].role", is("class"))
+        .body("definition.overTime[0].definition", containsString("; class X when its cv"));
+  }
+
+  /**
+   * #2249: an XYZ class alone is a classification the app can open: listed among the metric's classes, distributed
+   * X, Y, Z and unclassified, and a class opened to its groups. By segment, weekly, 8 weeks before the coverage of
+   * Wednesday 11-25 (09-28 … 11-16): steady, 10 a week (cv 0, X); bursty, 80 in its first week (cv √7, Z); recent,
+   * three weeks only (no class). In the window, steady and bursty each hold 80 of the 160 classified: 50 % each,
+   * though steady's 1 000 of August, before the window, makes its total 1 080 — the share is the window's.
+   */
+  @Test
+  void anXyzClassAloneIsDistributedAndOpened() {
+    List<String> rows = new ArrayList<>();
+    rows.add("(1, 'S_old', 'open', 1000, 'steady', DATE '2026-08-05')");
+    for (int w = 0; w < 8; w++)
+      rows.add("(1, 'S" + w + "', 'open', 10, 'steady', DATE '2026-09-30' + " + (7 * w) + ")");
+    rows.add("(1, 'B0', 'open', 80, 'bursty', DATE '2026-09-30')");
+    for (int w = 0; w < 3; w++)
+      rows.add("(1, 'R" + w + "', 'open', 5, 'recent', DATE '2026-11-04' + " + (7 * w) + ")");
+    sql("INSERT INTO connector." + TABLE + " (tenant_id, order_no, status, amount, segment, ordered_on) VALUES "
+        + String.join(", ", rows));
+    datedBy("2026-11-25T10:00:00Z");
+    applied(materialised("door2150_xyzd") + """
+          over_time:
+            xyz: { preset: xyz, of: total, period: { week: ordered_on }, horizon: 8 }
+        """, 1L);
+    built("door2150_xyzd");
+
+    user("desk").get("/api/metrics").then().statusCode(200)
+        .body("find { it.name == 'door2150_xyzd' }.cuts", contains("xyz"));
+    user("desk").get("/api/metrics/door2150_xyzd").then().statusCode(200)
+        .body("distributions", hasSize(1))
+        .body("distributions[0].cuts[0].entry", is("xyz"))
+        .body("distributions[0].cuts[0].measure", is("total"))
+        .body("distributions[0].cuts[0].population", is(2))
+        .body("distributions[0].cuts[0].unclassified", is(1))
+        .body("distributions[0].cuts[0].classes.label", contains("X", "Y", "Z"))
+        .body("distributions[0].cuts[0].classes.count", contains(1, 0, 1))
+        .body("distributions[0].cuts[0].classes[0].countShare", equalTo(50.0f))
+        .body("distributions[0].cuts[0].classes[2].share", equalTo(50.0f));
+    user("desk").queryParam("class", "xyz:Z").get("/api/metrics/door2150_xyzd").then().statusCode(200)
+        .body("rows.segment", contains("bursty"));
+    // the unclassified open too, each with the proof of why: three periods, under the 8 a class needs
+    user("desk").queryParam("unclassified", "xyz").get("/api/metrics/door2150_xyzd").then().statusCode(200)
+        .body("rows.segment", contains("recent"))
+        .body("rows[0].xyz", nullValue())
+        .body("rows[0].xyz_period_count", is(3))
+        .body("rows[0].xyz_cv", notNullValue());
+  }
+
+  /** The coverage a result was cut at is the materialization's, even when no group has a row to carry it. */
+  @Test
+  void materializationCarriesTheCoverageEvenWithNoGroup() {
+    datedBy("2026-11-25T10:00:00Z");
+    applied(series("door2150_empty"), 1L);
+    built("door2150_empty");
+
+    user("desk").get("/api/metrics/door2150_empty").then().statusCode(200)
+        .body("rows", hasSize(0))
+        .body("materialization.coverageAsOf", is("2026-11-25T10:00:00Z"));
+  }
+
+  /** A metric without over_time says no coverage. */
+  @Test
+  void aMaterialisedMetricWithoutOverTimeSaysNoCoverage() {
+    datedBy("2026-11-25T10:00:00Z");
+    applied(materialised("door2150_plain"), 1L);
+    built("door2150_plain");
+    user("desk").get("/api/metrics/door2150_plain").then().statusCode(200)
+        .body("materialization", not(hasKey("coverageAsOf")))
+        .body("definition", not(hasKey("overTime")));
+  }
+
   /** A live metric says no state: it has none. */
   @Test
   void a_live_metric_carries_no_materialization() {
@@ -822,11 +943,11 @@ class MetricsResourceIT {
     landed(endedAt);
   }
 
-  /** Another run of {@link #datedBy}'s connector, landed at {@code endedAt}. */
+  /** Another run of {@link #datedBy}'s connector, landed at {@code endedAt}, attesting its source then. */
   private void landed(String endedAt) {
     sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, "
-        + "ended_at) VALUES (1, '" + CONNECTOR + "', 'Completed', 'Incremental', 'test', '" + endedAt + "', '"
-        + endedAt + "')");
+        + "ended_at, source_coverage_at) VALUES (1, '" + CONNECTOR + "', 'Completed', 'Incremental', 'test', '"
+        + endedAt + "', '" + endedAt + "', '" + endedAt + "')");
   }
 
   /** {@link #metric} of scope {@code desk}, materialised: applied straight to the store. */

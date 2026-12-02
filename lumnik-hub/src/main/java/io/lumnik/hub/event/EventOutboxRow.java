@@ -1,5 +1,8 @@
 package io.lumnik.hub.event;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.sql.Jdbc;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -18,6 +21,8 @@ import java.util.Objects;
 @Entity
 @Table(schema = "core", name = "event_outbox")
 public class EventOutboxRow {
+
+    private static final ObjectMapper ENVELOPE = new ObjectMapper();
 
     /**
      * The predicate of a reader that cannot skip (#1570): a row is read once its transaction is older
@@ -96,6 +101,15 @@ public class EventOutboxRow {
     @Column(name = "xact_id", insertable = false, updatable = false)
     private Long xactId;
 
+    /**
+     * The key and status a Workflow entry reads, as the ingestion writer's statement returned them (V110, #2232);
+     * null when no Workflow with entries watches the table. Beside {@link #payload}, never in it: a webhook body does
+     * not change.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "carried", insertable = false, updatable = false, columnDefinition = "jsonb")
+    private Map<String, String> carried;
+
     protected EventOutboxRow() {}
 
     /** Internal hub event: source "system", no entity identity, no dedup semantics. */
@@ -130,6 +144,15 @@ public class EventOutboxRow {
         return r;
     }
 
+    /** The same, from the row's {@code to_jsonb(o)} text, as a dead letter or a catch-up holds it (#2232). */
+    public static EventOutboxRow restored(String envelope) {
+        try {
+            return restored(ENVELOPE.readValue(envelope, new TypeReference<Map<String, Object>>() {}));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("an outbox row does not read back", e);
+        }
+    }
+
     /**
      * An event as a dead letter kept it (#1837): {@code to_jsonb} of the outbox row, read back. The row is the one that
      * was swept, id and all — a replay hands a consumer what it first received.
@@ -143,6 +166,9 @@ public class EventOutboxRow {
             (String) envelope.get("dedup_key"), OffsetDateTime.parse((String) envelope.get("occurred_at")).toInstant());
         r.id = ((Number) envelope.get("id")).longValue();
         r.createdAt = OffsetDateTime.parse((String) envelope.get("created_at")).toInstant();
+        // a replayed letter keeps its whole position and its carried values: a Workflow entry orders by both (#2232)
+        if (envelope.get("xact_id") instanceof Number x) r.xactId = x.longValue();
+        r.carried = (Map<String, String>) envelope.get("carried");
         return r;
     }
 
@@ -158,4 +184,5 @@ public class EventOutboxRow {
     public Instant getOccurredAt(){ return occurredAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Long getXactId()       { return xactId; }
+    public Map<String, String> getCarried() { return carried; }
 }

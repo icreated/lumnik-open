@@ -134,3 +134,78 @@ func TestExports_retryOnlyAFailedRun(t *testing.T) {
 		t.Errorf("calls %v toasts %q", h.calls, toasts)
 	}
 }
+
+// #2233: an Export on a Workflow entry runs per document — R is off on its row, and the hints say why.
+func TestExports_R_isOffOnAnEntryExport(t *testing.T) {
+	h := &exportHub{}
+	var hints []string
+	p := NewExports(nil, h.serve(t), nil, nil)
+	p.SetOnHints(func(m string) { hints = append(hints, m) })
+	p.all = []exportRow{{ExportSummary: client.ExportSummary{Name: "carrier-parcels", Entity: "Parcel",
+		DestinationKind: "sftp", On: "loading/ready-to-ship"}}}
+	p.render()
+	if row := rowText(p.table, 1); !strings.Contains(row, "loading/ready-to-ship") {
+		t.Errorf("row %q lacks its subscription", row)
+	}
+	p.table.Select(1, 0)
+
+	exportKey(p, tcell.KeyRune, 'R')
+
+	if h.saw("POST /api/exports/carrier-parcels/runs") {
+		t.Errorf("R started a run: %v", h.calls)
+	}
+	if !strings.Contains(p.Hints(), "R: off — runs when a document enters loading/ready-to-ship") {
+		t.Errorf("hints = %q", p.Hints())
+	}
+	if len(hints) == 0 || hints[len(hints)-1] != p.Hints() {
+		t.Errorf("the footer was not told: %q", hints)
+	}
+}
+
+// #2243: an Export of a metric on its publication still has a document to send by hand, its current result — R runs
+// it, and neither the toast nor the hints say it runs per document; in its runs too.
+func TestExports_RRunsAMetricExportOnPublication(t *testing.T) {
+	h := &exportHub{}
+	var toasts []string
+	p := NewExports(nil, h.serve(t), func(m string) { toasts = append(toasts, m) }, nil)
+	p.all = []exportRow{{ExportSummary: client.ExportSummary{Name: "supplier-a", Metric: "coverage",
+		DestinationKind: "sftp", On: "newest result of coverage"}}}
+	p.render()
+	if row := rowText(p.table, 1); !strings.Contains(row, "newest result of coverage") {
+		t.Errorf("row %q lacks its subscription", row)
+	}
+	p.table.Select(1, 0)
+	if strings.Contains(p.Hints(), "R: off") || !strings.Contains(p.Hints(), "R: run now") {
+		t.Errorf("hints = %q", p.Hints())
+	}
+
+	exportKey(p, tcell.KeyRune, 'R')
+
+	if !h.saw("POST /api/exports/supplier-a/runs") {
+		t.Errorf("R did not start a run: %v", h.calls)
+	}
+	for _, m := range toasts {
+		if strings.Contains(m, "runs when a document enters") {
+			t.Errorf("toast %q", m)
+		}
+	}
+	p.export, p.exportOn = "supplier-a", p.all[0].EntryOn()
+	if strings.Contains(p.Hints(), "R: off") || !strings.Contains(p.Hints(), "R: run now") {
+		t.Errorf("hints in its runs = %q", p.Hints())
+	}
+}
+
+// #2242: an Export of a metric shows its metric as its source, and an Unchanged run the file it matched.
+func TestExports_sourceColumnAndUnchangedDescribe(t *testing.T) {
+	row := exportRow{ExportSummary: client.ExportSummary{Name: "supplier-a", Scope: "purchasing", Metric: "coverage",
+		DestinationKind: "sftp"}}
+	if got := exportCells(row)[1]; got != "metric coverage" {
+		t.Errorf("source cell = %q", got)
+	}
+	var b strings.Builder
+	receiptLines(&b, client.ExportRun{ID: "r1", Status: client.ExportRunUnchanged, Sha256: "ab12cd",
+		SameAsLocation: "/inbound/coverage-741.csv"})
+	if got := b.String(); got != "same as:  /inbound/coverage-741.csv\nsha256:   ab12cd\n" {
+		t.Errorf("receipt = %q", got)
+	}
+}

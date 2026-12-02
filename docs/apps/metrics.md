@@ -616,7 +616,8 @@ A metric is not computed yet:
 - right after its apply;
 - after each apply of its entity;
 - after `lm endpoint purge` of a table its entity reads. The numbers computed from the purged rows
-  are withdrawn at once.
+  are withdrawn at once. The metric is computed again over what remains, within seconds: until then,
+  it is not computed yet.
 
 It never reads as zero while it is not computed yet. Over the HTTP API, the read answers `503`
 with `Retry-After: 60` ([errors](../rag/http-api.md#errors)).
@@ -650,8 +651,8 @@ prints, and `as_of` its `data as of`:
 - One event per new result, per tenant. A run that changed no row publishes nothing.
 - An apply of the metric or of its entity computes it again, and publishes, even when no number
   moved.
-- A purge withdraws the result without an event. Until the next one, the metric reads not computed
-  yet.
+- A purge withdraws the result without an event, then the metric is computed again over what
+  remains, within seconds. That result is published, even when nothing remains: it has no row.
 - The event carries no number. Read the result with `lm metric get` or `GET /api/metrics/{name}`:
   by then, a newer one may be current.
 - `as_of` is `null` when no source of the metric has landed yet.
@@ -659,6 +660,9 @@ prints, and `as_of` its `data as of`:
 
 To be told when a *group* changes, not every result: a process can watch the metric and decide
 when a group enters a condition — [Watch a metric](processes.md#watch-a-metric).
+
+An Export can send each new result to a partner as a file, on SFTP or S3:
+[On each publication](exports.md#on-each-publication).
 
 ### Re-applying the same manifest
 
@@ -744,7 +748,7 @@ chat, whatever else the scope holds.
 |---|---|
 | **Kind** | `Metric` — `apps.lumnik.io/v1` |
 | **Over** | one [Entity](../entities.md), in one of its scopes |
-| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)) |
+| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)), an optional `over_time` ([a measure over time](metrics-over-time.md)) |
 | **Commands** | `lm metric apply -f` · `lm metric delete` — `lm_integrator`. `lm metric list` · `lm metric get` — `lm_user`, only the scopes you hold |
 | **Edition** | Open. The chat (`lm ask`) needs Pro |
 
@@ -753,6 +757,8 @@ chat, whatever else the scope holds.
 - [Entities](../entities.md) — what a metric reads.
 - [kind: Metric — position among peers](metrics-across.md) — each group's share, rank and ABC class
   among the others.
+- [kind: Metric — a measure over time](metrics-over-time.md) — each group's mean and spread over complete periods,
+  and its XYZ class.
 - [Scopes](../rag/scopes.md) — who reads a metric.
 - [When Ask refuses](../transparency/ask-honesty.md) — the `metric:` line among the others.
 - [HTTP API](../rag/http-api.md#analytic-response-mode-analytic) — the `metrics` field of an Ask answer.

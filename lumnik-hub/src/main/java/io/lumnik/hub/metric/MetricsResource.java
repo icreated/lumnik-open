@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Scope-bound reads of kind:Metric, and its delete. A tenant reads its own metrics and the shared ones; another
@@ -155,6 +156,7 @@ public class MetricsResource {
     shown.put("measures", cited.get("measures"));
     // a metric without across keeps today's body: the key is absent, not empty
     if (cited.get("across") != null) shown.put("across", cited.get("across"));
+    if (cited.get("overTime") != null) shown.put("overTime", cited.get("overTime"));
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
         read.columns(), read.rows(), read.truncated(), dataAsOf, version,
         materialized.map(Availability::said).orElse(null),
@@ -245,12 +247,16 @@ public class MetricsResource {
     return ApiErrors.notFound("no metric named '" + name + "'");
   }
 
-  /** The names of {@code listed}'s cuts, from its citation; none without one. */
+  /**
+   * The names of {@code listed}'s classifications, from its citation: its cuts, then its over_time classes (#2249);
+   * none without one.
+   */
   private static List<String> cuts(MetricStore.ListedMetric listed) {
     if (listed.citation() == null) return List.of();
     try {
-      return StoredCitation.parse(listed.metric().name(), listed.citation()).cuts().stream()
-          .map(StoredCitation.AcrossEntry::entry).toList();
+      StoredCitation citation = StoredCitation.parse(listed.metric().name(), listed.citation());
+      return Stream.concat(citation.cuts().stream().map(StoredCitation.AcrossEntry::entry),
+          citation.seriesClasses().stream().map(StoredCitation.OverTimeEntry::entry)).toList();
     } catch (IllegalStateException unreadable) {
       return List.of(); // a citation this hub cannot read never fails the list
     }

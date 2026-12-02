@@ -1,5 +1,6 @@
 package io.lumnik.hub.process.watch;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import io.lumnik.hub.metric.EntityColumns;
@@ -209,5 +210,18 @@ class WatchFingerprintTest {
         assertThat(sorted).isNotEqualTo(f.text());
         assertThat(WatchFingerprint.parse(sorted)).isEqualTo(f);
         assertThat(WatchFingerprint.parse(sorted).change(f)).isNull();
+    }
+
+    /** #2248: a condition over an over_time column depends on its rule: another horizon is another baseline. */
+    @Test
+    void an_over_time_column_is_fingerprinted_by_its_rule() {
+        String series = COVERAGE.replace("  where: [status=active]\n", "  materialize: true\n  where: [status=active]\n")
+            + "  over_time:\n    demande: { of: stock_qty, period: { week: counted_on }, horizon: 8 }\n";
+        List<ViewFilter> erratic = when("demande_stddev > 5");
+        JsonNode column = fingerprint(series, erratic).json().path("columns").path("demande_stddev");
+        assertThat(column.path("kind").asText()).isEqualTo("number");
+        assertThat(column.path("definition").asText()).startsWith("series of stock_qty by week of counted_on");
+        assertThat(fingerprint(series.replace("horizon: 8", "horizon: 12"), erratic).change(fingerprint(series, erratic)))
+            .isNotNull();
     }
 }

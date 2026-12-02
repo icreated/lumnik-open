@@ -284,4 +284,17 @@ class MetricCitationsTest {
             assertThatThrownBy(() -> StoredCitation.parse("a", bad)).as(bad).isInstanceOf(IllegalStateException.class)
                 .hasMessage("the stored citation of metric a did not parse");
     }
+
+    /** #2248: an over_time column witnessed by an answer is cited with its entry's rule. */
+    @Test
+    void anOverTimeColumnIsCitedWithItsEntrysRule() {
+        when(store.definition(1L, "a", 2)).thenReturn(Optional.of("{\"title\":\"T\",\"measures\":[],"
+            + "\"overTime\":[{\"entry\":\"demande\",\"of\":\"q\",\"period\":{\"unit\":\"week\","
+            + "\"column\":\"d\",\"zone\":\"UTC\"},\"horizon\":4,\"definition\":\"series of q\",\"columns\":["
+            + "{\"column\":\"demande_mean\",\"unit\":\"u\",\"role\":\"statistic\",\"meaning\":\"the mean\"}]}]}"));
+
+        assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a", Set.of("demande_mean"), 2,
+            false)))).singleElement().satisfies(c -> assertThat(c.measures()).containsExactly(
+                new CitedMeasure("demande_mean", "u", "series of q: the mean")));
+    }
 }

@@ -56,10 +56,15 @@ func printPage[T any](cmd *cobra.Command, headers []string, rows []T, toRow func
 	if err := output.Print(cmd.OutOrStdout(), outputFormat(cmd), headers, rows, toRow); err != nil {
 		return err
 	}
-	if limit := pageLimit(cmd); len(rows) == limit {
+	noteLimit(cmd, len(rows))
+	return nil
+}
+
+// noteLimit says so on stderr when a page of n rows hit the --limit: there may be more.
+func noteLimit(cmd *cobra.Command, n int) {
+	if limit := pageLimit(cmd); n == limit {
 		fmt.Fprintf(cmd.ErrOrStderr(), "note: result hit the limit of %d — there may be more\n", limit)
 	}
-	return nil
 }
 
 // outputFormat is the global -o value.

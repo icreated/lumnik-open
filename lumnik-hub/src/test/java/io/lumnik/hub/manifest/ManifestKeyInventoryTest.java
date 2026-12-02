@@ -65,6 +65,11 @@ class ManifestKeyInventoryTest {
           + "solely to rebuild triggerRebuild's authorizedSnapshot for its stale-declaration equality "
           + "check. The apply door is the gate; this is a read of an already-applied declaration, "
           + "never an unvalidated write path.",
+      "ExportRegistryResource.java",
+      "GET /api/exports (lm export list) re-parses connector.export_manifest.yaml_text of an Export "
+          + "subscribed to a metric's publication — already stored by ExportApplyResource, which refuses "
+          + "unknown keys — solely to say why a publication cannot be delivered now (#2243). The apply "
+          + "door is the gate; this is a read of an already-applied declaration, never a write path.",
       "MetricsResource.java",
       "GET /api/metrics re-parses core.metric_manifest.yaml_text — stored and validated by "
           + "MetricApplyResource's own apply door, which refuses unknown keys — for each metric's title, "

@@ -14,6 +14,7 @@ import io.lumnik.hub.metric.MetricExpr.Neg;
 import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.view.ColumnKind;
@@ -187,11 +188,12 @@ public final class MetricCompiler {
     static List<String> valueColumns(Validated v) {
         List<String> columns = new ArrayList<>(v.m().measures().keySet());
         for (AcrossColumn c : v.across()) columns.add(c.column());
+        for (OverTimeColumn c : v.overTime()) columns.add(c.column());
         return columns;
     }
 
     /** The output columns that key a point: the dimensions, then the grain's, named after its unit. */
-    static List<String> groupKeys(MetricManifest m) {
+    public static List<String> groupKeys(MetricManifest m) {
         List<String> keys = new ArrayList<>(m.by());
         if (m.grain() != null) keys.add(m.grain().unit());
         return keys;
@@ -223,17 +225,69 @@ public final class MetricCompiler {
         Map<String, Object> citation = new LinkedHashMap<>();
         citation.put("title", m.title());
         if (m.description() != null) citation.put("description", m.description());
-        if (m.grain() != null) {
-            Map<String, Object> grain = new LinkedHashMap<>();
-            grain.put("unit", m.grain().unit());
-            grain.put("column", m.grain().column());
-            grain.put("zone", v.e().zone());
-            citation.put("grain", grain);
-        }
+        if (m.grain() != null) citation.put("grain", cited(m.grain(), v.e().zone()));
         citation.put("grouped", !m.by().isEmpty() || m.grain() != null);
         citation.put("measures", measures);
         if (m.across().declared()) citation.put("across", acrossCitation(v));
+        if (m.overTime().declared()) citation.put("overTime", overTimeCitation(v));
         return citation;
+    }
+
+    /** A grain or a period as a citation states it: its unit, its column, the entity's zone. */
+    private static Map<String, Object> cited(Grain g, String zone) {
+        Map<String, Object> cited = new LinkedHashMap<>();
+        cited.put("unit", g.unit());
+        cited.put("column", g.column());
+        cited.put("zone", zone);
+        return cited;
+    }
+
+    /**
+     * Each over_time entry (#2248): its measure, its period (unit, column, the entity's zone), its horizon, its rule
+     * ({@link #overTimeDefinition}) and its columns in view order, each with its role; a column in the measure's unit
+     * carries it. A preset's class labels (#2249), when it has some. The rule, never an instant: the coverage a result
+     * was cut at is the result's own.
+     */
+    private static List<Map<String, Object>> overTimeCitation(Validated v) {
+        List<Map<String, Object>> entries = new ArrayList<>();
+        v.m().overTime().entries().forEach((name, entry) -> {
+            List<Map<String, Object>> columns = new ArrayList<>();
+            for (OverTimeColumn c : v.overTime()) {
+                if (!c.entry().equals(name)) continue;
+                Map<String, Object> column = new LinkedHashMap<>();
+                column.put("column", c.column());
+                column.put("unit", c.inMeasureUnit() ? v.unitByMeasure().get(entry.of()) : null);
+                column.put("role", c.role().stored());
+                column.put("meaning", c.meaning());
+                if (c.explainsUnclassified()) column.put("explainsUnclassified", true);
+                columns.add(column);
+            }
+            Map<String, Object> cited = new LinkedHashMap<>();
+            cited.put("entry", name);
+            cited.put("of", entry.of());
+            cited.put("period", cited(entry.period(), v.e().zone()));
+            cited.put("horizon", entry.horizon());
+            cited.put("definition", overTimeDefinition(entry, v.e().zone()));
+            if (entry.preset() != null && !entry.preset().labels().isEmpty())
+                cited.put("labels", entry.preset().labels());
+            cited.put("columns", columns);
+            entries.add(cited);
+        });
+        return entries;
+    }
+
+    /**
+     * An over_time entry's rule, in words: {@code series of <of> by <unit> of <column> (<zone>): the <n> complete
+     * <unit>s before the sources' coverage, from the group's first <unit>, a <unit> with no row counting 0}, then its
+     * preset's rule after {@code ; } (#2249).
+     */
+    static String overTimeDefinition(OverTime.Entry e, String zone) {
+        String unit = e.period().unit();
+        String window = e.horizon() == 1 ? "the complete " + unit : "the " + e.horizon() + " complete " + unit + "s";
+        String series = "series of " + e.of() + " by " + unit + " of " + e.period().column() + " (" + zone + "): "
+            + window + " before the sources' coverage, from the group's first " + unit + ", a " + unit
+            + " with no row counting 0";
+        return e.preset() == null ? series : series + "; " + e.preset().describe();
     }
 
     /** Each across entry in its expanded form (a preset is already its cut) and its output columns, in view order. */
@@ -347,8 +401,9 @@ public final class MetricCompiler {
     }
 
     /**
-     * The view's SELECT: {@link #select}'s when the metric declares no {@code across}. Otherwise that SELECT is
-     * {@code g}, one row per group, and window functions place each group among its peers (#2161), partitioned by
+     * The view's SELECT: {@link #select}'s when the metric declares neither {@code across} nor {@code over_time}.
+     * Otherwise that SELECT is {@code g}, one row per group, {@code go} when {@link #overTime} adds its series to it, and
+     * window functions place each group among its peers (#2161), partitioned by
      * {@code within} (absent: the whole view is one population). A cut takes three levels, its internal columns
      * numbered by its index so that no two cuts collide, and none an output name, which never starts with {@code _}:
      * {@code a} its weight {@code _w<i>} (the value when above zero for a pareto, any value for a quantile: its
@@ -363,23 +418,63 @@ public final class MetricCompiler {
      * SELECT and the whole statement are each held to {@link #MAX_SQL}, a refusal naming the part that passes it.
      */
     static String sql(Validated v) {
-        String grouped = select(v).toSql();
+        MetricSelect select = select(v);
+        String grouped = select.toSql();
         if (grouped.length() > MAX_SQL)
             throw new IllegalArgumentException("spec.measures: the metric expands past 64 KiB of SQL; "
                 + "reference fewer measures");
-        if (!v.m().across().declared()) return grouped;
-        String sql = across(v, grouped);
+        boolean across = v.m().across().declared();
+        boolean overTime = v.m().overTime().declared();
+        if (!across && !overTime) return grouped;
+        StringBuilder with = new StringBuilder("WITH g AS (").append(grouped).append(")");
+        if (overTime) overTime(v, select, with);
+        String base = overTime ? "go" : "g";
+        String sql = across ? across(v, with, base) : with.append(" SELECT ")
+            .append(String.join(", ", plainColumns(v))).append(" FROM ").append(base).toString();
         if (sql.length() > MAX_SQL)
-            throw new IllegalArgumentException("spec.across: the metric and its across entries expand past 64 KiB of "
-                + "SQL; declare fewer entries or reference fewer measures");
+            throw new IllegalArgumentException(across && overTime
+                ? "spec.across and spec.over_time: the metric and its across and over_time entries expand past 64 KiB "
+                    + "of SQL; declare fewer entries or reference fewer measures"
+                : across
+                ? "spec.across: the metric and its across entries expand past 64 KiB of SQL; declare fewer entries "
+                    + "or reference fewer measures"
+                : "spec.over_time: the metric and its over_time entries expand past 64 KiB of SQL; declare fewer "
+                    + "entries or reference fewer measures");
         return sql;
     }
 
     /**
-     * {@link #sql} over {@code grouped}: each entry's values, named by its own columns of {@link Validated#across} in
-     * their view order.
+     * {@code spec.over_time} (#2248): each entry's series ({@link OverTimeSql}) after {@code g}, then {@code go},
+     * {@code g} with every entry's columns, named as {@link Validated#overTime} names them.
      */
-    private static String across(Validated v, String grouped) {
+    private static void overTime(Validated v, MetricSelect select, StringBuilder with) {
+        List<String> columns = new ArrayList<>();
+        List<String> joins = new ArrayList<>();
+        int i = 0;
+        for (OverTime.Entry e : v.m().overTime().entries().values()) {
+            for (String cte : OverTimeSql.ctes(select, e, i, e.statistics(), v.e())) with.append(", ").append(cte);
+            columns.addAll(OverTimeSql.columns(e, i, e.statistics()));
+            joins.add(OverTimeSql.join(i, select.dimensions()));
+            i++;
+        }
+        with.append(", go AS (SELECT g.*, ").append(String.join(", ", columns)).append(" FROM g")
+            .append(String.join("", joins)).append(")");
+    }
+
+    /** A metric's columns with no across: the keys, then the values ({@link #valueColumns}), then {@code _disputed}. */
+    private static List<String> plainColumns(Validated v) {
+        List<String> select = new ArrayList<>();
+        for (String key : groupKeys(v.m())) select.add(quoteIdent(key));
+        for (String value : valueColumns(v)) select.add(quoteIdent(value));
+        select.add(DISPUTED);
+        return select;
+    }
+
+    /**
+     * {@link #sql} over {@code base} ({@code g}, or {@code go} with the over_time columns): each entry's values, named
+     * by its own columns of {@link Validated#across} in their view order.
+     */
+    private static String across(Validated v, StringBuilder sql, String base) {
         MetricManifest m = v.m();
         List<String> within = m.across().within().stream().map(SqlIdentifiers::quoteIdent).toList();
         String population = window(within);
@@ -408,11 +503,11 @@ public final class MetricCompiler {
             for (int i = 0; i < values.size(); i++)
                 select.add(values.get(i) + " AS " + quoteIdent(columns.get(i).column()));
         });
+        for (OverTimeColumn c : v.overTime()) select.add(quoteIdent(c.column()));
         select.add("sum(" + DISPUTED + ")" + population + "::bigint AS " + DISPUTED);
-        StringBuilder sql = new StringBuilder("WITH g AS (").append(grouped).append(")");
-        String from = "g";
+        String from = base;
         if (!weights.isEmpty()) {
-            sql.append(", a AS (SELECT g.*, ").append(String.join(", ", weights)).append(" FROM g)")
+            sql.append(", a AS (SELECT " + base + ".*, ").append(String.join(", ", weights)).append(" FROM " + base + ")")
                 .append(", b AS (SELECT a.*, ").append(String.join(", ", priors)).append(" FROM a)")
                 .append(", c AS (SELECT b.*, ").append(String.join(", ", classes)).append(" FROM b)");
             from = "c";
@@ -423,7 +518,8 @@ public final class MetricCompiler {
     /**
      * A cut's values, in its columns' order. Its weight, prior mass and class each join their level: {@code weights}
      * for {@code a}, {@code priors} for {@code b}, {@code classes} for {@code c}; their columns are numbered by the
-     * cuts before it.
+     * cuts before it. Each level reads one relation, so a column needs no qualifier: the base's name ({@code g}, or
+     * {@code go} with over_time) is {@link #sql}'s alone (#2249).
      */
     private static List<String> cut(Cut c, List<String> within, List<String> weights, List<String> priors,
                                     List<String> classes) {
@@ -437,8 +533,8 @@ public final class MetricCompiler {
         String descending = "ORDER BY " + w + " DESC NULLS LAST";
         // the population (w not null), then what lies strictly before the group's tie peers: their value or their number
         String member = switch (c.axis()) {
-            case WEIGHT -> "CASE WHEN g." + of + " > 0 THEN g." + of + " END";
-            case HEADCOUNT -> "g." + of;
+            case WEIGHT -> "CASE WHEN " + of + " > 0 THEN " + of + " END";
+            case HEADCOUNT -> of;
         };
         String prior = switch (c.axis()) {
             case WEIGHT -> "(" + weight + window(within, descending) + " - " + weight
@@ -447,7 +543,7 @@ public final class MetricCompiler {
         };
         weights.add(member + " AS " + w);
         priors.add("CASE WHEN " + w + " IS NOT NULL THEN 100 * " + prior + " END AS " + before);
-        classes.add(classOf(c, before) + " AS " + label);
+        classes.add(classOf(c.bounds(), c.labels(), before) + " AS " + label);
         List<String> inClass = new ArrayList<>(within);
         inClass.add(label);
         String byClass = window(inClass);
@@ -483,17 +579,20 @@ public final class MetricCompiler {
         return " OVER (" + String.join(" ", clauses) + ")";
     }
 
-    /** The first label whose bound the prior mass is below, the last past every bound; none outside the population. */
-    private static String classOf(Cut c, String before) {
-        StringBuilder sql = new StringBuilder("CASE WHEN ").append(before).append(" IS NULL THEN NULL");
-        for (int i = 0; i < c.bounds().size(); i++)
-            sql.append(" WHEN ").append(before).append(" < ").append(c.bounds().get(i).toPlainString())
-                .append(" THEN ").append(quoteLiteral(c.labels().get(i)));
-        return sql.append(" ELSE ").append(quoteLiteral(c.labels().getLast())).append(" END").toString();
+    /**
+     * The first label whose bound {@code value} is below, the last past every bound, none for a null value: a cut's
+     * class by its prior mass, a preset's by its statistic (#2249).
+     */
+    static String classOf(List<BigDecimal> bounds, List<String> labels, String value) {
+        StringBuilder sql = new StringBuilder("CASE WHEN ").append(value).append(" IS NULL THEN NULL");
+        for (int i = 0; i < bounds.size(); i++)
+            sql.append(" WHEN ").append(value).append(" < ").append(bounds.get(i).toPlainString())
+                .append(" THEN ").append(quoteLiteral(labels.get(i)));
+        return sql.append(" ELSE ").append(quoteLiteral(labels.getLast())).append(" END").toString();
     }
 
     /** The grain of a column, by its catalogued type, in the entity's business zone. */
-    private static String grainExpression(Grain grain, EntityColumns e) {
+    static String grainExpression(Grain grain, EntityColumns e) {
         String type = e.pgTypes().get(grain.column());
         String unit = quoteLiteral(grain.unit());
         String column = quoteIdent(grain.column());

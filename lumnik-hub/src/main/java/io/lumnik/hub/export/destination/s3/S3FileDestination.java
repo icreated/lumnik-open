@@ -63,7 +63,7 @@ public class S3FileDestination implements FileDestination {
             }
             // A 409 ConditionalRequestConflict lands here too: a concurrent conditional write is in
             // flight, nothing is delivered yet, so it is an ordinary failure, not a collision.
-            throw new FileDestinationException(
+            throw new FileDestinationException(S3UploadStream.fault(e),
                 "S3 destination: publishing s3://" + bucket + "/" + key + " failed ("
                     + S3UploadStream.describe(e) + uploadIdSuffix() + ")", e);
         }

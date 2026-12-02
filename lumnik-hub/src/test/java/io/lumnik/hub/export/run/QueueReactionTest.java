@@ -1,0 +1,59 @@
+package io.lumnik.hub.export.run;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.lumnik.hub.export.destination.FileDestinationCollisionException;
+import io.lumnik.hub.export.destination.FileDestinationException;
+import io.lumnik.hub.export.destination.FileDestinationException.Fault;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+/** Spec 2026-11-30 §10's failure table as code (#2234): whose failure it is decides what the Export's queue does. */
+class QueueReactionTest {
+
+    static Stream<Arguments> theDocuments() {
+        return Stream.of(
+            Arguments.of(ExportFailureCode.EMPTY, new ExportRunFailure(ExportFailureCode.EMPTY, "no row")),
+            Arguments.of(ExportFailureCode.DEFINITION, new ExportRunFailure(ExportFailureCode.DEFINITION,
+                "the artifact name for this document is too long: a segment of 300 bytes in path — at most 255")),
+            Arguments.of(ExportFailureCode.GENERATION, new IllegalStateException("a formatter could not write")),
+            Arguments.of(ExportFailureCode.COLLISION, new FileDestinationCollisionException("already there", null)),
+            Arguments.of(ExportFailureCode.PUBLICATION, new FileDestinationException(Fault.DOCUMENT,
+                "export exceeds the S3 destination's maximum size", null)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("theDocuments")
+    void aDocumentsFailureLetsTheQueueGoOn(ExportFailureCode code, Throwable failure) {
+        assertThat(QueueReaction.after(code, failure)).isEqualTo(QueueReaction.GO_ON);
+    }
+
+    @Test
+    void anUnreachableDestinationPausesTheQueue() {
+        var failure = new FileDestinationException(Fault.UNREACHABLE, "SFTP destination: sftp:22 is unreachable", null);
+        assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, failure)).isEqualTo(QueueReaction.PAUSE);
+    }
+
+    @ParameterizedTest
+    @MethodSource("codes")
+    void aRefusedConfigurationSuspendsTheQueueWhereverItSitsInTheChain(ExportFailureCode code) {
+        var refused = new FileDestinationException(Fault.REFUSED, "SFTP destination: the host key is refused", null);
+        assertThat(QueueReaction.after(code, new RuntimeException("wrapped", refused)))
+            .isEqualTo(QueueReaction.SUSPEND);
+    }
+
+    static Stream<ExportFailureCode> codes() {
+        return Stream.of(ExportFailureCode.PUBLICATION, ExportFailureCode.DEFINITION);
+    }
+
+    @Test
+    void anUnclassifiedDestinationFailureCountsAsUnreachable() {
+        assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, new FileDestinationException("x")))
+            .isEqualTo(QueueReaction.PAUSE);
+        assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, new IllegalStateException("a client's own")))
+            .isEqualTo(QueueReaction.PAUSE);
+    }
+}

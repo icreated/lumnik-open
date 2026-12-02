@@ -93,6 +93,9 @@ class AdminDatasourceTenantGuardTest {
       e("ConnectorRunDispatcher:update:connector.connector_endpoint,connector.connector_run",
           "the expiry sweep (#952): ends every run queued past lumnik.run-queue.max-age, all tenants, by status "
           + "and age alone, in one statement; the endpoint stamp joins on the ended run's own tenant_id"),
+      e("ExportEntryDrainer:select:connector.export_obligation,connector.export_queue_hold,connector.export_run",
+          "the entry drainer (#2233): the oldest waiting delivery of ANY tenant whose Export has no run in flight "
+              + "and no queue held (#2234); every write after it binds that delivery's tenant_id"),
       e("ExportRunDispatcher:select:connector.export_run",
           "the queue dispatcher (#952): the oldest queued export run of ANY tenant; its writes are scoped by tenant_id"),
       e("ExportRunDispatcher:update:connector.export_run",
@@ -190,6 +193,8 @@ class AdminDatasourceTenantGuardTest {
           "the dormancy sweep's cross-tenant scan for which tenants have a workflow to check"),
       e("WorkflowDueSweep:select:core.workflow_manifest",
           "the due sweep's cross-tenant scan for which tenants have a workflow to check"),
+      e("EntryBaseline:select:core.workflow_manifest",
+          "the entry sweep's cross-tenant scan for which tenants have a workflow with entries (#2232)"),
       e("TenantListResource:select:identity.app_user,identity.org",
           "the superadmin cross-tenant listing — its count sub-queries correlate o.tenant_id = "
           + "t.id per LISTED tenant, they do not scope to the caller (which is the whole point)"),

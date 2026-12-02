@@ -666,6 +666,8 @@ Each product would be a population of one, and A. Name fewer keys, or leave `wit
 ## See also
 
 - [kind: Metric — count](metrics.md) — measures, `where`, `by`, and the `metric:` line.
+- [ABC × XYZ](metrics-over-time.md#abc-xyz-two-letters-on-one-row) — the ABC class beside the XYZ class of
+  the same products, on one row.
 - [Entities](../entities.md) — what a metric reads.
 - [When Ask refuses](../transparency/ask-honesty.md) — the `metric:` line among the others.
 - [HTTP API](../rag/http-api.md#metric-get-apimetricsname) — a metric's `across` definition.

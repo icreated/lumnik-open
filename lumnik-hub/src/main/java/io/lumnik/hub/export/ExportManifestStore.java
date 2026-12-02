@@ -2,16 +2,22 @@ package io.lumnik.hub.export;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.export.run.ExportObligations;
+import io.lumnik.hub.export.run.ExportQueueHold;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 import org.hibernate.Session;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -44,13 +50,39 @@ import java.util.UUID;
 @ApplicationScoped
 public class ExportManifestStore {
 
-    /** {@code id} survives re-applies (the upsert keeps the row), so it keys RunLock and export_run. */
+    /**
+     * {@code id} survives re-applies (the upsert keeps the row), so it keys RunLock and export_run. {@code onWorkflow},
+     * {@code onEntry} and {@code onXact} are its {@code spec.on} (#2233), null for a cron or a hand-run Export:
+     * {@code onXact} is the apply's transaction id, the position from which the subscription's facts are owed.
+     */
     public record Row(UUID id, long tenantId, String name, String scope, String entityName,
                        String destinationKind, String schedule, String yaml,
-                       Instant createdAt) {}
+                       Instant createdAt, String onWorkflow, String onEntry, Long onXact, String sourceMetric,
+                       String onMetric) {
+
+        /** The subscription, null when the Export has none. */
+        public ExportManifest.On on() {
+            return onWorkflow == null ? null : new ExportManifest.On(onWorkflow, onEntry);
+        }
+    }
 
     public record Summary(String name, String scope, String entityName, String destinationKind,
-                           String schedule) {}
+                           String schedule, String onWorkflow, String onEntry, String sourceMetric,
+                           String onMetric) {
+
+        public ExportManifest.On on() {
+            return onWorkflow == null ? null : new ExportManifest.On(onWorkflow, onEntry);
+        }
+    }
+
+    private static final String ROW_COLUMNS = "id, tenant_id, name, scope, entity_name, destination_kind, schedule, "
+        + "yaml_text, created_at, on_workflow, on_entry, on_xact, source_metric, on_metric";
+
+    private static Row row(ResultSet rs) throws SQLException {
+        return new Row(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5),
+            rs.getString(6), rs.getString(7), rs.getString(8), Jdbc.instant(rs, 9), rs.getString(10),
+            rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14));
+    }
 
     @Inject EntityManager em;
 
@@ -77,16 +109,36 @@ public class ExportManifestStore {
     public ScopeGuardedUpsert upsert(long tenantId, String name, String scope, String entityName,
                                       String destinationKind, String schedule, String yaml,
                                       Set<String> callerScopes) {
+        return upsert(tenantId, name, scope, entityName, null, destinationKind, schedule, null, null, yaml, callerScopes);
+    }
+
+    /**
+     * {@link #upsert(long, String, String, String, String, String, String, Set)} with the Export's {@code spec.on}: a
+     * Workflow entry (#2233) or its metric's publication, {@code onMetric} (#2243). {@code on_xact} is this
+     * transaction's id when the subscription is new or changed, and is kept by an identical re-apply: a fact or a
+     * publication is owed when its event comes after it in the order consumers read, never by a clock.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public ScopeGuardedUpsert upsert(long tenantId, String name, String scope, String entityName,
+                                      String sourceMetric, String destinationKind, String schedule,
+                                      ExportManifest.On on, String onMetric, String yaml,
+                                      Set<String> callerScopes) {
         String key = name.toLowerCase(Locale.ROOT);
         return session().doReturningWork(conn -> ScopeGuardedUpsert.of(Jdbc.update(conn,
                 "ExportManifestStore.upsert",
                 "INSERT INTO connector.export_manifest "
-              + "(tenant_id, name, scope, entity_name, destination_kind, schedule, yaml_text) "
-              + "VALUES (?, ?, ?, ?, ?, ?, ?) "
+              + "(tenant_id, name, scope, entity_name, destination_kind, schedule, yaml_text, on_workflow, on_entry, "
+              + "on_xact, source_metric, on_metric) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+              + "CASE WHEN ?::text IS NULL THEN NULL ELSE pg_current_xact_id()::text::bigint END, ?, ?) "
               + "ON CONFLICT (tenant_id, name) DO UPDATE SET "
               + "scope = excluded.scope, entity_name = excluded.entity_name, "
               + "destination_kind = excluded.destination_kind, schedule = excluded.schedule, "
-              + "yaml_text = excluded.yaml_text, updated_at = now() "
+              + "yaml_text = excluded.yaml_text, on_workflow = excluded.on_workflow, on_entry = excluded.on_entry, "
+              + "on_xact = CASE WHEN connector.export_manifest.on_workflow IS NOT DISTINCT FROM excluded.on_workflow "
+              + "AND connector.export_manifest.on_entry IS NOT DISTINCT FROM excluded.on_entry "
+              + "AND connector.export_manifest.on_metric IS NOT DISTINCT FROM excluded.on_metric "
+              + "THEN connector.export_manifest.on_xact ELSE excluded.on_xact END, "
+              + "source_metric = excluded.source_metric, on_metric = excluded.on_metric, updated_at = now() "
               + "WHERE (?::text[] IS NULL OR connector.export_manifest.scope = ANY (?::text[]))",
                 ps -> {
                     ps.setLong(1, tenantId);
@@ -96,8 +148,64 @@ public class ExportManifestStore {
                     ps.setString(5, destinationKind);
                     if (schedule == null) ps.setNull(6, Types.VARCHAR); else ps.setString(6, schedule);
                     ps.setString(7, yaml);
-                    ScopeGuardedUpsert.bindGrants(ps, 8, callerScopes);
+                    ps.setString(8, on == null ? null : on.workflow());
+                    ps.setString(9, on == null ? null : on.entry());
+                    ps.setString(10, on != null ? on.workflow() : onMetric);
+                    ps.setString(11, sourceMetric);
+                    ps.setString(12, onMetric);
+                    ScopeGuardedUpsert.bindGrants(ps, 13, callerScopes);
                 })));
+    }
+
+    /**
+     * Releases the Export's held queue (#2234): what it left and the deliveries then waiting, empty when it was not
+     * held. An apply and {@code lm export resume} call it; the caller wakes the drainer once this transaction commits.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Optional<ExportQueueHold.Released> release(long tenantId, String name) {
+        return session().doReturningWork(conn -> ExportQueueHold.release(conn, tenantId, name.toLowerCase(Locale.ROOT)));
+    }
+
+    /** The Export's held queue, empty while it flows (#2234). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Optional<ExportQueueHold.Hold> hold(long tenantId, String name) {
+        return session().doReturningWork(conn -> ExportQueueHold.find(conn, tenantId, name.toLowerCase(Locale.ROOT)));
+    }
+
+    /** Every held queue of the tenant, by Export name (#2234: {@code lm export list}). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Map<String, ExportQueueHold.Hold> holds(long tenantId) {
+        return session().doReturningWork(conn -> ExportQueueHold.all(conn, tenantId));
+    }
+
+    /** How many deliveries wait, by Export name (#2234). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Map<String, Integer> pendingByExport(long tenantId) {
+        return session().doReturningWork(conn -> ExportObligations.pendingByExport(conn, tenantId));
+    }
+
+    /** How the deliveries of this Export that wait stand against the subscription just applied (#2233). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public ExportObligations.Waiting waiting(long tenantId, String name, ExportManifest.On on, String entityName,
+                                             String scope) {
+        String key = name.toLowerCase(Locale.ROOT);
+        return session().doReturningWork(conn ->
+            ExportObligations.waiting(conn, tenantId, key, on, entityName, scope));
+    }
+
+    /**
+     * The Export's row under a share lock, on the caller's connection (#2233): the drainer reads the definition a
+     * delivery will use this way, so an apply — whose upsert locks the row — and a claim are serialized. A delivery
+     * either still waits (it takes the new definition) or already has a run with the old one, never in between.
+     */
+    public static Optional<Row> lockForClaim(Connection conn, long tenantId, String name) {
+        return Jdbc.queryOne(conn, "ExportManifestStore.lockForClaim", "SELECT " + ROW_COLUMNS
+                + " FROM connector.export_manifest WHERE tenant_id = ? AND name = ? FOR SHARE",
+            ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
+            },
+            ExportManifestStore::row);
     }
 
     /** The scope of the row this (tenant, name) addresses, or empty when the name is free — the
@@ -123,16 +231,12 @@ public class ExportManifestStore {
     public Optional<Row> find(long tenantId, String name) {
         String key = name.toLowerCase(Locale.ROOT);
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportManifestStore.find",
-                "SELECT id, tenant_id, name, scope, entity_name, destination_kind, schedule, yaml_text, "
-              + "created_at "
-              + "FROM connector.export_manifest WHERE tenant_id = ? AND name = ?",
+                "SELECT " + ROW_COLUMNS + " FROM connector.export_manifest WHERE tenant_id = ? AND name = ?",
                 ps -> {
                     ps.setLong(1, tenantId);
                     ps.setString(2, key);
                 },
-                rs -> new Row(rs.getObject(1, UUID.class), rs.getLong(2),
-                    rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),
-                    rs.getString(7), rs.getString(8), Jdbc.instant(rs, 9))));
+                ExportManifestStore::row));
     }
 
     /** scopes == null -> all (unscoped caller); empty set -> none (bound to nothing). Always
@@ -141,7 +245,8 @@ public class ExportManifestStore {
     public List<Summary> list(long tenantId, Set<String> scopes) {
         if (scopes != null && scopes.isEmpty()) return List.of();
         return session().doReturningWork(conn -> {
-            String sql = "SELECT name, scope, entity_name, destination_kind, schedule "
+            String sql = "SELECT name, scope, entity_name, destination_kind, schedule, on_workflow, on_entry, source_metric, "
+                + "on_metric "
                 + "FROM connector.export_manifest WHERE tenant_id = ?"
                 + (scopes == null ? "" : " AND scope = ANY (?)")
                 + " ORDER BY name";
@@ -151,7 +256,7 @@ public class ExportManifestStore {
                     if (scopes != null) ps.setArray(2, conn.createArrayOf("text", scopes.toArray()));
                 },
                 rs -> new Summary(rs.getString(1), rs.getString(2), rs.getString(3),
-                    rs.getString(4), rs.getString(5)));
+                    rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9)));
         });
     }
 }

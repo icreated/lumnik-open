@@ -104,7 +104,7 @@ func TestExportRunStart_returnsTheClaimedRunID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportRunStart: %v", err)
 	}
-	if gotPath != "POST /api/exports/customers-daily/runs" || id != "3f1c0000-0000-0000-0000-000000000001" {
+	if gotPath != "POST /api/exports/customers-daily/runs" || id.RunID != "3f1c0000-0000-0000-0000-000000000001" {
 		t.Errorf("path %q id %q", gotPath, id)
 	}
 }
@@ -127,9 +127,9 @@ func TestExportRunRetry_postsToTheRunsRetryDoor(t *testing.T) {
 		_, _ = w.Write([]byte(`{"runId":"new"}`))
 	}))
 	t.Cleanup(srv.Close)
-	id, err := New(config.Context{Server: srv.URL, Token: "x"}).ExportRunRetry(context.Background(), "e", "old")
-	if err != nil || id != "new" || gotPath != "POST /api/exports/e/runs/old/retry" {
-		t.Errorf("id %q path %q err %v", id, gotPath, err)
+	got, err := New(config.Context{Server: srv.URL, Token: "x"}).ExportRunRetry(context.Background(), "e", "old")
+	if err != nil || got.RunID != "new" || gotPath != "POST /api/exports/e/runs/old/retry" {
+		t.Errorf("run %q path %q err %v", got.RunID, gotPath, err)
 	}
 }
 
@@ -210,5 +210,60 @@ func TestInFlightExportRun(t *testing.T) {
 		if id != tc.wantID || hit != tc.wantHit {
 			t.Errorf("%s: got (%q, %v)", tc.name, id, hit)
 		}
+	}
+}
+
+// #2233: an entry run's retry puts its delivery back in its queue — the hub answers no run, and that is not an error.
+func TestExportRunRetry_ofAnEntryRunNamesNoRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"eventId":12,"status":"Pending","retryOf":"r1"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	got, err := New(config.Context{Server: srv.URL, Token: "x"}).ExportRunRetry(context.Background(), "carrier", "r1")
+	if err != nil || got.RunID != "" || got.RetryOf != "r1" {
+		t.Errorf("retry = %+v, %v", got, err)
+	}
+}
+
+// #2233: the deliveries still waiting, in the order they will leave.
+func TestExportPending_readsTheWaitingDeliveries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/exports/carrier/runs/pending" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"eventId":12,"docKey":"WH/OUT/1","entrySeq":2,"observedAt":"2026-11-30T08:00:00Z"}]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	got, err := New(config.Context{Server: srv.URL, Token: "x"}).ExportPending(context.Background(), "carrier")
+	if err != nil || len(got) != 1 || got[0].DocKey != "WH/OUT/1" || got[0].EntrySeq != 2 || got[0].EventID != 12 {
+		t.Errorf("pending = %+v, %v", got, err)
+	}
+}
+
+func TestExportRunStart_pendingCarriesTheDelivery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"Pending","deliveryId":"d1"}`))
+	}))
+	defer srv.Close()
+	c := New(config.Context{Server: srv.URL, Token: "x"})
+	got, err := c.ExportRunStart(context.Background(), "supplier-a")
+	if err != nil || got.DeliveryID != "d1" || got.RunID != "" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+func TestExportRunStart_pendingWithoutDeliveryIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"Pending"}`))
+	}))
+	defer srv.Close()
+	if _, err := New(config.Context{Server: srv.URL, Token: "x"}).ExportRunStart(context.Background(), "supplier-a"); err == nil {
+		t.Error("a Pending answer naming no delivery was accepted")
 	}
 }

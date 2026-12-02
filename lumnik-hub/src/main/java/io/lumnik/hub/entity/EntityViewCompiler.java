@@ -665,7 +665,8 @@ public class EntityViewCompiler {
         rs -> rs.getString(1)));
   }
 
-  private static String[] tables(EntityManifest m) {
+  /** The tables an entity reads: its sources, then its lookups, by name in the connector schema. */
+  public static String[] tables(EntityManifest m) {
     return Stream.concat(m.sources().stream().map(EntityManifest.Source::table),
         m.joins().stream().map(EntityManifest.Join::table)).toArray(String[]::new);
   }
@@ -899,8 +900,13 @@ public class EntityViewCompiler {
    * what a reader compares and orders by value rather than as text.
    */
   public static Map<String, ColumnKind> viewColumnKinds(Connection c, String entityName) {
+    return columnKindsOf(c, viewName(entityName));
+  }
+
+  /** {@link #viewColumnKinds} of any relation, {@code qualifiedRelation} written as SQL names it (#2242: a metric's view). */
+  public static Map<String, ColumnKind> columnKindsOf(Connection c, String qualifiedRelation) {
     Map<String, ColumnKind> typed = new HashMap<>();
-    viewColumnTypes(c, entityName).forEach((column, type) -> {
+    columnTypesOf(c, qualifiedRelation).forEach((column, type) -> {
       ColumnKind kind = ColumnKind.ofType(type);
       if (kind.temporal() || kind.number()) typed.put(column, kind);
     });

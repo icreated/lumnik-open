@@ -59,7 +59,7 @@ lm integration test <ID>          # fires a real POST at the target, result inli
     $ lm integration test 1000
     delivered in 4ms (HTTP 200)
     $ lm integration test 1001
-    Error: delivery failed: connection failed (ConnectException)
+    Error: delivery failed: connection failed
     ```
 
     A decision cannot be tested this way: make a process fire instead.
@@ -120,7 +120,7 @@ ID    INTEGRATION  EVENT                                     STATUS  WHEN       
 1002  fake-n8n     decision.overdue.acme-delivery-lifecycle  ok      2026-10-24 23:33
 ```
 
-Failures come first, with the reason in `ERROR` (`connection failed (ConnectException)` for a
+Failures come first, with the reason in `ERROR` (`connection failed` for a
 target that is down). Replay one, with `lm outputs replay ID` or `^R` on `:outputs` in `lm ui`:
 
 ```
@@ -187,8 +187,8 @@ in the journal like any delivery.
 
 The hub's governed vocabulary — what `--events` patterns match against and what each
 payload carries. `decision.<name>` types are **dynamic**: your processes mint them, and your
-workflows mint `decision.dormant.<name>`, `decision.overdue.<name>` and
-`workflow.undeclared.<name>`. A workflow decision carries `fields` like a Process's when its
+workflows mint `decision.dormant.<name>`, `decision.overdue.<name>`,
+`workflow.undeclared.<name>` and `workflow.entered.<workflow>.<entry>`. A workflow decision carries `fields` like a Process's when its
 message cites columns or it declares some ([what a decision carries](apps/workflows.md#what-a-decision-carries)).
 A decision of a process on a metric also carries `evidence`: the result read, the group, the condition
 and its values ([What a decision cites](apps/processes.md#what-a-decision-cites)).
@@ -199,13 +199,19 @@ and its values ([What a decision cites](apps/processes.md#what-a-decision-cites)
     --8<-- "lumnik-hub/src/main/resources/META-INF/events.yaml"
     ~~~~
 
-Four emission rules worth planning around:
+Five emission rules worth planning around:
 
 - **`data.row.changed`** is emitted only when an integration, rule or process subscribes to it,
   and only for jdbc, CSV, kafka and REST ingestion ([named limits](respiration.md#named-limits-in-one-place)).
 - **`metric.published`** is emitted once per new result of a
   [materialised metric](apps/metrics.md#be-told-when-a-new-result-is-published), per tenant. It
   carries no value.
+- **`workflow.entered.<workflow>.<entry>`** is emitted once per document entering a Workflow's
+  [entry](apps/workflows.md#entries-a-document-enters-a-set-of-states). It never reaches the Inbox.
+  The type names the workflow and the entry, never the document: the document is `doc_key`, in the
+  payload, a value of your data. Subscribe with `workflow.entered.<workflow>.*`, or name one entry.
+  An [Export on an entry](apps/exports.md#deliver-when-a-document-enters-a-state) can put `doc_key`
+  in its file name, percent-encoded.
 - **`notification.mail.given-up`** is emitted once for each [mail given up](email.md#delivery-what-to-expect).
   A webhook can carry it. A mail rule never receives it: a mail does not tell about mails.
 - **`decision.*` is the business-event layer**: minted by [Processes](apps/processes.md) and

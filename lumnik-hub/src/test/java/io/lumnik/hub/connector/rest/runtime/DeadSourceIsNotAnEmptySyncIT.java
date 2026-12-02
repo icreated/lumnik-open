@@ -230,9 +230,9 @@ class DeadSourceIsNotAnEmptySyncIT {
         RunStatus s = TenantContext.callAsSystem(() -> engine.runSync(connectorId, new RunTrigger.Manual(1L)));
 
         RunStatus.Failed failed = assertInstanceOf(RunStatus.Failed.class, s);
-        assertEquals("connection failed (ConnectException)", failed.message());
+        assertEquals("connection failed", failed.message());
         String stored = storedFailure(connectorId);
-        assertEquals("connection failed (ConnectException)", stored);
+        assertEquals("connection failed", stored);
         assertQuotesNothingOfTheSource(stored);
     }
 }

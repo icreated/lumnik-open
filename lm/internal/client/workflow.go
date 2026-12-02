@@ -10,11 +10,21 @@ func (c *Client) ApplyWorkflow(body []byte) ([]byte, error) {
 // WorkflowInfo is one declared kind:Workflow, as GET /api/workflows lists it — the one decoding
 // of that list `lm workflow list` and :workflows share (#1140).
 type WorkflowInfo struct {
-	Name    string `json:"name"`
-	Table   string `json:"table"`
-	Column  string `json:"column"`
-	Scope   string `json:"scope"`
-	Enabled bool   `json:"enabled"`
+	Name    string          `json:"name"`
+	Table   string          `json:"table"`
+	Column  string          `json:"column"`
+	Scope   string          `json:"scope"`
+	Enabled bool            `json:"enabled"`
+	Entries []WorkflowEntry `json:"entries,omitempty"`
+}
+
+// WorkflowEntry is one of a workflow's spec.entries (#2232): its states, and where its epoch stands —
+// UNKNOWN until its baseline is taken, OBSERVING, or SUSPENDED with the reason.
+type WorkflowEntry struct {
+	Name   string   `json:"name"`
+	States []string `json:"states,omitempty"`
+	State  string   `json:"state"`
+	Reason string   `json:"reason,omitempty"`
 }
 
 // ListWorkflows returns the tenant's declared kind:Workflow manifests.

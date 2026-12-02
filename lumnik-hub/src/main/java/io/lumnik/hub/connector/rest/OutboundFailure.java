@@ -13,8 +13,8 @@ import java.security.cert.CertificateException;
 import java.util.Comparator;
 
 /**
- * What to say about an outbound call that threw: the failure's kind and the exception's class,
- * never its message. A JDK message may quote the target URL — whole, without its userinfo, or its
+ * What to say about an outbound call that threw: the failure's kind, in words — never the exception's class (#2258)
+ * nor its message. A JDK message may quote the target URL — whole, without its userinfo, or its
  * path alone — and that URL is configured by an integrator: a webhook URL is often the credential
  * itself, a REST {@code base_url} legally carries userinfo or a token (#1162, #1164). Every word
  * here is fixed, so nothing depends on how the JDK words a message. {@link Urls#forDisplay} stays
@@ -28,7 +28,7 @@ public final class OutboundFailure {
     private OutboundFailure() {}
 
     public static String describe(Throwable t) {
-        return kind(t).label + " (" + t.getClass().getSimpleName() + ")";
+        return kind(t).label;
     }
 
     /**
@@ -42,7 +42,7 @@ public final class OutboundFailure {
     /** A failure's kind, most specific first: the enum's order is the priority across the cause chain. */
     private enum Kind {
         HOST_NOT_RESOLVED("host not resolved"), INVALID_URL("invalid URL"), CONNECT_TIMEOUT("connect timeout"),
-        TIMEOUT("timeout"), CERTIFICATE_REFUSED("certificate refused"), TLS("TLS failure"), CONNECTION("connection failed"), IO("I/O error"), OTHER("other");
+        TIMEOUT("timeout"), CERTIFICATE_REFUSED("certificate refused"), TLS("TLS failure"), CONNECTION("connection failed"), IO("I/O error"), OTHER("unexpected failure");
 
         final String label;
 

@@ -5,6 +5,7 @@ import io.lumnik.hub.view.ViewFilter;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.Date;
 import java.sql.Timestamp;
 import java.util.HashMap;
 import java.util.List;
@@ -178,7 +179,7 @@ class ColumnOperandConditionTest {
     @Test
     void aDateAgainstATimestamp_isComparedAsAnInstant() {
         Map<String, Object> r = row("measured_at", Timestamp.valueOf("2026-03-02 12:00:00"),
-                                    "calib_valid_from", java.sql.Date.valueOf("2026-03-01"));
+                                    "calib_valid_from", Date.valueOf("2026-03-01"));
         assertThat(matches(r, "measured_at>{calib_valid_from}")).isTrue();
         assertThat(matches(r, "measured_at<{calib_valid_from}")).isFalse();
     }

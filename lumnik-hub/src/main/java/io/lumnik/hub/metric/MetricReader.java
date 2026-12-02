@@ -14,6 +14,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -242,12 +243,30 @@ public class MetricReader {
      */
     public static Availability inSnapshot(Connection c, long tenant, String metric, Integer version) {
         if (version == null) return Availability.NO_GENERATION;
-        return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at FROM core.metric_generation "
+        return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at, coverage_as_of "
+            + "FROM core.metric_generation "
             + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
                 ps.setInt(3, version);
-            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2))).orElse(Availability.NO_GENERATION);
+            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3)))
+            .orElse(Availability.NO_GENERATION);
+    }
+
+    /** A current generation: its id and when it was computed (#2242). */
+    public record Generation(long id, Instant computedAt) {}
+
+    /**
+     * The current generation of {@code metric} for {@code tenant} at {@code version}, on the reader's connection, in its
+     * snapshot (#2242): an Export names its file by this id and reads this generation's rows in the same snapshot.
+     */
+    public static Optional<Generation> currentGeneration(Connection c, long tenant, String metric, int version) {
+        return Jdbc.queryOne(c, "MetricReader.currentGeneration", "SELECT id, computed_at FROM core.metric_generation "
+            + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, metric);
+                ps.setInt(3, version);
+            }, rs -> new Generation(rs.getLong(1), Jdbc.instant(rs, 2)));
     }
 
     /** The version a metric view's comment carries. Under the lock, none or a malformed one is a fault, not a race. */

@@ -18,16 +18,61 @@ const ExportRunsPageCap = 200
 type ExportApplied struct {
 	Name   string `json:"name" yaml:"name"`
 	Scope  string `json:"scope" yaml:"scope"`
-	Entity string `json:"entity" yaml:"entity"`
+	Entity string `json:"entity,omitempty" yaml:"entity,omitempty"`
+	// Metric is the metric an Export of a metric's newest result reads (#2242); empty for an Export of an entity.
+	Metric string `json:"metric,omitempty" yaml:"metric,omitempty"`
+	// Waiting is how many deliveries of an Export on a Workflow entry wait, and will take this definition (#2233);
+	// absent for any other Export.
+	Waiting *int `json:"waiting,omitempty" yaml:"waiting,omitempty"`
+	// Failing is how many waiting deliveries were reserved under another subscription, and will fail at their turn.
+	Failing *int `json:"failing,omitempty" yaml:"failing,omitempty"`
+	// Resumed is what the apply released, "paused" or "suspended" (#2234); empty when the queue was not held.
+	Resumed string `json:"resumed,omitempty" yaml:"resumed,omitempty"`
 }
 
-// ExportSummary is one row of GET /api/exports (ExportManifestStore.Summary).
+// ExportQueue is an Export's held queue of entry deliveries (#2234): paused — tried again at NextAttemptAt — while
+// its destination cannot be reached, or suspended — until a re-apply or lm export resume — while it refuses the
+// configuration. Cause is the reason of the attempt RunID that held it; Waiting how many deliveries wait.
+type ExportQueue struct {
+	State         string     `json:"state" yaml:"state"`
+	RunID         string     `json:"runId" yaml:"runId"`
+	Cause         string     `json:"cause,omitempty" yaml:"cause,omitempty"`
+	Failures      int        `json:"failures" yaml:"failures"`
+	NextAttemptAt *time.Time `json:"nextAttemptAt,omitempty" yaml:"nextAttemptAt,omitempty"`
+	Since         time.Time  `json:"since" yaml:"since"`
+	Waiting       int        `json:"waiting" yaml:"waiting"`
+}
+
+// ExportSummary is one row of GET /api/exports (ExportRegistryResource.Listed). On is the Workflow entry an Export
+// delivers on ("loading/ready-to-ship"), and Waiting why that subscription cannot fire now (#2233).
 type ExportSummary struct {
 	Name            string `json:"name" yaml:"name"`
 	Scope           string `json:"scope" yaml:"scope"`
 	Entity          string `json:"entityName" yaml:"entityName"`
+	Metric          string `json:"metric,omitempty" yaml:"metric,omitempty"` // an Export of a metric (#2242)
 	DestinationKind string `json:"destinationKind" yaml:"destinationKind"`
 	Schedule        string `json:"schedule,omitempty" yaml:"schedule,omitempty"`
+	On              string `json:"on,omitempty" yaml:"on,omitempty"`
+	Waiting         string `json:"waiting,omitempty" yaml:"waiting,omitempty"`
+	// Queue is the Export's held queue (#2234); nil while it flows.
+	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
+}
+
+// Source is what an Export reads, as the CLI and the TUI show it: its entity, or "metric <name>" (#2242).
+func (e ExportSummary) Source() string {
+	if e.Metric != "" {
+		return "metric " + e.Metric
+	}
+	return e.Entity
+}
+
+// EntryOn is the Workflow entry the Export delivers on (#2233); "" for any other, an Export of a metric on its
+// publication included (#2243): that one has a current result to send by hand.
+func (e ExportSummary) EntryOn() string {
+	if e.Metric != "" {
+		return ""
+	}
+	return e.On
 }
 
 // ExportRun is one connector.export_run ledger row (ExportRunView). The receipt fields are set
@@ -36,7 +81,7 @@ type ExportRun struct {
 	ID              string     `json:"id" yaml:"id"`
 	Export          string     `json:"export" yaml:"export"`
 	Scope           string     `json:"scope" yaml:"scope"`
-	Entity          string     `json:"entity" yaml:"entity"`
+	Entity          string     `json:"entity,omitempty" yaml:"entity,omitempty"` // empty for a metric run (#2242)
 	DestinationKind string     `json:"destinationKind" yaml:"destinationKind"`
 	Trigger         string     `json:"trigger" yaml:"trigger"`
 	TriggeredBy     *int64     `json:"triggeredBy,omitempty" yaml:"triggeredBy,omitempty"`
@@ -54,13 +99,37 @@ type ExportRun struct {
 	ETag            string     `json:"etag,omitempty" yaml:"etag,omitempty"`
 	FailureCode     string     `json:"failureCode,omitempty" yaml:"failureCode,omitempty"`
 	FailureReason   string     `json:"failureReason,omitempty" yaml:"failureReason,omitempty"`
+	// An entry run's fact and document (#2233): the key as the ERP wrote it, and its entry_seq.
+	EventID  *int64 `json:"eventId,omitempty" yaml:"eventId,omitempty"`
+	DocKey   string `json:"docKey,omitempty" yaml:"docKey,omitempty"`
+	EntrySeq *int64 `json:"entrySeq,omitempty" yaml:"entrySeq,omitempty"`
+	// A metric run's metric and the result it read (#2242); an Unchanged run's file had the same bytes as SameAsRun's,
+	// at SameAsLocation, and nothing was written.
+	Metric         string `json:"metric,omitempty" yaml:"metric,omitempty"`
+	Generation     *int64 `json:"generation,omitempty" yaml:"generation,omitempty"`
+	SameAsRun      string `json:"sameAsRun,omitempty" yaml:"sameAsRun,omitempty"`
+	SameAsLocation string `json:"sameAsLocation,omitempty" yaml:"sameAsLocation,omitempty"`
+	// Queue is the run's Export's held queue, in a run's detail only (#2234); nil while it flows, and in a list row.
+	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
 }
 
-// The four statuses the ledger's CHECK constraint allows (ExportRunStatus).
+// ExportPendingDelivery is a delivery of an Export on a Workflow entry that waits for its turn (#2233).
+type ExportPendingDelivery struct {
+	EventID    int64     `json:"eventId" yaml:"eventId"`
+	DocKey     string    `json:"docKey" yaml:"docKey"`
+	EntrySeq   int64     `json:"entrySeq" yaml:"entrySeq"`
+	ObservedAt time.Time `json:"observedAt" yaml:"observedAt"`
+	// Metric names the metric whose newest result a waiting delivery sends (#2242); it has no document.
+	Metric string `json:"metric,omitempty" yaml:"metric,omitempty"`
+}
+
+// The statuses the ledger's CHECK constraint allows (ExportRunStatus). Unchanged (#2242) ended without writing: a
+// metric's file had the same bytes as the last one delivered to the same address.
 const (
 	ExportRunQueued    = "Queued"
 	ExportRunRunning   = "Running"
 	ExportRunCompleted = "Completed"
+	ExportRunUnchanged = "Unchanged"
 	ExportRunFailed    = "Failed"
 )
 
@@ -94,29 +163,76 @@ func (c *Client) ExportManifest(name string) ([]byte, error) {
 		"application/yaml, application/json;q=0.9", nil)
 }
 
-// ExportRunStart asks the hub for a manual run and returns its id. The hub answers 202 once the
-// run is CLAIMED, not delivered: the returned id names a row the hub has accepted
-// (Queued or Running; read it back with ExportRunGet).
-func (c *Client) ExportRunStart(ctx context.Context, name string) (string, error) {
-	return c.exportStart(ctx, exportRunsPath(name))
+// ExportStarted is the hub's answer to a manual run: the run it claimed, or — for an Export of a metric (#2242) — the
+// delivery of the metric's current result it reserved, which the hub's drainer takes. Exactly one is set.
+type ExportStarted struct {
+	RunID      string `json:"runId,omitempty" yaml:"runId,omitempty"`
+	DeliveryID string `json:"deliveryId,omitempty" yaml:"deliveryId,omitempty"`
 }
 
-// ExportRunRetry starts a new attempt of a Failed run and returns the new run's id.
-func (c *Client) ExportRunRetry(ctx context.Context, name, runID string) (string, error) {
-	return c.exportStart(ctx, exportRunsPath(name)+"/"+url.PathEscape(runID)+"/retry")
-}
-
-func (c *Client) exportStart(ctx context.Context, path string) (string, error) {
-	var out struct {
-		RunID string `json:"runId" yaml:"runId"`
+// ExportRunStart asks the hub for a manual run. The hub answers 202 once the run is CLAIMED, not delivered: the run
+// id names a row the hub has accepted (Queued or Running; read it back with ExportRunGet), and a delivery id one it
+// reserved (follow it with ExportDelivery).
+func (c *Client) ExportRunStart(ctx context.Context, name string) (ExportStarted, error) {
+	var out ExportStarted
+	if err := c.doOnCtx(ctx, c.http, 0, "POST", exportRunsPath(name), nil, &out); err != nil {
+		return ExportStarted{}, err
 	}
+	if out.RunID == "" && out.DeliveryID == "" {
+		return ExportStarted{}, errors.New("the hub accepted the run but named no runId")
+	}
+	return out, nil
+}
+
+// ExportDeliveryState is a delivery of an Export of a metric (#2242): Pending while it waits, Taken by RunID, or
+// Closed — its result already handled at its address by RunID.
+type ExportDeliveryState struct {
+	ID     string `json:"id" yaml:"id"`
+	Status string `json:"status" yaml:"status"`
+	RunID  string `json:"runId,omitempty" yaml:"runId,omitempty"`
+}
+
+// ExportDelivery reads one delivery of an Export of a metric.
+func (c *Client) ExportDelivery(ctx context.Context, name, id string) (ExportDeliveryState, error) {
+	var out ExportDeliveryState
+	path := "/api/exports/" + url.PathEscape(name) + "/deliveries/" + url.PathEscape(id)
+	if err := c.doOnCtx(ctx, c.http, 0, "GET", path, nil, &out); err != nil {
+		return ExportDeliveryState{}, err
+	}
+	return out, nil
+}
+
+// ExportRetried is the hub's answer to a retry: the new run, or — for an entry run (#2233) — no run yet: the
+// delivery went back to the head of its Export's queue, and its next attempt will be a retry of RetryOf.
+type ExportRetried struct {
+	RunID   string `json:"runId" yaml:"runId"`
+	Status  string `json:"status" yaml:"status"`
+	RetryOf string `json:"retryOf" yaml:"retryOf"`
+	// DeliveryID is the delivery a metric run's retry reserved (#2242): follow it with ExportDelivery.
+	DeliveryID string `json:"deliveryId,omitempty" yaml:"deliveryId,omitempty"`
+}
+
+// ExportRunRetry starts a new attempt of a Failed run, or puts an entry run's delivery back in its queue.
+func (c *Client) ExportRunRetry(ctx context.Context, name, runID string) (ExportRetried, error) {
+	var out ExportRetried
+	path := exportRunsPath(name) + "/" + url.PathEscape(runID) + "/retry"
 	if err := c.doOnCtx(ctx, c.http, 0, "POST", path, nil, &out); err != nil {
-		return "", err
+		return ExportRetried{}, err
 	}
-	if out.RunID == "" {
-		return "", errors.New("the hub accepted the run but named no runId")
+	if out.RunID == "" && (out.Status != "Pending" || out.RetryOf == "") {
+		return ExportRetried{}, errors.New("the hub accepted the retry but named no runId")
 	}
-	return out.RunID, nil
+	return out, nil
+}
+
+// ExportPending lists the deliveries of an Export on a Workflow entry still waiting, in the order they will leave;
+// none for any other Export (#2233).
+func (c *Client) ExportPending(ctx context.Context, name string) ([]ExportPendingDelivery, error) {
+	var out []ExportPendingDelivery
+	if err := c.doOnCtx(ctx, c.http, 0, "GET", exportRunsPath(name)+"/pending", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ExportRuns lists an export's runs, newest first. The hub clamps limit to ExportRunsPageCap.
@@ -134,6 +250,21 @@ func (c *Client) ExportRunGet(ctx context.Context, name, runID string) (*ExportR
 	var out ExportRun
 	path := exportRunsPath(name) + "/" + url.PathEscape(runID)
 	if err := c.doOnCtx(ctx, c.http, 0, "GET", path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExportResumed is the hub's answer to lm export resume (#2234): what it released, and how many deliveries wait.
+type ExportResumed struct {
+	Resumed string `json:"resumed" yaml:"resumed"`
+	Waiting int    `json:"waiting" yaml:"waiting"`
+}
+
+// ExportResume releases an Export's paused or suspended queue; its oldest delivery leaves at once.
+func (c *Client) ExportResume(ctx context.Context, name string) (*ExportResumed, error) {
+	var out ExportResumed
+	if err := c.doOnCtx(ctx, c.http, 0, "POST", "/api/exports/"+url.PathEscape(name)+"/resume", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

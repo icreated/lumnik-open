@@ -7,6 +7,7 @@ import io.quarkus.mailer.Mail;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
@@ -120,7 +121,7 @@ class NotificationDeliveryDoorIT {
             .setParameter("r", rule).setParameter("e", event).getSingleResult()).longValue();
     }
 
-    private io.restassured.specification.RequestSpecification asTenant(int tenant) {
+    private RequestSpecification asTenant(int tenant) {
         return given().headers(TestIdentity.tenantAndUser(tenant));
     }
 

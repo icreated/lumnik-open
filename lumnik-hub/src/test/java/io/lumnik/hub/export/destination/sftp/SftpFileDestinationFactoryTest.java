@@ -1,12 +1,16 @@
 package io.lumnik.hub.export.destination.sftp;
 
+import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import org.junit.jupiter.api.Test;
 
+import java.net.ConnectException;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SftpFileDestinationFactoryTest {
@@ -27,7 +31,9 @@ class SftpFileDestinationFactoryTest {
         for (String field : new String[] {"host", "user", "path", "host_key_fingerprint"}) {
             assertThatThrownBy(() -> factory.build(cfgWithout(field)))
                 .isInstanceOf(FileDestinationException.class)
-                .hasMessage("SFTP destination: '" + field + "' is required");
+                .hasMessage("SFTP destination: '" + field + "' is required")
+                .extracting(e -> ((FileDestinationException) e).fault())
+                .isEqualTo(FileDestinationException.Fault.REFUSED);
         }
     }
 
@@ -38,5 +44,19 @@ class SftpFileDestinationFactoryTest {
         assertThatThrownBy(() -> new SftpFileDestinationFactory(null, TestOutbound.ADDRESSES).build(cfg))
             .isInstanceOf(FileDestinationException.class)
             .hasMessage("SFTP destination: 'path' is required");
+    }
+
+    /** #2258: the integrator reads the kind of failure, never a Java class. */
+    @Test
+    void an_unreachable_server_reads_the_kind_of_failure_never_a_class() {
+        RuntimeException down = new TransientFailureException("connect", new ConnectException("Connection refused"));
+        assertThat(SftpFileDestinationFactory.reason(down, "sftp.carrier.example:22", "lumnik"))
+            .isEqualTo("SFTP destination: sftp.carrier.example:22 is unreachable (connection failed)");
+    }
+
+    @Test
+    void a_refused_configuration_names_no_class() {
+        assertThat(SftpFileDestinationFactory.reason(new ConnectorException("no such folder"), "sftp.carrier.example:22", "lumnik"))
+            .isEqualTo("SFTP destination: sftp.carrier.example:22 refused the configuration");
     }
 }

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
@@ -63,7 +64,8 @@ class WorkflowApplyConflictIT {
         SQLException unique = new SQLException("duplicate key value violates unique constraint "
             + "\"uq_workflow_manifest_tenant_column\"", "23505");
         Mockito.doThrow(new RuntimeException("WorkflowManifestStore.upsert: " + unique.getMessage(), unique))
-            .when(store).upsert(Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.any());
+            .when(store).upsert(Mockito.any(Connection.class), Mockito.anyLong(), Mockito.any(), Mockito.anyString(),
+                Mockito.any());
 
         given().config(YamlBody.CONFIG).header("X-Tenant-ID", TENANT).header("X-User-ID", "1")
             .contentType("application/yaml").body(YAML)
@@ -78,7 +80,8 @@ class WorkflowApplyConflictIT {
     void any_other_store_failure_is_a_500_that_does_not_quote_its_message() {
         SQLException outage = new SQLException("permission denied for table t_secret_payroll", "42501");
         Mockito.doThrow(new RuntimeException("WorkflowManifestStore.upsert: " + outage.getMessage(), outage))
-            .when(store).upsert(Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.any());
+            .when(store).upsert(Mockito.any(Connection.class), Mockito.anyLong(), Mockito.any(), Mockito.anyString(),
+                Mockito.any());
 
         given().config(YamlBody.CONFIG).header("X-Tenant-ID", TENANT).header("X-User-ID", "1")
             .contentType("application/yaml").body(YAML)

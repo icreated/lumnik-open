@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.metric.MetricCoverage.Coverage;
 import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
@@ -20,7 +21,9 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -309,18 +312,46 @@ public class MetricMaterializer {
         List<String> tables = MetricWatermark.reads(c, due.tenant(), stored.get().entity()).orElseThrow().tables();
         Watermark watermark = MetricWatermark.read(c, due.tenant(), tables);
         Digest mutations = MetricMutations.read(c, due.tenant(), tables);
+        Coverage coverage = coverage(c, due, v, stored.get().entity());
         int version = stored.get().version();
-        long generation = write(c, answering, v, version, watermark, mutations, owed.get().run());
+        long generation = write(c, answering, v, version, watermark, mutations, coverage, owed.get().run());
         return new Build.Built(generation, answering, version, stored.get().entity());
     }
 
-    /** The generation ({@code current = false}), then its points in one {@code INSERT … SELECT}: the generation's id. */
+    /**
+     * An {@code over_time} metric's coverage (#2248): its sources' as walked, never older than the current generation's
+     * when the participants are the same ({@link MetricCoverage#floor}); null for a metric without over_time. Set for
+     * this transaction only ({@link OverTimeSql#SETTING}, bound), where its compute view reads it; the published view
+     * never does.
+     */
+    private static Coverage coverage(Connection c, Due due, MetricValidator.Validated v, String entity) {
+        if (!v.m().overTime().declared()) return null;
+        Coverage current = Jdbc.queryOne(c, "MetricMaterializer.build coverage", "SELECT coverage_as_of, "
+            + "coverage_fingerprint FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current "
+            + "AND coverage_fingerprint IS NOT NULL", ps -> {
+                ps.setLong(1, due.tenant());
+                ps.setString(2, due.metric());
+            }, rs -> new Coverage(Jdbc.instant(rs, 1), rs.getString(2))).orElse(null);
+        Coverage coverage = MetricCoverage.floor(MetricCoverage.walk(c, due.tenant(), entity), current);
+        Jdbc.queryOne(c, "MetricMaterializer.build coverage setting", "SELECT set_config(?, ?, true)", ps -> {
+            ps.setString(1, OverTimeSql.SETTING);
+            ps.setString(2, coverage.asOf() == null ? "" : coverage.asOf().toString());
+        }, rs -> true);
+        return coverage;
+    }
+
+    /**
+     * The generation ({@code current = false}), with the coverage it is cut at when it has one, then its points in one
+     * {@code INSERT … SELECT}: the generation's id.
+     */
     private long write(Connection c, Due due, MetricValidator.Validated v, int version, Watermark watermark,
-                       Digest mutations, UUID triggeringRun) throws Exception {
+                       Digest mutations, Coverage coverage, UUID triggeringRun) throws Exception {
+        Instant rebuildAt = coverage == null ? null : MetricCoverage.rebuildAt(coverage.asOf(),
+            v.m().overTime().entries().values().stream().map(OverTime.Entry::period).toList(), ZoneId.of(v.e().zone()));
         long generation = Jdbc.queryOne(c, "MetricMaterializer.build generation",
             "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, triggering_run_id, "
-            + "watermark, mutations, as_of, computed_at, points) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, now(), 0) "
-            + "RETURNING id",
+            + "watermark, mutations, as_of, computed_at, points, coverage_as_of, coverage_fingerprint, "
+            + "coverage_rebuild_at) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, now(), 0, ?, ?, ?) RETURNING id",
             ps -> {
                 ps.setLong(1, due.tenant());
                 ps.setString(2, due.metric());
@@ -330,6 +361,9 @@ public class MetricMaterializer {
                 ps.setString(6, watermark.json());
                 ps.setString(7, mutations.json());
                 ps.setTimestamp(8, watermark.asOf() == null ? null : Timestamp.from(watermark.asOf()));
+                ps.setTimestamp(9, coverage == null || coverage.asOf() == null ? null : Timestamp.from(coverage.asOf()));
+                ps.setString(10, coverage == null ? null : coverage.fingerprint());
+                ps.setTimestamp(11, rebuildAt == null ? null : Timestamp.from(rebuildAt));
             }, rs -> rs.getLong(1)).orElseThrow();
         hook(Stage.WATCHED, c);
         // one row past the cap is enough to know it is passed: no more is computed, none is loaded

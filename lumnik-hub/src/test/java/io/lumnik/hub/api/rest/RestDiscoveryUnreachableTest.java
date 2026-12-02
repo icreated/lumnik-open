@@ -27,13 +27,13 @@ class RestDiscoveryUnreachableTest {
     static Stream<Arguments> quotingExceptions() {
         return Stream.of(
             arguments(new ConnectException("Connection refused: " + SOURCE),
-                      "could not reach the source: connection failed (ConnectException)"),
+                      "could not reach the source: connection failed"),
             arguments(new HttpConnectTimeoutException("HTTP connect timed out https://api.example/p/%53ECRET?k%3Dv"),
-                      "could not reach the source: connect timeout (HttpConnectTimeoutException)"),
+                      "could not reach the source: connect timeout"),
             arguments(new HttpTimeoutException("request timed out: /p/SECRET?k=v"),
-                      "could not reach the source: timeout (HttpTimeoutException)"),
+                      "could not reach the source: timeout"),
             arguments(new IOException("api.example/p/SECRET?k=v", new UnknownHostException("user:pw@api.example")),
-                      "could not reach the source: host not resolved (IOException)"));
+                      "could not reach the source: host not resolved"));
     }
 
     @ParameterizedTest

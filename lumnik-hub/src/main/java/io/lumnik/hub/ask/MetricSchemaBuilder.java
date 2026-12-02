@@ -11,6 +11,7 @@ import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.ListedMetric;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.metric.OverTimeColumns;
 import io.lumnik.hub.metric.StoredCitation;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.quarkus.agroal.DataSource;
@@ -102,7 +103,8 @@ public class MetricSchemaBuilder {
     /**
      * One entry. {@code viewTypes} is the compiled view's columns in order (dimensions, grain, measures,
      * {@code _disputed}); the measures are those the citation names, listed first, then every across column (#2161)
-     * in citation order, kept apart from the measures (#2187), every other column a dimension.
+     * in citation order, kept apart from the measures (#2187), then every over_time column (#2248), listed with them:
+     * a value per group of the metric's own, read as it is; every other column a dimension.
      */
     static SchemaCard.Table entry(String name, String title, Map<String, String> viewTypes, String citationJson,
                                   EntityManifest entity) {
@@ -110,8 +112,9 @@ public class MetricSchemaBuilder {
         StoredCitation.Grain grain = citation.grain();
         Set<String> measureNames = new LinkedHashSet<>();
         for (StoredCitation.Measure measure : citation.measures()) measureNames.add(measure.column());
-        // An across column is listed after the measures: none is a dimension.
-        Set<String> acrossNames = citation.acrossColumns();
+        // An across or over_time column is listed after the measures: none is a dimension.
+        Set<String> acrossNames = new LinkedHashSet<>(citation.acrossColumns());
+        acrossNames.addAll(citation.overTimeColumns());
 
         List<SchemaCard.Column> dimensions = new ArrayList<>();
         viewTypes.forEach((column, type) -> {
@@ -136,6 +139,7 @@ public class MetricSchemaBuilder {
         }
         List<SchemaCard.Distribution> distributions = new ArrayList<>();
         for (StoredCitation.AcrossEntry across : citation.across()) acrossColumns(across, viewTypes, columns, distributions);
+        for (StoredCitation.OverTimeEntry series : citation.overTime()) overTimeColumns(series, viewTypes, columns);
         StringBuilder text = new StringBuilder();
         if (Text.present(citation.description())) text.append(citation.description());
         text.append(" — declared metric, already aggregated, one row");
@@ -144,6 +148,23 @@ public class MetricSchemaBuilder {
         return new SchemaCard.Table(cardTableName(name), Text.present(title) ? title : name, columns,
             text.toString().strip(), List.of(), Boolean.FALSE.equals(citation.grouped()), List.copyOf(measureNames),
             distributions, List.copyOf(acrossNames));
+    }
+
+    /**
+     * One over_time entry's columns, appended to {@code columns}: the first reads the entry's rule then its meaning,
+     * the others their meaning, a column in the measure's unit that unit last. A preset's class (#2249) is text, its
+     * labels the values it allows. The rule, never the coverage instant: that is each row's.
+     */
+    private static void overTimeColumns(StoredCitation.OverTimeEntry series, Map<String, String> viewTypes,
+                                        List<SchemaCard.Column> columns) {
+        for (int i = 0; i < series.columns().size(); i++) {
+            StoredCitation.SeriesColumn c = series.columns().get(i);
+            boolean isClass = c.role() == OverTimeColumns.Role.CLASS;
+            String words = StoredCitation.CitedColumn.words(i == 0 ? series.definition() : null, c.meaning());
+            if (words != null && Text.present(c.unit())) words += " (" + c.unit() + ")";
+            columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(), isClass ? "text" : "numeric"),
+                c.column(), words, null, isClass ? series.labels() : List.of()));
+        }
     }
 
     /**

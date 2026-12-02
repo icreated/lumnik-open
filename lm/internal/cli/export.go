@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"time"
@@ -27,7 +29,7 @@ func newExportCmd() *cobra.Command {
 		Short: "Manage kind:Export manifests and their managed runs",
 	}
 	cmd.AddCommand(newExportApplyCmd(), newExportListCmd(), newExportGetCmd(),
-		newExportRunCmd(), newExportRetryCmd(), newExportRunsCmd(), newExportStatusCmd())
+		newExportRunCmd(), newExportRetryCmd(), newExportRunsCmd(), newExportStatusCmd(), newExportResumeCmd())
 	return cmd
 }
 
@@ -52,8 +54,25 @@ func newExportApplyCmd() *cobra.Command {
 			if format := outputFormat(cmd); format != "table" {
 				return output.PrintObject(cmd.OutOrStdout(), format, applied)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → entity %s, scope %s\n",
-				applied.Name, applied.Entity, applied.Scope)
+			if applied.Metric != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → metric %s, scope %s\n",
+					applied.Name, applied.Metric, applied.Scope)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → entity %s, scope %s\n",
+					applied.Name, applied.Entity, applied.Scope)
+			}
+			// An Export on a Workflow entry: the deliveries still waiting take this definition (#2233).
+			if w := applied.Waiting; w != nil && *w > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "%d waiting %s will use this definition.\n", *w, deliveries(*w))
+			}
+			if f := applied.Failing; f != nil && *f > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "%d waiting %s reserved under the old subscription will fail.\n",
+					*f, deliveries(*f))
+			}
+			// The apply released a held queue (#2234): its head leaves now, under this definition.
+			if applied.Resumed != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "The queue was %s: it resumes with this definition.\n", applied.Resumed)
+			}
 			return nil
 		},
 	}
@@ -77,9 +96,19 @@ func newExportListCmd() *cobra.Command {
 				return err
 			}
 			return output.Print(cmd.OutOrStdout(), outputFormat(cmd),
-				[]string{"NAME", "ENTITY", "SCOPE", "DESTINATION", "SCHEDULE"}, exports,
+				[]string{"NAME", "SOURCE", "SCOPE", "DESTINATION", "ON", "STATE"}, exports,
 				func(e client.ExportSummary) []string {
-					return []string{e.Name, e.Entity, e.Scope, e.DestinationKind, e.Schedule}
+					on, state := e.Schedule, ""
+					if e.On != "" {
+						on = e.On
+					}
+					switch {
+					case e.Queue != nil:
+						state = queueState(e.Name, e.Queue)
+					case e.Waiting != "":
+						state = "waiting: " + e.Waiting
+					}
+					return []string{e.Name, e.Source(), e.Scope, e.DestinationKind, on, state}
 				})
 		},
 	}
@@ -158,12 +187,12 @@ func newExportRunCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			return startExportRun(cmd, name, w, func(ctx context.Context, c *client.Client) (string, error) {
+			return startExportRun(cmd, name, w, func(ctx context.Context, c *client.Client) (client.ExportStarted, error) {
 				return c.ExportRunStart(ctx, name)
-			})
+			}, nil)
 		},
 	}
-	w.register(cmd, "the hub records the run Completed or Failed (exit 1 if it failed)")
+	w.register(cmd, "the hub records the run Completed, Unchanged or Failed (exit 1 if it failed)")
 	return cmd
 }
 
@@ -175,23 +204,31 @@ func newExportRetryCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			return startExportRun(cmd, name, w, func(ctx context.Context, c *client.Client) (string, error) {
+			var after string // an entry run's delivery: the run its next attempt will retry
+			return startExportRun(cmd, name, w, func(ctx context.Context, c *client.Client) (client.ExportStarted, error) {
 				id, err := resolveExportRunID(ctx, c, name, args[1])
 				if err != nil {
-					return "", err
+					return client.ExportStarted{}, err
 				}
-				return c.ExportRunRetry(ctx, name, id)
+				r, err := c.ExportRunRetry(ctx, name, id)
+				after = r.RetryOf
+				return client.ExportStarted{RunID: r.RunID, DeliveryID: r.DeliveryID}, err
+			}, func(ctx context.Context, c *client.Client) error {
+				return followDelivery(cmd, ctx, c, name, after, w)
 			})
 		},
 	}
-	w.register(cmd, "the hub records the run Completed or Failed (exit 1 if it failed)")
+	w.register(cmd, "the hub records the run Completed, Unchanged or Failed (exit 1 if it failed)")
 	return cmd
 }
 
 // startExportRun is the body `run` and `retry` share: start, report what the hub said, and with
-// --wait follow the ledger to a terminal status.
+// --wait follow the ledger to a terminal status. A start that names no run put a delivery of an Export on a
+// Workflow entry back in its queue (#2233): delivery follows it. One that names a delivery reserved a metric's current
+// result (#2242): followMetricDelivery follows it to the run that takes it.
 func startExportRun(cmd *cobra.Command, name string, w waitFlags,
-	start func(context.Context, *client.Client) (string, error)) error {
+	start func(context.Context, *client.Client) (client.ExportStarted, error),
+	delivery func(context.Context, *client.Client) error) error {
 	c, err := ClientFromCmd(cmd)
 	if err != nil {
 		return err
@@ -199,7 +236,8 @@ func startExportRun(cmd *cobra.Command, name string, w waitFlags,
 	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 
-	runID, err := start(ctx, c)
+	started, err := start(ctx, c)
+	runID := started.RunID
 	if err != nil {
 		if ctx.Err() != nil {
 			// The request may have reached the hub before the interrupt: say neither yes nor no.
@@ -212,6 +250,12 @@ func startExportRun(cmd *cobra.Command, name string, w waitFlags,
 			return fmt.Errorf("%w — see: lm export runs %s", err, name)
 		}
 		return err
+	}
+	if started.DeliveryID != "" {
+		return followMetricDelivery(cmd, ctx, c, name, started.DeliveryID, w)
+	}
+	if runID == "" && delivery != nil {
+		return delivery(ctx, c)
 	}
 
 	if !w.wait {
@@ -226,6 +270,11 @@ func startExportRun(cmd *cobra.Command, name string, w waitFlags,
 	}
 
 	fmt.Fprintf(cmd.ErrOrStderr(), "• export run %s accepted — waiting for the hub to record its outcome\n", runID)
+	return followRun(cmd, ctx, c, name, runID, w)
+}
+
+// followRun waits for a run's outcome and prints it; a Failed run is the command's error.
+func followRun(cmd *cobra.Command, ctx context.Context, c *client.Client, name, runID string, w waitFlags) error {
 	run, err := waitForExportRun(ctx, c, name, runID, w)
 	if err != nil {
 		return err
@@ -279,6 +328,108 @@ func waitForExportRun(ctx context.Context, c *client.Client, name, runID string,
 	}
 }
 
+// followDelivery reports a retried entry run (#2233): its delivery went back to the head of the Export's queue, and
+// the drainer — not lm — starts its next attempt, a retry of after. With --wait it waits for that attempt, then
+// follows it to its outcome.
+func followDelivery(cmd *cobra.Command, ctx context.Context, c *client.Client, name, after string, w waitFlags) error {
+	if !w.wait {
+		if format := outputFormat(cmd); format != "table" {
+			return output.PrintObject(cmd.OutOrStdout(), format, map[string]string{"retryOf": after, "status": "Pending"})
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "delivery of run %s waiting\n", shortID(after))
+		fmt.Fprintf(cmd.ErrOrStderr(), "• the delivery goes next in its queue — follow it with: lm export runs %s\n", name)
+		return nil
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "• the delivery goes next in its queue — waiting for its next attempt\n")
+	waitCtx, cancel, interval := w.deadline(ctx)
+	defer cancel()
+	stopped := fmt.Errorf("stopped waiting — the delivery stays in its queue on the hub; see: lm export runs %s", name)
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		runs, err := c.ExportRuns(waitCtx, name, 20)
+		if waitCtx.Err() != nil {
+			return stopped
+		}
+		if err != nil {
+			return fmt.Errorf("lost track of the delivery: %w — see: lm export runs %s", err, name)
+		}
+		for _, r := range runs {
+			if r.RetryOf == after {
+				// --timeout bounds the whole wait: the run gets what the delivery's turn left of it
+				rest := w
+				if deadline, ok := waitCtx.Deadline(); ok {
+					if rest.timeout = time.Until(deadline); rest.timeout <= 0 {
+						return stopped
+					}
+				}
+				return followRun(cmd, ctx, c, name, r.ID, rest)
+			}
+		}
+		timer.Reset(interval)
+		select {
+		case <-waitCtx.Done():
+			return stopped
+		case <-timer.C:
+		}
+	}
+}
+
+// followMetricDelivery reports a delivery of a metric's current result (#2242): the hub's drainer — not lm — takes it.
+// With --wait it follows the delivery to the run that took it, then that run to its outcome; a Closed delivery names
+// the run that had already handled its result at its address, which it prints.
+func followMetricDelivery(cmd *cobra.Command, ctx context.Context, c *client.Client, name, id string, w waitFlags) error {
+	if !w.wait {
+		if format := outputFormat(cmd); format != "table" {
+			return output.PrintObject(cmd.OutOrStdout(), format, map[string]string{"deliveryId": id, "status": "Pending"})
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "delivery %s of export %s waiting\n", shortID(id), name)
+		fmt.Fprintf(cmd.ErrOrStderr(), "• the hub sends the metric's current result — follow it with: lm export runs %s\n", name)
+		return nil
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "• delivery %s accepted — waiting for the run that takes it\n", shortID(id))
+	waitCtx, cancel, interval := w.deadline(ctx)
+	defer cancel()
+	stopped := fmt.Errorf("stopped waiting — the delivery stays on the hub; see: lm export runs %s", name)
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		d, err := c.ExportDelivery(waitCtx, name, id)
+		if waitCtx.Err() != nil {
+			return stopped
+		}
+		if err != nil {
+			return fmt.Errorf("lost track of delivery %s: %w — see: lm export runs %s", shortID(id), err, name)
+		}
+		if d.RunID != "" {
+			if d.Status == "Closed" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "• its result was already handled at this address, by run %s\n",
+					shortID(d.RunID))
+			}
+			rest := w
+			if deadline, ok := waitCtx.Deadline(); ok {
+				if rest.timeout = time.Until(deadline); rest.timeout <= 0 {
+					return stopped
+				}
+			}
+			return followRun(cmd, ctx, c, name, d.RunID, rest)
+		}
+		timer.Reset(interval)
+		select {
+		case <-waitCtx.Done():
+			return stopped
+		case <-timer.C:
+		}
+	}
+}
+
+func deliveries(n int) string {
+	if n == 1 {
+		return "delivery"
+	}
+	return "deliveries"
+}
+
 func exportRunFailure(run *client.ExportRun) error {
 	if run.FailureCode == "" {
 		return fmt.Errorf("export run %s failed", run.ID)
@@ -302,21 +453,77 @@ func newExportRunsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printPage(cmd, exportRunHeaders, runs, exportRunRow)
+			rows := runs
+			if outputFormat(cmd) == "table" {
+				// the deliveries of an Export on a Workflow entry still waiting leave first, so they come first (#2233)
+				pending, err := c.ExportPending(ctx, args[0])
+				// a hub before #2233 has no such door: its {id} door refuses "pending" (400), or nothing answers (404)
+				var api *client.APIError
+				if err != nil && !(errors.As(err, &api) &&
+					(api.Status == http.StatusNotFound || api.Status == http.StatusBadRequest)) {
+					return err
+				}
+				rows = append(pendingRows(pending), runs...)
+			}
+			if err := output.Print(cmd.OutOrStdout(), outputFormat(cmd), exportRunHeaders, rows, exportRunRow); err != nil {
+				return err
+			}
+			noteLimit(cmd, len(runs)) // the runs page, the waiting deliveries aside
+			return nil
 		},
 	}
 	addPageLimitFlag(cmd, 20, client.ExportRunsPageCap, "max runs to list")
 	return cmd
 }
 
-var exportRunHeaders = []string{"ID", "STATUS", "TRIGGER", "ATTEMPT", "ROWS", "BYTES", "STARTED", "ENDED", "FAILURE"}
+var exportRunHeaders = []string{"ID", "STATUS", "TRIGGER", "DOCUMENT", "ATTEMPT", "ROWS", "BYTES", "STARTED", "ENDED",
+	"FAILURE"}
+
+// pendingRows shows each waiting delivery as a row of the runs table: no run yet, status Pending.
+func pendingRows(pending []client.ExportPendingDelivery) []client.ExportRun {
+	rows := make([]client.ExportRun, 0, len(pending))
+	for _, d := range pending {
+		if d.Metric != "" { // a metric's delivery: its newest result, no document (#2242)
+			rows = append(rows, client.ExportRun{Status: "Pending", Trigger: "metric", Metric: d.Metric})
+			continue
+		}
+		seq, event := d.EntrySeq, d.EventID
+		rows = append(rows, client.ExportRun{Status: "Pending", Trigger: "entry", DocKey: d.DocKey, EntrySeq: &seq,
+			EventID: &event})
+	}
+	return rows
+}
+
+// exportDocument is an entry run's document — its key as the ERP wrote it, then its entry_seq — and "" for any other
+// run. The table shows a cell's line breaks escaped (output.Cell), the terminal any other control character.
+func exportDocument(r client.ExportRun) string {
+	if r.Generation != nil { // a metric run: the result it read (#2242)
+		return fmt.Sprintf("#%d", *r.Generation)
+	}
+	if r.DocKey == "" || r.EntrySeq == nil {
+		return r.DocKey
+	}
+	return fmt.Sprintf("%s #%d", r.DocKey, *r.EntrySeq)
+}
 
 func exportRunRow(r client.ExportRun) []string {
-	return []string{
-		shortID(r.ID), r.Status, r.Trigger, strconv.Itoa(r.Attempt),
-		optInt(r.RowCount), optInt(r.ByteCount),
-		output.HumanTime(r.StartedAt), output.HumanTime(r.EndedAt), r.FailureCode,
+	id, attempt := shortID(r.ID), strconv.Itoa(r.Attempt)
+	if id == "" { // a waiting delivery: no run, no attempt yet
+		id, attempt = "-", ""
 	}
+	return []string{
+		id, r.Status, r.Trigger, exportDocument(r), attempt,
+		optInt(r.RowCount), optInt(r.ByteCount),
+		output.HumanTime(r.StartedAt), output.HumanTime(r.EndedAt), exportOutcome(r),
+	}
+}
+
+// exportOutcome is a run's last cell: why it failed, or — Unchanged (#2242) — the file whose bytes it matched.
+func exportOutcome(r client.ExportRun) string {
+	if r.Status == client.ExportRunUnchanged && r.SameAsLocation != "" {
+		return "same bytes as " + r.SameAsLocation
+	}
+	return r.FailureCode
 }
 
 func newExportStatusCmd() *cobra.Command {
@@ -332,7 +539,7 @@ func newExportStatusCmd() *cobra.Command {
 			ctx, stop := interruptible(cmd.Context())
 			defer stop()
 			name := args[0]
-			var run *client.ExportRun
+			var id string
 			if len(args) == 1 {
 				runs, err := c.ExportRuns(ctx, name, 1)
 				if err != nil {
@@ -341,21 +548,26 @@ func newExportStatusCmd() *cobra.Command {
 				if len(runs) == 0 {
 					return fmt.Errorf("export %q has no runs yet — start one with: lm export run %s", name, name)
 				}
-				run = &runs[0]
-			} else {
-				var err error
-				if run, err = findExportRun(ctx, c, name, args[1]); err != nil {
-					return err
-				}
+				id = runs[0].ID
+			} else if id, err = resolveExportRunID(ctx, c, name, args[1]); err != nil {
+				return err
+			}
+			// The hub's detail, never a list row: it carries the Export's held queue (#2234), in every format.
+			run, err := c.ExportRunGet(ctx, name, id)
+			if err != nil {
+				return err
 			}
 			if err := printExportRun(cmd, run); err != nil {
 				return err
 			}
 			// Inspecting a failed run succeeded, so the exit stays 0; the reason goes to stderr,
-			// the same contract as `lm run get`.
+			// the same contract as `lm run get`. A held queue refuses a retry: resume is the gesture.
 			if run.Status == client.ExportRunFailed && outputFormat(cmd) == "table" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "✖ %v — retry with: lm export retry %s %s\n",
-					exportRunFailure(run), name, shortID(run.ID))
+				next := fmt.Sprintf("retry with: lm export retry %s %s", name, shortID(run.ID))
+				if run.Queue != nil {
+					next = fmt.Sprintf("its queue is %s: lm export resume %s", run.Queue.State, name)
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "✖ %v — %s\n", exportRunFailure(run), next)
 			}
 			return nil
 		},
@@ -377,10 +589,14 @@ func printExportRun(cmd *cobra.Command, run *client.ExportRun) error {
 	line("Run", run.ID)
 	line("Export", run.Export)
 	line("Entity", run.Entity)
+	line("Metric", run.Metric)
 	line("Scope", run.Scope)
 	line("Destination", run.DestinationKind)
 	line("Status", run.Status)
 	line("Trigger", run.Trigger)
+	if run.Generation == nil { // a metric run's result is its Generation, below (#2242)
+		line("Document", exportDocument(*run))
+	}
 	line("Attempt", strconv.Itoa(run.Attempt))
 	line("Retry of", run.RetryOf)
 	line("Occurrence", output.HumanTimeSeconds(run.Occurrence))
@@ -390,12 +606,64 @@ func printExportRun(cmd *cobra.Command, run *client.ExportRun) error {
 	line("Bytes", optInt(run.ByteCount))
 	line("SHA-256", run.Sha256)
 	line("Location", run.Location)
+	if run.Generation != nil {
+		line("Generation", strconv.FormatInt(*run.Generation, 10))
+	}
+	line("Same as", run.SameAsLocation)
 	line("Version", run.VersionID)
 	line("ETag", run.ETag)
 	line("Failure", run.FailureCode)
 	line("Reason", run.FailureReason)
+	if q := run.Queue; q != nil { // the Export's held queue (#2234)
+		line("Queue", q.State+" since "+output.HumanTimeSeconds(&q.Since))
+		if q.RunID != run.ID { // the run that held the queue already gives its reason above
+			line("Cause", q.Cause)
+		}
+		line("Waiting", fmt.Sprintf("%d %s", q.Waiting, deliveries(q.Waiting)))
+		line("Next attempt", output.HumanTimeSeconds(q.NextAttemptAt))
+		line("Resume", "lm export resume "+run.Export)
+	}
 	p.flush(cmd.OutOrStdout())
 	return nil
+}
+
+// queueState is a held queue in one cell (#2234): its state, how many deliveries wait, and when it tries again —
+// or the gesture that releases it. The cause is a sentence: lm export status and -o yaml carry it.
+func queueState(name string, q *client.ExportQueue) string {
+	if q.NextAttemptAt != nil {
+		return fmt.Sprintf("%s: %d waiting, next attempt %s", q.State, q.Waiting, output.HumanTime(q.NextAttemptAt))
+	}
+	return fmt.Sprintf("%s: %d waiting — lm export resume %s", q.State, q.Waiting, name)
+}
+
+func newExportResumeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "resume NAME",
+		Short: "Resume a paused or suspended export: its waiting deliveries leave, the oldest first",
+		Long: "An export that delivers on its own (on a Workflow entry, or on each publication of a metric) pauses\n" +
+			"while its destination cannot be reached, and is suspended while the destination refuses its\n" +
+			"configuration (a host key, credentials, a directory). Fix the cause\n" +
+			"(lm secret set, or apply the export again), then resume: the oldest waiting delivery leaves now.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			resumed, err := c.ExportResume(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if format := outputFormat(cmd); format != "table" {
+				return output.PrintObject(cmd.OutOrStdout(), format, resumed)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "export %s resumes: %d %s waiting, the oldest goes now.\n",
+				args[0], resumed.Waiting, deliveries(resumed.Waiting))
+			return nil
+		},
+	}
 }
 
 // resolveExportRunID turns an abbreviated run id (what `lm export runs` shows) back into the full

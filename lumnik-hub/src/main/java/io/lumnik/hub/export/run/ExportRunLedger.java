@@ -1,6 +1,8 @@
 package io.lumnik.hub.export.run;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.SnapshotStats;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -10,6 +12,7 @@ import jakarta.transaction.Transactional;
 import org.hibernate.Session;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -39,17 +42,36 @@ public class ExportRunLedger {
     private static final String QUEUED = ExportRunStatus.QUEUED.sqlValue();
     private static final String RUNNING = ExportRunStatus.RUNNING.sqlValue();
     private static final String COMPLETED = ExportRunStatus.COMPLETED.sqlValue();
+    private static final String UNCHANGED = ExportRunStatus.UNCHANGED.sqlValue();
 
     private static final String COLUMNS =
         "id, export_name, scope, entity_name, destination_kind, trigger, triggered_by, occurrence, "
       + "attempt, retry_of, status, started_at, ended_at, row_count, byte_count, sha256, location, "
-      + "version_id, etag, failure_code, failure_reason";
+      + "version_id, etag, failure_code, failure_reason, event_id, doc_key, entry_seq, metric, generation, "
+      + "same_as_run_id, (SELECT s.location FROM connector.export_run s WHERE s.id = export_run.same_as_run_id)";
 
-    /** Everything a run freezes at claim time. {@code occurrence} is non-null iff SCHEDULE. */
+    /** Everything a run freezes at claim time; {@code cause} carries what its trigger needs. */
     public record NewRun(long tenantId, UUID exportId, String exportName, String scope,
                          String entityName, String destinationKind, String manifestSha256,
-                         ExportTrigger trigger, Long triggeredBy, Instant occurrence,
-                         Instant artifactTime, int attempt, UUID retryOf) {}
+                         RunCause cause, Long triggeredBy, Instant artifactTime, int attempt, UUID retryOf,
+                         String destinationSha256) {
+
+        /** The shape before {@link RunCause} (#2233): {@code occurrence} non-null iff SCHEDULE. */
+        public NewRun(long tenantId, UUID exportId, String exportName, String scope, String entityName,
+                      String destinationKind, String manifestSha256, ExportTrigger trigger, Long triggeredBy,
+                      Instant occurrence, Instant artifactTime, int attempt, UUID retryOf) {
+            this(tenantId, exportId, exportName, scope, entityName, destinationKind, manifestSha256,
+                RunCause.of(trigger, occurrence), triggeredBy, artifactTime, attempt, retryOf, null);
+        }
+
+        public ExportTrigger trigger() {
+            return cause.trigger();
+        }
+
+        public Instant occurrence() {
+            return RunCause.occurrenceOf(cause);
+        }
+    }
 
     /** The outcome of {@link #claim}: only {@link Claimed} means this caller now owns a run. */
     public sealed interface Claim permits Claimed, AlreadyRunning, OccurrenceTaken {}
@@ -82,47 +104,44 @@ public class ExportRunLedger {
 
     @Transactional(Transactional.TxType.MANDATORY)
     public Claim claim(NewRun run, boolean queued) {
+        return session().doReturningWork(conn -> claim(conn, run, queued));
+    }
+
+    /** {@link #claim(NewRun, boolean)} on a connection the caller holds, in its transaction. */
+    public static Claim claim(Connection conn, NewRun run, boolean queued) {
         String name = run.exportName().toLowerCase(Locale.ROOT);
-        return session().doReturningWork(conn -> Jdbc.<Claim>queryOne(conn, "ExportRunLedger.claim",
+        Subject subject = Subject.of(run.cause());
+        // What "already delivered" means is the cause's: its cron slot, or its event (#2233). A NULL never matches.
+        return Jdbc.<Claim>queryOne(conn, "ExportRunLedger.claim",
                 "INSERT INTO connector.export_run (tenant_id, export_id, export_name, scope, "
               + "entity_name, destination_kind, manifest_sha256, trigger, triggered_by, "
-              + "occurrence, artifact_time, attempt, retry_of, root_run_id, status, started_at, queued_at) "
+              + "occurrence, artifact_time, attempt, retry_of, root_run_id, status, started_at, queued_at, "
+              + "event_id, doc_key, entry_seq, metric, destination_sha256) "
               + "SELECT ?::bigint, ?::uuid, ?, ?, ?, ?, ?, ?, ?::bigint, ?::timestamptz, "
               + "?::timestamptz, ?::int, ?::uuid, "
               + "(SELECT COALESCE(o.root_run_id, o.id) FROM connector.export_run o "
               + " WHERE o.tenant_id = ? AND o.id = ?::uuid), ?, "
               + "CASE WHEN ?::boolean THEN NULL ELSE now() END, "
-              + "CASE WHEN ?::boolean THEN now() ELSE NULL END "
+              + "CASE WHEN ?::boolean THEN now() ELSE NULL END, ?::bigint, ?, ?::bigint, ?, ? "
               + "WHERE NOT EXISTS (SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
-              + "AND export_name = ? AND occurrence = ?::timestamptz AND status = ?) "
+              + "AND export_name = ? AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?) "
               + "ON CONFLICT DO NOTHING RETURNING id",
                 ps -> {
-                    ps.setLong(1, run.tenantId());
-                    ps.setObject(2, run.exportId());
-                    ps.setString(3, name);
-                    ps.setString(4, run.scope());
-                    ps.setString(5, run.entityName());
-                    ps.setString(6, run.destinationKind());
-                    ps.setString(7, run.manifestSha256());
-                    ps.setString(8, run.trigger().sqlValue());
-                    if (run.triggeredBy() == null) ps.setNull(9, Types.BIGINT);
-                    else ps.setLong(9, run.triggeredBy());
-                    ps.setObject(10, utc(run.occurrence()));
-                    ps.setObject(11, utc(run.artifactTime()));
-                    ps.setInt(12, run.attempt());
-                    ps.setObject(13, run.retryOf());
-                    ps.setLong(14, run.tenantId());
-                    ps.setObject(15, run.retryOf());
+                    bindRun(ps, run, subject);
                     ps.setString(16, queued ? QUEUED : RUNNING);
                     ps.setBoolean(17, queued);
                     ps.setBoolean(18, queued);
-                    ps.setLong(19, run.tenantId());
-                    ps.setString(20, name);
-                    ps.setObject(21, utc(run.occurrence()));
-                    ps.setString(22, COMPLETED);
+                    bindSubject(ps, 19, subject);
+                    ps.setString(22, subject.metric());
+                    ps.setString(23, run.destinationSha256());
+                    ps.setLong(24, run.tenantId());
+                    ps.setString(25, name);
+                    ps.setObject(26, utc(subject.occurrence()));
+                    ps.setObject(27, subject.eventId());
+                    ps.setString(28, COMPLETED);
                 },
                 rs -> new Claimed(rs.getObject(1, UUID.class)))
-            .orElseGet(() -> refusal(conn, run.tenantId(), name, run.occurrence())));
+            .orElseGet(() -> refusal(conn, run.tenantId(), name, subject.occurrence(), subject.eventId()));
     }
 
     /**
@@ -133,37 +152,214 @@ public class ExportRunLedger {
      * with no occurrence (manual, or a manual retry) has no slot to lose, so it stays
      * {@code AlreadyRunning}, unnamed, and never reads as "already delivered".
      */
-    private static Claim refusal(Connection conn, long tenantId, String name, Instant occurrence) {
+    private static Claim refusal(Connection conn, long tenantId, String name, Instant occurrence, Long eventId) {
         return Jdbc.<Claim>queryOne(conn, "ExportRunLedger.refusal",
                 "SELECT EXISTS (SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
-              + "  AND export_name = ? AND occurrence = ?::timestamptz AND status = ?), "
+              + "  AND export_name = ? AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?), "
               + "(SELECT id FROM connector.export_run WHERE tenant_id = ? AND export_name = ? "
               + "  AND status IN (?, ?))",
                 ps -> {
                     ps.setLong(1, tenantId);
                     ps.setString(2, name);
                     ps.setObject(3, utc(occurrence));
-                    ps.setString(4, COMPLETED);
-                    ps.setLong(5, tenantId);
-                    ps.setString(6, name);
-                    ps.setString(7, QUEUED);
-                    ps.setString(8, RUNNING);
+                    ps.setObject(4, eventId);
+                    ps.setString(5, COMPLETED);
+                    ps.setLong(6, tenantId);
+                    ps.setString(7, name);
+                    ps.setString(8, QUEUED);
+                    ps.setString(9, RUNNING);
                 },
                 rs -> {
                     UUID running = rs.getObject(2, UUID.class);
                     if (rs.getBoolean(1)) return new OccurrenceTaken();
-                    if (running == null && occurrence != null) return new OccurrenceTaken();
+                    if (running == null && (occurrence != null || eventId != null)) return new OccurrenceTaken();
                     return new AlreadyRunning(running);
                 }).orElseThrow();
     }
 
-    /** Record the delivery receipt. False when the row is no longer Running (reaped or failed). */
+    /**
+     * A run that failed before it started (#2233): a delivery whose subscription no longer holds, at its reservation or
+     * when it is taken. Every failed delivery is a {@code Failed} run, so {@code lm export retry} covers it. Its span is
+     * zero ({@code started_at = ended_at}), as a queued run that never starts ends: the V68 CHECK gives every row past
+     * {@code Queued} a start. {@code reason} is a sentence the caller built, never a third party's.
+     */
+    public static UUID insertFailed(Connection conn, NewRun run, ExportFailureCode code, String reason) {
+        Subject subject = Subject.of(run.cause());
+        return Jdbc.queryOne(conn, "ExportRunLedger.insertFailed",
+                "INSERT INTO connector.export_run (tenant_id, export_id, export_name, scope, entity_name, "
+              + "destination_kind, manifest_sha256, trigger, triggered_by, occurrence, artifact_time, attempt, "
+              + "retry_of, root_run_id, status, started_at, ended_at, failure_code, failure_reason, event_id, doc_key, "
+              + "entry_seq, metric, destination_sha256) SELECT ?::bigint, ?::uuid, ?, ?, ?, ?, ?, ?, ?::bigint, "
+              + "?::timestamptz, ?::timestamptz, ?::int, ?::uuid, (SELECT COALESCE(o.root_run_id, o.id) "
+              + "FROM connector.export_run o WHERE o.tenant_id = ? AND o.id = ?::uuid), ?, now(), now(), ?, ?, "
+              + "?::bigint, ?, ?::bigint, ?, ? "
+              + "RETURNING id",
+                ps -> {
+                    bindRun(ps, run, subject);
+                    ps.setString(16, ExportRunStatus.FAILED.sqlValue());
+                    ps.setString(17, code.sqlValue());
+                    ps.setString(18, reason);
+                    bindSubject(ps, 19, subject);
+                    ps.setString(22, subject.metric());
+                    ps.setString(23, run.destinationSha256());
+                },
+                rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    }
+
+    /**
+     * What a run's cause writes in its own columns — its cron slot, or its fact and document (#2233) — in one place:
+     * a new cause is one more case the compiler asks for here, with its own "already delivered" column.
+     */
+    private record Subject(Instant occurrence, Long eventId, String docKey, Long entrySeq, String metric) {
+        static Subject of(RunCause cause) {
+            return switch (cause) {
+                case RunCause.Manual m -> new Subject(null, null, null, null, null);
+                case RunCause.Scheduled s -> new Subject(s.occurrence(), null, null, null, null);
+                case RunCause.Entered e -> new Subject(null, e.eventId(), e.docKey(), e.entrySeq(), null);
+                // a metric run names its result when it reads it, never at its claim (#2242)
+                case RunCause.Published p -> new Subject(null, null, null, null, p.metric());
+            };
+        }
+    }
+
+    /** The first fifteen parameters both inserts share: the run's identity, definition, cause and lineage. */
+    private static void bindRun(PreparedStatement ps, NewRun run, Subject subject) throws SQLException {
+        ps.setLong(1, run.tenantId());
+        ps.setObject(2, run.exportId());
+        ps.setString(3, run.exportName().toLowerCase(Locale.ROOT));
+        ps.setString(4, run.scope());
+        ps.setString(5, run.entityName());
+        ps.setString(6, run.destinationKind());
+        ps.setString(7, run.manifestSha256());
+        ps.setString(8, run.trigger().sqlValue());
+        if (run.triggeredBy() == null) ps.setNull(9, Types.BIGINT);
+        else ps.setLong(9, run.triggeredBy());
+        ps.setObject(10, utc(subject.occurrence()));
+        ps.setObject(11, utc(run.artifactTime()));
+        ps.setInt(12, run.attempt());
+        ps.setObject(13, run.retryOf());
+        ps.setLong(14, run.tenantId());
+        ps.setObject(15, run.retryOf());
+    }
+
+    /** {@code event_id, doc_key, entry_seq} from {@code first}. */
+    private static void bindSubject(PreparedStatement ps, int first, Subject subject) throws SQLException {
+        ps.setObject(first, subject.eventId());
+        ps.setString(first + 1, subject.docKey());
+        ps.setObject(first + 2, subject.entrySeq());
+    }
+
+    /** Whether {@code export} has a run {@code Queued} or {@code Running} (#2242: a metric retry waits for it to end). */
+    public static boolean inFlight(Connection c, long tenant, String export) {
+        return Jdbc.exists(c, "ExportRunLedger.inFlight", "SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
+                + "AND export_name = ? AND status IN (?, ?)",
+            ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, export.toLowerCase(Locale.ROOT));
+                ps.setString(3, QUEUED);
+                ps.setString(4, RUNNING);
+            });
+    }
+
+    /** A delivery as {@code GET …/deliveries/{id}} shows it (#2242): its state, and the run that took or closed it. */
+    public record DeliveryState(UUID id, String status, UUID runId) {}
+
+    /**
+     * One delivery of {@code export}, read under the caller's tenant. While it waits it names no run: its
+     * {@code run_id} then is the run its next attempt retries, which is no answer to "which run took it".
+     */
     @Transactional(Transactional.TxType.MANDATORY)
-    public boolean complete(UUID runId, Instant endedAt, SnapshotStats stats,
-                            PublishedArtifact artifact) {
+    public Optional<DeliveryState> deliveryState(long tenantId, String export, UUID id) {
+        return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.deliveryState",
+                "SELECT id, status, CASE WHEN status = 'Pending' THEN NULL ELSE run_id END "
+              + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND id = ?",
+                ps -> {
+                    ps.setLong(1, tenantId);
+                    ps.setString(2, export.toLowerCase(Locale.ROOT));
+                    ps.setObject(3, id);
+                },
+                rs -> new DeliveryState(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class))));
+    }
+
+    /** A metric result already handled at an address: the run that handled it, and where its bytes are. */
+    public record Handled(UUID runId, String location) {}
+
+    /**
+     * The run that already handled {@code generation} of {@code export} at the destination address
+     * {@code destinationSha256} (#2242): delivered there, or found the same as the last file there. Its location is
+     * where those bytes are: its own, or the matched run's.
+     */
+    public static Optional<Handled> handled(Connection c, long tenant, String export, String destinationSha256,
+                                            long generation) {
+        return Jdbc.queryOne(c, "ExportRunLedger.handled", "SELECT r.id, coalesce(r.location, s.location) "
+                + "FROM connector.export_run r LEFT JOIN connector.export_run s ON s.id = r.same_as_run_id "
+                + "WHERE r.tenant_id = ? AND r.export_name = ? AND r.destination_sha256 = ? AND r.generation = ? "
+                // written out, as the partial index's predicate is: a bound status would not prove it
+                + "AND r.status IN ('Completed', 'Unchanged')",
+            ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, export.toLowerCase(Locale.ROOT));
+                ps.setString(3, destinationSha256);
+                ps.setLong(4, generation);
+            },
+            rs -> new Handled(rs.getObject(1, UUID.class), rs.getString(2)));
+    }
+
+    /** The last file an Export delivered to one destination address (#2242): its run, its SHA-256, where it is. */
+    public record LastFile(UUID runId, String sha256, String location) {}
+
+    /** The last {@code Completed} run of {@code export} at {@code destinationSha256}, the newest end first. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Optional<LastFile> lastDelivered(long tenantId, String export, String destinationSha256) {
+        return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.lastDelivered",
+                "SELECT id, sha256, location FROM connector.export_run WHERE tenant_id = ? AND export_name = ? "
+              // written out, with generation, as the partial index's predicate is: a metric's file is always one result's
+              + "AND destination_sha256 = ? AND status = 'Completed' AND generation IS NOT NULL "
+              + "ORDER BY ended_at DESC, id LIMIT 1",
+                ps -> {
+                    ps.setLong(1, tenantId);
+                    ps.setString(2, export.toLowerCase(Locale.ROOT));
+                    ps.setString(3, destinationSha256);
+                },
+                rs -> new LastFile(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3))));
+    }
+
+    /**
+     * A metric run that wrote nothing (#2242): its file had the same bytes as {@code sameAs}'s, the last delivered to
+     * the same address. Its receipt is the file it would have been — counts and SHA-256 — and the result it read.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean unchanged(UUID runId, Instant endedAt, long generation, Instant artifactTime, SnapshotStats stats,
+                             UUID sameAs) {
+        return session().doReturningWork(conn -> Jdbc.update(conn, "ExportRunLedger.unchanged",
+                "UPDATE connector.export_run SET status = ?, ended_at = ?, generation = ?, artifact_time = ?, "
+              + "row_count = ?, byte_count = ?, sha256 = ?, same_as_run_id = ? WHERE id = ? AND status = ?",
+                ps -> {
+                    ps.setString(1, UNCHANGED);
+                    ps.setObject(2, utc(endedAt));
+                    ps.setLong(3, generation);
+                    ps.setObject(4, utc(artifactTime));
+                    ps.setLong(5, stats.rowCount());
+                    ps.setLong(6, stats.byteCount());
+                    ps.setString(7, stats.sha256Hex());
+                    ps.setObject(8, sameAs);
+                    ps.setObject(9, runId);
+                    ps.setString(10, RUNNING);
+                }) == 1);
+    }
+
+    /**
+     * Record the delivery receipt, with a metric run's result (#2242): the generation it delivered and its
+     * {@code computed_at}, which its name's date tokens resolved against — both null for an entity run. False when the
+     * row is no longer Running (reaped or failed).
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean complete(UUID runId, Instant endedAt, SnapshotStats stats, PublishedArtifact artifact,
+                            Long generation, Instant artifactTime) {
         return session().doReturningWork(conn -> Jdbc.update(conn, "ExportRunLedger.complete",
                 "UPDATE connector.export_run SET status = ?, ended_at = ?, row_count = ?, "
-              + "byte_count = ?, sha256 = ?, location = ?, version_id = ?, etag = ? "
+              + "byte_count = ?, sha256 = ?, location = ?, version_id = ?, etag = ?, "
+              + "generation = coalesce(?, generation), artifact_time = coalesce(?, artifact_time) "
               + "WHERE id = ? AND status = ?",
                 ps -> {
                     ps.setString(1, COMPLETED);
@@ -174,8 +370,10 @@ public class ExportRunLedger {
                     ps.setString(6, artifact.location());
                     ps.setString(7, artifact.versionId());
                     ps.setString(8, artifact.etag());
-                    ps.setObject(9, runId);
-                    ps.setString(10, RUNNING);
+                    ps.setObject(9, generation);
+                    ps.setObject(10, utc(artifactTime));
+                    ps.setObject(11, runId);
+                    ps.setString(12, RUNNING);
                 }) == 1);
     }
 
@@ -194,6 +392,50 @@ public class ExportRunLedger {
                     ps.setObject(5, runId);
                     ps.setString(6, RUNNING);
                 }) == 1);
+    }
+
+    /**
+     * How an entry run ended for its Export's queue (#2234): its delivery ({@code cause}), the definition it ran under
+     * ({@code runSha256}), and what its failure does to the queue.
+     */
+    public record DeliveryEnd(long tenant, String export, RunCause cause, String runSha256,
+                              QueueReaction reaction) {}
+
+    /**
+     * {@link #fail(UUID, Instant, ExportFailureCode, String)}, then the queue's reaction in the same transaction — and
+     * only when the run was still {@code Running}: a run the reaper already ended moves neither its delivery nor the
+     * queue.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean fail(UUID runId, Instant endedAt, ExportFailureCode code, String reason, DeliveryEnd end) {
+        if (!fail(runId, endedAt, code, reason)) return false;
+        reacted(runId, end);
+        return true;
+    }
+
+    /**
+     * Spec 2026-11-30 §10's reaction to a failed entry run. The document's failure lets the queue go on (and releases
+     * a hold: the destination answered). A destination failure puts the delivery back at its turn, the head of its
+     * queue, then holds the queue — unless the Export was re-applied while the attempt ran: read under the share lock
+     * an apply waits on, a definition other than the run's is tried at once, never held by an attempt it did not make.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public void reacted(UUID runId, DeliveryEnd end) {
+        session().doWork(conn -> {
+            if (end.reaction() == QueueReaction.GO_ON) {
+                ExportQueueHold.release(conn, end.tenant(), end.export());
+                return;
+            }
+            // an entry's delivery is its fact's; a metric's names no event and is the one this run took (#2242)
+            if (end.cause() instanceof RunCause.Entered entered)
+                ExportObligations.requeue(conn, end.tenant(), end.export(), entered.eventId(), runId);
+            else
+                ExportObligations.requeueTakenBy(conn, end.tenant(), end.export(), runId);
+            boolean sameDefinition = ExportManifestStore.lockForClaim(conn, end.tenant(), end.export())
+                .map(row -> AuditRecorder.sha256(row.yaml()).equals(end.runSha256()))
+                .orElse(false);
+            if (sameDefinition) ExportQueueHold.hold(conn, end.tenant(), end.export(), runId, end.reaction());
+        });
     }
 
     /** One run of this export in this tenant; empty when the id belongs to another export. */
@@ -227,7 +469,7 @@ public class ExportRunLedger {
     /** What a retry of a run needs: the run's status (only a Failed one is retryable), the
      *  trigger, occurrence and artifact time it inherits, and the next attempt of its lineage. */
     public record RetrySeed(ExportRunStatus status, ExportTrigger trigger, Instant occurrence,
-                            Instant artifactTime, int nextAttempt) {}
+                            Instant artifactTime, int nextAttempt, Long eventId, String metric) {}
 
     /**
      * The seed for retrying {@code runId}. Its lineage is every run sharing its
@@ -238,7 +480,7 @@ public class ExportRunLedger {
     @Transactional(Transactional.TxType.MANDATORY)
     public Optional<RetrySeed> retrySeed(long tenantId, String exportName, UUID runId) {
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.retrySeed",
-                "SELECT e.status, e.trigger, e.occurrence, e.artifact_time, "
+                "SELECT e.status, e.trigger, e.occurrence, e.artifact_time, e.event_id, e.metric, "
               + "(SELECT max(l.attempt) FROM connector.export_run l WHERE l.tenant_id = e.tenant_id "
               + "  AND COALESCE(l.root_run_id, l.id) = COALESCE(e.root_run_id, e.id)) "
               + "FROM connector.export_run e WHERE e.tenant_id = ? AND e.export_name = ? AND e.id = ?",
@@ -249,7 +491,28 @@ public class ExportRunLedger {
                 },
                 rs -> new RetrySeed(ExportRunStatus.fromSql(rs.getString(1)),
                     ExportTrigger.fromSql(rs.getString(2)), Jdbc.instant(rs, 3),
-                    Jdbc.instant(rs, 4), rs.getInt(5) + 1)));
+                    Jdbc.instant(rs, 4), rs.getInt(7) + 1, (Long) rs.getObject(5), rs.getString(6))));
+    }
+
+    /** The delivery of {@code eventId} to {@code exportName} (#2233), on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Optional<ExportObligations.Obligation> delivery(long tenantId, String exportName, long eventId) {
+        return session().doReturningWork(conn ->
+            ExportObligations.ofEvent(conn, tenantId, exportName.toLowerCase(Locale.ROOT), eventId));
+    }
+
+    /** {@link ExportObligations#requeue}, on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean requeue(long tenantId, String exportName, long eventId, UUID takenBy) {
+        return session().doReturningWork(conn ->
+            ExportObligations.requeue(conn, tenantId, exportName.toLowerCase(Locale.ROOT), eventId, takenBy));
+    }
+
+    /** {@link ExportObligations#pending}, on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public List<ExportObligations.Pending> pending(long tenantId, String exportName, String scope) {
+        return session().doReturningWork(conn ->
+            ExportObligations.pending(conn, tenantId, exportName.toLowerCase(Locale.ROOT), scope));
     }
 
     private static ExportRunView view(ResultSet rs) throws SQLException {
@@ -261,7 +524,9 @@ public class ExportRunLedger {
             ExportRunStatus.fromSql(rs.getString(11)), Jdbc.instant(rs, 12),
             Jdbc.instant(rs, 13), (Long) rs.getObject(14), (Long) rs.getObject(15),
             rs.getString(16), rs.getString(17), rs.getString(18), rs.getString(19),
-            code == null ? null : ExportFailureCode.fromSql(code), rs.getString(21));
+            code == null ? null : ExportFailureCode.fromSql(code), rs.getString(21),
+            (Long) rs.getObject(22), rs.getString(23), (Long) rs.getObject(24), rs.getString(25),
+            (Long) rs.getObject(26), rs.getObject(27, UUID.class), rs.getString(28));
     }
 
     private static OffsetDateTime utc(Instant t) {

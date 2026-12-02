@@ -31,28 +31,28 @@ class WebhookDeliveryErrorTest {
     static Stream<Arguments> quotingExceptions() {
         return Stream.of(
             arguments(new ConnectException("Connection refused: " + TARGET),
-                      "connection failed (ConnectException)"),
+                      "connection failed"),
             arguments(new HttpConnectTimeoutException("HTTP connect timed out https://hooks.example/p/%53ECRET?k%3Dv"),
-                      "connect timeout (HttpConnectTimeoutException)"),
+                      "connect timeout"),
             arguments(new HttpTimeoutException("request timed out: /p/SECRET?k=v"),
-                      "timeout (HttpTimeoutException)"),
+                      "timeout"),
             arguments(new IOException("hooks.example/p/SECRET?k=v", new UnknownHostException("user:pw@hooks.example")),
-                      "host not resolved (IOException)"),
+                      "host not resolved"),
             arguments(new ConnectException("hooks.example/p/SECRET").initCause(new UnresolvedAddressException()),
-                      "host not resolved (ConnectException)"),
+                      "host not resolved"),
             arguments(new IOException("/p/SECRET", new SSLHandshakeException("PKIX path building failed for /p/SECRET")),
-                      "TLS failure (IOException)"),
+                      "TLS failure"),
             arguments(new IllegalArgumentException("Illegal character in path at index 9: " + TARGET),
-                      "invalid URL (IllegalArgumentException)"),
+                      "invalid URL"),
             arguments(new IOException("closed: /p/SECRET?k=v"),
-                      "I/O error (IOException)"),
+                      "I/O error"),
             // the kind is read anywhere in the cause chain, not only at its top
             arguments(new IOException("/p/SECRET", new ConnectException("Connection refused: " + TARGET)),
-                      "connection failed (IOException)"),
+                      "connection failed"),
             arguments(new IOException("/p/SECRET", new HttpConnectTimeoutException("timed out: " + TARGET)),
-                      "connect timeout (IOException)"),
+                      "connect timeout"),
             arguments(new IllegalStateException("user pw SECRET k=v"),
-                      "other (IllegalStateException)"));
+                      "unexpected failure"));
     }
 
     @ParameterizedTest
@@ -81,7 +81,7 @@ class WebhookDeliveryErrorTest {
     @Test
     void an_invalid_url_stores_the_kind_not_the_url() {
         assertThat(deliverTo("https://user:pw@hooks.example/p/SECRET?k=v w"))   // a space: URI.create throws
-            .isEqualTo("invalid URL (IllegalArgumentException)");
+            .isEqualTo("invalid URL");
     }
 
     /** The cloud metadata address is never a webhook (#2002): refused before any connection. */

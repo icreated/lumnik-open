@@ -29,7 +29,7 @@ The 8-character id from the table is enough. A run that failed outright:
 $ lm run get 0c5618e6
 ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
 0c5618e6  products   default   Failed  0   0    0        0             2026-10-19 01:39  2026-10-19 01:39
-✖ run failed: SFTP connect failed: DefaultConnectFuture[lumnik@sftp.example.internal/<unresolved>:22]: Failed (UnresolvedAddressException) to execute: null — UnresolvedAddressException.
+✖ run failed: SFTP connect failed: host not resolved
 ```
 
 It never read a row: the SFTP host name does not resolve. Fix the network or the manifest.

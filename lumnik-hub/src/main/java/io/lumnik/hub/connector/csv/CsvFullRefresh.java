@@ -45,6 +45,11 @@ public final class CsvFullRefresh {
     return transport.get("path") instanceof String p && isOneLocalFile(kind, p) ? Optional.of(p) : Optional.empty();
   }
 
+  /** Whether a run of this config is a full refresh, which removes what it no longer reads (#2232: a return is seen). */
+  public static boolean isFullRefresh(Map<String, Object> config) {
+    return stateFile(config).isPresent();
+  }
+
   /** The rule itself, for a caller holding the manifest rather than the stored config (the validator). */
   public static boolean isOneLocalFile(String transportKind, String path) {
     return "local".equals(transportKind) && !path.isBlank() && !CsvGlobResolver.isGlob(path);

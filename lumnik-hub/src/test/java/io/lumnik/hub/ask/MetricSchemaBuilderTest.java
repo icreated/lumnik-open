@@ -375,4 +375,91 @@ class MetricSchemaBuilderTest {
         s.withoutView = Set.of("gone");
         assertThat(s.resolve(7, "sales")).extracting(SchemaCard.Table::name).containsExactly("connector.metric_ok");
     }
+
+    // ── spec.over_time (#2248) ───────────────────────────────────────────────────────────────────
+
+    private static final String RULE = "series of quantite by week of ordered_on (Europe/Paris): the 12 complete "
+        + "weeks before the sources' coverage, from the group's first week, a week with no row counting 0";
+
+    private static final String OVER_TIME = """
+        {"title":"Weekly demand","grouped":true,
+         "measures":[{"column":"quantite","unit":"u","expression":"sum(quantite)","definition":"sum(quantite)"}],
+         "overTime":[{"entry":"demande","of":"quantite",
+           "period":{"unit":"week","column":"ordered_on","zone":"Europe/Paris"},"horizon":12,
+           "definition":"%s",
+           "columns":[
+             {"column":"demande_mean","unit":"u","role":"statistic","meaning":"the mean per period over the series of quantite"},
+             {"column":"demande_stddev","unit":"u","role":"statistic","meaning":"the population standard deviation per period over the series of quantite"},
+             {"column":"demande_period_start","unit":null,"role":"proof","meaning":"the first day of this group's first period in the series"},
+             {"column":"demande_period_end","unit":null,"role":"proof","meaning":"the first day of the last complete period the sources' coverage attests"},
+             {"column":"demande_period_count","unit":null,"role":"proof","meaning":"the periods in this group's series"},
+             {"column":"demande_coverage_as_of","unit":null,"role":"proof","meaning":"the end of the sources' coverage the series was cut at"}]}]}"""
+        .formatted(RULE);
+
+    private static SchemaCard.Table overTime() {
+        Map<String, String> t = new LinkedHashMap<>();
+        t.put("article", "text");
+        t.put("quantite", "numeric");
+        t.put("demande_mean", "numeric");
+        t.put("demande_stddev", "numeric");
+        t.put("demande_period_start", "date");
+        t.put("demande_period_end", "date");
+        t.put("demande_period_count", "integer");
+        t.put("demande_coverage_as_of", "timestamp with time zone");
+        t.put("_disputed", "bigint");
+        return MetricSchemaBuilder.entry("weekly_demand", "Weekly demand", t, OVER_TIME, null);
+    }
+
+    @Test
+    void overTimeColumnsAreNotDimensions() {
+        SchemaCard.Table t = overTime();
+        assertThat(t.description()).endsWith("one row per article");
+        assertThat(t.measures()).containsExactly("quantite");
+        assertThat(t.across()).as("read as they are, never keys").containsExactly("demande_mean", "demande_stddev",
+            "demande_period_start", "demande_period_end", "demande_period_count", "demande_coverage_as_of");
+        assertThat(t.columns()).extracting(SchemaCard.Column::name).containsExactly("article", "quantite",
+            "demande_mean", "demande_stddev", "demande_period_start", "demande_period_end", "demande_period_count",
+            "demande_coverage_as_of");
+        assertThat(t.columns()).extracting(SchemaCard.Column::pgType).contains("timestamp with time zone");
+    }
+
+    @Test
+    void theCardStatesTheWindowRule() {
+        SchemaCard.Table t = overTime();
+        assertThat(column(t, "demande_mean").description())
+            .isEqualTo(RULE + ": the mean per period over the series of quantite (u)");
+        assertThat(column(t, "demande_stddev").description())
+            .isEqualTo("the population standard deviation per period over the series of quantite (u)");
+        assertThat(column(t, "demande_coverage_as_of").description())
+            .isEqualTo("the end of the sources' coverage the series was cut at");
+        assertThat(t.columns()).extracting(SchemaCard.Column::description).noneMatch(d -> d != null && d.matches(".*\\d{4}-.*"));
+    }
+
+    /** #2249: the xyz class is a class label of the card: text, its labels allowed, read as it is. */
+    @Test
+    void theXyzClassIsAClassLabelOfTheCard() {
+        String citation = "{\"title\":\"Regularity\",\"grouped\":true,\"measures\":[{\"column\":\"quantite\","
+            + "\"unit\":\"u\",\"expression\":\"sum(quantite)\",\"definition\":\"sum(quantite), by article\"}],"
+            + "\"overTime\":[{\"entry\":\"xyz\",\"of\":\"quantite\",\"period\":{\"unit\":\"week\","
+            + "\"column\":\"ordered_on\",\"zone\":\"UTC\"},\"horizon\":12,\"definition\":\"series of quantite; "
+            + "class X when its cv\",\"labels\":[\"X\",\"Y\",\"Z\"],\"columns\":["
+            + "{\"column\":\"xyz\",\"unit\":null,\"role\":\"class\",\"meaning\":\"the regularity\"},"
+            + "{\"column\":\"xyz_cv\",\"unit\":null,\"role\":\"statistic\",\"meaning\":\"the cv\"}]}]}";
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put("article", "text");
+        types.put("quantite", "numeric");
+        types.put("xyz", "text");
+        types.put("xyz_cv", "numeric");
+        types.put("_disputed", "bigint");
+        SchemaCard.Table t = MetricSchemaBuilder.entry("demand_xyz", "Regularity", types, citation, null);
+        assertThat(t.across()).contains("xyz", "xyz_cv");
+        assertThat(column(t, "xyz").pgType()).isEqualTo("text");
+        assertThat(column(t, "xyz").allowedValues()).containsExactly("X", "Y", "Z");
+        assertThat(column(t, "xyz_cv").allowedValues()).isEmpty();
+        assertThat(t.description()).endsWith("one row per article");
+        DomainGuard.Violation label = new DomainGuard().check("SELECT article FROM " + t.name() + " WHERE xyz = 'W'",
+            new SchemaCard("desk", List.of(t))).orElseThrow();
+        assertThat(label.message()).as("refused as a class label, never as an entity value")
+            .isEqualTo(AskSentences.outOfDomainLabel(null, "xyz", "W", List.of("X", "Y", "Z")));
+    }
 }

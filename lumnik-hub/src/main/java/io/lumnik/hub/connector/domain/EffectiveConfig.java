@@ -27,9 +27,17 @@ public final class EffectiveConfig {
 
     /** The connection, with the endpoint's own config laid over it — the endpoint wins on conflicts. */
     public static Map<String, Object> of(Connector c, ConnectorEndpoint endpoint) {
-        Map<String, Object> config = new HashMap<>(connectionOf(c));
-        if (endpoint.getConfig() != null) config.putAll(endpoint.getConfig());
-        return stampCredential(c, config);
+        return stampCredential(c, merge(c.getConfig(), endpoint.getConfig()));
+    }
+
+    /**
+     * The same overlay from stored configs, for a reader holding rows rather than entities (#2232: which table an
+     * endpoint writes). It carries no credential.
+     */
+    public static Map<String, Object> merge(Map<String, Object> connectorConfig, Map<String, Object> endpointConfig) {
+        Map<String, Object> config = new HashMap<>(connectionOf(connectorConfig));
+        if (endpointConfig != null) config.putAll(endpointConfig);
+        return config;
     }
 
     /**
@@ -39,9 +47,14 @@ public final class EffectiveConfig {
      */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> connectionOf(Connector c) {
-        return (c.getConfig().get("connection") instanceof Map<?, ?> conn)
+        return connectionOf(c.getConfig());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> connectionOf(Map<String, Object> config) {
+        return (config.get("connection") instanceof Map<?, ?> conn)
             ? (Map<String, Object>) conn
-            : c.getConfig();
+            : config;
     }
 
     /**

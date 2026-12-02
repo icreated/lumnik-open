@@ -1,7 +1,10 @@
 package io.lumnik.hub.sql;
 
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import java.io.IOException;
 import java.net.SocketException;
+import java.nio.channels.UnresolvedAddressException;
 import java.sql.SQLFeatureNotSupportedException;
 import org.junit.jupiter.api.Test;
 
@@ -65,7 +68,7 @@ class SqlFailureTextTest {
         SQLException server = new SQLException("ERROR: duplicate key value", "23505");
         var failure = new ConnectorException("Writer.op failed (SQLSTATE 23505)", server);
 
-        assertThat(SqlFailureText.withCause(failure)).isEqualTo("Writer.op failed (SQLSTATE 23505)");
+        assertThat(SqlFailureText.withCause(failure)).isEqualTo("a database statement failed (SQLSTATE 23505)");
     }
 
     /**
@@ -99,7 +102,7 @@ class SqlFailureTextTest {
         SQLException server = new SQLException("connection reset");
         var failure = new ConnectorException("Writer.op failed (no SQLSTATE)", server);
 
-        assertThat(SqlFailureText.withCause(failure)).isEqualTo("Writer.op failed (no SQLSTATE)");
+        assertThat(SqlFailureText.withCause(failure)).isEqualTo("a database statement failed (no SQLSTATE)");
     }
 
     /** {@code "op: " + e} pastes toString(): the driver's class goes with its words. */
@@ -120,5 +123,26 @@ class SqlFailureTextTest {
 
         assertThat(SqlFailureText.ownMessage(failure)).startsWith("Store.op — SQLSTATE 08006")
             .doesNotContain("db-7.internal");
+    }
+
+    /** #2258: a cause that says nothing adds nothing; a failure is never named by its Java class. */
+    @Test
+    void a_silent_cause_adds_nothing_and_no_class_is_named() {
+        assertThat(SqlFailureText.withCause(new RuntimeException("SFTP connect failed: host not resolved",
+                new UnresolvedAddressException())))
+            .isEqualTo("SFTP connect failed: host not resolved");
+        assertThat(SqlFailureText.rootMessage(new IllegalStateException()))
+            .isEqualTo("no detail given.");
+        assertThat(SqlFailureText.withCause(new IllegalStateException((String) null,
+                new IOException("disk full"))))
+            .isEqualTo("unexpected failure — disk full");
+    }
+
+    /** #2262: the rows' write failing reaches the run in words, with its SQLSTATE, never our Class.method label. */
+    @Test
+    void a_failed_write_reaches_the_run_without_our_label() {
+        RuntimeException failed = new RuntimeException(Jdbc.failureText("DynamicTableWriter.insert",
+            new SQLException("duplicate key value (id)=(42)", "23505")));
+        assertThat(SqlFailureText.ownMessage(failed)).isEqualTo("a database statement failed (SQLSTATE 23505)");
     }
 }

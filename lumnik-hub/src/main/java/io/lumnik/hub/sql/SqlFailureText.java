@@ -1,5 +1,6 @@
 package io.lumnik.hub.sql;
 
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.error.Throwables;
 
 import io.lumnik.common.text.Text;
@@ -81,9 +82,12 @@ public final class SqlFailureText {
             }
         }
         String m = t.getMessage();
-        if (Text.blank(m)) return t.getClass().getSimpleName() + ".";
-        return firstLine(m);
+        if (Text.blank(m)) return NO_DETAIL;   // never the class: the integrator reads this (#2258)
+        return Jdbc.forReader(firstLine(m));   // never our Class.method label either (#2262)
     }
+
+    /** What a failure with no message says: fixed words, never its Java class (#2258). */
+    static final String NO_DETAIL = "no detail given.";
 
     /**
      * What an operator should be told a run failed of: our own message, plus the root cause's when
@@ -98,13 +102,13 @@ public final class SqlFailureText {
      */
     public static String withCause(Throwable failure) {
         String top = ownMessage(failure);
-        if (top == null) top = failure.getClass().getSimpleName();
+        if (top == null) top = "unexpected failure";
         List<Throwable> chain = Throwables.causeChain(failure);
         if (chain.size() < 2) return top;
         String root = rootMessage(failure);
         // Already said once — a wrapper that quotes its cause, or names the SQLSTATE (or its absence) a
         // withheld root would only repeat (Jdbc.failureText's "… failed (SQLSTATE x)" / "(no SQLSTATE)").
-        if (top.contains(root)) return top;
+        if (root.equals(NO_DETAIL) || top.contains(root)) return top;   // a silent root adds nothing
         if (readRoot(chain) instanceof SQLException sql && root.startsWith("SQLSTATE ")
                 && top.contains(sql.getSQLState() == null ? "no SQLSTATE" : "SQLSTATE " + sql.getSQLState())) return top;
         return top + " — " + root;
@@ -122,7 +126,7 @@ public final class SqlFailureText {
      */
     public static String ownMessage(Throwable failure) {
         String own = failure.getMessage();
-        return Text.blank(own) ? null : withoutDriverText(own, failure);
+        return Text.blank(own) ? null : Jdbc.forReader(withoutDriverText(own, failure));   // in words (#2262)
     }
 
     /**

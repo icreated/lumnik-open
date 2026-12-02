@@ -36,12 +36,17 @@ public final class S3Clients {
     static final S3EndpointProvider AWS_ONLY = params ->
         S3EndpointProvider.defaultProvider().resolveEndpoint(params.toBuilder().endpoint(null).build());
 
+    /** The region a client is built for: {@code eu-west-3} when the configuration names none. */
+    public static String region(Map<String, Object> cfg) {
+        return (String) cfg.getOrDefault("region", "eu-west-3");
+    }
+
     /**
      * {@code addresses} judges an {@code endpoint} override (#2002): it is where every signed request goes, so a
      * refused one is an {@code OutboundRefusedException} before the client is built.
      */
     public static S3Client build(Map<String, Object> cfg, SecretRefs secrets, OutboundAddress addresses) {
-        Region region    = Region.of((String) cfg.getOrDefault("region", "eu-west-3"));
+        Region region    = Region.of(region(cfg));
         String endpoint  = (String) cfg.get("endpoint");
         String accessEnv = (String) cfg.getOrDefault("access_key_env", "AWS_ACCESS_KEY_ID");
         String secretEnv = (String) cfg.getOrDefault("secret_key_env", "AWS_SECRET_ACCESS_KEY");
@@ -50,7 +55,7 @@ public final class S3Clients {
         String secretKey = secrets.lookup(secretEnv);
         // Names the secrets, never their values.
         if (accessKey == null || secretKey == null) {
-            throw new IllegalStateException(
+            throw new S3CredentialsUnavailableException(
                 "S3 credentials unavailable (access_key_env=" + accessEnv + ", secret_key_env=" + secretEnv + ")");
         }
 

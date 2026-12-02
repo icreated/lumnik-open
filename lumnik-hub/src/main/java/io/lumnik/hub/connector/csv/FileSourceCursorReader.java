@@ -100,6 +100,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private final List<MalformedRecord> malformedBuffer = new ArrayList<>();
     /** Whether the last {@link #read} began a file (#1452): a carrying mapping starts that chunk empty. */
     private boolean startsAFile;
+    /** The run's scope, where the files read to their end are recorded (#2248). */
+    private RunScope scope;
     /** One parser per reader lifetime, so its parse-work counter can span a test-driven run. */
     private final CsvFileReader reader = new CsvFileReader();
 
@@ -139,6 +141,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         // reader per chunk but closes ctx.scope() once, when the run ends. Closing it here would rebuild a
         // session every 500 rows.
         startsAFile = false;
+        scope = ctx.scope();
         try {
             FileSource source = source(ctx);
             FileProcessingCursor fpc = cursor.isEmpty()
@@ -450,6 +453,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                                                     CsvFileReader.Config cfg, Windowed w,
                                                     List<Map<String, Object>> rows, long priorRows) {
         if (w.exhausted()) {
+            FilesRead.of(scope).readToItsEnd(fd);
             List<FileProcessingCursor.Entry> batch = fd.lastModified().equals(fpc.watermark())
                 ? new ArrayList<>(fpc.lastBatch())
                 : new ArrayList<>();

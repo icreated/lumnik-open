@@ -139,7 +139,7 @@ public class ExportScheduler {
         ExportRunner.Launch launch;
         try {
             launch = runner.launch(new ExportRunRequest(e.tenantId(), e.name(),
-                ExportTrigger.SCHEDULE, null, occurrence, occurrence, 1, null));
+                new RunCause.Scheduled(occurrence), null, occurrence, 1, null));
         } catch (RuntimeException ex) {
             runPermits.release();
             throw ex;

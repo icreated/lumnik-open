@@ -52,9 +52,8 @@ public class ExportRunDispatcher {
 
     static final String EXPIRED = "expired in queue";
 
-    private record Queued(UUID runId, long tenantId, UUID exportId, String name, ExportTrigger trigger,
-                          Long actorId, Instant occurrence, Instant artifactTime, int attempt, UUID retryOf,
-                          String manifestSha256) {}
+    private record Queued(UUID runId, long tenantId, UUID exportId, String name, RunCause cause,
+                          Long actorId, Instant artifactTime, int attempt, UUID retryOf, String manifestSha256) {}
 
     /** The manifest row to run, or why this run cannot. */
     private record Verdict(Row row, String problem) {
@@ -157,8 +156,8 @@ public class ExportRunDispatcher {
 
     private static Queued queued(ResultSet rs) throws SQLException {
         return new Queued(rs.getObject(1, UUID.class), rs.getLong(2), rs.getObject(3, UUID.class), rs.getString(4),
-            ExportTrigger.fromSql(rs.getString(5)), (Long) rs.getObject(6), Jdbc.instant(rs, 7), Jdbc.instant(rs, 8),
-            rs.getInt(9), rs.getObject(10, UUID.class), rs.getString(11));
+            RunCause.of(ExportTrigger.fromSql(rs.getString(5)), Jdbc.instant(rs, 7)), (Long) rs.getObject(6),
+            Jdbc.instant(rs, 8), rs.getInt(9), rs.getObject(10, UUID.class), rs.getString(11));
     }
 
     private boolean attempt(RunQueueClaim<Queued> claim, Semaphore permits) throws SQLException {
@@ -179,8 +178,8 @@ public class ExportRunDispatcher {
             if (!start(claim, Instant.now())) return false;   // no longer Queued: someone else ended it
             claim.commit();
             afterCommit.run();
-            ExportRunRequest request = new ExportRunRequest(q.tenantId(), q.name(), q.trigger(), q.actorId(),
-                q.occurrence(), q.artifactTime(), q.attempt(), q.retryOf());
+            ExportRunRequest request = new ExportRunRequest(q.tenantId(), q.name(), q.cause(), q.actorId(),
+                q.artifactTime(), q.attempt(), q.retryOf());
             CompletableFuture<?> worker = runner.startClaimed(q.runId(), request, verdict.row(), q.artifactTime(), lock);
             handedOver = true;
             worker.whenComplete((ignored, failure) -> permits.release());   // after the worker has released the lock

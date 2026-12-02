@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * What a generation was computed from (#2156): each table the metric's entity reads ({@link #reads}, through another
@@ -102,12 +103,29 @@ public final class MetricWatermark {
     public static Optional<Reads> reads(Connection c, long tenant, String entity) {
         Set<String> entities = new LinkedHashSet<>();
         Set<String> tables = new LinkedHashSet<>();
-        if (!collect(c, tenant, entity.toLowerCase(Locale.ROOT), entities, tables)) return Optional.empty();
+        if (!collect(c, tenant, entity.toLowerCase(Locale.ROOT), MetricWatermark::tables, entities, tables)) {
+            return Optional.empty();
+        }
         return Optional.of(new Reads(Collections.unmodifiableSet(entities), List.copyOf(tables)));
     }
 
-    /** Adds {@code entity} and what it reads; false, adding nothing, when the tenant reads no such entity. */
-    private static boolean collect(Connection c, long tenant, String entity, Set<String> entities, Set<String> tables) {
+    /**
+     * The tables beneath {@code entity}'s {@code sources} only, each view followed as {@link #reads} follows it, never
+     * a {@code joins} table: what an {@code over_time} series counts (#2248). Empty when the tenant reads no such entity.
+     */
+    static List<String> sourceTables(Connection c, long tenant, String entity) {
+        Set<String> tables = new LinkedHashSet<>();
+        collect(c, tenant, entity.toLowerCase(Locale.ROOT), m -> m.sources().stream().map(EntityManifest.Source::fqn)
+            .toList(), new LinkedHashSet<>(), tables);
+        return List.copyOf(tables);
+    }
+
+    /**
+     * Adds {@code entity} and the tables {@code read} names of it and of each entity whose view they are; false,
+     * adding nothing, when the tenant reads no such entity.
+     */
+    private static boolean collect(Connection c, long tenant, String entity, Function<EntityManifest, List<String>> read,
+                                   Set<String> entities, Set<String> tables) {
         if (entities.contains(entity)) return true;
         Optional<String> yaml = Jdbc.queryOne(c, "MetricWatermark.reads", "SELECT yaml_text FROM "
             + "connector.entity_manifest WHERE name = ? AND " + ManifestOwner.READS, ps -> {
@@ -116,9 +134,11 @@ public final class MetricWatermark {
             }, rs -> rs.getString(1));
         if (yaml.isEmpty()) return false;
         entities.add(entity);
-        for (String table : tables(PARSER.parse(yaml.get()))) {
+        for (String table : read.apply(PARSER.parse(yaml.get()))) {
             String inner = EntityViewCompiler.entityNameFromView(table);
-            if (inner == null || !collect(c, tenant, inner.toLowerCase(Locale.ROOT), entities, tables)) tables.add(table);
+            if (inner == null || !collect(c, tenant, inner.toLowerCase(Locale.ROOT), read, entities, tables)) {
+                tables.add(table);
+            }
         }
         return true;
     }

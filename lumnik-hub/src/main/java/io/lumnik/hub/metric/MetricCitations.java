@@ -99,8 +99,9 @@ public class MetricCitations {
     }
 
     /**
-     * Empty when neither a measure nor an across column of the stored definition witnessed a number (a card older than
-     * the definition). The measures come first, then the across columns, each in the order the citation holds them.
+     * Empty when neither a measure, an across nor an over_time column of the stored definition witnessed a number (a
+     * card older than the definition). The measures come first, then the across columns, then the over_time ones
+     * (#2248), each in the order the citation holds them.
      */
     private static Optional<MetricCitation> cite(String name, Definition d, MetricObservation o) {
         StoredCitation citation = StoredCitation.parse(name, d.citation());
@@ -108,6 +109,9 @@ public class MetricCitations {
             .filter(m -> o.measures().contains(m.column())).map(StoredCitation.Measure::cited).toList());
         for (StoredCitation.AcrossEntry entry : citation.across())
             for (StoredCitation.CitedColumn column : entry.columns())
+                if (o.measures().contains(column.column())) measures.add(column.cited(entry));
+        for (StoredCitation.OverTimeEntry entry : citation.overTime())
+            for (StoredCitation.SeriesColumn column : entry.columns())
                 if (o.measures().contains(column.column())) measures.add(column.cited(entry));
         if (measures.isEmpty()) return Optional.empty();
         return Optional.of(new MetricCitation(name, citation.title(), d.version(), o.disputed() || o.version() == null,

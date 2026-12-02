@@ -919,6 +919,17 @@ public class ConnectorEngine {
     @Transactional
     public boolean finalizeRun(UUID runId, ConnectorRunStatus status, String errorMessage,
                                Throwable errorStack, Instant endedAt) {
+        return finalizeRun(runId, status, errorMessage, errorStack, endedAt, null);
+    }
+
+    /**
+     * {@link #finalizeRun(UUID, ConnectorRunStatus, String, Throwable, Instant)}, with what a Completed run attests of
+     * its source (#2248; null on any other ending): written with the status, under the same row lock, so a reader
+     * never sees a Completed run whose attestation is still to come.
+     */
+    @Transactional
+    public boolean finalizeRun(UUID runId, ConnectorRunStatus status, String errorMessage,
+                               Throwable errorStack, Instant endedAt, Instant sourceCoverage) {
         if (!status.isTerminal()) {
             throw new IllegalArgumentException("finalizeRun needs a terminal status, got " + status);
         }
@@ -935,6 +946,7 @@ public class ConnectorEngine {
         r.setStatus(status.sqlValue());
         ingestionMetrics.recordRunFinished(status.sqlValue());
         r.setEndedAt(endedAt);
+        r.setSourceCoverageAt(sourceCoverage);
         // The chunks committed their row events before this ending: the mark is at or above each one
         // (#1351). Read on this transaction's own connection: no second checkout under the row lock.
         EventOutboxRow.Position highWater = EventOutboxRow.highWater(appDs, "ConnectorEngine.outboxHighWater", r.getTenantId());
@@ -1154,7 +1166,7 @@ public class ConnectorEngine {
                             // other side: everything was read, and not everything is known to be read right.
                             List<String> said = said(start, scope);
                             return said.isEmpty()
-                                    ? completeRun(c, endpoint, runId, run)
+                                    ? completeRun(c, endpoint, runId, run, sourceCoverage(type, scope, run))
                                     : partialRun(c, endpoint, runId, run, String.join("; ", said));
                         }
                         processed = s.processed();
@@ -1237,6 +1249,15 @@ public class ConnectorEngine {
         }
     }
 
+    /**
+     * What a run that completed attests of its source (#2248): its type's word, never after the run's start — a run
+     * started on Sunday at 23:59 has not observed Monday, whenever it ends. Null when the type saw nothing new.
+     */
+    private static Instant sourceCoverage(ConnectorType type, RunScope scope, ConnectorRun run) {
+        Instant start = run.getStartedAt();
+        return type.sourceCoverage(scope, start).map(at -> at.isAfter(start) ? start : at).orElse(null);
+    }
+
     /** What a run that ends short of certain says: what its start found lost, and what its readers could not be sure of (#1885). */
     private static List<String> said(RunStart start, RunScope scope) {
         return Stream.concat(start.lostAtStart().stream(), RunNotes.of(scope).sentences().stream()).toList();
@@ -1258,7 +1279,7 @@ public class ConnectorEngine {
      */
     private RunStatus partialRun(Connector c, ConnectorEndpoint endpoint, UUID runId,
                                  ConnectorRun run, String detail) {
-        ConnectorRun ended = finishRun(c, endpoint, runId, run, PARTIAL, detail, "connector.run.partial");
+        ConnectorRun ended = finishRun(c, endpoint, runId, run, PARTIAL, detail, "connector.run.partial", null);
         return ended != null ? toRunStatus(ended, detail)
                 : new RunStatus.Partial(Instant.now(), run.getRecordsOut(), run.getRecordsSkipped());
     }
@@ -1285,8 +1306,10 @@ public class ConnectorEngine {
      * different segment — it began after the row was created, the endpoint resolved and the
      * advisory lock taken, so the two numbers disagreed for every run that ever completed.
      */
-    private RunStatus completeRun(Connector c, ConnectorEndpoint endpoint, UUID runId, ConnectorRun run) {
-        ConnectorRun ended = finishRun(c, endpoint, runId, run, COMPLETED, null, "connector.run.completed");
+    private RunStatus completeRun(Connector c, ConnectorEndpoint endpoint, UUID runId, ConnectorRun run,
+                                  Instant sourceCoverage) {
+        ConnectorRun ended = finishRun(c, endpoint, runId, run, COMPLETED, null, "connector.run.completed",
+                sourceCoverage);
         return ended != null ? toRunStatus(ended, null)
                 : new RunStatus.Completed(Instant.now(), run.getRecordsOut(),
                         Duration.between(run.getStartedAt(), Instant.now()));
@@ -1306,10 +1329,13 @@ public class ConnectorEngine {
      *
      * <p>Returns the row as committed (null when it is gone), so the caller reports the status that
      * actually stuck: its own when it won, the winner's when another ending committed first.
+     *
+     * <p>{@code sourceCoverage}: what a Completed run attests of its source (#2248), null for Partial.
      */
     private ConnectorRun finishRun(Connector c, ConnectorEndpoint endpoint, UUID runId, ConnectorRun run,
-                            ConnectorRunStatus status, String detail, String topic) {
-        boolean ended = TenantContext.callAsSystem(() -> finalizeRun(runId, status, detail, null, Instant.now()));
+                            ConnectorRunStatus status, String detail, String topic, Instant sourceCoverage) {
+        boolean ended = TenantContext.callAsSystem(() ->
+                finalizeRun(runId, status, detail, null, Instant.now(), sourceCoverage));
         // A real re-read, so the span below is the one a reader of the stored columns computes.
         ConnectorRun refreshed = rereadRun(runId);
         long recordsOut = refreshed != null ? refreshed.getRecordsOut() : run.getRecordsOut();

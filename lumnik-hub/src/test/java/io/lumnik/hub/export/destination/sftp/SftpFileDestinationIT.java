@@ -4,10 +4,12 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.connector.transport.sftp.SftpAuthMethod;
 import io.lumnik.hub.connector.transport.sftp.SftpConnectionFactory;
+import io.lumnik.hub.connector.transport.sftp.SftpHostKeyRefusedException;
 import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
+import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import io.lumnik.hub.testsupport.TestOutbound;
 import org.junit.jupiter.api.AfterAll;
@@ -18,7 +20,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 
+import java.io.IOException;
 import java.io.OutputStream;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -169,7 +173,8 @@ class SftpFileDestinationIT {
             out.write("new-content\n".getBytes(StandardCharsets.UTF_8));
 
             assertThatThrownBy(destination::commit)
-                .isInstanceOf(FileDestinationCollisionException.class);
+                .isInstanceOf(FileDestinationCollisionException.class)
+                .extracting(SftpFileDestinationIT::fault).isEqualTo(Fault.DOCUMENT);
 
             try (var helper = helper()) {
                 assertThat(helper.get("/out/collide.csv")).isEqualTo("original\n");
@@ -251,9 +256,89 @@ class SftpFileDestinationIT {
         if (explicitStrictHostKeyFalse) {
             cfg.put("strict_host_key", false);
         }
-        assertThatThrownBy(() -> factory().build(cfg))
-            .isInstanceOf(ConnectorException.class)
-            .hasMessageContaining("host key");
+        Throwable thrown = catchThrowable(() -> factory().build(cfg));
+
+        // #2234: the destination classifies it — the configuration is refused, the queue is suspended — and the
+        // reason a run stores says which key the server presented, and what to do (the reader's own refusal, the
+        // cause, stays as it was)
+        assertThat(thrown).isInstanceOf(FileDestinationException.class)
+            .hasMessageContaining("host key").hasMessageContaining("SHA256:")
+            .hasCauseInstanceOf(SftpHostKeyRefusedException.class);
+        assertThat(fault(thrown)).isEqualTo(Fault.REFUSED);
+        assertThat(thrown.getCause()).isInstanceOf(ConnectorException.class);
+        // a run stores at most 200 characters of a reason: the gesture at its end must survive (played live, #2234)
+        assertThat(thrown.getMessage()).endsWith("then apply the Export with it");
+        assertThat(roomForTheServer(thrown)).isGreaterThanOrEqualTo(40);
+    }
+
+    @Test
+    void a_closed_port_is_unreachable() throws Exception {
+        int closed;
+        try (var socket = new ServerSocket(0)) {
+            closed = socket.getLocalPort();
+        }
+        var cfg = new HashMap<>(cfg("/out/x.csv"));
+        cfg.put("port", closed);
+
+        Throwable thrown = catchThrowable(() -> factory().build(cfg));
+
+        assertThat(thrown).isInstanceOf(FileDestinationException.class).hasMessageContaining("is unreachable");
+        assertThat(fault(thrown)).isEqualTo(Fault.UNREACHABLE);
+    }
+
+    /** A server that hangs up before any key exchange: a network failure, never a refused configuration. */
+    @Test
+    void aServerThatHangsUpIsUnreachable() throws Exception {
+        try (var socket = new ServerSocket(0)) {
+            Thread.startVirtualThread(() -> {
+                try {
+                    while (true) socket.accept().close();
+                } catch (IOException closedWithTheTest) {
+                    // the test is over
+                }
+            });
+            var cfg = new HashMap<>(cfg("/out/x.csv"));
+            cfg.put("port", socket.getLocalPort());
+
+            Throwable thrown = catchThrowable(() -> factory().build(cfg));
+
+            assertThat(thrown).isInstanceOf(FileDestinationException.class);
+            assertThat(fault(thrown)).isEqualTo(Fault.UNREACHABLE);
+        }
+    }
+
+    @Test
+    void a_missing_directory_is_refused() throws Exception {
+        try (var destination = (SftpFileDestination) factory().build(cfg("/out/missing-dir/x.csv"))) {
+            Throwable thrown = catchThrowable(destination::open);
+
+            assertThat(thrown).isInstanceOf(FileDestinationException.class);
+            assertThat(fault(thrown)).isEqualTo(Fault.REFUSED);
+        }
+    }
+
+    /** How long a {@code host:port} the reason can name and still fit the 200 characters a run stores whole. */
+    static int roomForTheServer(Throwable thrown) {
+        return 200 - (thrown.getMessage().length() - ("localhost:" + port).length());
+    }
+
+    /** A key_env whose secret is not a private key: the configuration's, never a network blip (#2234 code review). */
+    @Test
+    void an_unreadable_private_key_is_refused() {
+        var cfg = new HashMap<>(cfg("/out/key.csv"));
+        cfg.remove("password_env");
+        cfg.put("key_env", "SFTP_DEST_KEY");
+        var keyless = new SftpFileDestinationFactory(SecretRefs.of(name -> "not a private key"), TestOutbound.ADDRESSES);
+
+        Throwable thrown = catchThrowable(() -> keyless.build(cfg));
+
+        assertThat(thrown).isInstanceOf(FileDestinationException.class).hasMessageContaining("private key")
+            .hasMessageNotContaining("lm export resume");
+        assertThat(fault(thrown)).isEqualTo(Fault.REFUSED);
+    }
+
+    static Fault fault(Throwable thrown) {
+        return ((FileDestinationException) thrown).fault();
     }
 
     @Test
@@ -264,6 +349,11 @@ class SftpFileDestinationIT {
         Throwable thrown = catchThrowable(() -> badFactory.build(cfg));
 
         assertThat(thrown).as("build() must throw on a bad password").isNotNull();
+        assertThat(thrown).isInstanceOf(FileDestinationException.class);
+        assertThat(fault(thrown)).isEqualTo(Fault.REFUSED);
+        // the reason serves every Export: a scheduled one has no queue to resume (final review, #2234)
+        assertThat(thrown.getMessage()).endsWith("(lm secret set)").doesNotContain("lm export resume");
+        assertThat(roomForTheServer(thrown)).isGreaterThanOrEqualTo(40);
 
         // hasMessageNotContaining only inspects getMessage() on the top-level exception; walk the
         // full cause chain so a leak buried in a wrapped cause isn't missed.
@@ -289,7 +379,8 @@ class SftpFileDestinationIT {
             connection.close(); // simulate a dropped connection between open() and commit()
 
             assertThatThrownBy(destination::commit)
-                .isInstanceOf(FileDestinationException.class);
+                .isInstanceOf(FileDestinationException.class)
+                .extracting(SftpFileDestinationIT::fault).isEqualTo(Fault.UNREACHABLE);
 
             try (var helper = helper()) {
                 assertThat(helper.exists("/out/disc/disconnected.csv")).isFalse();

@@ -17,7 +17,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
  * then PostgreSQL's own {@code pg_input_is_valid}, and only then the cast. Anything else orders as NULL: an unknown
  * position, which makes its document unreadable.
  */
-enum OrderColumn {
+public enum OrderColumn {
     DATE, TIMESTAMP, TIMESTAMPTZ, INTEGER, DECIMAL, FLOAT, TEXT;
 
     private static final Map<String, OrderColumn> BY_TYPE = Map.ofEntries(
@@ -83,7 +83,7 @@ enum OrderColumn {
      * <p>{@code DISTINCT ON} and {@code ORDER BY} name the table's columns qualified: there, a bare name is an output
      * alias first, and a source column may well be called {@code x0} or {@code v}, like one of {@code columns}' aliases.
      */
-    static String currentOnTable(OrderColumn order, String quotedOrder, String quotedKey, String columns, String table,
+    public static String currentOnTable(OrderColumn order, String quotedOrder, String quotedKey, String columns, String table,
                                  String writtenAt, String where) {
         String t = quoteTable(table);
         String key = t + "." + quotedKey;

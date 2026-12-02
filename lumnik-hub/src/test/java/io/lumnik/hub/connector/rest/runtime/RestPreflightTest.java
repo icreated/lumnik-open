@@ -294,13 +294,13 @@ class RestPreflightTest {
 
     static Stream<Arguments> quotingExceptions() {
         return Stream.of(
-            arguments(new ConnectException("Connection refused: " + SOURCE), "connection failed (ConnectException)"),
-            arguments(new HttpTimeoutException("request timed out: /p/SECRET?k=v"), "timeout (HttpTimeoutException)"),
+            arguments(new ConnectException("Connection refused: " + SOURCE), "connection failed"),
+            arguments(new HttpTimeoutException("request timed out: /p/SECRET?k=v"), "timeout"),
             arguments(new IOException("https://api.example/p/%53ECRET?k%3Dv", new SSLHandshakeException(SOURCE)),
-                      "TLS failure (IOException)"),
+                      "TLS failure"),
             // #1609: a handshake the trust refused says so — the operator forgot spec.tls, not the network
             arguments(new SSLHandshakeException(SOURCE).initCause(new CertificateException("PKIX path building failed: " + SOURCE)),
-                      "certificate refused (SSLHandshakeException)"));
+                      "certificate refused"));
     }
 
     /**
@@ -316,7 +316,7 @@ class RestPreflightTest {
             connector(Map.of("base_url", "https://user:pw@api.example")),
             endpoint("partners", "GET", "/p/SECRET?k=v w", Map.of("pagination", Map.of("kind", "link-header"))));
 
-        assertThat(refused.detail()).isEqualTo("invalid URL (IllegalArgumentException)");
+        assertThat(refused.detail()).isEqualTo("invalid URL");
     }
 
     /** #2002: a refused address is the hub's decision, said in its own words, not "other". */
@@ -540,5 +540,11 @@ class RestPreflightTest {
             arguments(500, "<html><body>Internal Server Error</body></html>", soapEndpoint()),
             arguments(502, "{\"errors\":[{\"message\":\"boom\"}]}", graphQlEndpoint()),
             arguments(401, "{\"error\":\"no\"}", offsetEndpoint()));
+    }
+
+    /** #2258: a failure that says nothing is said as such, never by its Java class. */
+    @Test
+    void a_failure_without_a_message_names_no_class() {
+        assertThat(RestPreflight.describe(new IllegalStateException())).isEqualTo("no detail given");
     }
 }

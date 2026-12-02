@@ -29,13 +29,15 @@ type MetricSummary struct {
 }
 
 // MetricMaterialization is a materialised metric's state, absent for a live one: State is "current" or
-// "refreshing"; Since and LastError are empty when the hub has none. MetricGet trims ComputedAt, Since and
-// LastError: a blank one is empty.
+// "refreshing"; Since and LastError are empty when the hub has none. CoverageAsOf is the coverage an over_time
+// metric's generation was cut at (#2248), empty for any other. MetricGet trims ComputedAt, Since, LastError and
+// CoverageAsOf: a blank one is empty.
 type MetricMaterialization struct {
-	State      string `json:"state" yaml:"state"`
-	ComputedAt string `json:"computedAt" yaml:"computedAt"`
-	Since      string `json:"since,omitempty" yaml:"since,omitempty"`
-	LastError  string `json:"lastError,omitempty" yaml:"lastError,omitempty"`
+	State        string `json:"state" yaml:"state"`
+	ComputedAt   string `json:"computedAt" yaml:"computedAt"`
+	Since        string `json:"since,omitempty" yaml:"since,omitempty"`
+	LastError    string `json:"lastError,omitempty" yaml:"lastError,omitempty"`
+	CoverageAsOf string `json:"coverageAsOf,omitempty" yaml:"coverageAsOf,omitempty"`
 }
 
 // MetricMeasure is one measure of a metric's definition: its output column, its unit (empty for a count or a
@@ -46,28 +48,52 @@ type MetricMeasure struct {
 	Definition string `json:"definition" yaml:"definition"`
 }
 
-// MetricAcrossColumn is one output column of an across entry: its unit (empty for none), its role and what it means.
-type MetricAcrossColumn struct {
+// MetricColumn is one output column of an across or over_time entry: its unit (empty for none; an over_time statistic
+// carries its measure's), its role and what it means.
+type MetricColumn struct {
 	Column  string `json:"column" yaml:"column"`
 	Unit    string `json:"unit,omitempty" yaml:"unit,omitempty"`
 	Role    string `json:"role,omitempty" yaml:"role,omitempty"`
 	Meaning string `json:"meaning,omitempty" yaml:"meaning,omitempty"`
+	// ExplainsUnclassified marks an over_time column its preset shows beside an empty class (#2249).
+	ExplainsUnclassified bool `json:"explainsUnclassified,omitempty" yaml:"explainsUnclassified,omitempty"`
 }
 
 // MetricAcross is one across entry in its expanded form (a preset is already its cut) and the columns it adds.
 type MetricAcross struct {
-	Entry      string               `json:"entry" yaml:"entry"`
-	Definition string               `json:"definition" yaml:"definition"`
-	Within     []string             `json:"within,omitempty" yaml:"within,omitempty"`
-	Labels     []string             `json:"labels,omitempty" yaml:"labels,omitempty"`
-	Columns    []MetricAcrossColumn `json:"columns" yaml:"columns"`
+	Entry      string         `json:"entry" yaml:"entry"`
+	Definition string         `json:"definition" yaml:"definition"`
+	Within     []string       `json:"within,omitempty" yaml:"within,omitempty"`
+	Labels     []string       `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Columns    []MetricColumn `json:"columns" yaml:"columns"`
 }
 
-// MetricDefinition is the definition of the compilation the rows were read from; Across is absent for a metric
-// that declares none.
+// MetricOverTimePeriod is the period an over_time series is cut in: its unit, the column it is taken of and the
+// entity's zone.
+type MetricOverTimePeriod struct {
+	Unit   string `json:"unit" yaml:"unit"`
+	Column string `json:"column" yaml:"column"`
+	Zone   string `json:"zone,omitempty" yaml:"zone,omitempty"`
+}
+
+// MetricOverTime is one over_time entry (#2248): the measure it is a series of, its period and horizon, its rule in
+// words, a preset's class labels (#2249; absent without one), and its columns.
+type MetricOverTime struct {
+	Entry      string               `json:"entry" yaml:"entry"`
+	Of         string               `json:"of" yaml:"of"`
+	Labels     []string             `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Period     MetricOverTimePeriod `json:"period" yaml:"period"`
+	Horizon    int                  `json:"horizon" yaml:"horizon"`
+	Definition string               `json:"definition" yaml:"definition"`
+	Columns    []MetricColumn       `json:"columns" yaml:"columns"`
+}
+
+// MetricDefinition is the definition of the compilation the rows were read from; Across and OverTime are absent for
+// a metric that declares none.
 type MetricDefinition struct {
-	Measures []MetricMeasure `json:"measures" yaml:"measures"`
-	Across   []MetricAcross  `json:"across,omitempty" yaml:"across,omitempty"`
+	Measures []MetricMeasure  `json:"measures" yaml:"measures"`
+	Across   []MetricAcross   `json:"across,omitempty" yaml:"across,omitempty"`
+	OverTime []MetricOverTime `json:"overTime,omitempty" yaml:"overTime,omitempty"`
 }
 
 // MetricResult is GET /api/metrics/{name}: the numbers, the definition they came from and the data's age.
@@ -131,6 +157,7 @@ func (c *Client) MetricGet(name string) (*MetricResult, error) {
 		m.ComputedAt = strings.TrimSpace(m.ComputedAt)
 		m.Since = strings.TrimSpace(m.Since)
 		m.LastError = strings.TrimSpace(m.LastError)
+		m.CoverageAsOf = strings.TrimSpace(m.CoverageAsOf)
 	}
 	return &out, nil
 }

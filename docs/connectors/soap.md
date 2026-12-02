@@ -257,7 +257,7 @@ Fault. It is retried like a network failure, 5 attempts in all:
 ```
 $ lm source rest test scenario-wcf-probe
 ENDPOINT     METHOD  STATUS  ITEMS  VERDICT
-open-orders  POST    -       0      I/O error (IOException)
+open-orders  POST    -       0      I/O error
 ```
 
 Ask for HTTP/1.1 in the connector. The same answer then arrives whole:
@@ -370,7 +370,7 @@ run per endpoint, as the [stop-signals connector](#where-the-querypage-loop-stop
 |---|---|---|
 | Run fails instantly with `unresolved secret/env placeholder` | the name is not in `lm secret` | `lm secret set NAME` |
 | Run fails on HTTP 500 with no retry | a `<soap:Fault>` is never retried | read the `faultstring` in `lm run get`; fix the request or the permission it needs |
-| `I/O error (IOException)` on a service that should answer a Fault, five POSTs per run in its log | the service resets its HTTP/2 stream after the answer | set `http_version: "1.1"` in the connector |
+| `I/O error` on a service that should answer a Fault, five POSTs per run in its log | the service resets its HTTP/2 stream after the answer | set `http_version: "1.1"` in the connector |
 | Run failed on `pagination.response_path reads nothing on the first page` | `response_path` does not match the answer | write the path **without** namespace prefixes; `lm source rest test` shows the same message as its verdict |
 | A run reads one row fewer than the source holds | an intermediate segment of `response_path` repeats in the answer | the last page holding a single element is where the loss shows; compare the row count with the source's |
 | Pagination stops after one page | the flag is missing, null or unreadable, which stops the loop | check `last_page_path` / `has_more_path` against the real answer, or set neither and rely on the short page |

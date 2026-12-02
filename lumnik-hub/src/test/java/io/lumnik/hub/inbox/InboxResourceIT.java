@@ -416,7 +416,11 @@ class InboxResourceIT {
      * leaves the index paths only. This proves the paths EXIST: at test volume a scan or a hash
      * anti-join may be cheaper, and which one the planner picks varies with the machine — the
      * nightly picked the hash anti-join (which reads the acks by tenant, not by key) while a
-     * laptop picked the per-row probe.
+     * laptop picked the per-row probe. Ordered index scans are off too: walking the primary key
+     * backwards under the LIMIT, filtering the decisions, costs about twice the partial index, and
+     * the release's -Psearch lane once picked it all the same. A bitmap scan needs a condition on
+     * the index's columns, so the walk is left the indexes that lead with tenant_id, of which the
+     * partial index is the smallest.
      */
     @ParameterizedTest(name = "all={0}, bound={1}")
     @CsvSource({"false,false", "true,false", "false,true", "true,true"})
@@ -426,9 +430,9 @@ class InboxResourceIT {
         // Only the walk's predicate implies the partial index's (a bitmap scan names it on an alias-less node).
         Assertions.assertThat(plan).as("the walk reads no row event: %s", plan.get(0))
             .anyMatch(n -> "idx_event_outbox_decisions".equals(n.path("Index Name").asText()));
+        // a bitmap index node carries no alias: the probe is the lookup whose condition is the key ack() writes
         Assertions.assertThat(plan).as("the acked probe is one uq_event_outbox_dedup lookup: %s", plan.get(0))
-            .anyMatch(n -> "a".equals(n.path("Alias").asText())
-                && "uq_event_outbox_dedup".equals(n.path("Index Name").asText())
+            .anyMatch(n -> "uq_event_outbox_dedup".equals(n.path("Index Name").asText())
                 && n.path("Index Cond").asText().contains("dedup_key"));
     }
 
@@ -454,6 +458,8 @@ class InboxResourceIT {
                 st.execute("SET LOCAL enable_seqscan = off");
                 st.execute("SET LOCAL enable_hashjoin = off");    // a nested loop is the per-row probe on the key
                 st.execute("SET LOCAL enable_mergejoin = off");
+                st.execute("SET LOCAL enable_indexscan = off");   // no ordered walk of the primary key
+                st.execute("SET LOCAL enable_indexonlyscan = off");
                 ps.setLong(1, 5100);
                 if (bound) {
                     Array sources = c.createArrayOf("text", new String[] {"process:p-1", "workflow:w-1"});

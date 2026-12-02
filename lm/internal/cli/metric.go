@@ -126,6 +126,15 @@ func newMetricGetCmd() *cobra.Command {
 	}
 }
 
+// printUnits prints each column that has a unit as `column: unit`.
+func printUnits(out io.Writer, columns []client.MetricColumn) {
+	for _, c := range columns {
+		if c.Unit != "" {
+			fmt.Fprintf(out, "  %s: %s\n", output.Cell(c.Column), output.Cell(c.Unit))
+		}
+	}
+}
+
 // printMetric renders the rows, then what qualifies them: each measure's unit and definition, the age of the data
 // (worded as `lm ask` words it) and a truncation note.
 func printMetric(out io.Writer, res *client.MetricResult) {
@@ -147,17 +156,19 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 		}
 	}
 	for _, a := range res.Definition.Across {
-		for _, c := range a.Columns {
-			if c.Unit != "" {
-				fmt.Fprintf(out, "  %s: %s\n", output.Cell(c.Column), output.Cell(c.Unit))
-			}
-		}
+		printUnits(out, a.Columns)
+	}
+	for _, o := range res.Definition.OverTime {
+		printUnits(out, o.Columns)
 	}
 	for _, m := range res.Definition.Measures {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(m.Column), output.Cell(m.Definition))
 	}
 	for _, a := range res.Definition.Across {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(a.Entry), output.Cell(a.Definition))
+	}
+	for _, o := range res.Definition.OverTime {
+		fmt.Fprintf(out, "  %s = %s\n", output.Cell(o.Entry), output.Cell(o.Definition))
 	}
 	basis := asOfLastRun
 	if res.Materialization != nil && res.Materialization.State == "refreshing" {
@@ -170,8 +181,9 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 	}
 }
 
-// printMaterialization says when a materialised metric's generation was computed, whether it is being rebuilt
-// and the last build's error (#2156). A live metric, or a state without a computedAt, prints nothing.
+// printMaterialization says when a materialised metric's generation was computed, the coverage an over_time one was
+// cut at (#2248), whether it is being rebuilt and the last build's error (#2156). A live metric, or a state without a
+// computedAt, prints nothing.
 func printMaterialization(out io.Writer, m *client.MetricMaterialization) {
 	if m == nil || m.ComputedAt == "" {
 		return
@@ -184,6 +196,9 @@ func printMaterialization(out io.Writer, m *client.MetricMaterialization) {
 		}
 	}
 	fmt.Fprintf(out, "  %s\n", line)
+	if m.CoverageAsOf != "" {
+		fmt.Fprintf(out, "  coverage %s\n", output.Cell(m.CoverageAsOf))
+	}
 	if m.LastError != "" {
 		fmt.Fprintf(out, "  last error: %s\n", output.Cell(m.LastError))
 	}

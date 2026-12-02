@@ -4,7 +4,9 @@ import io.lumnik.hub.connector.transport.sftp.SftpConnection;
 import io.lumnik.hub.export.destination.FileDestination;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
+import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import io.lumnik.hub.export.destination.PublishedArtifact;
+import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 
 import java.io.FilterOutputStream;
@@ -52,7 +54,7 @@ public class SftpFileDestination implements FileDestination {
         } catch (IOException e) {
             state = State.ABORTED;
             cleanupPart();
-            throw new FileDestinationException("SFTP destination: failed to open " + tempPath, e);
+            throw new FileDestinationException(fault(e), "SFTP destination: failed to open " + tempPath, e);
         }
         state = State.OPEN;
         return new WriteFailures(stream, tempPath);
@@ -100,7 +102,7 @@ public class SftpFileDestination implements FileDestination {
         }
 
         private FileDestinationException failed(IOException e) {
-            return new FileDestinationException("SFTP destination: write to " + tempPath + " failed", e);
+            return new FileDestinationException(fault(e), "SFTP destination: write to " + tempPath + " failed", e);
         }
     }
 
@@ -113,7 +115,7 @@ public class SftpFileDestination implements FileDestination {
         } catch (IOException e) {
             state = State.ABORTED;
             cleanupPart();
-            throw new FileDestinationException(
+            throw new FileDestinationException(fault(e),
                 "SFTP destination: failed to close " + tempPath + " — not renamed, nothing published", e);
         }
         try {
@@ -126,7 +128,7 @@ public class SftpFileDestination implements FileDestination {
                     "SFTP destination: " + finalPath + " already exists — refusing to overwrite"
                         + " a previously delivered artifact", e);
             }
-            throw new FileDestinationException(
+            throw new FileDestinationException(fault(e),
                 "SFTP destination: rename " + tempPath + " -> " + finalPath + " failed", e);
         }
         state = State.COMMITTED;
@@ -164,6 +166,22 @@ public class SftpFileDestination implements FileDestination {
         } catch (Exception probeFailure) {
             return false;
         }
+    }
+
+    /**
+     * Whose failure an SFTP call is (#2234): a missing file or directory, a permission or a read-only server is the
+     * configuration's (the path, the account); any other status — the generic {@code SSH_FX_FAILURE} included, which
+     * v3 servers answer for almost everything — or a connection that broke is unreachable: the queue retries.
+     */
+    static Fault fault(IOException failure) {
+        if (failure instanceof SftpException sftp) {
+            return switch (sftp.getStatus()) {
+                case SftpConstants.SSH_FX_NO_SUCH_FILE, SftpConstants.SSH_FX_PERMISSION_DENIED,
+                     SftpConstants.SSH_FX_NO_SUCH_PATH, SftpConstants.SSH_FX_WRITE_PROTECT -> Fault.REFUSED;
+                default -> Fault.UNREACHABLE;
+            };
+        }
+        return Fault.UNREACHABLE;
     }
 
     @Override

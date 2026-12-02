@@ -1,8 +1,12 @@
 package io.lumnik.hub.workflow;
 
+import io.lumnik.common.text.Text;
 import io.lumnik.hub.entity.EntityViewCompiler;
 
 import java.util.List;
+import java.util.Optional;
+
+import static io.lumnik.hub.workflow.WorkflowManifestParser.norm;
 
 /**
  * The served shape of a document lifecycle — built from a kind:Workflow manifest.
@@ -21,14 +25,37 @@ public record WorkflowGraph(
     String initialState,
     List<TransitionDto> transitions,
     WorkflowManifest.DueDef due,       // nullable — a watched due date (#1448)
-    String order                       // nullable — the column ordering a document's versions (#1588)
+    String order,                      // nullable — the column ordering a document's versions (#1588)
+    List<WorkflowManifest.EntryDef> entries   // never null — named sets of states (#2232)
 ) {
+    /** A graph without entries: the shape every reader had before #2232. */
+    public WorkflowGraph(String name, String scope, String table, String column, String provenance, String key,
+                         WorkflowManifest.DormancyDef dormancy, List<StateDto> states, String initialState,
+                         List<TransitionDto> transitions, WorkflowManifest.DueDef due, String order) {
+        this(name, scope, table, column, provenance, key, dormancy, states, initialState, transitions, due, order,
+            List.of());
+    }
+
     public record StateDto(String code, String label, List<String> aliases, boolean terminal) {}
     public record TransitionDto(List<String> from, String to) {}
 
     /** Watches a fused entity view rather than an ingest table: no ingest order, no {@code tenant_id} (#1588). */
     public boolean onFusedView() {
         return EntityViewCompiler.entityNameFromView(table) != null;
+    }
+
+    /**
+     * The declared code a status read from the data resolves to: a code or an alias, trimmed and case-insensitive
+     * ({@link WorkflowManifestParser#norm}); empty when it is null, blank, or no state declares it.
+     */
+    public Optional<String> resolve(String raw) {
+        if (Text.blank(raw)) return Optional.empty();
+        String n = norm(raw);
+        for (StateDto s : states) {
+            if (norm(s.code()).equals(n)) return Optional.of(s.code());
+            for (String a : s.aliases()) if (norm(a).equals(n)) return Optional.of(s.code());
+        }
+        return Optional.empty();
     }
 
     /** The declared label of {@code state}, or the code itself when it has none (or is undeclared). */
@@ -49,6 +76,7 @@ public record WorkflowGraph(
                 .map(t -> new TransitionDto(t.from(), t.to()))
                 .toList(),
             m.due(),
-            m.order());
+            m.order(),
+            m.entries());
     }
 }

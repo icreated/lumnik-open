@@ -7,6 +7,7 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -50,7 +51,7 @@ class CsvMappingChangeApplyIT {
     var r = given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
         .contentType("application/yaml").body(yaml.formatted(name))
         .post("/api/platform/connectors/apply").then().statusCode(200);
-    if (warningMessage == null) r.body("warnings", org.hamcrest.Matchers.nullValue());
+    if (warningMessage == null) r.body("warnings", Matchers.nullValue());
     else r.body("warnings.message", hasItem(containsString(warningMessage)));
   }
 

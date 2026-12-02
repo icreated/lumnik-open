@@ -325,7 +325,7 @@ public class WorkflowDataTruth {
     }
 
     /** Does the table or view exist? Asked of the catalog with both parts bound, as {@link #columnType} asks. */
-    static boolean relationExists(Connection c, String table) {
+    public static boolean relationExists(Connection c, String table) {
         int dot = table.indexOf('.');
         return Jdbc.exists(c, "WorkflowDataTruth.relationExists",
             "SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND table_name = ? LIMIT 1", ps -> {

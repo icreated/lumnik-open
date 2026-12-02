@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import java.util.ArrayList;
 import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -95,7 +96,7 @@ class SchemaCardTest {
     @Test
     void aTableWithoutDistributionsHasNone() {
         List<SchemaCard.Column> cols = List.of(new SchemaCard.Column("a", "text", "a"));
-        List<SchemaCard.Distribution> mutable = new java.util.ArrayList<>(List.of(
+        List<SchemaCard.Distribution> mutable = new ArrayList<>(List.of(
             new SchemaCard.Distribution("a", List.of(), List.of("a"))));
 
         assertThat(new SchemaCard.Table("t", "t", cols, null, List.of(), false, List.of(), null).distributions())

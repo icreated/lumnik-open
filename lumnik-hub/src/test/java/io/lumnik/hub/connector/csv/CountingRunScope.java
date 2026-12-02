@@ -16,10 +16,6 @@ final class CountingRunScope implements RunScope {
     this.delegate = delegate;
   }
 
-  int builds() {
-    return built.size();
-  }
-
   /** How many of those resources were keyed by {@code keyType}. */
   long builds(Class<?> keyType) {
     return built.stream().filter(keyType::isInstance).count();

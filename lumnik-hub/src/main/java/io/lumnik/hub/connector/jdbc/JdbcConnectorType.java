@@ -266,7 +266,7 @@ public class JdbcConnectorType implements ConnectorType {
   }
 
   /** The hub table's name: {@code target} when the manifest declares one (#1199), else the source table's. */
-  static String hubName(Map<String, Object> config) {
+  public static String hubName(Map<String, Object> config) {
     return config.get("target") instanceof String target ? target : (String) config.get("name");
   }
 

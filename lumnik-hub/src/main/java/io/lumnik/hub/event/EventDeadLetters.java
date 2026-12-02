@@ -67,12 +67,12 @@ public class EventDeadLetters {
     }
 
     /**
-     * What is kept of a failure: the SQLSTATE when a database said no, else the exception's class — never its
-     * message, which can quote a row (#1090).
+     * What is kept of a failure: the SQLSTATE when a database said no, else fixed words — never its message, which
+     * can quote a row (#1090), nor a Java class (#2258).
      */
     static String describe(Throwable cause) {
         String state = Jdbc.sqlStateOf(cause);
-        return state != null ? "SQLSTATE " + state : cause.getClass().getSimpleName();
+        return state != null ? "SQLSTATE " + state : "a failure outside the database";
     }
 
     /**

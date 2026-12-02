@@ -53,4 +53,26 @@ class EventOutboxRowTest {
         assertNotNull(r.getOccurredAt());
         assertEquals(1L, r.getTenantId());
     }
+
+    /** #2232: a replayed dead letter reaches the Workflow entries with its whole position and its carried values. */
+    @Test
+    void aDeadLetterKeepsItsPositionAndCarriedValues() {
+        EventOutboxRow r = EventOutboxRow.restored(Map.ofEntries(Map.entry("id", 812345), Map.entry("tenant_id", 1),
+            Map.entry("xact_id", 9001), Map.entry("event_type", RowEventGate.DATA_ROW_CHANGED),
+            Map.entry("source", "ingest"), Map.entry("entity", "connector.t_loading"), Map.entry("entity_key", "h"),
+            Map.entry("payload", Map.of()), Map.entry("carried", Map.of("status", "READY")),
+            Map.entry("occurred_at", "2026-11-30T00:00:00+00:00"), Map.entry("created_at", "2026-11-30T00:00:00+00:00")));
+        assertEquals(812345L, r.getId());
+        assertEquals(9001L, r.getXactId());
+        assertEquals(Map.of("status", "READY"), r.getCarried());
+    }
+
+    @Test
+    void aLetterFromBeforeTheCarriedColumnHasNone() {
+        EventOutboxRow r = EventOutboxRow.restored(Map.of("id", 7, "tenant_id", 1, "event_type", "x.y",
+            "source", "s", "payload", Map.of(), "occurred_at", "2026-11-30T00:00:00+00:00",
+            "created_at", "2026-11-30T00:00:00+00:00"));
+        assertNull(r.getCarried());
+        assertNull(r.getXactId());
+    }
 }

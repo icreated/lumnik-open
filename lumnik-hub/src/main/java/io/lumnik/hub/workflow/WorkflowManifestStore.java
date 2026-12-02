@@ -3,10 +3,12 @@ package io.lumnik.hub.workflow;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.workflow.entry.EntryStore;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.sql.Connection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -36,22 +38,32 @@ public class WorkflowManifestStore {
      */
     public ScopeGuardedUpsert upsert(long tenantId, WorkflowManifest m, String yamlText,
                                      Set<String> callerScopes) {
+        return Jdbc.transaction(adminDs, "WorkflowManifestStore.upsert", c -> {
+            return upsert(c, tenantId, m, yamlText, callerScopes);
+        });
+    }
+
+    /** The same, on the caller's transaction: an apply writes the manifest and its entries' epochs together (#2232). */
+    public ScopeGuardedUpsert upsert(Connection c, long tenantId, WorkflowManifest m, String yamlText,
+                                     Set<String> callerScopes) {
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
         // table name, `excluded` being the row we proposed.
         String sql = "INSERT INTO core.workflow_manifest "
-            + "(tenant_id, name, yaml_text, scope, on_table, on_column) VALUES (?, ?, ?, ?, ?, ?) "
+            + "(tenant_id, name, yaml_text, scope, on_table, on_column, entries_key) VALUES (?, ?, ?, ?, ?, ?, ?) "
             + "ON CONFLICT (tenant_id, name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
             + "scope = EXCLUDED.scope, on_table = EXCLUDED.on_table, on_column = EXCLUDED.on_column, "
-            + "updated_at = NOW() "
+            + "entries_key = EXCLUDED.entries_key, updated_at = NOW() "
             + "WHERE (?::text[] IS NULL OR core.workflow_manifest.scope = ANY (?::text[]))";
-        return ScopeGuardedUpsert.of(Jdbc.update(adminDs, "WorkflowManifestStore.upsert", sql, ps -> {
+        return ScopeGuardedUpsert.of(Jdbc.update(c, "WorkflowManifestStore.upsert", sql, ps -> {
             ps.setLong(1, tenantId);
             ps.setString(2, m.name());
             ps.setString(3, yamlText);
             ps.setString(4, m.scope());
             ps.setString(5, m.table());
             ps.setString(6, m.column());
-            ScopeGuardedUpsert.bindGrants(ps, 7, callerScopes);
+            // what the row-event gate reads to carry the key and status of a Workflow with entries (#2232)
+            ps.setString(7, m.entries().isEmpty() ? null : m.key());
+            ScopeGuardedUpsert.bindGrants(ps, 8, callerScopes);
         }));
     }
 
@@ -152,6 +164,8 @@ public class WorkflowManifestStore {
                 "DELETE FROM core.workflow_due_alert WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
             Jdbc.update(c, "WorkflowManifestStore.delete(undeclared values)",
                 "DELETE FROM core.workflow_undeclared_value WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
+            // its entries' watches and documents; never their counters: an entry_seq names a delivered file (#2232)
+            EntryStore.deleteWorkflow(c, tenantId, name);
             return removed;
         });
     }
@@ -194,13 +208,34 @@ public class WorkflowManifestStore {
      * every environment that already ran it.
      */
     public void setEnabled(long tenantId, String name, boolean enabled) {
+        Jdbc.transaction(adminDs, "WorkflowManifestStore.setEnabled", c -> {
+            setEnabled(c, tenantId, name, enabled);
+        });
+    }
+
+    /**
+     * The same, on the caller's transaction, answering what the switch was before (empty: no such workflow): enabling
+     * a disabled Workflow restarts its entries' epochs with it, enabling an enabled one changes nothing (#2232).
+     */
+    public Optional<Boolean> setEnabled(Connection c, long tenantId, String name, boolean enabled) {
+        Optional<Boolean> before = Jdbc.queryOne(c, "WorkflowManifestStore.wasEnabled", "SELECT enabled FROM "
+                + "core.workflow_manifest WHERE tenant_id = ? AND name = ? FOR UPDATE", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+            }, rs -> rs.getBoolean(1));
         String sql = "UPDATE core.workflow_manifest SET enabled = ?, updated_at = NOW() "
             + "WHERE tenant_id = ? AND name = ?";
-        Jdbc.update(adminDs, "WorkflowManifestStore.setEnabled", sql, ps -> {
+        Jdbc.update(c, "WorkflowManifestStore.setEnabled", sql, ps -> {
             ps.setBoolean(1, enabled);
             ps.setLong(2, tenantId);
             ps.setString(3, name);
         });
+        return before;
+    }
+
+    /** Where every entry of the tenant's workflows stands (#2232): what the doors answer beside the manifests. */
+    public List<EntryStore.EntryState> entryStates(long tenantId) {
+        return EntryStore.statesOf(adminDs, tenantId);
     }
 
     public List<StoredWorkflow> listByTenant(long tenantId) {

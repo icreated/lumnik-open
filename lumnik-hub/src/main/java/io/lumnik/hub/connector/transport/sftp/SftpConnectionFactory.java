@@ -1,15 +1,17 @@
 package io.lumnik.hub.connector.transport.sftp;
 
 import io.lumnik.common.text.Text;
-import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.outbound.OutboundAddress;
 import org.apache.sshd.client.SshClient;
+import org.apache.sshd.client.future.AuthFuture;
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver;
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
 import org.apache.sshd.client.keyverifier.AcceptAllServerKeyVerifier;
 import org.apache.sshd.client.keyverifier.ServerKeyVerifier;
 import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.NamedResource;
+import org.apache.sshd.common.SshConstants;
+import org.apache.sshd.common.SshException;
 import org.apache.sshd.common.config.keys.FilePasswordProvider;
 import org.apache.sshd.common.util.security.SecurityUtils;
 import org.apache.sshd.sftp.client.SftpClient;
@@ -48,6 +50,7 @@ public final class SftpConnectionFactory {
         var refused = new AtomicReference<String>();
         SshClient sshClient = null;
         ClientSession session = null;
+        AuthFuture authenticated = null;
         try {
             sshClient = withoutTheHubsOwnSsh(SshClient.setUpDefaultClient());
             // ALWAYS set a verifier. Leaving MINA's own default in place is not "strict": its
@@ -56,7 +59,8 @@ public final class SftpConnectionFactory {
             sshClient.start();
             session = sshClient.connect(user, host, port).verify(10_000).getSession();
             authenticate(session, auth);
-            session.auth().verify(10_000);
+            authenticated = session.auth();
+            authenticated.verify(10_000);
             SftpClient sftp = SftpClientFactory.instance().createSftpClient(session);
             return new SftpConnection(sshClient, session, sftp);
         } catch (Exception e) {
@@ -64,9 +68,15 @@ public final class SftpConnectionFactory {
             // clean it up otherwise.
             new SftpConnection(sshClient, session, null).close();
             if (refused.get() != null) {
-                throw new ConnectorException(hostKeyRefusal(host, port, hostKeyFingerprint, refused.get()), e);
+                throw new SftpHostKeyRefusedException(hostKeyRefusal(host, port, hostKeyFingerprint, refused.get()),
+                    refused.get(), e);
             }
-            throw new RuntimeException("SFTP connect failed: " + e.getMessage(), e);
+            // The server answered that no method it accepts is left (RFC 4252 §5.1: MINA ends the future with that
+            // disconnect code). A timeout, or a session that closed under it, is the network's (#2234).
+            if (authenticated != null && authenticated.getException() instanceof SshException answered
+                    && answered.getDisconnectCode() == SshConstants.SSH2_DISCONNECT_NO_MORE_AUTH_METHODS_AVAILABLE)
+                throw new SftpAuthRefusedException("SFTP connect failed: the server refused the credentials", e);
+            throw new SftpConnectFailedException(e);
         }
     }
 
@@ -137,11 +147,11 @@ public final class SftpConnectionFactory {
                               FilePasswordProvider.EMPTY,
                               k.pemContent());
         } catch (Exception e) {
-            throw new ConnectorException(
+            throw new SftpKeyUnreadableException(
                 "SFTP key auth: failed to parse private key: " + e.getMessage(), e);
         }
         if (pairs == null || pairs.isEmpty()) {
-            throw new ConnectorException("SFTP key auth: no key pair parsed from key_env PEM");
+            throw new SftpKeyUnreadableException("SFTP key auth: no key pair parsed from key_env PEM", null);
         }
         return pairs;
     }

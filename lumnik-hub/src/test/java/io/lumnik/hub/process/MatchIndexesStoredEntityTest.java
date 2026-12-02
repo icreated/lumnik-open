@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +24,7 @@ class MatchIndexesStoredEntityTest {
     @Test
     void aDefinitionThatCannotBeParsedIsTheUnreadableOnesException() {
         MatchIndexes indexes = over(new EntityRegistry() {
-            @Override public Optional<Stored> stored(long tenant, String name) { return Optional.of(new Stored("kind: Entity\nname: [x", java.util.List.of(), null)); }
+            @Override public Optional<Stored> stored(long tenant, String name) { return Optional.of(new Stored("kind: Entity\nname: [x", List.of(), null)); }
         });
 
         assertThatThrownBy(() -> indexes.storedEntity(1L, "connector.v_foo")).isInstanceOf(UnreadableEntityException.class);

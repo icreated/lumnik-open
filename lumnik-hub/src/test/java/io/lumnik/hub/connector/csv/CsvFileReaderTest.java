@@ -7,6 +7,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -234,7 +236,7 @@ class CsvFileReaderTest {
     var good = new ArrayList<Map<String, Object>>();
     var bad = new ArrayList<MalformedRecord>();
     new CsvFileReader().readWindowCheckpointed(
-        new CheckpointingReader(new java.io.ByteArrayInputStream(bytes), cs), "mem.csv",
+        new CheckpointingReader(new ByteArrayInputStream(bytes), cs), "mem.csv",
         new CsvFileReader.Config(cs, ',', true, true, List.of(""), null), 0, 100, 0L, good::add, bad::add);
 
     assertThat(good).hasSize(1);
@@ -243,7 +245,7 @@ class CsvFileReaderTest {
   }
 
   private static byte[] concat(byte[]... parts) {
-    var out = new java.io.ByteArrayOutputStream();
+    var out = new ByteArrayOutputStream();
     for (byte[] p : parts) out.writeBytes(p);
     return out.toByteArray();
   }

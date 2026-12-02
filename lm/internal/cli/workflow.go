@@ -57,9 +57,10 @@ func newWorkflowCmd() *cobra.Command {
 			}
 			format, _ := cmd.Flags().GetString("output")
 			return output.Print(cmd.OutOrStdout(), format,
-				[]string{"NAME", "TABLE", "COLUMN", "SCOPE", "ENABLED"}, ws,
+				[]string{"NAME", "TABLE", "COLUMN", "SCOPE", "ENABLED", "ENTRIES"}, ws,
 				func(w client.WorkflowInfo) []string {
-					return []string{w.Name, w.Table, w.Column, w.Scope, fmt.Sprintf("%t", w.Enabled)}
+					return []string{w.Name, w.Table, w.Column, w.Scope, fmt.Sprintf("%t", w.Enabled),
+						workflowEntries(w.Entries)}
 				})
 		},
 	}
@@ -108,11 +109,26 @@ func newWorkflowCmd() *cobra.Command {
 // workflowApplied is the hub's answer to a kind:Workflow apply: what was stored, and what the
 // declaration and the data disagree on.
 type workflowApplied struct {
-	Name      string             `json:"name"`
-	Scope     string             `json:"scope"`
-	Table     string             `json:"table"`
-	Column    string             `json:"column"`
-	DataTruth *workflowDataTruth `json:"dataTruth"`
+	Name      string                 `json:"name"`
+	Scope     string                 `json:"scope"`
+	Table     string                 `json:"table"`
+	Column    string                 `json:"column"`
+	DataTruth *workflowDataTruth     `json:"dataTruth"`
+	Entries   []client.WorkflowEntry `json:"entries"`
+}
+
+// workflowEntries renders where each entry stands, for the list: "ready-to-ship (observing)", and a
+// suspended one with its reason.
+func workflowEntries(entries []client.WorkflowEntry) string {
+	parts := make([]string, len(entries))
+	for i, e := range entries {
+		state := strings.ToLower(e.State)
+		if e.Reason != "" {
+			state += ": " + e.Reason
+		}
+		parts[i] = e.Name + " (" + state + ")"
+	}
+	return strings.Join(parts, ", ")
 }
 
 type workflowDataTruth struct {
@@ -138,6 +154,9 @@ type workflowDataTruth struct {
 // printWorkflowApplied writes the applied line, then one line per finding of the data-truth report.
 func printWorkflowApplied(w io.Writer, a workflowApplied) {
 	fmt.Fprintf(w, "Applied workflow \"%s\" → %s.%s, scope %s\n", a.Name, a.Table, a.Column, a.Scope)
+	for _, e := range a.Entries {
+		fmt.Fprintf(w, "  entry %s [%s]: %s\n", e.Name, strings.Join(e.States, ", "), strings.ToLower(e.State))
+	}
 	t := a.DataTruth
 	switch {
 	case t == nil:

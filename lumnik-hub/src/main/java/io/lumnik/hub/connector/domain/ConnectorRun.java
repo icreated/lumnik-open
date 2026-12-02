@@ -82,6 +82,13 @@ public class ConnectorRun extends TenantedEntity {
   private long filesNotArchived = 0;
 
   /**
+   * What a Completed run attests of its source (#2248, V116): the instant up to which it observed it, never after its
+   * start. Null on any other ending, and when the run saw nothing new (a file found as last read, no file).
+   */
+  @Column(name = "source_coverage_at")
+  private Instant sourceCoverageAt;
+
+  /**
    * The outbox's high-water mark when the run ended (#1351): every row event ({@code data.row.changed})
    * the run wrote sits at or under it; its own {@code connector.run.*} event comes after. Null for a run
    * still writing, or one that ended before V76.

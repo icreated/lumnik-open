@@ -3,6 +3,8 @@ package io.lumnik.hub.export;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -323,6 +325,7 @@ class ExportManifestParserTest {
     void absentScheduleIsFine() {
         ExportManifest m = parser.parse(VALID.replace("  schedule: \"0 2 * * *\"\n", ""));
         assertThat(m.schedule()).isNull();
+        assertThat(parser.unknownKeys(parser.readTree(METRIC))).isEmpty();
     }
 
     // ---- strict typing: a mapping/scalar/boolean coerced into the wrong shape must be refused,
@@ -427,5 +430,253 @@ class ExportManifestParserTest {
     void rootScalarIsRefused() {
         assertThatThrownBy(() -> parser.parse("just a string"))
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ── #2233: spec.on, an Export that delivers when a document enters a Workflow entry ─────────
+
+    private static final String ON_ENTRY = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Export
+        metadata:
+          name: carrier-parcels
+        spec:
+          scope: logistics
+          on:
+            event: workflow.entered
+            workflow: loading
+            entry: ready-to-ship
+          source:
+            entity: Parcel
+          columns: [parcel_no, loading_no, weight_kg, consignee]
+          filter:
+            - column: loading_no
+              equals: ${doc_key}
+          order: [parcel_no]
+          format: { kind: csv }
+          mode: snapshot
+          destination:
+            kind: sftp
+            host: sftp.carrier.example
+            user: lumnik
+            path: /inbound/loading-${doc_key}-${entry_seq}.csv
+            key_env: CARRIER_SFTP_KEY
+            host_key_fingerprint: "SHA256:AAAA"
+        """;
+
+    private void refusedOnEntry(String from, String to, String message) {
+        String yaml = ON_ENTRY.replace(from, to);
+        assertThat(yaml).as("the replacement applies").isNotEqualTo(ON_ENTRY);
+        assertThatThrownBy(() -> parser.parse(yaml))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage(message);
+    }
+
+    @Test
+    void anExportSubscribesToAWorkflowEntry() {
+        ExportManifest m = parser.parse(ON_ENTRY);
+        assertThat(m.on()).isEqualTo(new ExportManifest.On("loading", "ready-to-ship"));
+        assertThat(m.schedule()).isNull();
+        assertThat(m.filter()).containsExactly(new ExportManifest.Filter("loading_no", List.of("${doc_key}")));
+        assertThat(parser.parse(VALID).on()).isNull();
+    }
+
+    @Test
+    void anEntryAndACronAreExclusive() {
+        refusedOnEntry("  mode: snapshot\n", "  mode: snapshot\n  schedule: \"0 2 * * *\"\n",
+            "spec.on and spec.schedule are exclusive: an Export runs on an entry or on a cron");
+    }
+
+    @Test
+    void onlyAWorkflowEntryIsAnEvent() {
+        refusedOnEntry("event: workflow.entered", "event: workflow.left",
+            "spec.on.event: only 'workflow.entered' or 'metric.published' is supported");
+    }
+
+    @Test
+    void theWorkflowAndTheEntryAreNames() {
+        refusedOnEntry("workflow: loading", "workflow: \" loading\"",
+            "spec.on.workflow: ' loading' is not a workflow name");
+        refusedOnEntry("entry: ready-to-ship", "entry: Ready To Ship",
+            "spec.on.entry: 'Ready To Ship' is not an entry name");
+        assertThatThrownBy(() -> parser.parse(ON_ENTRY.replace("entry: ready-to-ship", "entry: \"  \"")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("spec.on.entry");
+        assertThatThrownBy(() -> parser.parse(ON_ENTRY.replace("    workflow: loading\n", "")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("spec.on.workflow");
+    }
+
+    @Test
+    void anUnknownKeyUnderOnIsReported() {
+        JsonNode root = parser.readTree(ON_ENTRY.replace("entry: ready-to-ship", "entry: ready-to-ship\n    when: now"));
+        assertThat(parser.unknownKeys(root)).containsExactly("spec.on.when");
+    }
+
+    @Test
+    void anEntryNameCarriesItsDocumentAndItsSequence() {
+        refusedOnEntry("-${entry_seq}.csv", ".csv",
+            "spec.destination: an Export with spec.on must carry both ${doc_key} and ${entry_seq} in its artifact "
+                + "name — one name per entry");
+    }
+
+    @Test
+    void theSubjectTokensBelongToAnEntry() {
+        assertThatThrownBy(() -> parser.parse(VALID.replace("customers-${date}.csv", "customers-${doc_key}.csv")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.destination.path: ${doc_key} is accepted only on an Export with spec.on");
+    }
+
+    /** An entry's file is one document's rows: without its filter, every document's rows would leave under its name. */
+    @Test
+    void anEntryExportFiltersItsRowsByTheDocument() {
+        refusedOnEntry("  filter:\n    - column: loading_no\n      equals: ${doc_key}\n", "",
+            "spec.filter: an Export with spec.on must keep its document's rows only — declare "
+                + "{column: <the document's column>, equals: ${doc_key}}");
+    }
+
+    @Test
+    void theDocumentKeyFiltersOnlyAsAWholeEqualsValue() {
+        refusedOnEntry("equals: ${doc_key}", "equals: L-${doc_key}",
+            "spec.filter[0].equals: ${doc_key} must be the whole value");
+        refusedOnEntry("equals: ${doc_key}", "in: [\"${doc_key}\"]",
+            "spec.filter[0].in: ${doc_key} is accepted only as the whole value of an equals");
+        String scheduled = VALID.replace("  order: [code]", "  filter:\n    - column: code\n      equals: ${doc_key}\n  order: [code]");
+        assertThatThrownBy(() -> parser.parse(scheduled))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.filter[0].equals: ${doc_key} is accepted only on an Export with spec.on");
+    }
+
+    // ── #2242: an Export of a metric's newest result, sent by hand ─────────────────────────────────────────────────
+
+    private static final String METRIC = VALID
+        .replace("entity: AcmeCustomer", "metric: coverage")
+        .replace("columns: [code, name, city, email]", "columns: [article, warehouse, coverage]")
+        .replace("order: [code]", "order: [article]")
+        .replace("path: /out/customers/customers-${date}.csv", "path: /inbound/coverage-${generation}.csv")
+        .replace("  schedule: \"0 2 * * *\"\n", "");
+
+    @Test
+    void aMetricSourceParses() {
+        ExportManifest m = parser.parse(METRIC);
+        assertThat(m.source()).isEqualTo(new ExportManifest.Source.Metric("coverage"));
+        assertThat(m.metric()).isEqualTo("coverage");
+        assertThat(m.entity()).isNull();
+        assertThat(m.schedule()).isNull();
+    }
+
+    @Test
+    void bothSourcesAreRefused() {
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("metric: coverage", "metric: coverage\n    entity: X")))
+            .hasMessageContaining("spec.source takes exactly one of entity or metric");
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("source:\n    metric: coverage", "source: {}")))
+            .hasMessageContaining("spec.source takes exactly one of entity or metric");
+    }
+
+    @Test
+    void aMetricRefusesASchedule() {
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("mode: snapshot", "mode: snapshot\n  schedule: \"0 2 * * *\"")))
+            .hasMessage("spec.source.metric refuses spec.schedule: an Export of a metric sends its newest result "
+                + "by hand or on spec.on");
+    }
+
+    // ── #2243: an Export of a metric on its publication ─────────────────────────────────────────────────────────────
+
+    private static String metricOn(String on) {
+        return METRIC.replace("mode: snapshot", "mode: snapshot\n  on: " + on);
+    }
+
+    @Test
+    void metricPublishedSubscribesToTheSourceMetric() {
+        ExportManifest m = parser.parse(metricOn("{event: metric.published, metric: coverage}"));
+        assertThat(m.onMetric()).isEqualTo("coverage");
+        assertThat(m.on()).isNull();
+    }
+
+    @Test
+    void aMetricExportWithoutOnIsSentByHand() {
+        assertThat(parser.parse(METRIC).onMetric()).isNull();
+        assertThat(parser.parse(ON_ENTRY).onMetric()).isNull();
+    }
+
+    @Test
+    void onMetricMustBeTheSource() {
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published, metric: other}")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.on.metric: 'other' must be spec.source.metric 'coverage'");
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published, metric: \" coverage \"}")))
+            .hasMessage("spec.on.metric: ' coverage ' must be spec.source.metric 'coverage'");
+    }
+
+    @Test
+    void metricPublishedNeedsAMetricSource() {
+        assertThatThrownBy(() -> parser.parse(VALID.replace("  schedule: \"0 2 * * *\"\n",
+                "  on: {event: metric.published, metric: coverage}\n")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.on.event: metric.published needs spec.source.metric");
+    }
+
+    @Test
+    void workflowEnteredNeedsAnEntitySource() {
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: workflow.entered, workflow: loading, entry: ready}")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.on.event: workflow.entered needs spec.source.entity");
+    }
+
+    @Test
+    void metricPublishedTakesNoWorkflowOrEntry() {
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published, metric: coverage, workflow: loading}")))
+            .hasMessage("spec.on.workflow: not accepted with metric.published");
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published, metric: coverage, entry: ready}")))
+            .hasMessage("spec.on.entry: not accepted with metric.published");
+    }
+
+    @Test
+    void workflowEnteredTakesNoMetric() {
+        refusedOnEntry("entry: ready-to-ship", "entry: ready-to-ship\n    metric: coverage",
+            "spec.on.metric: not accepted with workflow.entered");
+    }
+
+    @Test
+    void anUnknownEventNamesBoth() {
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.changed, metric: coverage}")))
+            .hasMessage("spec.on.event: only 'workflow.entered' or 'metric.published' is supported");
+    }
+
+    @Test
+    void blankOnMetricIsRefused() {
+        for (String blank : new String[] {"\"\"", "\"   \""})
+            assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published, metric: " + blank + "}")))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("spec.on.metric");
+        assertThatThrownBy(() -> parser.parse(metricOn("{event: metric.published}")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("spec.on.metric");
+    }
+
+    @Test
+    void metricIsAKeyOfOn() {
+        assertThat(parser.unknownKeys(parser.readTree(metricOn("{event: metric.published, metric: coverage}"))))
+            .isEmpty();
+    }
+
+    @Test
+    void disputedIsRefusedOnAMetric() {
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("[article, warehouse, coverage]",
+                "[article, warehouse, coverage, _disputed]")))
+            .hasMessageContaining("spec.columns: '_disputed' is an internal column and cannot be exported");
+    }
+
+    @Test
+    void aMetricNamesEachResult() {
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("coverage-${generation}.csv", "coverage.csv")))
+            .hasMessageContaining("an Export of a metric must carry ${generation} in its artifact name");
+    }
+
+    @Test
+    void generationBelongsToAMetric() {
+        assertThatThrownBy(() -> parser.parse(VALID.replace("customers-${date}.csv", "customers-${generation}.csv")))
+            .hasMessageContaining("${generation} is accepted only on an Export of a metric");
+    }
+
+    @Test
+    void aMetricStillNeedsAnOrder() {
+        assertThatThrownBy(() -> parser.parse(METRIC.replace("order: [article]", "order: []")))
+            .hasMessageContaining("spec.order must declare at least one column");
     }
 }

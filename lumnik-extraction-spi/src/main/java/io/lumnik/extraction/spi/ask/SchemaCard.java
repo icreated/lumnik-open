@@ -38,7 +38,8 @@ public record SchemaCard(String scope, List<Table> tables) {
      * the ones an answer cites it for; empty on every other table. {@code distributions} (#2161): the class
      * distributions a declared metric carries on every row; empty on every other table, and on a card stored before
      * the field existed. {@code across} (#2187): a declared metric's across columns, each a position or a
-     * distribution, which an answer cites when it reads one as it is, never for a value computed under a name of its
+     * distribution, and its over_time columns (#2248: each group's statistics over a series of periods, and that
+     * series' proofs), which an answer cites when it reads one as it is, never for a value computed under a name of its
      * own; empty on every other table, and on a card stored before the field existed.
      */
     public record Table(String name, String label, List<Column> columns, String description, List<Point> points,

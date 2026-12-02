@@ -7,6 +7,34 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.17.0 — 2026-12-02
+
+An Export can now follow the business: one file per document that enters a Workflow state, or a metric's newest result
+each time it is published, never the same file twice to one address. A metric can follow a measure over time and class
+each group's demand X, Y or Z. Failures read in words. Seven database migrations, applied at start. `lm` 1.14.0.
+
+### Added
+- **Workflow entries.** `spec.entries` names a set of states. A document that enters it is one `workflow.entered`
+  event, once per entry, in order, with its key and the state it came from.
+- **An Export on a Workflow entry.** `on: { event: workflow.entered, … }`: one file per document that enters, in the
+  order they entered, named after the document and its entry number. A document with no row fails alone.
+- **A delivery queue that waits for the destination.** It pauses while the destination cannot be reached, and tries
+  again, each wait twice the last. It is suspended while the destination refuses its configuration (credentials, a host
+  key, a directory). `lm export resume` sends the oldest waiting delivery; `lm export status` shows the queue.
+- **An Export of a metric's newest result**, by hand, on a schedule, or on each publication of the metric. A file with
+  the same bytes as the last one delivered to that address is not sent again: the run ends `Unchanged`.
+- **A measure over time.** `over_time` on a metric follows a measure day by day, week by week, month by month or year
+  by year. A period with no row counts 0 only once its sources were read: a stopped feed holds the numbers. Each row
+  gives the mean, the spread and what they were computed over.
+- **The XYZ class.** `preset: xyz` classes each group by the regularity of its demand: X, Y or Z, with its numbers. A
+  series too short, or with no demand, has no class, and says why. The app's Metrics tab shows each class and opens it.
+
+### Changed
+- **Failures read in words.** A run's or a delivery's failure says what kind of failure it was (`connection failed`,
+  `host not resolved`, …), never a Java class nor a library's message. A failed database step reads
+  `a database statement failed (SQLSTATE x)`.
+- **`lm export resume`, `run` and `retry`** cover an Export on a metric too.
+
 ## v1.16.0 — 2026-11-29
 
 A process can now watch a metric: one decision when a group enters a condition, with the evidence that made it true,

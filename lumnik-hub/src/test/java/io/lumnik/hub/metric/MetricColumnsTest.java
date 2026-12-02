@@ -121,4 +121,40 @@ class MetricColumnsTest {
     void the_kind_is_stored_lower_case() {
         assertThat(Kind.LABEL.stored()).isEqualTo("label");
     }
+
+    /** #2248: an over_time column is its entry's rule, then what it holds; a statistic brings the measure it reads. */
+    @Test
+    void an_over_time_column_brings_its_rule_and_its_measure() {
+        Validated series = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(
+            COVERAGE.replace("  where: [status=active]\n", "  materialize: true\n  where: [status=active]\n")
+                + "  over_time:\n    demande: { of: stock_qty, period: { week: counted_on }, horizon: 8 }\n"),
+            STOCK_LEVEL);
+        String rule = "series of stock_qty by week of counted_on (UTC): the 8 complete weeks before the sources' "
+            + "coverage, from the group's first week, a week with no row counting 0";
+        assertThat(MetricColumns.closure(series, List.of("demande_mean", "demande_period_end"))).containsExactly(
+            Map.entry("demande_mean", new Column(Kind.NUMBER, rule, List.of(), "u",
+                "the mean per period over the series of stock_qty")),
+            Map.entry("demande_period_end", new Column(Kind.DATE, rule, List.of(), null,
+                "the first day of the last complete period the sources' coverage attests")),
+            Map.entry("stock_qty", new Column(Kind.NUMBER, "sum(on_hand)" + OVER, List.of(), "u", null)));
+    }
+
+    /** #2249: the xyz class is a label of X, Y and Z; its cv a number in no unit; its mean in the measure's. */
+    @Test
+    void the_xyz_class_is_a_label() {
+        Validated series = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(
+            COVERAGE.replace("  where: [status=active]\n", "  materialize: true\n  where: [status=active]\n")
+                + "  over_time:\n    xyz: { preset: xyz, of: stock_qty, period: { week: counted_on }, horizon: 8 }\n"),
+            STOCK_LEVEL);
+        Column xyz = MetricColumns.column(series, "xyz");
+        assertThat(xyz.kind()).isEqualTo(Kind.LABEL);
+        assertThat(xyz.labels()).containsExactly("X", "Y", "Z");
+        assertThat(xyz.unit()).isNull();
+        assertThat(xyz.definition()).contains("; class X when its cv");
+        assertThat(MetricColumns.column(series, "xyz_cv")).extracting(Column::kind, Column::unit)
+            .containsExactly(Kind.NUMBER, null);
+        assertThat(MetricColumns.column(series, "xyz_negative_periods")).extracting(Column::kind, Column::unit)
+            .containsExactly(Kind.NUMBER, null);
+        assertThat(MetricColumns.column(series, "xyz_mean").unit()).isEqualTo("u");
+    }
 }

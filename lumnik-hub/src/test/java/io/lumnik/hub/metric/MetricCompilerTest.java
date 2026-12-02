@@ -1,5 +1,7 @@
 package io.lumnik.hub.metric;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
 import io.lumnik.hub.metric.AcrossMeasure.Axis;
 import io.lumnik.hub.metric.AcrossMeasure.Cut;
@@ -26,6 +28,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 class MetricCompilerTest {
 
@@ -583,7 +586,7 @@ class MetricCompilerTest {
         Validated v = stock(STOCK_CONSUMPTION);
         String p = "PARTITION BY \"warehouse\"";
         assertThat(MetricCompiler.sql(v)).isEqualTo("WITH g AS (" + MetricCompiler.select(v).toSql() + "), "
-            + "a AS (SELECT g.*, CASE WHEN g.\"consumption_value\" > 0 THEN g.\"consumption_value\" END "
+            + "a AS (SELECT g.*, CASE WHEN \"consumption_value\" > 0 THEN \"consumption_value\" END "
             + "AS \"_w0\" FROM g), "
             + "b AS (SELECT a.*, CASE WHEN \"_w0\" IS NOT NULL THEN 100 * (sum(\"_w0\"::numeric) OVER (" + p
             + " ORDER BY \"_w0\" DESC NULLS LAST) - sum(\"_w0\"::numeric) OVER (" + p
@@ -624,7 +627,7 @@ class MetricCompilerTest {
         String p = "PARTITION BY \"warehouse\"";
         String sql = MetricCompiler.sql(stock(STOCK_QUARTER));
 
-        assertThat(sql).contains("a AS (SELECT g.*, g.\"consumption_value\" AS \"_w0\" FROM g)")
+        assertThat(sql).contains("a AS (SELECT g.*, \"consumption_value\" AS \"_w0\" FROM g)")
             .contains("b AS (SELECT a.*, CASE WHEN \"_w0\" IS NOT NULL THEN 100 * (rank() OVER (" + p
                 + " ORDER BY \"_w0\" DESC NULLS LAST) - 1)::numeric / count(\"_w0\") OVER (" + p
                 + ") END AS \"_before0\" FROM a)")
@@ -636,7 +639,7 @@ class MetricCompilerTest {
             .contains("CASE WHEN \"_label0\" IS NOT NULL THEN 100 * count(*) OVER (" + p + ", \"_label0\")::numeric "
                 + "/ count(\"_w0\") OVER (" + p + ") END AS \"quarter_count_share\"")
             .contains("count(\"_w0\") OVER (" + p + ") AS \"quarter_population\"")
-            .doesNotContain("ntile").doesNotContain("> 0 THEN g.");
+            .doesNotContain("ntile").doesNotContain("\"consumption_value\" > 0 THEN");
     }
 
     /** A quantile with no {@code within}: the whole view is one population, every window unpartitioned. */
@@ -681,7 +684,7 @@ class MetricCompilerTest {
             List.of(), List.of("segment", "status"), null, measures("s", agg("sum", "score", "EUR")), false,
             new Across(List.of("segment"), entries)), entity(Set.of(), null));
 
-        assertThat(MetricCompiler.sql(v)).contains("CASE WHEN g.\"s\" > 0 THEN g.\"s\" END AS \"_w0\"")
+        assertThat(MetricCompiler.sql(v)).contains("CASE WHEN \"s\" > 0 THEN \"s\" END AS \"_w0\"")
             .contains("sum(\"_w0\"::numeric) OVER (PARTITION BY \"segment\" ORDER BY \"_w0\" DESC NULLS LAST)")
             .doesNotContain("sum(\"_w0\")");
     }
@@ -872,5 +875,157 @@ class MetricCompilerTest {
             }
         }
         throw new AssertionError("the grouped SELECT never passed the limit");
+    }
+
+    /** {@link #nearTheLimit}'s measures with four over_time entries of {@code f0}, and one cut when {@code across}. */
+    private static Validated nearTheLimitOverTime(int k, boolean across) {
+        LinkedHashMap<String, Measure> ms = measures("f0", agg("sum", "quantity" + " + quantity".repeat(15), "EUR"),
+            "f1", formula(String.join(" + ", Collections.nCopies(k, "f0")), "EUR"),
+            "f2", formula(String.join(" + ", Collections.nCopies(8, "f1")), "EUR"));
+        LinkedHashMap<String, AcrossMeasure> cuts = new LinkedHashMap<>();
+        if (across) cuts.put("cut0", cut("f0", List.of("50"), "A", "B"));
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        for (int i = 0; i < 4; i++)
+            entries.put("series" + i, new OverTime.Entry("series" + i, "f0", new Grain("week", "moved_at"), 12));
+        return MetricValidator.validate(new MetricManifest("stock_consumption", "stock", "T", null, "stock_movement",
+            List.of(), List.of("warehouse", "article"), null, ms, true, new Across(List.of(), cuts),
+            new OverTime(entries)), STOCK);
+    }
+
+    /** #2248: the over_time entries count in the statement's limit; its refusal names them, and across beside them. */
+    @Test
+    void theSqlLimitNamesTheOverTimeEntries() {
+        assertThat(firstRefusal(false)).isEqualTo("spec.over_time: the metric and its over_time entries expand past "
+            + "64 KiB of SQL; declare fewer entries or reference fewer measures");
+        assertThat(firstRefusal(true)).isEqualTo("spec.across and spec.over_time: the metric and its across and "
+            + "over_time entries expand past 64 KiB of SQL; declare fewer entries or reference fewer measures");
+    }
+
+    /** The first refusal as the measures grow, while their grouped SELECT still fits: the entries passed the limit. */
+    private static String firstRefusal(boolean across) {
+        for (int k = 1; k < 40; k++) {
+            Validated v = nearTheLimitOverTime(k, across);
+            assertThat(MetricCompiler.select(v).toSql().length()).as("the entries never passed the limit")
+                .isLessThanOrEqualTo(MetricCompiler.MAX_SQL);
+            try {
+                MetricCompiler.sql(v);
+            } catch (IllegalArgumentException e) {
+                return e.getMessage();
+            }
+        }
+        throw new AssertionError("never refused");
+    }
+
+    // ── spec.over_time (#2248) ───────────────────────────────────────────────────────────────────
+
+    private static Validated weekly() {
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put("demande", new OverTime.Entry("demande", "total", new Grain("week", "due"), 12));
+        return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder", List.of(),
+            List.of("segment"), null, measures("total", agg("sum", "amount", "EUR")), true, Across.NONE,
+            new OverTime(entries)), entity(Set.of(), "Europe/Paris"));
+    }
+
+    @Test
+    void overTimeAddsItsCtesAfterG() {
+        String sql = MetricCompiler.sql(weekly());
+        assertThat(sql).startsWith("WITH g AS (SELECT \"segment\", sum(\"amount\") AS \"total\"");
+        assertThat(sql.indexOf("ot0_rows AS (")).isGreaterThan(sql.indexOf("WITH g AS ("));
+        assertThat(sql).contains("\"demande_mean\"", "\"demande_stddev\"", "\"demande_period_start\"",
+            "\"demande_period_end\"", "\"demande_period_count\"", "\"demande_coverage_as_of\"");
+    }
+
+    /**
+     * #2248 review: every join on the groups' keys hashes on one value, the keys as a JSON array (a NULL key is a
+     * value there), never on IS NOT DISTINCT FROM, which PostgreSQL can neither hash nor merge: quadratic in the groups.
+     */
+    @Test
+    void theKeyJoinsHashOnOneValue() {
+        String sql = MetricCompiler.sql(weekly());
+        assertThat(sql).doesNotContain("IS NOT DISTINCT FROM");
+        assertThat(sql).contains("jsonb_build_array(\"segment\") AS _k", "s0._k = jsonb_build_array(g.\"segment\")",
+            "r._k = f._k AND r._p = s._p::date");
+    }
+
+    @Test
+    void theComputeViewReadsTheSettingWithMissingOk() {
+        assertThat(MetricCompiler.sql(weekly()))
+            .contains("NULLIF(current_setting('lumnik.metric_coverage_as_of', true), '')::timestamptz");
+    }
+
+    @Test
+    void eachStatisticIsItsOwnSql() {
+        assertThat(new SeriesStatistic.Mean().sql("v")).isEqualTo("avg(v)");
+        assertThat(new SeriesStatistic.StddevPop().sql("v")).isEqualTo("stddev_pop(v)");
+        assertThat(SeriesStatistic.socle()).extracting(SeriesStatistic::suffix).containsExactly("mean", "stddev");
+    }
+
+    @Test
+    void theSeriesBuilderNeedsNoStatistic() {
+        Validated v = weekly();
+        OverTime.Entry e = v.m().overTime().entries().get("demande");
+        String ctes = String.join(", ", OverTimeSql.ctes(MetricCompiler.select(v), e, 0, List.of(), v.e()));
+        assertThat(ctes).contains("ot0_rows AS (", "ot0_bounds AS (", "ot0_first AS (", "ot0_series AS (",
+            "ot0_stats AS (", "generate_series");
+        assertThat(OverTimeSql.columns(e, 0, List.of())).extracting(c -> c.substring(c.lastIndexOf(' ') + 1))
+            .containsExactly("\"demande_period_start\"", "\"demande_period_end\"", "\"demande_period_count\"",
+                "\"demande_coverage_as_of\"");
+    }
+
+    @Test
+    void thePublishedViewCarriesTheOverTimeColumns() {
+        Validated v = weekly();
+        assertThat(MetricCompiler.valueColumns(v)).containsExactly("total", "demande_mean", "demande_stddev",
+            "demande_period_start", "demande_period_end", "demande_period_count", "demande_coverage_as_of");
+    }
+
+    // ── preset: xyz (#2249) ──────────────────────────────────────────────────────────────────────
+
+    private static Validated weeklyXyz() {
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put("xyz", new OverTime.Entry("xyz", "total", new Grain("week", "due"), 12,
+            new SeriesPreset.Xyz(SeriesPreset.Xyz.BOUNDS)));
+        return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder", List.of(),
+            List.of("segment"), null, measures("total", agg("sum", "amount", "EUR")), true, Across.NONE,
+            new OverTime(entries)), entity(Set.of(), "Europe/Paris"));
+    }
+
+    @Test
+    void theSeriesBuilderKnowsNoPreset() {
+        Validated v = weeklyXyz();
+        OverTime.Entry e = v.m().overTime().entries().get("xyz");
+        String ctes = String.join(", ", OverTimeSql.ctes(MetricCompiler.select(v), e, 0, e.statistics(), v.e()));
+        assertThat(ctes).contains("AS _negative_periods").doesNotContain("'X'");
+        assertThat(MetricCompiler.sql(v)).contains("s0._n >= 8", "'X'", "AS \"xyz\"", "AS \"xyz_cv\"",
+            "AS \"xyz_negative_periods\"");
+    }
+
+    @Test
+    void anXyzEntrysRuleNamesItsBounds() {
+        OverTime.Entry e = weeklyXyz().m().overTime().entries().get("xyz");
+        assertThat(MetricCompiler.overTimeDefinition(e, "UTC")).isEqualTo("series of total by week of due (UTC): the 12 "
+            + "complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; "
+            + "class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 "
+            + "periods, with a "
+            + "mean of 0 or less, or a negative period");
+    }
+
+    @Test
+    void theCitationCarriesTheClassRoleAndItsLabels() {
+        ObjectMapper json = new ObjectMapper();
+        JsonNode e = json.valueToTree(MetricCompiler.citation(weeklyXyz())).path("overTime").get(0);
+        assertThat(e.path("labels").toString()).isEqualTo("[\"X\",\"Y\",\"Z\"]");
+        assertThat(e.path("columns")).extracting(c -> c.path("column").asText(), c -> c.path("role").asText(),
+            c -> c.path("unit").textValue()).startsWith(
+            tuple("xyz", "class", null),
+            tuple("xyz_cv", "statistic", null),
+            tuple("xyz_mean", "statistic", "EUR"),
+            tuple("xyz_stddev", "statistic", "EUR"),
+            tuple("xyz_negative_periods", "proof", null));
+        assertThat(json.valueToTree(MetricCompiler.citation(weekly())).path("overTime").get(0).has("labels"))
+            .as("no preset, no labels").isFalse();
+        // the preset says which columns explain an empty class; a reader shows those, never knowing their names
+        assertThat(e.path("columns")).filteredOn(c -> c.path("explainsUnclassified").asBoolean())
+            .extracting(c -> c.path("column").asText()).containsExactly("xyz_negative_periods", "xyz_period_count");
     }
 }

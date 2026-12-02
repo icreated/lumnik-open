@@ -322,4 +322,89 @@ class MetricDistributionsTest {
         assertThat(only.selector()).containsOnlyKeys("warehouse");
         assertThat(only.selector().get("warehouse")).isNull();
     }
+
+    // ── an over_time class (#2249) ──────────────────────────────────────────────────────────────
+
+    private static final EntityColumns DATED = new EntityColumns("stock_movement", Set.of("stock"),
+        Map.of("warehouse", "text", "article", "text", "quantity", "numeric", "moved_on", "date"), Map.of(), Set.of(),
+        "Europe/Paris");
+
+    private static final StoredCitation XYZ_ONLY;
+
+    static {
+        String yaml = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: stock_regularity
+            spec:
+              scope: stock
+              title: Regularity
+              materialize: true
+              source: { entity: stock_movement }
+              by: [warehouse, article]
+              measures:
+                consumption_value: { sum: quantity, unit: kg }
+              over_time:
+                xyz: { preset: xyz, of: consumption_value, period: { week: moved_on }, horizon: 12 }
+            """;
+        try {
+            XYZ_ONLY = StoredCitation.parse("m", new ObjectMapper().writeValueAsString(MetricCompiler.citation(
+                MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), DATED))));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** An xyz class alone is a classification: its labels, the measure its series follows, its figures counted. */
+    @Test
+    void anXyzClassIsPlannedAsACountedCut() {
+        Plan p = MetricDistributions.plan(XYZ_ONLY, 2, Map.of()).orElseThrow();
+        assertThat(p.within()).isEmpty();
+        assertThat(p.cuts()).singleElement().satisfies(c -> {
+            assertThat(c.entry()).isEqualTo("xyz");
+            assertThat(c.labels()).containsExactly("X", "Y", "Z");
+            assertThat(c.measure()).isEqualTo("consumption_value");
+            assertThat(c.column(AcrossColumns.Role.LABEL)).isEqualTo("xyz");
+            assertThat(c.counted()).isTrue();
+        });
+        assertThat(MetricDistributions.plan(XYZ_ONLY, 2, query("class", "xyz:Z")).orElseThrow().selector())
+            .hasValueSatisfying(s -> assertThat(s.label()).isEqualTo("Z"));
+    }
+
+    /**
+     * With no companion to read, a counted class is counted over the same locked view, by its label; its share is of
+     * the demand its series reads in its window (mean × periods), never of the measure over all history.
+     */
+    @Test
+    void aCountedClassIsCountedByItsLabel() {
+        String sql = MetricDistributions.distributionSql(MetricDistributions.plan(XYZ_ONLY, 2, Map.of()).orElseThrow(),
+            "connector.\"metric_m\"");
+        assertThat(sql).startsWith("WITH v AS MATERIALIZED (SELECT \"xyz\", \"xyz_mean\", \"xyz_period_count\" FROM "
+            + "connector.\"metric_m\")");
+        assertThat(sql).contains("SELECT 0 AS \"_cut\", \"xyz\" AS \"_label\", "
+                + "CASE \"xyz\" WHEN 'X' THEN 0 WHEN 'Y' THEN 1 WHEN 'Z' THEN 2 END AS \"_rank\", count(*) AS \"_count\"",
+            "FROM v GROUP BY \"xyz\"", "sum((\"xyz_mean\" * \"xyz_period_count\")::numeric)", " OVER ()")
+            .doesNotContain("consumption_value");
+    }
+
+    /** #2249 review: the groups a class leaves out open too, by a selector of their own: their label is null. */
+    @Test
+    void theUnclassifiedOpenByTheirOwnSelector() {
+        Plan p = MetricDistributions.plan(XYZ_ONLY, 2, query("unclassified", "xyz")).orElseThrow();
+        assertThat(p.selector()).hasValueSatisfying(s -> {
+            assertThat(s.cut().entry()).isEqualTo("xyz");
+            assertThat(s.label()).isNull();
+        });
+        assertThat(MetricDistributions.rowsWhere(p, Map.of())).isEqualTo("\"xyz\" IS NULL");
+        assertThat(MetricDistributions.rowsBinds(p)).isEmpty();
+        assertThatThrownBy(() -> MetricDistributions.plan(XYZ_ONLY, 2, query("unclassified", "xyz", "class", "xyz:Z")))
+            .hasMessage("class and unclassified each open groups of a cut: give one");
+        assertThatThrownBy(() -> MetricDistributions.plan(XYZ_ONLY, 2, query("unclassified", "abc")))
+            .hasMessage("unclassified names no cut of this metric (xyz)");
+        assertThatThrownBy(() -> MetricDistributions.plan(XYZ_ONLY, 2, query("unclassified", "xyz", "unclassified", "xyz")))
+            .hasMessage("unclassified must be given once, as <cut>");
+        assertThatThrownBy(() -> MetricDistributions.plan(NO_CUT, 1, query("unclassified", "weight")))
+            .hasMessage("unclassified: this metric has no cut to open a class of");
+    }
 }

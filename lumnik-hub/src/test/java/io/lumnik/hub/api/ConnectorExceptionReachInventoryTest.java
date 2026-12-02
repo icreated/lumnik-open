@@ -92,7 +92,12 @@ class ConnectorExceptionReachInventoryTest {
       "ResponseTooLargeException", Verdict.NO_GLOBAL_MAPPER,
       // a complete-looking vestige: declared, never raised. Not dead weight this guard may remove on
       // its own, but weight a reader should be told about
-      "MappingException", Verdict.NEVER_THROWN);
+      "MappingException", Verdict.NEVER_THROWN,
+      // SftpConnectionFactory.connect raises them (#2234 typed the ConnectorException they were): only runs
+      // connect — a connector run's SftpFileSource, where ChunkExecutor turns them into the run's failure text, and
+      // an export run's destination, which wraps them in a FileDestinationException. No door opens an SFTP session
+      "SftpHostKeyRefusedException", Verdict.NO_GLOBAL_MAPPER,
+      "SftpKeyUnreadableException", Verdict.NO_GLOBAL_MAPPER);
 
   /** {@code class X extends ConnectorException} — any modifiers, the name captured. */
   private static final Pattern SUBTYPE = Pattern.compile(

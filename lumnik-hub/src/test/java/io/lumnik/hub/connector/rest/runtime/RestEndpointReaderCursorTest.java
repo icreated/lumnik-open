@@ -288,11 +288,11 @@ class RestEndpointReaderCursorTest {
     static Stream<Arguments> quotingFailures() {
         return Stream.of(
             arguments(new Exception("Connection refused: " + SOURCE, new ConnectException(SOURCE)),
-                      "connection failed (Exception)"),
+                      "connection failed"),
             arguments(new Exception("/p/SECRET?k=v", new UnknownHostException("user:pw@api.example")),
-                      "host not resolved (Exception)"),
+                      "host not resolved"),
             arguments(new URISyntaxException("https://api.example/p/%53ECRET?k%3Dv", "Illegal character"),
-                      "other (URISyntaxException)"));
+                      "unexpected failure"));
     }
 
     /** A source that throws instead of answering. */

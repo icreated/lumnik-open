@@ -144,6 +144,7 @@ nav:
     - Views — see: apps/views.md
     - Metrics — count: apps/metrics.md
     - Metrics — position among peers: apps/metrics-across.md
+    - Metrics — a measure over time: apps/metrics-over-time.md
     - Processes — react: apps/processes.md
     - Workflows — declare: apps/workflows.md
     - Proposal dossiers: apps/proposal-dossier.md

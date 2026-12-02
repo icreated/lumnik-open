@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class JdbcConnectorTypeUnreachableTest {
 
     private static final String SENTENCE =
-        "could not reach public.workorder (SQLSTATE 08001): host not resolved (UnknownHostException)";
+        "could not reach public.workorder (SQLSTATE 08001): host not resolved";
 
     private static SQLException hostGone() {
         return new SQLException("The connection attempt failed.", "08001",

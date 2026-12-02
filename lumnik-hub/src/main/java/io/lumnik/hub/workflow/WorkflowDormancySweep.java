@@ -357,12 +357,7 @@ public class WorkflowDormancySweep {
      *  kept raw when undeclared — an undeclared value cannot be terminal, so a document
      *  sleeping in an unknown state is detectable. That is the sickest dossier there is. */
     static String resolve(WorkflowGraph g, String raw) {
-        String n = norm(raw);
-        for (WorkflowGraph.StateDto s : g.states()) {
-            if (norm(s.code()).equals(n)) return s.code();
-            for (String a : s.aliases()) if (norm(a).equals(n)) return s.code();
-        }
-        return raw;
+        return g.resolve(raw).orElse(raw);
     }
 
     /**

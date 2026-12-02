@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 
 class MetricManifestParserTest {
 
@@ -665,5 +666,133 @@ class MetricManifestParserTest {
         refused("a: [", "kind:Metric");
         refused("", "Metric");
         refused("   ", "Metric");
+    }
+
+    // ── spec.over_time (#2248) ───────────────────────────────────────────────────────────────────
+
+    private OverTime overTime(String block) {
+        return parser.parse(withSpecLine(block)).overTime();
+    }
+
+    private void overTimeRefused(String block, String message) {
+        assertThatThrownBy(() -> parser.parse(withSpecLine(block)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
+    }
+
+    @Test
+    void overTimeParsesAnEntry() {
+        OverTime o = overTime("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on }, horizon: 12 }
+            """);
+        assertThat(o.entries()).containsExactly(entry("demande",
+            new OverTime.Entry("demande", "quantite", new MetricManifest.Grain("week", "ordered_on"), 12)));
+        assertThat(o.declared()).isTrue();
+    }
+
+    @Test
+    void noOverTimeIsNone() {
+        assertThat(parser.parse(withMeasures(ONE_MEASURE)).overTime()).isSameAs(OverTime.NONE);
+    }
+
+    @Test
+    void overTimeRefusesAnUnknownKey() {
+        overTimeRefused("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on }, horizon: 12, every: 1 }
+            """, "spec.over_time.demande.every is not a key of over_time (of, period, horizon, preset, bounds)");
+    }
+
+    @Test
+    void overTimeHorizonIsOneTo104() {
+        for (String h : new String[] {"0", "105", "1.5", "\"12\""})
+            overTimeRefused("""
+                  over_time:
+                    demande: { of: quantite, period: { week: ordered_on }, horizon: %s }
+                """.formatted(h), "spec.over_time.demande.horizon must be a whole number of periods from 1 to 104");
+    }
+
+    @Test
+    void overTimePeriodTakesTheGrainUnits() {
+        assertThatThrownBy(() -> parser.parse(withSpecLine("""
+              over_time:
+                demande: { of: quantite, period: { fortnight: ordered_on }, horizon: 12 }
+            """))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("spec.over_time.demande.period").hasMessageContaining("day, week, month or year");
+    }
+
+    @Test
+    void overTimeNeedsEachOfItsKeys() {
+        overTimeRefused("""
+              over_time:
+                demande: { period: { week: ordered_on }, horizon: 12 }
+            """, "spec.over_time.demande.of is required");
+        overTimeRefused("""
+              over_time:
+                demande: { of: quantite, horizon: 12 }
+            """, "spec.over_time.demande.period is required");
+        overTimeRefused("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on } }
+            """, "spec.over_time.demande.horizon is required");
+    }
+
+    // ── preset: xyz (#2249) ──────────────────────────────────────────────────────────────────────
+
+    @Test
+    void anXyzPresetEntry() {
+        OverTime.Entry e = overTime("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12 }
+            """).entries().get("xyz");
+        assertThat(e.preset()).isEqualTo(new SeriesPreset.Xyz(List.of(new BigDecimal("0.5"), BigDecimal.ONE)));
+        OverTime.Entry bounded = overTime("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: [0.4, 1.2] }
+            """).entries().get("xyz");
+        assertThat(((SeriesPreset.Xyz) bounded.preset()).bounds())
+            .containsExactly(new BigDecimal("0.4"), new BigDecimal("1.2"));
+        assertThat(overTime("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on }, horizon: 12 }
+            """).entries().get("demande").preset()).isNull();
+    }
+
+    /** A null {@code bounds} is an absent one, as a null key is everywhere in the grammar. */
+    @Test
+    void aNullBoundsIsAnAbsentOne() {
+        OverTime.Entry e = overTime("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: null }
+            """).entries().get("xyz");
+        assertThat(((SeriesPreset.Xyz) e.preset()).bounds()).containsExactly(new BigDecimal("0.5"), BigDecimal.ONE);
+        assertThat(overTime("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on }, horizon: 12, preset: null, bounds: ~ }
+            """).entries().get("demande").preset()).isNull();
+    }
+
+    @Test
+    void anXyzPresetRefusesWhatItCannotRead() {
+        overTimeRefused("""
+              over_time:
+                xyz: { preset: abc, of: quantite, period: { week: ordered_on }, horizon: 12 }
+            """, "spec.over_time.xyz.preset: 'abc' is not a preset of over_time (xyz)");
+        overTimeRefused("""
+              over_time:
+                xyz: { of: quantite, period: { week: ordered_on }, horizon: 12, bounds: [0.5, 1] }
+            """, "spec.over_time.xyz.bounds needs a preset (xyz)");
+        overTimeRefused("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: "0.5" }
+            """, "spec.over_time.xyz.bounds must be a list of numbers");
+        overTimeRefused("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: ["0.5", 1] }
+            """, "spec.over_time.xyz.bounds[0] must be a number, unquoted");
+        overTimeRefused("""
+              over_time:
+                xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: [1, 0.5] }
+            """, "spec.over_time.xyz.bounds[1] must be greater than the one before: strictly increasing");
     }
 }

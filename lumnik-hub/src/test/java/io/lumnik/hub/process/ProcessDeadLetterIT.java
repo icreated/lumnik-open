@@ -139,7 +139,7 @@ class ProcessDeadLetterIT {
             .then().statusCode(200).extract().path("[0].id");
 
         given().headers(TestIdentity.tenantAndUser(4302)).post("/api/platform/events/dead-letters/" + id + "/replay")
-            .then().statusCode(500).body("error", equalTo("replay failed (IllegalStateException)"));
+            .then().statusCode(500).body("error", equalTo("replay failed (a failure outside the database)"));
     }
 
     /** A whole-event letter, and no process listens on the table any more: the replay did nothing, the letter stays open. */
@@ -153,7 +153,7 @@ class ProcessDeadLetterIT {
         long id = scalar("SELECT id FROM core.event_dead_letter WHERE tenant_id = 4302");
 
         given().headers(TestIdentity.tenantAndUser(4302)).post("/api/platform/events/dead-letters/" + id + "/replay")
-            .then().statusCode(500).body("error", equalTo("replay failed (IllegalStateException)"));
+            .then().statusCode(500).body("error", equalTo("replay failed (a failure outside the database)"));
 
         assertThat(scalar("SELECT count(*) FROM core.event_dead_letter WHERE tenant_id = 4302 AND replayed_at IS NULL")).isEqualTo(1);
     }

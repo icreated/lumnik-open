@@ -98,8 +98,8 @@ class AmbiguousFilterGuardTest {
             new Root("only the first line — a Postgres error carries its Position on the next one",
                 new SQLException("ERROR: relation \"t\" does not exist\n  Position: 20", "42P01"),
                 "ERROR: relation \"t\" does not exist"),
-            new Root("a causeless failure still names itself rather than saying nothing",
-                new IllegalStateException(), "IllegalStateException."),
+            new Root("a causeless failure says so in words, never by its Java class (#2258)",
+                new IllegalStateException(), "no detail given."),
             new Root("no failure at all", null, "(no cause)"),
 
             // Structural classes speak: their messages name identifiers the caller already holds

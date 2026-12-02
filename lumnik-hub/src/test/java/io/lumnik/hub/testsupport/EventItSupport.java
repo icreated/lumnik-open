@@ -2,6 +2,7 @@ package io.lumnik.hub.testsupport;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.event.EventOutboxRow;
 import jakarta.transaction.UserTransaction;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -9,6 +10,10 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 
 /** Shared fixtures for event/webhook/kafka ITs: tx-with-rollback-on-throw, admin-DS SQL, webhook seeding. */
 public final class EventItSupport {
@@ -134,6 +139,16 @@ public final class EventItSupport {
     public static void execSql(AgroalDataSource adminDs, String sql) {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) { st.execute(sql); }
         catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Waits until every event written so far is decided (#1662): a consumer reads only the events older than the oldest
+     * transaction still open anywhere in the database. The other consumers sweep every 5 s in tests, and one of their
+     * sweeps open at the wrong moment makes a hand tick read none of the facts just written.
+     */
+    public static void awaitDecided(AgroalDataSource adminDs) {
+        await().atMost(60, SECONDS).pollInterval(25, MILLISECONDS).until(() -> scalar(adminDs,
+            "SELECT count(*) FROM core.event_outbox WHERE NOT (" + EventOutboxRow.DECIDED + ")") == 0);
     }
 
     public static long scalar(AgroalDataSource adminDs, String sql) {

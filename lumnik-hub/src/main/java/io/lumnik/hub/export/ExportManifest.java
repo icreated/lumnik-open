@@ -26,15 +26,48 @@ import java.util.List;
 public record ExportManifest(
     String name,
     String scope,
-    String entity,
+    Source source,
     List<String> order,
     Format format,
     Destination destination,
     String mode,
     String schedule,
     List<Column> output,
-    List<Filter> filter
+    List<Filter> filter,
+    On on,
+    String onMetric
 ) {
+
+    /** {@code spec.source}: an entity's rows, or a materialised metric's newest result (#2242). */
+    public sealed interface Source permits Source.Entity, Source.Metric {
+        record Entity(String name) implements Source {}
+
+        record Metric(String name) implements Source {}
+    }
+
+    /** The source entity's name; null for an Export of a metric. */
+    public String entity() {
+        return source instanceof Source.Entity e ? e.name() : null;
+    }
+
+    /** The source metric's name; null for an Export of an entity. */
+    public String metric() {
+        return source instanceof Source.Metric m ? m.name() : null;
+    }
+
+    /**
+     * {@code spec.on} (#2233): the Workflow entry this Export delivers on, one file per document that enters it; null
+     * for an Export run by hand or on {@code spec.schedule}, which it excludes, and for an Export of a metric, whose
+     * subscription to {@code metric.published} is {@code onMetric} (#2243): the metric named in {@code spec.on.metric},
+     * always {@code spec.source.metric}.
+     */
+    public record On(String workflow, String entry) {
+
+        /** How {@code lm export list} and the refusals name it: {@code loading/ready-to-ship}. */
+        public String label() {
+            return workflow + "/" + entry;
+        }
+    }
 
     /** The canonical columns read, in file order: each {@link Column}'s {@code name}. */
     public List<String> columns() {

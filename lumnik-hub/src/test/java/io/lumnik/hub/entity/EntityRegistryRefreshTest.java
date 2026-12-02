@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import jakarta.enterprise.inject.Instance;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -169,7 +170,7 @@ class EntityRegistryRefreshTest {
         EntityManifest applied = new EntityManifestParser().parse(yaml("Orders", "  - table: t_b\n    map: { code: code }\n"));
         node.write("orders", yaml("Orders", "  - table: t_c\n    map: { code: code }\n"));
         List<Thread> writers = new ArrayList<>();
-        java.util.concurrent.atomic.AtomicBoolean finishedInsideTheWindow = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicBoolean finishedInsideTheWindow = new AtomicBoolean();
         node.afterCheck = () -> {
             Thread put = new Thread(() -> node.put(applied, null));
             Thread remove = new Thread(() -> node.remove("gone"));
@@ -212,7 +213,7 @@ class EntityRegistryRefreshTest {
     void theMissPathSwapsUnderTheSameLock() throws Exception {
         Node node = new Node();
         node.write("orders", yaml("Orders", ""));
-        java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicBoolean done = new AtomicBoolean();
         Thread reload;
         synchronized (node.swapLock) {
             reload = new Thread(() -> { node.findReloadingIfMissingHubwide("orders"); done.set(true); });

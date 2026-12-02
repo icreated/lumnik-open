@@ -1,5 +1,7 @@
 package io.lumnik.hub.connector.runtime;
 
+import io.lumnik.hub.connector.transport.sftp.SftpAuthRefusedException;
+import io.lumnik.hub.connector.transport.sftp.SftpConnectFailedException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
@@ -9,6 +11,7 @@ import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.RestRequest;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.UnknownHostException;
 import java.sql.SQLException;
@@ -86,14 +89,14 @@ class ChunkFailureMessageTest {
     String msg = messageFor(new SourceCallException(
         new Exception("Connection refused: " + SOURCE, new ConnectException(SOURCE))));
 
-    assertThat(msg).isEqualTo("connection failed (Exception)");
+    assertThat(msg).isEqualTo("connection failed");
     assertQuotesNothingOfTheSource(msg);
   }
 
   /** A source that is gone, said by a chunk: the sentence is the whole account, its host never appended (#1389). */
   @Test
   void a_source_that_is_unreachable_is_stored_as_its_sentence_alone() {
-    String sentence = "could not reach public.workorder (SQLSTATE 08001): host not resolved (UnknownHostException)";
+    String sentence = "could not reach public.workorder (SQLSTATE 08001): host not resolved";
     String msg = messageFor(new SourceUnreachableException(sentence,
         new SQLException("The connection attempt failed.", "08001", new UnknownHostException("zombie-cmms-gone"))));
 
@@ -145,5 +148,18 @@ class ChunkFailureMessageTest {
         new NumberFormatException("For input string: \"env. 4 kg\""))));
 
     assertThat(msg).isEqualTo("kotlin hook hooks:quantity.kts failed: NumberFormatException at line 5");
+  }
+
+  /** #2258: an SFTP connection that failed reaches the run in the hub's words, never the SSH library's message. */
+  @Test
+  void a_failed_sftp_connection_reaches_the_run_without_the_librarys_message() {
+    Exception mina = new IOException("DefaultConnectFuture[u@SECRET-HOST.internal:22]: Failed — SECRET-MARKER",
+        new ConnectException("Connection refused: SECRET-HOST"));
+    String stored = messageFor(new SftpConnectFailedException(mina));
+    assertThat(stored).isEqualTo("SFTP connect failed: connection failed");
+    assertThat(stored).doesNotContain("SECRET").doesNotContain("Exception");
+    String refused = messageFor(new SftpAuthRefusedException(
+        "SFTP connect failed: the server refused the credentials", mina));
+    assertThat(refused).isEqualTo("SFTP connect failed: the server refused the credentials");
   }
 }
