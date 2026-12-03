@@ -68,6 +68,87 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### The database runs PostgreSQL 18 { #postgresql-18 }
+
+**Who is concerned:** every installation. The stack runs PostgreSQL 18; 16 is no longer
+supported. A PostgreSQL 16 data directory does not open under 18: its data has to be moved
+once.
+
+**Self-host: `deploy/selfhost/up.sh` moves it.** The data now lives in the volume
+`<project>_selfhost_pg18`. When `up.sh` finds the 16 volume `<project>_selfhost_pg` and no
+moved data, it:
+
+1. stops the stack;
+2. opens the 16 volume in a container of its own, with no network;
+3. dumps its roles and both databases, the hub's and Keycloak's, into
+   `backups/<stamp>-postgres-16/`;
+4. creates the 18 database and restores the dumps into it;
+5. counts each table's rows on both sides, and starts the hub only when they match.
+
+What it printed on a copy of a stack, under the project name `rh2237`:
+
+```
+==> moving the data from PostgreSQL 16 (rh2237_selfhost_pg) to 18 (rh2237_selfhost_pg18); the 16 volume is kept
+    pg_dump lumnik -> backups/20261202T200718Z-postgres-16/lumnik.dump
+    pg_dump keycloak -> backups/20261202T200718Z-postgres-16/keycloak.dump
+    pg_restore lumnik
+    lumnik: 440 tables, the same rows as on 16
+    pg_restore keycloak
+    keycloak: 101 tables, the same rows as on 16
+    moved. Once the stack runs as it should: docker volume rm rh2237_selfhost_pg
+```
+
+- **The 16 volume is kept.** It is the way back: put the previous release back, and its
+  `up.sh` opens that volume again.
+- **A count that differs stops `up.sh`** before the hub starts. It prints the tables that differ
+  (`<` on 16, `>` on 18) and leaves the 16 volume as it was. Re-running `up.sh` starts the
+  move again from the beginning.
+- **It takes time and disk space.** The stack is down while it runs. The dumps take about an
+  eighth of the database's size: `pg_database_size` reported 1.8 GB for a 230 MB dump.
+- **Roles you added yourself** (a reader for your BI tool) come along, with their passwords.
+
+**The gesture:** take a [backup](backup-restore.md) as usual, then run `deploy/selfhost/up.sh`.
+Once the hub answers, remove the 16 volume: `docker volume rm <project>_selfhost_pg`.
+
+**Helm, embedded database:** the pod stops with `FATAL: database files are incompatible with
+server`. Move the data by hand, with the release's superuser (`postgresql.superuserName`):
+
+1. **Before** `helm upgrade`, dump from the running 16 pod:
+
+    ```bash
+    P=<release>-postgres-0
+    kubectl exec $P -- pg_dumpall -U lumnik_super --roles-only > roles.sql
+    kubectl exec $P -- pg_dump -U lumnik_super -Fc lumnik > lumnik.dump
+    kubectl exec $P -- pg_dump -U lumnik_super -Fc keycloak > keycloak.dump   # auth.mode=oidc
+    ```
+
+2. Scale the StatefulSet to 0, delete the PVC `data-<release>-postgres-0`, then `helm upgrade`.
+   The new pod creates an empty 18 database.
+3. Scale the hub and Keycloak Deployments to 0, then restore the roles, then each dump:
+
+    ```bash
+    kubectl exec -i $P -- psql -U lumnik_super -d postgres < roles.sql   # "already exists" is expected
+    kubectl exec -i $P -- sh -c 'cat > /var/lib/postgresql/data/r.dump' < lumnik.dump
+    kubectl exec $P -- sh -c 'cd /var/lib/postgresql/data && dropdb -U lumnik_super --force lumnik &&
+      createdb -U lumnik_super lumnik && pg_restore -l r.dump | grep -v " ACL pg_catalog " > r.list &&
+      pg_restore -U lumnik_super -d lumnik -L r.list r.dump; rm -f r.dump r.list'
+    kubectl exec -i $P -- psql -U lumnik_super -d lumnik < infra/postgres/init/02-extensions.sql
+    ```
+
+    For `keycloak.dump`, create the database with `-O keycloak`, then close it to the other roles
+    again: a new database lets every role connect.
+
+    ```bash
+    kubectl exec $P -- bash /docker-entrypoint-initdb.d/03-keycloak.sh
+    ```
+
+    Then scale Keycloak and the hub back up.
+
+**External database:** upgrade it to 18 with your provider's tool. If you use `pg_upgrade`,
+note that 18 turns data checksums on by default and lumnik's 16 clusters have none: pass
+`--no-data-checksums` to the new cluster's `initdb`. Then run `02-extensions.sql` again, as
+the superuser.
+
 ### An Entity over several sources reads faster once re-applied { #an-entity-over-several-sources-reads-faster-once-re-applied }
 
 A re-applied Entity reads faster. Every value and every `_conflicts` entry stays the same, in the

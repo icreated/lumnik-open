@@ -83,7 +83,7 @@ before that word goes away.
 - **Connectors, declarative-first** — JDBC, CSV (local + remote), REST (pagination
   presets + body-link), GraphQL sources, SOAP (Siebel QueryPage battle-tested), file drops.
   YAML manifests with a Kotlin escape hatch; per-row DLQ isolation; validate-then-apply.
-- **The hub** — multi-tenant PostgreSQL 16 with Row-Level Security on every row, dynamic
+- **The hub** — multi-tenant PostgreSQL 18 with Row-Level Security on every row, dynamic
   tables per source, fused `kind:Entity` views over many sources, a transactional outbox
   with webhook delivery, GDPR export/erase.
 - **`lm`** — a k9s-style terminal UI and CLI driving connectors, runs, views and inbox,

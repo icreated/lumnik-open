@@ -37,22 +37,20 @@ trap '"${COMPOSE[@]}" start keycloak hub >/dev/null 2>&1 || true' EXIT
 echo "==> stopping the hub"
 "${COMPOSE[@]}" stop hub
 
-# restore_db <database> [owner]: drop + create, then pg_restore $DIR/<database>.dump into it. Drop + create avoids the
-# partitioned-table inherited-PK limitation of an in-place --clean, and truly removes objects created after the
-# snapshot; --force ends the sessions still connected.
-restore_db() {
-  "${COMPOSE[@]}" exec -T postgres sh -c 'U="${POSTGRES_USER:-lumnik}"; \
-    dropdb -U "$U" --if-exists --force "$1" && createdb -U "$U" ${2:+-O "$2"} "$1"' _ "$1" "${2:-}"
-  "${COMPOSE[@]}" exec -T postgres sh -c 'pg_restore -U "${POSTGRES_USER:-lumnik}" -d "$1"' _ "$1" < "$DIR/$1.dump"
-}
+# shellcheck source=deploy/selfhost/pg.sh
+source deploy/selfhost/pg.sh
+pg_cid="$("${COMPOSE[@]}" ps -q postgres)"
+pg_super="$("${COMPOSE[@]}" exec -T postgres sh -c 'printf %s "${POSTGRES_USER:-lumnik}"')"
 
 echo "==> recreating the hub database from the snapshot"
-restore_db lumnik
+restore_dump "$pg_cid" "$pg_super" lumnik "$DIR/lumnik.dump"
+# The rights on pg_catalog the dump leaves out, and the database's own, which createdb does not give (#2237).
+docker exec -i "$pg_cid" psql -q -v ON_ERROR_STOP=1 -U "$pg_super" -d lumnik < infra/postgres/init/02-extensions.sql
 
 if [[ -f "$DIR/keycloak.dump" ]]; then
   echo "==> recreating Keycloak's database from the snapshot"
   "${COMPOSE[@]}" stop keycloak
-  restore_db keycloak keycloak
+  restore_dump "$pg_cid" "$pg_super" keycloak "$DIR/keycloak.dump" keycloak
   # A new database opens to every role: 03-keycloak.sh closes it again.
   "${COMPOSE[@]}" exec -T postgres sh -c 'POSTGRES_USER="${POSTGRES_USER:-lumnik}" bash /docker-entrypoint-initdb.d/03-keycloak.sh'
   "${COMPOSE[@]}" start keycloak

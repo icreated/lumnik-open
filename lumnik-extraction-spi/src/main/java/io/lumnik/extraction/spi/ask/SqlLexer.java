@@ -163,7 +163,7 @@ public final class SqlLexer {
     /**
      * The identifier character class is the SERVER's: PostgreSQL's scanner reads
      * {@code [A-Za-z_\200-\377]} to start a name and adds digits and {@code $} to continue it — any byte
-     * with the high bit set is an identifier char to it, letter or not. Measured on PostgreSQL 16, each
+     * with the high bit set is an identifier char to it, letter or not. Measured on PostgreSQL 16 and 18, each
      * created quoted then read UNQUOTED: {@code a€b}, {@code a$b}, {@code a«b}, {@code aéb}, and even
      * {@code a<U+3000>b} and {@code a<U+00A0>b} all resolve; only a leading {@code $} is a syntax error.
      *
@@ -194,17 +194,17 @@ public final class SqlLexer {
     }
 
     /**
-     * The five characters the SERVER separates tokens on, spelled out rather than delegated: measured on
-     * PostgreSQL 16, {@code a<FF>b} splits into two names while {@code a<VT>b} and {@code a<FS>b} are a
-     * syntax error — the server treats VT and the FS/GS/RS/US controls as neither whitespace nor
-     * identifier characters. {@code Character.isWhitespace} is true for all six, so delegating to it
-     * would have left this predicate wider than the sentence describing it, and Java is not the oracle
-     * here. It matters at all because this branch runs BEFORE the identifier branch: Java also calls
+     * The six characters the SERVER separates tokens on, spelled out rather than delegated: measured on
+     * PostgreSQL 18, {@code a<FF>b} and {@code a<VT>b} split into two names while {@code a<FS>b} is a
+     * syntax error — the server treats the FS/GS/RS/US controls as neither whitespace nor identifier
+     * characters. (VT joined the class in 18; 16 refused it.) {@code Character.isWhitespace} is true for
+     * FS/GS/RS/US too, so delegating to it would have left this predicate wider than the sentence
+     * describing it, and Java is not the oracle here. It matters at all because this branch runs BEFORE the identifier branch: Java also calls
      * U+2028 and U+3000 whitespace, and the server calls them identifier characters, so a name carrying
      * one would keep being split however wide {@link #isIdentStart} grew.
      */
     private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B';
     }
 
     /** Numbers stay ASCII: a non-ASCII digit is not a bound, a page size, or anything we should read. */

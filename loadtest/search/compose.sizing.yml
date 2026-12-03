@@ -24,4 +24,4 @@ services:
     volumes:
       - ${SZ_DATA_DIR:?set by stack.sh}:/sizing-data/1:ro
 volumes:
-  selfhost_pg:
+  selfhost_pg18:

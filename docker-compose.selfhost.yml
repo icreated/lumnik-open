@@ -1,6 +1,6 @@
 # Self-host lumnik HUB: hub + postgres + keycloak, real OIDC, dev-bypass OFF.
-#   1. cp .env.example .env   &&   fill the secrets (compose fails fast if unset)
-#   2. docker compose -f docker-compose.selfhost.yml up --build
+#   ./deploy/selfhost/up.sh — it writes .env, and moves an older install's data first (PostgreSQL 16 → 18, #2237).
+#   Started by hand with `docker compose -f docker-compose.selfhost.yml up`, nothing moves it.
 # .env (gitignored) supplies: the Postgres superuser password, the Keycloak admin
 # password, the hub encryption keys (master/crypto) AND the three DB role
 # passwords (lumnik_app/admin/readonly) — up.sh generates them all per install,
@@ -17,7 +17,7 @@ x-hardened: &hardened
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.6-pg16
+    image: pgvector/pgvector:0.8.6-pg18
     restart: unless-stopped
     <<: *hardened
     # The entrypoint starts as root, gives the data directory to the postgres user, then drops to it.
@@ -39,7 +39,7 @@ services:
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?run deploy/selfhost/up.sh (generates it in .env)}
     volumes:
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
-      - selfhost_pg:/var/lib/postgresql/data
+      - selfhost_pg18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lumnik} -d lumnik"]
       interval: 5s
@@ -233,5 +233,5 @@ services:
       - "127.0.0.1:8025:8025"
 
 volumes:
-  selfhost_pg:
+  selfhost_pg18:
   selfhost_hub_tmp:

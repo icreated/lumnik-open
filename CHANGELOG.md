@@ -7,6 +7,32 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.18.0 — 2026-12-03
+
+lumnik runs PostgreSQL 18. On a self-host install, `up.sh` moves a PostgreSQL 16 database once, and starts the hub
+only when every table holds the rows it held. No database migration. `lm` 1.14.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md#postgresql-18`) has each gesture.
+
+### Before you upgrade
+- **PostgreSQL 16 data does not open under 18: it is moved once.** Take a backup first.
+  - **Self-host:** run `./deploy/selfhost/up.sh`. It dumps the 16 database, its roles and Keycloak's, restores them
+    into the new volume `<project>_selfhost_pg18`, and compares each table's row count. The 16 volume is kept: it is
+    the way back. Once the stack runs as it should, remove it: `docker volume rm <project>_selfhost_pg`.
+  - **Start the stack with `up.sh`, not `docker compose up`:** only `up.sh` moves the data. It refuses to start on an
+    18 volume it did not fill, and on a 16 volume that changed after the move.
+  - **Helm with the bundled database:** dump, a new volume, restore. The guide has each command.
+  - **Your own PostgreSQL:** upgrade it to 18 first, then run `infra/postgres/init/02-extensions.sql` again. The hub
+    refuses an older server at start.
+  - **The dev compose file:** its volume does not open under 18. `docker compose down -v` gives a fresh one.
+
+### Changed
+- **The hub needs PostgreSQL 18.** On an older server it stops at start and says which version it found.
+- **`restore.sh` restores a backup taken on PostgreSQL 16** into the 18 stack, and gives the read-only role its
+  hardening back after the restore.
+- **Ask reads a vertical tab as PostgreSQL 18 does:** as a space between two words.
+- **`up.sh` reloads only a TLS proxy it left running.** A proxy it has just started read its Caddyfile then: it is no
+  longer reported as refusing a valid file. One that does not run is reported as down.
+
 ## v1.17.0 — 2026-12-02
 
 An Export can now follow the business: one file per document that enters a Workflow state, or a metric's newest result

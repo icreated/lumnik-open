@@ -733,11 +733,11 @@ public class DynamicTableWriter {
   }
 
   /**
-   * Gated path: a multi-row {@code INSERT … RETURNING _row_hash, (xmax = 0)} detects genuinely-new
+   * Gated path: a multi-row {@code INSERT … RETURNING _row_hash, (old.id IS NULL)} detects genuinely-new
    * rows and writes one {@code data.row.changed} outbox event per insert — all in ONE admin
    * {@link Jdbc#transaction}, so data rows, their events and the run's ledger row (#2168) commit atomically.
    *
-   * <p>{@code xmax = 0} is true for a freshly inserted row, false for a DO UPDATE touch; DO NOTHING
+   * <p>PostgreSQL 18's {@code old} is the row a DO UPDATE replaced, and none for an insert; DO NOTHING
    * conflicts return no row at all. So conflicts are event-silent and re-ingesting a file emits nothing.
    */
   private Written insertRowsEmitting(MappingTarget.Table spec, List<Map<String, Object>> rows,
@@ -957,7 +957,7 @@ public class DynamicTableWriter {
       sql.append(')');
     }
     sql.append(conflictClause);
-    if (returning) sql.append(" RETURNING _row_hash, (xmax = 0) AS inserted");
+    if (returning) sql.append(" RETURNING _row_hash, (old.id IS NULL) AS inserted");
     return sql.toString();
   }
 

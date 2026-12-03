@@ -39,7 +39,7 @@ public class RlsEnforcedPgResource implements QuarkusTestResourceLifecycleManage
 
   @Override
   public Map<String, String> start() {
-    pg = new GenericContainer<>("pgvector/pgvector:0.8.6-pg16")
+    pg = new GenericContainer<>("pgvector/pgvector:0.8.6-pg18")
         .withEnv("POSTGRES_DB", "lumnik")
         .withEnv("POSTGRES_USER", SUPERUSER)
         .withEnv("POSTGRES_PASSWORD", SUPERUSER_PASSWORD)

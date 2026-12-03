@@ -355,7 +355,7 @@ public class WorkflowDataTruth {
      * parameters mean no identifier appears in this statement at all, so the name being free costs
      * nothing here. The alternative — {@code to_regclass(?)} — takes text but PARSES it as an
      * identifier, and a bare fqn would then answer NULL for any table whose name is not
-     * lower-case-plain (measured on PG 16: {@code to_regclass('connector.t_Orders')} is NULL), i.e.
+     * lower-case-plain (measured on PG 16 and 18: {@code to_regclass('connector.t_Orders')} is NULL), i.e.
      * a false {@code keyColumnMissing} on the one flag a typo'd key raises.
      */
     static boolean hasColumn(Connection c, String table, String column) throws SQLException {

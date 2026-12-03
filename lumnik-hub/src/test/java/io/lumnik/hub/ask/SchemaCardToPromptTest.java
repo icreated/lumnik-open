@@ -80,7 +80,7 @@ class SchemaCardToPromptTest {
    * The line ABOVE the columns has the same defect, and the door that was supposed to make quoting
    * unnecessary does not close it: {@code SqlIdentifiers.isPlainIdentifier} accepts {@code Orders},
    * nothing lowercases a manifest {@code name}, and the writer creates the relation with the case it
-   * was given — so {@code connector.t_Orders} reaches the card. Measured on PostgreSQL 16 under the
+   * was given — so {@code connector.t_Orders} reaches the card. Measured on PostgreSQL 16 and 18 under the
    * empty {@code search_path} the ask path uses: bare, {@code SELECT * FROM connector.t_Orders} answers
    * {@code relation "connector.t_orders" does not exist}; quoted in both parts, it returns rows.
    * Split on the FIRST dot only, the same boundary {@code SqlIdentifiers.quoteTable} draws.

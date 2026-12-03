@@ -97,7 +97,7 @@ docker run -d --name "$PG_NAME" \
   -e LUMNIK_READONLY_DB_PASSWORD="$ROLE_PW-ro" \
   -p "$PG_PORT":5432 \
   -v "$PWD/infra/postgres/init:/docker-entrypoint-initdb.d:ro" \
-  pgvector/pgvector:0.8.6-pg16 >/dev/null
+  pgvector/pgvector:0.8.6-pg18 >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$PG_NAME" pg_isready -U adempiere -d lumnik >/dev/null 2>&1 && break
   sleep 2

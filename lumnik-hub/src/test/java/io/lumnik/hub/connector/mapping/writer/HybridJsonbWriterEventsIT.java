@@ -7,6 +7,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -243,6 +244,10 @@ class HybridJsonbWriterEventsIT {
         assertEquals(0, scalar(adminDs, "SELECT count(*) FROM " + table), "the data rows share the outbox's failure");
     }
 
+    /**
+     * Event writes of one table and tenant run one after the other (#1816, #2237): two chunks writing the same keys in
+     * different orders would otherwise lock each other's rows, and one of them would fail as a deadlock.
+     */
     @Test
     void eventWritesOfOneTableAndTenantWaitForEachOther() throws Exception {
         String table = table();
@@ -252,7 +257,7 @@ class HybridJsonbWriterEventsIT {
         try {
             waiting = CompletableFuture.supplyAsync(() ->
                 write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))));
-            awaitWaiterOn(holder);
+            LockWaits.awaitBlockedBy(adminDs, holder);
             assertFalse(waiting.isDone(), "the write waits while another event write of its table and tenant runs");
         } finally {
             release(holder);
@@ -274,6 +279,31 @@ class HybridJsonbWriterEventsIT {
             release(holder);
         }
         assertEquals(1, scalar(adminDs, "SELECT count(*) FROM " + table));
+    }
+
+    /**
+     * A write that waits on a row another transaction changed compares with the version it replaces (#1816, #2237).
+     * The other transaction moves the hash from h1 to h2 and holds; the write brings h1 back, waits on the row, and
+     * runs once the other commits. Read from the statement's snapshot, the previous hash was still h1, equal to the
+     * new one, and the change from h2 to h1 raised no event.
+     */
+    @Test
+    void aWriteThatWaitsOnTheRowStagesTheChangeFromTheVersionItReplaced() throws Exception {
+        String table = table();
+        subscribe(table);
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null)));
+        CompletableFuture<Long> waiting;
+        try (Connection other = adminDs.getConnection()) {
+            other.setAutoCommit(false);
+            Jdbc.update(other, "other", "UPDATE " + table + " SET row_hash = 'h2', amount = 20 WHERE external_id = 'A'",
+                ps -> {});
+            waiting = CompletableFuture.supplyAsync(() ->
+                write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))));
+            LockWaits.awaitBlockedBy(adminDs, other);
+            other.commit();
+        }
+        waiting.get(10, TimeUnit.SECONDS);
+        assertThat(events(table)).extracting(e -> e.payload().get("op")).containsExactly("insert", "update");
     }
 
     @Test
@@ -354,21 +384,6 @@ class HybridJsonbWriterEventsIT {
         try (holder) {
             holder.rollback();
             holder.setAutoCommit(true);
-        }
-    }
-
-    /** Polls, up to 10 s, until another session waits on a lock {@code holder} holds. */
-    private void awaitWaiterOn(Connection holder) throws InterruptedException {
-        long pid = Jdbc.queryOne(holder, "pid", "SELECT pg_backend_pid()", ps -> {}, rs -> rs.getLong(1))
-            .orElseThrow();
-        String waiters = "SELECT count(*) FROM pg_locks w JOIN pg_locks h ON h.locktype = w.locktype"
-            + " AND h.database = w.database AND h.classid = w.classid AND h.objid = w.objid"
-            + " AND h.objsubid = w.objsubid"
-            + " WHERE h.pid = " + pid + " AND h.granted AND h.locktype = 'advisory' AND NOT w.granted";
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (scalar(adminDs, waiters) == 0) {
-            assertTrue(System.nanoTime() < deadline, "no write came to wait on the lock within 10 s");
-            Thread.sleep(20);
         }
     }
 

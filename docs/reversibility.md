@@ -19,9 +19,9 @@ below runs on your own machines.
 
 | Asset | Format | How you take it |
 |---|---|---|
-| The ingested mirror | **Plain PostgreSQL 16 tables** in schemas `connector` and `ext` — ordinary columns, no application-layer encryption ([what is and isn't encrypted](security/rls.md#data-at-rest-what-is-encrypted-and-what-is-not)) | Any PostgreSQL client, or the dump below |
+| The ingested mirror | **Plain PostgreSQL 18 tables** in schemas `connector` and `ext` — ordinary columns, no application-layer encryption ([what is and isn't encrypted](security/rls.md#data-at-rest-what-is-encrypted-and-what-is-not)) | Any PostgreSQL client, or the dump below |
 | Fused entities | SQL views over those tables (`connector.v_*`) | Query the views, or `lm entity export NAME -o FILE` (CSV) while the hub runs |
-| The whole database | A **standard `pg_dump -Fc`**, the file the [backup script](operations/backup-restore.md) writes. Nothing schedules it: install the documented cron for a nightly one | `pg_restore` into any PostgreSQL 16+ **with the pgvector extension available**, with or without lumnik |
+| The whole database | A **standard `pg_dump -Fc`**, the file the [backup script](operations/backup-restore.md) writes. Nothing schedules it: install the documented cron for a nightly one | `pg_restore` into any PostgreSQL 18+ **with the pgvector extension available**, with or without lumnik |
 | Your configuration | The YAML manifests | The files you applied are in **your** repository. Everything else is in the dump, and the hub prints most of it back as YAML — see below |
 | The chat corpus (Pro) | the text of each indexed chunk, in clear, with its embedding | The text is portable; see the embeddings caveat below |
 

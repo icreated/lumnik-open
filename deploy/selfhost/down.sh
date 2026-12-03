@@ -11,13 +11,15 @@ if [[ ! -f .env ]]; then
   exit 0
 fi
 docker compose -f docker-compose.selfhost.yml down "$@"
-# Keycloak's H2 volume from before #1997 is no longer in the compose file: a full reset removes it by name, or the next
-# up.sh would move its realm back.
+# Keycloak's H2 volume from before #1997 and PostgreSQL 16's from before #2237 are no longer in the compose file: a full
+# reset removes them by name, or the next up.sh would move their data back.
 for arg in "$@"; do
   case "$arg" in
     -v|--volumes)
       # shellcheck source=deploy/selfhost/volumes.sh
       source deploy/selfhost/volumes.sh
-      docker volume rm "$(compose_project)_selfhost_kc" >/dev/null 2>&1 && echo "    removed $(compose_project)_selfhost_kc" || true ;;
+      for vol in selfhost_kc selfhost_pg; do
+        docker volume rm "$(compose_project)_$vol" >/dev/null 2>&1 && echo "    removed $(compose_project)_$vol" || true
+      done ;;
   esac
 done

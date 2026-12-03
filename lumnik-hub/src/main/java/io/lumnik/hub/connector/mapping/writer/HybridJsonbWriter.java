@@ -62,6 +62,15 @@ public class HybridJsonbWriter {
 
     /** The per-row dedup column this writer retrofits and binds. */
     private static final String ROW_HASH = "row_hash";
+    /**
+     * What the gated upsert returns for a row it wrote: its hash, whether it is new, its previous hash and its id,
+     * which the event carries so the row is read back by primary key. An event needs nothing else of the row, so the
+     * rows of a multi-row statement need no matching to their items. PostgreSQL 18's {@code old} is the version the
+     * upsert replaced, none for an insert: read from the statement's snapshot instead, a row another writer changed
+     * while this one waited on it gave a previous hash it never replaced, and the event was lost (#1816, #2237).
+     */
+    private static final String RETURNING_CHANGE = " RETURNING cur." + ROW_HASH + ", (old.id IS NULL), old." + ROW_HASH
+        + ", cur.id";
 
     private static final Configuration JP =
         Configuration.defaultConfiguration().addOptions(Option.SUPPRESS_EXCEPTIONS);
@@ -345,11 +354,10 @@ public class HybridJsonbWriter {
      * its hash, whether it is new, its previous hash and its id; a row left alone returns nothing. The chunk holds
      * each key once, so no statement touches a row twice.
      *
-     * <p>Writes that emit events for one table and tenant are serialised: the transaction first takes a lock on
-     * {@link #rowEventsLockKey}, held until it ends. Its statements start after the previous writer committed, so they
-     * see its rows. This relies on READ COMMITTED: each statement takes a fresh snapshot, after the lock is granted;
-     * under REPEATABLE READ the snapshot would be taken before the wait. The shared write lock is taken before this
-     * lock, always in that order.
+     * <p>Writes that emit events for one table and tenant still run one after the other: the transaction first takes a
+     * lock on {@link #rowEventsLockKey}, held until it ends. The previous hash no longer needs it ({@link
+     * #RETURNING_CHANGE}), but two chunks writing the same keys in different orders would lock each other's rows, and
+     * one would fail as a deadlock (#2237). The shared write lock is taken before this lock, always in that order.
      */
     private long writeEmitting(Connection c, String entity, HybridJsonbSpec spec,
                                List<Map<String, Object>> items, List<Map<String, Object>> cells,
@@ -393,7 +401,7 @@ public class HybridJsonbWriter {
             try (PreparedStatement outbox = tx.prepareStatement(DynamicTableWriter.OUTBOX_SQL)) {
                 for (int start = 0; start < live.size(); start += sub) {
                     int end = Math.min(start + sub, live.size());
-                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start) + returningChange(spec)
+                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start) + RETURNING_CHANGE
                         + DynamicTableWriter.returningCarried("cur", present))) {
                         int base = 0;
                         for (int k = start; k < end; k++) {
@@ -750,18 +758,6 @@ public class HybridJsonbWriter {
                " OR (" + stored + ") IS DISTINCT FROM (" + incoming + ")";
     }
 
-    /**
-     * What the gated upsert returns for a row it wrote: its hash, whether it is new, its previous hash as the
-     * statement's snapshot saw it, and its id, which the event carries so the row is read back by primary key. An
-     * event needs nothing else of the row, so the rows of a multi-row statement need no matching to their items. The
-     * previous hash is exact: writes that emit events for one table and tenant are serialised
-     * ({@link #writeEmitting}), so no other one commits the same key after that snapshot.
-     */
-    private static String returningChange(HybridJsonbSpec spec) {
-        return " RETURNING cur." + ROW_HASH + ", (cur.xmax = 0), (SELECT stored." + ROW_HASH
-            + " FROM " + fqn(spec.table())
-            + " stored WHERE stored.tenant_id = cur.tenant_id AND stored.external_id = cur.external_id), cur.id";
-    }
 
     // ── Row binding ──────────────────────────────────────────────────────────
 

@@ -41,7 +41,7 @@ class SqlLexerTest {
 
   /**
    * The server ends a line comment at a carriage return too (scan.l: {@code non_newline [^\n\r]}). Measured on
-   * PostgreSQL 16: {@code select 1 as a --x<CR>, 2 as b} answers both columns. A lexer stopping at {@code \n} only
+   * PostgreSQL 16 and 18: {@code select 1 as a --x<CR>, 2 as b} answers both columns. A lexer stopping at {@code \n} only
    * hid the code after the CR from every guard.
    */
   @Test
@@ -122,7 +122,7 @@ class SqlLexerTest {
   }
 
   /**
-   * The same claim over the characters that are not letters. Each row was measured on PostgreSQL 16 —
+   * The same claim over the characters that are not letters. Each row was measured on PostgreSQL 16 and 18 —
    * created quoted, then read UNQUOTED, and it resolved — so the server reads the name as one
    * identifier; {@link SqlLexer} must agree, or the tail of a split name becomes a column nobody wrote.
    * The code point is spelled in HEX on purpose: the first version of this bench was typed by hand, and
@@ -170,5 +170,23 @@ class SqlLexerTest {
   void asciiWhitespaceStillSeparatesTwoNames() {
     assertThat(SqlLexer.tokenize("a b")).hasSize(2);
     assertThat(SqlLexer.tokenize("a\tb\nc")).hasSize(3);
+  }
+
+  /**
+   * PostgreSQL 18 reads a vertical tab as whitespace: measured, {@code select 1 as a<VT>b} fails at {@code b} (two
+   * names) where 16 failed at the VT itself, and {@code select<VT>count(*)<VT>from<VT>pg_class} answers. A lexer
+   * that keeps the VT as an operator puts a token between a keyword and its name that the server never sees. The
+   * other C0 controls are still neither whitespace nor names to the server, so they stay what they were.
+   */
+  @Test
+  void aVerticalTabSeparatesTwoNamesAsTheServerReadsIt() {
+    assertThat(SqlLexer.tokenize("from\u000Bc_order")).extracting(Token::text).containsExactly("from", "c_order");
+    assertThat(SqlLexer.tokenize("a\u001Cb")).as("FS is still not whitespace to the server").hasSize(3);
+  }
+
+  /** A vertical tab does not end a line comment on 18 either: measured, {@code 1 as a --x<VT>, 2 as b} is one column. */
+  @Test
+  void aVerticalTabDoesNotEndALineComment() {
+    assertThat(SqlLexer.tokenize("a --x\u000B, b")).extracting(Token::text).containsExactly("a");
   }
 }

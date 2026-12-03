@@ -450,7 +450,7 @@ class InboxResourceIT {
                     // half the decisions come from a source the bound reader holds, so its plan
                     // is planned over rows its filter keeps, not over none (#1211 review)
                     + "CASE WHEN g % 20 = 0 THEN 'process:p-1' ELSE 'ingest' END, "
-                    + "'{}'::jsonb, NOW(), NOW() FROM generate_series(1, 2000) g");
+                    + "'{}'::jsonb, NOW(), NOW() FROM generate_series(1, 20000) g");
                 st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, dedup_key, occurred_at, created_at) "
                     + "SELECT 5100, 'annotation.decision.acked', 'user:7', jsonb_build_object('decision_id', id), "
                     + "'ack:' || id, NOW(), NOW() FROM core.event_outbox WHERE tenant_id = 5100 AND event_type = 'decision.history'");
@@ -458,6 +458,11 @@ class InboxResourceIT {
                 st.execute("SET LOCAL enable_seqscan = off");
                 st.execute("SET LOCAL enable_hashjoin = off");    // a nested loop is the per-row probe on the key
                 st.execute("SET LOCAL enable_mergejoin = off");
+                // ?all=true's EXISTS may also run as a hashed subplan, one scan of the acks: PostgreSQL 18 chooses between
+                // the two on cost, and a disabled scan inside it costs no more than another (#2237). Only a hash table
+                // that does not fit in hash_mem rules it out: 64 kB, under the 2,000 acks of 20,000 rows.
+                st.execute("SET LOCAL work_mem = '64kB'");
+                st.execute("SET LOCAL hash_mem_multiplier = 1");
                 st.execute("SET LOCAL enable_indexscan = off");   // no ordered walk of the primary key
                 st.execute("SET LOCAL enable_indexonlyscan = off");
                 ps.setLong(1, 5100);

@@ -3,7 +3,7 @@
 > A hot `pg_dump` of the hub's database and of Keycloak's. A restore drops and recreates them.
 > `.env` is not covered.
 
-The self-host stack holds its data in two databases of one PostgreSQL (`selfhost_pg` volume). Both
+The self-host stack holds its data in two databases of one PostgreSQL (`selfhost_pg18` volume). Both
 are dumped hot, with no downtime:
 
 | Database | Contents |

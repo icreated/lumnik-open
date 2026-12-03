@@ -138,6 +138,17 @@ class SqlGuardTest {
             .containsIgnoringCase("limit " + MAX);
     }
 
+    /** A vertical tab is whitespace to PostgreSQL 18, so a bound written after one is a bound the server reads. */
+    @Test
+    void aVerticalTabBeforeTheBoundIsReadAsTheServerReadsIt() {
+        assertThat(effectiveText(guard.check("SELECT x FROM c_order LIMIT\u000B1000000")))
+            .as("the bound the server reads is capped in place")
+            .endsWith("LIMIT\u000B" + MAX);
+        assertThat(countIgnoringCase(effectiveText(guard.check("SELECT x FROM c_order LIMIT\u000B10")), "limit"))
+            .as("the server reads LIMIT 10; a guard that appends its own makes two, and the SQL does not parse")
+            .isEqualTo(1);
+    }
+
     @ParameterizedTest(name = "{0} does not count as the answer's bound")
     @MethodSource("nestedBounds")
     void aBoundInANestedScopeDoesNotSatisfyTheGuard(String rule, String sql) {
@@ -175,7 +186,7 @@ class SqlGuardTest {
     }
 
     // ── a literal form the lexer does not read (#1988) ──────────────────────
-    // The two audit statements ran as lumnik_readonly on PostgreSQL 16 and read tables no card declares.
+    // The two audit statements ran as lumnik_readonly on PostgreSQL 16 and 18 and read tables no card declares.
 
     static Stream<Arguments> prefixedLiterals() {
         return Stream.of(
@@ -289,7 +300,7 @@ class SqlGuardTest {
 
     /**
      * The denylist reads NAMES, and a zero-width character makes a different name — for the server
-     * too, which is what makes this fail-open safe rather than a bypass. Measured on PostgreSQL 16
+     * too, which is what makes this fail-open safe rather than a bypass. Measured on PostgreSQL 16 and 18
      * under the empty {@code search_path}: {@code set_config<U+200B>('app.current_tenant','11',true)}
      * answers {@code function set_config<U+200B>(unknown, unknown, boolean) does not exist}, and
      * {@code query_to_xml<U+200B>(…)} the same.

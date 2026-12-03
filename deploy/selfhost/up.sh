@@ -125,45 +125,39 @@ if [[ "$BUILD" -eq 0 ]]; then
   echo "==> pulling images"
   "${COMPOSE[@]}" pull || { echo "!! image pull failed — if the ghcr image is private run 'docker login ghcr.io', or use --build to compile from source" >&2; exit 1; }
 fi
+# shellcheck source=deploy/selfhost/volumes.sh
+source deploy/selfhost/volumes.sh
+# shellcheck source=deploy/selfhost/pg.sh
+source deploy/selfhost/pg.sh
+# shellcheck source=deploy/selfhost/postgres-16.sh
+source deploy/selfhost/postgres-16.sh
+dump_postgres_16
 echo "==> starting PostgreSQL"
 "${COMPOSE[@]}" up -d postgres
 pg_cid="$("${COMPOSE[@]}" ps -q postgres)"
 env_val() { grep "^$1=" .env | cut -d= -f2-; }
-# Superuser name: the VOLUME outranks the claim. The name is frozen into PGDATA at first
-# init; .env can be silent (older installs) or WRONG (a regenerated .env stamps 'lumnik'
-# over a pre-rename volume — deleting .env on a living stack did exactly that). So the
-# claimed name is verified against the running database, and discovery runs whenever the
-# claim is absent or false. pg_isready ignores auth, so it waits under any name. Over TCP: the server the image runs
-# its init scripts on listens on its socket only, and goes away once they are done.
-pg_super="$(env_val POSTGRES_USER)" || [ $? -eq 1 ]
+# Superuser name: the volume outranks the claim (find_pg_super, pg.sh). pg_isready ignores auth, so it waits under any
+# name. Over TCP: the server the image runs its init scripts on listens on its socket only, and goes away once they are
+# done.
+pg_claim="$(env_val POSTGRES_USER)" || [ $? -eq 1 ]
 for _ in $(seq 1 30); do
-  docker exec "$pg_cid" pg_isready -h 127.0.0.1 -U "${pg_super:-lumnik}" -d lumnik >/dev/null 2>&1 && break
+  docker exec "$pg_cid" pg_isready -h 127.0.0.1 -U "${pg_claim:-lumnik}" -d lumnik >/dev/null 2>&1 && break
   sleep 2
 done
-super_works() { docker exec "$pg_cid" psql -U "$1" -d lumnik -tAc 'SELECT 1' >/dev/null 2>&1; }
-if [[ -z "$pg_super" ]] || ! super_works "$pg_super"; then
-  if super_works lumnik; then
-    pg_super=lumnik
-  else
-    pg_super=adempiere   # pre-rename volume — the only other name ever bootstrapped
-  fi
-  # Persist the discovery so compose interpolation and every later run agree with the volume.
-  if grep -q '^POSTGRES_USER=' .env; then
-    awk -v v="$pg_super" 'BEGIN{FS=OFS="="} $1=="POSTGRES_USER" {print "POSTGRES_USER="v; next} {print}' .env > .env.tmp
-    mv .env.tmp .env
-  else
-    printf 'POSTGRES_USER=%s\n' "$pg_super" >> .env
-  fi
-  chmod 600 .env
+pg_super="$(find_pg_super "$pg_cid" "$pg_claim")"
+if [[ "$pg_super" != "$pg_claim" ]]; then
+  record_pg_super "$pg_super"
   echo "    discovered bootstrap superuser '$pg_super' from the volume; recorded in .env"
 fi
+restore_postgres_16 "$pg_cid" "$pg_super"
 docker exec -e POSTGRES_USER="$pg_super" "$pg_cid" bash /docker-entrypoint-initdb.d/03-keycloak.sh \
   || { echo "!! could not create Keycloak's database: Keycloak was not started; inspect: docker exec -it $pg_cid psql -U $pg_super lumnik" >&2; exit 1; }
-# shellcheck source=deploy/selfhost/volumes.sh
-source deploy/selfhost/volumes.sh
 # shellcheck source=deploy/selfhost/keycloak-h2.sh
 source deploy/selfhost/keycloak-h2.sh
 move_keycloak_off_h2
+# shellcheck source=deploy/selfhost/tls.sh
+source deploy/selfhost/tls.sh
+tls_before="$(tls_facade_started)"
 if [[ "$BUILD" -eq 1 ]]; then
   echo "==> building the hub image from source and starting the stack"
   "${COMPOSE[@]}" up -d --build
@@ -171,17 +165,7 @@ else
   echo "==> starting the stack"
   "${COMPOSE[@]}" up -d
 fi
-# The TLS façade reads deploy/tls/Caddyfile at start only, and `up -d` leaves a running Caddy as it is when the file
-# alone changed: reload it, without a cut (#1997).
-if [[ " ${COMPOSE[*]} " == *"docker-compose.tls.yml "* ]]; then
-  if reload_out="$("${COMPOSE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>&1)"; then
-    echo "    TLS façade: Caddyfile reloaded"
-  else
-    # Caddy keeps serving the file it had: say why, and never restart it on a file it refused.
-    echo "$reload_out" | tail -n 3 >&2
-    echo "  !! the TLS façade kept its previous Caddyfile: fix deploy/tls/Caddyfile, then re-run this script" >&2
-  fi
-fi
+reload_tls_facade "$tls_before"
 
 # Align the live DB roles to .env on every run (P8): first boot's init script already
 # used these values (no-op re-set); an older install rotates from the historic

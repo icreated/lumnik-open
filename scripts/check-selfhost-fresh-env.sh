@@ -54,6 +54,10 @@ check "the refusal offers the removal, by project" 1 "docker compose -p mylumnik
   STUB_PROJECT=mylumnik-open STUB_VOLS="$VOLS"
 check "COMPOSE_PROJECT_NAME names the project"     1 "docker compose -p other -f docker-compose.selfhost.yml down -v" \
   COMPOSE_PROJECT_NAME=other STUB_PROJECT=other STUB_VOLS='other_selfhost_pg\n'
+check "a PostgreSQL 18 volume: refused"            1 "mylumnik-open_selfhost_pg18" \
+  STUB_PROJECT=mylumnik-open STUB_VOLS='mylumnik-open_selfhost_pg18\n'
+check "the 16 volume is removed by name"           1 "docker volume rm mylumnik-open_selfhost_pg" \
+  STUB_PROJECT=mylumnik-open STUB_VOLS="$VOLS"
 check "docker unreachable: refused, nothing written" 1 "!! could not list Docker volumes" STUB_DOWN=1
 check "a volume outside the stack is ignored"      0 "" STUB_PROJECT=mylumnik-open STUB_VOLS='mylumnik-open_cache\n'
 

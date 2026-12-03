@@ -16,7 +16,7 @@ refuse_fresh_env_over_volumes() {
     echo "!! could not list Docker volumes — is Docker running? Nothing was written; re-run once it is." >&2
     exit 1
   fi
-  found="$(echo "$all" | grep -E '_selfhost_(pg|kc)$' || true)"
+  found="$(echo "$all" | grep -E '_selfhost_(pg|pg18|kc)$' || true)"
   [[ -z "$found" ]] && return 0
   {
     echo "!! no .env, but this stack's volumes survive from an earlier install:"
@@ -27,6 +27,8 @@ refuse_fresh_env_over_volumes() {
     echo "     docker compose -p $project -f docker-compose.selfhost.yml down -v"
     # Keycloak's H2 volume from before #1997 is no longer in the compose file: down -v leaves it.
     if echo "$found" | grep -q '_selfhost_kc$'; then echo "     docker volume rm ${project}_selfhost_kc"; fi
+    # PostgreSQL 16's volume from before #2237 neither.
+    if echo "$found" | grep -q '_selfhost_pg$'; then echo "     docker volume rm ${project}_selfhost_pg"; fi
   } >&2
   exit 1
 }

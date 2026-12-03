@@ -38,11 +38,11 @@ trap 'docker rm -fv "$NAME" >/dev/null 2>&1 || true' EXIT
 # the container's own superuser is lumnik_app, as the %test DevServices container's is; the init files then create
 # lumnik_admin and lumnik_readonly, and take set_config and the other functions from the readonly role
 docker run -d --name "$NAME" \
-  --tmpfs "/var/lib/postgresql/data:rw,size=$TMPFS_SIZE" \
+  --tmpfs "/var/lib/postgresql:rw,size=$TMPFS_SIZE" \
   -e POSTGRES_DB=lumnik -e POSTGRES_USER=lumnik_app -e POSTGRES_PASSWORD=lumnik_app_dev_password \
   -v "$ROOT/infra/postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro" \
   -v "$ROOT/infra/postgres/init/02-extensions.sql:/docker-entrypoint-initdb.d/02-extensions.sql:ro" \
-  -p 127.0.0.1::5432 pgvector/pgvector:0.8.6-pg16 >/dev/null
+  -p 127.0.0.1::5432 pgvector/pgvector:0.8.6-pg18 >/dev/null
 
 # the entrypoint runs a temporary server for initdb, then the real one: wait for the second ready line
 for _ in $(seq 1 120); do
