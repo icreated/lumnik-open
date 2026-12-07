@@ -293,8 +293,8 @@ What happens to a row deleted at the source:
 
 | Source | A row deleted at the source |
 |---|---|
-| `csv-file`, one local file | removed at the next run (above) |
-| `csv-file` drop folder, `sftp`, `s3` | stays — see [CSV & files](connectors/csv.md) |
+| `csv-file`, one local file, or one remote file declared a snapshot | removed at the next run (above) |
+| `csv-file` drop folder, `sftp`, `s3` not declared a snapshot | stays — see [CSV & files](connectors/csv.md) |
 | `jdbc-generic` | stays — see [Deletes are never propagated](connectors/jdbc.md#deletes-are-never-propagated) |
 | `kafka` | stays — a tombstone goes to the dead letters, see [Tombstones](connectors/kafka/when-the-topic-misbehaves.md#tombstones-a-deletion-is-not-garbage) |
 

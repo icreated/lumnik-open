@@ -1,6 +1,7 @@
 package io.lumnik.hub.flyway;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.event.ClusterMoveRepair;
 import io.lumnik.hub.manifest.ModuleManifest;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.quarkus.agroal.DataSource;
@@ -31,6 +32,7 @@ public class PlatformFlywayRunner {
     AgroalDataSource dataSource;
     @Inject ModuleManifestRegistry registry;
     @Inject Scheduler scheduler;
+    @Inject ClusterMoveRepair clusterMoveRepair;
 
     // Priority(2) — runs after registry (Priority 1)
     void onStart(@Observes @Priority(2) StartupEvent ev) {
@@ -54,6 +56,9 @@ public class PlatformFlywayRunner {
             LOG.infof("Module '%s': %d migration(s) applied", manifest.id(), result.migrationsExecuted);
             grantSchemaUsage(manifest.schema());
         }
+        // #2277: a database restored into another PostgreSQL cluster keeps that cluster's transaction ids; renumbered
+        // before any consumer reads the outbox.
+        clusterMoveRepair.repair();
         // quarkus.scheduler.start-mode=halted keeps every @Scheduled bean off until this line:
         // a scheduled job's first tick otherwise races this very loop on a fresh database
         // (its own executor thread starts independently of the StartupEvent ordering above).

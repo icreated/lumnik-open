@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -104,6 +105,7 @@ class ProcessOnEntityIT {
         for (int tenant : new int[] {1, 2}) {
             exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES ("
                + tenant + ", 'poe-gold', '" + PROCESS.replace("'", "''") + "', 'poe', 'connector.v_poecustomer', '" + TYPE + "')");
+            RowWatchFixture.observing(adminDs, tenant, "poe-gold");
         }
     }
 
@@ -188,15 +190,15 @@ class ProcessOnEntityIT {
         assertThat(decisions(1)).hasSize(1);
     }
 
-    /** One decision per source event: a physical change that still satisfies the rule decides again. */
+    /** #2287: a decision is an entry — a new event for a fused row that stays inside decides nothing. */
     @Test
-    void aNewEventForTheSameRowDecidesAgain() {
+    void aNewEventThatKeepsTheRowInsideDecidesNothing() {
         change(1, "t_poe_erp", "e1-c1");
         awaitSwept();
         change(1, "t_poe_erp", "e1-c1");
         awaitSwept();
 
-        assertThat(decisions(1)).extracting(Decision::entityKey).containsExactly("C-1", "C-1");
+        assertThat(decisions(1)).extracting(Decision::entityKey).containsExactly("C-1");
     }
 
     @Test

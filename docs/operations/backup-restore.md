@@ -90,6 +90,17 @@ lm run list             # your last runs, as they were at the snapshot
 Restore onto the **same public address**: another one turns every user into a new account
 ([why, and the fix](../security/byo-idp.md#keep-the-same-public-address)).
 
+**After a restore**, into this server or another one (a fresh machine, a new major version), the hub
+adapts the restored data at its first start, by itself. Nothing is lost or delivered twice: every Process
+decision, webhook, email and export goes on, and an event not delivered before the backup is still
+delivered. The hub log says it once:
+
+```
+This database was restored: <n> stored transaction id(s) were shifted by -<m> so the order of every event is kept and the events written from now on come after them; <w> Workflow entry watch(es) take their baseline again. Nothing is lost or delivered twice (#2277).
+```
+
+Restore while the hub is stopped, as `restore.sh` does.
+
 ## What this does NOT give you
 
 - Point-in-time recovery: it is a nightly snapshot, not WAL archiving.

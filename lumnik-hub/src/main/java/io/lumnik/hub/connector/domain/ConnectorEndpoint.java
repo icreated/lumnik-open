@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.domain;
 
 import io.lumnik.common.domain.TenantedEntity;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -43,6 +44,16 @@ public class ConnectorEndpoint extends TenantedEntity {
 
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
+
+    /** #2274: moved when {@code enabled} changes, in the door's transaction — see {@code Connector#deliveryEpoch}. */
+    @Column(name = "delivery_epoch", nullable = false)
+    @Setter(AccessLevel.NONE)
+    private long deliveryEpoch;
+
+    public void setEnabled(boolean enabled) {
+        if (this.enabled != enabled) deliveryEpoch++;
+        this.enabled = enabled;
+    }
 
     @Column(name = "last_run_at")
     private Instant lastRunAt;

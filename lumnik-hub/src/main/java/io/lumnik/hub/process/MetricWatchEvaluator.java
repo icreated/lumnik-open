@@ -176,7 +176,7 @@ public class MetricWatchEvaluator {
                 String dedup = ProcessConsumer.TARGET_PREFIX + p.process().name() + ":metric-gen:" + generation + ":"
                     + e.subject().digest();
                 // the payload keeps the subject whole; the outbox's key columns hold it bounded
-                ProcessConsumer.emit(json, ProcessConsumer.onConnection(c), tenant, p.process(), e.point(), entity,
+                ProcessConsumer.emit(json, c, tenant, p.process(), e.point(), entity,
                     e.subject().canonical(), OutboxKey.bounded(dedup),
                     MetricDecisionEvidence.of(fits, p.process(), generation, points.asOf(), points.computedAt(), e));
             }

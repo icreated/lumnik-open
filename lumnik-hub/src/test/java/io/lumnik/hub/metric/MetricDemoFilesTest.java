@@ -79,6 +79,26 @@ public class MetricDemoFilesTest {
         assertThat(m.measures()).containsOnlyKeys("open_amount", "open_orders");
     }
 
+    /** #2299: the rate example of the page, a filtered count over its unfiltered one. */
+    static final String RATE_METRIC = "docs/apps/demo/metrics/16-dispute-rate.yaml";
+
+    @Test
+    void theRateMetricValidatesOverTheTypedEntityAndThePageShowsIt() {
+        EntityManifest e = new EntityManifestParser().parse(read(ENTITY));
+        MetricManifestParser parser = new MetricManifestParser();
+        String yaml = read(RATE_METRIC);
+
+        assertThat(parser.unknownKeys(yaml)).isEmpty();
+        MetricManifest m = parser.parse(yaml);
+        assertThat(m.entity()).isEqualTo(e.name());
+        assertThat(m.measures().get("en_litige")).isInstanceOf(Measure.Filtered.class);
+        MetricValidator.Validated v = MetricValidator.validate(m,
+            new EntityColumns(e.name(), Set.copyOf(e.scopes()), LANDED, Map.of(), Set.copyOf(e.match()), e.zone()));
+        assertThat(v.unitByMeasure()).containsEntry("taux_litige", "%").containsEntry("montant_en_litige", "EUR");
+        assertThat(read("docs/apps/metrics.md")).contains("--8<-- \"" + RATE_METRIC + "\"")
+            .contains("$ lm metric apply -f " + RATE_METRIC + "\n");
+    }
+
     /** The disputed example of the page: the due orders over {@code OrderDue}, its two typed sources. */
     static final String DUE_METRIC = "docs/apps/demo/metrics/20-due-orders.yaml";
     static final String DUE_ENTITY = "docs/apps/demo/entities/55-order-due.yaml";
@@ -154,6 +174,36 @@ public class MetricDemoFilesTest {
 
         assertThat(read("docs/apps/metrics.md")).contains("--8<-- \"" + WEEKLY_METRIC + "\"")
             .contains("$ lm metric apply -f " + WEEKLY_METRIC + "\n");
+    }
+
+    /** #2288: the metric an Entity joins, and the customer Entity that joins it, as the page shows them. */
+    static final String JOINED_METRIC = "docs/apps/demo/metrics/15-open-by-customer.yaml";
+    static final String JOINING_ENTITY = "docs/apps/demo/entities/15-customer-exposure.yaml";
+
+    @Test
+    void theJoinedMetricIsMaterialisedByCodeAndTheCustomerEntityJoinsItWhole() {
+        EntityManifest orders = new EntityManifestParser().parse(read(ENTITY));
+        MetricManifestParser parser = new MetricManifestParser();
+        String yaml = read(JOINED_METRIC);
+
+        assertThat(parser.unknownKeys(yaml)).isEmpty();
+        MetricManifest m = parser.parse(yaml);
+        assertThat(m.materialize()).isTrue();
+        assertThat(m.entity()).isEqualTo(orders.name());
+        assertThat(m.grain()).isNull();
+        MetricValidator.validate(m, new EntityColumns(orders.name(), Set.copyOf(orders.scopes()), LANDED, Map.of(),
+            Set.copyOf(orders.match()), orders.zone()));
+
+        EntityManifest customers = new EntityManifestParser().parse(read(JOINING_ENTITY));
+        assertThat(customers.metricJoins()).singleElement().satisfies(j -> {
+            assertThat(j.metric()).isEqualTo(m.name());
+            assertThat(j.on().keySet()).containsExactlyElementsOf(m.by());
+            assertThat(m.measures().keySet()).containsAll(j.map().keySet());
+        });
+        assertThat(customers.scopes()).containsExactly(m.scope());
+
+        assertThat(read("docs/entities-metric-joins.md")).contains("--8<-- \"" + JOINED_METRIC + "\"")
+            .contains("--8<-- \"" + JOINING_ENTITY + "\"");
     }
 
     /** #2161: the across example, each product's share of the ordered value, its rank and its ABC class. */

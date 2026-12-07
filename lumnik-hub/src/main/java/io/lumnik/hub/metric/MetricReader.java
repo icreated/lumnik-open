@@ -253,6 +253,38 @@ public class MetricReader {
             .orElse(Availability.NO_GENERATION);
     }
 
+    /**
+     * The result an Entity joining {@code metric} reads for {@code tenant} (#2288): its current generation whose points
+     * carry their key, as the Entity's view joins it, whatever its version — on the reader's connection, in its
+     * snapshot; {@link Availability#NO_GENERATION} when there is none, and every joined value reads empty.
+     */
+    public static Availability joinedInSnapshot(Connection c, long tenant, String metric) {
+        return Jdbc.queryOne(c, "MetricReader.joined", "SELECT as_of, computed_at, coverage_as_of FROM "
+            + "core.metric_generation WHERE " + JOINED, ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, metric);
+            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3)))
+            .orElse(Availability.NO_GENERATION);
+    }
+
+    /** The generation an Entity's view joins, one owner for every reader of it: current, its points keyed (V122). */
+    private static final String JOINED = "tenant_id = ? AND metric = ? AND current AND joinable";
+
+    /** The generation an Entity joining a metric reads: its id, its definition version, its {@code as_of}, its build. */
+    public record JoinedGeneration(long id, int definitionVersion, Instant asOf, Instant computedAt) {}
+
+    /**
+     * {@link #joinedInSnapshot}'s generation itself (#2302: what a close cites of a joined metric), on the reader's
+     * connection, in its snapshot; empty when the view joins none.
+     */
+    public static Optional<JoinedGeneration> joinedGeneration(Connection c, long tenant, String metric) {
+        return Jdbc.queryOne(c, "MetricReader.joinedGeneration", "SELECT id, definition_version, as_of, computed_at "
+            + "FROM core.metric_generation WHERE " + JOINED, ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, metric);
+            }, rs -> new JoinedGeneration(rs.getLong(1), rs.getInt(2), Jdbc.instant(rs, 3), Jdbc.instant(rs, 4)));
+    }
+
     /** A current generation: its id and when it was computed (#2242). */
     public record Generation(long id, Instant computedAt) {}
 

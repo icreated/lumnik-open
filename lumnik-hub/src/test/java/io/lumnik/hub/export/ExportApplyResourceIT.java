@@ -106,7 +106,7 @@ class ExportApplyResourceIT {
             .body(manifest(name, "sales", "ExportApplyEntity676", "code, not_a_real_column"))
             .post("/api/exports/apply")
             .then().statusCode(400)
-            .body("error", containsString("'not_a_real_column' is not a canonical column"));
+            .body("error", containsString("'not_a_real_column' is not a column of entity"));
     }
 
     @Test
@@ -148,7 +148,7 @@ class ExportApplyResourceIT {
             .post("/api/exports/apply")
             .then().statusCode(400)
             .body("error", containsString(
-                "spec.filter[0].column: 'status' is not a canonical column of entity 'ExportApplyEntity676'"));
+                "spec.filter[0].column: 'status' is not a column of entity 'ExportApplyEntity676'"));
     }
 
     /** The end-to-end proof for the fixture's hyphenated column: a real entity can legitimately

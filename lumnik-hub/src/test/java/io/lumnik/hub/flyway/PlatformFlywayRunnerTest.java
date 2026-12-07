@@ -1,14 +1,17 @@
 package io.lumnik.hub.flyway;
 
+import io.lumnik.hub.event.ClusterMoveRepair;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduler;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,13 +32,19 @@ class PlatformFlywayRunnerTest {
         when(registry.all()).thenReturn(List.of());
         Scheduler scheduler = mock(Scheduler.class);
 
+        ClusterMoveRepair repair = mock(ClusterMoveRepair.class);
+
         PlatformFlywayRunner runner = new PlatformFlywayRunner();
         runner.registry = registry;
         runner.scheduler = scheduler;
+        runner.clusterMoveRepair = repair;
 
         runner.onStart(mock(StartupEvent.class));
 
-        verify(scheduler).resume();
+        // #2277: a restored database is repaired before any consumer runs
+        InOrder order = inOrder(repair, scheduler);
+        order.verify(repair).repair();
+        order.verify(scheduler).resume();
     }
 
     /**
@@ -54,6 +63,7 @@ class PlatformFlywayRunnerTest {
         PlatformFlywayRunner runner = new PlatformFlywayRunner();
         runner.registry = registry;
         runner.scheduler = scheduler;
+        runner.clusterMoveRepair = mock(ClusterMoveRepair.class);
 
         assertThatCode(() -> runner.onStart(mock(StartupEvent.class))).doesNotThrowAnyException();
     }

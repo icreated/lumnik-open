@@ -3,6 +3,7 @@ package io.lumnik.hub.process;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -91,7 +92,7 @@ class ProcessConsumerIT {
         exec("DELETE FROM core.event_outbox WHERE tenant_id = 4300");
         exec("DROP TABLE IF EXISTS connector.t_proc_e2e");
         exec("CREATE TABLE IF NOT EXISTS connector.t_proc_e2e "
-           + "(tenant_id bigint, _row_hash text, code text, segment text, amount text)");
+           + "(tenant_id bigint, _row_hash text, code text, segment text, amount text, id bigserial)");
         exec("TRUNCATE connector.t_proc_e2e");
         exec("INSERT INTO connector.t_proc_e2e VALUES "
            + "(4300, 'hash-gold', 'C-1', 'GOLD', '150'), (4300, 'hash-silver', 'C-2', 'SILVER', '50')");
@@ -102,6 +103,7 @@ class ProcessConsumerIT {
            + "  when: [ segment=GOLD ]\n"
            + "  emit: { type: decision.gold-e2e, message: \"GOLD!\" }', "
            + "'e2e', 'connector.t_proc_e2e', 'decision.gold-e2e')");
+        RowWatchFixture.observeAll(adminDs);
     }
 
     @Test
@@ -139,7 +141,7 @@ class ProcessConsumerIT {
     void aColumnAgainstAnotherColumnOfTheSameRow_emitsForTheRowThatIsOutOfCalibration() throws Exception {
         exec("DROP TABLE IF EXISTS connector.t_proc_calib");
         exec("CREATE TABLE connector.t_proc_calib "
-           + "(tenant_id bigint, _row_hash text, code text, measured_at timestamptz, calib_valid_until date)");
+           + "(tenant_id bigint, _row_hash text, code text, measured_at timestamptz, calib_valid_until date, id bigserial)");
         exec("INSERT INTO connector.t_proc_calib VALUES "
            + "(4300, 'hash-expired', 'R-1', '2026-03-10 09:00:00+00', '2026-03-01'), "
            + "(4300, 'hash-valid', 'R-2', '2026-02-10 09:00:00+00', '2026-03-01'), "
@@ -151,6 +153,7 @@ class ProcessConsumerIT {
            + "  when: [ \"measured_at>{calib_valid_until}\" ]\n"
            + "  emit: { type: decision.calib-e2e, message: \"{code} out of calibration\" }', "
            + "'e2e', 'connector.t_proc_calib', 'decision.calib-e2e')");
+        RowWatchFixture.observeAll(adminDs);
         insertRowChanged("connector.t_proc_calib", "hash-expired");
         insertRowChanged("connector.t_proc_calib", "hash-valid");
         insertRowChanged("connector.t_proc_calib", "hash-unknown");
@@ -180,6 +183,7 @@ class ProcessConsumerIT {
            + "  when: [ segment=GOLD ]\n"
            + "  emit: { type: decision.gold-hello, message: \"Client {code} en {segment}\" }', "
            + "'e2e', 'connector.t_proc_e2e', 'decision.gold-hello')");
+        RowWatchFixture.observeAll(adminDs);
         insertRowChanged("connector.t_proc_e2e", "hash-gold");
 
         await().atMost(20, SECONDS).untilAsserted(() ->
@@ -201,6 +205,7 @@ class ProcessConsumerIT {
            + "  when: [ \"amount>100\" ]\n"
            + "  emit: { type: decision.big-amount, message: \"Gros montant\" }', "
            + "'e2e', 'connector.t_proc_e2e', 'decision.big-amount')");
+        RowWatchFixture.observeAll(adminDs);
         insertRowChanged("connector.t_proc_e2e", "hash-gold");     // amount 150 → fires
         insertRowChanged("connector.t_proc_e2e", "hash-silver");   // amount 50  → silent
 

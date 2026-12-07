@@ -2,12 +2,14 @@ package io.lumnik.hub.entity;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.entity.resolution.NormalizerAllowlist;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ManifestKeys;
+import io.lumnik.hub.metric.MetricManifestParser;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.time.ZoneId;
@@ -21,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 @ApplicationScoped
 public class EntityManifestParser {
@@ -42,7 +45,7 @@ public class EntityManifestParser {
   private static final Set<String> POINT_KEYS = Set.of("name", "lat", "lon");
   /** The author's call (#1974): a card line per point, so a bound on what the model reads. */
   private static final int MAX_POINTS = 8;
-  private static final Set<String> JOIN_KEYS = Set.of("table", "from", "to", "map");
+  private static final Set<String> JOIN_KEYS = Set.of("table", "from", "to", "map", "metric", "on");
   // A joined column named like a lookup CTE alias would make the CREATE VIEW ambiguous: a 500, not a 400.
   private static final Set<String> LOOKUP_INTERNAL = Set.of(
       EntityViewCompiler.LOOKUP_KEY, EntityViewCompiler.LOOKUP_COUNT, EntityViewCompiler.LOOKUP_AMBIGUITY);
@@ -142,22 +145,24 @@ public class EntityManifestParser {
    * order, not to hold them. (S3776: the complexity was a LIST of checks, never a knot.)
    */
   public EntityManifest parse(String yamlText) {
-    EntityManifest m = deserialize(yamlText);
+    Read read = deserialize(yamlText);
+    EntityManifest m = read.manifest();
     requireKindAndName(m);
     requireNotBothMatchAndResolution(m);
     boolean hasResolution = m.resolution() != null;
     if (!hasResolution) requireMatchColumns(m);
     requireSources(m);
-    requireJoins(m);
+    requireJoins(m, read.tableAt());
     requireZone(m);
     if (!hasResolution) requireSourcesMapTheMatch(m);
     requireScopes(m);
     Set<String> canonical = new HashSet<>(m.canonicalColumns());
-    requireGroundingNamesRealColumns(m, canonical);
+    // a metric's column may be labelled and described like any other the Entity's read shows (#2288)
+    requireGroundingNamesRealColumns(m, new HashSet<>(m.viewColumns()));
     requirePreferredSourcesMapTheirColumn(m);
     requireUncomparedColumnsAreFused(m);
     if (hasResolution) requireResolution(m, canonical);
-    requirePoints(m, canonical);
+    requirePoints(m, canonical);   // a point is read by Ask, which does not read a metric's values yet (#2288)
     return m;
   }
 
@@ -191,11 +196,57 @@ public class EntityManifestParser {
       throw new IllegalArgumentException(at + " '" + column + "' is not a canonical column of the entity");
   }
 
-  private EntityManifest deserialize(String yamlText) {
+  /** The manifest, and where each of its table joins sits in {@code joins[]}: what their refusals are named by. */
+  private record Read(EntityManifest manifest, List<Integer> tableAt) {}
+
+  /**
+   * #2288: one {@code joins[]} list in the YAML, two in the manifest — an entry naming a {@code metric} is filed in
+   * {@code metricJoins}, refused at its index when it names a table too; the table lookups keep their positions. The
+   * manifest is read from its text, twice when it has joins, so every scalar keeps what it was written as ({@code 01}
+   * stays {@code 01}).
+   */
+  private Read deserialize(String yamlText) {
     try {
-      return yaml.readValue(yamlText, EntityManifest.class);
+      EntityManifest read = yaml.readValue(yamlText, EntityManifest.class);
+      if (read == null || read.joins().isEmpty())
+        return new Read(read, IntStream.range(0, read == null ? 0 : read.joins().size()).boxed().toList());
+      List<RawJoin> raw = yaml.readValue(yamlText, RawJoins.class).joins();
+      List<EntityManifest.Join> tables = new ArrayList<>();
+      List<EntityManifest.MetricJoin> metrics = new ArrayList<>();
+      List<Integer> tableAt = new ArrayList<>();
+      for (int i = 0; i < raw.size(); i++) {
+        RawJoin r = raw.get(i);
+        EntityManifest.Join j = read.joins().get(i);
+        if (r == null || r.metric() == null) {
+          if (r != null && r.on() != null)
+            throw new ManifestRefusal("joins[" + i + "].on is a metric join's key: a table join meets by from and to");
+          tables.add(j);
+          tableAt.add(i);
+        } else if (j.table() != null || j.from() != null || j.to() != null) {
+          throw new ManifestRefusal("joins[" + i + "]: a join names a table or a metric, not both");
+        } else {
+          metrics.add(new EntityManifest.MetricJoin(r.metric(), r.on(), j.map()));
+        }
+      }
+      return new Read(new EntityManifest(read.kind(), read.name(), read.label(), read.match(), read.sources(),
+          read.scopes(), read.description(), read.columns(), read.resolution(), tables, read.zone(), read.points(),
+          metrics), tableAt);
+    } catch (ManifestRefusal refusal) {
+      throw new IllegalArgumentException(refusal.getMessage());
     } catch (Exception e) {
       throw new IllegalArgumentException("Invalid Entity manifest: " + e.getMessage(), e);
+    }
+  }
+
+  /** What only a metric join says, read from the text as the manifest is: every scalar as written. */
+  private record RawJoins(List<RawJoin> joins) {}
+
+  private record RawJoin(String metric, @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> on) {}
+
+  /** A refusal said while reading, kept apart from the reader's own failures. */
+  private static final class ManifestRefusal extends RuntimeException {
+    ManifestRefusal(String message) {
+      super(message);
     }
   }
 
@@ -259,8 +310,8 @@ public class EntityManifestParser {
    * #846: only what the manifest itself can say. {@code to} is a PHYSICAL column and need not be in
    * {@code map}; the apply preflight checks it against the real table.
    */
-  private static void requireJoins(EntityManifest m) {
-    if (m.joins().isEmpty()) return;
+  private static void requireJoins(EntityManifest m, List<Integer> tableAt) {
+    if (m.joins().isEmpty() && m.metricJoins().isEmpty()) return;
     Set<String> fused = new HashSet<>(m.fusedColumns());
     Set<String> fusedLower = new HashSet<>();
     for (String c : fused) fusedLower.add(c.toLowerCase(Locale.ROOT));
@@ -269,11 +320,11 @@ public class EntityManifestParser {
     Set<String> sourceTables = new HashSet<>();
     for (EntityManifest.Source s : m.sources()) sourceTables.add(s.table().toLowerCase(Locale.ROOT));
     Set<String> lookupTables = new HashSet<>();
-    Set<String> joinedLower = new HashSet<>();
+    Set<String> taken = new HashSet<>(fusedLower);   // every canonical name a join may not take again
 
     for (int i = 0; i < m.joins().size(); i++) {
       EntityManifest.Join j = m.joins().get(i);
-      String at = "joins[" + i + "]";
+      String at = "joins[" + tableAt.get(i) + "]";
       if (j == null) throw new IllegalArgumentException(at + " is null");
       if (Text.blank(j.table()))
         throw new IllegalArgumentException(at + ".table is required");
@@ -291,22 +342,61 @@ public class EntityManifestParser {
       if (j.map() == null || j.map().isEmpty())
         throw new IllegalArgumentException(at + ".map must have at least one column");
       Set<String> seen = new HashSet<>();
-      for (Map.Entry<String, String> e : j.map().entrySet()) {
-        if (Text.blank(e.getKey()) || Text.blank(e.getValue()))
-          throw new IllegalArgumentException(at + ".map has a blank column");
-        String canon = e.getValue().toLowerCase(Locale.ROOT);
-        if (RESERVED.contains(canon) || LOOKUP_INTERNAL.contains(canon))
-          throw new IllegalArgumentException(at + ": canonical column '" + e.getValue() + "' is reserved");
-        if (matchLower.contains(canon))
-          throw new IllegalArgumentException(at + ": '" + e.getValue()
-              + "' is a match column — a join cannot define identity");
-        if (!seen.add(canon))
-          throw new IllegalArgumentException(at + ".map maps duplicate canonical column (case-insensitive): " + e.getValue());
-        if (fusedLower.contains(canon) || !joinedLower.add(canon))
-          throw new IllegalArgumentException(at + ": canonical column '" + e.getValue()
-              + "' collides (case-insensitively) with another source or join column");
-      }
+      for (Map.Entry<String, String> e : j.map().entrySet()) requireJoinTarget(at, e, matchLower, seen, taken);
     }
+    Set<String> metrics = new HashSet<>();
+    for (EntityManifest.MetricJoin j : m.metricJoins()) requireMetricJoin(j, fused, matchLower, taken, metrics);
+  }
+
+  /**
+   * #2288: what the manifest alone can say of a metric join, named by its metric. Whether the metric exists, is
+   * materialised, is grouped by exactly {@code on}'s columns and has the mapped measures is the apply's to answer.
+   */
+  private static void requireMetricJoin(EntityManifest.MetricJoin j, Set<String> fused, Set<String> matchLower,
+                                        Set<String> taken, Set<String> metrics) {
+    MetricManifestParser.metricName(j.metric(), "joins[].metric");
+    String at = "joins: metric '" + j.metric() + "'";
+    for (String meta : EntityManifest.MetricJoin.metadataColumns(j.metric()))
+      if (taken.contains(meta.toLowerCase(Locale.ROOT)))
+        throw new IllegalArgumentException(at + ": canonical column '" + meta + "' is the hub's, beside the metric's values");
+    if (!metrics.add(j.metric())) throw new IllegalArgumentException(at + " is joined more than once");
+    if (j.on() == null || j.on().isEmpty())
+      throw new IllegalArgumentException(at + ": on must map every column of the metric's by to a column of the entity");
+    for (Map.Entry<String, String> e : j.on().entrySet()) {
+      if (Text.blank(e.getKey()) || Text.blank(e.getValue()))
+        throw new IllegalArgumentException(at + ": on has a blank column");
+      if (!fused.contains(e.getValue()))
+        throw new IllegalArgumentException(at + ": on '" + e.getValue()
+            + "' is not a canonical column produced by sources[] (known: " + fused + ")");
+    }
+    if (j.map() == null || j.map().isEmpty())
+      throw new IllegalArgumentException(at + ": map must have at least one measure");
+    Set<String> seen = new HashSet<>();
+    for (Map.Entry<String, String> e : j.map().entrySet()) {
+      // the hub's own columns beside a metric's values are _<metric>_…: every _ name is the hub's here
+      if (e.getValue() != null && e.getValue().startsWith("_"))
+        throw new IllegalArgumentException(at + ": canonical column '" + e.getValue()
+            + "' is reserved (a name starting with _ is the hub's)");
+      requireJoinTarget(at, e, matchLower, seen, taken);
+    }
+  }
+
+  /** One {@code map} entry of a join: a canonical name that is not reserved, not the match, and not taken yet. */
+  private static void requireJoinTarget(String at, Map.Entry<String, String> e, Set<String> matchLower, Set<String> seen,
+                                        Set<String> taken) {
+    if (Text.blank(e.getKey()) || Text.blank(e.getValue()))
+      throw new IllegalArgumentException(at + ".map has a blank column");
+    String canon = e.getValue().toLowerCase(Locale.ROOT);
+    if (RESERVED.contains(canon) || LOOKUP_INTERNAL.contains(canon))
+      throw new IllegalArgumentException(at + ": canonical column '" + e.getValue() + "' is reserved");
+    if (matchLower.contains(canon))
+      throw new IllegalArgumentException(at + ": '" + e.getValue()
+          + "' is a match column — a join cannot define identity");
+    if (!seen.add(canon))
+      throw new IllegalArgumentException(at + ".map maps duplicate canonical column (case-insensitive): " + e.getValue());
+    if (!taken.add(canon))
+      throw new IllegalArgumentException(at + ": canonical column '" + e.getValue()
+          + "' collides (case-insensitively) with another source or join column");
   }
 
   private static void requireSourcesMapTheMatch(EntityManifest m) {

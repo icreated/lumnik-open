@@ -6,10 +6,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.metric.AcrossColumns.Role;
+import io.lumnik.hub.metric.MetricValidator.Validated;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -84,15 +91,73 @@ public record StoredCitation(String title, String description, Grain grain, Bool
     public record Grain(String unit, String column, String zone) {}
 
     /**
+     * Each of {@code columns} the citation cites, as an answer cites it: the measures first, then the across columns,
+     * then the over_time ones (#2248), each in the order the citation holds them.
+     */
+    public List<CitedMeasure> cited(Collection<String> columns) {
+        List<CitedMeasure> cited = new ArrayList<>(measures.stream().filter(m -> columns.contains(m.column()))
+            .map(Measure::cited).toList());
+        for (AcrossEntry entry : across)
+            for (CitedColumn column : entry.columns())
+                if (columns.contains(column.column())) cited.add(column.cited(entry));
+        for (OverTimeEntry entry : overTime)
+            for (SeriesColumn column : entry.columns())
+                if (columns.contains(column.column())) cited.add(column.cited(entry));
+        return cited;
+    }
+
+    /**
      * One measure: its output column, unit, own expression ({@code sum(amount)}) and definition (the expression, then
      * the rows it is taken over). A citation that predates the expression gives its definition in its place.
+     * {@code reads} (#2303) are the measures a formula names, in its order, each once; empty for any other measure, and
+     * in a citation that predates them.
      */
-    public record Measure(String column, String unit, String expression, String definition) {
+    public record Measure(String column, String unit, String expression, String definition, List<String> reads) {
+
+        public Measure {
+            reads = reads == null ? List.of() : List.copyOf(reads);
+        }
+
+        /** A measure that reads no other. */
+        public Measure(String column, String unit, String expression, String definition) {
+            this(column, unit, expression, definition, List.of());
+        }
 
         /** The measure as an answer cites it. */
         public CitedMeasure cited() {
             return new CitedMeasure(column, unit, definition);
         }
+    }
+
+    /**
+     * A measure's definition as a decision cites it (#2303): a formula unfolded into one text — its expression, then
+     * each measure it reads, breadth first (its references in the formula's order, then theirs), each once, as
+     * {@code name = expression} (an intermediate formula too, unfolded in turn; a measure's own filter is part of its
+     * expression), then, set apart as {@code over: where …, by …}, the rows they are all taken over, once. Any other measure, a formula of a citation that names
+     * no {@code reads}, and one whose tail cannot be told from its expression: its definition as the Ask cites it.
+     * Null when {@code column} is no measure of the citation.
+     */
+    public String unfolded(String column) {
+        Map<String, Measure> byColumn = new HashMap<>();
+        for (Measure m : measures) byColumn.putIfAbsent(m.column(), m);
+        Measure cited = byColumn.get(column);
+        if (cited == null) return null;
+        if (cited.reads().isEmpty() || !cited.definition().startsWith(cited.expression())) return cited.definition();
+        List<String> parts = new ArrayList<>(List.of(cited.expression()));
+        Set<String> seen = new HashSet<>(Set.of(column));
+        Deque<String> todo = new ArrayDeque<>(cited.reads());
+        while (!todo.isEmpty()) {
+            String name = todo.removeFirst();
+            if (!seen.add(name)) continue;
+            Measure read = byColumn.get(name);
+            if (read == null) return cited.definition();   // a citation that does not hold what it names: as written
+            parts.add(name + " = " + read.expression());
+            todo.addAll(read.reads());
+        }
+        // the rows they are all taken over, set apart: a `where` written last would read as the last measure's own
+        String over = cited.definition().substring(cited.expression().length()).replaceFirst("^(, | )", "");
+        if (!over.isEmpty()) parts.add("over: " + over);
+        return String.join("; ", parts);
     }
 
     /**
@@ -133,12 +198,21 @@ public record StoredCitation(String title, String description, Grain grain, Bool
         } catch (JsonProcessingException e) {
             throw refused(metric, e);
         }
+        return parse(metric, root);
+    }
+
+    /** A compilation's citation ({@link MetricCompiler#citation}) read as it will be stored: one reader for both. */
+    public static StoredCitation of(Validated v) {
+        return parse(v.m().name(), JSON.<JsonNode>valueToTree(MetricCompiler.citation(v)));
+    }
+
+    private static StoredCitation parse(String metric, JsonNode root) {
         if (root == null || !root.isObject() || !root.path("measures").isArray()) throw refused(metric, null);
         List<Measure> measures = new ArrayList<>();
         for (JsonNode m : root.path("measures")) {
             String definition = m.path("definition").asText();
             measures.add(new Measure(m.path("column").asText(), m.path("unit").textValue(),
-                m.path("expression").asText(definition), definition));
+                m.path("expression").asText(definition), definition, strings(m.path("reads"))));
         }
         JsonNode g = root.path("grain");
         Grain grain = g.isObject()

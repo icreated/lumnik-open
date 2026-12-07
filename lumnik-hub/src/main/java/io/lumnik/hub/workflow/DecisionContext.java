@@ -2,7 +2,9 @@ package io.lumnik.hub.workflow;
 
 import io.lumnik.hub.process.MessageTemplate;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -37,5 +39,31 @@ final class DecisionContext {
      *  part of the contract (the event log stores the payload as jsonb). */
     static Map<String, Object> fields(Map<String, Object> context) {
         return MessageTemplate.fields(context.keySet(), context);
+    }
+
+    /** A decision's {@code evidence}, what the inbox door shows (#2283): its state, the state's declared label when it
+     *  has one, the {@code keys} the sweep judged on and the fields, copied from the payload {@code p} — one source for
+     *  each value, the payload's top-level keys staying as webhooks read them. */
+    static Map<String, Object> evidence(WorkflowGraph g, Map<String, Object> p, String... keys) {
+        String state = (String) p.get("state");
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("state", state);
+        String label = g.labelOf(state);
+        if (!label.equals(state)) e.put("state_label", label);
+        for (String k : keys) e.put(k, p.get(k));
+        if (p.get("fields") instanceof Map<?, ?> fields) e.put("fields", asWritten(fields));
+        return e;
+    }
+
+    /** Each number as the column holds it, as text ({@code 1290.00}): a browser reads a JSON number as a float and
+     *  would drop its zeros (#2213's trap); every other value as the payload carries it. */
+    private static Map<Object, Object> asWritten(Map<?, ?> fields) {
+        Map<Object, Object> out = new LinkedHashMap<>();
+        fields.forEach((k, v) -> out.put(k, switch (v) {
+            case BigDecimal d -> d.toPlainString();
+            case Number n -> n.toString();
+            case null, default -> v;
+        }));
+        return out;
     }
 }

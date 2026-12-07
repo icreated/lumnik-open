@@ -53,7 +53,7 @@ func newDlqCmd() *cobra.Command {
 				[]string{"ID", "CONNECTOR", "RUN", "REASON", "ATTEMPTS", "RESOLUTION", "MESSAGE"}, items,
 				func(d types.DeadLetter) []string {
 					return []string{
-						shortID(d.ID), d.ConnectorLabel(), shortID(d.RunID),
+						output.ShortID(d.ID), d.ConnectorLabel(), output.ShortID(d.RunID),
 						d.SkipReason, fmt.Sprintf("%d", d.Attempts), d.Resolution,
 						output.Truncate(d.ErrorMessage, output.DlqMessageWidth),
 					}
@@ -178,11 +178,4 @@ func resolutionLine(dl types.DeadLetter) string {
 		line += ", " + output.HumanTime(dl.ResolvedAt)
 	}
 	return line
-}
-
-func shortID(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
 }

@@ -3,7 +3,7 @@ package io.lumnik.hub.connector.csv;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.api.types.StreamEnd;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
-import io.lumnik.hub.connector.mapping.writer.UnseenRowSweeper;
+import io.lumnik.hub.connector.mapping.writer.RefreshStage;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
 import java.util.Map;
@@ -12,7 +12,8 @@ import java.util.UUID;
 
 /**
  * A csv-file connector reading ONE local file holds the source's state (#1195): the file is the
- * table, so a run that read all of it removes the rows it no longer has. Every other csv source is a
+ * table, so a run that read all of it removes the rows it no longer has. So does one remote file the
+ * manifest declares a snapshot ({@code refresh.snapshot: true}, #2270). Every other csv source is a
  * drop folder and only ever adds — a glob grows file by file, and a remote transport keeps a
  * watermark over the files it took.
  *
@@ -31,9 +32,11 @@ public final class CsvFullRefresh {
 
   static final String KEY = "refresh";
   static final String MAX_REMOVED = "max_removed";
+  /** #2270: a remote file declared the source's whole state, read as one local file is. */
+  static final String SNAPSHOT = "snapshot";
   static final double DEFAULT_MAX_REMOVED = 0.30;
 
-  /** The one local file this connector's source is, when it is one: the local transport, a path without a glob. */
+  /** The one file this connector's source is, when it is one: one local file, or one sftp file declared a snapshot. */
   static Optional<String> stateFile(Map<String, Object> config) {
     Map<String, Object> transport;
     try {
@@ -42,7 +45,29 @@ public final class CsvFullRefresh {
       return Optional.empty();
     }
     String kind = String.valueOf(transport.getOrDefault("kind", "local"));
-    return transport.get("path") instanceof String p && isOneLocalFile(kind, p) ? Optional.of(p) : Optional.empty();
+    if (!(transport.get("path") instanceof String p)) return Optional.empty();
+    return isOneLocalFile(kind, p) || isRemoteSnapshot(kind, p, snapshot(config)) ? Optional.of(p) : Optional.empty();
+  }
+
+  /** {@code refresh.snapshot}, as the manifest declared it; absent is false. */
+  static boolean snapshot(Map<String, Object> config) {
+    return config.get(KEY) instanceof Map<?, ?> refresh && Boolean.TRUE.equals(refresh.get(SNAPSHOT));
+  }
+
+  /**
+   * One remote file the manifest declared a snapshot (#2270): each version is the source's whole state. SFTP only: an
+   * s3 source lists every object under its prefix, never one key.
+   */
+  static boolean isRemoteSnapshot(String transportKind, String path, boolean snapshot) {
+    return snapshot && SNAPSHOT_TRANSPORT.equals(transportKind) && isOneFile(path);
+  }
+
+  /** The one remote transport a snapshot is read from: it names its file by {@code transport.path}. */
+  public static final String SNAPSHOT_TRANSPORT = "sftp";
+
+  /** A path naming one file: not blank, no glob. */
+  public static boolean isOneFile(String path) {
+    return !path.isBlank() && !CsvGlobResolver.isGlob(path);
   }
 
   /** Whether a run of this config is a full refresh, which removes what it no longer reads (#2232: a return is seen). */
@@ -52,7 +77,7 @@ public final class CsvFullRefresh {
 
   /** The rule itself, for a caller holding the manifest rather than the stored config (the validator). */
   public static boolean isOneLocalFile(String transportKind, String path) {
-    return "local".equals(transportKind) && !path.isBlank() && !CsvGlobResolver.isGlob(path);
+    return "local".equals(transportKind) && isOneFile(path);
   }
 
   /**
@@ -102,7 +127,7 @@ public final class CsvFullRefresh {
       + "instead (lm connector delete).";
 
   /** The refusal a sweep over the ratio becomes: the counts, the limit, and the gesture. */
-  static StreamEnd refused(UnseenRowSweeper.Count r, double max) {
+  static StreamEnd refused(RefreshStage.Count r, double max) {
     return new StreamEnd.Refused(r.lost() + " of " + r.before() + " rows would be removed: the file holds "
         + r.met() + " where the table held " + r.before() + ", more than refresh.max_removed ("
         + percent(max) + ") allows — nothing was removed. If the file really lost them, raise "
@@ -144,6 +169,11 @@ public final class CsvFullRefresh {
     Pass(boolean fromStart, FileDescriptor first) {
       this.fromStart = fromStart;
       this.first = first;
+    }
+
+    /** Whether a read of this run met the file at all: a run that found none resumed nothing (#2268). */
+    boolean read() {
+      return first != null;
     }
 
     /**

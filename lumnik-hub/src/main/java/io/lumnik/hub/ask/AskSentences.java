@@ -316,6 +316,19 @@ final class AskSentences {
                 + " ou sur ce total. Pour chaque ligne, demandez son " + column + " ; pour le total, ajoutez « au total ».");
     }
 
+    /** #2288: a column joined from a metric, added or averaged over rows that are not its groups. */
+    static String joinedSum(String lang, String column, String metric, List<String> columns) {
+        String by = String.join(", ", columns);
+        return pick(lang,
+            "I won't run this: '" + column + "' is the figure of each row's group in '" + metric + "' (by " + by
+                + "), the same on each of the group's rows; adding or averaging it over the rows counts each group once "
+                + "per row. Ask for it by " + by + ", or read the metric '" + metric + "'.",
+            "Je n'exécuterai pas cette requête : « " + column + " » est le chiffre du groupe de chaque ligne dans « " + metric
+                + " » (par " + by + "), le même sur chacune de ses lignes ; l'additionner ou en faire la moyenne sur les "
+                + "lignes compte chaque groupe autant de fois qu'il a de lignes. Demandez-le par " + by + ", ou lisez la "
+                + "métrique « " + metric + " ».");
+    }
+
     /** #2204: a class's labels are the metric's own, declared in its across, never in an entity manifest. */
     static String outOfDomainLabel(String lang, String column, String value, List<String> allowed) {
         String quoted = value.replace("'", "''");

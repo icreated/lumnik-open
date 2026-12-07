@@ -3,6 +3,7 @@ package io.lumnik.hub.export.run;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.export.ExportManifestStore;
+import io.lumnik.hub.export.MetricRead;
 import io.lumnik.hub.export.SnapshotStats;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -48,7 +49,8 @@ public class ExportRunLedger {
         "id, export_name, scope, entity_name, destination_kind, trigger, triggered_by, occurrence, "
       + "attempt, retry_of, status, started_at, ended_at, row_count, byte_count, sha256, location, "
       + "version_id, etag, failure_code, failure_reason, event_id, doc_key, entry_seq, metric, generation, "
-      + "same_as_run_id, (SELECT s.location FROM connector.export_run s WHERE s.id = export_run.same_as_run_id)";
+      + "same_as_run_id, (SELECT s.location FROM connector.export_run s WHERE s.id = export_run.same_as_run_id), "
+      + "metrics_read::text";
 
     /** Everything a run freezes at claim time; {@code cause} carries what its trigger needs. */
     public record NewRun(long tenantId, UUID exportId, String exportName, String scope,
@@ -350,7 +352,8 @@ public class ExportRunLedger {
 
     /**
      * Record the delivery receipt, with a metric run's result (#2242): the generation it delivered and its
-     * {@code computed_at}, which its name's date tokens resolved against — both null for an entity run. False when the
+     * {@code computed_at}, which its name's date tokens resolved against — both null for an entity run; and an entity
+     * run's joined metrics' results its rows were read from (#2288, {@code stats.metricsRead()}). False when the
      * row is no longer Running (reaped or failed).
      */
     @Transactional(Transactional.TxType.MANDATORY)
@@ -359,8 +362,8 @@ public class ExportRunLedger {
         return session().doReturningWork(conn -> Jdbc.update(conn, "ExportRunLedger.complete",
                 "UPDATE connector.export_run SET status = ?, ended_at = ?, row_count = ?, "
               + "byte_count = ?, sha256 = ?, location = ?, version_id = ?, etag = ?, "
-              + "generation = coalesce(?, generation), artifact_time = coalesce(?, artifact_time) "
-              + "WHERE id = ? AND status = ?",
+              + "generation = coalesce(?, generation), artifact_time = coalesce(?, artifact_time), "
+              + "metrics_read = ?::jsonb WHERE id = ? AND status = ?",
                 ps -> {
                     ps.setString(1, COMPLETED);
                     ps.setObject(2, utc(endedAt));
@@ -372,8 +375,9 @@ public class ExportRunLedger {
                     ps.setString(8, artifact.etag());
                     ps.setObject(9, generation);
                     ps.setObject(10, utc(artifactTime));
-                    ps.setObject(11, runId);
-                    ps.setString(12, RUNNING);
+                    ps.setString(11, MetricRead.toJson(stats.metricsRead()));
+                    ps.setObject(12, runId);
+                    ps.setString(13, RUNNING);
                 }) == 1);
     }
 
@@ -526,7 +530,8 @@ public class ExportRunLedger {
             rs.getString(16), rs.getString(17), rs.getString(18), rs.getString(19),
             code == null ? null : ExportFailureCode.fromSql(code), rs.getString(21),
             (Long) rs.getObject(22), rs.getString(23), (Long) rs.getObject(24), rs.getString(25),
-            (Long) rs.getObject(26), rs.getObject(27, UUID.class), rs.getString(28));
+            (Long) rs.getObject(26), rs.getObject(27, UUID.class), rs.getString(28),
+            MetricRead.fromJson(rs.getString(29)));
     }
 
     private static OffsetDateTime utc(Instant t) {

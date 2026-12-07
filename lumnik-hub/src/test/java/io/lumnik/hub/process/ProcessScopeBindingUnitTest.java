@@ -165,12 +165,15 @@ class ProcessScopeBindingUnitTest {
             @Override public Optional<String> findYaml(long tenantId, String name) {
                 return Optional.of("apiVersion: apps.lumnik.io/v1");
             }
+            @Override public Map<UUID, RowWatchStore.Phased> rowPhases(long tenantId) {
+                return Map.of();
+            }
         };
     }
 
     private static ProcessManifestStore.StoredProcess row(String name, String scope) {
         return new ProcessManifestStore.StoredProcess(
-            name, scope, "connector.t_x", List.of("a=b"), "decision.x", "msg", List.of(), null, true, null);
+            name, scope, "connector.t_x", List.of("a=b"), "decision.x", "msg", List.of(), null, true, null, 0);
     }
 
     @Test

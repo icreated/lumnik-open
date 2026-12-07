@@ -11,6 +11,7 @@ import io.lumnik.hub.api.connector.handler.CsvFileConnectorApplyHandler;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.api.types.RunTrigger;
+import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorCredential;
 import io.lumnik.hub.connector.mapping.MapColumnsRules;
@@ -76,6 +77,7 @@ public class ConnectorAdminResource {
   @Inject EntityRegistry entities;
   @Inject ObjectMapper json;
   @Inject AuditRecorder audit;
+  @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
   @Inject OAuth2Tokens oauth2Tokens;
   @Inject SessionCookies sessionCookies;
 
@@ -98,7 +100,8 @@ public class ConnectorAdminResource {
     var c = ConnectorScope.held(repo, id);
     if (c == null) return ApiErrors.notFound("connector " + id + " not found");
     var lastRun = runs.findLatestActiveByConnector(id).orElse(null);
-    return Response.ok(ConnectorAdminDto.fromWithRun(c, lastRun)).build();
+    return Response.ok(ConnectorAdminDto.fromWithRun(c, lastRun)
+        .withDelivery(deliveries.of(c.getTenantId(), c.getId(), c.getConfig().get("expects")))).build();
   }
 
   @POST
@@ -130,6 +133,7 @@ public class ConnectorAdminResource {
     // the engine gives it one at its first run, carrying the config — its count — as it is.
     if (CSV_FILE.equals(c.getTypeId())) CsvFileConnectorApplyHandler.defaultEndpoint(endpoints, c);
     recordWrite(c, "APPLY");
+    deliveries.reconcileAfterCommit(c.getTenantId(), c.getId());
     return Response.status(201).entity(ConnectorAdminDto.from(c)).build();
   }
 
@@ -219,6 +223,7 @@ public class ConnectorAdminResource {
       c.setTags(req.tags());
     }
     recordWrite(c, "APPLY");
+    deliveries.reconcileAfterCommit(c.getTenantId(), c.getId());
     return Response.ok(ConnectorAdminDto.from(c)).build();
   }
 
@@ -418,6 +423,7 @@ public class ConnectorAdminResource {
     var c = ConnectorScope.heldForUpdate(repo, id);
     if (c == null) return ApiErrors.notFound("connector " + id + " not found");
     c.setEnabled(false);
+    deliveries.reconcileAfterCommit(c.getTenantId(), c.getId());
     return Response.ok(ConnectorAdminDto.from(c)).build();
   }
 
@@ -429,6 +435,7 @@ public class ConnectorAdminResource {
     var c = ConnectorScope.heldForUpdate(repo, id);
     if (c == null) return ApiErrors.notFound("connector " + id + " not found");
     c.setEnabled(true);
+    deliveries.reconcileAfterCommit(c.getTenantId(), c.getId());
     return Response.ok(ConnectorAdminDto.from(c)).build();
   }
 }

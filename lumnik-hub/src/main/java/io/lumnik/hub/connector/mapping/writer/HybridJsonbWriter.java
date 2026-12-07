@@ -565,7 +565,7 @@ public class HybridJsonbWriter {
         }
         boolean changed = Jdbc.transaction(c, "HybridJsonbWriter.ensureTable " + spec.table(), tx -> {
             DynamicTableWriter.firstWriteLock(tx, target[0], target[1]);
-            boolean made = !UnseenRowSweeper.exists(tx, fqn(spec.table()));
+            boolean made = !DynamicTableWriter.tableExists(tx, fqn(spec.table()));
             if (made) {
                 createTable(tx, spec);
                 DynamicTableRegistry.recordHybridTable(tx, target[0], target[1]);
@@ -659,7 +659,7 @@ public class HybridJsonbWriter {
                 s.execute("ALTER TABLE " + rel + " ADD COLUMN IF NOT EXISTS " + HybridJsonbSpec.RUN_COLUMN + " UUID");
                 changed = true;
             }
-            if (!UnseenRowSweeper.exists(c, qi(schema) + "." + qi(indexName(table, "row_hash")))) {
+            if (!DynamicTableWriter.tableExists(c, qi(schema) + "." + qi(indexName(table, "row_hash")))) {
                 s.execute(rowHashIndexSql(rel, table));
             }
         }

@@ -91,6 +91,8 @@ lists it with the source conflicts.
     Nothing else is folded: `01` ≠ `1`, `C1` ≠ `c1`. When both sides are dates or times, a date
     matches every time of its day.
 
+To bring a metric's values instead of a table's, see [Entities — join a metric](entities-metric-joins.md).
+
 ## Deliver it
 
 A joined entity exports like any other: [Exports](apps/exports.md). The demo ships one,

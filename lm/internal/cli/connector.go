@@ -101,6 +101,12 @@ func newConnectorCmd() *cobra.Command {
 			}
 			data, _ := yaml.Marshal(conn)
 			cmd.Print(string(data))
+			// Where each expected delivery stands (#2274): a note on stderr, never in the YAML apply takes back.
+			for _, d := range conn.Delivery {
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), deliveryNote(d)); err != nil {
+					return err
+				}
+			}
 			return nil
 		},
 	})
@@ -407,4 +413,24 @@ func newConnectorCmd() *cobra.Command {
 	cn.AddCommand(scope)
 
 	return cn
+}
+
+// deliveryNote says where one endpoint's expected delivery stands (#2274).
+func deliveryNote(d types.EndpointDelivery) string {
+	note := "• delivery " + d.Endpoint + ": " + d.State
+	if d.State == "SUSPENDED" {
+		return note + " — " + d.Reason
+	}
+	if d.StreakSince != nil {
+		note += " since " + output.HumanTime(d.StreakSince)
+	}
+	last := "none read"
+	if d.LastFile != nil {
+		last = output.HumanTime(d.LastFile)
+	}
+	note += " · last file " + last
+	if d.NextDeadline != nil {
+		note += " · next deadline " + output.HumanTime(d.NextDeadline)
+	}
+	return note
 }

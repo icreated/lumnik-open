@@ -41,7 +41,7 @@ class ProcessConsumerFailureTest {
         };
         consumer.store = new ProcessManifestStore() {
             @Override public List<StoredProcess> findEnabledFor(long tenantId, String table) {
-                return List.of(new StoredProcess("p", null, table, List.of(), "decision.p", "m", List.of(), null, true, null));
+                return List.of(new StoredProcess("p", null, table, List.of(), "decision.p", "m", List.of(), null, true, null, 0));
             }
         };
         EventOutboxRow row = EventOutboxRow.ofFull(1L, null, RowEventGate.DATA_ROW_CHANGED, "connector:test",

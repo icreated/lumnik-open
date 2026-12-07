@@ -8,8 +8,8 @@ import java.util.Optional;
 
 /**
  * The export's cross-checks against its entity — does the entity exist, is spec.scope one of its
- * declared scopes, is every spec.columns[i] and spec.filter[i].column one of its canonical
- * columns, does every format step compile. One rule shared by the apply door (400) and every run
+ * declared scopes, is every spec.columns[i] and spec.filter[i].column one of its columns (canonical, or
+ * joined from a metric, #2288: its run records the result it read), does every format step compile. One rule shared by the apply door (400) and every run
  * (Failed / definition), so an entity changed after apply fails the run with the very sentence
  * apply would have refused it with.
  */
@@ -45,10 +45,10 @@ public final class ExportDefinitionCheck {
                 + "' is not one of the declared scopes of entity '" + entity.name() + "': "
                 + entity.scopes());
         }
-        List<String> entityColumns = entity.canonicalColumns();
+        List<String> entityColumns = entity.viewColumns();
         for (String col : manifest.columns()) {
             if (!entityColumns.contains(col)) {
-                return Optional.of("spec.columns: '" + col + "' is not a canonical column of entity '"
+                return Optional.of("spec.columns: '" + col + "' is not a column of entity '"
                     + entity.name() + "'");
             }
         }
@@ -56,7 +56,7 @@ public final class ExportDefinitionCheck {
             String col = manifest.filter().get(i).column();
             if (!entityColumns.contains(col)) {
                 return Optional.of("spec.filter[" + i + "].column: '" + col
-                    + "' is not a canonical column of entity '" + entity.name() + "'");
+                    + "' is not a column of entity '" + entity.name() + "'");
             }
         }
         return Optional.empty();

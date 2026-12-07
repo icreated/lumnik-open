@@ -35,6 +35,7 @@ public class CsvFileConnectorApplyHandler implements ConnectorApplyHandler {
     private static final String INDEXES = "indexes";
     private static final String AFTER_PROCESS = "after_process";
     private static final String REFRESH = "refresh";
+    private static final String EXPECTS = "expects";
     private static final String ARCHIVE_PATH = "archive_path";
 
     @Inject ConnectorRepository connRepo;
@@ -113,6 +114,7 @@ public class CsvFileConnectorApplyHandler implements ConnectorApplyHandler {
         ApplyUpsert.putOrRemove(connCfg, MAPPING, spec.path(MAPPING), Map.class);
         ApplyUpsert.putOrRemove(connCfg, INDEXES, spec.path("target").path(INDEXES), List.class);
         ApplyUpsert.putOrRemove(connCfg, REFRESH, spec.path(REFRESH), Map.class);
+        ApplyUpsert.putOrRemove(connCfg, EXPECTS, spec.path(EXPECTS), Map.class);   // #2274
         if (!spec.path(AFTER_PROCESS).isMissingNode()) {
             connCfg.put(AFTER_PROCESS, spec.path(AFTER_PROCESS).asText());
         }

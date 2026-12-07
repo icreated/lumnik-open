@@ -263,7 +263,7 @@ func (p *Search) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	case ev.Rune() == 'R':
 		p.act("R", "rebuild "+s.Name, func() (string, error) {
 			id, err := p.client.SearchRebuildStart(context.Background(), s.Name)
-			return "rebuild " + shortRunID(id) + " claimed", err
+			return "rebuild " + output.ShortID(id) + " claimed", err
 		})
 		return nil
 	case ev.Rune() == 'c':

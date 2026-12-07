@@ -3,8 +3,10 @@ package io.lumnik.hub.connector.domain;
 import io.lumnik.common.domain.TenantedEntity;
 import io.lumnik.hub.connector.api.types.SkipPolicy;
 import io.lumnik.hub.connector.api.types.SyncMode;
+import io.lumnik.hub.connector.delivery.Expects;
 import io.lumnik.hub.connector.persistence.converters.SyncModeConverter;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Entity
@@ -67,6 +70,32 @@ public class Connector extends TenantedEntity {
 
   @Column(nullable = false)
   private boolean enabled = true;
+
+  /**
+   * #2274: moved by every change of what a delivery expectation reads — {@code enabled}, the type, the fingerprint of
+   * {@code config.expects} — in the door's own transaction, so the observation (on another datasource) learns of a
+   * disable and enable even when the door's prompt reconcile was lost. An identical write moves nothing.
+   */
+  @Column(name = "delivery_epoch", nullable = false)
+  @Setter(AccessLevel.NONE)
+  private long deliveryEpoch;
+
+  public void setEnabled(boolean enabled) {
+    if (this.enabled != enabled) deliveryEpoch++;
+    this.enabled = enabled;
+  }
+
+  public void setTypeId(String typeId) {
+    if (this.typeId != null && !this.typeId.equals(typeId)) deliveryEpoch++;
+    this.typeId = typeId;
+  }
+
+  public void setConfig(Map<String, Object> config) {
+    Object before = this.config == null ? null : this.config.get("expects");
+    Object after = config == null ? null : config.get("expects");
+    if (!Objects.equals(Expects.fingerprintOf(before), Expects.fingerprintOf(after))) deliveryEpoch++;
+    this.config = config;
+  }
 
   @JdbcTypeCode(SqlTypes.ARRAY)
   @Column(name = "tags", nullable = false, columnDefinition = "text[]")

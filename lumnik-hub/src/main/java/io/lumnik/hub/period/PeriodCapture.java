@@ -1,0 +1,299 @@
+package io.lumnik.hub.period;
+
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.metric.MetricColumns;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricReader;
+import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.StoredCitation;
+import io.lumnik.hub.period.CloseSnapshot.Subject;
+import io.lumnik.hub.period.CloseSnapshotStore.Refused;
+import io.lumnik.hub.period.TierResolution.Membership;
+import io.lumnik.hub.process.MessageTemplate;
+import io.lumnik.hub.process.MetricDecisionEvidence;
+import io.lumnik.hub.process.MetricJoinEvidence;
+import io.lumnik.hub.process.MetricProcessFit;
+import io.lumnik.hub.process.MetricProcessFit.Fits;
+import io.lumnik.hub.process.ProcessManifestStore;
+import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
+import io.lumnik.hub.process.ProcessRuleEvaluator;
+import io.lumnik.hub.process.SourceRows;
+import io.lumnik.hub.process.watch.PublishedPoints;
+import io.lumnik.hub.process.watch.WatchFingerprint;
+import io.lumnik.hub.sql.TemporalText;
+import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.view.ViewFilter;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
+
+/**
+ * Closes a period (#2302): in one transaction and one snapshot ({@code REPEATABLE READ}, as {@code lumnik_app} under
+ * the tenant's RLS), every subject of the tiers' source is read, each tier's condition evaluated on the captured row
+ * with the Processes' own evaluator — never their remembered state — the tier resolved, each figure cited as a decision
+ * cites it, the freshness attested, and the close written in the same transaction. A value that cannot be read
+ * honestly (a metric with no result, a definition not found, a source that cannot be read) refuses the close « not
+ * ready »; a business value that is null evaluates {@code UNKNOWN}.
+ */
+@ApplicationScoped
+public class PeriodCapture {
+
+    /** At most this many subjects in one close. */
+    public static final int MAX_SUBJECTS = 50_000;
+
+    /** Rows fetched at a time from an Entity's view. */
+    private static final int FETCH = 1000;
+
+    @Inject AgroalDataSource ds;   // lumnik_app: the source's own RLS applies, and the close's grants
+    @Inject CloseSnapshotStore store;
+    @Inject ProcessManifestStore processes;
+    @Inject MetricProcessFit fit;
+
+    private int maxSubjects = MAX_SUBJECTS;
+
+    /** Sets the cap, returning the one before: a test lowers it (through the bean, never its proxy's field). */
+    int maxSubjects(int max) {
+        int before = maxSubjects;
+        maxSubjects = max;
+        return before;
+    }
+
+    /** What the source gave: its metrics' header, the freshness, and every subject judged. */
+    private record Captured(List<Map<String, Object>> metrics, List<Map<String, Object>> freshness,
+                            List<Subject> subjects) {}
+
+    /**
+     * Closes {@code request} for {@code tenant}. {@code mayClose} decides on each tier's scope before anything of the
+     * source is read, or of the Process said: one it refuses is « no process », as an absent one. Refusals are
+     * {@link Refused}.
+     */
+    public CloseSnapshot close(long tenant, Long closedBy, PeriodRequest request, Predicate<String> mayClose) {
+        try {
+            return Jdbc.transaction(ds, "PeriodCapture.close", c -> {
+                Jdbc.repeatableRead(c);   // the transaction's first statement: one snapshot for everything below
+                TenantRlsScope.applyToOwnTransaction(c, tenant);
+                // the cut: the transaction's own instant, the database's clock the runs' ends are written in
+                Instant cut = Jdbc.queryOne(c, "PeriodCapture.cut", "SELECT now()", ps -> { },
+                    rs -> Jdbc.instant(rs, 1)).orElseThrow();
+                PeriodTiers.Resolved tiers = PeriodTiers.resolve(c, tenant, request, processes, mayClose);
+                Judge judge = Judge.of(tiers, request.defaultTier());
+                Captured captured = "entity".equals(tiers.source().kind())
+                    ? entity(c, tenant, tiers, judge) : metric(c, tenant, tiers, judge);
+                CloseSnapshot close = new CloseSnapshot(request.name(), tiers.scope(), tiers.source(), tiers.tiers(),
+                    request.defaultTier(), captured.metrics(), captured.freshness(), cut, closedBy,
+                    request.replaces(), null, captured.subjects().size(), captured.subjects());
+                store.insert(c, tenant, close);
+                return close;
+            });
+        } catch (RuntimeException e) {
+            throw store.refusal(e, tenant, request.name(), request.replaces()).orElseThrow(() -> e);
+        }
+    }
+
+    /** The tiers in priority order, each with its Process's conditions parsed once, and the default. */
+    private record Judge(List<String> names, List<List<ViewFilter>> conditions, String defaultTier) {
+
+        static Judge of(PeriodTiers.Resolved tiers, String defaultTier) {
+            return new Judge(tiers.tiers().stream().map(CloseSnapshot.Tier::name).toList(),
+                tiers.processes().stream().map(PeriodCapture::conditions).toList(), defaultTier);
+        }
+
+        /** Each tier's condition on the captured row, then the tier; the row itself is not kept. */
+        Subject judged(Map<String, Object> subject, List<Map<String, Object>> values, Map<String, Object> content) {
+            Map<String, Membership> membership = new LinkedHashMap<>();
+            Map<String, String> said = new LinkedHashMap<>();
+            for (int i = 0; i < names.size(); i++) {
+                Membership m = TierResolution.of(ProcessRuleEvaluator.verdict(content, conditions.get(i)));
+                membership.put(names.get(i), m);
+                said.put(names.get(i), m.name());
+            }
+            return new Subject(subject, TierResolution.resolve(names, membership, defaultTier), said, values);
+        }
+    }
+
+    /** A Process's {@code when}, parsed as the Process parses it. */
+    private static List<ViewFilter> conditions(StoredProcess p) {
+        return p.when().stream().map(ViewFilter::parseProcessCondition).toList();
+    }
+
+    // ── An Entity's view ─────────────────────────────────────────────────────────────────────────
+
+    private Captured entity(Connection c, long tenant, PeriodTiers.Resolved tiers, Judge judge)
+        throws SQLException {
+        String view = tiers.processes().getFirst().onTable();
+        EntityManifest entity = MetricJoiners.storedEntity(c, tenant, tiers.source().name())
+            .orElseThrow(() -> notReady("entity " + tiers.source().name() + " cannot be read"));
+        if (entity.match() == null || entity.match().isEmpty())
+            throw notReady("entity " + tiers.source().name() + " names its rows by resolution, not by a match key");
+        if (!Jdbc.exists(c, "PeriodCapture.view", "SELECT 1 WHERE to_regclass(?) IS NOT NULL", ps -> ps.setString(1, view)))
+            throw notReady("the view of entity " + tiers.source().name() + " cannot be read");
+
+        // what the tiers' Processes read and show: their conditions, their messages, their fields (the #2305 rule)
+        Set<String> read = new LinkedHashSet<>();
+        for (StoredProcess p : tiers.processes()) {
+            read.addAll(WatchFingerprint.columnsRead(conditions(p)));
+            read.addAll(MessageTemplate.placeholders(p.emitMessage()));
+            if (p.emitFields() != null) read.addAll(p.emitFields());
+        }
+        read.removeAll(entity.match());
+        read.removeIf(column -> column.startsWith("_"));
+
+        // the joins whose columns a tier reads: a joined metric no tier reads neither holds the close back nor is cited
+        List<EntityManifest.MetricJoin> joins = entity.metricJoins().stream()
+            .filter(j -> j.map().values().stream().anyMatch(read::contains)).toList();
+        List<Map<String, Object>> metrics = new ArrayList<>();
+        Map<String, StoredCitation> citations = new LinkedHashMap<>();
+        for (EntityManifest.MetricJoin j : joins) {
+            MetricReader.JoinedGeneration g = MetricReader.joinedGeneration(c, tenant, j.metric())
+                .orElseThrow(() -> notReady("metric " + j.metric() + " has no result yet"));
+            StoredCitation citation = MetricStore.definition(c, tenant, j.metric(), g.definitionVersion())
+                .map(json -> StoredCitation.parse(j.metric(), json))
+                .orElseThrow(() -> notReady("the definition of metric " + j.metric() + " (version "
+                    + g.definitionVersion() + ") cannot be found"));
+            metrics.add(MetricDecisionEvidence.head(j.metric(), citation.title(), g.definitionVersion(), g.id(),
+                text(g.asOf()), text(g.computedAt())));
+            citations.put(j.metric(), citation);
+        }
+
+        List<Subject> subjects = new ArrayList<>();
+        String order = String.join(", ", entity.match().stream().map(m -> quoteIdent(m)).toList());
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM " + quoteTable(view) + " ORDER BY " + order
+            + " LIMIT ?")) {
+            ps.setFetchSize(FETCH);   // a page at a time; each row judged, then let go
+            ps.setInt(1, maxSubjects + 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (subjects.size() == maxSubjects) throw tooMany(tiers);
+                    Map<String, Object> content = SourceRows.toMap(rs);
+                    Map<String, Object> subject = new LinkedHashMap<>();
+                    for (String m : entity.match()) subject.put(m, content.get(m));
+                    subjects.add(judge.judged(subject, entityValues(entity, joins, citations, read, content), content));
+                }
+            }
+        }
+        return new Captured(metrics, PeriodFreshness.of(c, tenant, tiers.source().name()), subjects);
+    }
+
+    /**
+     * Each figure read, in the read order: a joined one as a decision cites it; an Entity's own one as a decision writes
+     * it ({@code TemporalText.wire}: an instant to the microsecond, in UTC), its column's description as definition.
+     */
+    private static List<Map<String, Object>> entityValues(EntityManifest entity, List<EntityManifest.MetricJoin> joins,
+                                                          Map<String, StoredCitation> citations, Set<String> read,
+                                                          Map<String, Object> content) {
+        Map<String, Map<String, Object>> byColumn = new LinkedHashMap<>();
+        for (EntityManifest.MetricJoin j : joins)
+            for (Map<String, Object> v : MetricJoinEvidence.values(citations.get(j.metric()), j, read, content)) {
+                Map<String, Object> cited = new LinkedHashMap<>(v);
+                cited.put("metric", j.metric());
+                byColumn.put((String) v.get("column"), cited);
+            }
+        List<Map<String, Object>> values = new ArrayList<>();
+        for (String column : read) {
+            Map<String, Object> cited = byColumn.get(column);
+            if (cited == null) {
+                cited = new LinkedHashMap<>();
+                EntityManifest.ColumnMeta meta = entity.columns() == null ? null : entity.columns().get(column);
+                cited.put("column", column);
+                cited.put("value", TemporalText.wire(content.get(column)));
+                cited.put("unit", null);
+                cited.put("definition", meta == null ? null : meta.description());
+                cited.put("metric", null);
+            }
+            values.add(cited);
+        }
+        return values;
+    }
+
+    // ── A metric ─────────────────────────────────────────────────────────────────────────────────
+
+    private Captured metric(Connection c, long tenant, PeriodTiers.Resolved tiers, Judge judge) {
+        List<Fits> fits = new ArrayList<>();
+        for (StoredProcess p : tiers.processes()) {
+            switch (fit.check(c, tenant, p)) {
+                case Fits f -> fits.add(f);
+                case MetricProcessFit.Unfit u -> throw new Refused(409, "process " + p.name() + " does not fit metric "
+                    + tiers.source().name() + ": " + u.reason());
+            }
+        }
+        Fits first = fits.getFirst();
+        List<String> keys = MetricColumns.keys(first.v());
+        Set<String> read = new LinkedHashSet<>();
+        for (int i = 0; i < fits.size(); i++) {
+            StoredProcess p = tiers.processes().get(i);
+            read.addAll(MetricDecisionEvidence.cited(fits.get(i).v(), fits.get(i).when(), p));
+            // a decision keeps the disputed count in its own field and leaves it out of its values; a close has no such
+            // field, so a count its message or fields show is cited like any figure
+            if (MessageTemplate.placeholders(p.emitMessage()).contains(MetricCompiler.DISPUTED_COLUMN)
+                || p.emitFields() != null && p.emitFields().contains(MetricCompiler.DISPUTED_COLUMN))
+                read.add(MetricCompiler.DISPUTED_COLUMN);
+        }
+        read.removeAll(keys);
+
+        List<Subject> subjects = new ArrayList<>();
+        try (PublishedPoints points = PublishedPoints.open(c, tenant, first.metric().name(),
+            first.metric().definitionVersion())) {
+            if (points.generation() == null) throw notReady("metric " + first.metric().name() + " has no result yet");
+            Map<String, Object> head = MetricDecisionEvidence.head(first.metric().name(), first.v().m().title(),
+                first.metric().definitionVersion(), points.generation().id(), text(points.asOf()),
+                text(points.computedAt()));
+            while (points.hasNext()) {
+                if (subjects.size() == maxSubjects) throw tooMany(tiers);
+                Map<String, Object> point = points.next();
+                Map<String, Object> subject = new LinkedHashMap<>();
+                for (String k : keys) subject.put(k, point.get(k));
+                List<Map<String, Object>> values = new ArrayList<>();
+                for (Map<String, Object> v : MetricDecisionEvidence.values(first.v(), read, point)) {
+                    Map<String, Object> cited = new LinkedHashMap<>(v);
+                    cited.put("metric", first.metric().name());
+                    values.add(cited);
+                }
+                subjects.add(judge.judged(subject, values, point));
+            }
+            // the points come in no order: the subjects in their keys' order, as an Entity's come in its match key's
+            Map<Subject, String> order = new IdentityHashMap<>();
+            for (Subject x : subjects) order.put(x, keyText(x.subject(), keys));
+            subjects.sort(Comparator.comparing(order::get));
+            return new Captured(List.of(head), List.of(), subjects);
+        }
+    }
+
+    /** An instant as a decision's evidence writes it; null stays null. */
+    private static String text(Instant instant) {
+        return instant == null ? null : instant.toString();
+    }
+
+    private static String keyText(Map<String, Object> subject, List<String> keys) {
+        StringBuilder text = new StringBuilder();
+        for (String k : keys) text.append(subject.get(k)).append('\u0000');
+        return text.toString();
+    }
+
+    private static Refused notReady(String what) {
+        return new Refused(409, "not ready: " + what);
+    }
+
+    private Refused tooMany(PeriodTiers.Resolved tiers) {
+        return new Refused(409, "a period holds at most " + maxSubjects + " subjects; " + tiers.source().kind() + " "
+            + tiers.source().name() + " has more");
+    }
+}

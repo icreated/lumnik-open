@@ -4,6 +4,8 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.sql.ManagedIndex.Spec;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -28,7 +30,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * @param keyType the SQL type {@link #toKey}'s value is bound as ({@code text}, {@code date}, {@code timestamptz})
  */
 record LookupReach(String target, String lookupTable, String sourceTable, List<String> matchKeys, String fromKey,
-                   String toKey, String keyType) {
+                   String toKey, String keyType) implements Reach {
 
     /** Every reach of an Entity: each join from each source that maps the join's {@code from} and the whole match key. */
     static List<LookupReach> of(EntityManifest m, EntityViewCompiler.Sources catalog) {
@@ -50,44 +52,24 @@ record LookupReach(String target, String lookupTable, String sourceTable, List<S
     }
 
     /** The index that serves the reverse read: the tenant, then the join key — the one predicate the read has. */
-    Spec index() {
+    @Override
+    public Spec index() {
         return new Spec(EntityViewCompiler.SCHEMA, sourceTable, List.of("tenant_id", fromKey));
     }
 
-    /**
-     * The match key's canonical form, in SQL: {@code MatchKeyEncoding.encode} written as an expression, so the order of
-     * the keys is the database's (the cursor is a keyset on it) and the value is the one the view's {@code _canonical_key}
-     * holds. {@code COLLATE "C"} makes the order the bytes', whatever the database's locale.
-     */
-    private String canonical() {
-        StringBuilder sql = new StringBuilder("('").append(matchKeys.size()).append("'");
-        for (String k : matchKeys) {
-            sql.append(" || '|' || octet_length((").append(k).append(")::text) || ':' || (").append(k).append(")::text");
-        }
-        return sql.append(") COLLATE \"C\"").toString();
-    }
-
-    private String where() {
+    /** By {@link #fromKey} under an explicit tenant, on the admin pool; binds the tenant, then the key. */
+    @Override
+    public String fromWhere() {
         StringBuilder sql = new StringBuilder(" FROM ").append(EntityViewCompiler.SCHEMA).append('.').append(quoteIdent(sourceTable))
             .append(" WHERE tenant_id = ? AND ").append(fromKey).append(" = ?::").append(keyType);
         for (String k : matchKeys) sql.append(" AND (").append(k).append(") IS NOT NULL");
         return sql.toString();
     }
 
-    /** How many fused rows the lookup key reaches: binds the tenant, then the key. */
-    String countSql() {
-        return "SELECT count(*) FROM (SELECT DISTINCT " + canonical() + where() + ") k";
-    }
-
-    /**
-     * One page of the keys the lookup key reaches, after the cursor, in key order: {@code ck} then each match value as
-     * text. Binds the tenant, the key, (the cursor,) the page size. The read is by {@link #fromKey} under an explicit
-     * tenant, on the admin pool: what it finds is candidates, and the view read — under RLS — decides the truth.
-     */
-    String pageSql(boolean afterCursor) {
-        StringBuilder select = new StringBuilder("SELECT ").append(canonical()).append(" AS ck");
-        for (String k : matchKeys) select.append(", (").append(k).append(")::text");
-        return "SELECT DISTINCT * FROM (" + select + where() + ") k" + (afterCursor ? " WHERE ck > ?" : "")
-            + " ORDER BY ck LIMIT ?";
+    @Override
+    public int bind(PreparedStatement ps, long tenant, String key) throws SQLException {
+        ps.setLong(1, tenant);
+        ps.setString(2, key);
+        return 3;
     }
 }

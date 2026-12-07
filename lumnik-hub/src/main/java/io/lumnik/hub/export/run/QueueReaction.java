@@ -14,6 +14,8 @@ public enum QueueReaction {
 
     public static QueueReaction after(ExportFailureCode code, Throwable failure) {
         for (Throwable t : Throwables.causeChain(failure)) {
+            // #2288: a joined metric not computed yet is a wait: the queue tries again
+            if (t instanceof ExportRunFailure.JoinedMetricNotComputed) return PAUSE;
             if (t instanceof FileDestinationException d) {
                 return switch (d.fault()) {
                     case DOCUMENT -> GO_ON;

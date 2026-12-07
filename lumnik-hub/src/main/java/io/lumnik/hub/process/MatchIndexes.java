@@ -101,7 +101,7 @@ public class MatchIndexes {
      * these are not held to the LEAKPROOF rule of the others: any key PostgreSQL can index serves them.
      */
     List<Spec> reverse(EntityManifest m) {
-        if (!EntityProcessTargets.servable(m) || m.joins().isEmpty()) return List.of();
+        if (!EntityProcessTargets.servable(m) || (m.joins().isEmpty() && m.metricJoins().isEmpty())) return List.of();
         EntityViewCompiler.Sources sources;
         try {
             sources = reader.catalog(m);
@@ -110,7 +110,7 @@ public class MatchIndexes {
             return List.of();
         }
         List<Spec> specs = new ArrayList<>();
-        for (LookupReach reach : LookupReach.of(m, sources)) {
+        for (Reach reach : LookupFanOut.reaches(m, sources)) {
             Spec spec = reach.index();
             if (!specs.contains(spec) && indexes.tableExists(spec)) specs.add(spec);
         }

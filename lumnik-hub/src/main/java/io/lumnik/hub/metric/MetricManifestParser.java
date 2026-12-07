@@ -12,6 +12,7 @@ import io.lumnik.hub.metric.Measure.Aggregate;
 import io.lumnik.hub.metric.Measure.CountColumn;
 import io.lumnik.hub.metric.Measure.CountDistinct;
 import io.lumnik.hub.metric.Measure.CountRows;
+import io.lumnik.hub.metric.Measure.Filtered;
 import io.lumnik.hub.metric.Measure.Formula;
 import io.lumnik.hub.metric.MetricExpr.Column;
 import io.lumnik.hub.metric.MetricManifest.Across;
@@ -436,7 +437,7 @@ public class MetricManifestParser {
      * {@link #identifier}, and the shape of a metric's name: its view's name stays under 63 bytes, and it is none of
      * {@link MetricApplyResource#RESERVED_NAMES}, the doors' own literals under {@code /api/metrics}.
      */
-    static String metricName(String name, String path) {
+    public static String metricName(String name, String path) {
         identifier(name, path);
         if (!METRIC_NAME.matcher(name).matches())
             throw new IllegalArgumentException(path + " must be lower-case letters, digits and _, "
@@ -474,11 +475,16 @@ public class MetricManifestParser {
 
     private static List<ViewFilter> parseWhere(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) return List.of();
-        if (!node.isArray()) throw new IllegalArgumentException("spec.where must be a list of filters");
+        return filters(node, "spec.where");
+    }
+
+    /** A list of filters in {@code spec.where}'s grammar, each refusal naming its index under {@code where}. */
+    private static List<ViewFilter> filters(JsonNode node, String where) {
+        if (!node.isArray()) throw new IllegalArgumentException(where + " must be a list of filters");
         List<ViewFilter> filters = new ArrayList<>();
         int i = 0;
         for (JsonNode f : node) {
-            String path = "spec.where[" + (i++) + "]";
+            String path = where + "[" + (i++) + "]";
             if (!f.isTextual()) throw new IllegalArgumentException(path + " must be a string");
             if (Text.blank(f.asText())) throw new IllegalArgumentException(path + " must not be blank");
             try {
@@ -566,15 +572,26 @@ public class MetricManifestParser {
             throw new IllegalArgumentException(SPEC_MEASURES + " takes at most " + MAX_MEASURES + " measures");
     }
 
+    /** A measure, wrapped in {@link Filtered} when it carries its own {@code where} (#2299). */
     private static Measure parseMeasure(JsonNode m, String path) {
+        Measure measure = parseFunction(m, path);
+        if (!m.has("where")) return measure;
+        if (!(measure instanceof Measure.Plain plain))
+            throw new IllegalArgumentException(path + ": a formula takes no where; filter the measures it names");
+        List<ViewFilter> where = filters(m.get("where"), path + ".where");
+        if (where.isEmpty()) throw new IllegalArgumentException(path + ".where takes at least one filter");
+        return new Filtered(plain, where);
+    }
+
+    private static Measure parseFunction(JsonNode m, String path) {
         if (!m.isObject()) throw new IllegalArgumentException(path + " must be a mapping, e.g. { count: rows }");
         String fn = null;
         for (var it = m.fieldNames(); it.hasNext(); ) {
             String key = it.next();
-            if (key.equals("unit")) continue;
+            if (key.equals("unit") || key.equals("where")) continue;
             if (!FUNCTIONS.contains(key))
                 throw new IllegalArgumentException(path + ": '" + Text.clip(key, 40) + "' is not a measure key "
-                    + "(count, count_distinct, sum, avg, min, max, formula, unit)");
+                    + "(count, count_distinct, sum, avg, min, max, formula, unit, where)");
             if (fn != null)
                 throw new IllegalArgumentException(path + " declares both " + fn + " and " + key + ": exactly one");
             fn = key;

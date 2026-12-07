@@ -9,6 +9,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/icreated/lumnik-open/lm/internal/output"
 )
 
 func writeFile(t *testing.T, path, content string) error {
@@ -242,5 +245,48 @@ func TestConnectorGet_writesEachFieldOnce(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "window: 22:00-06:00") {
 		t.Errorf("the window must survive the round trip:\n%s", buf.String())
+	}
+}
+
+// #2274: where each expected delivery stands goes to stderr, never into the YAML `connector apply` takes back.
+func TestConnectorGet_saysWhereEachExpectedDeliveryStands(t *testing.T) {
+	one := map[string]any{
+		"id": "11111111-1111-1111-1111-111111111111", "name": "erp", "typeId": "csv-file", "tenantId": 1,
+		"enabled": true, "config": map[string]any{"expects": map[string]any{"every": "day", "by": "07:00"}},
+		"delivery": []map[string]any{
+			{"endpoint": "default", "state": "MISSED", "lastFile": "2026-11-30T06:58:00Z",
+				"nextDeadline": "2026-12-02T07:00:00Z", "streakSince": "2026-12-01T07:00:00Z"},
+			{"endpoint": "eu", "state": "SUSPENDED", "reason": "the endpoint is disabled"},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/connectors") {
+			_ = json.NewEncoder(w).Encode([]map[string]any{one})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(one)
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	cmd := NewRootCmd()
+	out, errOut := new(bytes.Buffer), new(bytes.Buffer)
+	cmd.SetOut(out)
+	cmd.SetErr(errOut)
+	cmd.SetArgs([]string{"connector", "get", "11111111-1111-1111-1111-111111111111"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "delivery") || strings.Contains(out.String(), "MISSED") {
+		t.Errorf("the YAML must stay what apply takes back:\n%s", out.String())
+	}
+	at := func(s string) string { v, _ := time.Parse(time.RFC3339, s); return output.HumanTime(&v) }
+	want := "• delivery default: MISSED since " + at("2026-12-01T07:00:00Z") + " · last file " +
+		at("2026-11-30T06:58:00Z") + " · next deadline " + at("2026-12-02T07:00:00Z")
+	if !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", errOut.String(), want)
+	}
+	if !strings.Contains(errOut.String(), "• delivery eu: SUSPENDED — the endpoint is disabled") {
+		t.Errorf("stderr = %q, want the suspended endpoint and its reason", errOut.String())
 	}
 }

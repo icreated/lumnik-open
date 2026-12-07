@@ -145,6 +145,72 @@ OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
 - `_DISPUTED` counts the orders whose sources disagree on a column the metric reads.
 - `data as of` is the last completed run of the connectors under the entity.
 
+## A rate over the same rows
+
+A rate is honest when its two counts read the same rows. The share of invoices paid on time, of
+orders in dispute, of batches rejected: the part and the whole come from one metric.
+
+The metric's `where` filters every measure. A measure can carry its own `where` too:
+
+```yaml
+--8<-- "docs/apps/demo/metrics/16-dispute-rate.yaml"
+```
+
+- `commandes` counts every order.
+- `en_litige` counts the orders whose status contains `litige`.
+- `taux_litige` divides the second by the first.
+
+```
+$ lm metric apply -f docs/apps/demo/metrics/16-dispute-rate.yaml
+Applied metric "dispute_rate" (definition version 1)
+$ lm metric get dispute_rate
+Taux de litige
+
+COMMANDES  EN_LITIGE  MONTANT_EN_LITIGE  TAUX_LITIGE  _DISPUTED
+12         2          4177               16.7         0
+
+  montant_en_litige: EUR
+  taux_litige: %
+  commandes = count(rows)
+  en_litige = count(rows) filter (status~litige)
+  montant_en_litige = sum(amount) filter (status~litige)
+  taux_litige = formula(round((en_litige / commandes) * 100, 1))
+  data as of: 2026-12-06T15:51:42.197912Z (last completed run)
+```
+
+SO-000006 and SO-000010 are `EN LITIGE`: 2 orders out of 12, 4100 + 77 = 4177 EUR.
+
+- **The same words as `where`.** A measure's `where` is a list of filters, written as the metric's
+  `where`. The metric's `where` applies first. The measure's narrows that measure only.
+- **The definition names it.** `filter (status~litige)` is in the definition `lm metric get` prints,
+  the chat cites, and a decision carries when it cites `en_litige`. A formula's definition names its
+  measures, not their filters.
+- **Quoted when needed.** A value that holds a closing bracket, a comma, ` and ` or a quote is
+  written in quotes in the definition: `filter (status='a, b')`. Two different filters never read
+  the same.
+- **A sum of empty values.** When rows pass the filter but their amounts are all empty, the sum
+  stays empty, not 0.
+- **A group where no row passes.** A count is 0. A sum is 0. An average, a `min` or a `max` stays
+  empty: there is nothing to average.
+- **A denominator of 0.** A division by 0 gives an empty value, never 0.
+- **A minimum population.** A rate over 2 invoices says little. Keep the count beside the rate,
+  and let the [Process](processes.md) that reads it ask for both: `commandes>=6` and
+  `taux_litige>=10`.
+
+A `formula` takes no `where`: it is computed between measures. Filter the measures it names:
+
+```
+$ lm metric apply -f dispute-rate.yaml
+Error: API error 400: spec.measures.taux_litige: a formula takes no where; filter the measures it names
+```
+
+A filter names a column of the entity, as the metric's `where` does:
+
+```
+$ lm metric apply -f dispute-rate.yaml
+Error: API error 400: spec.measures.en_litige.where[0]: DeskOrder has no column 'statut'
+```
+
 ## Reading the `metric:` line
 
 ### The line is there
@@ -748,7 +814,7 @@ chat, whatever else the scope holds.
 |---|---|
 | **Kind** | `Metric` — `apps.lumnik.io/v1` |
 | **Over** | one [Entity](../entities.md), in one of its scopes |
-| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)), an optional `over_time` ([a measure over time](metrics-over-time.md)) |
+| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`; each but a formula with an optional `where` of its own, [a rate over the same rows](#a-rate-over-the-same-rows)), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)), an optional `over_time` ([a measure over time](metrics-over-time.md)) |
 | **Commands** | `lm metric apply -f` · `lm metric delete` — `lm_integrator`. `lm metric list` · `lm metric get` — `lm_user`, only the scopes you hold |
 | **Edition** | Open. The chat (`lm ask`) needs Pro |
 

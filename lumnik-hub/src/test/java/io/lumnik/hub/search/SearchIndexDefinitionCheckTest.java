@@ -55,6 +55,15 @@ class SearchIndexDefinitionCheckTest {
         assertThat(SearchIndexDefinitionCheck.problem(m, reapplied)).isPresent();
     }
 
+    @Test void a_column_joined_from_a_metric_is_not_indexed_yet() {
+        EntityManifest c = customer();
+        EntityManifest joined = new EntityManifest("Entity", "customer", null, List.of("code"), c.sources(), List.of(),
+            null, Map.of(), null, List.of(), null, List.of(),
+            List.of(new EntityManifest.MetricJoin("overdue", Map.of("code", "code"), Map.of("total", "overdue"))));
+        assertThat(SearchIndexDefinitionCheck.problem(index(new Field("overdue", Match.EXACT, false)), joined))
+            .hasValueSatisfying(p -> assertThat(p).contains("spec.fields[0].name").contains("metric overdue"));
+    }
+
     private static EntityManifest productWithCategory() {
         Map<String, String> products = new LinkedHashMap<>();
         products.put("pid", "product_id");

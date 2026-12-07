@@ -25,6 +25,8 @@ final class WorkflowConditions {
     static final String AMBIGUOUS = "ambiguous";
     /** {@code spec.due.column} is missing or is not a date. */
     static final String DUE_COLUMN = "due-column";
+    /** The sources feeding the table could not be read (#2284): a decision says {@code unavailable}. */
+    static final String SOURCE_HEALTH = "source-health";
 
     /** Why an {@link #UNREADABLE} key is not watched, and what repairs it. */
     static final String UNREADABLE_WHY =

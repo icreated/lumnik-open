@@ -30,6 +30,20 @@ type Connector struct {
 	Tags      []string       `json:"tags" yaml:"tags"`
 	Status    string         `json:"status,omitempty" yaml:"status,omitempty"`
 	LastRunAt *time.Time     `json:"lastRunAt,omitempty" yaml:"lastRunAt,omitempty"`
+	// Delivery is where each endpoint's expected delivery stands (#2274): read-only, so never in the YAML
+	// `connector apply` takes back.
+	Delivery []EndpointDelivery `json:"delivery,omitempty" yaml:"-"`
+}
+
+// EndpointDelivery is one endpoint's expected delivery (#2274): its state, the newest file a run read to its end
+// (#2281), the open streak and the next deadline to judge (nil while suspended).
+type EndpointDelivery struct {
+	Endpoint      string     `json:"endpoint"`
+	State         string     `json:"state"`
+	Reason        string     `json:"reason,omitempty"`
+	LastFile      *time.Time `json:"lastFile,omitempty"`
+	NextDeadline  *time.Time `json:"nextDeadline,omitempty"`
+	StreakSince   *time.Time `json:"streakSince,omitempty"`
 }
 
 // TableRows is one table a connector delete would drop or empty, and the rows that would go with it:
@@ -78,6 +92,9 @@ type Run struct {
 	RecordsRemoved   int64      `json:"recordsRemoved"`
 	FilesUnchanged   int64      `json:"filesUnchanged"`   // #1371: not read, unchanged since read to the end
 	FilesNotArchived int64      `json:"filesNotArchived"` // #1382: read, after_process failed, still in the source
+	// SourceCoverageAt is the newest mtime of the files the run read to their end (#2248): what an expected delivery
+	// is judged on (#2274). Nil when the run read nothing new, or on an older hub.
+	SourceCoverageAt *time.Time `json:"sourceCoverageAt,omitempty"`
 	TriggeredBy      string     `json:"triggeredBy"`
 	ChunkCount       int        `json:"chunkCount"`
 	ErrorMessage     string     `json:"errorMessage"`

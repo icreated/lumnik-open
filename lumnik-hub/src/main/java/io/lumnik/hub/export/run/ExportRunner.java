@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
@@ -465,7 +466,13 @@ public class ExportRunner {
         return TenantScope.get(tenantId, () ->
             QuarkusTransaction.requiringNew().timeout(timeoutSeconds).call(() -> {
                 try (Connection c = readonlyDs.getConnection()) {
+                    // #2288: a joined metric read: whether it has a result and the rows, in one snapshot (first statement)
+                    List<String> joined = EntitySnapshotStreamer.metricsRead(definition.entity(), definition.shape());
+                    if (!joined.isEmpty()) Jdbc.repeatableRead(c);
                     TenantRlsScope.applyTo(c, tenantId);
+                    // a joined metric with no result would leave its columns empty, said by nothing
+                    Optional<String> none = EntitySnapshotStreamer.metricWithNoResult(c, tenantId, joined);
+                    if (none.isPresent()) throw ExportRunFailure.joinedMetricNotComputed(none.get());
                     return streamer.stream(c, definition.entity(), definition.shape(),
                         manifest.order(), manifest.format(), out);
                 }
@@ -522,8 +529,10 @@ public class ExportRunner {
                         runId, failed.code().sqlValue());
                 } else if (delivery != null) {
                     switch (reaction) {
-                        case PAUSE -> LOG.warnf("Export %s: its destination cannot be reached — its queue is paused, "
-                            + "the head is tried again later", row.name());
+                        case PAUSE -> LOG.warnf("Export %s: %s — its queue is paused, the head is tried again later",
+                            row.name(), Throwables.causeChain(failed.cause()).stream()
+                                .anyMatch(ExportRunFailure.JoinedMetricNotComputed.class::isInstance)
+                                ? "a metric its entity joins has no result yet" : "its destination cannot be reached");
                         case SUSPEND -> LOG.warnf("Export %s: its destination refuses the configuration — its queue is "
                             + "suspended until a re-apply or lm export resume", row.name());
                         case GO_ON -> { }

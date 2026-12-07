@@ -1,7 +1,7 @@
 # kind: Process — react
 
-> A **declarative watcher** on ingested rows, or on a metric's results. When a row lands that
-> matches your conditions, or a group of a metric enters them, the process emits a `decision.*`
+> A **declarative watcher** on ingested rows, or on a metric's results. When a row enters your
+> conditions, or a group of a metric enters them, the process emits a `decision.*`
 > event. It always lands in the [inbox](inbox.md). A webhook subscription carries it on to n8n,
 > Make, Zapier or your own endpoint.
 
@@ -10,17 +10,18 @@
 | **Kind** | `Process` — `apps.lumnik.io/v1` |
 | **Trigger** | `data.row.changed` on a raw `connector.t_*` table, or on a REST connector's `ext.*` table; `metric.published` on a [materialised metric](#watch-a-metric) |
 | **Conditions** | the [view filter grammar](views.md#filter-grammar), ANDed, over the table's own columns, or the metric's row |
-| **Emits** | one `decision.<name>` event per matching row, or per group that enters, `{col}`-templated, fields included |
+| **Emits** | one `decision.<name>` event per row that [enters](#decided-on-entry) the conditions, or per group that enters, `{col}`-templated, fields included |
 | **Commands** | `lm process apply` · `list` · `disable` · `enable` · `rm` — all need `lm_admin` |
 | **Edition** | Open |
 
 A process changes nothing and calls no one: it says, once, that a row worth a human's attention
-just landed, or that a group of a metric just entered a condition, in the data's own words. The complete event flow is in [How lumnik breathes](../respiration.md).
+just entered a condition, or that a group of a metric just did, in the data's own words. The complete event flow is in [How lumnik breathes](../respiration.md).
 
 ## Features
 
-- **[Fires on rows that land, not rows that exist.](#firing-it)** Re-running the same export
-  emits nothing.
+- **[Decides when a row enters.](#decided-on-entry)** An order that comes into dispute decides
+  once. One that stays in dispute, or is read again, decides nothing. The orders already in dispute
+  when you apply it are the starting point.
 - **[Decides when a group enters, on a metric.](#watch-a-metric)** A product that enters class A
   decides once, with the numbers that made it true. One already there decides nothing.
 - **[Conditions in the view grammar.](#the-manifest)** `status=EN LITIGE`, `amount>1000`,
@@ -42,54 +43,67 @@ just landed, or that a group of a metric just entered a condition, in the data's
     An order book whose export arrives every morning, under `docs/apps/demo/`. Land it first —
     [The demo desk](demo-desk.md#landing-the-sources) has the commands.
 
+The process watches the desk's orders through the `DeskOrder` [Entity](../entities.md), matched on
+the order number: the export is a CSV, which declares no key, so the Entity is what keeps one order
+one order from one export to the next. Land the typed orders and apply the Entity first:
+
+```
+$ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
+Applied connector "acme-desk-orders-typed" — 1 endpoint
+$ lm connector run acme-desk-orders-typed
+run scheduled: 06a808c5-609c-4cee-a25e-e0ffcaef8518
+$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
+Applied entity "DeskOrder" → connector."v_deskorder"
+```
+
 ```yaml
 --8<-- "docs/apps/demo/processes/10-litige.yaml"
 ```
 
 ```
 $ lm process apply -f docs/apps/demo/processes/10-litige.yaml
-Applied process "litige-ouvert" → table connector.t_acme_desk_orders, emits decision.litige-ouvert
+Applied process "litige-ouvert" → table connector.v_deskorder, emits decision.litige-ouvert
+warning: managed index on connector.t_acme_desk_orders_typed is pending; Entity Process reads may be slower until it is ready
 $ lm process list
-NAME           ON                            EMIT                    ENABLED  STATE
-litige-ouvert  connector.t_acme_desk_orders  decision.litige-ouvert  true
+NAME           ON                     EMIT                    ENABLED  STATE
+litige-ouvert  connector.v_deskorder  decision.litige-ouvert  true     observing
 $ lm inbox
 ID  WHEN  PROCESS  MESSAGE  ENTITY_KEY
 ```
 
-Nothing fired: the two orders already in `EN LITIGE` were there before the process. Now load
-**day 2** — the next morning's export, with one new order in dispute:
+Nothing fired: the two orders already in `EN LITIGE` were there before the process. The apply read
+every order once, silently, before it answered: what is in dispute then is its starting point
+([Decided on entry](#decided-on-entry)). Now load **day 2** — the next morning's export, with one
+new order in dispute:
 
 ```
 $ docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day2.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv
-$ lm connector run acme-desk-orders
-run scheduled: dc0a38a3-3caf-40b8-9461-4fd202978dfb
-$ lm run list --connector acme-desk-orders
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-dc0a38a3  acme-desk-orders  default   Completed  13  13   0        0             2026-10-19 01:42  2026-10-19 01:42
-7b972d2b  acme-desk-orders  default   Completed  12  12   0        0             2026-10-19 01:38  2026-10-19 01:38
+$ lm connector run acme-desk-orders-typed
+run scheduled: 46824174-ef4a-4f45-a93f-3b7875620c54
+$ lm run list --connector acme-desk-orders-typed
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE          EVALUATED
+46824174  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-05 00:17  2026-12-05 00:17  2026-12-05 00:17  yes
+aff167f5  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-05 00:16  2026-12-05 00:16  2026-12-05 00:16  —
 ```
 
 (`hub` is the hub's service in the self-host stack; the file goes on the hub's disk.)
 Thirteen rows read, one of them new. A few seconds later:
 
 ```
-$ lm inbox
-ID  WHEN      PROCESS        MESSAGE                                                   ENTITY_KEY
-18  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860.00 €  96357a4a5750f97026f9ec5b8ce0f986517179f470e8a74b9fd013befe0e3622
+$ lm inbox --process litige-ouvert
+ID  WHEN      PROCESS        MESSAGE                                                ENTITY_KEY
+12  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860 €  SO-000013
 ```
 
-One decision for the one new row. `ENTITY_KEY` points at exactly that row.
+One decision for the one order that entered. `ENTITY_KEY` is its number (`key: order_no`).
 
 **The run's decisions, without guessing when.** A run ends a few seconds before its rows are
 evaluated. `lm run get --wait-evaluated` waits until every enabled process has read them:
 
 ```
-$ lm run get 5901a04b --wait-evaluated
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             EVALUATED
-5901a04b  acme-desk-orders  default   Completed  13  13   0        0             2026-10-24 23:28  2026-10-24 23:28  yes
-$ lm inbox --process litige-ouvert
-ID  WHEN      PROCESS        MESSAGE                                                   ENTITY_KEY
-63  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860.00 €  96357a4a5750f97026f9ec5b8ce0f986517179f470e8a74b9fd013befe0e3622
+$ lm run get 46824174 --wait-evaluated
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE          EVALUATED
+46824174  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-05 00:17  2026-12-05 00:17  2026-12-05 00:17  yes
 ```
 
 Once `EVALUATED` reads `yes`, an empty inbox means no decision, not "not yet". `--wait-evaluated`
@@ -103,22 +117,23 @@ automation needs and the reader does not:
   emit:
     type: decision.litige-ouvert
     message: "Commande {order_no} du client {code} en litige — {amount} €"
+    key: order_no
     fields: [ordered_on]
 ```
 
 ```
 [fake-n8n] POST /hook received:
 {
-  "entity": "connector.t_acme_desk_orders",
+  "entity": "connector.v_deskorder",
+  "entity_key": "SO-000013",
   "fields": {
+    "amount": 860,
     "code": "P-1007",
-    "amount": "860.00",
     "order_no": "SO-000013",
     "ordered_on": "2026-08-14"
   },
-  "message": "Commande SO-000013 du client P-1007 en litige — 860.00 €",
-  "process": "litige-ouvert",
-  "entity_key": "96357a4a5750…"
+  "message": "Commande SO-000013 du client P-1007 en litige — 860 €",
+  "process": "litige-ouvert"
 }
 ```
 
@@ -152,6 +167,23 @@ enabled processes fire. See [Turn a process off](#turn-a-process-off).
 scope's card does not carry yet is refused. So is a table no connector writes rows into: the process
 could never fire.
 
+A row is one document only when the table keeps it by a key: a `jdbc-generic` connector's
+`pk_columns`, or a REST endpoint's `unique_key`. A changed row is then updated in place, and stays
+one row ([Decided on entry](#decided-on-entry)). A CSV declares no key: each changed version of a
+line is a new row, which may decide again. The apply says so, and does not refuse:
+
+```yaml
+--8<-- "docs/apps/demo/processes/11-litige-table.yaml"
+```
+
+```
+$ lm process apply -f docs/apps/demo/processes/11-litige-table.yaml
+Applied process "litige-table" → table connector.t_acme_desk_orders, emits decision.litige-table
+warning: This table has no declared key. Each changed version is observed as a new row and may decide again. Watch an Entity matched on the document's key, or declare pk_columns on a jdbc-generic connector, for stable entry semantics.
+```
+
+`10-litige.yaml` watches the `DeskOrder` Entity for that reason.
+
 ### Watch an Entity
 
 `on.table` can be the view of a `match:` Entity: `connector.v_<entity>`. A change in any of the
@@ -168,8 +200,8 @@ spec:
 
 The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
 
-- **One decision per event and per fused row.** A change that still satisfies the rule decides
-  again, as it does on a table. A replay of the same event does not.
+- **A fused row decides when it enters the rule**, keyed by its match key. A change that keeps it
+  inside decides nothing; a replay of the same event decides nothing twice.
 - **Columns:** `when`, `{col}` in the message, `emit.fields` and `emit.key` are columns of the
   Entity. Without `emit.key`, the decision's key is the Entity's canonical key.
 - **Isolation:** another tenant's rows with the same key are never fused in.
@@ -184,8 +216,14 @@ The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
   Entity re-apply while a process listens on it. Make the key a text or a whole number in the Entity.
   A process applied on such a key by an older hub keeps running, slowly: change the key, then apply the process again.
 - **A change in a lookup:** see [below](#a-change-in-a-lookup).
-- **Not covered:** a deleted row, the old key of a row whose match key changed, and the rows already
-  there when the process is applied.
+- **An Entity that joins a metric:** a new result of the metric re-evaluates the rows of the groups
+  whose figures changed. See
+  [Entities — join a metric](../entities-metric-joins.md#watch-its-rows-with-a-process).
+- **The rows already there when the process is applied** are its starting point, read once, silently
+  ([Decided on entry](#decided-on-entry)).
+- **Not covered:** an Entity re-applied with another match key. The process does not read its rows
+  again: an order already inside under its new key decides at its next change. Turn the process
+  off and on (`lm process disable`, then `enable`) to start from what is there.
 
 The first apply warns on stderr, one line per source table:
 
@@ -216,8 +254,9 @@ Error: API error 400: an index on connector.t_due_partner cannot serve this key:
 #### A change in a lookup
 
 An Entity can enrich its rows from a lookup table (`joins:`): a register of instruments beside the
-results, for instance. A change in the lookup re-evaluates **every fused row it reaches**. A
-recalibration in the register re-evaluates every result of that instrument.
+results, for instance. A change in the lookup re-evaluates **every fused row it reaches**, and each
+that enters the rule decides. A recalibration in the register re-evaluates every result of that
+instrument: those measured after it ran out decide, those already decided before stay silent.
 
 ```yaml
 spec:
@@ -242,7 +281,6 @@ spec:
   `an index on connector.t_results cannot serve this key: … — join the two columns as text, as numbers, or as two dates or two timestamps`.
   Give both columns the same kind.
 - **A process switched off** does not decide. Its work waits until you turn it on again.
-- **Not covered:** the rows already there when the process is applied.
 
 ### Compare two columns of the same row
 
@@ -291,27 +329,78 @@ Error: API error 400: message references {customer_name} — not a column of con
 
 A decision appears a few seconds after the run that landed the row.
 
-**Only new rows fire.** Re-running the unchanged day-2 file leaves the inbox as it was:
+**Only entries decide.** Re-running the unchanged day-2 file leaves the inbox as it was:
 
 ```
-$ lm connector run acme-desk-orders
-run scheduled: 20db972d-f540-4c0d-80b6-05ed4d4a534d
+$ lm connector run acme-desk-orders-typed
+run scheduled: 2742a499-3ed2-4701-9a0d-96de090fc288
 $ lm inbox
-ID  WHEN      PROCESS        MESSAGE                                                   ENTITY_KEY
-18  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860.00 €  96357a4a5750f97026f9ec5b8ce0f986517179f470e8a74b9fd013befe0e3622
+ID  WHEN      PROCESS        MESSAGE                                                ENTITY_KEY
+12  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860 €  SO-000013
 ```
 
-**A row that matches two processes fires two decisions**, one per process —
-[shown below](#watch-a-second-condition-on-the-same-table).
+**A row that enters two processes fires two decisions**, one per process —
+[shown below](#watch-a-second-condition-on-the-same-orders).
 
-A Process does not evaluate rows that existed before it was applied. Only subsequent inserts and source changes can trigger it.
+## Decided on entry
+
+A process decides when a row **enters** its conditions: it was outside, or new, and it is inside.
+While the row stays inside, nothing more. Once it is seen outside, the next entry decides again. A
+decision says that something became true, not that it is still true: to be told of every change,
+subscribe a [webhook](../outputs.md#wire-a-webhook) to `data.row.changed`.
+
+**Day 4** corrects an order still in dispute: SO-000013 goes from 860 to 910 €. `litige-ouvert`
+watches the orders through the `DeskOrder` Entity, `litige-table` the CSV's raw table
+([above](#watch-the-table-the-connector-fills)), both since day 1:
+
+```
+$ docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day4.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv
+$ lm connector run acme-desk-orders
+run scheduled: 33149dee-6157-4458-8a0e-181dfddc3e22
+$ lm connector run acme-desk-orders-typed
+run scheduled: 126268b5-b3da-450d-9515-4d131aff6d91
+$ lm inbox --process litige-ouvert
+ID  WHEN      PROCESS        MESSAGE                                                 ENTITY_KEY
+24  just now  litige-ouvert  Commande SO-000014 du client P-1003 en litige — 5000 €  SO-000014
+16  just now  litige-ouvert  Commande SO-000013 du client P-1007 en litige — 860 €   SO-000013
+$ lm inbox --process litige-table
+ID  WHEN      PROCESS       MESSAGE                                                    ENTITY_KEY
+31  just now  litige-table  Commande SO-000013 du client P-1007 en litige — 910.00 €   69e8cf613f0541041aee804ed2434a853d5efcab5c72a30eb35e2c01e19a9040
+23  just now  litige-table  Commande SO-000014 du client P-1003 en litige — 5000.00 €  3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
+15  just now  litige-table  Commande SO-000013 du client P-1007 en litige — 860.00 €   96357a4a5750f97026f9ec5b8ce0f986517179f470e8a74b9fd013befe0e3622
+```
+
+On the Entity, SO-000013 was already in dispute: nothing new. On the raw table, the corrected line is
+a new row, so it decides again — what the apply's warning announced.
+
+- **Which row.** On an Entity, its match key: `SO-000013` stays one order from one export to the
+  next. On a table kept by a key (a `jdbc-generic` connector's `pk_columns`, a REST endpoint's
+  `unique_key`), the row, updated in place. On a table without a key, each changed version is a new row, and the apply warns
+  ([above](#watch-the-table-the-connector-fills)).
+- **The starting point.** At an apply, the process reads every row once and decides nothing: what
+  the read finds inside is where it starts. A small table is read before the apply answers, and
+  `lm process list` already says `observing`. A large one is read in the background
+  (`baselining`, then `observing`), from where the apply stopped: a row that lands inside before the
+  read reaches it is part of the starting point. A re-apply that changes the table or the condition reads again; one that
+  changes the message, the type, the key or the fields keeps what was seen. An Entity applied again
+  on another `match:` reads again too: each of its rows is another one.
+- **Off, then on.** `lm process enable` starts again from a new silent read: what changed while it
+  was off was not seen ([Turn a process off](#turn-a-process-off)).
+- **An empty value is not « outside ».** When a column the condition reads is empty (a `NULL`, a
+  lookup row missing), the row keeps where it was. A row inside stays inside, and does not decide
+  again when the value comes back. A row empty since the process started does not decide either
+  when its value comes: it was never seen outside.
+- **A row removed from the source** counts as outside after at most ten minutes. If it comes back
+  inside after that, it decides again. If it comes back sooner, it does not.
+- **While a large table is read**, the changes that arrive wait and are evaluated at the end: an
+  order the read found outside that comes inside meanwhile decides, once.
 
 ### Processes on REST tables
 
 A REST connector's `ext.*` table can carry a process, like a `connector.t_*` table.
 Apply the process after the first run completes: the table exists only then.
-A new row fires the process. So does a row whose content changed at the source.
-A re-read that changes nothing fires nothing.
+A REST table is kept by its `unique_key`: a new row inside decides, and so does a row whose content
+changed at the source and brought it inside. A re-read that changes nothing decides nothing.
 `when` and `{col}` name the table's promoted columns.
 
 A REST connector fills `ext.lab_results` (`unique_key: $.sample`). After its first run:
@@ -346,7 +435,8 @@ ID  WHEN      PROCESS           MESSAGE                                         
 
 ### Key the decision by the document
 
-By default a decision's `ENTITY_KEY` is the row hash. A reader does not recognise a hash.
+By default a decision's `ENTITY_KEY` is the row hash on a table, the match key on an Entity. A
+reader does not recognise a hash.
 `spec.emit.key` names the column that identifies the document. A value longer than 200
 characters shows as a `sha256:` digest; the payload's `entity_key` keeps it whole.
 
@@ -493,8 +583,8 @@ $ lm inbox --process product-over-4500 -o json
 | `metric` | the result read: its `generation`, `as_of` (when its data last landed, `null` if none had), `computed_at`, the metric's `definition_version`, and its `by`: the group's keys in their declared order |
 | `subject` | the group, every key. Its keys come in no fixed order: `metric.by` gives the metric's, which `lm inbox get` and the app follow |
 | `condition` | `when:` as you wrote it |
-| `values` | each column the condition read, with its unit and its definition, both from the metric |
-| `margin` | how far inside: only for one comparison with a number. `product-enters-a` has none: a class has no distance |
+| `values` | each column the decision shows, once: the condition's, then the message's, then `emit.fields`'. Each with its unit and its definition, both from the metric. A key the message or `emit.fields` names is in `subject`, and `_disputed` in `disputed`, not here. A formula's definition names every measure it reads, so the decision explains its figure on its own: `formula(round(taux, 1)); taux = formula((en_litige / commandes) * 100); en_litige = count(rows) filter (status~litige); commandes = count(rows); over: by client`. `over:` is the rows every measure is taken over: the metric's `where` and `by` |
+| `margin` | how far inside: only for one comparison with a number. `product-enters-a` has none: a class has no distance. It reads the condition only, as `condition` does |
 | `entered_since` | the last result where the group did not meet the condition: outside it, or without a row. Here 2, the result the processes started from |
 | `disputed` | the `_disputed` count behind the group's value: the group's own rows, or its whole partition's for a metric with `across`. It never stops a decision |
 | `scope` | the process's scope, which is the metric's |
@@ -536,28 +626,38 @@ prints it (`evidence` shortened here: it is the one above):
 would end it.
 
 ```
-$ lm inbox get 11
-DECISION   11 · product-over-4500 · 2026-11-29 23:15 · open
+$ lm inbox get 8
+DECISION   8 · product-over-4500 · 2026-12-06 18:09 · open
 MESSAGE    P-1003 dépasse 4 500 € commandés — 5090 €
-METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+METRIC     Valeur commandée par produit (suivie) · result 2 · as of 2026-12-06 18:09
 SUBJECT    code P-1003
 WHY        order_value > 4500: 5090 EUR, 590 inside  (sum(amount), by code)
-SINCE      not met at result 2
+SINCE      not met at result 1
 ENDS WHEN  order_value <= 4500
 DISPUTED   0
-$ lm inbox get 10
-DECISION   10 · product-enters-a · 2026-11-29 23:15 · open
+$ lm inbox get 7
+DECISION   7 · product-enters-a · 2026-12-06 18:09 · open
 MESSAGE    P-1003 passe en classe A — 5090 €
-METRIC     Valeur commandée par produit (suivie) · result 3 · as of 2026-11-29 23:15
+METRIC     Valeur commandée par produit (suivie) · result 2 · as of 2026-12-06 18:09
 SUBJECT    code P-1003
 WHY        abc_class = A: A  (pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified)
-SINCE      not met at result 2
+CITED      order_value: 5090 EUR  (sum(amount), by code)
+SINCE      not met at result 1
 ENDS WHEN  abc_class is no longer A
 DISPUTED   0
 ```
 
+This capture comes from a later run of the same steps, so its decision ids, dates and result
+numbers differ from the inbox above.
+
 - `WHY`: each condition, the value that met it, its unit and its definition. `inside` is the margin,
-  when there is one.
+  when there is one. A share in `%` is shown with at most 2 decimals, any other number with at most 4:
+  `27.8695857458810666 %` reads `27.87 %`. A value the rounding would put on the wrong side of its
+  condition, or a margin it would turn to zero, keeps every digit: `part > 25: 25.004 %`. The TUI's
+  `:inbox` detail reads the same; `-o json` and `-o yaml` keep the hub's digits.
+- `CITED`: what the message and `emit.fields` show beyond the condition, each with its value, unit
+  and definition. A field the message does not name is seen here only. `product-enters-a` decides on
+  the class and shows the value: `order_value` is cited.
 - `SINCE`: the last result where the condition was not met. The group was outside, or had no row.
 - `ENDS WHEN`: what makes the group leave. One condition that stops holding is enough.
 
@@ -592,6 +692,7 @@ $ lm inbox get 11 -o json
 | `value`, `unit`, `definition` | the value that met the condition, from the metric |
 | `operand` | what it is compared with. `kind` is `numeric` or `temporal` (after `<` `<=` `>` `>=`), `text` (after `=` and `~`, a class too), or `column`, with that column's value |
 | `endOperator` | what ends the condition: `<=`, `<`, `>=`, `>`, `not_equal`, `not_contains` |
+| `cited` | beside `conditions`: each other value the evidence cites, what the message and `emit.fields` show, with its `value`, `unit` and `definition`. Absent when there is none. `CITED` and the app print each one |
 
 The observed value comes from the metric and keeps its type. The operand comes from the condition the
 decision recorded and keeps its writing: `1e3` stays `1e3`, `0042` stays `0042`. A decision about a
@@ -601,8 +702,9 @@ carries. The same detail opens in the business app when you [tap a decision](pwa
 ### The model's explanation
 
 On request, the model puts a decision into a sentence or two. It reads the decision's evidence and
-its message, nothing else: no row, no other decision. It decides nothing. Its sentence comes after
-the detail, never in its place, and says it is the model's.
+its message, nothing else: no row, no other decision. It tells the condition apart from the figures
+the message only shows. It decides nothing.
+Its sentence comes after the detail, never in its place, and says it is the model's.
 
 ```
 $ lm inbox get 11 --explain
@@ -784,10 +886,10 @@ lm process apply -f docs/apps/demo/processes/10-litige.yaml
 lm inbox
 ```
 
-**Result:** every new `EN LITIGE` row lands as one decision in `lm inbox` (and the PWA's
-*Inbox* tab), with the order's number, customer and amount.
+**Result:** every order that enters `EN LITIGE` lands as one decision in `lm inbox` (and the PWA's
+*Inbox* tab), keyed by its number, with its customer and amount.
 
-### Watch a second condition on the same table
+### Watch a second condition on the same orders
 
 ```yaml
 --8<-- "docs/apps/demo/processes/20-grosse-commande.yaml"
@@ -797,21 +899,24 @@ Apply it, then load **day 3** — one more order, in dispute **and** above 1 000
 
 ```
 $ lm process apply -f docs/apps/demo/processes/20-grosse-commande.yaml
-Applied process "grosse-commande" → table connector.t_acme_desk_orders, emits decision.grosse-commande
+Applied process "grosse-commande" → table connector.v_deskorder, emits decision.grosse-commande
 $ docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day3.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv
-$ lm connector run acme-desk-orders
-run scheduled: 36f56e82-40cf-4ec1-9604-b48e46a1a327
+$ lm connector run acme-desk-orders-typed
+run scheduled: 521207fe-c9e6-48a3-808a-eea36db7d71a
 $ lm inbox
-ID  WHEN      PROCESS          MESSAGE                                                    ENTITY_KEY
-25  just now  grosse-commande  Grosse commande SO-000014 : 5000.00 € pour P-1003          3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-24  just now  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000.00 €  3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
+ID  WHEN      PROCESS          MESSAGE                                                 ENTITY_KEY
+20  just now  grosse-commande  Grosse commande SO-000014 : 5000 € pour P-1003          SO-000014
+19  just now  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000 €  SO-000014
 ```
+
+The orders already above 1 000 € when it was applied are its starting point: only SO-000014 enters.
 
 **Result:** two processes, two decisions, the same `ENTITY_KEY`.
 
-`amount` is a text column, as every CSV column is. `amount>1000` still compares it as a number:
-a process compares numbers and dates like a [view filter](views.md#filter-grammar). A CSV amount
-must be a plain decimal (`5000.00`); a date is read as UTC.
+`amount` is a number in `DeskOrder`. On a table whose columns are text, as every raw CSV column
+is, `amount>1000` still compares it as a number: a process compares numbers and dates like a
+[view filter](views.md#filter-grammar). A CSV amount must then be a plain decimal (`5000.00`); a
+date is read as UTC.
 
 ### Turn a process off
 
@@ -819,18 +924,23 @@ must be a plain decimal (`5000.00`); a date is read as UTC.
 $ lm process disable litige-ouvert
 process litige-ouvert enabled=false
 $ lm process list
-NAME             ON                            EMIT                      ENABLED  STATE
-grosse-commande  connector.t_acme_desk_orders  decision.grosse-commande  true
-litige-ouvert    connector.t_acme_desk_orders  decision.litige-ouvert    false
+NAME             ON                     EMIT                      ENABLED  STATE
+grosse-commande  connector.v_deskorder  decision.grosse-commande  true     observing
+litige-ouvert    connector.v_deskorder  decision.litige-ouvert    false    observing
 $ lm process enable litige-ouvert
 process litige-ouvert enabled=true
+$ lm process list
+NAME             ON                     EMIT                      ENABLED  STATE
+grosse-commande  connector.v_deskorder  decision.grosse-commande  true     observing
+litige-ouvert    connector.v_deskorder  decision.litige-ouvert    true     observing
 $ lm process rm litige-ouvert
 process litige-ouvert deleted
 $ lm process rm litige-ouvert
 Error: API error 404: unknown process: litige-ouvert
 ```
 
-**Result:** `disable` stops it firing and keeps the manifest; `enable` puts it back. `rm` removes
+**Result:** `disable` stops it firing and keeps the manifest; `enable` puts it back, from a new
+silent read: what changed while it was off is its starting point. `rm` removes
 it for good, with no prompt. In the TUI's `:processes`, the same gestures are `^P` and `Del` on
 the row under the cursor. There is no `lm process get`: `e` in the TUI re-opens the stored
 manifest.
@@ -848,6 +958,8 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | apply refused: `spec.on.table '…' joins connector.t_…, which cannot fire` | no connector fills one of the Entity's lookup tables | run the connector that fills it, then apply again |
 | apply refused: `an index on … cannot serve this key … join the two columns as text …` | a join compares a date or a timestamp with a text column | give both columns the same kind in the connector or the Entity |
 | a lookup change decided nothing yet | the work runs in the background, and waits for its index | wait; the decisions arrive in `lm inbox`. A process turned off waits too |
+| apply refused `409`: `Entity … was applied while this process was: apply the process again` | the Entity changed between the check and the write | apply the process again |
+| an Entity's metric got a new result and nothing decided | it was its first result, or a new definition: a starting point, read silently | expected — the next result decides for the rows that enter |
 | apply refused: `spec.on.table '…' is the view of an Entity whose stored definition cannot be read` | the Entity was applied by another hub version | apply the Entity again, then the process |
 | apply refused: `spec.on.table '…' fuses connector.t_…, which cannot fire` | no connector fills one of the Entity's source tables | run the connector that fills it, then apply again |
 | apply refused: `spec.on.table '…' cannot fire …` | the table is in the card but no connector writes rows into it | declare the process on a `connector.t_*` or an `ext.*` table |
@@ -874,6 +986,15 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | decisions show in `lm inbox` but never reach an external system | no webhook subscription for the tenant | `lm integration add` (`lm_integrator` + `lm_admin`) |
 | `Error: access refused (403): scope not granted` | you are scope-bound and `spec.scope` is not one of your grants | ask for that `scope:` role, or declare under a granted scope |
 | `API error 403 (forbidden): no details from the server` | you do not hold `lm_admin` | ask your administrator; no `lm` command lists your roles (`GET /api/bff/v1/me` returns them under `roles`) |
+| apply warns: `This table has no declared key. …` | the table keeps every version of a row (a CSV), so a changed row is a new one and may decide again | watch an Entity matched on the document's key, or declare `pk_columns` on a `jdbc-generic` connector |
+| a row already in the condition did not decide | it was inside when the process was applied (or enabled again, or its condition changed): it is the starting point | expected — it decides once it leaves the condition and enters again |
+| a row that stays in the condition decides nothing more | a decision is an entry, not a state | subscribe a webhook to `data.row.changed` to hear every change |
+| `lm process list` shows `baselining` for a while | the process is reading every row once, silently | wait; changes made meanwhile are evaluated when it ends |
+| `lm process list` shows `baselining: the table it watches no longer exists` | the table was dropped since the apply | run its connector again, or remove the process (`lm process rm`); the hub tries the read again every two minutes |
+| `lm process list` shows `baselining: the Entity view it watches no longer exists — apply the Entity again` | the Entity's view was dropped with a table it read | apply the Entity again (`lm entity apply`); running a connector does not rebuild the view |
+| `lm process list` shows `baselining: a match column of its Entity no longer exists — apply the Entity again` | a column the Entity matches on is gone from its view | apply the Entity again |
+| `lm process list` shows `baselining: its starting point could not be read: …` | the read failed for another reason: a database statement (its SQLSTATE between the brackets) or a step of the hub's; the hub log has the detail | the hub tries the read again every two minutes |
+| a process turned off during its starting point | the reading stops, and changes made meanwhile decide nothing | expected — enabling it again takes a new starting point |
 
 ## See also
 
@@ -882,3 +1003,4 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 - [Admin API guide — Integration Hub](../admin-console-guide.md#send-events-out-to-another-system) — the webhook subscription delivery depends on
 - [Workflows](workflows.md) — declares what a status column's values *mean*, and watches for documents that stop moving
 - [Kafka connector](../connectors/kafka.md) — events *into* the hub
+- [Periods](periods.md) — close a period: each subject's figures and tier, evaluated on the day you close it

@@ -17,7 +17,8 @@ type InboxEntry struct {
 	Entity     string `json:"entity"`
 	EntityKey  string `json:"entityKey"`
 	Acked      bool   `json:"acked"`
-	// Evidence is what a decision opened by a metric cites (#2213), as the hub wrote it; absent for any other.
+	// Evidence is what a decision cites, as the hub wrote it: a metric's (#2213), a missed delivery's (#2274), a
+	// Workflow's (#2283); absent for any other.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
@@ -61,6 +62,16 @@ type InboxDetail struct {
 type DecisionReading struct {
 	EndsWhen   string             `json:"endsWhen"`
 	Conditions []ReadingCondition `json:"conditions"`
+	// Cited are the other values the evidence holds — what the message shows (#2305), each with its definition.
+	Cited []ReadingValue `json:"cited,omitempty"`
+}
+
+// ReadingValue is one value the evidence cites beyond the condition, Value kept raw as the evidence typed it.
+type ReadingValue struct {
+	Column     string          `json:"column"`
+	Value      json.RawMessage `json:"value"`
+	Unit       *string         `json:"unit"`
+	Definition *string         `json:"definition"`
 }
 
 // ReadingCondition is one condition read: Value is the observed value as the evidence typed it, kept raw so its digits

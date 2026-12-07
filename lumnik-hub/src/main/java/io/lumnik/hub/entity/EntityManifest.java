@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 import io.lumnik.common.text.Text;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A v1 canonical entity fused from one or more sources.
@@ -24,14 +26,27 @@ import java.util.Map;
 public record EntityManifest(String kind, String name, String label,
     List<String> match, List<Source> sources, List<String> scopes,
     String description, Map<String, ColumnMeta> columns, Resolution resolution,
-    List<Join> joins, String zone, List<Point> points) {
+    List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins) {
 
-  /** Null-safe collections (a manifest with no scopes is simply not discoverable; no columns = no extra grounding). */
+  /**
+   * Null-safe collections (a manifest with no scopes is simply not discoverable; no columns = no extra grounding).
+   * {@code metricJoins} (#2288) are the {@code joins[]} entries that name a {@code metric}, filed apart by the parser:
+   * {@code joins} keeps the table lookups only, which every reader of it expects.
+   */
   public EntityManifest {
     scopes = scopes == null ? List.of() : scopes;
     columns = columns == null ? Map.of() : columns;
     joins = joins == null ? List.of() : joins;
     points = points == null ? List.of() : points;
+    metricJoins = metricJoins == null ? List.of() : metricJoins;
+  }
+
+  /** The pre-#2288 shape: no metric joins. */
+  public EntityManifest(String kind, String name, String label,
+      List<String> match, List<Source> sources, List<String> scopes,
+      String description, Map<String, ColumnMeta> columns, Resolution resolution,
+      List<Join> joins, String zone, List<Point> points) {
+    this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, zone, points, List.of());
   }
 
   /** The pre-#1974 shape: no points. */
@@ -91,6 +106,38 @@ public record EntityManifest(String kind, String name, String label,
    */
   public record Join(String table, String from, String to,
       @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map) {}
+
+  /**
+   * A materialised metric joined to the Entity (#2288): {@code on} is {@code metric by column: canonical column} over the
+   * metric's whole non-temporal {@code by}; {@code map} is {@code metric measure: canonical column}. The Entity's view
+   * reads the tenant's current generation and its point for the row's key, and carries {@link #metadataColumns}.
+   */
+  public record MetricJoin(String metric,
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> on,
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map) {
+
+    /** Each reserved column's suffix, in order, and the {@code core.metric_generation} column it is read from. */
+    static final Map<String, String> METADATA = orderedMetadata();
+
+    private static Map<String, String> orderedMetadata() {
+      Map<String, String> m = new LinkedHashMap<>();
+      m.put("generation", "id");
+      m.put("definition_version", "definition_version");
+      m.put("as_of", "as_of");
+      m.put("computed_at", "computed_at");
+      return Collections.unmodifiableMap(m);
+    }
+
+    /** The reserved columns a metric join adds beside its values: what was read, from which generation. */
+    public static List<String> metadataColumns(String metric) {
+      return METADATA.keySet().stream().map(suffix -> "_" + metric + "_" + suffix).toList();
+    }
+
+    /** The three that say which result a row read: its generation, definition version and {@code as_of}, in order. */
+    public static List<String> resultColumns(String metric) {
+      return metadataColumns(metric).subList(0, 3);
+    }
+  }
 
   /**
    * Per-canonical-column grounding. A {@code label} is the human display name a surface (kind:View,
@@ -187,10 +234,33 @@ public record EntityManifest(String kind, String name, String label,
     return new ArrayList<>(cols);
   }
 
+  /** What the metric joins add, in their order then {@code map} order (#2288). */
+  public List<String> metricColumns() {
+    LinkedHashSet<String> cols = new LinkedHashSet<>();
+    for (MetricJoin j : metricJoins) cols.addAll(j.map().values());
+    return new ArrayList<>(cols);
+  }
+
+  /** The metric a canonical column is joined from (#2288); empty for a column the row holds itself. */
+  public Optional<String> metricOf(String column) {
+    return metricJoins.stream().filter(j -> j.map().containsValue(column)).map(MetricJoin::metric).findFirst();
+  }
+
   /**
-   * Everything the compiled view exposes: fused, then joined. Every consumer (read, filters, schema
-   * card, grounding, export, search definition) asks this, so a joined column reaches them without a
-   * list of places to remember; only the compiler needs {@link #fusedColumns()}.
+   * What the compiled view shows: {@link #canonicalColumns()}, then the metrics' values (#2288). Asked by the readers
+   * that show a value as it stands (the Entity's read), and by those that write one and say which result they read (an
+   * Export's run records it); a reader that indexes, cites or computes from a value asks {@link #canonicalColumns()}.
+   */
+  public List<String> viewColumns() {
+    LinkedHashSet<String> cols = new LinkedHashSet<>(canonicalColumns());
+    cols.addAll(metricColumns());
+    return new ArrayList<>(cols);
+  }
+
+  /**
+   * What a row holds: fused, then joined from tables. Every consumer (read, filters, schema card, grounding, export,
+   * search definition) asks this, so a joined column reaches them without a list of places to remember; only the
+   * compiler needs {@link #fusedColumns()}. A metric's values are not in it (#2288): {@link #viewColumns()}.
    */
   public List<String> canonicalColumns() {
     LinkedHashSet<String> cols = new LinkedHashSet<>(fusedColumns());

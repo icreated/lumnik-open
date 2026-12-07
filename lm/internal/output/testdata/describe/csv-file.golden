@@ -104,9 +104,21 @@ mapping              optional  [NESTED, MEDIUM]
 window               optional  [STRING, MEDIUM]
   Fence scheduled runs to a UTC time window, HH:MM-HH:MM (a manual run bypasses it)
 refresh              optional  [NESTED, MEDIUM]
-  Full refresh of one local file: the removal guard
+  Full refresh of one file (one local file, or one sftp file declared a snapshot): the removal guard
   max_removed          optional  [STRING, MEDIUM]
     Largest share of the table one run may remove: a percentage (30% by default), or off
+  snapshot             optional  [BOOLEAN, MEDIUM]
+    The one sftp file is the source's whole state: a run removes the rows it no longer holds
+expects              optional  [NESTED, MEDIUM]
+  When a delivery is expected: a missing file opens one decision (decision.freshness.<connector>)
+  every                REQUIRED  [STRING, HIGH]
+    How often a file is expected: day
+  by                   REQUIRED  [STRING, HIGH]
+    The deadline, HH:MM in zone: a file written at or before it is on time
+  zone                 optional  [STRING, MEDIUM]
+    IANA time zone of by (UTC by default)
+  on                   optional  [LIST, MEDIUM]
+    The days a file is expected, among mon..sun (every day by default)
 target               optional  [NESTED, HIGH]
   Target persistence
   indexes              optional  [LIST, LOW]

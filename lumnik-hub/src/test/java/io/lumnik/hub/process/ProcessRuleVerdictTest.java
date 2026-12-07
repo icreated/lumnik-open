@@ -54,11 +54,4 @@ class ProcessRuleVerdictTest {
     void the_verdict(String name, Map<String, Object> row, List<ViewFilter> when, Verdict expected) {
         assertThat(ProcessRuleEvaluator.verdict(row, when)).isEqualTo(expected);
     }
-
-    /** A row Process reads the same rule: only a true verdict matches, an unknown never does. */
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("rows")
-    void matches_is_a_true_verdict(String name, Map<String, Object> row, List<ViewFilter> when, Verdict expected) {
-        assertThat(ProcessRuleEvaluator.matches(row, when)).isEqualTo(expected == Verdict.TRUE);
-    }
 }

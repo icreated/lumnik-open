@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
@@ -82,6 +83,7 @@ public class WorkflowDormancySweep {
     /** What has already been said, so a standing condition is said ONCE ({@link WorkflowConditions}). */
     private final WorkflowConditions conditions = new WorkflowConditions(LOG, "dormancy");
 
+    @Inject WorkflowSourceHealth sourceHealth;
     @Inject WorkflowRegistry registry;
     @Inject DynamicTableRegistry tables;
     @Inject WorkflowObservationStore observations;
@@ -209,9 +211,10 @@ public class WorkflowDormancySweep {
             if (s.terminal()) terminalByNorm.put(norm(s.code()), s.code());
         }
         CitedColumns context = CitedColumns.of(readonlyDs, conditions, tenant, g, g.dormancy().columns());
+        Supplier<Map<String, Object>> health = sourceHealth.once(tenant, g, now, conditions);
         beforeRead.run();
         if (g.onFusedView()) {
-            sweepView(tenant, g, order, context, terminalByNorm, now);
+            sweepView(tenant, g, order, context, terminalByNorm, now, health);
             return true;
         }
 
@@ -232,7 +235,7 @@ public class WorkflowDormancySweep {
                         while (rs.next()) {
                             rows++;
                             if (!rs.getBoolean(3)) {
-                                reconcileDocument(tenant, g, context, terminalByNorm, rs, ledger, now);
+                                reconcileDocument(tenant, g, context, terminalByNorm, rs, ledger, now, health);
                                 continue;
                             }
                             unreadable.add(rs.getString(1));
@@ -261,7 +264,7 @@ public class WorkflowDormancySweep {
      * The page's share of the ledger is read and written on the admin datasource.
      */
     private void sweepView(long tenant, WorkflowGraph g, OrderColumn order, CitedColumns context,
-                           Map<String, String> terminalByNorm, Instant now) {
+                           Map<String, String> terminalByNorm, Instant now, Supplier<Map<String, Object>> health) {
         KeySample unreadable = new KeySample();
         KeySample ambiguous = new KeySample();
         ViewDocuments.forEachPage(readonlyDs, tenant, g, order, false, context.expressions(), pageRows, page -> {
@@ -273,7 +276,7 @@ public class WorkflowDormancySweep {
                 ViewDocuments.Verdict verdict = ViewDocuments.decide(d, r -> norm(resolve(g, r.raw())));
                 switch (verdict) {
                     case ViewDocuments.Current cur -> reconcileView(tenant, g, context, terminalByNorm,
-                        ledger.get(d.key()), d.key(), cur.row(), now);
+                        ledger.get(d.key()), d.key(), cur.row(), now, health);
                     case ViewDocuments.Unreadable u -> unreadable.add(d.key());
                     case ViewDocuments.Ambiguous a -> ambiguous.add(d.key());
                 }
@@ -290,9 +293,9 @@ public class WorkflowDormancySweep {
     /** One view document, isolated like a stream row: a poison key is logged and skipped, never the page. */
     private void reconcileView(long tenant, WorkflowGraph g, CitedColumns context, Map<String, String> terminalByNorm,
                                WorkflowObservationStore.Observation obs, String key, ViewDocuments.Row row,
-                               Instant now) {
+                               Instant now, Supplier<Map<String, Object>> health) {
         try {
-            reconcileOne(tenant, g, context.read(row.extra(), 0), terminalByNorm, obs, key, row.raw(), now);
+            reconcileOne(tenant, g, context.read(row.extra(), 0), terminalByNorm, obs, key, row.raw(), now, health);
         } catch (RuntimeException ex) {
             LOG.warnf(ex, "dormancy: document skipped (tenant %d, workflow %s, key %s)", tenant, g.name(), key);
         }
@@ -305,7 +308,8 @@ public class WorkflowDormancySweep {
 
     /** One row of the stream: the document, its latest raw state, and the ledger's entry for it (or none). */
     private void reconcileDocument(long tenant, WorkflowGraph g, CitedColumns context, Map<String, String> terminalByNorm,
-                                   ResultSet rs, int ledger, Instant now) throws SQLException {
+                                   ResultSet rs, int ledger, Instant now, Supplier<Map<String, Object>> health)
+        throws SQLException {
         String key = rs.getString(1);
         String raw = rs.getString(2);
         // Per-DOCUMENT isolation, the project's per-row DLQ posture: a single poison key escaping to
@@ -315,7 +319,7 @@ public class WorkflowDormancySweep {
             // doc_key is NULL when the LEFT JOIN found no ledger entry: a document seen for the first time
             WorkflowObservationStore.Observation obs = rs.getString(ledger) == null ? null
                 : WorkflowObservationStore.Observation.fromRow(rs, ledger);
-            reconcileOne(tenant, g, context.read(rs, 4), terminalByNorm, obs, key, raw, now);
+            reconcileOne(tenant, g, context.read(rs, 4), terminalByNorm, obs, key, raw, now, health);
         } catch (RuntimeException ex) {
             LOG.warnf(ex, "dormancy: document skipped (tenant %d, workflow %s, key %s)",
                 tenant, g.name(), key);
@@ -324,7 +328,7 @@ public class WorkflowDormancySweep {
 
     private void reconcileOne(long tenant, WorkflowGraph g, Map<String, Object> context,
                               Map<String, String> terminalByNorm, WorkflowObservationStore.Observation obs,
-                              String key, String raw, Instant now) {
+                              String key, String raw, Instant now, Supplier<Map<String, Object>> health) {
         String state = resolve(g, raw);
         if (obs == null) {
             observations.insertNew(tenant, g.name(), key, state, now);
@@ -348,7 +352,7 @@ public class WorkflowDormancySweep {
         boolean terminal = terminalByNorm.containsKey(norm(state));
         boolean overdue = now.isAfter(obs.since().plus(g.dormancy().duration()));
         if (!terminal && overdue && obs.alertedAt() == null) {
-            emit(tenant, g, obs, context);
+            emit(tenant, g, obs, context, health);
             observations.markAlerted(tenant, g.name(), key, now);
         }
     }
@@ -417,7 +421,7 @@ public class WorkflowDormancySweep {
     /** The decision, with the columns of the version it is about: in the sentence when cited, in {@code fields}
      *  when cited or declared — absent when neither, so a workflow that cites nothing sends the payload of before. */
     private void emit(long tenant, WorkflowGraph g, WorkflowObservationStore.Observation obs,
-                      Map<String, Object> context) {
+                      Map<String, Object> context, Supplier<Map<String, Object>> health) {
         String message = DormancyMessage.render(g, obs, context);
         String payload;
         try {
@@ -430,6 +434,9 @@ public class WorkflowDormancySweep {
             p.put("first_observed_at", obs.firstObservedAt().toString());
             p.put("threshold", g.dormancy().after());
             if (!context.isEmpty()) p.put("fields", DecisionContext.fields(context));
+            Map<String, Object> evidence = DecisionContext.evidence(g, p, "since", "first_observed_at", "threshold");
+            evidence.put("source_health", health.get());
+            p.put("evidence", evidence);
             payload = json.writeValueAsString(p);
         } catch (Exception e) {
             throw new RuntimeException("WorkflowDormancySweep.emit: payload build failed", e);

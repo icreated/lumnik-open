@@ -307,8 +307,8 @@ class WorkflowEntryBaselineIT {
         baseline.sweep();
         assertThat(watch("state")).isEqualTo("SUSPENDED");
         assertThat(watch("reason")).isEqualTo("spec.entries: endpoint 'drops/default' writes " + TABLE
-            + " without seeing a document come back (reads several files or a remote one, without a key)"
-            + " — declare a key on it, or read one local file (a full refresh)");
+            + " without seeing a document come back (reads several files, or a remote one not declared a snapshot, without a key)"
+            + " — declare a key on it, read one local file, or declare one remote file refresh.snapshot (a full refresh)");
 
         execSql(adminDs, "DELETE FROM connector.connector_endpoint WHERE id = '" + GLOB_ENDPOINT + "'");
         baseline.sweep();

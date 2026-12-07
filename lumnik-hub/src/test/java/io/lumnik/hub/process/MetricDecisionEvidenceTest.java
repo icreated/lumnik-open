@@ -120,8 +120,12 @@ class MetricDecisionEvidenceTest {
         assertThat(c.get("value").asText()).isEqualTo(value);
     }
 
+    /** The Ask cites a formula by its operands' names; a decision unfolds it into one definition (#2303). */
+    private static final String COVERAGE_UNFOLDED = "formula(stock_qty / daily_sales); stock_qty = sum(on_hand); "
+        + "daily_sales = avg(daily_out); over: where status=active, by article, warehouse";
+
     @Test
-    void the_spec_example() throws Exception {   // spec §11, verbatim except definition: the Ask's
+    void the_spec_example() throws Exception {   // spec §11, verbatim except definition: unfolded (#2303)
         JsonNode ev = evidence(List.of("coverage_days < 15"));
         assertThat(ev).isEqualTo(READ.readTree("""
             {"metric": {"name": "coverage_by_article", "by": ["article", "warehouse"],
@@ -132,7 +136,7 @@ class MetricDecisionEvidenceTest {
              "values": [{"column": "coverage_days", "value": 8, "unit": "d", "definition": %s}],
              "margin": {"column": "coverage_days", "operator": "<", "threshold": 15, "value": 8, "distance_inside": 7},
              "entered_since": {"last_outside_generation": 416},
-             "disputed": 0, "scope": "supply"}""".formatted(JSON.writeValueAsString(cited("coverage_days")))));
+             "disputed": 0, "scope": "supply"}""".formatted(JSON.writeValueAsString(COVERAGE_UNFOLDED))));
         assertThat(ev.fieldNames()).toIterable().containsExactly("metric", "subject", "condition", "values", "margin",
             "entered_since", "disputed", "scope");
     }
@@ -184,6 +188,44 @@ class MetricDecisionEvidenceTest {
         assertThat(warehouse.path("value").asText()).isEqualTo("LYON");
         assertThat(warehouse.path("unit").isNull()).as("unit: null, the key present").isTrue();
         assertThat(warehouse.path("definition").isNull()).as("definition: null, the key present").isTrue();
+    }
+
+    /**
+     * #2305: a decision cites every figure it shows — the condition's columns, then its message's, then its declared
+     * fields', each once, with its unit and definition. The group's keys stay in the subject; the condition and the
+     * margin keep reading the condition only.
+     */
+    @Test
+    void values_hold_what_the_message_and_the_fields_show() throws Exception {
+        StoredProcess p = process("supply", List.of("coverage_days < 15"),
+            "{article} à {warehouse} : {coverage_days} j, compté le {last_count}, {stock_qty} u",
+            List.of("daily_sales", "stock_qty", "warehouse"));
+        Fits f = (Fits) MetricProcessFit.fit(VERSION_6, validated(COVERAGE), p, scope -> true);
+        Change.Enter e = new Change.Enter(WatchSubject.of(MetricColumns.keys(f.v()), point()), point(), 416);
+        JsonNode ev = READ.readTree(JSON.writeValueAsString(MetricDecisionEvidence.of(f, p, 417, AS_OF, COMPUTED_AT, e)));
+
+        JsonNode values = ev.path("values");
+        assertThat(values.findValuesAsText("column"))
+            .containsExactly("coverage_days", "last_count", "stock_qty", "daily_sales");
+        assertThat(values.get(0).path("definition").asText()).isEqualTo(COVERAGE_UNFOLDED);
+        assertThat(values.get(1).path("value").asText()).isEqualTo("2026-11-20");
+        assertThat(values.get(1).path("definition").asText()).isEqualTo(cited("last_count"));
+        assertThat(values.get(2).path("unit").asText()).isEqualTo("u");
+        assertThat(ev.path("condition").toString()).isEqualTo("[\"coverage_days < 15\"]");
+        assertThat(ev.path("margin").path("column").asText()).isEqualTo("coverage_days");
+        assertThat(ev.path("subject").path("warehouse").asText()).isEqualTo("LYON");
+    }
+
+    /** The disputed count a message shows is the evidence's own {@code disputed}: not repeated in {@code values}. */
+    @Test
+    void the_disputed_count_the_message_shows_stays_in_disputed() throws Exception {
+        StoredProcess p = process("supply", List.of("coverage_days < 15"), "{article} : {_disputed} contestée(s)",
+            List.of("_disputed"));
+        Fits f = (Fits) MetricProcessFit.fit(VERSION_6, validated(COVERAGE), p, scope -> true);
+        Change.Enter e = new Change.Enter(WatchSubject.of(MetricColumns.keys(f.v()), point()), point(), 416);
+        JsonNode ev = READ.readTree(JSON.writeValueAsString(MetricDecisionEvidence.of(f, p, 417, AS_OF, COMPUTED_AT, e)));
+        assertThat(ev.path("values").findValuesAsText("column")).containsExactly("coverage_days");
+        assertThat(ev.path("disputed").asInt()).isZero();
     }
 
     @Test

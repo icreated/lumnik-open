@@ -37,6 +37,9 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 public class MetricProcessConsumer implements DeadLetterReplayer {
 
     static final String CONSUMER_NAME = "process-metric";
+
+    /** The dead letter of a publication's metric joins (#2288), beside each Process's. */
+    static final String JOINS_TARGET = "metric-joins";
     private static final Logger LOG = Logger.getLogger(MetricProcessConsumer.class);
 
     /** What the sweep takes at a time. */
@@ -45,6 +48,7 @@ public class MetricProcessConsumer implements DeadLetterReplayer {
     @Inject OutboxSweeper sweeper;
     @Inject ProcessManifestStore store;
     @Inject MetricWatchEvaluator evaluator;
+    @Inject MetricJoinWatch joins;
     @Inject EventDeadLetters deadLetters;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -76,6 +80,14 @@ public class MetricProcessConsumer implements DeadLetterReplayer {
                         deadLetters.record(CONSUMER_NAME, row.getId(), ProcessConsumer.TARGET_PREFIX + target.name(), e);
                     }
                 }
+                // the row Processes on the Entities that join the metric (#2288)
+                try {
+                    joins.onPublished(row.getTenantId(), row.getEntityKey(), row.getId());
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "the joins of metric '%s' failed on event %d — kept as a dead letter", row.getEntityKey(),
+                        row.getId());
+                    deadLetters.record(CONSUMER_NAME, row.getId(), JOINS_TARGET, e);
+                }
             }
         };
     }
@@ -92,6 +104,10 @@ public class MetricProcessConsumer implements DeadLetterReplayer {
     @Override
     public void replay(EventOutboxRow event, String targetKey) {
         if (!MetricPublishedEvent.TYPE.equals(event.getEventType())) return;
+        if (JOINS_TARGET.equals(targetKey)) {
+            joins.onPublished(event.getTenantId(), event.getEntityKey(), event.getId());
+            return;
+        }
         String name = targetKey.startsWith(ProcessConsumer.TARGET_PREFIX)
             ? targetKey.substring(ProcessConsumer.TARGET_PREFIX.length()) : null;
         List<MetricTarget> targets = store.enabledOnMetric(event.getTenantId(), event.getEntityKey()).stream()

@@ -20,6 +20,11 @@ public final class Zones {
         return none(declared) ? ZoneOffset.UTC : ZoneId.of(declared);
     }
 
+    /** The zone as an integrator writes it: {@code UTC}, never the offset's {@code Z}. */
+    public static String name(ZoneId zone) {
+        return zone.normalized().equals(ZoneOffset.UTC) ? "UTC" : zone.getId();
+    }
+
     /** Why {@code declared} is not a zone the hub reads; empty when it is, or when there is none. */
     public static Optional<String> whyNot(String declared) {
         if (none(declared)) return Optional.empty();

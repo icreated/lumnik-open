@@ -14,31 +14,31 @@ lm inbox get 42 --explain --lang fr   # and the model's sentence about it (Pro, 
 lm inbox ack 42          # dispose of decision 42
 ```
 
-On the [demo desk](demo-desk.md) after **day 3** (see [Processes](processes.md#watch-a-second-condition-on-the-same-table)),
+On the [demo desk](demo-desk.md) after **day 3** (see [Processes](processes.md#watch-a-second-condition-on-the-same-orders)),
 two processes fired on the same order; a human disposes of one:
 
 ```
 $ lm inbox
-ID  WHEN  PROCESS          MESSAGE                                                    ENTITY_KEY
-25  2min  grosse-commande  Grosse commande SO-000014 : 5000.00 € pour P-1003          3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-24  2min  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000.00 €  3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-$ lm inbox ack 25
+ID  WHEN      PROCESS          MESSAGE                                                 ENTITY_KEY
+20  just now  grosse-commande  Grosse commande SO-000014 : 5000 € pour P-1003          SO-000014
+19  just now  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000 €  SO-000014
+$ lm inbox ack 20
 acked.
 $ lm inbox
-ID  WHEN  PROCESS        MESSAGE                                                    ENTITY_KEY
-24  2min  litige-ouvert  Commande SO-000014 du client P-1003 en litige — 5000.00 €  3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
+ID  WHEN      PROCESS        MESSAGE                                                 ENTITY_KEY
+19  just now  litige-ouvert  Commande SO-000014 du client P-1003 en litige — 5000 €  SO-000014
 $ lm inbox --all
-ID  WHEN  PROCESS          MESSAGE                                                           ENTITY_KEY
-25  2min  grosse-commande  Grosse commande SO-000014 : 5000.00 € pour P-1003 [acked]         3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-24  2min  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000.00 €         3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-18  3min  litige-ouvert    Commande SO-000013 du client P-1007 en litige — 860.00 € [acked]  96357a4a5750f97026f9ec5b8ce0f986517179f470e8a74b9fd013befe0e3622
+ID  WHEN      PROCESS          MESSAGE                                                        ENTITY_KEY
+20  just now  grosse-commande  Grosse commande SO-000014 : 5000 € pour P-1003 [acked]         SO-000014
+19  just now  litige-ouvert    Commande SO-000014 du client P-1003 en litige — 5000 €         SO-000014
+12  just now  litige-ouvert    Commande SO-000013 du client P-1007 en litige — 860 € [acked]  SO-000013
 ```
 
 | Column | Reads |
 |---|---|
 | `WHEN` | a humanized age: `just now`, `2min`, `2h`, `yesterday`, `3d` |
 | `PROCESS` | the process name, or `workflow:<name>` for a [dormancy](workflows.md#dormancy-the-memory-of-the-breathing) or [due-date](workflows.md#due-date-a-deadline-the-data-carries) alert |
-| `ENTITY_KEY` | a process decision: the row's content hash. A process on a metric: the group (`{"code":"P-1003"}`). A workflow alert: the document's business key (`SO-000014`) |
+| `ENTITY_KEY` | a process decision: its `emit.key` column (`SO-000014`), else an Entity's match key, else the row's content hash. A process on a metric: the group (`{"code":"P-1003"}`). A workflow alert: the document's business key (`SO-000014`) |
 | `[acked]` | after the message: a disposed decision |
 
 Narrow the list: `lm inbox --limit 5 --process litige-ouvert` gives that process's five newest
@@ -51,6 +51,8 @@ values with their units — [What a decision cites](processes.md#what-a-decision
 `lm inbox get <id>` reads it for you: why, since when, and what would end it —
 [The detail of one decision](processes.md#the-detail-of-one-decision). `--explain` adds the
 model's sentence, checked against the evidence — [The model's explanation](processes.md#the-models-explanation).
+For a workflow alert, `lm inbox get <id>` shows the state, the deadline that passed or since when the
+document has not moved, and the columns it carries — [Reading one decision](workflows.md#reading-one-decision).
 
 Over REST, `GET /api/inbox` and `GET /api/inbox/{id}` take an optional `scope=`: that scope's decisions
 only, as an app's Décisions tab asks. A scope you do not hold answers `403 {"error":"scope not
@@ -73,8 +75,9 @@ Each decision belongs to the `scope` of the [`kind: Process`](processes.md) or
 - re-scope a manifest and its past decisions move with it; remove or rename it and they belong to
   no scope, so only users with no `scope:*` role still see them, in `lm inbox`.
 
-Above, `litige-ouvert` has since been removed (`lm process rm`). A user holding `scope:desk`
-therefore sees only `grosse-commande`'s decision, and a `scope:stock` user sees none:
+Say `litige-ouvert` has since been removed (`lm process rm`). A user holding `scope:desk` then sees
+only `grosse-commande`'s decision, and a `scope:stock` user sees none. This capture comes from an
+earlier run of the desk, so its numbers and keys differ from those above:
 
 ```
 $ lm inbox --all                      # as a scope:desk user

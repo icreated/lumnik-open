@@ -127,6 +127,6 @@ class EntityManifestJoinsParserTest {
 
   @Test
   void the_honored_surface_lists_joins() {
-    assertThat(EntityManifestParser.honoredSurface()).contains("joins[] {from, map, table, to}");
+    assertThat(EntityManifestParser.honoredSurface()).contains("joins[] {from, map, metric, on, table, to}");
   }
 }

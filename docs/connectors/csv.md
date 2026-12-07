@@ -516,7 +516,14 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
 
 The removed count sits outside `IN = OUT + SKIPPED`: the run never read those rows.
 
-**Four guards: the run fails and nothing is removed.** The next run reads the whole file again.
+**A full refresh publishes whole, or not at all.** Until the file is read to its end, the table
+does not change. Then the guards judge the run. An accepted run changes the table at once: the new
+rows, the rows met again and the rows removed, with their events. A refused run
+changes nothing: no row, no event, and every metric and export reads what it read before. A run
+that stops half-way publishes nothing either; the run that resumes the file publishes all of it.
+
+**Four guards: the run fails and nothing is published.** The next run reads the whole file again,
+and judges it against the table the last accepted run left.
 
 - **The table would shrink by more than `refresh.max_removed`** (30% unless declared). A truncated
   export looks exactly like a purge. Here the file is cut to 4 lines; the purge is real, so the
@@ -588,7 +595,37 @@ changed row: nothing is counted as removed.
 |---|---|
 | finds the file unchanged | it is not read again |
 | reads a glob (`*.csv`) | a drop folder only adds |
-| reads an sftp or s3 transport | each file is read when new or rewritten; nothing is compared |
+| reads an sftp or s3 transport, not declared a snapshot | each file is read when new or rewritten; nothing is compared |
+
+### One remote file is the table — a declared snapshot
+
+An ERP that overwrites its export on a server every morning hands over the whole state each time:
+an invoice paid since yesterday is no longer in the file. Declare it, and the remote file is read as
+one local file is:
+
+```yaml
+transport:
+  kind: sftp
+  host: erp-export.internal
+  user: lumnik
+  path: /export/open-items.csv     # one file, without * or ?
+  password_env: ERP_EXPORT_PASSWORD
+after_process: none                # the next export overwrites it where it is
+refresh:
+  snapshot: true                   # each version is the whole state
+  max_removed: 30%
+```
+
+- Each new version of the file is read from its first row, and the run is judged and published
+  whole, with the same guards. A row the new version no longer holds leaves the table.
+- A version already read is not read again: nothing is published, nothing removed.
+- Without `snapshot: true`, the same remote file only ever adds rows.
+- A snapshot is read over **sftp** only. An s3 source reads every object under its prefix, never one key: `lm
+  validate` refuses `refresh.snapshot` there.
+- `lm validate` refuses a snapshot on a glob (`*.csv`: several files are not one state) and with
+  `after_process` archive, move or delete (the file must stay for the next run to compare).
+- A file rewritten while it is read refuses the run; the next run reads the new version. A run that failed
+  half-way is not resumed on a newer version: that version is read from its first row.
 
 A `refresh` block on a drop folder is flagged:
 
@@ -597,11 +634,102 @@ $ lm validate -f drop.yaml
 ! drop.yaml — 0 error(s), 1 warning(s)
 
   WARN     spec.refresh
-          refresh is read only for one local file (transport kind: local, a path without * or ?): this source is a drop folder and never removes rows, so the block does nothing here
-          → Remove the refresh block, or point transport.path at the one file that holds the table
+          refresh is read only for one local file, or one sftp file declared refresh.snapshot: true (a path without * or ?): this source is a drop folder and never removes rows, so the block does nothing here
+          → Remove the refresh block, point transport.path at the one file that holds the table, or declare an sftp file refresh.snapshot: true
 ```
 
 A removed row also leaves the entities fused from it, `lm ask`, and any Search index over them.
+
+## A file that did not come — an expected delivery
+
+A legacy export that stops is silent. The run is `Completed`, the table keeps yesterday's rows, and nothing says
+the file never came. Declare when it is expected, and a missed delivery opens a decision in the inbox. A Workflow
+decision over the table says it too ([when a source did not deliver](../apps/workflows.md#when-a-source-did-not-deliver)).
+
+```yaml
+spec:
+  transport:
+    kind: local
+    path: erp/open-items.csv
+  expects:
+    every: day       # the only value for now
+    by: "17:57"      # the deadline, HH:MM, in UTC here
+```
+
+- `zone: Europe/Paris` reads `by` in that zone, summer and winter time included. UTC by default.
+- `on: [mon, tue, wed, thu, fri]` expects a file on those days only. Every day by default. Friday's deadline is then
+  followed by Monday's.
+
+**What counts as a delivery.** A file the run read to its end, whose modification time is after the previous
+deadline and at or before this one. A file written at 06:55 meets a 07:00 deadline, even if lumnik reads it at
+07:10. The row count does not matter: a file with no rows is a delivery.
+
+**When a deadline is judged.** At the end of the first run that starts after it. Lumnik says a file did not come
+only once it looked after the deadline. Schedule the connector after the deadline: `schedule: "15 7 * * 1-5"` for
+`by: "07:00"` on weekdays (UTC).
+
+Each run shows the time of the newest file it read to its end, in `COVERAGE`. `lm run list` and `lm connector get`
+print times in your terminal's time zone: the 17:57 UTC deadline reads 18:57 in Paris. A decision speaks in the
+expectation's zone, UTC here, and says so. The file in the folder was written two days before:
+
+```text
+$ lm run list --connector erp-open-items
+ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+a56d340a  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-01 18:54
+```
+
+Nothing new came by 17:57. One decision opens. Its last file is the newest file a run read to its end before the
+deadline:
+
+```text
+$ lm inbox
+ID  WHEN      PROCESS                   MESSAGE                                                                                   ENTITY_KEY
+3   just now  connector:erp-open-items  the file expected by 17:57 (UTC) on 2026-12-03 did not come; last file: 2026-12-01 17:54  default
+$ lm inbox get 3
+DECISION   3 · connector:erp-open-items · 2026-12-03 18:57 · open
+MESSAGE    the file expected by 17:57 (UTC) on 2026-12-03 did not come; last file: 2026-12-01 17:54
+KEY        default
+EXPECTED   by 17:57 (UTC) · every day
+DEADLINE   2026-12-03 17:57 UTC
+LAST FILE  2026-12-01 17:54 UTC
+LOOKED     run a56d340a started 2026-12-03 17:57 UTC · 0 file(s) unchanged
+```
+
+`lm connector get` says where each endpoint stands, on stderr, under the YAML:
+
+```text
+• delivery default: MISSED since 2026-12-03 18:57 · last file 2026-12-01 18:54 · next deadline 2026-12-04 18:57
+```
+
+The file comes late. The next run reads it, and the observation is healthy again:
+
+```text
+$ lm run list --connector erp-open-items
+ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+98401b2d  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-03 18:57
+a56d340a  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-01 18:54
+$ lm connector get erp-open-items
+...
+• delivery default: HEALTHY · last file 2026-12-03 18:57 · next deadline 2026-12-04 18:57
+```
+
+- **One decision per streak.** A source that stays dead for a week opens one decision, not seven. A new file ends
+  the streak; a later miss opens a new decision.
+- **A file counts once.** A late file ends the streak, but it never meets the next deadline too: lumnik cannot tell
+  Tuesday's late file from Wednesday's early one. Wednesday needs a newer file.
+- **A file seen late still counts.** If the file was written before the deadline but the run that judged it did not
+  see it yet (a listing not up to date, a copy still in progress), the next run that reads it ends the streak.
+- **A file read again is not a delivery.** A re-run that reads an old file again changes nothing.
+- **The decision stays in the inbox** until it is treated (`lm inbox ack`). The next delivery does not remove it.
+- **A disabled connector or endpoint expects nothing.** `lm connector pause` suspends the expectation; `resume`
+  starts it again from now. Deadlines in between are not judged.
+- **A changed expectation starts again from now.** Applying the same expectation again keeps an open streak.
+- **Files only.** `lm validate` refuses `expects` on a database, REST or Kafka connector: their runs say when lumnik
+  asked, not when the source produced its data.
+
+The decision is `decision.freshness.<connector>`. Its `entity_key` is the endpoint. It is in the inbox of a user who
+holds every scope of the connector. In the app, the Décisions tab shows what was expected, the deadline, the last
+file and the run that looked.
 
 ## Scheduling & lifecycle
 

@@ -56,6 +56,29 @@ class TotalForRowsGuardTest {
             "Valeur commandée par produit", "order_value", "amount", "DeskOrder"));
     }
 
+    /**
+     * #2299: a sum with its own filter is still a per-group total of the rows' column: "les commandes en litige de plus
+     * de 1500 EUR" read as the codes whose disputed total is over 1500 is the same wrong answer. A filter value may hold
+     * brackets.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"sum(amount) filter (status~litige)", "sum(amount) filter (status=a (b) and amount>=10)"})
+    void aFilteredSumIsReadAsTheSumOfItsColumn(String expression) {
+        String citation = "{\"title\":\"Products\",\"grouped\":true,\"measures\":[{\"column\":\"disputed_value\","
+            + "\"unit\":\"EUR\",\"expression\":\"" + expression + "\",\"definition\":\"" + expression + ", by code\"}]}";
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put("code", "text");
+        types.put("disputed_value", "numeric");
+        types.put("_disputed", "bigint");
+        SchemaCard card = new SchemaCard("desk", List.of(card(true).tables().getFirst(),
+            MetricSchemaBuilder.entry("products", "Litiges par produit", types, citation, null)));
+        String sql = "SELECT code FROM connector.metric_products WHERE disputed_value > 1500";
+
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, MetricReads.viewsRead(sql, card),
+            "Les codes des commandes en litige de plus de 1500 EUR")).contains(
+            new TotalForRowsGuard.Refusal("Litiges par produit", "disputed_value", "amount", "DeskOrder"));
+    }
+
     /** Every way the SQL compares the sum with a number: either side, a range, a negative bound. */
     @ParameterizedTest
     @ValueSource(strings = {

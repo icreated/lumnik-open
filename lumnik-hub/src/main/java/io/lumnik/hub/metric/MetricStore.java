@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collection;
@@ -123,15 +124,25 @@ public class MetricStore {
      * connection: the rows are append-only, no race.
      */
     public Optional<String> definition(long tenant, String name, int version) {
-        return Jdbc.queryOne(adminDs, "MetricStore.definition", "SELECT d.citation::text FROM core.metric_definition d "
-            + "WHERE d.name = ? AND d.version = ? AND EXISTS (SELECT 1 FROM core.metric_manifest "
-            + "WHERE name = d.name AND owner_tenant_id IS NOT DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS
-            + ")", ps -> {
-                ps.setString(1, name);
-                ps.setInt(2, version);
-                ps.setLong(3, tenant);
-            }, rs -> rs.getString(1));
+        return Jdbc.queryOne(adminDs, "MetricStore.definition", DEFINITION, ps -> bindDefinition(ps, tenant, name, version),
+            rs -> rs.getString(1));
     }
+
+    /** {@link #definition(long, String, int)} on the caller's connection: a decision reads it in its evaluation. */
+    public static Optional<String> definition(Connection c, long tenant, String name, int version) {
+        return Jdbc.queryOne(c, "MetricStore.definition", DEFINITION, ps -> bindDefinition(ps, tenant, name, version),
+            rs -> rs.getString(1));
+    }
+
+    private static void bindDefinition(PreparedStatement ps, long tenant, String name, int version) throws SQLException {
+        ps.setString(1, name);
+        ps.setInt(2, version);
+        ps.setLong(3, tenant);
+    }
+
+    private static final String DEFINITION = "SELECT d.citation::text FROM core.metric_definition d WHERE d.name = ? "
+        + "AND d.version = ? AND EXISTS (SELECT 1 FROM core.metric_manifest WHERE name = d.name AND owner_tenant_id IS "
+        + "NOT DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS + ")";
 
     /** Whether a row holds the name now, whoever owns it: false once it is deleted. */
     public boolean held(String name) {
@@ -144,14 +155,24 @@ public class MetricStore {
 
     /** The newest {@link #definition} this tenant reads of the name, as {@link #definition} owns it; empty when none. */
     public Optional<Definition> latestDefinition(long tenant, String name) {
-        return Jdbc.queryOne(adminDs, "MetricStore.latestDefinition", "SELECT d.version, d.citation::text "
-            + "FROM core.metric_definition d WHERE d.name = ? AND EXISTS (SELECT 1 FROM core.metric_manifest "
-            + "WHERE name = d.name AND owner_tenant_id IS NOT DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS
-            + ") ORDER BY d.version DESC LIMIT 1", ps -> {
-                ps.setString(1, name);
-                ps.setLong(2, tenant);
-            }, rs -> new Definition(rs.getInt(1), rs.getString(2)));
+        return Jdbc.queryOne(adminDs, "MetricStore.latestDefinition", LATEST_DEFINITION,
+            ps -> bindLatest(ps, tenant, name), rs -> new Definition(rs.getInt(1), rs.getString(2)));
     }
+
+    /** {@link #latestDefinition(long, String)} on the caller's connection: a card built from it reads one. */
+    public static Optional<Definition> latestDefinition(Connection c, long tenant, String name) {
+        return Jdbc.queryOne(c, "MetricStore.latestDefinition", LATEST_DEFINITION, ps -> bindLatest(ps, tenant, name),
+            rs -> new Definition(rs.getInt(1), rs.getString(2)));
+    }
+
+    private static void bindLatest(PreparedStatement ps, long tenant, String name) throws SQLException {
+        ps.setString(1, name);
+        ps.setLong(2, tenant);
+    }
+
+    private static final String LATEST_DEFINITION = "SELECT d.version, d.citation::text FROM core.metric_definition d "
+        + "WHERE d.name = ? AND EXISTS (SELECT 1 FROM core.metric_manifest WHERE name = d.name AND owner_tenant_id IS NOT "
+        + "DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS + ") ORDER BY d.version DESC LIMIT 1";
 
     private static StoredMetric stored(ResultSet rs) throws SQLException {
         return new StoredMetric(rs.getString(1), rs.getString(2), rs.getString(3), rs.getObject(4, Long.class),

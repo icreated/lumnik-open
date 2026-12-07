@@ -100,7 +100,8 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 A change in the source appears at the next run that reads it.
 
 - A row deleted at the source stays in the hub table. One exception: a `csv-file` connector
-  reading one local file, where the table follows the file ([full refresh](csv.md#one-file-is-the-table-full-refresh)).
+  reading one local file, or one remote file declared a snapshot, where the table follows the file
+  ([full refresh](csv.md#one-file-is-the-table-full-refresh)).
 - A JDBC watermark connector re-reads only the rows whose watermark moved.
 
 ## Validate before apply

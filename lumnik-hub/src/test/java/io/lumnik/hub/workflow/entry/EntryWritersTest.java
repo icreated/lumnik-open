@@ -29,7 +29,16 @@ class EntryWritersTest {
         Path p = classify("csv-file", Map.of("transport", Map.of("kind", "local", "path", "in/*.csv"), "name", "loading"));
         assertThat(p.table()).isEqualTo("connector.t_loading");
         assertThat(p.seesReturns()).isFalse();
-        assertThat(p.why()).isEqualTo("reads several files or a remote one, without a key");
+        assertThat(p.why()).isEqualTo("reads several files, or a remote one not declared a snapshot, without a key");
+    }
+
+    @Test
+    void a_remote_csv_declared_a_snapshot_is_a_full_refresh() {
+        // #2270: a document that comes back to a content it already had is seen again, as on one local file
+        Path p = classify("csv-file", Map.of("transport", Map.of("kind", "sftp", "path", "/export/loading.csv"),
+            "refresh", Map.of("snapshot", true), "name", "loading"));
+        assertThat(p.seesReturns()).isTrue();
+        assertThat(p.why()).isNull();
     }
 
     @Test

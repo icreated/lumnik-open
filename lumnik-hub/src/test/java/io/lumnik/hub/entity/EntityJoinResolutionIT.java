@@ -100,6 +100,19 @@ class EntityJoinResolutionIT {
     assertThat(row(rows, "P5").path(JOINED).asText()).as("an undecided row still reads its lookup").isEqualTo("Pumps");
   }
 
+  /** A {@code resolution:} entity has no {@code match}: applying it again is an apply like any other, never a 500. */
+  @Test
+  void a_resolved_entity_is_applied_again() throws Exception {
+    String n = String.valueOf(System.nanoTime());
+    String products = "t_jr_p_" + n, lookup = "t_jr_c_" + n, entity = "JoinResolution" + n;
+    createTable(adminDs, 850_107, products, "pid text, cid text, pname text");
+    createTable(adminDs, 850_107, lookup, "cid text, cname text");
+    for (int i = 0; i < 2; i++) {
+      yaml(850_107).body(resolutionJoinEntityYaml(entity, products, lookup, JOINED))
+          .post("/api/entities/apply").then().statusCode(200);
+    }
+  }
+
   @Test
   void the_lookup_is_read_under_the_callers_tenant_only() throws Exception {
     Fx f = fixture(850_102);

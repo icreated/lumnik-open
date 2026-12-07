@@ -68,6 +68,49 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### A row Process decides when a row enters { #a-row-process-decides-when-a-row-enters }
+
+**Who is concerned:** every Process on `data.row.changed`.
+
+A Process on rows now decides when a row **enters** its conditions, once. A row that stays inside
+decides nothing more ([Decided on entry](../apps/processes.md#decided-on-entry)).
+
+At its first start, the hub reads each Process's rows once, silently. The rows already inside are its
+starting point: they raise no new decision. `lm process list` shows `baselining`, then `observing`.
+
+- **To hear every change of a row**, not only its entry: subscribe a webhook to `data.row.changed`
+  ([Outputs](../outputs.md#wire-a-webhook)).
+- **A Process on a CSV table** has no key to follow a row by: each changed line is a new row and may
+  decide again. Its apply warns. Watch an [Entity](../entities.md) matched on the document's number
+  instead, as `docs/apps/demo/processes/10-litige.yaml` does.
+
+**The gesture:** none for most Processes. Re-apply a Process on a CSV table once, read its warning,
+and move it to an Entity if a document must decide once.
+
+### A Workflow's fields show in the inbox { #a-workflows-fields-show-in-the-inbox }
+
+**Who is concerned:** a Workflow that declares `spec.due.fields` or `spec.dormancy.fields`.
+
+A Workflow decision now shows its fields in `lm inbox get` and in the app's Décisions tab
+([Reading one decision](../apps/workflows.md#reading-one-decision)). Before, only an email or a
+webhook carried them. Every user who holds the Workflow's scope sees them.
+
+**The gesture:** read each Workflow's `fields`. Remove a column a user of that scope should not
+read, then `lm workflow apply -f <file>`. The decisions raised before the upgrade keep no fields
+in the inbox.
+
+### After a restore, events keep their order { #after-a-restore-events-keep-their-order }
+
+**Who is concerned:** every installation that restores a backup, on this server or another one.
+
+At its first start after a restore, the hub adapts the restored data by itself: nothing is lost or
+delivered twice. The hub log says it once, starting with `This database was restored:`
+([Backup and restore](backup-restore.md)).
+
+**The gesture:** restore with the hub stopped, as `restore.sh` does. A log line `The hub cannot
+read this PostgreSQL server's identity` means your PostgreSQL does not show the hub which server it
+is: the hub then recognises a restore by the database alone.
+
 ### The database runs PostgreSQL 18 { #postgresql-18 }
 
 **Who is concerned:** every installation. The stack runs PostgreSQL 18; 16 is no longer

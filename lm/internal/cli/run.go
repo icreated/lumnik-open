@@ -21,17 +21,19 @@ func cellErrorsWarning(n int64) string {
 
 func runRow(r types.Run) []string {
 	return []string{
-		shortID(r.ID), r.ConnectorLabel(), r.EndpointLabel(), r.Status,
+		output.ShortID(r.ID), r.ConnectorLabel(), r.EndpointLabel(), r.Status,
 		fmt.Sprintf("%d", r.RecordsIn), fmt.Sprintf("%d", r.RecordsOut),
 		fmt.Sprintf("%d", r.RecordsSkipped), fmt.Sprintf("%d", r.DeadLetterCount),
-		output.HumanTime(r.StartedAt), output.HumanTime(r.EndedAt),
+		output.HumanTime(r.StartedAt), output.HumanTime(r.EndedAt), output.HumanTime(r.SourceCoverageAt),
 	}
 }
 
 // ENDPOINT sits next to CONNECTOR because it is the second half of the same address: a connector
 // writes one run row per endpoint (`lm endpoint reset-cursor <connector>/<endpoint>` addresses the
 // pair), so without it a two-table connector's rows read identically.
-var runHeaders = []string{"ID", "CONNECTOR", "ENDPOINT", "STATUS", "IN", "OUT", "SKIPPED", "DEAD-LETTERS", "STARTED", "ENDED"}
+//
+// COVERAGE is the newest file the run read to its end (#2274): empty when it read nothing new.
+var runHeaders = []string{"ID", "CONNECTOR", "ENDPOINT", "STATUS", "IN", "OUT", "SKIPPED", "DEAD-LETTERS", "STARTED", "ENDED", "COVERAGE"}
 
 // runColumns adds EVALUATED (#1351) only when the hub answered for some run — see types.AnyEvaluated.
 func runColumns(runs []types.Run) ([]string, func(types.Run) []string) {

@@ -102,6 +102,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private boolean startsAFile;
     /** The run's scope, where the files read to their end are recorded (#2248). */
     private RunScope scope;
+    /** A declared snapshot (#2270): the run records its pass over the file, as the local full refresh does. */
+    private final boolean holdsTheSourceState;
     /** One parser per reader lifetime, so its parse-work counter can span a test-driven run. */
     private final CsvFileReader reader = new CsvFileReader();
 
@@ -119,12 +121,14 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     FileSourceCursorReader(Map<String, Object> config,
                            CsvFileConnectorType.ParserOverrides overrides,
                            FileSourceRegistry registry) {
+        this.holdsTheSourceState = CsvFullRefresh.isFullRefresh(config);
         this.transport = CsvFileConnectorType.resolveTransport(config);
         this.overrides = overrides;
         this.registry = registry;
         Object ap = config.containsKey(AFTER_PROCESS) ? config.get(AFTER_PROCESS)
                                                          : transport.get(AFTER_PROCESS);
-        this.afterProcess = AfterProcessAction.parse(ap);
+        // #2270: a snapshot stays where the source wrote it, whatever door stored the connector
+        this.afterProcess = holdsTheSourceState ? AfterProcessAction.LEAVE : AfterProcessAction.parse(ap);
         // markProcessed (e.g. MOVE) reads archive_* from the cfg it's given; surface the top-level
         // archive keys alongside the transport block so the relocation target is honoured regardless
         // of where the manifest put it.
@@ -167,6 +171,11 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         }
     }
 
+    /** A snapshot's version once a window was read (null: gone); any other file is not asked again. */
+    private FileDescriptor versionAfter(FileSource source, FileDescriptor read) {
+        return holdsTheSourceState ? source.statExact(read.path()).orElse(null) : read;
+    }
+
     /** The key under which the run scope holds this endpoint's source (the scope is per endpoint run). */
     private static final String SOURCE_KEY = "file-source";
     private static final String LISTING_KEY = "file-listing";
@@ -206,6 +215,12 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      * lost with its chunk is listed afresh by the next run; a chunk retried inside one run would not find it again.
      */
     private FileDescriptor nextFile(FileSource source, FileProcessingCursor fpc, RunScope scope) {
+        if (holdsTheSourceState) {
+            // #2270: a snapshot is the one file it names, asked by name — an empty export is listed by no listing
+            FileDescriptor one = source.statExact(String.valueOf(transport.get("path"))).orElse(null);
+            return one == null || one.lastModified().isBefore(fpc.watermark()) || fpc.alreadyProcessed(one)
+                ? null : one;
+        }
         Listing listing = scope.resource(LISTING_KEY, Listing::new);
         while (listing.served < REFRESH_EVERY) {
             FileDescriptor queued = pollStartable(listing, fpc);
@@ -279,7 +294,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             }
             CsvFileReader.Config cfg = CsvFileConnectorType.effectiveConfig(temp, overrides, scope, next.path());
             Windowed w = firstWindow(source, next, temp, cfg, chunkSize, rows);
-            return advance(fpc, next, cfg, w, rows, 0L);
+            return advance(fpc, next, cfg, w, rows, 0L, versionAfter(source, next));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -332,12 +347,16 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                                                          InProgress ip, int chunkSize) {
         // One stat of this file, not a listing of the whole source (#898). The watermark filter is
         // listSince's inclusive boundary, so the answer is still the one the listing would give.
-        FileDescriptor now = source.stat(ip.path())
+        FileDescriptor now = (holdsTheSourceState ? source.statExact(ip.path()) : source.stat(ip.path()))
             .filter(f -> !f.lastModified().isBefore(fpc.watermark()))
             .orElse(null);
         // A partially-ingested file that mutated or vanished is NOT resumable: skip-parse over
         // different bytes would silently misalign with the committed rows, and a silent restart
         // would double-ingest. Fail loudly, naming the file — the one exception to fallback-not-fail.
+        // #2270: a snapshot's stage is judged whole, so a newer version is read from its first row, never refused.
+        if (holdsTheSourceState && now != null && !ip.startedVersion().sameVersion(now)) {
+            return startFile(source, fpc, now, chunkSize, scope);
+        }
         if (now == null) {
             throw new ConnectorException("remote CSV " + ip.path() + " disappeared mid-ingestion after "
                 + ip.rowsProcessed() + " rows were committed — the transport no longer lists it; refusing to"
@@ -374,7 +393,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 } catch (Exception e) {
                     throw new ConnectorException("remote read failed for " + ip.path() + ": " + e.getMessage(), e);
                 }
-                return advance(fpc, now, headerless, windowed(w, ip.anchorByte()), rows, ip.rowsProcessed());
+                return advance(fpc, now, headerless, windowed(w, ip.anchorByte()), rows, ip.rowsProcessed(),
+                    versionAfter(source, now));
             }
         }
 
@@ -392,7 +412,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 r, ip.path(), cfg, ip.rowsProcessed(), chunkSize, rows::add, malformedBuffer::add);
             return advance(fpc, now, cfg,
                 new Windowed(w.consumed(), w.fileExhausted(), null, null, null, null),
-                rows, ip.rowsProcessed());
+                rows, ip.rowsProcessed(), versionAfter(source, now));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -451,7 +471,14 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      */
     private ReadResult<Map<String, Object>> advance(FileProcessingCursor fpc, FileDescriptor fd,
                                                     CsvFileReader.Config cfg, Windowed w,
-                                                    List<Map<String, Object>> rows, long priorRows) {
+                                                    List<Map<String, Object>> rows, long priorRows,
+                                                    FileDescriptor after) {
+        if (holdsTheSourceState) {
+            // #2270: the run's first window says whether it read the snapshot from its first row; the version taken
+            // again after the window says whether the file was rewritten while it was read
+            scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(priorRows == 0, fd))
+                .observe(fd, after, rows.size() + malformedBuffer.size());
+        }
         if (w.exhausted()) {
             FilesRead.of(scope).readToItsEnd(fd);
             List<FileProcessingCursor.Entry> batch = fd.lastModified().equals(fpc.watermark())
@@ -459,6 +486,9 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 : new ArrayList<>();
             batch.add(new FileProcessingCursor.Entry(fd.path(), fd.size(), fd.etag()));
             FileProcessingCursor advanced = new FileProcessingCursor(fd.lastModified(), batch);
+            // #2270: a snapshot is its one file — the run ends here, its position stored, so the end of the stream is
+            // judged even when the file held no row (an empty export is refused, never a run that stopped on nothing).
+            if (holdsTheSourceState) return new ReadResult.EndOfStream<>(rows, encodeCursor(advanced, null));
             // Deliberately NO markProcessed here: this file's rows are not committed yet.
             // The next read() (or the next run) archives it once the cursor proves the commit.
             return new ReadResult.HasMore<>(rows, encodeCursor(advanced, null));

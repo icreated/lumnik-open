@@ -67,7 +67,7 @@ class MetricProcessFitTest {
 
     static StoredProcess process(String scope, List<String> when, String message, List<String> fields) {
         return new StoredProcess("low-coverage", scope, null, when, "decision.low-coverage", message, fields, null,
-            true, METRIC);
+            true, METRIC, 0);
     }
 
     private static final StoredProcess FITTING = process("supply", List.of("coverage_days < 15"),

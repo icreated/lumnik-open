@@ -2,6 +2,8 @@ package io.lumnik.hub.connector.mapping.writer;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.event.RunTableStats;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
@@ -19,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,7 +53,7 @@ class RunMutationPathsIT {
 
     @Inject DynamicTableWriter dynamic;
     @Inject HybridJsonbWriter hybrid;
-    @Inject UnseenRowSweeper sweeper;
+    @Inject RefreshStage sweeper;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -76,6 +79,7 @@ class RunMutationPathsIT {
             execSql(adminDs, "DELETE FROM connector.hybrid_table WHERE table_schema = '" + parts[0]
                 + "' AND table_name = '" + parts[1] + "'");
             execSql(adminDs, "DROP TABLE IF EXISTS " + table);
+            execSql(adminDs, "DROP TABLE IF EXISTS connector_refresh." + parts[1]);   // a full refresh's stage (#2268)
         }
         made.clear();
         // The runs go with their connector, and the ledger rows with their run.
@@ -118,11 +122,145 @@ class RunMutationPathsIT {
         UUID first = run(TENANT);
         UUID second = run(TENANT);
         write(spec, TENANT, first, row("A", 1), row("B", 1));
+        sweeper.publish(spec, TENANT, SOURCE, first, null, false);
         write(spec, TENANT, second, row("A", 1));
 
-        assertThat(sweeper.remove(spec, TENANT, SOURCE, second)).isEqualTo(1);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, second, null, true).removed()).isEqualTo(1);
 
         assertThat(ledger(second)).containsExactly(at(spec) + " 0/1");
+    }
+
+    @Test
+    void a_gated_full_refresh_emits_its_events_at_publication_only() {
+        // #2268: a staged chunk is nothing a reader sees — no event before the run is accepted, one per new row after.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        subscribe(TENANT, at(spec));
+        UUID first = run(TENANT);
+        write(spec, TENANT, first, row("A", 1), row("B", 1));
+
+        assertThat(outboxOf(TENANT, at(spec))).isZero();
+        assertThat(rowsOf(at(spec), TENANT)).isZero();
+        assertThat(ledger(first)).isEmpty();
+
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(2);
+        assertThat(outboxOf(TENANT, at(spec))).isEqualTo(2);
+        assertThat(rowsOf(at(spec), TENANT)).isEqualTo(2);
+        assertThat(ledger(first)).containsExactly(at(spec) + " 2/0");
+    }
+
+    @Test
+    void a_discarded_full_refresh_leaves_nothing() {
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID first = run(TENANT);
+        write(spec, TENANT, first, row("A", 1));
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        UUID refused = run(TENANT);
+        write(spec, TENANT, refused, row("A", 2), row("B", 1));
+
+        sweeper.discard(spec, TENANT, SOURCE);
+
+        assertThat(rowsOf(at(spec), TENANT)).isEqualTo(1);
+        assertThat(ledger(refused)).isEmpty();
+        assertThat(rowsOf("connector_refresh." + spec.name(), TENANT)).isZero();
+    }
+
+    @Test
+    void a_resumed_full_refresh_publishes_what_the_failed_run_staged_too() {
+        // #2268: a run that failed mid-file published nothing; the run that resumes the file publishes the whole of it,
+        // every row landed under the run that published it.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID failed = run(TENANT);
+        write(spec, TENANT, failed, row("A", 1), row("B", 1));
+        UUID resumed = run(TENANT);
+        write(spec, TENANT, resumed, row("C", 1));
+
+        assertThat(sweeper.publishResumed(spec, TENANT, SOURCE, resumed, CONNECTOR).inserted()).isEqualTo(3);
+        assertThat(rowsOf(at(spec), TENANT)).isEqualTo(3);
+        assertThat(count("SELECT count(*) FROM " + at(spec) + " WHERE tenant_id = " + TENANT + " AND _run_id = '"
+            + resumed + "'")).isEqualTo(3);
+    }
+
+    @Test
+    void the_stage_follows_a_column_the_live_table_gains() {
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID first = run(TENANT);
+        Map<String, Object> wider = new LinkedHashMap<>(row("B", 1));
+        wider.put("extra", "x");
+        write(spec, TENANT, first, row("A", 1));
+        write(spec, TENANT, first, wider);
+
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM " + at(spec) + " WHERE tenant_id = " + TENANT + " AND extra = 'x'"))
+            .isEqualTo(1);
+    }
+
+    @Test
+    void a_column_another_writer_adds_to_the_live_table_does_not_break_publication() {
+        // #2268 review: the stage follows this writer's schema; a column the shared live table gained from another
+        // writer is null for this source's rows, never a failed publication.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID first = run(TENANT);
+        write(spec, TENANT, first, row("A", 1));
+        execSql(adminDs, "ALTER TABLE " + at(spec) + " ADD COLUMN other_writer TEXT");
+
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(1);
+    }
+
+    @Test
+    void a_staged_row_another_source_already_holds_is_not_met() {
+        // #2268 review: the tenant's row under another source keeps the hash; this source's copy is never inserted, so
+        // it is not met — the shrink guard counts it as lost.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID first = run(TENANT);
+        write(spec, TENANT, first, row("A", 1), row("B", 1));
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        execSql(adminDs, "UPDATE " + at(spec) + " SET _source = 'other' WHERE _row_hash = 'h_A_1'");
+        UUID second = run(TENANT);
+        write(spec, TENANT, second, row("A", 1), row("B", 1));
+
+        assertThat(sweeper.count(spec, TENANT, SOURCE, second)).isEqualTo(new RefreshStage.Count(1, 1, 0));
+    }
+
+    @Inject RunTableStats stats;
+
+    @Test
+    void a_full_refresh_reports_its_table_at_publication_only() {
+        // #2268 review: a staged chunk wrote nothing a reader sees; the run's table and counts are the publication's.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID first = run(TENANT);
+        write(spec, TENANT, first, row("A", 1), row("B", 1));
+        assertThat(stats.drain(first)).isEmpty();
+
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        assertThat(stats.drain(first)).containsOnlyKeys(at(spec));
+    }
+
+    @Test
+    void a_publication_that_fails_at_its_commit_reports_nothing() {
+        // #2268 PR review: the run's counts are memory, not the transaction — recorded only once the commit is through.
+        // A deferred trigger refuses the ledger row AT COMMIT, after the publication's body has returned.
+        MappingTarget.Table spec = fullRefresh(newTable());
+        UUID failing = run(SENTINEL);
+        write(spec, SENTINEL, failing, row("A", 1));
+        execSql(adminDs, "CREATE FUNCTION connector.it2168_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            + "IF NEW.tenant_id = " + SENTINEL + " THEN RAISE EXCEPTION 'it2168 refused at commit'; END IF; "
+            + "RETURN NEW; END $$");
+        execSql(adminDs, "CREATE CONSTRAINT TRIGGER it2168_refuse AFTER INSERT ON connector.run_table_mutation "
+            + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION connector.it2168_refuse()");
+
+        assertThatThrownBy(() -> sweeper.publish(spec, SENTINEL, SOURCE, failing, SENTINEL_CONNECTOR, false))
+            .isInstanceOf(ConnectorException.class);
+        assertThat(rowsOf(at(spec), SENTINEL)).isZero();
+        assertThat(stats.drain(failing)).isEmpty();
+    }
+
+    private long count(String sql) {
+        try (var c = adminDs.getConnection(); var st = c.createStatement(); var rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @Test
@@ -190,10 +328,12 @@ class RunMutationPathsIT {
             case UNSEEN_ROW_SWEEP -> {
                 fqn = "connector." + table;
                 MappingTarget.Table spec = fullRefresh(table);
-                write(spec, SENTINEL, run(SENTINEL), row("A", 1), row("B", 1));
+                UUID landed = run(SENTINEL);
+                write(spec, SENTINEL, landed, row("A", 1), row("B", 1));
+                sweeper.publish(spec, SENTINEL, SOURCE, landed, null, false);
                 write(spec, SENTINEL, failing, row("A", 1));
                 rowsBefore = 2;
-                failingWrite = () -> sweeper.remove(spec, SENTINEL, SOURCE, failing);
+                failingWrite = () -> sweeper.publish(spec, SENTINEL, SOURCE, failing, null, true);
             }
             case KEY_INDEX_MOVE -> {
                 fqn = "connector." + table;

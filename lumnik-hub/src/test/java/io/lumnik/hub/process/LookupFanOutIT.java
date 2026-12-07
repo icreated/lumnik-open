@@ -7,6 +7,7 @@ import static org.awaitility.Awaitility.await;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.sql.IndexBuilds;
 import io.lumnik.hub.sql.ManagedIndex;
@@ -130,6 +131,7 @@ class LookupFanOutIT {
         for (int tenant : new int[] {1, 2}) {
             exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES ("
                + tenant + ", 'lf-expired', '" + PROCESS.replace("'", "''") + "', 'lf', '" + VIEW + "', '" + TYPE + "')");
+            RowWatchFixture.observeAll(adminDs);
         }
         buildTheReverseIndex();
     }
@@ -152,7 +154,11 @@ class LookupFanOutIT {
 
     /** The lookup row of {@code instrument} is recalibrated: its register entry now ran out before the results were taken. */
     private void recalibrate(int tenant, String instrument, String newHash) {
-        exec("UPDATE connector.t_lf_instruments SET calib_valid_until = '2026-01-01Z', _row_hash = '" + newHash
+        recalibrate(tenant, instrument, newHash, "2026-01-01Z");
+    }
+
+    private void recalibrate(int tenant, String instrument, String newHash, String validUntil) {
+        exec("UPDATE connector.t_lf_instruments SET calib_valid_until = '" + validUntil + "', _row_hash = '" + newHash
            + "' WHERE tenant_id = " + tenant + " AND instrument = '" + instrument + "'");
         change(tenant, "t_lf_instruments", newHash);
     }
@@ -204,6 +210,46 @@ class LookupFanOutIT {
         assertThat(text("SELECT status FROM core.process_fanout WHERE tenant_id = 1")).isEqualTo("done");
         assertThat(scalar("SELECT affected_count FROM core.process_fanout WHERE tenant_id = 1")).isEqualTo(5);
         assertThat(scalar("SELECT processed_count FROM core.process_fanout WHERE tenant_id = 1")).isEqualTo(5);
+    }
+
+    /** #2287: the lookup moves again and every result stays inside — the credit balance's day 3 for an order inside. */
+    @Test
+    void aLookupChangeThatKeepsTheRowsInsideDecidesNothing() {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        fanOut.drain(500);
+        recalibrate(1, "INST-1", "i1-v3", "2025-12-01Z");   // ran out even earlier: still inside
+        awaitSwept();
+        fanOut.drain(500);
+
+        assertThat(decidedKeys(1)).containsExactly("R-1", "R-2", "R-3", "R-4", "R-5");
+    }
+
+    /** #2287: a lookup change brings another instrument's results inside; those already inside stay silent. */
+    @Test
+    void aLookupChangeThatBringsOtherRowsInsideDecidesForThemOnly() {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        fanOut.drain(500);
+        recalibrate(1, "INST-2", "i2-v2");
+        recalibrate(1, "INST-1", "i1-v3", "2025-12-01Z");
+        awaitSwept();
+        fanOut.drain(500);
+
+        assertThat(decidedKeys(1)).containsExactly("R-1", "R-2", "R-3", "R-4", "R-5", "R-6", "R-7");
+    }
+
+    /** #2287: while the Process's baseline runs, a fan-out page parks its keys and decides nothing. */
+    @Test
+    void aPageDuringTheBaselineParksItsKeys() {
+        RowWatchFixture.baselining(adminDs, 1, "lf-expired");
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        fanOut.drain(500);
+
+        assertThat(decidedKeys(1)).isEmpty();
+        assertThat(scalar("SELECT count(*) FROM core.process_row_parked WHERE tenant_id = 1")).isEqualTo(5);
+        assertThat(text("SELECT status FROM core.process_fanout WHERE tenant_id = 1")).as("the page advanced").isEqualTo("done");
     }
 
     /** More than one page, and a crash between two: nothing twice, nothing lost. */
@@ -351,6 +397,7 @@ class LookupFanOutIT {
                 """).post("/api/entities/apply").then().statusCode(200);
         exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES (1, 'lf-expired', '"
            + PROCESS.replace("'", "''") + "', 'lf', '" + VIEW + "', '" + TYPE + "')");
+        RowWatchFixture.observeAll(adminDs);
         buildTheReverseIndex();
 
         recalibrate(1, "INST-1", "i1-v2");

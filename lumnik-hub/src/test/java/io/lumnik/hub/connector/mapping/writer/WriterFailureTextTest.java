@@ -30,7 +30,7 @@ class WriterFailureTextTest {
         ConnectorException failure = removeFailingWith(
             new SQLException("ERROR: invalid input syntax for type bigint: \"" + VALUE + "\"", "22P02"));
 
-        assertThat(failure).hasMessage("UnseenRowSweeper.remove failed (SQLSTATE 22P02)");
+        assertThat(failure).hasMessage("RefreshStage.publish failed (SQLSTATE 22P02)");
         assertThat(failure).hasRootCauseInstanceOf(SQLException.class);   // the log keeps every word
         assertThat(SqlFailureText.withCause(failure)).doesNotContain(VALUE).contains("22P02");
     }
@@ -45,10 +45,10 @@ class WriterFailureTextTest {
     }
 
     private static ConnectorException removeFailingWith(SQLException driver) throws SQLException {
-        UnseenRowSweeper sweeper = new UnseenRowSweeper();
+        RefreshStage sweeper = new RefreshStage();
         sweeper.adminDs = mock(AgroalDataSource.class);
         when(sweeper.adminDs.getConnection()).thenThrow(driver);
         return catchThrowableOfType(ConnectorException.class,
-            () -> sweeper.remove(mock(MappingTarget.Table.class), 1L, "src", UUID.randomUUID()));
+            () -> sweeper.publish(mock(MappingTarget.Table.class), 1L, "src", UUID.randomUUID(), null, true));
     }
 }

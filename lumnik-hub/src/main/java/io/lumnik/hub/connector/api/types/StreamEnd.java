@@ -25,7 +25,7 @@ public sealed interface StreamEnd {
   record NotArchived(long files) implements StreamEnd {}
 
   /**
-   * The run fails with {@code reason}, already worded for the operator, and nothing was removed. The
+   * The run fails with {@code reason}, already worded for the operator, and nothing was published (#2268). The
    * run's stored position is cleared, so the next run reads the whole source again rather than
    * skipping a source it was refused on.
    */

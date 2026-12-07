@@ -1,6 +1,9 @@
 package io.lumnik.hub.export.run;
 
+import io.lumnik.hub.export.MetricRead;
+
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -9,7 +12,8 @@ import java.util.UUID;
  * {@code eventId}, {@code docKey} and {@code entrySeq} are an entry run's (#2233): its fact, and the
  * document as the ERP wrote its key; null for any other trigger. {@code metric} and {@code generation} are a metric
  * run's (#2242): the metric, and the result it read once it read one. An {@code Unchanged} run wrote nothing:
- * {@code sameAsRun} is the run whose file has the same bytes, at {@code sameAsLocation}.
+ * {@code sameAsRun} is the run whose file has the same bytes, at {@code sameAsLocation}. {@code metricsRead} is an entity
+ * run's (#2288): the result of each joined metric its rows were read from; empty when it read none.
  */
 public record ExportRunView(UUID id, String export, String scope, String entity,
                             String destinationKind, ExportTrigger trigger, Long triggeredBy,
@@ -18,4 +22,4 @@ public record ExportRunView(UUID id, String export, String scope, String entity,
                             String sha256, String location, String versionId, String etag,
                             ExportFailureCode failureCode, String failureReason, Long eventId, String docKey,
                             Long entrySeq, String metric, Long generation, UUID sameAsRun,
-                            String sameAsLocation) {}
+                            String sameAsLocation, List<MetricRead> metricsRead) {}

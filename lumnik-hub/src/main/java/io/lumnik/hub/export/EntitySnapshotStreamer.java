@@ -4,6 +4,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.format.ColumnFormatter;
+import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ViewFilter;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,7 +32,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
@@ -49,7 +52,7 @@ public class EntitySnapshotStreamer {
 
     /**
      * columns/orderColumns non-empty, no duplicates, orderColumns ⊆ columns, columns and every
-     * filter column ⊆ entity.canonicalColumns(). A violation is a caller bug (IllegalArgumentException), not a
+     * filter column ⊆ entity.viewColumns() (its canonical columns, and those it joins from metrics, #2288). A violation is a caller bug (IllegalArgumentException), not a
      * request the engine is validating on the request's behalf — see the design doc's "hidden
      * sort key" reasoning for why orderColumns ⊆ columns specifically matters.
      */
@@ -66,12 +69,12 @@ public class EntitySnapshotStreamer {
             throw new IllegalArgumentException("orderColumns must not contain duplicates");
         if (!columnSet.containsAll(orderColumns))
             throw new IllegalArgumentException("orderColumns must be a subset of columns");
-        Set<String> canonical = new HashSet<>(entity.canonicalColumns());
-        if (!canonical.containsAll(columns))
-            throw new IllegalArgumentException("columns must be a subset of entity.canonicalColumns()");
+        Set<String> viewColumns = new HashSet<>(entity.viewColumns());
+        if (!viewColumns.containsAll(columns))
+            throw new IllegalArgumentException("columns must be a subset of entity.viewColumns()");
         for (ExportManifest.Filter f : filter)
-            if (!canonical.contains(f.column()))
-                throw new IllegalArgumentException("filter columns must be a subset of entity.canonicalColumns()");
+            if (!viewColumns.contains(f.column()))
+                throw new IllegalArgumentException("filter columns must be a subset of entity.viewColumns()");
     }
 
     /**
@@ -88,15 +91,76 @@ public class EntitySnapshotStreamer {
         List<String> columns = shape.columns();
         validate(columns, orderColumns, shape.filter(), entity);
         Map<String, ColumnKind> typed = EntityViewCompiler.viewColumnKinds(c, entity.name());
-        String sql = snapshotSql(EntityViewCompiler.viewName(entity.name()), columns, orderColumns, List.of(),
+        List<String> read = metricsRead(entity, shape);
+        List<String> carried = new ArrayList<>();
+        for (String metric : read) carried.addAll(EntityManifest.MetricJoin.resultColumns(metric));
+        String sql = snapshotSql(EntityViewCompiler.viewName(entity.name()), columns, carried, orderColumns, List.of(),
             shape.filter(), typed);
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < shape.filter().size(); i++)
                 ps.setArray(i + 1, c.createArrayOf("text", shape.filter().get(i).values().toArray()));
             ps.setFetchSize(FETCH_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
-                return writeCsv(shape.headers(), formatted(rs, columns.size(), shape.formatters()), format, sink);
+                ResultsRead results = new ResultsRead(read, columns.size());
+                Iterator<String[]> rows = new FormattingIterator(new ResultSetRowIterator(rs, columns.size(),
+                    read.isEmpty() ? row -> {} : results::of), shape.formatters());
+                SnapshotStats stats = writeCsv(shape.headers(), rows, format, sink);
+                return new SnapshotStats(stats.rowCount(), stats.byteCount(), stats.sha256Hex(), results.all());
             }
+        }
+    }
+
+    /**
+     * A joined metric the snapshot reads that has no result for {@code tenant} yet (#2288), on the snapshot's connection:
+     * its columns would be empty in the file and nothing would say why. The run asks before it writes.
+     */
+    public static Optional<String> metricWithNoResult(Connection c, long tenant, List<String> metricsRead) {
+        return metricsRead.stream().filter(m -> MetricReader.joinedInSnapshot(c, tenant, m).computing()).findFirst();
+    }
+
+    /**
+     * The joined metrics a snapshot reads (#2288): each whose columns it writes or filters on. Its rows carry the result
+     * they were read from, read in the same statement: what the run records, so a file written from a metric's values
+     * says which result it wrote.
+     */
+    public static List<String> metricsRead(EntityManifest entity, SnapshotShape shape) {
+        Set<String> touched = new HashSet<>(shape.columns());
+        for (ExportManifest.Filter f : shape.filter()) touched.add(f.column());
+        return entity.metricJoins().stream().filter(j -> j.map().values().stream().anyMatch(touched::contains))
+            .map(EntityManifest.MetricJoin::metric).toList();
+    }
+
+    /**
+     * The results a snapshot's rows were read from, per metric read: a row's three result columns after its written
+     * ones. The view joins one current result per metric, so one statement reads one: the first row says it.
+     */
+    private static final class ResultsRead {
+        private final List<String> metrics;
+        private final int width;
+        private List<MetricRead> all;
+
+        ResultsRead(List<String> metrics, int width) {
+            this.metrics = metrics;
+            this.width = width;
+        }
+
+        void of(ResultSet rs) {
+            if (all != null) return;
+            all = new ArrayList<>();
+            try {
+                for (int k = 0; k < metrics.size(); k++) {
+                    int at = width + 3 * k + 1;
+                    long generation = rs.getLong(at);
+                    if (!rs.wasNull())
+                        all.add(new MetricRead(metrics.get(k), generation, rs.getInt(at + 1), Jdbc.instant(rs, at + 2)));
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException(Jdbc.failureText("EntitySnapshotStreamer.metricsRead", e), e);
+            }
+        }
+
+        List<MetricRead> all() {
+            return all == null ? List.of() : List.copyOf(all);
         }
     }
 
@@ -107,13 +171,15 @@ public class EntitySnapshotStreamer {
      * (#1338) orders by its value, a collation being text's alone — PostgreSQL refuses one on a number. See the design doc's "Column projection & the
      * deterministic ORDER BY" section for why a single term per column is correct here.
      */
-    static String snapshotSql(String relation, List<String> columns, List<String> orderColumns, List<String> tiebreak,
-                              List<ExportManifest.Filter> filter, Map<String, ColumnKind> typed) {
+    static String snapshotSql(String relation, List<String> columns, List<String> carried, List<String> orderColumns,
+                              List<String> tiebreak, List<ExportManifest.Filter> filter, Map<String, ColumnKind> typed) {
         StringBuilder sql = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
             if (i > 0) sql.append(", ");
             sql.append(quoteIdent(columns.get(i)));
         }
+        // read beside the written columns, never written: what the rows were read from (#2288)
+        for (String c : carried) sql.append(", ").append(quoteIdent(c));
         sql.append(" FROM ").append(relation);
 
         // spec.filter (#1090): one bound text[] per entry, AND-ed; an equals is a one-value list.
@@ -153,7 +219,7 @@ public class EntitySnapshotStreamer {
      */
     /** The rows of {@code rs}, {@code width} columns each, as the file shows them: each through its formatter. */
     static Iterator<String[]> formatted(ResultSet rs, int width, List<ColumnFormatter> formatters) {
-        return new FormattingIterator(new ResultSetRowIterator(rs, width), formatters);
+        return new FormattingIterator(new ResultSetRowIterator(rs, width, row -> {}), formatters);
     }
 
     static SnapshotStats writeCsv(List<String> header, Iterator<String[]> rows, ExportManifest.Format format,
@@ -239,11 +305,14 @@ public class EntitySnapshotStreamer {
     private static final class ResultSetRowIterator implements Iterator<String[]> {
         private final ResultSet rs;
         private final int columnCount;
+        private final Consumer<ResultSet> beside;
         private Boolean hasNextCache;
 
-        ResultSetRowIterator(ResultSet rs, int columnCount) {
+        /** {@code beside} reads what the row carries beyond its written columns, once per row. */
+        ResultSetRowIterator(ResultSet rs, int columnCount, Consumer<ResultSet> beside) {
             this.rs = rs;
             this.columnCount = columnCount;
+            this.beside = beside;
         }
 
         @Override
@@ -265,6 +334,7 @@ public class EntitySnapshotStreamer {
             try {
                 String[] row = new String[columnCount];
                 for (int i = 0; i < columnCount; i++) row[i] = rs.getString(i + 1);
+                beside.accept(rs);
                 return row;
             } catch (SQLException e) {
                 throw new RuntimeException(Jdbc.failureText("EntitySnapshotStreamer.next", e), e);

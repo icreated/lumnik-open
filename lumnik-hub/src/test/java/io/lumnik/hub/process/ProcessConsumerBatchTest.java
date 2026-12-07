@@ -80,7 +80,7 @@ class ProcessConsumerBatchTest {
         ProcessConsumer listening = new ProcessConsumer();
         listening.store = new ProcessManifestStore() {
             @Override public List<StoredProcess> findEnabledFor(long tenantId, String table) {
-                return List.of(new StoredProcess("p", null, table, List.of(), "decision.p", "m", List.of(), null, true, null));
+                return List.of(new StoredProcess("p", null, table, List.of(), "decision.p", "m", List.of(), null, true, null, 0));
             }
         };
         listening.tables = new DynamicTableRegistry() {

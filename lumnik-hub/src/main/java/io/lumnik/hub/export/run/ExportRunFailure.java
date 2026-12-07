@@ -21,6 +21,22 @@ public final class ExportRunFailure extends RuntimeException implements Authored
     this.code = code;
   }
 
+  /**
+   * #2288: a metric the Export's Entity joins has no result for the tenant yet — its columns would be empty, said by
+   * nothing. A wait, not the document's failure: its cause ({@link JoinedMetricNotComputed}) pauses an entry queue.
+   */
+  public static ExportRunFailure joinedMetricNotComputed(String metric) {
+    return new ExportRunFailure(ExportFailureCode.GENERATION, "metric " + metric + " has no result yet: the columns "
+        + "joined from it would be empty — run the export again once it is computed", new JoinedMetricNotComputed());
+  }
+
+  /** The cause of {@link #joinedMetricNotComputed}: what {@link QueueReaction} reads as a wait. */
+  public static final class JoinedMetricNotComputed extends RuntimeException {
+    JoinedMetricNotComputed() {
+      super(null, null, false, false);
+    }
+  }
+
   public ExportFailureCode code() {
     return code;
   }

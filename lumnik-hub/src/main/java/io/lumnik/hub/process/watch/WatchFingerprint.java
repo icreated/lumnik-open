@@ -10,7 +10,6 @@ import io.lumnik.hub.metric.MetricColumns.Kind;
 import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.view.ViewFilter;
 
-import java.math.BigDecimal;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.SequencedMap;
@@ -64,7 +63,7 @@ public record WatchFingerprint(JsonNode json) {
             if (c.definition() != null) column.put("definition", c.definition());
             if (!c.labels().isEmpty()) c.labels().forEach(column.putArray("labels")::add);
         });
-        when.stream().map(f -> written(f, closure.get(f.column()).kind())).sorted()
+        when.stream().map(f -> ConditionText.written(f, closure.get(f.column()).kind() == Kind.NUMBER)).sorted()
             .forEach(doc.putArray("condition")::add);
         return new WatchFingerprint(doc);
     }
@@ -116,17 +115,5 @@ public record WatchFingerprint(JsonNode json) {
     private JsonNode part(String name) {
         JsonNode n = json.get(name);
         return n == null ? JSON.createArrayNode() : n;
-    }
-
-    /**
-     * A filter as written: {@code column op value}, a column operand as {@code {name}}. A plain decimal the evaluator
-     * compares by value (an ordering, or {@code =} on a number column) is written by its value, so {@code 15.0} is
-     * {@code 15}; on a text column {@code =} compares text, and {@code 01} stays {@code 01}.
-     */
-    private static String written(ViewFilter f, Kind kind) {
-        String operand = f.operandColumn() != null ? "{" + f.operandColumn() + "}" : f.value();
-        if (f.operandColumn() == null && ViewFilter.isNumeric(f.value()) && (f.ordering() || kind == Kind.NUMBER))
-            operand = new BigDecimal(f.value().strip()).stripTrailingZeros().toPlainString();
-        return f.column() + " " + f.op() + " " + operand;
     }
 }

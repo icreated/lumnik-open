@@ -13,8 +13,10 @@ import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
 import io.lumnik.hub.process.MetricProcessFit.Unfit;
@@ -40,6 +42,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,6 +70,7 @@ public class ProcessApplyResource {
     @Inject DynamicTableRegistry tables;
     @Inject MetricProcessFit fit;
     @Inject MetricWatchEvaluator evaluator;
+    @Inject RowBaseline baseline;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     /** {@code event_outbox.source} is VARCHAR(120) and holds {@code process:<name>}. */
@@ -85,7 +90,8 @@ public class ProcessApplyResource {
     /**
      * One Process as listed. A Process on a metric carries the metric it watches, its watch's {@code state}
      * ({@code unknown}, {@code observing}, {@code suspended}) and, suspended, the {@code reason}; one on rows carries its
-     * table and none of the three.
+     * table, its watch's {@code state} ({@code baselining}, {@code observing}, #2287) and, when its baseline failed,
+     * the {@code reason}.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ProcessInfo(String name, String table, String metric, String emit, boolean enabled, String state,
@@ -138,9 +144,9 @@ public class ProcessApplyResource {
         if (card.isEmpty()) {
             return ApiErrors.notFound("no schema for scope '" + m.scope() + "' — run discovery first");
         }
-        SchemaCard.Table table = card.get().tables().stream()
+        SchemaCard.Table onCard = card.get().tables().stream()
                 .filter(t -> t.name().equals(m.onTable())).findFirst().orElse(null);
-        if (table == null) {
+        if (onCard == null) {
             return ApiErrors.badRequest(
                 "spec.on.table '" + m.onTable() + "' is not in the '" + m.scope() + "' scope");
         }
@@ -149,6 +155,7 @@ public class ProcessApplyResource {
             return ApiErrors.badRequest(cannotFire);
         }
         EntityManifest entity = matchIndexes.storedEntity(tenant, m.onTable()).orElse(null);
+        SchemaCard.Table table = withMetricColumns(onCard, entity);
         List<Spec> wantedIndexes = entity == null ? List.of() : matchIndexes.wanted(entity);
         Optional<String> unindexable = matchIndexes.refusal(wantedIndexes)
             .or(() -> matchIndexes.reverseRefusal(entity == null ? List.of() : matchIndexes.reverse(entity)));
@@ -159,21 +166,86 @@ public class ProcessApplyResource {
             ProcessConditionResolver.validateFields(m.emitFields(), table);
             ProcessConditionResolver.validateKey(m.emitKey(), table);
         });
+        // what the baseline is taken under (#2287): the table and the condition, by the real kind of each column
+        String fingerprint = RowWatchFingerprint.of(m.onTable(), ProcessConditionResolver.resolve(m.when(), table), table);
 
-        // granted().orElse(null) — empty Optional means unscoped, i.e. every scope. The write's own
-        // answer goes straight into the void guard, so it cannot be had and dropped.
-        ApplyScopeBoundary.refuseUnlessApplied(
-            store.upsert(tenant, m, body, ScopeGrants.granted().orElse(null)));
-        // a Process that watched a metric and now reads rows keeps no watch: back on a metric, it starts afresh (#2212)
-        Jdbc.transaction(adminDs, "ProcessApplyResource.dropWatch", c -> {
-            ProcessWatchStore.drop(c, tenant, store.idOf(c, tenant, m.name()));
+        // what the apply warns of, read before its transaction: it depends on nothing the transaction writes, and the
+        // transaction holds the watch that every live evaluation of this Process waits for
+        boolean keyless = entity == null && Jdbc.transaction(adminDs, "ProcessApplyResource.rowIdentity", c -> {
+            return RowIdentity.of(c, tenant, m.onTable(), false) == RowIdentity.ROW_VERSION;
         });
+        // In one transaction (#2287): the scope-guarded write, the metric watch dropped (a Process that watched a metric
+        // and now reads rows starts afresh, #2212), and the row watch — kept by an apply that changes nothing it is
+        // taken under, a new silent baseline otherwise. granted().orElse(null): an empty Optional means unscoped.
+        OnRows applied = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnRows", c -> {
+            if (entity != null) refuseAnEntityWrittenMeanwhile(c, tenant, entity);
+            ApplyScopeBoundary.refuseUnlessApplied(store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+            UUID id = store.idOf(c, tenant, m.name());
+            ProcessWatchStore.drop(c, tenant, id);
+            Optional<RowWatchStore.Watch> w = RowWatchStore.lock(c, tenant, id);
+            boolean reset = w.isEmpty() || !fingerprint.equals(w.get().fingerprint());
+            if (reset) RowWatchStore.reset(c, tenant, id, fingerprint, w.isEmpty() ? APPLIED : RULE_CHANGED);
+            return new OnRows(id, reset);
+        });
+        if (applied.reset()) baselineNow(applied.id(), m.name());
         // The store writes raw JDBC, so nothing else records the apply (#1234).
         audit.record("Process", m.name(), "APPLY", Map.of(
             "scope", m.scope(), "table", m.onTable(), "manifest_sha256", AuditRecorder.sha256(body)));
-        List<String> warnings = entity == null ? List.of() : matchIndexes.pendingAndBuild(entity, wantedIndexes);
+        List<String> warnings = new ArrayList<>();
+        if (keyless) warnings.add(RowIdentity.NO_KEY_WARNING);
+        if (entity != null) warnings.addAll(matchIndexes.pendingAndBuild(entity, wantedIndexes));
         return Response.ok(new ApplyResult(m.name(), m.onTable(), null, m.emitType(), warnings)).build();
     }
+
+    /**
+     * The card's table and the columns its Entity joins from metrics (#2288): a process reads them, as the Entity's view
+     * returns them. A card built from now on lists them already; one built before, or a joined metric this tenant reads
+     * no definition of, leaves them off — they are added here, typed as the view gives them, as the card types them.
+     */
+    private SchemaCard.Table withMetricColumns(SchemaCard.Table table, EntityManifest entity) {
+        if (entity == null || entity.metricJoins().isEmpty()) return table;
+        Map<String, String> types = Jdbc.transaction(adminDs, "ProcessApplyResource.viewTypes", c -> {
+            return EntityViewCompiler.viewColumnTypes(c, entity.name());
+        });
+        List<SchemaCard.Column> columns = new ArrayList<>(table.columns());
+        for (String column : entity.metricColumns())
+            if (columns.stream().noneMatch(c -> c.name().equals(column)))
+                columns.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column));
+        return new SchemaCard.Table(table.name(), table.label(), columns, table.description(), table.points(),
+            table.oneRow(), table.measures(), table.distributions(), table.across(), table.joined());
+    }
+
+    /**
+     * The Entity's definition held shared until this write commits, then read again (#2288): an Entity apply holds it
+     * exclusive until its commit, so a Process is never written over an Entity other than the one it was validated
+     * against — its columns, its indexes, the joins its fan-out follows. A 409: applying again validates the new one.
+     */
+    private static void refuseAnEntityWrittenMeanwhile(Connection c, long tenant, EntityManifest read) {
+        String name = read.name().toLowerCase(Locale.ROOT);
+        EntityDefinitionLock.shared(c, name);
+        if (!MetricJoiners.storedEntity(c, tenant, name).equals(Optional.of(read)))
+            throw new WebApplicationException(ApiErrors.conflict("Entity " + read.name()
+                + " was applied while this process was: apply the process again"));
+    }
+
+    /** A row Process applied: its id, and whether its baseline starts again. */
+    private record OnRows(UUID id, boolean reset) {}
+
+    /**
+     * A baseline the door has just started, taken before it answers when the table is small (#2287 review): a run
+     * right after the apply is then evaluated, not absorbed into the starting point. Never the door's failure.
+     */
+    private void baselineNow(UUID process, String name) {
+        try {
+            baseline.takeNow(process);
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "the baseline of process '%s' could not be taken at its door — the worker takes it", name);
+        }
+    }
+
+    /** What a row Process's baseline says caused it (#2287). */
+    private static final String APPLIED = "the process was applied";
+    private static final String RULE_CHANGED = "the process's table or condition changed";
 
     /**
      * A Process on a metric (#2212, spec §6, §8). In one transaction: the fit (an unfit Process is refused and nothing
@@ -191,6 +263,7 @@ public class ProcessApplyResource {
                 ApplyScopeBoundary.refuseUnlessApplied(
                     store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
                 UUID id = store.idOf(c, tenant, m.name());
+                RowWatchStore.drop(c, tenant, id);   // on a metric, a Process reads no rows (#2287)
                 yield evaluator.reset(c, tenant, new Watching(id, p), fits, null) ? id : null;
             }
         });
@@ -228,6 +301,23 @@ public class ProcessApplyResource {
             return process;
         });
         if (id != null) recheck(tenant, id, name);
+    }
+
+    /**
+     * Enables a Process on rows (#2287): the changes made while it was off were never seen, so it starts again from a
+     * new silent baseline under the fingerprint it had. One already enabled is left as it is.
+     */
+    private void enableOnRows(long tenant, String name) {
+        UUID reset = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnRows", c -> {
+            UUID process = store.idOf(c, tenant, name);
+            Watching w = store.findWatching(c, tenant, process).orElseThrow();
+            if (w.process().enabled()) return null;
+            store.setEnabled(c, tenant, name, true);
+            Optional<RowWatchStore.Watch> watch = RowWatchStore.lock(c, tenant, process);
+            RowWatchStore.reset(c, tenant, process, watch.map(RowWatchStore.Watch::fingerprint).orElse(null), ENABLED_AGAIN);
+            return process;
+        });
+        if (reset != null) baselineNow(reset, name);
     }
 
     /** What a baseline taken at an enable says caused it. */
@@ -353,7 +443,8 @@ public class ProcessApplyResource {
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
         if (body.enabled() && store.onMetric(tenant, name)) enableOnMetric(tenant, name);
-        else store.setEnabled(tenant, name, body.enabled());
+        else if (body.enabled()) enableOnRows(tenant, name);
+        else store.setEnabled(tenant, name, false);
         // Turning a process off silences what it sends: who did it is recorded (#1234).
         audit.record("Process", name, "UPDATE", Map.of("scope", scope.get(), "enabled", body.enabled()));
         return Response.ok(new EnabledResult(name, body.enabled())).build();
@@ -382,8 +473,12 @@ public class ProcessApplyResource {
             : Jdbc.transaction(adminDs, "ProcessApplyResource.list", c -> {
                 return ProcessWatchStore.states(c, tenant);
             });
+        // a row Process's phase (#2287): baselining, then observing
+        Map<UUID, RowWatchStore.Phased> phases = processes.stream().noneMatch(w -> w.process().onMetric() == null) ? Map.of()
+            : store.rowPhases(tenant);
         List<ProcessInfo> out = processes.stream()
-                .map(w -> info(w.process(), w.process().onMetric() == null ? null : watches.get(w.id())))
+                .map(w -> w.process().onMetric() == null ? info(w.process(), phases.get(w.id()))
+                    : info(w.process(), watches.get(w.id())))
                 .toList();
         return Response.ok(out).build();
     }
@@ -392,5 +487,11 @@ public class ProcessApplyResource {
         if (w == null) return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(), null, null);
         return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(),
             w.state().name().toLowerCase(Locale.ROOT), w.reason());
+    }
+
+    /** A row Process (#2287): its phase, baselining or observing, and why its baseline failed if it did. */
+    private static ProcessInfo info(StoredProcess p, RowWatchStore.Phased phased) {
+        return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(),
+            phased == null ? null : phased.phase().name().toLowerCase(Locale.ROOT), phased == null ? null : phased.reason());
     }
 }

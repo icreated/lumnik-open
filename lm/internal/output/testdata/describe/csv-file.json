@@ -291,7 +291,7 @@
     "type" : "NESTED",
     "importance" : "MEDIUM",
     "required" : false,
-    "doc" : "Full refresh of one local file: the removal guard",
+    "doc" : "Full refresh of one file (one local file, or one sftp file declared a snapshot): the removal guard",
     "nested" : {
       "fields" : [ {
         "name" : "max_removed",
@@ -299,6 +299,45 @@
         "importance" : "MEDIUM",
         "required" : false,
         "doc" : "Largest share of the table one run may remove: a percentage (30% by default), or off"
+      }, {
+        "name" : "snapshot",
+        "type" : "BOOLEAN",
+        "importance" : "MEDIUM",
+        "required" : false,
+        "doc" : "The one sftp file is the source's whole state: a run removes the rows it no longer holds"
+      } ]
+    }
+  }, {
+    "name" : "expects",
+    "type" : "NESTED",
+    "importance" : "MEDIUM",
+    "required" : false,
+    "doc" : "When a delivery is expected: a missing file opens one decision (decision.freshness.<connector>)",
+    "nested" : {
+      "fields" : [ {
+        "name" : "every",
+        "type" : "STRING",
+        "importance" : "HIGH",
+        "required" : true,
+        "doc" : "How often a file is expected: day"
+      }, {
+        "name" : "by",
+        "type" : "STRING",
+        "importance" : "HIGH",
+        "required" : true,
+        "doc" : "The deadline, HH:MM in zone: a file written at or before it is on time"
+      }, {
+        "name" : "zone",
+        "type" : "STRING",
+        "importance" : "MEDIUM",
+        "required" : false,
+        "doc" : "IANA time zone of by (UTC by default)"
+      }, {
+        "name" : "on",
+        "type" : "LIST",
+        "importance" : "MEDIUM",
+        "required" : false,
+        "doc" : "The days a file is expected, among mon..sun (every day by default)"
       } ]
     }
   }, {

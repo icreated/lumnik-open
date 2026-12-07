@@ -33,7 +33,8 @@ class RunIdColumnInventoryTest {
       "EntityResolutionPass", "reads it: the incremental selection",
       "EntityViewCompiler", "reads it: an entity view keeps each key's newest run (#1185); writes no table",
       "DynamicTableRegistry", "reads it: a connector delete removes its own rows from a shared table (#1186); writes no table",
-      "UnseenRowSweeper", "reads it: a full refresh counts the rows held before the run (#1195); writes no table",
+      "RefreshStage", "a full refresh stages per run, counts the run's rows (#1195) and publishes them under the run "
+          + "(#2268); DynamicTableWriter.write recorded the table for every staged chunk",
       "SourceKeyIndex", "reads it: a key one run read twice is not a key (#1196); stamps it on no row");
 
   /** The column itself — not {@code active_run_id}, {@code last_rebuild_run_id} or any other {@code *_run_id}. */

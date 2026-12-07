@@ -19,6 +19,7 @@ import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.FilterSql;
+import io.lumnik.hub.view.ViewFilter;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -168,17 +169,20 @@ public final class MetricCompiler {
      * What a build runs, its two parameters the generation's id and its tenant: one point per row of the compute view,
      * its dimensions and grain as their text, each value column ({@link #valueColumns}) as the JSON of its own value (a
      * number keeps every digit, a {@code real} its shortest exact form, a class label is a string), a null staying a
-     * JSON null.
+     * JSON null; and the key an Entity joining it looks the point up by ({@link PointKey}, #2288), from its {@code by}
+     * columns as the compute view types them ({@code types}).
      */
-    public static String pointsInsert(Validated v) {
+    public static String pointsInsert(Validated v, Map<String, String> types) {
         MetricManifest m = v.m();
+        String joinKey = m.by().isEmpty() ? "NULL" : PointKey.digest(m.by().stream()
+            .map(key -> PointKey.canonical(quoteIdent(key), typeOf(types, key))).toList());
         String groupKey = String.join(", ", groupKeys(m).stream()
             .map(key -> quoteLiteral(key) + ", " + quoteIdent(key) + "::text").toList());
         String values = String.join(", ", valueColumns(v).stream()
             .map(value -> quoteLiteral(value) + ", to_jsonb(" + quoteIdent(value) + ")").toList());
-        return "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) SELECT ?, ?, "
-            + "jsonb_build_object(" + groupKey + "), jsonb_build_object(" + values + "), " + DISPUTED
-            + " FROM " + computeViewName(m.name());
+        return "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed, join_key) "
+            + "SELECT ?, ?, jsonb_build_object(" + groupKey + "), jsonb_build_object(" + values + "), " + DISPUTED + ", "
+            + joinKey + " FROM " + computeViewName(m.name());
     }
 
     /**
@@ -220,6 +224,7 @@ public final class MetricCompiler {
             cited.put("unit", v.unitByMeasure().get(name));
             cited.put("expression", definition(measure));
             cited.put("definition", measureDefinition(v, measure));
+            if (measure instanceof Measure.Formula f) cited.put("reads", reads(f));
             measures.add(cited);
         });
         Map<String, Object> citation = new LinkedHashMap<>();
@@ -231,6 +236,12 @@ public final class MetricCompiler {
         if (m.across().declared()) citation.put("across", acrossCitation(v));
         if (m.overTime().declared()) citation.put("overTime", overTimeCitation(v));
         return citation;
+    }
+
+    /** The measures a formula names, in its order, each once (#2303): what a decision unfolds it with. */
+    private static List<String> reads(Measure.Formula f) {
+        return MetricValidator.leaves(f.expr()).stream().filter(MeasureRef.class::isInstance)
+            .map(leaf -> ((MeasureRef) leaf).name()).distinct().toList();
     }
 
     /** A grain or a period as a citation states it: its unit, its column, the entity's zone. */
@@ -352,15 +363,30 @@ public final class MetricCompiler {
             case Measure.CountDistinct c -> "count_distinct(" + c.column() + ")";
             case Measure.Aggregate a -> a.fn() + "(" + written(a.expr()) + ")";
             case Measure.Formula f -> "formula(" + written(f.expr()) + ")";
+            case Measure.Filtered f -> definition(f.measure()) + " filter (" + written(f.where()) + ")";
         };
+    }
+
+    /** Filters as written, joined by {@code and}, each value as {@link #writtenValue} writes it. */
+    private static String written(List<ViewFilter> filters) {
+        return String.join(" and ", filters.stream().map(f -> f.column() + f.op() + writtenValue(f.value())).toList());
+    }
+
+    /**
+     * A filter's value in a definition: bare, unless it holds what separates filters there — a closing bracket, a comma,
+     * {@code " and "} — or a quote; then in quotes, a quote doubled. So two different metrics never read the same
+     * definition, which a watch compares (#2211): {@code filter (a=1) where b=2)} is not {@code filter (a='1) where b=2)')}.
+     */
+    private static String writtenValue(String value) {
+        boolean bare = value.indexOf(')') < 0 && value.indexOf(',') < 0 && value.indexOf('\'') < 0
+            && !value.contains(" and ");
+        return bare ? value : "'" + value.replace("'", "''") + "'";
     }
 
     /** The rows a measure is taken over: {@code where} as written, the dimensions, the grain in its zone. */
     private static String over(MetricManifest m, EntityColumns e) {
         StringBuilder sb = new StringBuilder();
-        if (!m.where().isEmpty())
-            sb.append(" where ").append(String.join(" and ",
-                m.where().stream().map(f -> f.column() + f.op() + f.value()).toList()));
+        if (!m.where().isEmpty()) sb.append(" where ").append(written(m.where()));
         if (!m.by().isEmpty()) sb.append(", by ").append(String.join(", ", m.by()));
         if (m.grain() != null)
             sb.append(", by ").append(m.grain().unit()).append(" of ").append(m.grain().column())
@@ -395,9 +421,13 @@ public final class MetricCompiler {
             grainSql = expression + " AS " + quoteIdent(m.grain().unit());
             groupBy.add(expression);
         }
-        List<String> whereSql = m.where().stream().map(f -> FilterSql.inlined(f, e.pgTypes().get(f.column()))).toList();
-        return new MetricSelect(dimensions, grainSql, measureSql(m), disputedSql(m, e), EntityViewCompiler.viewName(m.entity()),
-            whereSql, groupBy);
+        return new MetricSelect(dimensions, grainSql, measureSql(m, e), disputedSql(m, e), EntityViewCompiler.viewName(m.entity()),
+            inlined(m.where(), e), groupBy);
+    }
+
+    /** Filters as SQL, each typed by its entity column: the metric's {@code where} and a measure's own. */
+    private static List<String> inlined(List<ViewFilter> filters, EntityColumns e) {
+        return filters.stream().map(f -> FilterSql.inlined(f, e.pgTypes().get(f.column()))).toList();
     }
 
     /**
@@ -606,24 +636,22 @@ public final class MetricCompiler {
     }
 
     /** Each measure's SQL; a formula is expanded inline from the SQL of the measures it names, never by alias. */
-    private static LinkedHashMap<String, String> measureSql(MetricManifest m) {
+    private static LinkedHashMap<String, String> measureSql(MetricManifest m, EntityColumns e) {
         Map<String, String> done = new HashMap<>();
         LinkedHashMap<String, String> out = new LinkedHashMap<>();
-        for (String name : m.measures().keySet()) out.put(name, measureSql(m, name, done));
+        for (String name : m.measures().keySet()) out.put(name, measureSql(m, e, name, done));
         return out;
     }
 
-    private static String measureSql(MetricManifest m, String name, Map<String, String> done) {
+    private static String measureSql(MetricManifest m, EntityColumns e, String name, Map<String, String> done) {
         String known = done.get(name);
         if (known != null) return known;
         String sql = switch (m.measures().get(name)) {
-            case Measure.CountRows c -> "count(*)";
-            case Measure.CountColumn c -> "count(" + quoteIdent(c.column()) + ")";
-            case Measure.CountDistinct c -> "count(DISTINCT " + quoteIdent(c.column()) + ")";
-            case Measure.Aggregate a -> a.fn() + "(" + sql(a.expr()) + ")";
             case Measure.Formula f -> sql(f.expr(), ref ->
                 m.measures().get(ref) instanceof Measure.Formula
-                    ? "(" + measureSql(m, ref, done) + ")" : measureSql(m, ref, done));
+                    ? "(" + measureSql(m, e, ref, done) + ")" : measureSql(m, e, ref, done));
+            case Measure.Filtered f -> filteredSql(f, e);
+            case Measure.Plain p -> aggregateSql(p);
         };
         if (sql.length() > MAX_SQL)
             throw new IllegalArgumentException("spec.measures." + name
@@ -632,20 +660,33 @@ public final class MetricCompiler {
         return sql;
     }
 
+    /**
+     * A measure over the group's rows that pass its own filters (#2299), {@code spec.where}'s SQL. Over no such row a
+     * count is 0 and so is a sum, written: PostgreSQL's sum over nothing is null; a sum of matched empty values stays
+     * null; an average, a min or a max over nothing stays null.
+     */
+    private static String filteredSql(Measure.Filtered f, EntityColumns e) {
+        String filter = " FILTER (WHERE " + String.join(" AND ", inlined(f.where(), e)) + ")";
+        String aggregate = aggregateSql(f.measure()) + filter;
+        return f.measure() instanceof Measure.Aggregate a && a.fn().equals("sum")
+            ? "CASE WHEN count(*)" + filter + " = 0 THEN 0 ELSE " + aggregate + " END"
+            : aggregate;
+    }
+
+    /** A count or an aggregate over the group's rows. */
+    private static String aggregateSql(Measure.Plain measure) {
+        return switch (measure) {
+            case Measure.CountRows c -> "count(*)";
+            case Measure.CountColumn c -> "count(" + quoteIdent(c.column()) + ")";
+            case Measure.CountDistinct c -> "count(DISTINCT " + quoteIdent(c.column()) + ")";
+            case Measure.Aggregate a -> a.fn() + "(" + sql(a.expr()) + ")";
+        };
+    }
+
     /** Rows whose {@code _conflicts} names a column the metric reads (measured, filtered or grouped) and that is not a match key. */
     private static String disputedSql(MetricManifest m, EntityColumns e) {
         Set<String> read = new LinkedHashSet<>();
-        m.measures().values().forEach(measure -> {
-            switch (measure) {
-                case Measure.CountRows c -> { }
-                case Measure.CountColumn c -> read.add(c.column());
-                case Measure.CountDistinct c -> read.add(c.column());
-                case Measure.Aggregate a -> MetricValidator.leaves(a.expr()).forEach(leaf -> {
-                    if (leaf instanceof Column c) read.add(c.name());
-                });
-                case Measure.Formula f -> { }
-            }
-        });
+        m.measures().values().forEach(measure -> readColumns(measure, read));
         m.where().forEach(f -> read.add(f.column()));
         read.addAll(m.by());
         if (m.grain() != null) read.add(m.grain().column());
@@ -653,6 +694,23 @@ public final class MetricCompiler {
         if (read.isEmpty()) return "0::bigint AS " + DISPUTED;
         return "count(*) FILTER (WHERE " + quoteIdent("_conflicts") + " ?| ARRAY["
             + String.join(", ", read.stream().map(SqlIdentifiers::quoteLiteral).toList()) + "]) AS " + DISPUTED;
+    }
+
+    /** The entity columns a measure reads; a formula reads measures, which are read on their own. */
+    private static void readColumns(Measure measure, Set<String> read) {
+        switch (measure) {
+            case Measure.CountRows c -> { }
+            case Measure.CountColumn c -> read.add(c.column());
+            case Measure.CountDistinct c -> read.add(c.column());
+            case Measure.Aggregate a -> MetricValidator.leaves(a.expr()).forEach(leaf -> {
+                if (leaf instanceof Column c) read.add(c.name());
+            });
+            case Measure.Formula f -> { }
+            case Measure.Filtered f -> {
+                readColumns(f.measure(), read);
+                f.where().forEach(w -> read.add(w.column()));
+            }
+        }
     }
 
     /** One expression, rendered. Formulas are expanded before this, so a {@link MeasureRef} here is a bug. */

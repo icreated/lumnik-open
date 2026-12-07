@@ -12,6 +12,7 @@ import io.lumnik.hub.api.connector.handler.ApplyUpsert;
 import io.lumnik.hub.api.connector.handler.ConnectorApplyHandler;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -41,6 +42,7 @@ public class ConnectorApplyResource {
     @Inject ConnectorRepository connectors;
     @Inject SchemaCardRefresher cardRefresher;
     @Inject AuditRecorder audit;
+    @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
 
     @POST
     @Path("/apply")
@@ -88,6 +90,7 @@ public class ConnectorApplyResource {
         }
 
         ApplyResult result = handler.apply(doc, tenant);
+        deliveries.reconcileAfterCommit(tenant, result.connectorId());
         // A re-apply that moves the connector moves its tables between cards once committed (#1194).
         storedScopes.ifPresent(before -> cardRefresher.afterRetag(tenant, before, ApplyUpsert.scopes(doc.path(METADATA))));
         audit.recordAfterCommit("Connector", result.connectorId().toString(), "APPLY", Map.of(

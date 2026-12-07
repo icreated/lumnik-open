@@ -75,6 +75,21 @@ func TestInboxGetCmd(t *testing.T) {
 	assert.Contains(t, runRoot(t, "-o", "yaml", "inbox", "get", "16"), `value: 5090.00`)
 }
 
+// #2269: the detail rounds a share for reading; -o json and -o yaml keep the hub's digits.
+func TestInboxGetCmd_aShareForReading(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":10,"occurredAt":"2026-12-03T07:47:00Z","process":"p","message":"m","entityKey":"k",` +
+			`"evidence":{},"reading":{"match":"all","endsWhen":"any","conditions":[{"column":"part",` +
+			`"operator":">=","value":27.8695857458810666,"unit":"%","definition":null,"operand":{"kind":"numeric","value":"25"},"endOperator":"<"}]}}`))
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	out := runRoot(t, "inbox", "get", "10")
+	assert.Contains(t, out, "WHY        part >= 25: 27.87 %\n")
+	assert.Contains(t, runRoot(t, "-o", "json", "inbox", "get", "10"), `"value": 27.8695857458810666`)
+	assert.Contains(t, runRoot(t, "-o", "yaml", "inbox", "get", "10"), `value: 27.8695857458810666`)
+}
+
 func TestInboxGetCmd_aNumericID(t *testing.T) {
 	cmd := newInboxCmd()
 	var out bytes.Buffer

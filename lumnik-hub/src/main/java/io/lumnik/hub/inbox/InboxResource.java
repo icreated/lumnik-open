@@ -37,6 +37,7 @@ import org.jboss.logging.Logger;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,7 +64,8 @@ public class InboxResource {
     @DataSource("admin")
     AgroalDataSource adminDs;
 
-    /** {@code evidence} is what a decision opened by a metric cites (#2213); absent for any other. */
+    /** {@code evidence} is what a decision cites: a metric's (#2213), a missed delivery's (#2274), a Workflow's
+     *  (#2283); absent for any other. */
     public record InboxEntry(long id, String occurredAt, String type, String process, String message,
                              String entity, String entityKey, boolean acked,
                              @JsonInclude(JsonInclude.Include.NON_NULL) @JsonRawValue String evidence) {}
@@ -81,21 +83,40 @@ public class InboxResource {
      * the inbox of a bound caller, or of an app, is the decisions of the sources in its scopes —
      * resolved once per request, then one array test per decision walked. A decision whose manifest
      * is gone is no source's any more: only an unbound user outside an app sees it.
+     *
+     * <p>A connector's decision ({@code connector:<name>}, #2274) is its tags', by {@code ConnectorScope}'s rule —
+     * {@link ScopeGrants#allowsAll}, asked here, not restated in SQL: a bound caller holds every tag, a connector with
+     * none is out of their reach; an app's scope keeps the connectors that carry it.
      */
     private static final String SOURCES_IN =
         "SELECT 'process:' || name FROM core.process_manifest WHERE tenant_id = ? AND scope = ANY (?) "
         + "UNION ALL SELECT 'workflow:' || name FROM core.workflow_manifest WHERE tenant_id = ? AND scope = ANY (?)";
 
-    /** The sources of the decisions in {@code scopes}; null scopes (unbound, no app) give null: every source. */
-    private Set<String> sourcesIn(long tenant, Set<String> scopes) {
-        if (scopes == null) return null;
-        return Set.copyOf(Jdbc.query(adminDs, "InboxResource.sourcesIn", SOURCES_IN, ps -> {
+    private record Tagged(String name, List<String> tags) {}
+
+    /**
+     * The sources of the decisions a caller sees: the open app's scope ({@code appScope}, null outside one) or else
+     * the scopes the caller holds. Unbound and outside an app: null, every source.
+     */
+    private Set<String> sourcesIn(long tenant, String appScope) {
+        Set<String> granted = ScopeGrants.granted().orElse(null);
+        if (granted == null && appScope == null) return null;
+        Set<String> scopes = appScope != null ? Set.of(appScope) : granted;
+        Set<String> sources = new HashSet<>(Jdbc.query(adminDs, "InboxResource.sourcesIn", SOURCES_IN, ps -> {
             Array array = ps.getConnection().createArrayOf("text", scopes.toArray());
             ps.setLong(1, tenant);
             ps.setArray(2, array);
             ps.setLong(3, tenant);
             ps.setArray(4, array);
         }, rs -> rs.getString(1)));
+        for (Tagged c : Jdbc.query(adminDs, "InboxResource.sourcesIn", "SELECT name, tags FROM connector.connector "
+                + "WHERE tenant_id = ?", ps -> ps.setLong(1, tenant),
+            rs -> new Tagged(rs.getString(1), List.of((String[]) rs.getArray(2).getArray())))) {
+            if (ScopeGrants.allowsAll(c.tags()) && (appScope == null || c.tags().contains(appScope))) {
+                sources.add("connector:" + c.name());
+            }
+        }
+        return Set.copyOf(sources);
     }
 
     /** Appended to a read of {@code d}: binds {@link #sourcesIn}'s answer twice ({@code bindGrants}), null for every source. */
@@ -186,11 +207,11 @@ public class InboxResource {
      */
     private Set<String> sourcesFor(long tenant, MultivaluedMap<String, String> query) {
         String scope = ApiErrors.orBadRequest(() -> ApiErrors.once(query, "scope"));
-        if (scope == null) return sourcesIn(tenant, ScopeGrants.granted().orElse(null));
+        if (scope == null) return sourcesIn(tenant, null);
         if (!ScopeGrants.IDENTIFIER.matcher(scope).matches())
             throw new WebApplicationException(ApiErrors.badRequest("scope must be a lowercase identifier"));
         if (!ScopeGrants.allows(scope)) throw new WebApplicationException(ApiErrors.scopeNotGranted());
-        return sourcesIn(tenant, Set.of(scope));
+        return sourcesIn(tenant, scope);
     }
 
     /**
@@ -226,7 +247,7 @@ public class InboxResource {
 
     /** The decisions a read walks (binds: tenant, the sources twice), each with what {@link #shape} reads. */
     private static String selectDecisions(String ackedExpr) {
-        // a metric decision's evidence as the outbox holds it: its text, never re-read (590.00 stays 590.00, #2213);
+        // a decision's evidence as the outbox holds it: its text, never re-read (590.00 stays 590.00, #2213);
         // the hub writes it as an object, anything else is a hand-written payload, listed without it
         return "SELECT d.id, d.event_type, d.source, d.entity, d.entity_key, d.payload, d.occurred_at, "
              + "CASE WHEN jsonb_typeof(d.payload->'evidence') = 'object' THEN (d.payload->'evidence')::text END AS evidence, "
@@ -262,7 +283,7 @@ public class InboxResource {
         // Verify then emit — two autocommit statements, each its own connection (they never
         // shared a transaction). Honest verification: the id must be THIS tenant's decision, in a
         // scope the caller holds, read as the detail reads it.
-        Optional<InboxEntry> decision = find(tenant, sourcesIn(tenant, ScopeGrants.granted().orElse(null)), id);
+        Optional<InboxEntry> decision = find(tenant, sourcesIn(tenant, null), id);
         if (decision.isEmpty()) return notInTheInbox(id);
 
         Jdbc.update(adminDs, "InboxResource.ack", ACK_SQL, ps -> {
@@ -289,7 +310,7 @@ public class InboxResource {
     }
 
     private static String sourceOf(String process) {
-        return process.startsWith("workflow:") ? process : PROCESS_SOURCE + process;
+        return process.startsWith("workflow:") || process.startsWith("connector:") ? process : PROCESS_SOURCE + process;
     }
 
     /** Shape one outbox row; a non-object payload degrades to source-derived fallbacks, never a 500. */

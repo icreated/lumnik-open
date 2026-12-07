@@ -104,6 +104,9 @@ what may be absent. A missing reference fails the render, and the mail is given 
   [declares some](apps/workflows.md#what-a-decision-carries).
 - **[Due dates](apps/workflows.md#due-date-a-deadline-the-data-carries)** (`decision.overdue.<workflow>`): `message`, `workflow`,
   `doc_key`, `state`, `due`, `due_at`; `fields` on the same terms.
+- Both workflow shapes also carry `evidence`, what the inbox shows: the same facts with the state's label (and the
+  due date's zone), each field's number as text, and `source_health`, the verdict on the sources feeding the table
+  ([reading one decision](apps/workflows.md#reading-one-decision)).
 
 ### Add your own template
 

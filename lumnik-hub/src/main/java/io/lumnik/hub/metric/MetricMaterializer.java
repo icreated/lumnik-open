@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricCoverage.Coverage;
 import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
@@ -367,13 +368,14 @@ public class MetricMaterializer {
             }, rs -> rs.getLong(1)).orElseThrow();
         hook(Stage.WATCHED, c);
         // one row past the cap is enough to know it is passed: no more is computed, none is loaded
-        int points = Jdbc.update(c, "MetricMaterializer.build points", MetricCompiler.pointsInsert(v) + " LIMIT ?", ps -> {
+        Map<String, String> types = EntityViewCompiler.columnTypesOf(c, MetricCompiler.computeViewName(v.m().name()));
+        int points = Jdbc.update(c, "MetricMaterializer.build points", MetricCompiler.pointsInsert(v, types) + " LIMIT ?", ps -> {
             ps.setLong(1, generation);
             ps.setLong(2, due.tenant());
             ps.setLong(3, maxPoints + 1L);
         });
         if (points > maxPoints) throw new TooManyPoints(maxPoints);
-        Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ? WHERE id = ?",
+        Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ?, joinable = true WHERE id = ?",
             ps -> {
                 ps.setInt(1, points);
                 ps.setLong(2, generation);

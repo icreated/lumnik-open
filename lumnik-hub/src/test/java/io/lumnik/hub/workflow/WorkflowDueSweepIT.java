@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
@@ -179,6 +180,26 @@ class WorkflowDueSweepIT {
                     + ", still in \"CONFIRMED\" — declared due date in " + WF);
                 assertThat(rs.getString(3)).isEqualTo("CONFIRMED");
                 assertThat(rs.getString(4)).isEqualTo(TODAY.minusDays(1).toString());
+            }
+        }
+    }
+
+    /** #2283: the inbox door shows the payload's evidence — the state, the date, when it passed and where. A state with
+     *  no label of its own carries none; a decision citing no column carries no fields. #2284: a table no connector
+     *  declaring a delivery writes says its sources' health is undeclared. */
+    @Test
+    void the_decision_carries_its_evidence() throws Exception {
+        declare("Europe/Paris");
+        sweep.sweepAt(NOW);
+        try (Connection c = adminDs.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT payload->'evidence' FROM core.event_outbox WHERE tenant_id = 1 AND event_type = ? AND entity_key = 'L-2'")) {
+            ps.setString(1, "decision.overdue." + WF);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(new ObjectMapper().readTree(rs.getString(1))).isEqualTo(new ObjectMapper().readTree("""
+                    {"state": "CONFIRMED", "due": "%s", "due_at": "%sT22:00:00Z", "zone": "Europe/Paris",
+                     "source_health": {"status": "undeclared"}}
+                    """.formatted(TODAY.minusDays(1), TODAY.minusDays(1))));
             }
         }
     }

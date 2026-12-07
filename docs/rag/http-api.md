@@ -487,7 +487,8 @@ POST /api/platform/rag/reindex    (lm_admin)    lm rag reindex
 
 ## Metric (`GET /api/metrics/{name}`)
 
-A [metric](../apps/metrics.md) answers with its rows and the definition they came from. The demo's
+A [metric](../apps/metrics.md) answers with its rows and the definition they came from. A formula's
+measure also carries `reads`: the measures it names, in its order. The demo's
 [ABC metric](../apps/metrics-across.md), one row of eleven:
 
 ```json

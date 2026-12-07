@@ -22,11 +22,17 @@ import java.util.regex.Pattern;
  * from the total, so it says so, and "au total" picks the total. A count, an average, a minimum or a maximum is never
  * refused ("plus de 3 commandes" is a count of rows), nor a sum over an expression ({@code sum(qty * price)}), which no
  * row carries. The measure's words are read as {@link MetricSchemaBuilder} writes them, pinned by its test.
+ *
+ * <p>#2288: an Entity's column joined from a metric is that metric's measure for the row's group, by its origin
+ * ({@link SchemaCard.Table#joined}): read as the measure is, on the Entity's view the SQL reads.
  */
 final class TotalForRowsGuard {
 
-    /** A measure's words on its card entry, as {@link MetricSchemaBuilder} writes them: its expression, then its unit. */
-    private static final Pattern SUM_OF_A_COLUMN = Pattern.compile("sum\\(([^()\\s]+)\\)(?: \\(.*\\))?");
+    /**
+     * A measure's words on its card entry, as {@link MetricSchemaBuilder} writes them: its expression, its own filter if
+     * it has one (#2299: a filtered sum is still a total of the rows' column), then its unit.
+     */
+    private static final Pattern SUM_OF_A_COLUMN = Pattern.compile("sum\\(([^()\\s]+)\\)(?: filter \\(.*\\))?(?: \\(.*\\))?");
 
     /** Every comparison, the ordering ones too: {@code SqlFilters}' equalities are only the first three of them. */
     private static final Set<String> COMPARISONS = Set.of("=", "<>", "!=", "<", ">", "<=", ">=");
@@ -42,23 +48,46 @@ final class TotalForRowsGuard {
 
     /** The refusal of the SQL's tokens for this question; none unless every condition of the class holds. */
     static Optional<Refusal> check(List<Token> t, SchemaCard card, Set<String> metricViews, String question) {
-        if (metricViews.isEmpty() || !AggregateFilterIntent.comparesRows(question)) return Optional.empty();
-        for (SchemaCard.Table metric : card.tables()) {
-            if (!metricViews.contains(LeakGuard.withSchema(metric.name()))) continue;
-            for (SchemaCard.Column measure : metric.columns()) {
-                if (!metric.measures().contains(measure.name())) continue;
-                String summed = summed(measure.description());
-                if (summed == null || !comparedWithANumber(t, measure.name(), qualifiers(t, metric))) continue;
-                Optional<SchemaCard.Table> rows = rowsOf(card, metric, summed);
-                if (rows.isEmpty()) continue;
-                // named like the column it sums, with the rows read too: the name may be the rows' own column
-                if (measure.name().equals(summed)
-                    && LeakGuard.declaredReads(t, card).contains(LeakGuard.withSchema(rows.get().name()))) continue;
-                String label = Text.present(rows.get().label()) ? rows.get().label() : rows.get().name();
-                return Optional.of(new Refusal(metric.label(), measure.name(), summed, label));
+        if (!AggregateFilterIntent.comparesRows(question)) return Optional.empty();
+        if (metricViews.isEmpty() && card.tables().stream().allMatch(table -> table.joined().isEmpty()))
+            return Optional.empty();
+        Set<String> read = LeakGuard.declaredReads(t, card);
+        for (SchemaCard.Table table : card.tables()) {
+            if (metricViews.contains(LeakGuard.withSchema(table.name()))) {
+                for (SchemaCard.Column measure : table.columns()) {
+                    if (!table.measures().contains(measure.name())) continue;
+                    Optional<Refusal> refusal = refusal(t, card, read, table, measure.name(), measure.description(),
+                        AskToSqlAgent.keys(table), table.label());
+                    if (refusal.isPresent()) return refusal;
+                }
+            }
+            if (!read.contains(LeakGuard.withSchema(table.name()))) continue;
+            for (SchemaCard.Joined joined : table.joined()) {
+                Optional<Refusal> refusal = refusal(t, card, read, table, joined.column(), joined.words(), joined.keys(),
+                    joined.title());
+                if (refusal.isPresent()) return refusal;
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * The refusal of {@code column} on {@code table}: a measure whose {@code words} sum a column, compared with a number,
+     * with a table of rows on the card holding that column and the metric's {@code keys}; none otherwise.
+     */
+    private static Optional<Refusal> refusal(List<Token> t, SchemaCard card, Set<String> read, SchemaCard.Table table,
+                                             String column, String words, List<String> keys, String title) {
+        String summed = summed(words);
+        if (summed == null || !comparedWithANumber(t, column, qualifiers(t, table))) return Optional.empty();
+        List<String> held = new ArrayList<>(keys);
+        held.add(summed);
+        Optional<SchemaCard.Table> rows = AskToSqlAgent.rowsHoldingTheKeys(card, held);
+        if (rows.isEmpty()) return Optional.empty();
+        // named like the column it sums, with the rows read too: the name may be the rows' own column
+        if (column.equals(summed) && read.contains(LeakGuard.withSchema(rows.get().name())))
+            return Optional.empty();
+        String label = Text.present(rows.get().label()) ? rows.get().label() : rows.get().name();
+        return Optional.of(new Refusal(title, column, summed, label));
     }
 
     /** The column a measure sums, from its words; {@code null} for any other measure. */
@@ -69,21 +98,10 @@ final class TotalForRowsGuard {
     }
 
     /**
-     * The rows a metric's sum adds up: the first table of rows on the card holding every key of the metric and the
-     * summed column ({@link AskToSqlAgent#rowsHoldingTheKeys}, an entity view first, so the refusal names the rows the
-     * asker knows). A table without the key (invoices beside a sum of orders) is not its rows.
-     */
-    private static Optional<SchemaCard.Table> rowsOf(SchemaCard card, SchemaCard.Table metric, String column) {
-        List<String> held = new ArrayList<>(AskToSqlAgent.keys(metric));
-        held.add(column);
-        return AskToSqlAgent.rowsHoldingTheKeys(card, held);
-    }
-
-    /**
      * What the SQL qualifies the metric's columns by: each {@code schema.view [[AS] alias]} it reads the metric through
      * ({@link SqlRelation}), its alias, or else the view's own name.
      */
-    private static Set<String> qualifiers(List<Token> t, SchemaCard.Table metric) {
+    static Set<String> qualifiers(List<Token> t, SchemaCard.Table metric) {
         String view = LeakGuard.withSchema(metric.name()).toLowerCase(Locale.ROOT);
         Set<String> qualifiers = new HashSet<>();
         for (int i = 0; i < t.size(); i++) {
@@ -123,7 +141,7 @@ final class TotalForRowsGuard {
     }
 
     /** An identifier naming the column: as written when quoted, folded to lower case when not, as PostgreSQL reads it. */
-    private static boolean names(Token k, String column) {
+    static boolean names(Token k, String column) {
         return k.kind() == Kind.IDENT && (k.quoted() ? k.text() : k.text().toLowerCase(Locale.ROOT)).equals(column);
     }
 

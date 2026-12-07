@@ -7,6 +7,53 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.19.0 — 2026-12-06
+
+A period can be closed: each subject's figures and tier on that day, kept as they were and read back months later. A
+decision keeps every figure it shows, with its definition. A row Process decides when a row enters its conditions. An
+Entity can join a stored metric. A measure can carry its own filter. A file that did not come opens a decision. Ten
+database migrations, applied at start. `lm` 1.15.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **A row Process decides when a row enters, once.** At the first start the hub reads each Process's rows silently:
+  the rows already inside raise no new decision. To hear every change, subscribe a webhook to `data.row.changed`. A
+  Process on a CSV table warns at apply: watch an Entity matched on the document's number instead.
+- **A Workflow's `fields` show in the inbox** to every user who holds its scope. Remove a column they should not read.
+- **Restore with the hub stopped.** After a restore the hub keeps the order of events by itself, and says so once in
+  its log.
+
+### Added
+- **Closed periods.** `lm period close NAME --tier NAME=PROCESS… --default NAME` closes every subject of one source:
+  each tier's condition evaluated on the day, the first that holds wins; an empty figure never puts a subject in a
+  tier. Every figure kept with its unit and definition, each metric's result, where each
+  source stood. A close never changes; `--replaces` corrects it with a new one. `lm period get`, `lm period list`.
+- **An Entity joins a stored metric.** `joins: - metric:` brings a metric's values onto each row. A Process on it
+  decides when a new result brings a row in, and cites the result it read. An Export writes the joined columns and
+  records which result it read.
+- **A measure with its own filter.** `where:` on a measure counts or sums only its rows: a rate over the same rows,
+  its definition shown `filter (…)`.
+- **A file that did not come.** `expects: { every: day, by: "07:00", zone, on }` on a csv-file connector: a missed
+  deadline opens a decision in the inbox, one for a run of missed days. `lm run list` shows each run's `COVERAGE`.
+- **One remote file is the table.** `refresh.snapshot: true` on one sftp file: the rows the new version no longer
+  holds leave the table, with the same guards as one local file.
+- **A Workflow decision says what it saw:** its state, the deadline passed or since when it has not moved, its fields,
+  and whether the sources feeding its table delivered.
+
+### Changed
+- **A decision keeps everything it states.** The figures its message and fields show are kept beside the condition's,
+  each with its unit and definition (`CITED` in `lm inbox get`), and a formula's definition names every measure it
+  reads.
+- **A refused full refresh publishes nothing.** Until the file is read to its end, the table does not change; a run
+  the guards refuse, or one that stops half-way, leaves it as it was.
+- **`lm inbox get` rounds a figure for reading:** a share to 2 decimals, any other number to 4. `-o json` keeps every
+  digit.
+
+### Fixed
+- **A restored database keeps the order of its events:** no decision, webhook, email or export waits behind the old
+  ones.
+- **An sftp file name may hold `(`, `+`, `[`, `{`:** it is read as written; only `*` and `?` match several files.
+
 ## v1.18.0 — 2026-12-03
 
 lumnik runs PostgreSQL 18. On a self-host install, `up.sh` moves a PostgreSQL 16 database once, and starts the hub

@@ -10,6 +10,7 @@ import io.lumnik.hub.metric.AcrossMeasure.Share;
 import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.sql.JoinKeys;
 import io.lumnik.hub.view.FilterSql;
 import io.lumnik.hub.view.ViewFilter;
 
@@ -116,14 +117,19 @@ class MetricCompilerTest {
             .isInstanceOf(IllegalStateException.class).hasMessage("the compute view has no column month");
     }
 
-    /** Dimensions and the grain as their text, measures as JSON of their own type: no precision lost on the way. */
+    /**
+     * Dimensions and the grain as their text, measures as JSON of their own type: no precision lost on the way; and the
+     * key an Entity looks the point up by, over the {@code by} only (#2288).
+     */
     @Test
     void pointsInsertStoresTheComputeViewsRows() {
-        assertThat(MetricCompiler.pointsInsert(materialised())).isEqualTo(
-            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) SELECT ?, ?, "
+        String segment = JoinKeys.normalised("\"segment\"");
+        assertThat(MetricCompiler.pointsInsert(materialised(), Map.of("segment", "text", "month", "date"))).isEqualTo(
+            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed, join_key) SELECT ?, ?, "
                 + "jsonb_build_object('segment', \"segment\"::text, 'month', \"month\"::text), "
                 + "jsonb_build_object('total', to_jsonb(\"total\"), 'mean', to_jsonb(\"mean\"), 'n', to_jsonb(\"n\"), "
-                + "'score', to_jsonb(\"score\")), \"_disputed\" FROM core.metric_compute_open_orders");
+                + "'score', to_jsonb(\"score\")), \"_disputed\", (CASE WHEN " + segment + " IS NULL THEN NULL ELSE "
+                + "sha256(convert_to(jsonb_build_array(" + segment + ")::text, 'UTF8')) END) FROM core.metric_compute_open_orders");
     }
 
     @Test
@@ -256,6 +262,86 @@ class MetricCompilerTest {
         assertThat(create(MetricCompiler.buildStatements(v))).doesNotContain("GROUP BY").doesNotContain("WHERE");
     }
 
+    private static Measure filtered(Measure measure, String... where) {
+        return new Measure.Filtered((Measure.Plain) measure, List.of(where).stream().map(ViewFilter::parse).toList());
+    }
+
+    /**
+     * #2299: a measure's own filters narrow its aggregate; a count over no passing row is count's 0, a sum's 0 is
+     * written, the others stay null.
+     */
+    @Test
+    void aFilteredMeasureCompilesItsAggregateFilter() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A"), List.of(), null,
+            measures("n", new Measure.CountRows(), "on_time", filtered(new Measure.CountRows(), "quantity<=10"),
+                "late", filtered(agg("sum", "amount", "EUR"), "quantity>10", "segment=x"),
+                "mean", filtered(agg("avg", "amount", "EUR"), "quantity>10"),
+                "rate", formula("on_time / n * 100", "%")));
+        String onTime = FilterSql.inlined(ViewFilter.parse("quantity<=10"), "integer");
+        String late = FilterSql.inlined(ViewFilter.parse("quantity>10"), "integer") + " AND "
+            + FilterSql.inlined(ViewFilter.parse("segment=x"), "text");
+        String mean = FilterSql.inlined(ViewFilter.parse("quantity>10"), "integer");
+        assertThat(create(MetricCompiler.buildStatements(v))).contains(
+            "count(*) FILTER (WHERE " + onTime + ") AS \"on_time\"",
+            "CASE WHEN count(*) FILTER (WHERE " + late + ") = 0 THEN 0 ELSE sum(\"amount\") FILTER (WHERE " + late
+                + ") END AS \"late\"",
+            "avg(\"amount\") FILTER (WHERE " + mean + ") AS \"mean\"",
+            "(count(*) FILTER (WHERE " + onTime + "))::numeric / nullif((count(*))::numeric, 0)",
+            " WHERE " + FilterSql.inlined(ViewFilter.parse("status=A"), "text"));
+    }
+
+    @Test
+    void aFilteredMeasuresColumnsAreReadForDisputes() {
+        Validated v = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("on_time", filtered(new Measure.CountRows(), "quantity<=10")));
+        assertThat(create(MetricCompiler.buildStatements(v))).contains("ARRAY['quantity']) AS \"_disputed\"");
+    }
+
+    @Test
+    void theCitationNamesAMeasuresFilter() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A"), List.of("segment"), null,
+            measures("on_time", filtered(new Measure.CountRows(), "quantity<=10"),
+                "late", filtered(agg("sum", "amount", "EUR"), "quantity>10", "due>=2026-01-01")));
+        String where = " where status=A, by segment";
+        assertThat(MetricCompiler.citation(v).get("measures")).isEqualTo(List.of(
+            measure("on_time", null, "count(rows) filter (quantity<=10)", where),
+            measure("late", "EUR", "sum(amount) filter (quantity>10 and due>=2026-01-01)", where)));
+    }
+
+    /**
+     * Two different metrics never read the same definition (#2299 review): a value holding what separates filters — a
+     * bracket, a comma, {@code and} — or a quote is written in quotes, a quote doubled. A plain value stays bare.
+     */
+    @Test
+    void aValueThatCouldReadAsAnotherFilterIsQuoted() {
+        Validated inOneFilter = validated(entity(Set.of(), null), List.of(), List.of(), null,
+            measures("n", filtered(new Measure.CountRows(), "segment=1) where segment=2")));
+        Validated inTwo = validated(entity(Set.of(), null), List.of("segment=2"), List.of(), null,
+            measures("n", filtered(new Measure.CountRows(), "segment=1")));
+        assertThat(MetricCompiler.measureDefinition(inTwo, inTwo.m().measures().get("n")))
+            .isEqualTo("count(rows) filter (segment=1) where segment=2");
+        assertThat(MetricCompiler.measureDefinition(inOneFilter, inOneFilter.m().measures().get("n")))
+            .isEqualTo("count(rows) filter (segment='1) where segment=2')");
+        Validated bracketInTheWhere = validated(entity(Set.of(), null), List.of("segment=2)"), List.of(), null,
+            measures("n", filtered(new Measure.CountRows(), "segment=1")));
+        assertThat(MetricCompiler.measureDefinition(bracketInTheWhere, bracketInTheWhere.m().measures().get("n")))
+            .isEqualTo("count(rows) filter (segment=1) where segment='2)'");
+
+        Validated andInAValue = validated(entity(Set.of(), null), List.of("segment=a and status=A"), List.of(), null,
+            measures("n", new Measure.CountRows()));
+        Validated twoFilters = validated(entity(Set.of(), null), List.of("segment=a", "status=A"), List.of(), null,
+            measures("n", new Measure.CountRows()));
+        assertThat(MetricCompiler.measureDefinition(andInAValue, new Measure.CountRows()))
+            .isEqualTo("count(rows) where segment='a and status=A'");
+        assertThat(MetricCompiler.measureDefinition(twoFilters, new Measure.CountRows()))
+            .isEqualTo("count(rows) where segment=a and status=A");
+
+        Validated quoted = validated(entity(Set.of(), null), List.of("segment=O'Brien, Paris", "segment~En cours"),
+            List.of("segment"), null, measures("n", new Measure.CountRows()));
+        assertThat(MetricCompiler.measureDefinition(quoted, new Measure.CountRows()))
+            .isEqualTo("count(rows) where segment='O''Brien, Paris' and segment~En cours, by segment");
+    }
+
     @Test
     void whereFiltersAreAndedThroughFilterSql() {
         Validated v = validated(entity(Set.of(), null), List.of("status=A", "amount>=10"), List.of(), null,
@@ -317,7 +403,7 @@ class MetricCompilerTest {
 
     /**
      * What the Ask will cite: whether the view has groups, and each measure's output column, unit, expression and
-     * definition, rendered from the tree.
+     * definition, rendered from the tree; a formula, the measures it reads (#2303).
      */
     @Test
     void citationRendersEachMeasureFromTheTree() {
@@ -331,7 +417,13 @@ class MetricCompilerTest {
             measure("open_orders", null, "count(rows)", where),
             measure("buyers", null, "count_distinct(segment)", where),
             measure("first", null, "min(due)", where),
-            measure("avg_basket", "EUR", "formula(round(open_amount / open_orders, 2))", where))));
+            reading(measure("avg_basket", "EUR", "formula(round(open_amount / open_orders, 2))", where),
+                "open_amount", "open_orders"))));
+    }
+
+    private static Map<String, Object> reading(Map<String, Object> measure, String... reads) {
+        measure.put("reads", List.of(reads));
+        return measure;
     }
 
     @Test
@@ -763,12 +855,16 @@ class MetricCompilerTest {
         assertThat(values).containsExactly("consumption_value", "weight", "weight_total", "position",
             "position_population", "abc_class", "abc_class_before", "abc_class_count", "abc_class_count_share",
             "abc_class_share", "abc_class_population", "abc_class_unclassified");
-        assertThat(MetricCompiler.pointsInsert(v)).isEqualTo(
-            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) SELECT ?, ?, "
+        String warehouse = JoinKeys.normalised("\"warehouse\"");
+        String article = JoinKeys.normalised("\"article\"");
+        assertThat(MetricCompiler.pointsInsert(v, Map.of("warehouse", "text", "article", "text"))).isEqualTo(
+            "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed, join_key) SELECT ?, ?, "
                 + "jsonb_build_object('warehouse', \"warehouse\"::text, 'article', \"article\"::text), "
                 + "jsonb_build_object(" + String.join(", ", values.stream()
                     .map(c -> "'" + c + "', to_jsonb(\"" + c + "\")").toList()) + "), "
-                + "\"_disputed\" FROM core.metric_compute_stock_consumption");
+                + "\"_disputed\", (CASE WHEN " + warehouse + " IS NULL OR " + article + " IS NULL THEN NULL ELSE "
+                + "sha256(convert_to(jsonb_build_array(" + warehouse + ", " + article + ")::text, 'UTF8')) END) "
+                + "FROM core.metric_compute_stock_consumption");
         // the compute view's catalogue types, as MetricAcrossIT reads them
         Map<String, String> types = new LinkedHashMap<>();
         for (String column : List.of("warehouse text", "article text", "consumption_value numeric", "weight numeric",
@@ -810,7 +906,8 @@ class MetricCompilerTest {
         Validated v = stock(List.of("warehouse", "article", "type"), new Grain("month", "moved_at"), ms,
             List.of("month"), entries);
 
-        List<Integer> arguments = jsonbBuildObjectArguments(MetricCompiler.pointsInsert(v));
+        List<Integer> arguments = jsonbBuildObjectArguments(MetricCompiler.pointsInsert(v,
+            Map.of("warehouse", "text", "article", "text", "type", "text")));
 
         assertThat(arguments).containsExactly(2 * (MetricManifestParser.MAX_BY_COLUMNS + 1),
             2 * MetricCompiler.valueColumns(v).size());
@@ -924,6 +1021,18 @@ class MetricCompilerTest {
         return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder", List.of(),
             List.of("segment"), null, measures("total", agg("sum", "amount", "EUR")), true, Across.NONE,
             new OverTime(entries)), entity(Set.of(), "Europe/Paris"));
+    }
+
+    /** #2299: a series of a filtered measure sums its filtered value, period by period. */
+    @Test
+    void overTimeReadsAFilteredMeasureWithItsFilter() {
+        LinkedHashMap<String, OverTime.Entry> entries = new LinkedHashMap<>();
+        entries.put("retards", new OverTime.Entry("retards", "late", new Grain("week", "due"), 12));
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            List.of(), List.of("segment"), null, measures("late", filtered(new Measure.CountRows(), "quantity>10")),
+            true, Across.NONE, new OverTime(entries)), entity(Set.of(), "Europe/Paris"));
+        String filtered = "count(*) FILTER (WHERE " + FilterSql.inlined(ViewFilter.parse("quantity>10"), "integer") + ")";
+        assertThat(MetricCompiler.sql(v)).contains(filtered + " AS \"late\"", filtered + " AS _v FROM");
     }
 
     @Test

@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
 import io.lumnik.hub.connector.csv.CsvFileReader;
 import io.lumnik.hub.connector.csv.CsvFullRefresh;
+import io.lumnik.hub.connector.delivery.Expects;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
+import io.lumnik.hub.connector.transport.AfterProcessAction;
 import io.lumnik.hub.connector.transport.LocalTransportRules;
 import io.lumnik.hub.validator.ConfigDef;
 import io.lumnik.hub.json.JsonNodes;
@@ -68,10 +70,28 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
             .optional("window", Type.STRING, Importance.MEDIUM, WindowField.DOC, null)
             // #1195: one local file is the table, and a run that read it whole removes what it no
             // longer holds — at most this share of the table, unless lifted.
-            .optionalNested("refresh", Importance.MEDIUM, "Full refresh of one local file: the removal guard",
+            .optionalNested("refresh", Importance.MEDIUM,
+                "Full refresh of one file (one local file, or one sftp file declared a snapshot): the removal guard",
                 new ConfigDef().optionalCustom("max_removed", Type.STRING, Importance.MEDIUM,
                     "Largest share of the table one run may remove: a percentage (30% by default), or off",
-                    CsvFullRefresh::maxRemovedProblem).closed())
+                    CsvFullRefresh::maxRemovedProblem)
+                    // #2270: a remote file is a drop folder unless the manifest says each version is the whole state.
+                    .optional("snapshot", Type.BOOLEAN, Importance.MEDIUM,
+                        "The one sftp file is the source's whole state: a run removes the rows it no longer holds",
+                        null).closed())
+            // #2274: when a delivery is expected — a missing file opens one decision.freshness decision per streak.
+            .optionalNested("expects", Importance.MEDIUM,
+                "When a delivery is expected: a missing file opens one decision (decision.freshness.<connector>)",
+                new ConfigDef()
+                    .requireCustom("every", Type.STRING, Importance.HIGH, "How often a file is expected: day",
+                        Expects::whyNotEvery)
+                    .requireCustom("by", Type.STRING, Importance.HIGH,
+                        "The deadline, HH:MM in zone: a file written at or before it is on time", Expects::whyNotBy)
+                    .optionalCustom("zone", Type.STRING, Importance.MEDIUM, "IANA time zone of by (UTC by default)",
+                        Expects::whyNotZone)
+                    .optionalCustom("on", Type.LIST, Importance.MEDIUM,
+                        "The days a file is expected, among mon..sun (every day by default)", Expects::whyNotOn)
+                    .closed())
             // Optional: its only key (`indexes`) is optional too, so requiring the block made every
             // csv manifest carry an empty `target: {}` that the runtime reads nothing from (#543).
             .optionalNested(TARGET, Importance.HIGH, "Target persistence",
@@ -100,6 +120,7 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
         WindowField.check(spec.path("window"), errs);
         errs.addAll(aggregatorRefused(spec));
         errs.addAll(refreshWithoutAState(spec));
+        errs.addAll(snapshotIsOneFileLeftInPlace(spec));
         errs.addAll(mappings.validate(spec.path("mapping"), "spec.mapping"));
         errs.addAll(mappings.columnsThatDoNotExist(spec.path("mapping"), "spec.mapping",
             sourceColumns(spec.path("parser")), indexReaders(spec)));
@@ -131,11 +152,17 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
         if (spec.path("refresh").isMissingNode()) return List.of();
         JsonNode tr = spec.path("transport");
         // The runtime's default for an absent kind (resolveTransport), so the two never disagree.
-        if (CsvFullRefresh.isOneLocalFile(tr.path("kind").asText("local"), tr.path("path").asText(""))) return List.of();
+        // A declared snapshot that is not one file is snapshotIsOneFileLeftInPlace's refusal, not a warning here.
+        if (declaresSnapshot(spec)
+            || CsvFullRefresh.isOneLocalFile(tr.path("kind").asText("local"), tr.path("path").asText(""))) {
+            return List.of();
+        }
         return List.of(new ValidationError("spec.refresh", Severity.WARNING,
-            "refresh is read only for one local file (transport kind: local, a path without * or ?): "
-                + "this source is a drop folder and never removes rows, so the block does nothing here",
-            List.of("Remove the refresh block, or point transport.path at the one file that holds the table")));
+            "refresh is read only for one local file, or one sftp file declared refresh.snapshot: true "
+                + "(a path without * or ?): this source is a drop folder and never removes rows, so the block does "
+                + "nothing here",
+            List.of("Remove the refresh block, point transport.path at the one file that holds the table, or "
+                + "declare an sftp file refresh.snapshot: true")));
     }
 
     /**
@@ -153,6 +180,43 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
             List.of("Set after_process: none for a local connector, "
                 + "or move the files with an sftp/s3 transport")));
     }
+
+    /**
+     * #2270: a snapshot is the source's whole state — one sftp file, which the next export overwrites where it is. A
+     * glob cannot be one state, an s3 source reads every object under its prefix, and a file moved or deleted after
+     * the read leaves the next run nothing to compare.
+     */
+    private static List<ValidationError> snapshotIsOneFileLeftInPlace(JsonNode spec) {
+        if (!declaresSnapshot(spec)) return List.of();
+        JsonNode tr = spec.path("transport");
+        String kind = tr.path("kind").asText("local");
+        List<ValidationError> errs = new ArrayList<>();
+        if (!CsvFullRefresh.isOneFile(tr.path("path").asText(""))) {
+            errs.add(new ValidationError("spec.transport.path", Severity.ERROR,
+                "refresh.snapshot reads one file: transport.path names it, without * or ?",
+                List.of("Point transport.path at the one file the source rewrites, or remove refresh.snapshot")));
+        }
+        if (!"local".equals(kind) && !CsvFullRefresh.SNAPSHOT_TRANSPORT.equals(kind)) {
+            errs.add(new ValidationError("spec.refresh.snapshot", Severity.ERROR,
+                "refresh.snapshot is read from one sftp file: a " + kind + " source lists every object under its "
+                    + "prefix, never one file",
+                List.of("Use an sftp transport for a snapshot, or remove refresh.snapshot")));
+        }
+        String afterProc = spec.path("after_process").asText();
+        if (!"local".equals(kind) && AfterProcessAction.parse(afterProc) != AfterProcessAction.LEAVE) {
+            errs.add(new ValidationError("spec.after_process", Severity.ERROR,
+                "refresh.snapshot leaves the file where it is: after_process " + afterProc
+                    + " would take away the state the next run compares against",
+                List.of("Set after_process: none, or remove refresh.snapshot")));
+        }
+        return errs;
+    }
+
+    /** {@code refresh.snapshot: true}, as {@code CsvFullRefresh.snapshot} reads it at run time. */
+    private static boolean declaresSnapshot(JsonNode spec) {
+        return spec.path("refresh").path("snapshot").asBoolean(false);
+    }
+
 
     /**
      * #2001: a local path is relative to its tenant's folder of the hub's local root, so an absolute one — or one that is

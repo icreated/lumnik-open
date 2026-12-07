@@ -23,7 +23,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -38,11 +37,10 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
  * <p><b>One page, one transaction.</b> The page claims its row ({@code FOR UPDATE SKIP LOCKED}, as the outbox drain, so
  * several nodes share the queue), reads the next keys after the row's cursor, reads their fused rows under RLS, evaluates,
  * writes the decisions and advances the cursor. The claim, the decisions and the cursor are ONE transaction on the admin
- * pool; the fused rows are read just before, in a read-only transaction of their own on the {@code readonly} pool
- * ({@link FusedRowReader#readAll}), which writes nothing — so a page that fails after the read leaves nothing behind. A
- * crash resumes at the next page; a page
- * replayed (committed, the node died before moving on) emits nothing twice, the decision's dedup key being
- * {@code (process, event, canonical key)}. The cursor is a keyset on the canonical key, never an {@code OFFSET}.
+ * pool; the page's fused rows are read once every subject is held (#2287, #2292), in a read-only transaction of their
+ * own on the {@code readonly} pool ({@link FusedRowReader#readAll}), which writes nothing — so a page that fails leaves
+ * nothing behind. A crash resumes at the next page; a page replayed (committed, the node died before moving on) emits
+ * nothing twice, the decision's dedup key being {@code (process, event, canonical key)}. The cursor is a keyset on the canonical key, never an {@code OFFSET}.
  *
  * <p><b>The index is the precondition.</b> The reverse read ({@link LookupReach#pageSql}) is by the join key; without
  * {@link LookupReach#index()} it scans the source for every page. A row whose index is not valid waits
@@ -70,7 +68,7 @@ public class LookupFanOut {
 
     private static final String CLAIM_SQL =
         "SELECT f.id, f.tenant_id, f.source_event_id, f.impact_target, f.lookup_key, f.after_canonical_key, f.status, "
-        + "f.started_at IS NOT NULL, f.processed_count, p.yaml_text, p.enabled, p.on_table "
+        + "f.started_at IS NOT NULL, f.processed_count, p.yaml_text, p.enabled, p.on_table, p.revision "
         + "FROM core.process_fanout f JOIN core.process_manifest p ON p.id = f.process_id "
         + "WHERE f.status IN ('pending', 'waiting-index', 'running') AND f.attempts < " + MAX_ATTEMPTS
         + " AND p.enabled AND f.updated_at <= now() - make_interval(secs => f.attempts * 10) AND f.id <> ALL (?) ORDER BY f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED";
@@ -115,13 +113,9 @@ public class LookupFanOut {
     void enqueue(long tenantId, String process, long eventId, String target, String lookupKey) {
         for (int attempt = 1; ; attempt++) {
             try {
-                Jdbc.update(adminDs, "LookupFanOut.enqueue", ENQUEUE_SQL, ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setLong(2, eventId);
-                    ps.setString(3, target);
-                    ps.setString(4, lookupKey);
-                    ps.setLong(5, tenantId);
-                    ps.setString(6, process);
+                Jdbc.transaction(adminDs, "LookupFanOut.enqueue", c -> {
+                    enqueue(c, tenantId, process, eventId, target, lookupKey);
+                    return null;
                 });
                 return;
             } catch (RuntimeException e) {
@@ -138,6 +132,37 @@ public class LookupFanOut {
                 }
             }
         }
+    }
+
+    /** {@link #enqueue(long, String, long, String, String)} on the caller's transaction. */
+    private static void enqueue(Connection c, long tenantId, String process, long eventId, String target, String key) {
+        Jdbc.update(c, "LookupFanOut.enqueue", ENQUEUE_SQL, ps -> {
+            ps.setLong(1, tenantId);
+            ps.setLong(2, eventId);
+            ps.setString(3, target);
+            ps.setString(4, key);
+            ps.setLong(5, tenantId);
+            ps.setString(6, process);
+        });
+    }
+
+    /**
+     * The work rows of one publication for one process, on the caller's transaction (#2288): one per target, each with
+     * its key, in one statement; idempotent on {@code (process, event, target)}.
+     */
+    static void enqueueAll(Connection c, long tenantId, String process, long eventId, List<String> targets,
+                           List<String> keys) {
+        Jdbc.update(c, "LookupFanOut.enqueueAll", "INSERT INTO core.process_fanout (tenant_id, process_id, source_event_id, "
+            + "impact_target, lookup_key) SELECT ?, m.id, ?, u.t, u.k FROM core.process_manifest m, unnest(?::text[], "
+            + "?::text[]) AS u(t, k) WHERE m.tenant_id = ? AND m.name = ? "
+            + "ON CONFLICT (process_id, source_event_id, impact_target) DO NOTHING", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setLong(2, eventId);
+                ps.setArray(3, ps.getConnection().createArrayOf("text", targets.toArray()));
+                ps.setArray(4, ps.getConnection().createArrayOf("text", keys.toArray()));
+                ps.setLong(5, tenantId);
+                ps.setString(6, process);
+            });
     }
 
     /** Pages until nothing is claimable. A row waiting for its index is left for the next pass, not claimed again in this one. */
@@ -184,7 +209,7 @@ public class LookupFanOut {
         try {
             return Jdbc.queryOne(c, "LookupFanOut.claim", CLAIM_SQL, ps -> ps.setArray(1, excluded), rs -> new Work(
                 rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getString(4), rs.getString(5), rs.getString(6),
-                rs.getBoolean(8), rs.getLong(9), store.stored(rs.getString(10), rs.getBoolean(11))));
+                rs.getBoolean(8), rs.getLong(9), ProcessManifestStore.stored(rs.getString(10), rs.getBoolean(11), rs.getLong(13))));
         } finally {
             excluded.free();
         }
@@ -194,11 +219,12 @@ public class LookupFanOut {
     private boolean step(Connection c, Work w, int size) throws SQLException {
         EntityManifest entity = matchIndexes.storedEntityHubwide(w.process().onTable()).orElse(null);
         EntityViewCompiler.Sources catalog = entity == null ? null : fused.catalog(entity);
-        LookupReach reach = entity == null ? null
-            : LookupReach.of(entity, catalog).stream().filter(r -> r.target().equals(w.target())).findFirst().orElse(null);
+        String reached = MetricReach.reachOf(w.target());
+        Reach reach = entity == null ? null : reaches(entity, catalog).stream().filter(r -> r.target().equals(reached))
+            .findFirst().orElse(null);
         if (reach == null) {
             // the Entity was re-applied without this join: the work has no meaning any more, and says so
-            setStatus(c, w, "failed", "the Entity no longer joins " + w.target());
+            setStatus(c, w, "failed", "the Entity no longer joins " + reached);
             return false;
         }
         if (indexes.state(reach.index()) != State.VALID) {
@@ -225,8 +251,9 @@ public class LookupFanOut {
     }
 
     /** The first page: the keys it will reach, counted once — what "pages left" is computed from, for display only. */
-    private void start(Connection c, Work w, LookupReach reach) {
-        long affected = Jdbc.queryOne(c, "LookupFanOut.count", reach.countSql(), ps -> bindReach(ps, w), rs -> rs.getLong(1)).orElse(0L);
+    private void start(Connection c, Work w, Reach reach) {
+        long affected = Jdbc.queryOne(c, "LookupFanOut.count", reach.countSql(), ps -> reach.bind(ps, w.tenantId(), w.lookupKey()),
+            rs -> rs.getLong(1)).orElse(0L);
         Jdbc.update(c, "LookupFanOut.start",
             "UPDATE core.process_fanout SET started_at = now(), status = 'running', affected_count = ? WHERE id = ? AND tenant_id = ?", ps -> {
                 ps.setLong(1, affected);
@@ -235,17 +262,18 @@ public class LookupFanOut {
             });
     }
 
-    private static void bindReach(PreparedStatement ps, Work w) throws SQLException {
-        ps.setLong(1, w.tenantId());
-        ps.setString(2, w.lookupKey());
+    /** Every way a change outside the Entity's sources reaches its rows: its lookups, and its metric joins (#2288). */
+    static List<Reach> reaches(EntityManifest entity, EntityViewCompiler.Sources catalog) {
+        List<Reach> reaches = new ArrayList<>(LookupReach.of(entity, catalog));
+        reaches.addAll(MetricReach.of(entity, catalog));
+        return reaches;
     }
 
     /** The next keys after the cursor: each is {@code [canonical, match value…]}. */
-    private List<List<String>> pageOfKeys(Connection c, Work w, LookupReach reach, int size) {
+    private List<List<String>> pageOfKeys(Connection c, Work w, Reach reach, int size) {
         boolean after = w.after() != null;
         return Jdbc.query(c, "LookupFanOut.keys", reach.pageSql(after), ps -> {
-            bindReach(ps, w);
-            int next = 3;
+            int next = reach.bind(ps, w.tenantId(), w.lookupKey());
             if (after) ps.setString(next++, w.after());
             ps.setInt(next, size);
         }, rs -> {
@@ -255,20 +283,16 @@ public class LookupFanOut {
         });
     }
 
-    /** Reads the page's fused rows under RLS and decides, writing the decisions on the claim's connection. */
+    /**
+     * Decides for the page's keys on the claim's connection (#2287, #2292): their subjects held until the page commits,
+     * then their fused rows read once under RLS, then each decided.
+     */
     private void evaluate(Connection c, Work w, EntityManifest entity, EntityViewCompiler.Sources catalog,
                           List<List<String>> keys) {
         FusedRowReader.FusedView view = new FusedRowReader.FusedView(w.process().onTable(), entity.match(),
             EntityViewCompiler.matchColumnTypes(entity, catalog));
-        List<FusedRowReader.FusedKey> fusedKeys = keys.stream()
-            .map(k -> new FusedRowReader.FusedKey(k.subList(1, k.size()))).toList();
-        Map<String, Map<String, Object>> rows = fused.readAll(view, fusedKeys, w.tenantId());
-        ProcessConsumer.Rule rule = ProcessConsumer.Rule.of(w.process());
-        ProcessConsumer.DecisionSink sink = ProcessConsumer.onConnection(c);
-        for (FusedRowReader.FusedKey key : fusedKeys) {
-            Map<String, Object> content = rows.get(key.canonical());
-            if (content != null) consumer.decideOnFused(sink, w.tenantId(), w.eventId(), rule, content, view.view(), key.canonical());
-        }
+        consumer.decideOnFused(ProcessConsumer.onConnection(c), w.tenantId(), w.eventId(), List.of(ProcessConsumer.Rule.of(w.process())),
+            view, keys.stream().map(k -> new FusedRowReader.FusedKey(k.subList(1, k.size()))).toList());
     }
 
     /** A status and the reason for it (null clears it), on the claimed row. */

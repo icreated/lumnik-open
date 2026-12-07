@@ -67,7 +67,7 @@ class WorkflowDormancyViewIT {
             message: "{door} ({laboratory}): door {state} since {since}. Owner: {owner}"
             fields: [owner_email]
           states:
-            - { code: OPEN, initial: true, aliases: [ouverte] }
+            - { code: OPEN, label: "door open", initial: true, aliases: [ouverte] }
             - { code: CLOSED, terminal: true }
           transitions:
             - { from: [OPEN], to: CLOSED }
@@ -242,6 +242,16 @@ class WorkflowDormancyViewIT {
         assertThat(p.at("/fields/owner").asText()).isEqualTo("Dr. Lina Moreau");
         assertThat(p.at("/fields/owner_email").asText()).isEqualTo("l.moreau@example.org");
         assertThat(p.has("process")).isFalse();
+        // #2283: what the inbox door shows is the payload's evidence — the state, since when, the threshold, the fields
+        JsonNode e = p.get("evidence");
+        assertThat(e.get("state").asText()).isEqualTo("OPEN");
+        assertThat(e.get("state_label").asText()).isEqualTo("door open");
+        assertThat(e.get("since").asText()).isEqualTo(p.get("since").asText());
+        assertThat(e.get("first_observed_at").asText()).isEqualTo(p.get("first_observed_at").asText());
+        assertThat(e.get("threshold").asText()).isEqualTo("1m");
+        assertThat(e.get("fields")).isEqualTo(p.get("fields"));
+        // #2284: no writer of its tables declares a delivery
+        assertThat(e.at("/source_health/status").asText()).isEqualTo("undeclared");
     }
 
     /** State and context come from the version that was read: a newer row landing before the emission changes nothing. */

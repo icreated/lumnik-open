@@ -175,8 +175,8 @@ class WorkflowEntriesApplyIT {
             .when().post("/api/workflows/apply")
             .then().statusCode(400)
             .body("error", equalTo("spec.entries: endpoint 'loading/default' writes connector." + TABLE
-                + " without seeing a document come back (reads several files or a remote one, without a key)"
-                + " — declare a key on it, or read one local file (a full refresh)"));
+                + " without seeing a document come back (reads several files, or a remote one not declared a snapshot, without a key)"
+                + " — declare a key on it, read one local file, or declare one remote file refresh.snapshot (a full refresh)"));
     }
 
     @Test

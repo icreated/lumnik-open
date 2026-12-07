@@ -2,6 +2,7 @@ package io.lumnik.hub.export.run;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.export.MetricRead;
 import io.lumnik.hub.export.SnapshotStats;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import io.lumnik.hub.export.run.ExportRunLedger.AlreadyRunning;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -65,6 +67,17 @@ class ExportRunLedgerIT {
     UUID claimed(Claim c) {
         assertThat(c).isInstanceOf(Claimed.class);
         return ((Claimed) c).runId();
+    }
+
+    /** #2288: a run that wrote a joined metric's values keeps which result it read, as its view shows it. */
+    @Test
+    void aCompletedRunKeepsTheResultsItRead() {
+        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-read"))));
+        MetricRead read = new MetricRead("open_by_customer", 12, 1, Instant.parse("2026-12-05T09:28:15.155782Z"));
+        inTenant(TENANT, () -> ledger.complete(run, Instant.now(), new SnapshotStats(3, 42, "cd".repeat(32),
+            List.of(read)), ARTIFACT, null, null));
+        assertThat(inTenant(TENANT, () -> ledger.find(TENANT, "ledger-read", run)).orElseThrow().metricsRead())
+            .containsExactly(read);
     }
 
     @Test

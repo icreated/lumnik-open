@@ -37,7 +37,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
@@ -68,6 +67,7 @@ public class DynamicTableWriter {
   @Inject DriftDetector driftDetector;
   @Inject SourceKeyIndex keyIndex;
   @Inject EntityViewCompiler viewCompiler;
+  @Inject RefreshStage stage;
 
   @Inject
   @DataSource("admin")
@@ -120,11 +120,24 @@ public class DynamicTableWriter {
       keyIndex.refuseRepeatedKeyInRun(spec, rows, systemContexts, registered, tenantId, sourceOf(systemContexts), runId);
     }
 
-    Written w = insertRows(spec, rows, systemContexts, tenantId, registered, connectorId);
-    if (spec.marksSeen()) markSeen(spec, systemContexts, tenantId);
+    // A full refresh stages its rows; the guards publish them whole at the end of the stream, or discard them (#2268).
+    Written w;
+    if (spec.marksSeen()) {
+      stage.ensure(spec, registered);
+      try {
+        w = insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, systemContexts, tenantId,
+            registered);
+      } catch (ConnectorException e) {
+        stage.forget(spec);   // the next chunk checks the stage against the live table again
+        throw e;
+      }
+    } else {
+      w = insertRows(spec, rows, systemContexts, tenantId, registered, connectorId);
+    }
     // Recorded here, once, whatever insert path ran: the incremental resolution pass reads only the
-    // tables a run recorded (#904), so a path stamping _run_id unrecorded would go unresolved.
-    stats.recordCounts(runIdOf(systemContexts), fqnUnquoted(spec), w.written(), w.skipped());
+    // tables a run recorded (#904), so a path stamping _run_id unrecorded would go unresolved. A full refresh's
+    // stage is nothing a reader sees: RefreshStage records the table when it publishes (#2268).
+    if (!spec.marksSeen()) stats.recordCounts(runIdOf(systemContexts), fqnUnquoted(spec), w.written(), w.skipped());
   }
 
   /**
@@ -458,9 +471,10 @@ public class DynamicTableWriter {
   private static final String RUN_ID = "_run_id";
   private static final String MAPPING_VERSION = "_mapping_version";
   /**
-   * The last run that wrote or met the row again (#1195) — only on a table whose writer
-   * {@code marksSeen}, so it is not one of {@link #SYSTEM_COLUMNS}: every other table, and every
-   * page that shows one, keeps the seven.
+   * The last run that met the row again (#1195) — only on a table whose writer {@code marksSeen}, so it is not one of
+   * {@link #SYSTEM_COLUMNS}: every other table, and every page that shows one, keeps the seven. No longer written since
+   * #2268: a full refresh judges what it did not meet against its stage ({@link RefreshStage}); the column stays on
+   * the tables that have it.
    */
   public static final String SEEN_RUN = "_seen_run";
   private static final String TENANT_ID = "tenant_id";
@@ -625,42 +639,6 @@ public class DynamicTableWriter {
 
   // ── DML ────────────────────────────────────────────────────────────────────
 
-  /** Tables known to carry {@link #SEEN_RUN}: checked once per table per JVM, not per chunk. */
-  private final Set<String> seenColumnReady = ConcurrentHashMap.newKeySet();
-
-  /**
-   * Stamps this run on every row of the chunk it wrote or met again (#1195, see {@code CsvFullRefresh}).
-   * A separate UPDATE after the insert, not a {@code DO UPDATE} touch: the insert, its counts and its
-   * events stay what they were; {@code _run_id} keeps naming the run that LANDED the row (the #1185
-   * entity view and the incremental resolution read it); and {@code _ingested_at} (Search marks,
-   * freshness) does not move for a row that did not change. Only this source's rows are stamped.
-   */
-  private void markSeen(MappingTarget.Table spec, List<Map<String, Object>> sys, Long tenantId) {
-    UUID runId = runIdOf(sys);
-    if (runId == null) return;
-    String[] hashes = sys.stream().map(m -> (String) m.get(ROW_HASH)).distinct().toArray(String[]::new);
-    try (Connection c = adminDs.getConnection()) {
-      if (!seenColumnReady.contains(fqnUnquoted(spec))) {
-        // A table created before #1195. Asked first: ADD COLUMN takes an exclusive lock even when
-        // the column is there, and would queue behind every reader of the table after a restart.
-        if (!driftDetector.actualSchema(c, spec.schema(), spec.name()).containsKey(SEEN_RUN)) {
-          exec(c, "ALTER TABLE " + fqn(spec) + " ADD COLUMN IF NOT EXISTS " + SEEN_RUN + " UUID");
-        }
-        seenColumnReady.add(fqnUnquoted(spec));
-      }
-      try (PreparedStatement ps = c.prepareStatement("UPDATE " + fqn(spec) + " SET " + SEEN_RUN + " = ? "
-          + "WHERE tenant_id = ? AND _source IS NOT DISTINCT FROM ? AND _row_hash = ANY (?)")) {
-        ps.setObject(1, runId);
-        ps.setLong(2, tenantId);
-        ps.setString(3, (String) sys.get(0).get(SOURCE));
-        ps.setArray(4, c.createArrayOf("text", hashes));
-        ps.executeUpdate();
-      }
-    } catch (SQLException e) {
-      throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.markSeen", e), e);
-    }
-  }
-
   /** Fixed system columns, in bind order, always first in the INSERT. */
   private static final List<String> FIXED_COLS =
       List.of(ROW_HASH, SOURCE, RUN_ID, MAPPING_VERSION, TENANT_ID);
@@ -706,7 +684,18 @@ public class DynamicTableWriter {
                                     List<Map<String, Object>> sys, Long tenantId,
                                     Map<String, String> schema) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
-    String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), false, 1);
+    return insertRowsBatched(spec, conflictClause(spec, schemaCols, sys, tenantId), true, rows, sys, tenantId, schema);
+  }
+
+  /**
+   * The batch into {@code spec} with its {@code conflict} clause; {@code ledger}: the run's mutation-ledger row too. A
+   * full refresh's stage (#2268) records none: nothing a reader sees has changed yet.
+   */
+  private Written insertRowsBatched(MappingTarget.Table spec, String conflict, boolean ledger,
+                                    List<Map<String, Object>> rows, List<Map<String, Object>> sys, Long tenantId,
+                                    Map<String, String> schema) {
+    List<String> schemaCols = new ArrayList<>(schema.keySet());
+    String sql = buildInsertSql(spec, schemaCols, conflict, false, 1);
 
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
@@ -724,7 +713,7 @@ public class DynamicTableWriter {
           // pgjdbc returns 1 for a real insert, 0 for an ON CONFLICT DO NOTHING no-op, and -2 (SUCCESS_NO_INFO) when it can't report a per-row count; treat anything != 0 as written, 0 as skipped.
           if (n != 0) written++; else skipped++;
         }
-        RunMutations.record(c, tenantId, runIdOf(sys), spec.schema(), spec.name(), written, 0);
+        if (ledger) RunMutations.record(c, tenantId, runIdOf(sys), spec.schema(), spec.name(), written, 0);
         return new Written(written, skipped);
       });
     } catch (RuntimeException e) {
@@ -1058,6 +1047,17 @@ public class DynamicTableWriter {
       return mapper.writeValueAsString(v);
     } catch (Exception e) {
       throw new SQLException("DynamicTableWriter: JSON serialization failed", e);
+    }
+  }
+
+  /** Whether a relation ({@code "schema"."name"}, quoted) exists. */
+  static boolean tableExists(Connection c, String relation) throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+      ps.setString(1, relation);
+      try (ResultSet rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getBoolean(1);
+      }
     }
   }
 

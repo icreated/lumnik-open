@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/types"
 )
 
@@ -112,7 +113,7 @@ func TestRunRow_aQueuedRunHasNoStartAndRendersEmpty(t *testing.T) {
 // invariant (recordsIn = recordsOut + recordsSkipped) is now readable at a glance
 // instead of requiring a mental subtraction.
 func TestRunHeaders_includesSkippedBetweenOutAndDeadLetters(t *testing.T) {
-	want := []string{"ID", "CONNECTOR", "ENDPOINT", "STATUS", "IN", "OUT", "SKIPPED", "DEAD-LETTERS", "STARTED", "ENDED"}
+	want := []string{"ID", "CONNECTOR", "ENDPOINT", "STATUS", "IN", "OUT", "SKIPPED", "DEAD-LETTERS", "STARTED", "ENDED", "COVERAGE"}
 	if len(runHeaders) != len(want) {
 		t.Fatalf("runHeaders = %v, want %v", runHeaders, want)
 	}
@@ -783,5 +784,17 @@ func TestCellErrorsWarning_NamesBothOrigins(t *testing.T) {
 	want := "⚠ 3 cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written"
 	if got != want {
 		t.Errorf("cellErrorsWarning(3) = %q, want %q", got, want)
+	}
+}
+
+// #2274: a run shows the coverage it attests — the newest file read to its end — and nothing when it read nothing new.
+func TestRunRow_showsTheCoverageItAttests(t *testing.T) {
+	cov := time.Date(2026, 12, 2, 5, 58, 0, 0, time.UTC)
+	row := runRow(types.Run{ID: "r1", ConnectorID: "c1", Status: "Completed", SourceCoverageAt: &cov})
+	if row[10] != output.HumanTime(&cov) {
+		t.Errorf("COVERAGE cell = %q, want %q", row[10], output.HumanTime(&cov))
+	}
+	if empty := runRow(types.Run{ID: "r2", ConnectorID: "c1", Status: "Completed"}); empty[10] != "" {
+		t.Errorf("COVERAGE cell of a run that read nothing new = %q, want empty", empty[10])
 	}
 }

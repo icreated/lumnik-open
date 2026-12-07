@@ -59,9 +59,26 @@ const PLAIN = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 20 });
 export function decisionSections(d) {
   const ev = isObject(d && d.evidence) ? d.evidence : {};
   const reading = d && isObject(d.reading) && Array.isArray(d.reading.conditions) ? d.reading : null;
+  const workflow = typeof ev.state === 'string' && ev.state !== '';
   return [
-    ['Pourquoi', () => reading && why(reading.conditions, ev.margin)],
+    // #2274: a missed delivery — what was expected, by when, the last file read, the run that looked
+    ['Attendu', () => expected(ev.expects)],
+    ['Échéance', () => isObject(ev.expects) && line(when(ev.occurrence, ev.expects.zone))],
+    // the newest file read at or before the deadline (#2281); none read is said, a date that does not read drops the
+    // section rather than claim there is none
+    ['Dernier fichier', () => isObject(ev.expects) && lastFile(ev, ev.expects.zone)],
+    ['Constaté par', () => isObject(ev.expects) && lookedBy(ev.proof, ev.expects.zone)],
+    // #2283: a Workflow's decision — its state, the deadline that passed or since when it has not moved, its fields
+    ['État', () => workflow && [ev.state_label ? `${ev.state} — ${ev.state_label}` : ev.state]],
+    ['Échéance', () => workflow && deadline(ev)],
+    ['Immobile depuis', () => workflow && unmoved(ev)],
+    ['Champs', () => workflow && fields(ev.fields)],
+    // #2284: the sources feeding its table, as they stood when it was decided — never their state now
+    ['Sources', () => workflow && sources(ev.source_health)],
+    ['Pourquoi', () => reading && [...why(reading.conditions, ev.margin), ...cited(reading.cited)]],
     ['Résultat', () => result(ev.metric)],
+    // #2288: a row of an Entity joining a metric — the result it read, each value with its unit and definition
+    ['Métriques jointes', () => joined(ev.metrics)],
     ['Groupe', () => group(ev.subject, ev.metric)],
     ['Depuis', () => since(ev.entered_since)],
     // any: one condition that stops holding is enough
@@ -92,6 +109,15 @@ function why(conditions, margin) {
   });
 }
 
+// #2305: what the message and emit.fields show, each with its value and its definition — a field the message does
+// not name is seen nowhere else
+function cited(values) {
+  return (Array.isArray(values) ? values : []).filter(isObject).flatMap((v) => {
+    const line = `${v.column} : ${observed(v.value, v.unit)}`;
+    return typeof v.definition === 'string' && v.definition.trim() !== '' ? [line, v.definition] : [line];
+  });
+}
+
 function end(c) {
   const o = operand(c.operand);
   if (c.endOperator === 'not_equal') return `${c.column} n'est plus ${o}`;
@@ -119,15 +145,24 @@ function observed(value, unit) {
 function result(metric) {
   if (!isObject(metric) || !Number.isFinite(metric.generation)) return null;
   const lines = [`${metric.title || metric.name} · n° ${metric.generation}`];
-  const asOf = new Date(metric.as_of);
   // the result's date, as lm prints it — never an age that drifts while the decision waits
-  return metric.as_of && !Number.isNaN(asOf.getTime())
-    ? [...lines, `données du ${DAY.format(asOf)} à ${TIME.format(asOf)}`]
-    : lines;
+  const asOf = when(metric.as_of);
+  return asOf ? [...lines, `données du ${asOf}`] : lines;
 }
 
-const DAY = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
-const TIME = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' });
+function joined(metrics) {
+  if (!Array.isArray(metrics)) return null;
+  return metrics.filter(isObject).flatMap((m) => {
+    const head = result(m);
+    // the row read no result of it: said, never hidden
+    if (!head) return typeof m.name === 'string' && m.name ? [`${m.title || m.name} · aucun résultat lu`] : [];
+    const values = (Array.isArray(m.values) ? m.values : []).filter(isObject).flatMap((v) => {
+      const line = `${v.column} : ${observed(v.value, v.unit)}`;
+      return v.definition ? [line, v.definition] : [line];
+    });
+    return [...head, ...values];
+  });
+}
 
 // The group, its keys in the metric's by order (#2225): the stored subject is jsonb, whose keys come sorted by length.
 function group(subject, metric) {
@@ -157,4 +192,95 @@ function since(enteredSince) {
 function disputed(n) {
   if (!Number.isFinite(n)) return null;
   return [n === 0 ? 'non' : `oui — ${n}`];
+}
+
+const DAYS = { mon: 'lun', tue: 'mar', wed: 'mer', thu: 'jeu', fri: 'ven', sat: 'sam', sun: 'dim' };
+
+function expected(expects) {
+  if (!isObject(expects) || typeof expects.by !== 'string' || !Array.isArray(expects.on)) return null;
+  const days = expects.on.length === 7 ? 'tous les jours' : expects.on.map((d) => DAYS[d] ?? d).join(', ');
+  return [`avant ${expects.by} (${expects.zone}) — ${days}`];
+}
+
+// "3 déc. à 07:00": in `zone` when given — a deadline is local to its expectation — else in the reader's own; null when
+// the date is absent or unreadable.
+function when(iso, zone) {
+  const t = new Date(iso);
+  if (!iso || Number.isNaN(t.getTime())) return null;
+  try {
+    return dayAndTime(t, zone);
+  } catch {
+    // a zone the hub reads and this browser does not (UTC+02:00): the date in UTC, and said so
+    return `${dayAndTime(t, 'UTC')} UTC`;
+  }
+}
+
+function dayAndTime(t, timeZone) {
+  const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', timeZone }).format(t);
+  const time = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone }).format(t);
+  return `${day} à ${time}`;
+}
+
+// A date column's deadline is the end of its day in the declared zone: the day, then when it passed there. A
+// timestamp's is its instant: read from due_at, in the declared zone — due is the hub's text of a wall clock, which the
+// browser would read in its own zone.
+function deadline(ev) {
+  if (typeof ev.due !== 'string' || ev.due === '') return null;
+  const at = when(ev.due_at, ev.zone);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.due)) return [at || ev.due];
+  const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+    .format(new Date(`${ev.due}T00:00:00Z`));
+  return [at ? `${day} · passée le ${at}` : day];
+}
+
+// In UTC and said so, as the message and lm read it: the browser's zone could move it to another day.
+function unmoved(ev) {
+  const utc = (iso) => { const t = when(iso, 'UTC'); return t && `${t} UTC`; };
+  const since = utc(ev.since);
+  if (!since) return null;
+  const first = utc(ev.first_observed_at);
+  return [since, first && `première observation le ${first}`,
+    typeof ev.threshold === 'string' && `seuil ${ev.threshold}`].filter(Boolean);
+}
+
+const VERDICTS = { healthy: 'livrées comme attendu', undeclared: 'aucune livraison déclarée',
+  unavailable: 'état des sources indisponible' };
+
+// A missed source since its first missed deadline, an unchecked one at the first deadline no completed run has judged,
+// in its expectation's zone; a paused one with why.
+function sources(health) {
+  if (!isObject(health)) return null;
+  if (Object.hasOwn(VERDICTS, health.status)) return [VERDICTS[health.status]];
+  if (health.status !== 'unhealthy' || !Array.isArray(health.sources)) return null;
+  return health.sources.filter(isObject).map((s) => {
+    const who = `${cell(s.connector)} / ${cell(s.endpoint)}`;
+    if (s.state === 'SUSPENDED') return `${who} : en pause${s.reason ? ` (${cell(s.reason)})` : ''}`;
+    const since = when(s.since, s.zone);
+    if (s.state === 'UNCHECKED') {
+      return `${who} : ${since ? `échéance du ${since}` : 'échéance'} pas encore jugée par un passage terminé`;
+    }
+    return s.state === 'MISSED' ? `${who} : export non livré${since ? ` depuis le ${since}` : ''}` : `${who} : ${cell(s.state)}`;
+  });
+}
+
+// Every carried column, sorted by name, as the hub wrote it.
+function fields(f) {
+  if (!isObject(f)) return null;
+  return Object.keys(f).sort().map((k) => `${k} : ${cell(f[k])}`);
+}
+
+// A decision published before #2281 names it last_delivered; with neither key there is nothing to say.
+function lastFile(ev, zone) {
+  const key = 'last_file' in ev ? 'last_file' : 'last_delivered' in ev ? 'last_delivered' : null;
+  if (key === null) return null;
+  return ev[key] == null ? ['aucun lu'] : line(when(ev[key], zone));
+}
+
+function line(text) {
+  return text ? [text] : null;
+}
+
+function lookedBy(proof, zone) {
+  const started = isObject(proof) && when(proof.started, zone);
+  return started ? [`le passage du ${started} · fichiers inchangés : ${proof.files_unchanged}`] : null;
 }

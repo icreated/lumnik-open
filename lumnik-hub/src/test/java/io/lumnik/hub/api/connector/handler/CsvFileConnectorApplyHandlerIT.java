@@ -211,6 +211,22 @@ class CsvFileConnectorApplyHandlerIT {
     }
 
 
+    /** #2274: a declared expectation is stored with the connector, and a re-apply without it drops it. */
+    @Test void expects_isStored_andDroppedByAReapplyWithoutIt() {
+        String name = "csv-expects-%d".formatted(System.nanoTime());
+        String withExpects = applyCsvNamed(name,
+            "  expects: { every: day, by: '07:00', zone: Europe/Paris, on: [mon, fri] }\n");
+
+        given()
+            .headers(TestIdentity.tenantAndUser(1))
+        .when().get("/api/platform/connectors/" + withExpects)
+        .then().statusCode(200)
+            .body("config.expects.by", equalTo("07:00"))
+            .body("config.expects.on", contains("mon", "fri"));
+
+        configHasNoKey(applyCsvNamed(name, ""), "expects");
+    }
+
     /** The read-back every case here ends on: what `lm connector get` would show. */
     private void configHasNoKey(String connectorId, String key) {
         given()

@@ -62,7 +62,7 @@ Location      /inbound/customers-2026-09-24.csv
 | `spec.scope` | yes | one of the entity's declared `scopes`, and one you hold ([below](#scope-and-tenant)) |
 | `spec.source.entity` | one of the two | an existing [entity](../entities.md), case-insensitive |
 | `spec.source.metric` | one of the two | a materialised [metric](metrics.md) of the Export's scope ([below](#deliver-a-metrics-newest-result)) |
-| `spec.columns` | yes | canonical columns of the entity, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
+| `spec.columns` | yes | canonical columns of the entity — a column it [joins from a metric](../entities-metric-joins.md#export-it) too, its run then recording the result it read —, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
 | `spec.filter` | no | the rows to keep: `column` plus `equals` or `in` ([below](#keep-only-some-rows)) |
 | `spec.order` | yes | the sort, columns taken from `spec.columns` ([ordering](#ordering-and-the-receipt)) |
 | `spec.format.kind` | yes | `csv`, the only format |
@@ -78,7 +78,7 @@ a scope it does not declare, a bad cron or an unknown `${…}` token. The error 
 
 ```
 $ lm export apply -f customers-daily.yaml
-Error: API error 400: spec.columns: 'phone' is not a canonical column of entity 'AcmeCustomer'
+Error: API error 400: spec.columns: 'phone' is not a column of entity 'AcmeCustomer'
 ```
 
 ## Destinations
@@ -331,7 +331,7 @@ Every formatter and filter is checked when you apply. The error names the field:
 $ lm export apply -f partner.yaml
 Error: API error 400: spec.columns[3].format[0]: unknown formatter 'format-numbr' — expected one of [format-date, format-number, lookup, mask]
 $ lm export apply -f partner.yaml
-Error: API error 400: spec.filter[0].column: 'segmnt' is not a canonical column of entity 'AcmeCustomer'
+Error: API error 400: spec.filter[0].column: 'segmnt' is not a column of entity 'AcmeCustomer'
 ```
 
 A value a formatter cannot write **fails the run** (`generation`). No file is published: a

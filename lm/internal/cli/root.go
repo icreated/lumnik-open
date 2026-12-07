@@ -52,6 +52,7 @@ func buildRootCmd() *cobra.Command {
 	root.AddCommand(newMetricCmd())
 	root.AddCommand(newSearchCmd())
 	root.AddCommand(newInboxCmd())
+	root.AddCommand(newPeriodCmd())
 	root.AddCommand(newScopeCmd())
 	root.AddCommand(newScopesCmd())
 	root.AddCommand(newDlqCmd())

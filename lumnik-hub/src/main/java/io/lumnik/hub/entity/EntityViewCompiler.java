@@ -11,9 +11,13 @@ import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricRefreshStore;
+import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
+import io.lumnik.hub.process.MetricJoinWatch;
+import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
 import io.lumnik.hub.tenant.ManifestOwner;
@@ -65,6 +69,8 @@ public class EntityViewCompiler {
   @Inject EntityManifestParser parser;
   @Inject Instance<SchemaCardRefresher> cards;
   @Inject MetricViewCompiler metrics;
+  @Inject MetricStore metricStore;
+  @Inject MetricRefreshStore refreshes;
 
   /** Test seams of {@link #reshape} (#1600): after the dependency walk, and after the views are dropped. */
   private volatile ConnectionWork afterWalk = c -> {};
@@ -141,7 +147,10 @@ public class EntityViewCompiler {
       done = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
         // #669: a SearchIndex write validated against this definition holds the shared side until its
         // commit; rewriting the definition waits for it, so the re-check after this apply sees it.
+        // #2288: an apply that draws an edge of the metric-join graph walks it under the graph's lock, taken first
+        if (!m.metricJoins().isEmpty() || readsAnEntityView(m)) MetricJoiners.lockGraph(c);
         lockDefinitions(c, m);
+        Changes changes = changes(c, m);
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
         // table name, `excluded` being the row we proposed.
         int upserted = Jdbc.update(c, "EntityViewCompiler.apply upsert",
@@ -169,8 +178,16 @@ public class EntityViewCompiler {
         }
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
+        MetricJoinSql.preflight(c, m, tenant, metricStore, callerScopes);
+        requestJoinableResults(c, m, tenant);
+        if (changes.metricJoins()) metricJoinsChanged(c, m,
+            changes.stored() ? "the Entity's metric join changed" : "the Entity was applied again");
+        // #2292: another match key changes what every subject of the view is, a baseline's read position included
+        else if (changes.match()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
+            changes.stored() ? "the Entity's match key changed" : "the Entity was applied again");
         List<StoredMetric> over = metrics.dropOver(c, m.name());
-        for (String sql : buildStatements(m, sources(c, m))) {
+        // the preflight refused a joined metric without a compute view: nothing to keep from before
+        for (String sql : buildStatements(m, compileSources(c, m, Map.of(), Map.of()))) {
           try (Statement st = c.createStatement()) {
             st.execute(sql);
           }
@@ -199,6 +216,57 @@ public class EntityViewCompiler {
       logMetrics(done.metrics(), "entity " + m.name() + " applied");
     }
     return new ApplyReport(done.outcome(), done.metrics());
+  }
+
+  /**
+   * #2288: a joined metric whose current results were computed before their points carried a key (V122) is read as
+   * absent; the join asks for results it can read, for every tenant the metric serves.
+   */
+  private void requestJoinableResults(Connection c, EntityManifest m, long tenant) {
+    for (EntityManifest.MetricJoin j : m.metricJoins()) {
+      if (!Jdbc.exists(c, "EntityViewCompiler.unjoinable", "SELECT 1 FROM core.metric_generation WHERE metric = ? "
+          + "AND current AND NOT joinable", ps -> ps.setString(1, j.metric()))) continue;
+      metricStore.find(c, tenant, j.metric())
+          .ifPresent(stored -> refreshes.requestUniverse(c, j.metric(), stored.owner(), stored.definitionVersion(), "apply"));
+    }
+  }
+
+  /** What an apply changes of the stored Entity: its metric joins, its match key, and whether one was stored. */
+  private record Changes(boolean metricJoins, boolean match, boolean stored) {}
+
+  /**
+   * What {@code m} changes of the stored Entity, before this apply rewrites it. An Entity not stored (new, or deleted
+   * and applied again) changes its match key: a row Process left on its view watches subjects of another one.
+   */
+  private Changes changes(Connection c, EntityManifest m) {
+    String name = m.name().toLowerCase(Locale.ROOT);
+    String yaml = storedYaml(c, List.of(name)).get(name);
+    if (yaml == null) return new Changes(!m.metricJoins().isEmpty(), true, false);
+    try {
+      EntityManifest before = parser.parse(yaml);
+      // a resolution: entity has no match (null): two of them change no match key
+      return new Changes(!m.metricJoins().equals(before.metricJoins()), !Objects.equals(m.match(), before.match()), true);
+    } catch (IllegalArgumentException unreadable) {
+      return new Changes(true, true, true);   // a definition this hub cannot read: whatever it held, the apply changes it
+    }
+  }
+
+  /**
+   * #2288: what the Entity's view returns changed for every row Process on it (a metric join added, removed or
+   * changed): each takes a new baseline, silently, in this transaction; what arrives meanwhile parks, so nothing is
+   * lost. The joins' memory is filled again from each tenant's current result: the next publication is compared with
+   * it, as the baselines read it.
+   */
+  private static void metricJoinsChanged(Connection c, EntityManifest m, String cause) {
+    String name = m.name().toLowerCase(Locale.ROOT);
+    RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + name, cause);
+    MetricJoinWatch.refill(c, name, m.metricJoins());
+  }
+
+  /** Whether {@code m} reads another Entity's view, as a source or a lookup. */
+  static boolean readsAnEntityView(EntityManifest m) {
+    return Stream.concat(m.sources().stream().map(EntityManifest.Source::table), m.joins().stream().map(EntityManifest.Join::table))
+        .anyMatch(t -> entityNameFromView(SCHEMA + "." + t) != null);
   }
 
   /**
@@ -274,6 +342,7 @@ public class EntityViewCompiler {
           });
       if (removed == 0) return Optional.empty();
       List<MetricOutcome> invalidated = metrics.invalidateOver(c, metrics.dropOver(c, name), "entity deleted");
+      MetricJoinWatch.forget(c, name);
       Jdbc.update(c, "EntityViewCompiler.delete drop view", "DROP VIEW IF EXISTS " + viewName(name), ps -> {});
       if (extra != null) extra.run(c);
       return Optional.of(invalidated);
@@ -350,6 +419,18 @@ public class EntityViewCompiler {
       afterWalk.run(tx);
       for (String name : depthByEntity.keySet()) EntityDefinitionLock.exclusive(tx, name);
       Map<String, String> locked = storedYaml(tx, depthByEntity.keySet());
+      Map<String, EntityManifest> parsed = new HashMap<>();
+      locked.forEach((name, yaml) -> parsed.put(name, parser.parse(yaml)));
+      // #2288: what each view joining a metric read, before its metrics' views go — a metric over an entity of this walk
+      // is compiled again only after every view, so the views built on it read its types as they were
+      Map<String, Map<String, String>> previousViews = new HashMap<>();
+      Map<String, Map<String, String>> joinedMetricTypes = new HashMap<>();
+      parsed.forEach((name, m) -> {
+        if (m.metricJoins().isEmpty()) return;
+        previousViews.put(name, columnTypesOf(tx, viewName(name)));
+        for (EntityManifest.MetricJoin j : m.metricJoins())
+          joinedMetricTypes.put(j.metric(), columnTypesOf(tx, MetricCompiler.computeViewName(j.metric())));
+      });
       Map<String, List<StoredMetric>> over = new HashMap<>();
       // the entities in name order (depthByEntity is sorted), so their metrics' locks follow it too
       for (String name : depthByEntity.keySet())
@@ -363,11 +444,11 @@ public class EntityViewCompiler {
       ddl.run(tx);
       List<EntityManifest> rebuilt = new ArrayList<>();
       for (String name : deepestFirst.reversed()) {
-        String yaml = locked.get(name);
-        if (yaml == null) continue;   // deleted meanwhile: its view went with it
-        EntityManifest m = parser.parse(yaml);
+        EntityManifest m = parsed.get(name);
+        if (m == null) continue;   // deleted meanwhile: its view went with it
         requireIngested(tx, m);   // a manifest stored before #2003 is not rebuilt over a hub table
-        for (String sql : buildStatements(m, sources(tx, m))) {
+        for (String sql : buildStatements(m,
+            compileSources(tx, m, previousViews.getOrDefault(name, Map.of()), joinedMetricTypes))) {
           try (Statement st = tx.createStatement()) {
             st.execute(sql);
           }
@@ -676,13 +757,20 @@ public class EntityViewCompiler {
    * history (#1185), and which columns hold a date or a timestamp (#1325) or a number (#1338),
    * table → column → type name.
    */
-  public record Sources(Set<String> history, Map<String, Map<String, String>> types) {
+  public record Sources(Set<String> history, Map<String, Map<String, String>> types,
+      Map<String, MetricJoinSql.JoinedMetric> metrics) {
+
+    /** No metric joined (#2288). */
+    public Sources(Set<String> history, Map<String, Map<String, String>> types) {
+      this(history, types, Map.of());
+    }
+
     /** No column typed: every canonical column fused as text, the shape before #1325. */
     public static Sources of(Set<String> history) {
       return new Sources(history, Map.of());
     }
 
-    String typeOf(String table, String column) {
+    public String typeOf(String table, String column) {
       return types.getOrDefault(table, Map.of()).get(column);
     }
   }
@@ -690,6 +778,17 @@ public class EntityViewCompiler {
   /** The catalog's answer for {@code m}'s tables, read on {@code c}. */
   public static Sources sources(Connection c, EntityManifest m) {
     return new Sources(historyTables(c, m), typedColumns(c, m));
+  }
+
+  /**
+   * {@link #sources}, and what a compile needs of its joined metrics (#2288): asked by the two compiles only, on the admin
+   * pool — a reader on another role (Ask's probe on {@code ask}) does not read the metrics' definitions.
+   */
+  static Sources compileSources(Connection c, EntityManifest m, Map<String, String> previousView,
+      Map<String, Map<String, String>> metricTypes) {
+    Sources s = sources(c, m);
+    return m.metricJoins().isEmpty() ? s
+        : new Sources(s.history(), s.types(), MetricJoinSql.read(c, m, previousView, metricTypes));
   }
 
   private static Map<String, Map<String, String>> typedColumns(Connection c, EntityManifest m) {
@@ -973,6 +1072,7 @@ public class EntityViewCompiler {
 
     String fused = "WITH unified AS (\n" + cte + "\n) " + outer;
     String body = m.joins().isEmpty() ? fused : joinedBody(m, fused, sources);
+    if (!m.metricJoins().isEmpty()) body = MetricJoinSql.wrap(m, body, sources);
     String create = "CREATE VIEW " + view + " WITH (security_invoker = true) AS " + body;
 
     List<String> statements = new ArrayList<>(List.of("DROP VIEW IF EXISTS " + view, create));
@@ -1229,6 +1329,17 @@ public class EntityViewCompiler {
   /** The physical column of {@code s} mapped to the canonical column {@code canonical}; null when the source maps none. */
   public static String sourceColumn(EntityManifest m, EntityManifest.Source s, String canonical) {
     return validatedCanonToSrc(m, s).get(canonical);
+  }
+
+  /** A canonical column on one source as the view aligns it: its expression, and the type the view gives it (null: text). */
+  public record Aligned(String expression, String type) {}
+
+  /** {@code canonical} on {@code s} as the view aligns it (#2288), or null when the source does not map it. */
+  public static Aligned aligned(EntityManifest m, Sources sources, EntityManifest.Source s, String canonical) {
+    String phys = validatedCanonToSrc(m, s).get(canonical);
+    if (phys == null) return null;
+    String fused = fusedType(m, sources, canonical);
+    return new Aligned(aligned(quoteIdent(phys), sources.typeOf(s.table(), phys), fused, m.sqlZone()), fused);
   }
 
   /** Shared null/blank guards, same defensive posture for both the match and the resolved branch. */

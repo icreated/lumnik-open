@@ -90,6 +90,54 @@ class InboxScopeIT {
     assertThat(inbox(as("lm_user", "scope:achats"))).doesNotContain(watched);
   }
 
+  /** A connector's decision, raised by a connector tagged {@code tags} (none when empty). */
+  private long connectorDecision(String tags) throws Exception {
+    String name = "erp-" + System.nanoTime();
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("INSERT INTO connector.connector (tenant_id, name, type_id, tags) VALUES (1, '" + name
+          + "', 'csv-file', '{" + tags + "}')");
+      return decision(st, "decision.freshness." + name, "connector:" + name);
+    }
+  }
+
+  /**
+   * #2274: a connector's decision is its scopes' — {@code ConnectorScope}'s rule, {@code ScopeGrants.allowsAll}: a
+   * bound caller holds every tag, and an untagged connector is out of their reach.
+   */
+  @Test
+  void a_connector_decision_needs_every_tag_of_the_connector() throws Exception {
+    long finance = connectorDecision("finance");
+    long both = connectorDecision("finance,ventes");
+    long untagged = connectorDecision("");
+
+    assertThat(inbox(as("lm_user"))).contains(finance, both, untagged);
+    assertThat(inbox(as("lm_user", "scope:finance"))).contains(finance).doesNotContain(both, untagged);
+    assertThat(inbox(as("lm_user", "scope:finance", "scope:ventes"))).contains(finance, both).doesNotContain(untagged);
+    assertThat(inbox(as("lm_user", "scope:ventes"))).doesNotContain(finance, both, untagged);
+  }
+
+  /** #2274: an app's scope keeps the connectors that carry it — and a bound caller still needs every tag. */
+  @Test
+  void an_app_scope_keeps_the_connectors_carrying_it() throws Exception {
+    long finance = connectorDecision("finance");
+    long both = connectorDecision("finance,ventes");
+
+    assertThat(inbox(as("lm_user").queryParam("scope", "finance"))).contains(finance, both);
+    assertThat(inbox(as("lm_user").queryParam("scope", "ventes"))).contains(both).doesNotContain(finance);
+    assertThat(inbox(as("lm_user", "scope:finance").queryParam("scope", "finance")))
+        .contains(finance).doesNotContain(both);
+  }
+
+  /** The PROCESS column shows a connector's decision as connector:<name>, and the filter takes what it shows. */
+  @Test
+  void a_connector_decision_is_filtered_by_what_the_process_column_shows() throws Exception {
+    long finance = connectorDecision("finance");
+    String source = given().header("Authorization", "Bearer " + NoBypassOidcProfile.token(Set.of("lm_user"), null))
+        .get("/api/inbox/" + finance).then().statusCode(200).extract().path("process");
+
+    assertThat(inbox(as("lm_user").queryParam("process", source))).containsExactly(finance);
+  }
+
   @Test
   void an_unbound_user_keeps_the_whole_pile() {
     assertThat(inbox(as("lm_user"))).contains(ventes, achats, orphan);

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/icreated/lumnik-open/lm/internal/output"
 )
 
 // #2242: an Export of a metric's newest result, sent by hand — its source, the Unchanged run, and a hand run that
@@ -217,5 +219,21 @@ func TestExportRun_ofAMetricWaitTimeoutWhileStillPending(t *testing.T) {
 	_, _, err := runLm(t, srv, "export", "run", "supplier-a", "--wait", "--interval", "1ms", "--timeout", "30ms")
 	if err == nil || !strings.Contains(err.Error(), "stopped waiting") || !strings.Contains(err.Error(), "lm export runs supplier-a") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// #2288: an entity run that wrote a joined metric's values says which result of it its rows were read from.
+func TestExportStatus_anEntityRunSaysTheResultItRead(t *testing.T) {
+	extra := completedExtra + `,"metricsRead":[{"metric":"open_by_customer","generation":3,"definitionVersion":1,` +
+		`"asOf":"2026-12-05T09:28:15.155782Z"}]`
+	h := &exportHub{getRun: func(int) string { return exportRunJSON(exportRunID, "Completed", extra) }}
+	srv := h.serve(t)
+	out, _, err := runLm(t, srv, "export", "status", "customers-daily", exportRunID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := "open_by_customer · result 3 · as of " + output.HumanTimeStr("2026-12-05T09:28:15.155782Z")
+	if !strings.Contains(out, "Read") || !strings.Contains(out, want) {
+		t.Errorf("block lacks the result read %q:\n%s", want, out)
 	}
 }

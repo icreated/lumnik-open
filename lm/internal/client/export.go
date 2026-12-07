@@ -109,8 +109,18 @@ type ExportRun struct {
 	Generation     *int64 `json:"generation,omitempty" yaml:"generation,omitempty"`
 	SameAsRun      string `json:"sameAsRun,omitempty" yaml:"sameAsRun,omitempty"`
 	SameAsLocation string `json:"sameAsLocation,omitempty" yaml:"sameAsLocation,omitempty"`
+	// An entity run's joined metrics (#2288): the result of each its rows were read from; empty when it read none.
+	MetricsRead []ExportMetricRead `json:"metricsRead,omitempty" yaml:"metricsRead,omitempty"`
 	// Queue is the run's Export's held queue, in a run's detail only (#2234); nil while it flows, and in a list row.
 	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
+}
+
+// ExportMetricRead is one result of a joined metric an entity run's rows were read from (#2288).
+type ExportMetricRead struct {
+	Metric            string `json:"metric" yaml:"metric"`
+	Generation        int64  `json:"generation" yaml:"generation"`
+	DefinitionVersion int    `json:"definitionVersion" yaml:"definitionVersion"`
+	AsOf              string `json:"asOf,omitempty" yaml:"asOf,omitempty"`
 }
 
 // ExportPendingDelivery is a delivery of an Export on a Workflow entry that waits for its turn (#2233).

@@ -14,7 +14,7 @@ import io.lumnik.hub.connector.mapping.carry.StaleCarryException;
 import io.lumnik.hub.connector.mapping.spec.HookInvocation;
 import io.lumnik.hub.connector.mapping.spec.MappingSpec;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
-import io.lumnik.hub.connector.mapping.writer.UnseenRowSweeper;
+import io.lumnik.hub.connector.mapping.writer.RefreshStage;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.repository.ConnectorDeadLetterRepository;
 import io.lumnik.hub.connector.transport.FileDescriptor;
@@ -73,7 +73,7 @@ public class CsvFileConnectorType implements ConnectorType {
   @Inject FileSourceRegistry fileSourceRegistry;
   /** The one directory a local transport may read (#2001); unset, it reads nothing. */
   @Inject LocalRoots localRoots = new LocalRoots(LocalRoot.of(Optional.empty()));
-  @Inject UnseenRowSweeper sweeper;
+  @Inject RefreshStage stage;
   @Inject ConnectorDeadLetterRepository deadLetters;
 
   @Override
@@ -297,15 +297,16 @@ public class CsvFileConnectorType implements ConnectorType {
   }
 
   /**
-   * The full refresh (#1195): a run that read the whole of one local file removes the rows the file
-   * no longer holds — see {@link CsvFullRefresh} for when, and for the two guards.
+   * The full refresh (#1195, #2270): a run that read the whole of one file (local, or an sftp file declared a
+   * snapshot) removes the rows the file no longer holds — see {@link CsvFullRefresh} for when, and for the two guards.
    */
   @Override
   public StreamEnd endOfStream(ConnectorContext ctx) {
     // A file skipped as unchanged was not read: nothing to sweep, only something to say (#1371).
     long unchanged = ctx.scope().resource(new UnchangedKey(), Unchanged::new).files;
     if (unchanged > 0) return new StreamEnd.Unchanged(unchanged);
-    // A remote file read and left where it was (#1382): a remote transport removes no rows, nothing else to say.
+    // A remote file read and left where it was (#1382): a drop folder removes no rows, nothing else to say. A
+    // declared snapshot is never archived (#2270): it never lands here.
     // Exclusive with Unchanged by transport: only the local reader counts unchanged files, only a remote one
     // archives (a local connector's after_process is refused).
     long notArchived = ctx.scope().resource(new FileSourceCursorReader.NotArchivedKey(),
@@ -315,22 +316,47 @@ public class CsvFileConnectorType implements ConnectorType {
     // Built here when no read of this run started the file (an unchanged file is not read): no sweep.
     CsvFullRefresh.Pass pass = ctx.scope().resource(new CsvFullRefresh.PassKey(),
         () -> new CsvFullRefresh.Pass(false, null));
-    if (!pass.fromStart) return new StreamEnd.Removed(0);
     String table = ctx.configValue("name", String.class);
     MappingTarget.Table spec = tableOf(table, ctx.config(), true);
-    UnseenRowSweeper.Count n = sweeper.count(spec, ctx.tenantId(), sourceOf(table), ctx.runId());
+    String source = sourceOf(table);
+    // The run's rows wait in the stage (#2268): published whole below, or discarded with the refusal.
+    // A run that resumed a file a failed one half-read publishes the whole staged file and removes nothing.
+    // A run that found no file (gone, renamed) resumed nothing: a failed run's staged half waits for the rest.
+    if (!pass.read()) return new StreamEnd.Removed(0);
+    if (!pass.fromStart) {
+      // #2270: a resumed run that then met a newer version would publish the tail of one beside the other
+      if (pass.changed) {
+        stage.discard(spec, ctx.tenantId(), source);
+        return new StreamEnd.Refused(CsvFullRefresh.CHANGED_WHILE_READ);
+      }
+      stage.publishResumed(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId());
+      return new StreamEnd.Removed(0);
+    }
+    RefreshStage.Count n = stage.count(spec, ctx.tenantId(), source, ctx.runId());
     // The guards speak only when rows would go: a first run, or one that met every row, has
     // nothing to remove and nothing to refuse.
-    if (n.unseen() == 0) return new StreamEnd.Removed(0);
+    if (n.unseen() == 0) {
+      stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), false);
+      return new StreamEnd.Removed(0);
+    }
+    StreamEnd refusal = refusal(ctx, pass, n);
+    if (refusal != null) {
+      stage.discard(spec, ctx.tenantId(), source);
+      return refusal;
+    }
+    // Every unseen version goes; the run reports the rows the source lost, not the versions replaced (#1544).
+    long deleted = stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), true).removed();
+    return new StreamEnd.Removed(Math.min(deleted, n.lost()));
+  }
+
+  /** The guard that refuses this full refresh, or null when none does (#1195). */
+  private StreamEnd refusal(ConnectorContext ctx, CsvFullRefresh.Pass pass, RefreshStage.Count n) {
     if (pass.changed) return new StreamEnd.Refused(CsvFullRefresh.CHANGED_WHILE_READ);
     if (pass.events == 0) return new StreamEnd.Refused(CsvFullRefresh.EMPTY_FILE);
     long unread = deadLetters.countByRun(ctx.runId());
     if (unread > 0) return CsvFullRefresh.deadLettered(unread, ctx.runId());
     double max = CsvFullRefresh.maxRemoved(ctx.config());
-    if (n.shrinksBeyond(max)) return CsvFullRefresh.refused(n, max);
-    // Every unseen version goes; the run reports the rows the source lost, not the versions replaced (#1544).
-    long deleted = sweeper.remove(spec, ctx.tenantId(), sourceOf(table), ctx.runId());
-    return new StreamEnd.Removed(Math.min(deleted, n.lost()));
+    return n.shrinksBeyond(max) ? CsvFullRefresh.refused(n, max) : null;
   }
 
   /**

@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -71,7 +72,7 @@ public class SourceKeyIndex {
   public long ensure(MappingTarget.Table spec, String source, long tenantId, UUID runId) {
     long removed;
     try (Connection c = adminDs.getConnection()) {
-      if (spec.key().equals(indexedKey(c, spec, tenantId)) || !UnseenRowSweeper.exists(c, fqn(spec))) return 0;
+      if (spec.key().equals(indexedKey(c, spec, tenantId)) || !DynamicTableWriter.tableExists(c, fqn(spec))) return 0;
       // The move is one transaction, rolled back on any failure, an Error included (#1649).
       removed = Jdbc.transaction(c, "SourceKeyIndex.ensure", tx -> {
         DynamicTableWriter.firstWriteLock(tx, spec.schema(), spec.name());
@@ -194,18 +195,34 @@ public class SourceKeyIndex {
 
   /** The key the index was built on, or null when there is none. */
   private static List<String> indexedKey(Connection c, MappingTarget.Table spec, long tenantId) throws SQLException {
+    return declaredKey(c, fqn(spec), spec.name(), tenantId).orElse(null);
+  }
+
+  /**
+   * The key a table holds this tenant's rows by, as its index stands (#1196): what keeps a row's {@code id} when its
+   * content changes, so a Process on the table sees one row, not a new one per version (#2287). Empty when the table
+   * has no key index for the tenant — a key declared but not ingested yet has none.
+   *
+   * @param table {@code schema.name}, as a Process names its table
+   */
+  public static Optional<List<String>> declaredKey(Connection c, String table, long tenantId) throws SQLException {
+    return declaredKey(c, SqlIdentifiers.quoteTable(table), table.substring(table.indexOf('.') + 1), tenantId);
+  }
+
+  private static Optional<List<String>> declaredKey(Connection c, String regclass, String name, long tenantId)
+      throws SQLException {
     try (PreparedStatement ps = c.prepareStatement("SELECT a.attname FROM pg_index i "
         + "JOIN pg_class x ON x.oid = i.indexrelid "
         + "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) "
         + "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
         + "WHERE i.indrelid = to_regclass(?) AND x.relname = ? ORDER BY k.ord")) {
-      ps.setString(1, fqn(spec));
-      ps.setString(2, indexName(spec, tenantId));
+      ps.setString(1, regclass);
+      ps.setString(2, fitted(name, "_key_" + tenantId));
       List<String> cols = new ArrayList<>();
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) cols.add(rs.getString(1));
       }
-      return cols.isEmpty() ? null : cols;
+      return cols.isEmpty() ? Optional.empty() : Optional.of(cols);
     }
   }
 

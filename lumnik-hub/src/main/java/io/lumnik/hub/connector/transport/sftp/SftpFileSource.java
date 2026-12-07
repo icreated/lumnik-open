@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.transport.sftp;
 
+import io.lumnik.hub.connector.Globs;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
@@ -29,6 +30,8 @@ public class SftpFileSource implements FileSource, SeekableSource {
     private final String user;
     private final SftpAuthMethod auth;
     private final String pathGlob;
+    /** The path's last segment as a name pattern (#2276), read once. */
+    private final Pattern nameRegex;
     private final boolean strictHostKey;
     private final String hostKeyFingerprint;
 
@@ -46,6 +49,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
         this.user = user;
         this.auth = auth;
         this.pathGlob = pathGlob;
+        this.nameRegex = Globs.toPattern(pathGlob.substring(pathGlob.lastIndexOf('/') + 1));
         this.strictHostKey = strictHostKey;
         this.hostKeyFingerprint = hostKeyFingerprint;
     }
@@ -134,7 +138,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
     public Stream<FileDescriptor> listSince(Instant cursor) {
         ensureConnected();
         String parent = parentDir(pathGlob);
-        Pattern regex = nameRegex();
+        Pattern regex = nameRegex;
         try {
             List<FileDescriptor> out = new ArrayList<>();
             for (SftpClient.DirEntry e : sftp.readDir(parent)) {
@@ -166,7 +170,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
             if (a.isSymbolicLink()) {
                 return listSince(Instant.MIN).filter(d -> d.path().equals(path)).findFirst();
             }
-            return Optional.ofNullable(listed(parent, nameRegex(), name, a));
+            return Optional.ofNullable(listed(parent, nameRegex, name, a));
         } catch (IOException e) {
             if (e instanceof SftpException s && (s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE
                     || s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_PATH)) return Optional.empty();
@@ -174,9 +178,23 @@ public class SftpFileSource implements FileSource, SeekableSource {
         }
     }
 
-    /** The glob's last segment as a file-name regex — the one pattern both listing and stat match. */
-    private Pattern nameRegex() {
-        return globToRegex(pathGlob.substring(pathGlob.lastIndexOf('/') + 1));
+    /** {@link #stat}, keeping an empty file: a snapshot's empty export is delivered, not absent (#2270). */
+    @Override
+    public Optional<FileDescriptor> statExact(String path) {
+        ensureConnected();
+        String parent = parentDir(pathGlob);
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        if (!path.equals(childPath(parent, name)) || !nameRegex.matcher(name).matches()) return Optional.empty();
+        try {
+            SftpClient.Attributes a = sftp.stat(path);   // follows a link: the snapshot is the file it names
+            if (!a.isRegularFile()) return Optional.empty();
+            return Optional.of(new FileDescriptor(path, Math.max(0, a.getSize()),
+                Instant.ofEpochMilli(a.getModifyTime().toMillis()), null));
+        } catch (IOException e) {
+            if (e instanceof SftpException s && (s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE
+                    || s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_PATH)) return Optional.empty();
+            throw new RuntimeException("SFTP stat failed for " + path, e);
+        }
     }
 
     /** The listing's filters, shared with {@link #stat}; {@code null} when the entry is not listed. */
@@ -308,20 +326,6 @@ public class SftpFileSource implements FileSource, SeekableSource {
     private static String parentDir(String pathGlob) {
         int slash = pathGlob.lastIndexOf('/');
         return slash >= 0 ? pathGlob.substring(0, slash) : ".";
-    }
-
-    private static Pattern globToRegex(String glob) {
-        StringBuilder sb = new StringBuilder("^");
-        for (char c : glob.toCharArray()) {
-            switch (c) {
-                case '*' -> sb.append(".*");
-                case '?' -> sb.append('.');
-                case '.' -> sb.append("\\.");
-                default  -> sb.append(c);
-            }
-        }
-        sb.append("$");
-        return Pattern.compile(sb.toString());
     }
 
     @Override

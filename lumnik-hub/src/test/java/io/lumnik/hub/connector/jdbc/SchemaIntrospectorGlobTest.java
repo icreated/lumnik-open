@@ -1,5 +1,7 @@
 package io.lumnik.hub.connector.jdbc;
 
+import io.lumnik.hub.connector.Globs;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -8,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SchemaIntrospectorGlobTest {
 
   private static boolean matches(String glob, String name) {
-    return SchemaIntrospector.globToPattern(glob).matcher(name).matches();
+    return Globs.toPattern(glob).matcher(name).matches();
   }
 
   @Test

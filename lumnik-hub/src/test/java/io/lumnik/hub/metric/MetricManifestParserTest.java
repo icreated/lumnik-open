@@ -10,6 +10,7 @@ import io.lumnik.hub.metric.Measure.Aggregate;
 import io.lumnik.hub.metric.Measure.CountColumn;
 import io.lumnik.hub.metric.Measure.CountDistinct;
 import io.lumnik.hub.metric.Measure.CountRows;
+import io.lumnik.hub.metric.Measure.Filtered;
 import io.lumnik.hub.metric.Measure.Formula;
 import io.lumnik.hub.metric.MetricExpr.Binary;
 import io.lumnik.hub.metric.MetricExpr.Column;
@@ -251,6 +252,46 @@ class MetricManifestParserTest {
         assertThat(parser.unknownKeys(SPEC_EXAMPLE)).isEmpty();
         assertThat(parser.unknownKeys(SPEC_EXAMPLE.replace("entity:", "entty:"))).containsExactly("spec.source.entty");
         assertThat(MetricManifestParser.honoredSurface()).contains("measures", "source", "apiVersion");
+    }
+
+    @Test
+    void aMeasureCarriesItsOwnWhere() {
+        MetricManifest m = parser.parse(withMeasures("""
+                factures:  { count: rows }
+                a_l_heure: { count: rows, where: [jours_retard<=10] }
+                en_retard: { sum: montant, unit: EUR, where: [jours_retard>10, " statut=payee "] }
+                premiere:  { min: paye_le, where: [jours_retard<=10] }
+            """));
+        assertThat(m.measures().get("factures")).isEqualTo(new CountRows());
+        assertThat(m.measures().get("a_l_heure"))
+            .isEqualTo(new Filtered(new CountRows(), List.of(ViewFilter.parse("jours_retard<=10"))));
+        assertThat(m.measures().get("en_retard")).isEqualTo(new Filtered(
+            new Aggregate("sum", new Column("montant"), "EUR"),
+            List.of(ViewFilter.parse("jours_retard>10"), ViewFilter.parse("statut=payee"))));
+        assertThat(m.measures().get("premiere"))
+            .isEqualTo(new Filtered(new Aggregate("min", new Column("paye_le"), null),
+                List.of(ViewFilter.parse("jours_retard<=10"))));
+    }
+
+    @Test
+    void refusesAMeasureWhereThatIsNotAListOfFilters() {
+        refused(withMeasures("    n: { formula: a / b, unit: \"%\", where: [x>1] }"),
+            "spec.measures.n", "a formula takes no where");
+        refused(withMeasures("    n: { count: rows, where: [] }"), "spec.measures.n.where", "at least one filter");
+        refused(withMeasures("    n: { count: rows, where: x>1 }"), "spec.measures.n.where", "list of filters");
+        refused(withMeasures("    n: { count: rows, where: [x>1, nonsense] }"), "spec.measures.n.where[1]");
+        refused(withMeasures("    n: { count: rows, where: [\"  \"] }"), "spec.measures.n.where[0]");
+        refused(withMeasures("    n: { count: rows, where: [5] }"), "spec.measures.n.where[0]");
+        refused(withMeasures("    n: { where: [x>1] }"), "spec.measures.n", "declares no function");
+    }
+
+    /** A formula or a filtered measure is not a {@code Measure.Plain}: filtering one does not compile. */
+    @Test
+    void aFilteredMeasureHasAMeasureAndAFilter() {
+        List<ViewFilter> where = List.of(ViewFilter.parse("x>1"));
+        assertThatThrownBy(() -> new Filtered(new CountRows(), List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Filtered(new CountRows(), null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Filtered(null, where)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -163,9 +163,9 @@ func (d *DLQ) setTitle(capped bool) {
 	title := " :dlq "
 	switch {
 	case runID != "":
-		title = fmt.Sprintf(" :dlq [run=%s] ", shortDlqID(runID))
+		title = fmt.Sprintf(" :dlq [run=%s] ", output.ShortID(runID))
 	case connectorID != "":
-		title = fmt.Sprintf(" :dlq [conn=%s] ", shortDlqID(connectorID))
+		title = fmt.Sprintf(" :dlq [conn=%s] ", output.ShortID(connectorID))
 	}
 	if capped {
 		title += fmt.Sprintf("(first %d) ", dlqPageCap)
@@ -202,13 +202,13 @@ func (d *DLQ) render() {
 	errorColor := tcell.NewRGBColor(0xEF, 0x44, 0x44)
 	for i, it := range d.items {
 		row := i + 1
-		idCell := dataCell("● " + shortDlqID(it.ID)).SetExpansion(1)
+		idCell := dataCell("● " + output.ShortID(it.ID)).SetExpansion(1)
 		if style.ColorsEnabled() {
 			idCell.SetTextColor(errorColor)
 		}
 		d.table.SetCell(row, 0, idCell)
 		d.table.SetCell(row, 1, dataCell(it.ConnectorLabel()).SetExpansion(1))
-		d.table.SetCell(row, 2, dataCell(shortDlqID(it.RunID)).SetExpansion(1))
+		d.table.SetCell(row, 2, dataCell(output.ShortID(it.RunID)).SetExpansion(1))
 		d.table.SetCell(row, 3, dataCell(it.SkipReason).SetExpansion(1))
 		d.table.SetCell(row, 4, tview.NewTableCell(fmt.Sprintf("%d", it.Attempts)).SetExpansion(1))
 		d.table.SetCell(row, 5, dataCell(it.Resolution).SetExpansion(1))
@@ -283,7 +283,7 @@ func (d *DLQ) SelectedDescribe() (string, string, bool) {
 		}
 		fmt.Fprintf(&b, "\n── payload ──\n%s\n", esc(payload))
 	}
-	return shortDlqID(it.ID), b.String(), true
+	return output.ShortID(it.ID), b.String(), true
 }
 
 func (d *DLQ) OnSelectionChange(cb func()) { d.onSelect = cb }
@@ -317,13 +317,6 @@ func (d *DLQ) SelectedYank() (string, bool) {
 	return string(data), true
 }
 
-func shortDlqID(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
-}
-
 const noRunToReplay = "replayed: name the run that carried the row — no run carried it? ^D discards it"
 
 // replayed marks a letter replayed and names the run that carried it (#1127): it offers the
@@ -352,7 +345,7 @@ func (d *DLQ) replayed(it types.DeadLetter) {
 		return func() {
 			label := "Run that carried the replay: "
 			if latest != "" {
-				label = fmt.Sprintf("Run that carried the replay (Enter: %s, the connector's latest): ", shortRunID(latest))
+				label = fmt.Sprintf("Run that carried the replay (Enter: %s, the connector's latest): ", output.ShortID(latest))
 			}
 			d.ask(label, false, func(answer string) {
 				if answer = strings.TrimSpace(answer); answer == "" {

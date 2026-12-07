@@ -157,7 +157,7 @@ class ColumnOperandConditionTest {
     // --- evaluation -------------------------------------------------------------------------------------------
 
     private static boolean matches(Map<String, Object> row, String when) {
-        return ProcessRuleEvaluator.matches(row, List.of(ViewFilter.parseProcessCondition(when)));
+        return ProcessRuleEvaluator.verdict(row, List.of(ViewFilter.parseProcessCondition(when))) == ProcessRuleEvaluator.Verdict.TRUE;
     }
 
     private static Map<String, Object> row(Object... kv) {
@@ -256,8 +256,8 @@ class ColumnOperandConditionTest {
                 ViewFilter.parseProcessCondition("operator_name=Ada"));
         Map<String, Object> r = row("measured_at", Timestamp.valueOf("2026-03-01 10:00:00"),
                                     "calib_valid_until", Timestamp.valueOf("2026-02-01 00:00:00"), "operator_name", "Ada");
-        assertThat(ProcessRuleEvaluator.matches(r, conds)).isTrue();
+        assertThat(ProcessRuleEvaluator.verdict(r, conds)).isEqualTo(ProcessRuleEvaluator.Verdict.TRUE);
         r.put("operator_name", "Bob");
-        assertThat(ProcessRuleEvaluator.matches(r, conds)).isFalse();
+        assertThat(ProcessRuleEvaluator.verdict(r, conds)).isEqualTo(ProcessRuleEvaluator.Verdict.FALSE);
     }
 }

@@ -13,6 +13,9 @@ import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.rag.chunk.WorkflowChunkBuilder;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -38,6 +41,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -169,6 +173,10 @@ public class WorkflowApplyResource {
             return ApiErrors.badRequest(columnTaken(m, owner.get()));
         }
 
+        // #2288: a lifecycle over a metric's value would move with a generation no document of it can name
+        Optional<String> metricColumn = watchesAMetric(tenant, m);
+        if (metricColumn.isPresent()) return ApiErrors.badRequest(metricColumn.get());
+
         // store.upsert / truth.check throw a bare RuntimeException on anything beyond the
         // modeled "table missing" case (e.g. a DB outage) — caught here so the caller gets a
         // stable JSON error that quotes nothing of the failure (a driver message can name a
@@ -279,6 +287,25 @@ public class WorkflowApplyResource {
      * meet a 403 there instead. Naming "another scope" is the same disclosure the table
      * check above already makes at this very door.
      */
+    /** The first column the lifecycle reads (its status, key, order, due date) that its Entity joins from a metric. */
+    private Optional<String> watchesAMetric(long tenant, WorkflowManifest m) {
+        String entity = EntityViewCompiler.entityNameFromView(m.table());
+        if (entity == null) return Optional.empty();
+        return Jdbc.transaction(adminDs, "WorkflowApplyResource.watchesAMetric", c -> {
+            Optional<EntityManifest> read = MetricJoiners.storedEntity(c, tenant, entity);
+            if (read.isEmpty()) return Optional.<String>empty();
+            for (String column : Arrays.asList(m.column(), m.key(), m.order(), m.due() == null ? null : m.due().column())) {
+                Optional<String> metric = column == null ? Optional.empty() : read.get().metricOf(column);
+                // a bound caller that does not read the Entity is not told which metric it joins
+                if (metric.isPresent())
+                    return Optional.of("spec: '" + column + "' of " + m.table() + " is joined from "
+                        + (ScopeGrants.allowsAll(read.get().scopes()) ? "metric " + metric.get() : "a metric")
+                        + ": a workflow does not watch a metric's columns yet — its new generation would move no document");
+            }
+            return Optional.<String>empty();
+        });
+    }
+
     private static String columnTaken(WorkflowManifest m, WorkflowManifestStore.ColumnOwner owner) {
         String head = "column " + m.table() + "." + m.column() + " already has a declared lifecycle";
         if (!ScopeGrants.allows(owner.scope())) {

@@ -32,6 +32,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class RunAdminResourceTest {
@@ -111,6 +112,24 @@ class RunAdminResourceTest {
       .when().get("/api/platform/runs/" + runId)
       .then().statusCode(200)
         .body("cellErrors", equalTo(5));
+  }
+
+  /** #2274: the coverage a run attests — the newest file read to its end — and none when it read nothing new. */
+  @Test
+  void get_run_exposes_its_source_coverage() throws Exception {
+    UUID covered = seedRunWithCoverage(Instant.parse("2026-12-02T05:58:00Z"));
+    UUID nothing = seedRunWithCoverage(null);
+
+    given()
+      .headers(TestIdentity.tenantAndUser(1))
+      .when().get("/api/platform/runs/" + covered)
+      .then().statusCode(200)
+        .body("sourceCoverageAt", startsWith("2026-12-02T05:58"));
+    given()
+      .headers(TestIdentity.tenantAndUser(1))
+      .when().get("/api/platform/runs/" + nothing)
+      .then().statusCode(200)
+        .body("sourceCoverageAt", nullValue());
   }
 
   /** #1430: which version of an operator's script produced the run's rows. */
@@ -508,6 +527,35 @@ class RunAdminResourceTest {
         runs.persist(run);
         runs.flush();
 
+        utx.commit();
+        return run.getId();
+      } catch (Exception e) {
+        utx.rollback();
+        throw e;
+      }
+    });
+  }
+
+  private UUID seedRunWithCoverage(Instant coverage) throws Exception {
+    return TenantContext.callAsSystem(() -> {
+      try {
+        utx.begin();
+        Connector c = new Connector();
+        c.setTenantId(1L);
+        c.setName("run-admin-coverage-test-" + System.nanoTime());
+        c.setTypeId("csv-file");
+        c.setConfig(Map.of("kind", "csv-file"));
+        connectors.persist(c);
+        connectors.flush();
+        ConnectorRun run = new ConnectorRun();
+        run.setTenantId(1L);
+        run.setConnectorId(c.getId());
+        run.setStatus("Completed");
+        run.setSyncMode("full");
+        run.setTriggeredBy("Manual");
+        run.setSourceCoverageAt(coverage);
+        runs.persist(run);
+        runs.flush();
         utx.commit();
         return run.getId();
       } catch (Exception e) {

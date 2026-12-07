@@ -7,7 +7,8 @@ import io.lumnik.hub.connector.api.types.RunScope;
 import io.lumnik.hub.connector.api.types.StreamEnd;
 import io.lumnik.hub.connector.api.types.SyncMode;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
-import io.lumnik.hub.connector.mapping.writer.UnseenRowSweeper;
+import io.lumnik.hub.connector.mapping.writer.RefreshStage;
+import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.LocalRoot;
 import io.lumnik.hub.connector.transport.LocalRoots;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -45,7 +47,7 @@ class CsvFullRefreshTest {
   void the_refusal_counts_the_rows_lost_not_the_versions_replaced() {
     // #1544: four rows lost and two changed — six old versions unmet, but the file holds six rows
     // where the table held ten: four would be lost.
-    var refused = (StreamEnd.Refused) CsvFullRefresh.refused(new UnseenRowSweeper.Count(10, 6, 6), 0.30);
+    var refused = (StreamEnd.Refused) CsvFullRefresh.refused(new RefreshStage.Count(10, 6, 6), 0.30);
     assertThat(refused.reason()).startsWith("4 of 10 rows would be removed: the file holds 6 where the table held 10");
   }
 
@@ -72,6 +74,25 @@ class CsvFullRefreshTest {
     assertThat(CsvFullRefresh.stateFile(transport("sftp", "/data/ref.csv")).isPresent()).isFalse();
     assertThat(CsvFullRefresh.stateFile(transport("s3", "bucket/ref.csv")).isPresent()).isFalse();
     assertThat(CsvFullRefresh.stateFile(Map.of()).isPresent()).isFalse();
+  }
+
+  /** #2270: one remote file holds the source's state only when the manifest declares it a snapshot. */
+  @Test
+  void a_remote_file_holds_the_source_state_when_declared_a_snapshot() {
+    Map<String, Object> snapshot = Map.of("snapshot", true);
+    assertThat(CsvFullRefresh.stateFile(refreshed("sftp", "/export/ref.csv", snapshot)).isPresent()).isTrue();
+    // #2270 review: an s3 source reads every object under its prefix, never one key: not one state
+    assertThat(CsvFullRefresh.stateFile(refreshed("s3", "bucket/ref.csv", snapshot)).isPresent()).isFalse();
+    assertThat(CsvFullRefresh.stateFile(refreshed("sftp", "/export/*.csv", snapshot)).isPresent()).isFalse();
+    assertThat(CsvFullRefresh.stateFile(refreshed("sftp", "/export/ref.csv", Map.of("snapshot", false))).isPresent())
+        .isFalse();
+    assertThat(CsvFullRefresh.stateFile(refreshed("sftp", "/export/ref.csv", Map.of("max_removed", "30%")))
+        .isPresent()).isFalse();
+    assertThat(CsvFullRefresh.isFullRefresh(refreshed("sftp", "/export/ref.csv", snapshot))).isTrue();
+  }
+
+  private static Map<String, Object> refreshed(String kind, String path, Map<String, Object> refresh) {
+    return Map.of("transport", Map.of("kind", kind, "path", path), "refresh", refresh);
   }
 
   @Test
@@ -162,9 +183,9 @@ class CsvFullRefreshTest {
     Files.writeString(drop.resolve("1/ref.csv"), "id,name\n1,a\n2,b\n");
     CsvFileConnectorType type = new CsvFileConnectorType();
     type.localRoots = new LocalRoots(LocalRoot.at(drop));
-    type.sweeper = Mockito.mock(UnseenRowSweeper.class);
-    Mockito.when(type.sweeper.count(Mockito.any(), Mockito.anyLong(), Mockito.any(), Mockito.any()))
-        .thenReturn(new UnseenRowSweeper.Count(2, 2, 0));
+    type.stage = Mockito.mock(RefreshStage.class);
+    Mockito.when(type.stage.count(Mockito.any(), Mockito.anyLong(), Mockito.any(), Mockito.any()))
+        .thenReturn(new RefreshStage.Count(2, 2, 0));
     MapScope scope = new MapScope();
     ConnectorContext ctx = new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "ref",
         CsvFileConnectorType.TYPE_ID, Map.of("name", "ref", "transport", Map.of("kind", "local", "path", "ref.csv")),
@@ -173,7 +194,50 @@ class CsvFullRefreshTest {
     type.reader(ctx).read(500, ConnectorCursor.empty(), ctx);
     type.endOfStream(ctx);
 
-    Mockito.verify(type.sweeper).count(Mockito.any(), Mockito.eq(1L), Mockito.any(), Mockito.any());
+    Mockito.verify(type.stage).count(Mockito.any(), Mockito.eq(1L), Mockito.any(), Mockito.any());
+  }
+
+  /**
+   * #2268 review: a run that read no file (gone, renamed) did not resume one: a failed run's staged half is published
+   * only by a run that reads the rest of the file.
+   */
+  @Test
+  void a_run_that_read_no_file_publishes_nothing(@TempDir Path drop) throws Exception {
+    Files.createDirectories(drop.resolve("1"));
+    CsvFileConnectorType type = new CsvFileConnectorType();
+    type.localRoots = new LocalRoots(LocalRoot.at(drop));
+    type.stage = Mockito.mock(RefreshStage.class);
+    MapScope scope = new MapScope();
+    ConnectorContext ctx = new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "ref",
+        CsvFileConnectorType.TYPE_ID, Map.of("name", "ref", "transport", Map.of("kind", "local", "path", "gone.csv")),
+        new SyncMode.Incremental(), null, null, Clock.systemUTC(), null, scope);
+
+    type.reader(ctx).read(500, ConnectorCursor.empty(), ctx);
+    type.endOfStream(ctx);
+
+    Mockito.verifyNoInteractions(type.stage);
+  }
+
+  /**
+   * #2270 review: a run that resumed version 1 of a snapshot and then met a newer version would publish the tail of one
+   * beside the whole other: refused, the stage discarded.
+   */
+  @Test
+  void a_resumed_run_that_met_a_newer_snapshot_is_refused() {
+    CsvFileConnectorType type = new CsvFileConnectorType();
+    type.stage = Mockito.mock(RefreshStage.class);
+    MapScope scope = new MapScope();
+    FileDescriptor v1 = new FileDescriptor("/export/ref.csv", 10, Instant.parse("2026-11-02T06:00:00Z"), null);
+    FileDescriptor v2 = new FileDescriptor("/export/ref.csv", 12, Instant.parse("2026-11-03T06:00:00Z"), null);
+    scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(false, v1)).observe(v2, v2, 3);
+    ConnectorContext ctx = new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "ref",
+        CsvFileConnectorType.TYPE_ID, Map.of("name", "ref", "refresh", Map.of("snapshot", true),
+            "transport", Map.of("kind", "sftp", "path", "/export/ref.csv")),
+        new SyncMode.Incremental(), null, null, Clock.systemUTC(), null, scope);
+
+    assertThat(type.endOfStream(ctx)).isEqualTo(new StreamEnd.Refused(CsvFullRefresh.CHANGED_WHILE_READ));
+    Mockito.verify(type.stage).discard(Mockito.any(), Mockito.eq(1L), Mockito.any());
+    Mockito.verifyNoMoreInteractions(type.stage);
   }
 
   /** A scope that keeps what it built, so the test can read the run's record of its pass. */

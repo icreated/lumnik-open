@@ -19,6 +19,7 @@ disagreement and every undeclared status below was **counted by hand**.
 | `data/acme-orders.csv` | 12 | the orders, with `status` spelled `En cours`, `encours`, `fini`, `TERMINE ` (trailing space), `BROUILLON`, `Terminé`, `EN LITIGE` and, once, nothing |
 | `data/acme-orders-day2.csv` | 13 | the same export the next morning, with one new order in dispute — what makes a process fire |
 | `data/acme-orders-day3.csv` | 14 | the third morning: one more, in dispute **and** above 1 000 € — what makes two processes fire on one row |
+| `data/acme-orders-delivered.csv` | 12 | the first export, SO-000005 delivered — what makes a [joined metric](../entities-metric-joins.md) change |
 | `data/acme-deliveries.csv` | 4 | the carrier's deliveries, each with the date it was promised for — what a due date watches |
 
 The customers are the same ACME partners the [REST](../connectors/rest.md) and
@@ -82,11 +83,12 @@ see [Entities](../entities.md). Everything on the four pages is applied on top o
 Two pages need the next mornings' exports. Load one over the day-1 file, then re-run the source:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day2.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv   # or -day3
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders-day2.csv hub:/tmp/drop/1/acme-desk/acme-orders.csv   # or -day3, -day4
 lm connector run acme-desk-orders
+lm connector run acme-desk-orders-typed   # the typed orders the DeskOrder Entity reads, once landed (Processes, Metrics)
 ```
 
-Each page says which day a capture needs. Copying `acme-orders.csv` back returns to day 1: the
+Day 4 corrects the amount of an order still in dispute. Each page says which day a capture needs. Copying `acme-orders.csv` back returns to day 1: the
 next run removes the newer orders, and `lm run get <id>` says so (from day 3:
 `• 2 row(s) removed — the source no longer holds them`).
 
@@ -97,7 +99,7 @@ next run removes the newer orders, and `lm run get <id>` says so (from day 3:
 | `entities/` | `10-customer` fuses the ERP and the CRM; `20-crm-first` flips the priority; `30-product-with-category` joins a lookup table; `40-customer-crm-city` prefers the CRM for the city; `50-order-stage` and `55-order-due` read the extra sources below; `60`–`65` must each be refused; `66-partner-by-amount` applies, and is what `processes/63` is refused on | [Entities](../entities.md), [Joins](../entities-joins.md) |
 | `sources/` | `10-erp`, `20-crm`, `30-orders` land the desk, `80-deliveries` its deliveries; `40-products` and `50-product-categories` land the join example; `55`–`56-stage-*` (`conflicts: false`) and `70`–`72-due-*` (dates and numbers) land the extra examples, same `docker cp` | [Entities](../entities.md), [Joins](../entities-joins.md), [Dates and numbers](../entities-types.md), [Workflows](workflows.md) |
 | `views/` | `10-customers` over the fused entity, `20-orders` straight over the raw order book; `40-customers-links` adds cells that open the orders view or the ERP; `60`–`62` must be refused | [Views](views.md) |
-| `processes/` | `10-litige` emits a decision when an order lands in dispute, `20-grosse-commande` when it is above 1 000 €; `30-lyon-customer` listens on the fused entity; `40-rest-over-limit` on a REST connector's table; `60`–`64` must each be refused | [Processes](processes.md) |
+| `processes/` | `10-litige` decides when an order enters dispute and `20-grosse-commande` when it goes above 1 000 €, both on the `DeskOrder` Entity; `11-litige-table` is the same rule on the raw table, where the apply warns that a CSV has no key; `30-lyon-customer` listens on the fused entity; `40-rest-over-limit` on a REST connector's table; `60`–`64` must each be refused | [Processes](processes.md) |
 | `workflows/` | `10-order-lifecycle` declares what the status column means, with a dormancy threshold; `20-delivery-lifecycle` watches a due date; `40-rest-review` watches a REST connector's table; `60`–`68` must be refused | [Workflows](workflows.md) |
 | `apps/` | `20-desk` makes the desk a business app, the default one | [The PWA](pwa.md) |
 

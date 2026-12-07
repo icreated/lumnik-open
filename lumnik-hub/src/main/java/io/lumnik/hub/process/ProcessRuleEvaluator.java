@@ -37,10 +37,6 @@ public final class ProcessRuleEvaluator {
 
     private ProcessRuleEvaluator() {}
 
-    public static boolean matches(Map<String, Object> row, List<ViewFilter> conditions) {
-        return verdict(row, conditions) == Verdict.TRUE;
-    }
-
     /**
      * The conditions AND-ed in three-valued logic: one false filter is false, whatever the others are. A filter is
      * unknown when a side is null, or when its value cannot be compared at all (NaN, dirty text under a number, text

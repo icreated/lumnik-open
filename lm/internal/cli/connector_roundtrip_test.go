@@ -72,6 +72,9 @@ func TestYamlKeysMatchJsonKeys_forEveryRoundTrippedType(t *testing.T) {
 				continue
 			}
 			yamlKey := tagName(f.Tag.Get("yaml"))
+			if yamlKey == "-" {
+				continue // read-only, served by the hub and never written back: no round trip to keep (#2274)
+			}
 			if yamlKey == "" {
 				yamlKey = strings.ToLower(f.Name) // yaml.v3's default
 			}

@@ -77,7 +77,7 @@ public class MetricSnapshotReader {
                 MetricReader.currentGeneration(c, tenant, metric, MetricReader.version(comment, view));
             if (generation.isEmpty()) return Optional.empty();
             betweenReads.run(c);
-            String sql = EntitySnapshotStreamer.snapshotSql(view, shape.columns(), order, keys, shape.filter(),
+            String sql = EntitySnapshotStreamer.snapshotSql(view, shape.columns(), List.of(), order, keys, shape.filter(),
                 EntityViewCompiler.columnKindsOf(c, view));
             Bounded out = new Bounded(metric);
             SnapshotStats stats;

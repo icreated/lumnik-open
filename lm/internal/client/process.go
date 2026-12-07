@@ -6,7 +6,8 @@ import (
 )
 
 // ProcessInfo is one declared kind:Process, as listed by the hub. A Process on landed rows names
-// its Table; one on a metric (#2212) names its Metric, and its watch's State ("unknown",
+// its Table, and its baseline's State ("baselining", "observing", #2287) with the Reason when the
+// baseline failed; one on a metric (#2212) names its Metric, and its watch's State ("unknown",
 // "observing", "suspended") with the Reason when suspended.
 type ProcessInfo struct {
 	Name    string `json:"name"`
@@ -26,7 +27,8 @@ func (p ProcessInfo) On() string {
 	return p.Table
 }
 
-// StateText is the watch's state, with its reason when there is one; empty for a row Process.
+// StateText is the watch's state, with its reason when there is one: a Process on a metric's watch, or a
+// row Process's baseline (baselining, observing; its reason when the baseline failed, #2287).
 func (p ProcessInfo) StateText() string {
 	if p.Reason != "" {
 		return p.State + ": " + p.Reason

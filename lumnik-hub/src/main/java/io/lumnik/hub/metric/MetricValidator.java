@@ -7,6 +7,7 @@ import io.lumnik.hub.metric.Measure.Aggregate;
 import io.lumnik.hub.metric.Measure.CountColumn;
 import io.lumnik.hub.metric.Measure.CountDistinct;
 import io.lumnik.hub.metric.Measure.CountRows;
+import io.lumnik.hub.metric.Measure.Filtered;
 import io.lumnik.hub.metric.Measure.Formula;
 import io.lumnik.hub.metric.MetricExpr.Binary;
 import io.lumnik.hub.metric.MetricExpr.Call;
@@ -55,7 +56,7 @@ public final class MetricValidator {
         Map<String, String> seen = new HashMap<>();
         checkOutputNames(m, seen);
         checkBy(m, e);
-        checkWhere(m, e);
+        checkFilters(m.where(), "spec.where", e);
         Measures measures = new Measures(m, e);
         measures.resolveAll();
         Map<String, String> units = measures.units();
@@ -161,14 +162,7 @@ public final class MetricValidator {
             if (measure == null)
                 throw new IllegalArgumentException(path + ": '" + Text.clip(entry.of(), 40)
                     + "' is not a measure of this metric");
-            boolean additive = switch (measure) {
-                case CountRows c -> true;
-                case CountColumn c -> true;
-                case Aggregate a -> a.fn().equals("sum");
-                case CountDistinct c -> false;
-                case Formula f -> false;
-            };
-            if (!additive)
+            if (!additive(measure))
                 throw new IllegalArgumentException(path + ": '" + entry.of() + "' is not a sum or a count; "
                     + "over_time reads a sum or a count, a value that adds up period by period");
             String periodPath = path + ".period";
@@ -229,13 +223,26 @@ public final class MetricValidator {
         }
     }
 
+    /** A value that adds up period by period: a count or a sum, filtered or not (#2299). */
+    private static boolean additive(Measure measure) {
+        return switch (measure) {
+            case CountRows c -> true;
+            case CountColumn c -> true;
+            case Aggregate a -> a.fn().equals("sum");
+            case CountDistinct c -> false;
+            case Formula f -> false;
+            case Filtered f -> additive(f.measure());
+        };
+    }
+
     /**
-     * Each {@code where} filter goes through {@link ViewFilter#resolve}, with the entity's columns and declared domains:
-     * its shape first ({@link ViewFilter#requireWellFormed}), then its column here, so an unknown one is named as the
-     * entity's; the domain, range and ordering checks are resolve's.
+     * Each filter of a {@code where}, the metric's or a measure's own (#2299), goes through {@link ViewFilter#resolve},
+     * with the entity's columns and declared domains: its shape first ({@link ViewFilter#requireWellFormed}), then its
+     * column here, so an unknown one is named as the entity's; the domain, range and ordering checks are resolve's. Each
+     * refusal is at {@code where[i]}.
      */
-    private static void checkWhere(MetricManifest m, EntityColumns e) {
-        if (m.where().isEmpty()) return;
+    private static void checkFilters(List<ViewFilter> filters, String where, EntityColumns e) {
+        if (filters.isEmpty()) return;
         List<ResolvedView.Column> shown = new ArrayList<>();
         List<SchemaCard.Column> card = new ArrayList<>();
         e.pgTypes().forEach((name, type) -> {
@@ -245,9 +252,9 @@ public final class MetricValidator {
         });
         ResolvedView view = new ResolvedView(e.entity(), e.entity(), shown);
         SchemaCard.Table table = new SchemaCard.Table(e.entity(), e.entity(), card);
-        for (int i = 0; i < m.where().size(); i++) {
-            ViewFilter f = m.where().get(i);
-            String path = "spec.where[" + i + "]";
+        for (int i = 0; i < filters.size(); i++) {
+            ViewFilter f = filters.get(i);
+            String path = where + "[" + i + "]";
             at(path, () -> ViewFilter.requireWellFormed(f));
             requireColumn(e, f.column(), path);
             at(path, () -> ViewFilter.resolve(f, view, table));
@@ -292,8 +299,15 @@ public final class MetricValidator {
 
         private void resolve(String name) {
             if (kinds.containsKey(name)) return;
-            String path = "spec.measures." + name;
-            switch (m.measures().get(name)) {
+            resolve(name, m.measures().get(name), "spec.measures." + name);
+        }
+
+        private void resolve(String name, Measure measure, String path) {
+            switch (measure) {
+                case Filtered f -> {
+                    checkFilters(f.where(), path + ".where", e);
+                    resolve(name, f.measure(), path);
+                }
                 case CountRows c -> kinds.put(name, MeasureKind.NUMBER);
                 case CountColumn c -> {
                     requireColumn(e, c.column(), path + ".count");

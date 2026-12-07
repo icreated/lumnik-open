@@ -59,6 +59,7 @@ class HybridRowProcessIT {
     @Inject HybridJsonbWriter writer;
     @Inject OutboxSweeper sweeper;
     @Inject ProcessConsumer consumer;
+    @Inject RowBaseline baseline;
     @Inject SchemaCardStore cards;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -296,6 +297,7 @@ class HybridRowProcessIT {
     private void applyProcess(long tenant, String emitLine) {
         Response r = postProcess(tenant, emitLine);
         assertThat(r.statusCode()).as(r.body().asString()).isEqualTo(200);
+        baseline.runAll();   // the silent baseline the apply started (#2287): the rows there now are the starting point
     }
 
     private Response postProcess(long tenant, String emitLine) {

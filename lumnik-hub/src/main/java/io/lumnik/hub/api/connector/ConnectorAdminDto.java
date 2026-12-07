@@ -1,5 +1,7 @@
 package io.lumnik.hub.api.connector;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.lumnik.hub.connector.delivery.EndpointDelivery;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import java.time.Instant;
@@ -27,7 +29,9 @@ public record ConnectorAdminDto(
     Map<String, Object> config,
     List<String> tags,
     String status,
-    Instant lastRunAt
+    Instant lastRunAt,
+    /** #2274: where each endpoint's expected delivery stands — absent when the connector expects none. */
+    @JsonInclude(JsonInclude.Include.NON_NULL) List<EndpointDelivery> delivery
 ) {
   public static ConnectorAdminDto from(Connector c) {
     return fromWithRun(c, null);
@@ -40,6 +44,12 @@ public record ConnectorAdminDto(
         c.getId(), c.getTenantId(), c.getName(), c.getTypeId(),
         c.getSchedule(), c.getRunWindow(), c.isEnabled(), InlineCredentials.redacted(c.getConfig()),   // #2003
         c.getTags() != null ? c.getTags() : List.of(),
-        status, lastRunAt);
+        status, lastRunAt, null);
+  }
+
+  /** The same connector, with where its expected deliveries stand. */
+  public ConnectorAdminDto withDelivery(List<EndpointDelivery> delivery) {
+    return new ConnectorAdminDto(id, tenantId, name, typeId, schedule, window, enabled, config, tags, status, lastRunAt,
+        delivery);
   }
 }

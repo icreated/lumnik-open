@@ -10,11 +10,13 @@ import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.EntityViewCompiler.ConnectionWork;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.sql.HubRelations;
+import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.FilterSql;
@@ -114,11 +116,21 @@ public class MetricViewCompiler {
     /** One attempt of {@link #apply}, in its transaction; {@link MovedWhileWaiting} when the row moved under it. */
     private MetricApplyResult applyOnce(Connection c, MetricManifest m, String yaml, Set<String> callerScopes,
                                          long tenant, Long owner) throws SQLException {
+        // #2288: a metric some Entity joins draws an edge of the metric-join graph: its lock first, before any definition
+        // lock, as every apply drawing one takes it. Read without a lock here; asked again under the metric's own below.
+        boolean graphHeld = !MetricJoiners.of(c, m.name(), owner).isEmpty();
+        if (graphHeld) MetricJoiners.lockGraph(c);
         Optional<String> stored = storedEntity(c, m.name());
         TreeSet<String> entities = new TreeSet<>(List.of(m.entity().toLowerCase(Locale.ROOT)));
         stored.ifPresent(entities::add);
         for (String entity : entities) EntityDefinitionLock.shared(c, entity);
         MetricDefinitionLock.exclusive(c, m.name());
+        // what the Entities joining it read, before it compiles again (#2288): held by the lock their applies share
+        List<MetricJoiners.Joiner> joiners = MetricJoiners.of(c, m.name(), owner);
+        // a join committed meanwhile (its apply held the metric shared until then): start over, under the graph's lock
+        if (!joiners.isEmpty() && !graphHeld) throw new MovedWhileWaiting();
+        Optional<MetricManifest> joinedDefinition = joiners.isEmpty() ? Optional.empty()
+            : store.find(c, tenant, m.name()).map(s -> MetricManifestParser.INSTANCE.parse(s.yaml()));
         // Only a row now over an entity this attempt does not hold starts over: one another apply just wrote over
         // a held entity (two fresh applies of one name) is simply re-applied, as the next version.
         Optional<String> now = storedEntity(c, m.name());
@@ -162,6 +174,7 @@ public class MetricViewCompiler {
         // an entity this tenant does not read, before any message about its scopes or columns. ScopeGrants.allowsAny's rule.
         if (callerScopes != null && Collections.disjoint(callerScopes, columns.scopes())) throw notFound(m.entity());
         compileOn(c, MetricValidator.validate(m, columns), version.get());
+        JoinedMetricGuard.requireKept(c, tenant, store, m, joinedDefinition, joiners);
         // a metric that does not materialise keeps no generation and no obligation: a re-apply from true drops them;
         // one that does owes a build to its universe, written in this transaction so a failed apply leaves none.
         // A shared metric's tenancy hold ends before this commit: a tenant created in that gap is caught by the sweep.
@@ -361,6 +374,7 @@ public class MetricViewCompiler {
         if (!now.get().entity().equals(first.get().entity())) throw new MovedWhileWaiting();
         String scope = now.get().scope();
         if (callerScopes != null && !callerScopes.contains(scope)) return new MetricDelete.OutOfScope();
+        JoinedMetricGuard.refuseDelete(c, name, owner);
         // the views before the row, a build's own order (its LOCK, then its generation's foreign key on the row): the
         // other order closes a cycle with a build between the two, which the deadlock detector may break on the delete
         try (Statement st = c.createStatement()) {
@@ -519,6 +533,7 @@ public class MetricViewCompiler {
             Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(s.yaml()), columns);
             if (semantic) compileOn(c, v, version);
             else compileViews(c, v, version);
+            requireJoinsKept(c, s, v.m());
             // a new meaning of a materialised metric owes its universe a build; a representational recompile owes none
             if (semantic && v.m().materialize())
                 refreshes.requestUniverse(c, s.name(), s.owner(), version, "apply");
@@ -534,6 +549,20 @@ public class MetricViewCompiler {
                 throw rollback;
             }
             return invalidated(c, s, reasonOf(failed));
+        }
+    }
+
+    /**
+     * #2288: a metric compiled again over its entity keeps what the Entities joining it read, or is invalid with the
+     * reason (the entity is never refused for a metric): its definition is the same, so only its types can have moved.
+     */
+    private void requireJoinsKept(Connection c, StoredMetric s, MetricManifest m) {
+        if (!m.materialize()) return;
+        long reader = s.owner() == null ? DeploymentTenancy.HUBADMIN_TENANT : s.owner();
+        try {
+            JoinedMetricGuard.requireKept(c, reader, store, m, Optional.empty(), MetricJoiners.of(c, s.name(), s.owner()));
+        } catch (MetricJoinedException broken) {
+            throw new IllegalArgumentException(broken.getMessage(), broken);   // the reason an invalid metric gives
         }
     }
 

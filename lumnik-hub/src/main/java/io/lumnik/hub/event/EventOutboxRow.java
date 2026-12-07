@@ -33,6 +33,12 @@ public class EventOutboxRow {
      */
     public static final String DECIDED = "xact_id < pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
 
+    /**
+     * The first transaction id this cluster has not given yet: a stored id at or above it was given by another cluster,
+     * which a restored dump carries (#2277). Read from the snapshot, so asking assigns no id.
+     */
+    public static final String NEXT_XACT = "pg_snapshot_xmax(pg_current_snapshot())::text::bigint";
+
     /** {@link #DECIDED}'s horizon on its own: the oldest transaction still open, or the next one. */
     public static final String HORIZON = "SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
 

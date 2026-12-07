@@ -14,6 +14,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -51,10 +52,9 @@ class ScopeFreshnessPlanIT {
             try (Statement st = c.createStatement();
                  PreparedStatement ps = c.prepareStatement("EXPLAIN (FORMAT JSON) " + ScopeFreshness.SQL)) {
                 st.execute("SET LOCAL enable_seqscan = off");
-                ps.setArray(1, c.createArrayOf("text", new String[] {"connector.t_freshness_plan"}));
-                ps.setLong(2, 1L);
+                ps.setLong(1, 1L);
+                ps.setArray(2, c.createArrayOf("uuid", new UUID[] {UUID.randomUUID()}));
                 ps.setLong(3, 1L);
-                ps.setLong(4, 1L);
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     List<JsonNode> nodes = new ArrayList<>();

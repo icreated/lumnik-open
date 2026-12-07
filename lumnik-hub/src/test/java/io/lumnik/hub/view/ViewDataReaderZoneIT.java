@@ -79,7 +79,7 @@ class ViewDataReaderZoneIT {
         ViewFilter f = ViewFilter.parse(filter);
         List<Object> view = reader.read(1L, VIEW, List.of(f)).rows().stream().map(r -> r.get("code")).toList();
         List<Object> process = all.stream()
-            .filter(r -> ProcessRuleEvaluator.matches(r, List.of(f))).map(r -> r.get("code")).toList();
+            .filter(r -> ProcessRuleEvaluator.verdict(r, List.of(f)) == ProcessRuleEvaluator.Verdict.TRUE).map(r -> r.get("code")).toList();
         assertThat(view).as("view vs process on %s", filter).isEqualTo(process);
         return view;
     }

@@ -49,6 +49,15 @@ class QueueReactionTest {
         return Stream.of(ExportFailureCode.PUBLICATION, ExportFailureCode.DEFINITION);
     }
 
+    /** #2288: a joined metric not computed yet is a wait, not the document's failure: the queue pauses and tries again. */
+    @Test
+    void aJoinedMetricNotComputedYetPausesTheQueue() {
+        var failure = ExportRunFailure.joinedMetricNotComputed("open_by_customer");
+        assertThat(failure.code()).isEqualTo(ExportFailureCode.GENERATION);
+        assertThat(failure.getMessage()).contains("open_by_customer");
+        assertThat(QueueReaction.after(failure.code(), failure)).isEqualTo(QueueReaction.PAUSE);
+    }
+
     @Test
     void anUnclassifiedDestinationFailureCountsAsUnreachable() {
         assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, new FileDestinationException("x")))

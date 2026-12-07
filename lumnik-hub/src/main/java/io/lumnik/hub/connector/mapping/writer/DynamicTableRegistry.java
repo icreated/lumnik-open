@@ -403,7 +403,7 @@ public class DynamicTableRegistry {
 
   private static long rowsGoing(Connection c, UUID connectorId, String schema, String table) throws SQLException {
     String rel = quoteIdent(schema) + "." + quoteIdent(table);
-    if (!UnseenRowSweeper.exists(c, rel)) return 0;
+    if (!DynamicTableWriter.tableExists(c, rel)) return 0;
     Plan plan = plan(c, connectorId, schema, table);
     if (!plan.drop() && plan.mine() == null) return 0;
     try (PreparedStatement ps = c.prepareStatement(
@@ -437,15 +437,26 @@ public class DynamicTableRegistry {
     String rel = quoteIdent(schema) + "." + quoteIdent(table);
     DynamicTableWriter.firstWriteLock(c, schema, table);
     Plan plan = plan(c, connectorId, schema, table);
+    // A full refresh's stage (#2268) goes with its table, or loses this connector's staged rows with its live ones.
+    String stage = quoteIdent(RefreshStage.SCHEMA) + "." + quoteIdent(table);
+    boolean staged = "connector".equals(schema) && DynamicTableWriter.tableExists(c, stage);
     if (plan.drop()) {
       try (Statement st = c.createStatement()) {
         st.execute("DROP TABLE IF EXISTS " + rel);
+        if (staged) st.execute("DROP TABLE IF EXISTS " + stage);
       }
       forgetHybridTable(c, schema, table);   // #2010
     } else if (plan.mine() != null) {
       try (PreparedStatement del = c.prepareStatement("DELETE FROM " + rel + " WHERE " + plan.mine())) {
         del.setObject(1, connectorId);
         del.executeUpdate();
+      }
+      String stagedMine = staged ? lineage(c, stage) : null;
+      if (stagedMine != null) {
+        try (PreparedStatement del = c.prepareStatement("DELETE FROM " + stage + " WHERE " + stagedMine)) {
+          del.setObject(1, connectorId);
+          del.executeUpdate();
+        }
       }
     }
     return plan.drop();

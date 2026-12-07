@@ -68,7 +68,7 @@ public class EntityReadResource {
         .filter(m -> ScopeGrants.allowsAny(m.scopes()))
         .map(m -> new EntitySummary(m.name(), m.label(), m.scopes(),
             m.sources().stream().map(EntityManifest.Source::table).toList(),
-            m.resolution() != null, List.copyOf(m.canonicalColumns())))
+            m.resolution() != null, List.copyOf(m.viewColumns())))
         .toList();
   }
 
@@ -97,7 +97,8 @@ public class EntityReadResource {
       return ApiErrors.scopeNotGranted();
     }
 
-    List<String> cols = new ArrayList<>(m.canonicalColumns()); // union of all sources' canonical columns
+    // union of all sources' canonical columns, and the values joined from a metric as they stand (#2288)
+    List<String> cols = new ArrayList<>(m.viewColumns());
     // A resolution entity's rows also filter by _entity_id: the key a search hit's link names them by.
     List<String> filterable = new ArrayList<>(cols);
     if (m.resolution() != null) filterable.add("_entity_id");

@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.equalTo;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.testkit.auth.TestIdentity;
+import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -57,10 +58,12 @@ class ProcessDeadLetterIT {
     @BeforeEach
     void seed() {
         clean();
-        exec("CREATE TABLE connector.t_dl (tenant_id bigint, _row_hash text, code text)");
+        exec("CREATE TABLE connector.t_dl (tenant_id bigint, _row_hash text, code text, id bigserial)");
         exec("INSERT INTO connector.t_dl VALUES (4302, 'h1', 'A')");
         exec(process("dl-good", GOOD));
+        RowWatchFixture.observeAll(adminDs);
         exec(process("dl-bad", TOO_LONG));
+        RowWatchFixture.observeAll(adminDs);
     }
 
     @AfterEach

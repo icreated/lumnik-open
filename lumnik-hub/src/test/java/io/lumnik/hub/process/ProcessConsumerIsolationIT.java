@@ -8,6 +8,7 @@ import static io.restassured.RestAssured.given;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -50,12 +51,13 @@ class ProcessConsumerIsolationIT {
     @BeforeEach
     void seed() {
         clean();
-        exec("CREATE TABLE connector.t_iso (tenant_id bigint, _row_hash text, code text)");
+        exec("CREATE TABLE connector.t_iso (tenant_id bigint, _row_hash text, code text, id bigserial)");
         exec("INSERT INTO connector.t_iso VALUES (4301, 'h1', 'A')");
         exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES "
            + "(4301, 'iso-good', 'apiVersion: apps.lumnik.io/v1\nkind: Process\nmetadata: { name: iso-good }\nspec:\n  scope: iso\n"
            + "  on: { event: data.row.changed, table: connector.t_iso }\n  when: [ code=A ]\n"
            + "  emit: { type: " + TYPE + ", message: \"good\" }', 'iso', 'connector.t_iso', '" + TYPE + "')");
+        RowWatchFixture.observeAll(adminDs);
     }
 
     @AfterEach
@@ -90,6 +92,7 @@ class ProcessConsumerIsolationIT {
            + "(4301, 'iso-on-broken', 'apiVersion: apps.lumnik.io/v1\nkind: Process\nmetadata: { name: iso-on-broken }\nspec:\n  scope: iso\n"
            + "  on: { event: data.row.changed, table: connector.v_isobroken }\n  when: [ code=A ]\n"
            + "  emit: { type: decision.iso-broken, message: \"x\" }', 'iso', 'connector.v_isobroken', 'decision.iso-broken')");
+        RowWatchFixture.observeAll(adminDs);
 
         changeAndSweep();
 
@@ -113,6 +116,7 @@ class ProcessConsumerIsolationIT {
            + "(4301, 'iso-ent', 'apiVersion: apps.lumnik.io/v1\nkind: Process\nmetadata: { name: iso-ent }\nspec:\n  scope: iso\n"
            + "  on: { event: data.row.changed, table: connector.v_isogood }\n  when: [ code=A ]\n"
            + "  emit: { type: decision.iso-ent, message: \"ent\" }', 'iso', 'connector.v_isogood', 'decision.iso-ent')");
+        RowWatchFixture.observeAll(adminDs);
         exec("INSERT INTO connector.entity_manifest (name, yaml_text) VALUES ('isobroken', 'kind: Entity\nname: [not closed')");
         entities.remove("isogood");   // cold: the Entity has to be found again, through a reload the broken row would fail
 
@@ -128,6 +132,7 @@ class ProcessConsumerIsolationIT {
     void anUnreadableProcessDoesNotCostTheTableItsOtherProcesses() {
         exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES "
            + "(4301, 'iso-bad', 'spec: [not closed', 'iso', 'connector.t_iso', 'decision.iso-bad')");
+        RowWatchFixture.observeAll(adminDs);
 
         changeAndSweep();
 

@@ -119,4 +119,34 @@ class DecisionReadingTest {
     void omitted_when(String evidence) {
         assertThat(DecisionReading.of(evidence)).isNull();
     }
+
+    /**
+     * #2305: the values the evidence cites beyond the condition — what its message shows — are served as {@code cited},
+     * each with its unit and definition, in the evidence's order; a column a condition names is not repeated there.
+     */
+    @Test
+    void what_the_message_shows_is_cited_after_the_conditions() {
+        ObjectNode r = DecisionReading.of("""
+            {"condition":["recent_mean <= 0", "ca >= {plancher}"],
+             "values":[{"column":"recent_mean","value":0,"unit":null,"definition":"series of commandes"},
+                       {"column":"ca","value":103500,"unit":"EUR","definition":"sum(montant_ht), by client"},
+                       {"column":"plancher","value":40000,"unit":"EUR","definition":"max(seuil), by client"},
+                       {"column":"derniere_commande","value":"2026-10-09","unit":null,
+                        "definition":"max(date_commande), by client"},
+                       {"column":"commandes","value":23,"unit":null,"definition":"count(rows), by client"}]}""");
+        assertThat(r.get("conditions")).hasSize(2);
+        JsonNode cited = r.get("cited");
+        assertThat(cited.findValuesAsText("column")).containsExactly("derniere_commande", "commandes");
+        assertThat(cited.get(0).get("definition").asText()).isEqualTo("max(date_commande), by client");
+        assertThat(cited.get(0).get("value").asText()).isEqualTo("2026-10-09");
+        assertThat(cited.get(1).get("unit").isNull()).isTrue();
+    }
+
+    /** A reading whose evidence cites nothing beyond its condition is as before: no {@code cited} key. */
+    @Test
+    void nothing_beyond_the_condition_adds_no_key() {
+        ObjectNode r = DecisionReading.of("""
+            {"condition":["x > 1"],"values":[{"column":"x","value":2,"unit":null,"definition":"count(rows)"}]}""");
+        assertThat(r.has("cited")).isFalse();
+    }
 }

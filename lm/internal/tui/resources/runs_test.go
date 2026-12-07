@@ -11,6 +11,7 @@ import (
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/config"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/icreated/lumnik-open/lm/internal/types"
 	"github.com/rivo/tview"
@@ -79,11 +80,12 @@ func TestRunsDescribe_startedAndFinishedAreLocal(t *testing.T) {
 func TestRunsRender_everyCellSitsUnderItsOwnHeader(t *testing.T) {
 	started := time.Date(2026, 9, 8, 1, 20, 11, 0, time.UTC)
 	ended := started.Add(time.Second)
+	covered := started.Add(-time.Hour) // #2274: the newest file the run read to its end
 	r := &Runs{table: tview.NewTable(), sort: style.NewColumnSort(runSortColumns)}
 	r.items = []types.Run{{
 		ID: "8953b0c8", ConnectorName: "demo-erp", EndpointName: "warehouses",
 		Status: "Completed", StartedAt: &started, EndedAt: &ended,
-		RecordsIn: 10, RecordsOut: 7, RecordsSkipped: 3, TriggeredBy: "MANUAL",
+		RecordsIn: 10, RecordsOut: 7, RecordsSkipped: 3, TriggeredBy: "MANUAL", SourceCoverageAt: &covered,
 	}}
 	r.render()
 
@@ -98,6 +100,7 @@ func TestRunsRender_everyCellSitsUnderItsOwnHeader(t *testing.T) {
 		{colDuration, "DURATION", "1s"},
 		{colRecords, "RECORDS", "10/7/3"},
 		{colTrigger, "TRIGGER", "MANUAL"},
+		{colCoverage, "COVERAGE", output.HumanTime(&covered)},
 	} {
 		if got := r.table.GetCell(0, c.col).Text; !strings.Contains(got, c.header) {
 			t.Errorf("header of column %d = %q, want %q", c.col, got, c.header)

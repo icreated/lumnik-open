@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.event.OutboxKey;
 import io.lumnik.hub.sql.TenantRlsScope;
@@ -32,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -68,6 +70,12 @@ public class WorkflowDueSweep {
         "INSERT INTO core.workflow_due_alert (tenant_id, workflow_name, doc_key, due_at) "
         + "SELECT ?, ?, u.k, u.d FROM unnest(?::text[], ?::timestamptz[]) AS u(k, d) "
         + "ON CONFLICT DO NOTHING RETURNING doc_key, due_at";
+    /** Whether a page holds a deadline the ledger has not alerted yet: read before its transaction, so the sources'
+     *  health is judged (#2284) before the manifest is held, and only on a tick that will emit. */
+    private static final String ANY_FRESH_SQL =
+        "SELECT EXISTS (SELECT 1 FROM unnest(?::text[], ?::timestamptz[]) AS u(k, d) WHERE NOT EXISTS ("
+        + "SELECT 1 FROM core.workflow_due_alert a WHERE a.tenant_id = ? AND a.workflow_name = ? "
+        + "AND a.doc_key = u.k AND a.due_at = u.d))";
     /** Held for the page's transaction: a delete or a disable of the workflow waits for it, and then finds
      *  the rows it wrote — no alert lands for a declaration already gone, no ledger row outlives it. */
     static final String STILL_DECLARED_SQL =
@@ -94,6 +102,7 @@ public class WorkflowDueSweep {
 
     private volatile Runnable beforeRead = () -> {};
 
+    @Inject WorkflowSourceHealth sourceHealth;
     @Inject WorkflowRegistry registry;
     @Inject DynamicTableRegistry tables;
     @Inject ObjectMapper json;
@@ -161,9 +170,10 @@ public class WorkflowDueSweep {
         }
         ZoneId zone = g.due().zoneId();
         CitedColumns context = CitedColumns.of(readonlyDs, conditions, tenant, g, g.due().columns());
+        Supplier<Map<String, Object>> health = sourceHealth.once(tenant, g, now, conditions);
         beforeRead.run();
         if (order != null && g.onFusedView()) {
-            sweepView(tenant, g, kind, order, context, zone, now);
+            sweepView(tenant, g, kind, order, context, zone, now, health);
             return;
         }
         String[] values = dueValues(g);
@@ -177,7 +187,7 @@ public class WorkflowDueSweep {
             String from = after;
             page = QuarkusTransaction.requiringNew().call(
                 () -> readPage(tenant, g, kind, ordered, context, values, writtenAt, zone, now, from));
-            alert(tenant, g, page.overdue());
+            alert(tenant, g, page.overdue(), health);
             page.unreadable().forEach(unreadable::add);
             after = page.lastKey();
         } while (page.rows() == PAGE);
@@ -196,7 +206,7 @@ public class WorkflowDueSweep {
      * today's reading, row by row.
      */
     private void sweepView(long tenant, WorkflowGraph g, DueColumn kind, OrderColumn order, CitedColumns context,
-                           ZoneId zone, Instant now) {
+                           ZoneId zone, Instant now, Supplier<Map<String, Object>> health) {
         KeySample unreadable = new KeySample();
         KeySample ambiguous = new KeySample();
         List<String> extra = new ArrayList<>(List.of(quoteIdent(g.due().column())));
@@ -219,7 +229,7 @@ public class WorkflowDueSweep {
                     case ViewDocuments.Ambiguous a -> ambiguous.add(d.key());
                 }
             }
-            alert(tenant, g, late);
+            alert(tenant, g, late, health);
         });
         conditions.noteKeys(tenant, g.name(), WorkflowConditions.UNREADABLE, unreadable,
             WorkflowConditions.UNREADABLE_WHY);
@@ -324,9 +334,12 @@ public class WorkflowDueSweep {
      * state of an overdue backlog: one statement per page, not one transaction per document. A page
      * that fails is retried one document at a time, so one poison row is logged and skipped, never the page.
      */
-    private void alert(long tenant, WorkflowGraph g, List<Overdue> docs) {
+    private void alert(long tenant, WorkflowGraph g, List<Overdue> docs, Supplier<Map<String, Object>> health) {
         if (docs.isEmpty()) return;
         try {
+            // the sources' health judges, locks and commits of its own: asked here, before the page's transaction. Only a
+            // deadline this read missed and the insert still finds fresh (a ledger row deleted between) asks it inside.
+            if (anyFresh(tenant, g, docs)) health.get();
             Jdbc.transaction(adminDs, "WorkflowDueSweep.alert", c -> {
                 if (!Jdbc.exists(c, "WorkflowDueSweep.stillDeclared", STILL_DECLARED_SQL, ps -> {
                     ps.setLong(1, tenant);
@@ -339,22 +352,33 @@ public class WorkflowDueSweep {
                     ps.setArray(4, c.createArrayOf("timestamptz",
                         docs.stream().map(o -> Timestamp.from(o.dueAt())).toArray()));
                 }, rs -> deadline(rs.getString(1), Jdbc.instant(rs, 2))));
-                for (Overdue o : docs) if (fresh.contains(deadline(o.key(), o.dueAt()))) emit(c, tenant, g, o);
+                for (Overdue o : docs) if (fresh.contains(deadline(o.key(), o.dueAt()))) emit(c, tenant, g, o, health);
             });
         } catch (RuntimeException e) {
             if (docs.size() > 1) {
-                docs.forEach(o -> alert(tenant, g, List.of(o)));
+                docs.forEach(o -> alert(tenant, g, List.of(o), health));
                 return;
             }
             LOG.warnf(e, "due: document skipped (tenant %d, workflow %s, key %s)", tenant, g.name(), docs.get(0).key());
         }
     }
 
+    private boolean anyFresh(long tenant, WorkflowGraph g, List<Overdue> docs) {
+        return Jdbc.queryOne(adminDs, "WorkflowDueSweep.anyFresh", ANY_FRESH_SQL, ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("text", docs.stream().map(Overdue::key).toArray()));
+            ps.setArray(2, ps.getConnection().createArrayOf("timestamptz",
+                docs.stream().map(o -> Timestamp.from(o.dueAt())).toArray()));
+            ps.setLong(3, tenant);
+            ps.setString(4, g.name());
+        }, rs -> rs.getBoolean(1)).orElse(false);
+    }
+
     private static String deadline(String key, Instant dueAt) {
         return key + '\0' + dueAt.toEpochMilli();
     }
 
-    private void emit(Connection c, long tenant, WorkflowGraph g, Overdue o) throws Exception {
+    private void emit(Connection c, long tenant, WorkflowGraph g, Overdue o, Supplier<Map<String, Object>> health)
+        throws Exception {
         String state = o.state();
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("message", DueMessage.render(g, o.key(), state, o.due(), o.context()));
@@ -364,6 +388,10 @@ public class WorkflowDueSweep {
         p.put("due", o.due());
         p.put("due_at", o.dueAt().toString());
         if (!o.context().isEmpty()) p.put("fields", DecisionContext.fields(o.context()));
+        Map<String, Object> evidence = DecisionContext.evidence(g, p, "due", "due_at");
+        evidence.put("zone", Zones.name(g.due().zoneId()));
+        evidence.put("source_health", health.get());
+        p.put("evidence", evidence);
         String payload = json.writeValueAsString(p);
         Jdbc.update(c, "WorkflowDueSweep.emit", EMIT_SQL, ps -> {
             ps.setLong(1, tenant);

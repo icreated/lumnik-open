@@ -326,6 +326,8 @@ P-1008  Filtration Lyon 1008
 | `lm inbox [--limit N] [--all] [--process NAME] [--type TYPE]` | recent `decision.*` events — [what needs you](../apps/inbox.md); `--process`/`--type` narrow the hub's read |
 | `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading`. `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr` — [the explanation](../apps/processes.md#the-models-explanation) |
 | `lm inbox ack ID` | dispose of a decision (idempotent) |
+| `lm period close NAME --tier NAME=PROCESS… --default NAME [--replaces NAME]` | [close a period](../apps/periods.md): every subject of the tiers' source, its figures and its tier at the cut, kept as it was. `lm_integrator` |
+| `lm period list` / `lm period get NAME` | the closed periods your scopes can see; one close whole, each subject with its tier, its place in each tier and its figures |
 
 ## Admin & platform
 

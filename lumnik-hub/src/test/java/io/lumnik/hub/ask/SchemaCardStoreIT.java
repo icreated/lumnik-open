@@ -122,6 +122,31 @@ class SchemaCardStoreIT {
         assertThat(store.load(tenant, "before").orElseThrow().tables().getFirst().across()).isEmpty();
     }
 
+    /**
+     * #2288: an Entity's columns joined from metrics are stored with where each comes from, only when it has some; a
+     * card stored before them reads with none.
+     */
+    @Test
+    void theJoinedColumnsAreStoredWithTheirOrigin() {
+        long tenant = 4247L;
+        List<SchemaCard.Column> columns = List.of(new SchemaCard.Column("code", "text", "code"),
+            new SchemaCard.Column("open_amount", "numeric", "open_amount"));
+        SchemaCard.Joined joined = new SchemaCard.Joined("open_amount", "open_by_customer", "En cours par client",
+            List.of("code"), List.of("code"), "sum(amount) (EUR)", true);
+        store.save(tenant, "legacy-erp", new SchemaCard("joins", List.of(
+            new SchemaCard.Table("connector.v_customerexposure", "CustomerExposure", columns, null, List.of(), false,
+                List.of(), List.of(), List.of(), List.of(joined)),
+            new SchemaCard.Table("connector.v_plain", "Plain", columns))));
+
+        assertThat(store.load(tenant, "joins").orElseThrow().tables()).extracting(SchemaCard.Table::joined)
+            .containsExactly(List.of(joined), List.of());
+        assertThat(rawTables(tenant, "joins").get(1)).doesNotContain("joined");
+
+        insertRawCard(tenant, "before-joins", "{\"scope\":\"before-joins\",\"tables\":[{\"name\":\"connector.v_x\","
+            + "\"label\":\"X\",\"columns\":[{\"name\":\"code\",\"pgType\":\"text\",\"label\":\"code\"}]}]}");
+        assertThat(store.load(tenant, "before-joins").orElseThrow().tables().getFirst().joined()).isEmpty();
+    }
+
     /** The stored tables as PostgreSQL prints each jsonb object. */
     private List<String> rawTables(long tenant, String scope) {
         return Jdbc.query(adminDs, "SchemaCardStoreIT.rawTables", "SELECT t::text FROM connector.schema_card, "

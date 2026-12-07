@@ -705,7 +705,8 @@ An entry starts silently: what is already inside when it starts is not news.
   number makes the new loading look like the old one.
 - **A table that sees a document come back.** A loading that returns to a status it already had
   must become a new row. A keyed table (JDBC, a REST endpoint, a one-shot import) and a CSV read
-  from one local file do. A glob, a remote file or a Kafka topic without a key do not. Here the
+  from one local file, or one remote file declared a snapshot, do. A glob, another remote file or a
+  Kafka topic without a key do not. Here the
   loadings source is switched to one file per day, `path: acme-desk/loadings-*.csv`:
 
     ```
@@ -714,9 +715,9 @@ An entry starts silently: what is already inside when it starts is not news.
     Applied connector "acme-desk-loadings" — 1 endpoint
     $ lm workflow list
     NAME     TABLE                           COLUMN  SCOPE      ENABLED  ENTRIES
-    loading  connector.t_acme_desk_loadings  status  logistics  true     ready-to-ship (suspended: spec.entries: endpoint 'acme-desk-loadings/default' writes connector.t_acme_desk_loadings without seeing a document come back (reads several files or a remote one, without a key) — declare a key on it, or read one local file (a full refresh))
+    loading  connector.t_acme_desk_loadings  status  logistics  true     ready-to-ship (suspended: spec.entries: endpoint 'acme-desk-loadings/default' writes connector.t_acme_desk_loadings without seeing a document come back (reads several files, or a remote one not declared a snapshot, without a key) — declare a key on it, read one local file, or declare one remote file refresh.snapshot (a full refresh))
     $ lm workflow apply -f docs/apps/demo/workflows/70-loading-entries.yaml
-    Error: API error 400: spec.entries: endpoint 'acme-desk-loadings/default' writes connector.t_acme_desk_loadings without seeing a document come back (reads several files or a remote one, without a key) — declare a key on it, or read one local file (a full refresh)
+    Error: API error 400: spec.entries: endpoint 'acme-desk-loadings/default' writes connector.t_acme_desk_loadings without seeing a document come back (reads several files, or a remote one not declared a snapshot, without a key) — declare a key on it, read one local file, or declare one remote file refresh.snapshot (a full refresh)
     ```
 
     The entry is suspended within seconds, and an apply is refused, with the same sentence. Back to
@@ -786,7 +787,82 @@ value.
 !!! warning "Who receives `fields`"
     Fields included in a decision payload can leave the hub through tenant-wide webhooks, e-mail
     rules and the administrative event stream. Declare only the columns those outputs may receive.
-    The inbox shows a decision to the workflow's scope; the event itself carries no scope.
+    The inbox shows a decision, its fields included, to whoever holds the workflow's scope
+    (`lm inbox get`, the app's Décisions tab); the event itself carries no scope.
+
+### Reading one decision
+
+The payload also carries `evidence`, what the inbox shows. `lm inbox get` reads it, and so does the
+decision's sheet in the PWA. A sentence may cite none of these facts: the detail always shows them.
+
+A due date, on the [delivery above](#due-date-a-deadline-the-data-carries):
+
+```text
+$ lm inbox get 5
+DECISION   5 · workflow:acme-delivery-lifecycle · 2026-12-04 02:14 · open
+MESSAGE    Livraison DL-1 promise pour le 2026-10-20, toujours en route
+KEY        DL-1
+STATE      EN_ROUTE · en route
+DUE        2026-10-20 · passed 2026-10-21 00:00 Europe/Paris
+SOURCES    no delivery declared
+```
+
+A dormancy, on the order lifecycle shortened to `after: 1m` and declaring `fields: [code, amount]`:
+
+```text
+$ lm inbox get 6
+DECISION   6 · workflow:acme-order-lifecycle · 2026-12-04 02:15 · open
+MESSAGE    SO-000001: observed unmoved in "EN_COURS" since 2026-12-04 (first observed 2026-12-04) — declared threshold 1m in acme-order-lifecycle
+KEY        SO-000001
+STATE      EN_COURS · En préparation
+UNMOVED    since 2026-12-04 01:14 UTC · first observed 2026-12-04 01:14 UTC · threshold 1m
+FIELDS     amount: 1250.00
+           code: P-1000
+SOURCES    no delivery declared
+```
+
+- `STATE` is the resolved code, then its `label` when the state declares one.
+- `DUE` is the date. `passed` is the end of that day in `spec.due.zone`, said in that zone. A
+  timestamp column's deadline is its instant, shown once, in that zone.
+- `UNMOVED` gives its times in UTC, as the message does.
+- `FIELDS` lists every column the decision carries, sorted, each number as the column holds it
+  (`1250.00`). An empty one reads `—`.
+- `SOURCES` is the verdict on the sources feeding the table, [below](#when-a-source-did-not-deliver).
+- In the PWA these are the sections État, Échéance, Immobile depuis (in UTC), Champs and Sources.
+- A decision raised by an earlier hub has no `evidence`: its detail shows the message and the key only.
+
+### When a source did not deliver
+
+A document that does not move may not have moved in the source either — or its source may have stopped exporting.
+A decision says which, as far as the hub can: `evidence.source_health` is the verdict on the connectors that wrote
+the rows of `spec.on.table` (through every entity view between them), taken when the decision was made.
+
+| `SOURCES` | `status` | When |
+|---|---|---|
+| `delivered as expected` | `healthy` | a writer declares an [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery), and every one delivered |
+| `no delivery declared` | `undeclared` | no writer declares one: the hub cannot say |
+| one line per source | `unhealthy` | a source missed its file (`MISSED`, since its first missed deadline, in its zone), no completed run has judged a deadline yet (`UNCHECKED`, since that deadline: a deadline is judged by the first `Completed` run that starts after it; a run still open, failed or partial judges nothing), or it is paused (`SUSPENDED`, and why) |
+| `could not be checked` | `unavailable` | the writers or their deliveries could not be read; the hub log says why |
+
+The deliveries connector above, declaring a file by 02:30 Paris time, read at 02:30 with no new file:
+
+```text
+$ lm connector get acme-desk-deliveries
+• delivery default: MISSED since 2026-12-04 02:30 · last file 2026-12-04 02:26 · next deadline 2026-12-05 02:30
+$ lm inbox get 8
+DECISION   8 · workflow:acme-delivery-followup · 2026-12-04 02:30 · open
+MESSAGE    Livraison DL-1 promise pour le 2026-10-20, toujours en route
+KEY        DL-1
+STATE      EN_ROUTE · en route
+DUE        2026-10-20 · passed 2026-10-21 00:00 Europe/Paris
+SOURCES    acme-desk-deliveries/default MISSED since 2026-12-04 02:30 Europe/Paris
+```
+
+- The decision is raised all the same: a real delay must never hide behind an outage. Its reader knows the source
+  may hold what the table does not.
+- It is the sources **when the decision was made**, never their state now: a source that delivers later leaves the
+  decision as it was. `lm connector get` says where a source stands now.
+- Only a source that declares `spec.expects` (a `csv-file` today) can be said late. The others are not counted.
 
 ## Applying it
 

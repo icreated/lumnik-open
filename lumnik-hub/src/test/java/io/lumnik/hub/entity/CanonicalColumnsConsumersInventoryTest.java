@@ -24,6 +24,14 @@ class CanonicalColumnsConsumersInventoryTest {
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java",
       "export/ExportManifestParser.java", "metric/MetricViewCompiler.java", "search/SearchIndexDefinitionCheck.java");
 
+  /** #2288: what shows a metric's joined values as they stand, generation unsaid. Anything else reads canonicalColumns(). */
+  private static final Set<String> SHOWS_METRIC_VALUES = Set.of(
+      "entity/EntityManifest.java", "entity/EntityManifestParser.java", "entity/EntityReadResource.java");
+
+  /** #2288: what writes a metric's joined values in a file, and records the result it read with the run. */
+  private static final Set<String> RECORDS_THE_RESULT = Set.of(
+      "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java");
+
   private static final Path ROOT =
       Path.of(System.getProperty("basedir", ".")).toAbsolutePath().resolve("src/main/java/io/lumnik/hub");
 
@@ -35,6 +43,18 @@ class CanonicalColumnsConsumersInventoryTest {
         if (Files.readString(p).contains("canonicalColumns()")) found.add(ROOT.relativize(p).toString());
     }
     assertThat(found).isSubsetOf(REVIEWED);
+  }
+
+  @Test
+  void every_caller_of_viewColumns_shows_a_value_or_records_the_result_it_wrote() throws Exception {
+    Set<String> found = new TreeSet<>();
+    try (Stream<Path> walk = Files.walk(ROOT)) {
+      for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".java"))::iterator)
+        if (Files.readString(p).contains("viewColumns()")) found.add(ROOT.relativize(p).toString());
+    }
+    Set<String> reviewed = new TreeSet<>(SHOWS_METRIC_VALUES);
+    reviewed.addAll(RECORDS_THE_RESULT);
+    assertThat(found).isSubsetOf(reviewed);
   }
 
   @Test

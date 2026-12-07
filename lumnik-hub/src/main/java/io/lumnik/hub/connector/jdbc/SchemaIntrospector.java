@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import io.lumnik.jdbc.spi.FkDescriptor;
 import io.lumnik.jdbc.spi.ColumnDescriptor;
+import io.lumnik.hub.connector.Globs;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
@@ -84,31 +85,8 @@ public class SchemaIntrospector {
 
   private List<Pattern> compilePatterns(List<String> globs) {
     List<Pattern> out = new ArrayList<>(globs.size());
-    for (String g : globs) out.add(globToPattern(g));
+    for (String g : globs) out.add(Globs.toPattern(g));
     return out;
-  }
-
-  /**
-   * A glob is literal text plus the two wildcards {@code *} (any run) and {@code ?} (one character).
-   * Literal runs are quoted, so {@code $} in an Oracle recycle-bin glob ({@code BIN$*}) is a dollar sign,
-   * not a regex end anchor that would make the pattern match nothing.
-   */
-  static Pattern globToPattern(String glob) {
-    StringBuilder regex = new StringBuilder("^");
-    StringBuilder literal = new StringBuilder();
-    for (char c : glob.toCharArray()) {
-      if (c == '*' || c == '?') {
-        if (literal.length() > 0) {
-          regex.append(Pattern.quote(literal.toString()));
-          literal.setLength(0);
-        }
-        regex.append(c == '*' ? ".*" : ".");
-      } else {
-        literal.append(c);
-      }
-    }
-    if (literal.length() > 0) regex.append(Pattern.quote(literal.toString()));
-    return Pattern.compile(regex.append('$').toString());
   }
 
   private boolean matchesAny(String name, List<Pattern> patterns) {

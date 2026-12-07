@@ -97,6 +97,48 @@ class CsvFileConnectorValidatorTest {
         assertTrue(r.warnings().stream().noneMatch(w -> w.path().startsWith("spec.refresh")), () -> r.warnings().toString());
     }
 
+    /** #2274: a file connector declares when its delivery is expected. */
+    @Test void expects_wellFormed_isAccepted() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
+        expects.put("every", "day").put("by", "07:00").put("zone", "Europe/Paris");
+        expects.putArray("on").add("mon").add("fri");
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.isValid(), () -> r.errors().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.path().startsWith("spec.expects")), () -> r.warnings().toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "by|7:00|spec.expects.by|HH:MM",
+        "every|week|spec.expects.every|only 'day'",
+        "zone|Mars/Olympus|spec.expects.zone|not a time zone"})
+    void expects_malformed_isRefusedAtItsKey(String key, String value, String path, String said) throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
+        expects.put("every", "day").put("by", "07:00");
+        expects.put(key, value);
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals(path) && e.message().contains(said)),
+            () -> r.errors().toString());
+    }
+
+    @Test void expects_withoutBy_isRefused() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ((ObjectNode) doc.path("spec")).putObject("expects").put("every", "day");
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.expects.by")), () -> r.errors().toString());
+    }
+
+    @Test void expects_onWithARepeatedDay_isRefused() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
+        expects.put("every", "day").put("by", "07:00");
+        expects.putArray("on").add("mon").add("mon");
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.expects.on")), () -> r.errors().toString());
+    }
+
     @Test void refresh_withAMalformedMaxRemoved_isRefusedNamingTheForms() throws Exception {
         ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
         ((ObjectNode) doc.path("spec").path("transport")).put("path", "imports/ref.csv");
@@ -775,6 +817,54 @@ class CsvFileConnectorValidatorTest {
         assertTrue(r.isValid(), () -> r.errors().toString());
         assertTrue(r.warnings().stream().anyMatch(w -> w.path().equals("spec.refresh")
             && w.message().contains("does nothing")), () -> r.warnings().toString());
+    }
+
+    /** #2270: one remote file declared a snapshot is a state: the refresh block is read, nothing to warn about. */
+    @Test void snapshot_onOneRemoteFileLeftInPlace_isAcceptedWithoutTheDropFolderWarning() throws Exception {
+        ObjectNode doc = snapshotManifest("/export/ref.csv", "none");
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.isValid(), () -> r.errors().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.path().startsWith("spec.refresh")), () -> r.warnings().toString());
+    }
+
+    @Test void snapshot_onAGlob_isRefused() throws Exception {
+        ValidationResult r = service.validate(snapshotManifest("/export/*.csv", "none"));
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.transport.path")
+            && e.message().contains("one file")), () -> r.errors().toString());
+    }
+
+    @Test void snapshot_thatMovesTheFileAway_isRefused() throws Exception {
+        ValidationResult r = service.validate(snapshotManifest("/export/ref.csv", "archive"));
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.after_process")
+            && e.message().contains("leaves the file where it is")), () -> r.errors().toString());
+    }
+
+    /** #2270 review: an s3 source reads every object under a prefix, never one key: not one state, yet. */
+    @Test void snapshot_onS3_isRefused() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-s3-valid.yaml");
+        ((ObjectNode) doc.path("spec")).putObject("refresh").put("snapshot", true);
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.refresh.snapshot")
+            && e.message().contains("sftp")), () -> r.errors().toString());
+    }
+
+    /** #2270 review: a local glob declared a snapshot is still several files — refused, not silently ignored. */
+    @Test void snapshot_onALocalGlob_isRefused() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");   // path: /imports/*.csv
+        ((ObjectNode) doc.path("spec")).putObject("refresh").put("snapshot", true);
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.errors().stream().anyMatch(e -> e.path().equals("spec.transport.path")
+            && e.message().contains("one file")), () -> r.errors().toString());
+    }
+
+    private ObjectNode snapshotManifest(String path, String afterProcess) throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-sftp-valid.yaml");
+        ObjectNode spec = (ObjectNode) doc.path("spec");
+        ((ObjectNode) spec.path("transport")).put("path", path);
+        spec.put("after_process", afterProcess);
+        spec.remove("archive_path");
+        spec.putObject("refresh").put("snapshot", true);
+        return doc;
     }
 
     @Test void sftpManifest_valid_passes() throws Exception {

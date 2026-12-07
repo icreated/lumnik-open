@@ -247,7 +247,7 @@ func exportRunCells(r client.ExportRun) []string {
 	if r.FailureCode != "" {
 		failure = r.FailureCode + ": " + r.FailureReason
 	}
-	return []string{shortRunID(r.ID), r.Status, r.Trigger, fmt.Sprint(r.Attempt), runAge(&r), rows, failure}
+	return []string{output.ShortID(r.ID), r.Status, r.Trigger, fmt.Sprint(r.Attempt), runAge(&r), rows, failure}
 }
 
 // runAge is how long ago the run ended, or started while it has not.
@@ -361,7 +361,7 @@ func (p *Exports) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 		name := p.export
-		p.start("^R", "retry "+shortRunID(run.ID), func() (client.ExportStarted, error) {
+		p.start("^R", "retry "+output.ShortID(run.ID), func() (client.ExportStarted, error) {
 			r, err := p.client.ExportRunRetry(context.Background(), name, run.ID)
 			return client.ExportStarted{RunID: r.RunID, DeliveryID: r.DeliveryID}, err
 		})
@@ -394,18 +394,18 @@ func (p *Exports) start(key, what string, call func() (client.ExportStarted, err
 		return func() {
 			if err != nil {
 				if inFlight, busy := client.InFlightExportRun(err); busy && inFlight != "" {
-					say(p.onError, fmt.Sprintf("%s: a run is already in flight (%s)", what, shortRunID(inFlight)))
+					say(p.onError, fmt.Sprintf("%s: a run is already in flight (%s)", what, output.ShortID(inFlight)))
 					return
 				}
 				say(p.onError, fmt.Sprintf("%s: %v", what, exportErr(err)))
 				return
 			}
 			if started.DeliveryID != "" { // a metric's current result, reserved: the hub's drainer sends it (#2242)
-				say(p.toast, fmt.Sprintf("✓ %s: delivery %s waiting — r refreshes", what, shortRunID(started.DeliveryID)))
+				say(p.toast, fmt.Sprintf("✓ %s: delivery %s waiting — r refreshes", what, output.ShortID(started.DeliveryID)))
 			} else if id == "" { // an entry run's delivery went back to the head of its queue (#2233)
 				say(p.toast, fmt.Sprintf("✓ %s: the delivery goes next in its queue — r refreshes", what))
 			} else {
-				say(p.toast, fmt.Sprintf("✓ %s: run %s claimed — r refreshes its status", what, shortRunID(id)))
+				say(p.toast, fmt.Sprintf("✓ %s: run %s claimed — r refreshes its status", what, output.ShortID(id)))
 			}
 			p.Refresh()
 		}

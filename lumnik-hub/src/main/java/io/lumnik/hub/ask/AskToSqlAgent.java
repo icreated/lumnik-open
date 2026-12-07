@@ -27,6 +27,7 @@ import io.lumnik.hub.metric.Availability;
 import io.lumnik.hub.metric.MetricCitations;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricObservation;
+import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.sql.SqlFailureText;
@@ -55,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -290,6 +292,15 @@ public class AskToSqlAgent implements AskPort {
             LOG.infof("TotalForRowsGuard refused a metric's sum read for rows (scope %s)", scope);
             return new AskResult(totalForRows.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
+        // #2288: a group's figure an Entity joins, added over rows that are not the groups, counts each group per row
+        var joinedSum = JoinedSumGuard.check(tokens, card);
+        if (joinedSum.isPresent()) {
+            LOG.infof("JoinedSumGuard refused a joined metric column added over rows (scope %s)", scope);
+            return new AskResult(joinedSum.get().message(lang), safeSql, List.of(), 0).withAbstained();
+        }
+        // #2288: the metrics whose columns an Entity joins and the SQL reads: whether each has a result, in the rows'
+        // snapshot — with none, every joined value is empty, and that is never « none »
+        Set<String> joinedRead = joinedMetricsRead(tokens, card);
 
         // #2062: a hub table is one for every tenant ingesting under its name, with every tenant's columns. The guards
         // above read the model's own relations; the database runs, and the answer shows, each hub table read through
@@ -322,16 +333,18 @@ public class AskToSqlAgent implements AskPort {
         DisputedRows.Outcome disputed = NONE;
         List<MetricObservation> metrics = List.of();
         Map<String, Availability> materialised = Map.of();
+        Map<String, Availability> joined = Map.of();
         try {
             // Both decided from the model's SQL, as the guards read it: the SQL that runs reads every hub relation
             // through a projection (#2062). The metric views are candidates only: the answer's values decide.
             // A count over a metric view counts its groups or rows, never its figure: never cited, whatever it equals.
             Read read = read(tenantId, probePlan(tenantId, rawSql, modelSql, card), safeSql, card, metricViews,
-                reaggregation.counted());
+                reaggregation.counted(), joinedRead);
             rows = read.rows();
             disputed = read.disputed();
             metrics = read.metrics();
             materialised = read.materialised();
+            joined = read.joined();
         } catch (DriverReading.MisconfiguredConnection deployment) {
             throw deployment;   // Ask's pool is not as the guards assume: said whole, not as the model's failure
         } catch (SqlGuard.SqlRejectedException refused) {
@@ -365,7 +378,9 @@ public class AskToSqlAgent implements AskPort {
 
         // #2156: a materialised metric read with no current generation at its version for this tenant, decided in the
         // rows' own snapshot: whatever they say (none, or a 0 over none), it is being computed. Never a zero.
-        Optional<String> computing = computing(tenantId, card, materialised, lang);
+        Map<String, Availability> joinedResults = joined;
+        Optional<String> computing = computing(tenantId, card, materialised, lang)
+            .or(() -> joinedComputing(tenantId, card, joinedResults, lang));
         if (computing.isPresent()) return new AskResult(computing.get(), safeSql, List.of(), 0).withAbstained();
 
         // Honesty over a deceptive "none": never let a 0-row result be phrased as a confident negative —
@@ -794,6 +809,76 @@ public class AskToSqlAgent implements AskPort {
     }
 
     /**
+     * #2288: a joined metric read with no result for this tenant, decided in the rows' snapshot: its values are empty on
+     * every row, so whatever the rows say, it is being computed. Its title is the card's.
+     */
+    private Optional<String> joinedComputing(long tenantId, SchemaCard card, Map<String, Availability> joined,
+                                             String lang) {
+        for (Map.Entry<String, Availability> e : joined.entrySet()) {
+            if (!e.getValue().computing()) continue;
+            String title = card.tables().stream().flatMap(t -> t.joined().stream())
+                .filter(j -> j.metric().equals(e.getKey())).map(SchemaCard.Joined::title).findFirst().orElse(e.getKey());
+            return Optional.of(AskSentences.metricComputing(lang, title,
+                refreshes.advise(tenantId, e.getKey(), e.getValue()).since()));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * #2288: the metrics an Entity joins whose columns the SQL reads on that Entity's view: named, every column of a row
+     * ({@code *}, {@code v.*}), or the whole row by its alias ({@code row_to_json(v)}, {@code SELECT v}). The ones whose
+     * result the answer depends on. Coarse where it cannot tell: a {@code *} anywhere reads every Entity's.
+     */
+    static Set<String> joinedMetricsRead(List<SqlLexer.Token> tokens, SchemaCard card) {
+        Set<String> metrics = new LinkedHashSet<>();
+        if (card == null || card.tables().stream().allMatch(t -> t.joined().isEmpty())) return metrics;
+        Set<String> read = LeakGuard.declaredReads(tokens, card);
+        boolean everyColumn = star(tokens);
+        for (SchemaCard.Table table : card.tables()) {
+            if (table.joined().isEmpty() || !read.contains(LeakGuard.withSchema(table.name()))) continue;
+            boolean wholeRow = everyColumn || wholeRow(tokens, TotalForRowsGuard.qualifiers(tokens, table));
+            for (SchemaCard.Joined j : table.joined())
+                if (wholeRow || tokens.stream().anyMatch(k -> TotalForRowsGuard.names(k, j.column())))
+                    metrics.add(j.metric());
+        }
+        return metrics;
+    }
+
+    /**
+     * A {@code *} that projects every column: after {@code SELECT}, {@code DISTINCT}, {@code ALL}, a comma or a
+     * qualifier's dot, or after {@code DISTINCT ON (…)} when a {@code FROM} or a comma follows it. Never {@code count(*)}.
+     */
+    private static boolean star(List<SqlLexer.Token> tokens) {
+        for (int i = 1; i < tokens.size(); i++) {
+            if (!"*".equals(tokens.get(i).text())) continue;
+            String before = tokens.get(i - 1).text().toLowerCase(Locale.ROOT);
+            String after = i + 1 < tokens.size() ? tokens.get(i + 1).text().toLowerCase(Locale.ROOT) : "";
+            if (Set.of(",", ".", "select", "distinct", "all").contains(before)
+                || ")".equals(before) && Set.of("from", ",").contains(after)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the SQL names a relation's whole row by one of its {@code qualifiers}: the alias alone, never followed by
+     * a column ({@code v.col}), nor where it is declared (after the relation, or {@code AS}).
+     */
+    private static boolean wholeRow(List<SqlLexer.Token> tokens, Set<String> qualifiers) {
+        for (int i = 1; i < tokens.size(); i++) {
+            SqlLexer.Token k = tokens.get(i);
+            if (k.kind() != SqlLexer.Kind.IDENT || !qualifiers.contains(k.quoted() ? k.text() : k.text().toLowerCase(Locale.ROOT)))
+                continue;
+            SqlLexer.Token before = tokens.get(i - 1);
+            boolean column = i + 1 < tokens.size() && ".".equals(tokens.get(i + 1).text());
+            boolean declared = before.kind() == SqlLexer.Kind.IDENT && !before.quoted()
+                && !Set.of("select", "distinct", "all", "by", "where", "and", "or", "on").contains(before.text().toLowerCase(Locale.ROOT))
+                || ".".equals(before.text());
+            if (!column && !declared) return true;
+        }
+        return false;
+    }
+
+    /**
      * The sentence of the first materialised metric read that is being computed, in the read's order: its title as
      * the card shows it, and since when its build is owed, read after the read's commit ({@link MetricRefreshStore#advise}:
      * it informs, the snapshot decided). Empty when every one read has its generation.
@@ -905,7 +990,13 @@ public class AskToSqlAgent implements AskPort {
      */
     Read read(long tenantId, Optional<ProbePlan> probe, String sql, SchemaCard card, Set<String> metricViews,
               Set<String> counted) {
-        boolean follows = probe.isPresent() || !metricViews.isEmpty();
+        return read(tenantId, probe, sql, card, metricViews, counted, Set.of());
+    }
+
+    /** {@link #read}, and whether each of {@code joinedMetrics} has a result, in the rows' snapshot (#2288). */
+    Read read(long tenantId, Optional<ProbePlan> probe, String sql, SchemaCard card, Set<String> metricViews,
+              Set<String> counted, Set<String> joinedMetrics) {
+        boolean follows = probe.isPresent() || !metricViews.isEmpty() || !joinedMetrics.isEmpty();
         return QuarkusTransaction.requiringNew().call(() -> {
             try (Connection c = askDs.getConnection()) {
                 // first statement; see Jdbc.repeatableRead
@@ -923,8 +1014,10 @@ public class AskToSqlAgent implements AskPort {
                 Map<String, Availability> materialised = MetricReads.availability(c, tenantId, metricViews);
                 List<MetricObservation> metrics = MetricReads.probe(c, card, metricViews, answer, counted,
                     Duration.ofSeconds(TIMEOUT_S));
+                Map<String, Availability> joined = new LinkedHashMap<>();
+                for (String metric : joinedMetrics) joined.put(metric, MetricReader.joinedInSnapshot(c, tenantId, metric));
                 Read read = new Read(rows, probe.isPresent() ? probeDisputed(c, card, probe.get(), rows.size()) : NONE,
-                    metrics, materialised);
+                    metrics, materialised, joined);
                 afterProbes.run(c);
                 return read;
             } catch (SQLException e) {
@@ -1019,7 +1112,7 @@ public class AskToSqlAgent implements AskPort {
 
     /** What one read transaction returns: the rows, the disputed rows behind them, and the metric views it saw. */
     record Read(List<Map<String,Object>> rows, DisputedRows.Outcome disputed, List<MetricObservation> metrics,
-                Map<String, Availability> materialised) {}
+                Map<String, Availability> materialised, Map<String, Availability> joined) {}
 
     private static final DisputedRows.Outcome NONE = new DisputedRows.Outcome(List.of(), false);
 

@@ -36,7 +36,7 @@ func newInboxCmd() *cobra.Command {
 	}
 	addPageLimitFlag(cmd, 50, client.InboxPageCap, "How many recent decisions to list (1-200)")
 	cmd.Flags().BoolVar(&all, "all", false, "Include disposed (acked) decisions, marked [acked]")
-	cmd.Flags().StringVar(&process, "process", "", "Only this process's decisions (as PROCESS shows it: a name, or workflow:NAME)")
+	cmd.Flags().StringVar(&process, "process", "", "Only this process's decisions (as PROCESS shows it: a name, workflow:NAME or connector:NAME)")
 	cmd.Flags().StringVar(&typ, "type", "", "Only decisions of this type (decision.…)")
 
 	ack := &cobra.Command{

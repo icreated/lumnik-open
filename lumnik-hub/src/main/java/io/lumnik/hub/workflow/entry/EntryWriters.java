@@ -14,6 +14,9 @@ import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -45,8 +48,12 @@ public class EntryWriters {
     static final String IN_FLIGHT = "('" + ConnectorRunStatus.QUEUED.sqlValue() + "', '"
         + ConnectorRunStatus.RUNNING.sqlValue() + "')";
 
-    /** One endpoint writing a table: whose, which table, and why a return does not reach it (null: it does). */
-    public record Path(UUID endpointId, String connector, String endpoint, String table, String why) {
+    /**
+     * One endpoint writing a table: whose, which table, why a return does not reach it (null: it does), and whether it
+     * writes by a key, a row keeping its {@code id} across a change (#2292): a hybrid target, upserted on its
+     * {@code external_id}, and a JDBC table, whose {@code pk_columns} is required.
+     */
+    public record Path(UUID endpointId, String connector, String endpoint, String table, String why, boolean keyed) {
         public boolean seesReturns() {
             return why == null;
         }
@@ -59,45 +66,65 @@ public class EntryWriters {
                                    Map<String, Object> config) {
         // a hybrid target first: the one-shot import is a csv-file connector writing one (#2001)
         if (config.get("target") instanceof Map<?, ?> target && target.get("table") instanceof String table)
-            return Optional.of(new Path(endpointId, connector, endpoint, table, null));
-        String name = "jdbc-generic".equals(type) ? JdbcConnectorType.hubName(config) : (String) config.get("name");
+            return Optional.of(new Path(endpointId, connector, endpoint, table, null, true));
+        boolean jdbc = "jdbc-generic".equals(type);   // pk_columns is required: the one connector type written by a key
+        String name = jdbc ? JdbcConnectorType.hubName(config) : (String) config.get("name");
         if (name == null) return Optional.empty();
         String why = switch (type) {
             case "jdbc-generic" -> null;
             case "csv-file" -> CsvFullRefresh.isFullRefresh(config) ? null
-                : "reads several files or a remote one, without a key";
+                : "reads several files, or a remote one not declared a snapshot, without a key";
             case "kafka" -> "a topic is written without a key";
             default -> "writes without a key";
         };
-        return Optional.of(new Path(endpointId, connector, endpoint, T + name, why));
+        return Optional.of(new Path(endpointId, connector, endpoint, T + name, why, jdbc));
     }
 
     /** Every endpoint of the tenant that writes a table, enabled or not: the one-shot import's is dormant. */
     private List<Path> writers(long tenant) {
-        List<Path> writers = new ArrayList<>();
-        Jdbc.query(adminDs, "EntryWriters.writersOf", "SELECT e.id, c.name, e.name, c.type_id, c.config::text, "
-                + "e.config::text FROM connector.connector_endpoint e "
-                + "JOIN connector.connector c ON c.id = e.connector_id AND c.tenant_id = e.tenant_id "
-                + "WHERE e.tenant_id = ? AND e.deleted_at IS NULL AND e.archived_at IS NULL "
-                + "AND c.deleted_at IS NULL AND c.archived_at IS NULL ORDER BY c.name, e.name",
-            ps -> ps.setLong(1, tenant),
-            rs -> classify(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
-                EffectiveConfig.merge(map(rs.getString(5)), map(rs.getString(6)))))
-            .forEach(p -> p.ifPresent(writers::add));
-        return writers;
+        return present(Jdbc.query(adminDs, "EntryWriters.writersOf", WRITERS_SQL, ps -> ps.setLong(1, tenant), EntryWriters::path));
+    }
+
+    /** {@link #writers(long)} on the caller's connection. */
+    private static List<Path> writers(Connection c, long tenant) {
+        return present(Jdbc.query(c, "EntryWriters.writersOf", WRITERS_SQL, ps -> ps.setLong(1, tenant), EntryWriters::path));
+    }
+
+    private static final String WRITERS_SQL = "SELECT e.id, c.name, e.name, c.type_id, c.config::text, "
+        + "e.config::text FROM connector.connector_endpoint e "
+        + "JOIN connector.connector c ON c.id = e.connector_id AND c.tenant_id = e.tenant_id "
+        + "WHERE e.tenant_id = ? AND e.deleted_at IS NULL AND e.archived_at IS NULL "
+        + "AND c.deleted_at IS NULL AND c.archived_at IS NULL ORDER BY c.name, e.name";
+
+    private static Optional<Path> path(ResultSet rs) throws SQLException {
+        return classify(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
+            EffectiveConfig.merge(map(rs.getString(5)), map(rs.getString(6))));
+    }
+
+    private static List<Path> present(List<Optional<Path>> paths) {
+        return paths.stream().flatMap(Optional::stream).toList();
+    }
+
+    /** Every endpoint of the tenant that writes {@code table}, run yet or not, on the caller's connection (#2292). */
+    public static List<Path> writersOf(Connection c, long tenant, String table) {
+        return writersOf(writers(c, tenant), table);
     }
 
     /** Every endpoint of the tenant that writes {@code table}. */
     private List<Path> writersOf(long tenant, String table) {
-        return writers(tenant).stream().filter(w -> w.table().equalsIgnoreCase(table)).toList();
+        return writersOf(writers(tenant), table);
+    }
+
+    private static List<Path> writersOf(List<Path> writers, String table) {
+        return writers.stream().filter(w -> w.table().equalsIgnoreCase(table)).toList();
     }
 
     /** Why an entry cannot be kept on {@code table}: the first writer that does not see a return; empty when none. */
     public Optional<String> blindness(long tenant, String table) {
         return writersOf(tenant, table).stream().filter(w -> !w.seesReturns()).findFirst()
             .map(w -> "spec.entries: endpoint '" + w.connector() + "/" + w.endpoint() + "' writes " + table
-                + " without seeing a document come back (" + w.why() + ") — declare a key on it, or read one "
-                + "local file (a full refresh)");
+                + " without seeing a document come back (" + w.why() + ") — declare a key on it, read one local "
+                + "file, or declare one remote file refresh.snapshot (a full refresh)");
     }
 
     /** {@link #writing(long, Collection)} on every table {@code entity} reads (#2234: the drainer and the list ask it). */

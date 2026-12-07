@@ -95,6 +95,47 @@ class MetricValidatorTest {
         assertThat(v.e()).isSameAs(ENTITY);
     }
 
+    private static Measure filtered(Measure measure, String... where) {
+        return new Measure.Filtered((Measure.Plain) measure, List.of(where).stream().map(ViewFilter::parse).toList());
+    }
+
+    /** #2299: a filtered measure keeps the kind and the unit of the measure it wraps. */
+    @Test
+    void aFilteredMeasureKeepsItsKindAndUnit() {
+        Validated v = MetricValidator.validate(with(measures("n", new Measure.CountRows(),
+            "on_time", filtered(new Measure.CountRows(), "quantity<=10"),
+            "late_amount", filtered(agg("sum", "amount", "EUR"), "quantity>10", "status=A"),
+            "first_on_time", filtered(agg("min", "due", null), "quantity<=10"),
+            "rate", formula("on_time / n * 100", "%"))), ENTITY);
+        assertThat(v.kindByMeasure()).containsEntry("on_time", MeasureKind.NUMBER)
+            .containsEntry("first_on_time", MeasureKind.DATE);
+        assertThat(v.unitByMeasure()).containsEntry("late_amount", "EUR").containsEntry("rate", "%")
+            .doesNotContainKey("on_time").doesNotContainKey("first_on_time");
+    }
+
+    /** A measure's filters are checked as spec.where's: the column, the domain, the operand's type. */
+    @Test
+    void aMeasuresWhereIsCheckedAsTheMetricsWhere() {
+        refused(with(measures("t", filtered(new Measure.CountRows(), "nope<=10"))), "spec.measures.t.where[0]", "nope");
+        refused(with(measures("t", filtered(new Measure.CountRows(), "quantity>1", "status=Z"))),
+            "spec.measures.t.where[1]");
+        refused(with(measures("t", filtered(new Measure.CountRows(), "flag>1"))), "spec.measures.t.where[0]", "flag");
+        refused(with(measures("t", new Measure.Filtered(new Measure.CountRows(),
+            List.of(new ViewFilter(" status", "=", "A"))))), "spec.measures.t.where[0]", "padded");
+        refused(with(measures("t", filtered(agg("sum", "amout", "EUR"), "quantity>1"))), "spec.measures.t.sum", "amout");
+    }
+
+    /** A filtered count or sum still adds up period by period: over_time may read it. */
+    @Test
+    void overTimeReadsAFilteredCountOrSum() {
+        for (Measure late : List.of(filtered(new Measure.CountRows(), "quantity>10"),
+                filtered(agg("sum", "amount", "EUR"), "quantity>10")))
+            assertThat(MetricValidator.validate(seriesMetric(true, null, measures("late", late), Across.NONE,
+                overTime("trend", "late", new Grain("week", "due"), 4)), ENTITY).overTime()).isNotEmpty();
+        refused(seriesMetric(true, null, measures("late", filtered(agg("avg", "amount", "EUR"), "quantity>10")),
+            Across.NONE, overTime("trend", "late", new Grain("week", "due"), 4)), "not a sum or a count");
+    }
+
     @Test
     void refusesUnknownColumn() {
         refused(with(measures("t", agg("sum", "amout", "EUR"))), "spec.measures.t.sum", "amout");

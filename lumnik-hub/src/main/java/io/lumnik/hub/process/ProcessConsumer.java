@@ -24,6 +24,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -39,8 +40,8 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 /**
  * Outbox consumer "process" — the kind:Process notify rung (É2 §9 rung 2). Sweeps
  * data.row.changed, evaluates each enabled process's when-conditions against the row content
- * (fetched by the table's hash column: _row_hash, or row_hash in a hybrid table), and on match
- * emits the declared decision.* event into the same outbox.
+ * (fetched by the table's hash column: _row_hash, or row_hash in a hybrid table), and emits the
+ * declared decision.* event into the same outbox when the row ENTERS them (#2287, {@link RowEntryWriter}).
  * dedup_key = process:&lt;name&gt;:&lt;triggering event id&gt; makes a cursor rewind replay-safe (the V24
  * partial unique index). Per-process fail-closed: a broken process logs and never blocks the
  * cursor (the É2 no-head-of-line rule).
@@ -51,6 +52,8 @@ public class ProcessConsumer implements DeadLetterReplayer {
     static final String CONSUMER_NAME = "process";
     /** A dead letter of one Process: {@code process:<name>}. */
     static final String TARGET_PREFIX = "process:";
+    /** A table's own row id: a raw table's and a hybrid's primary key, the subject of a Process on it (#2287). */
+    private static final String ROW_ID = "id";
     private static final Logger LOG = Logger.getLogger(ProcessConsumer.class);
 
     private static final String EMIT_SQL =
@@ -270,22 +273,20 @@ public class ProcessConsumer implements DeadLetterReplayer {
     }
 
     private void onTable(EventOutboxRow row, Listening on, Long rowId, DecisionSink sink) {
-        Map<String, Object> content =
-            fetchRow(row.getEntity(), row.getTenantId(), on.hashColumn(), rowId, row.getEntityKey());
-        if (content == null) {
+        Optional<Long> id = rowIdOf(row.getEntity(), row.getTenantId(), on.hashColumn(), rowId, row.getEntityKey());
+        if (id.isEmpty()) {
             LOG.debugf("process consumer: row %s no longer in %s — skipped", row.getEntityKey(), row.getEntity());
             return;
         }
-        for (Rule r : on.rules()) {
-            decide(sink, row.getTenantId(), row.getId(), r, content, row.getEntity(), row.getEntityKey(),
-                "process:" + r.process().name() + ":" + row.getId());
-        }
+        // the event's version names the row; its rules read it once, their subjects held (#2287, #2292)
+        List<RowEntryWriter.Evaluation> es = on.rules().stream().map(r -> RowEntryWriter.Evaluation.onRow(r, id.get(),
+            row.getId(), row.getEntity(), on.hashColumn())).toList();
+        enter(sink, row.getTenantId(), es, RowEntryWriter.tableRows(row.getEntity(), row.getTenantId()));
     }
 
     /**
-     * A source row changed: evaluate the fused row it belongs to. The row is read once for every process on the
-     * Entity, and one decision comes out per (process, event, canonical key) — a physical change that still satisfies the
-     * rule decides again, as a Process on a table does.
+     * A source row changed: evaluate the fused row it belongs to, read by each evaluation once its subject is held; the
+     * fused row decides when it enters the rule (#2287): a change that keeps it inside decides nothing.
      */
     private void onEntity(EventOutboxRow row, Listening on, Long rowId, EntityListening e, DecisionSink sink) {
         String view = e.view().view();
@@ -295,17 +296,9 @@ public class ProcessConsumer implements DeadLetterReplayer {
                 LOG.debugf("process consumer: row %s of %s belongs to no row of %s — skipped", row.getEntityKey(), row.getEntity(), view);
                 return;
             }
-            Map<String, Object> content = fused.read(e.view(), key.get(), row.getTenantId());
-            if (content == null) {
-                LOG.debugf("process consumer: %s has no row for the key of %s — skipped", view, row.getEntityKey());
-                return;
-            }
-            String canonical = key.get().canonical();
-            for (Rule r : e.rules()) {
-                decideOnFused(sink, row.getTenantId(), row.getId(), r, content, view, canonical);
-            }
+            decideOnFused(sink, row.getTenantId(), row.getId(), e.rules(), e.view(), List.of(key.get()));
         } catch (RuntimeException ex) {
-            if (sink != toOutbox) throw ex;
+            if (!(sink instanceof DecisionSink.Drain)) throw ex;
             for (Rule r : e.rules()) failedOn(r, row.getId(), ex);
         }
     }
@@ -325,7 +318,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
             try {
                 key = fused.key(row, List.of(reach.toKey()), hashColumn, rowId);
             } catch (RuntimeException e) {
-                if (sink != toOutbox) throw e;
+                if (!(sink instanceof DecisionSink.Drain)) throw e;
                 for (Rule r : l.rules()) failedOn(r, row.getId(), e);
                 continue;
             }
@@ -337,55 +330,92 @@ public class ProcessConsumer implements DeadLetterReplayer {
                 try {
                     fanOut.enqueue(row.getTenantId(), r.process().name(), row.getId(), reach.target(), key.get().values().get(0));
                 } catch (RuntimeException e) {
-                    if (sink != toOutbox) throw e;
+                    if (!(sink instanceof DecisionSink.Drain)) throw e;
                     failedOn(r, row.getId(), e);
                 }
             }
         }
     }
 
-    /** Where a decision is written: the outbox on its own statement, or on a connection whose transaction the caller owns. */
-    @FunctionalInterface
-    interface DecisionSink {
-        void write(String label, Jdbc.Binder binder);
+    /**
+     * Where a row evaluation runs and what its failure does (#2287): the outbox drain's evaluation in a transaction of
+     * its own, its failure that Process's dead letter; a dead letter's replay the same, its failure coming out; a
+     * fan-out page's on the page's transaction, its failure coming out.
+     */
+    sealed interface DecisionSink {
+        record Drain() implements DecisionSink {}
+        record Replay() implements DecisionSink {}
+        record OnConnection(Connection c) implements DecisionSink {}
     }
 
-    final DecisionSink toOutbox = (label, binder) -> Jdbc.update(adminDs, label, EMIT_SQL, binder);
-    /** The same write, a distinct sink: {@link #decide} lets a failure through on it, as on a page's connection. */
-    final DecisionSink replayOutbox = (label, binder) -> Jdbc.update(adminDs, label, EMIT_SQL, binder);
+    final DecisionSink toOutbox = new DecisionSink.Drain();
+    final DecisionSink replayOutbox = new DecisionSink.Replay();
 
     /** A sink on {@code c}: the decisions of a page are written in the transaction that advances its cursor. */
     static DecisionSink onConnection(Connection c) {
-        return (label, binder) -> Jdbc.update(c, label, EMIT_SQL, binder);
+        return new DecisionSink.OnConnection(c);
     }
 
     /**
-     * One rule against a fused row: a match emits one decision per (process, source event, canonical key) — a physical
-     * change that still satisfies the rule decides again, as a Process on a table does, and a replay decides nothing twice.
+     * Rules against fused rows — an event's rules on its row, or a page's rule on its rows (#2292): each row decides
+     * when it enters a rule (#2287), keyed by its match values, the rows read once; a replay of the same event decides
+     * nothing twice, the dedup key being (process, source event, canonical key).
      */
-    void decideOnFused(DecisionSink sink, long tenantId, long eventId, Rule r, Map<String, Object> content, String view,
-                       String canonical) {
-        decide(sink, tenantId, eventId, r, content, view, canonical, entityDedupKey(r.process().name(), eventId, canonical));
+    void decideOnFused(DecisionSink sink, long tenantId, long eventId, List<Rule> rules, FusedRowReader.FusedView view,
+                       List<FusedRowReader.FusedKey> keys) {
+        enter(sink, tenantId, rules.stream().flatMap(r -> keys.stream()
+            .map(k -> RowEntryWriter.Evaluation.onFused(r, k, eventId, view.view()))).toList(), fused.rows(view, tenantId));
     }
 
     /**
-     * One rule against one row's content: a match emits the decision. Fail-closed per process — a broken declaration is
-     * logged and skipped, never allowed to block the cursor.
-     *
-     * @param fallbackKey the decision's key when the process declares none, or its column is blank on the row
+     * Rules against one event's or one page's subjects (#2287, #2292): their states and decisions in one transaction —
+     * the caller's on a page's connection, else one of its own. Fail-closed per process: a batch of its own that fails
+     * rolls back whole, and each Process is evaluated alone — on the outbox's sink a failure is the dead letter of the
+     * Process that failed, never a blocked cursor; on a replay's the others keep their decisions and the first failure
+     * comes out. On a page's connection a failure comes out to the caller.
      */
-    private void decide(DecisionSink sink, long tenantId, long eventId, Rule r, Map<String, Object> content, String entity,
-                        String fallbackKey, String dedupKey) {
+    private void enter(DecisionSink sink, long tenantId, List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
+        if (es.isEmpty()) return;
         try {
-            if (ProcessRuleEvaluator.matches(content, r.conds())) {
-                emit(json, sink, tenantId, r.process(), content, entity, decisionKey(r.process().emitKey(), content, fallbackKey), dedupKey,
-                    null);
+            if (sink instanceof DecisionSink.OnConnection on) evaluateOn(on.c(), tenantId, es, rows);
+            else transaction(tenantId, es, rows);
+        } catch (RuntimeException failure) {
+            if (sink instanceof DecisionSink.OnConnection) throw failure;
+            if (es.size() == 1) {
+                if (sink instanceof DecisionSink.Replay) throw failure;
+                failedOn(es.get(0).rule(), es.get(0).eventId(), failure);
+                return;
             }
-        } catch (RuntimeException e) {
-            // a statement that failed on the caller's own transaction aborted it: the page must fail with its real cause
-            if (sink != toOutbox) throw e;
-            failedOn(r, eventId, e);
+            RuntimeException first = null;
+            for (RowEntryWriter.Evaluation e : es) {
+                try {
+                    transaction(tenantId, List.of(e), rows);
+                } catch (RuntimeException alone) {
+                    if (sink instanceof DecisionSink.Drain) failedOn(e.rule(), e.eventId(), alone);
+                    else if (first == null) first = alone;
+                }
+            }
+            if (first != null) throw first;   // a replay: the others kept their decisions, the letter stays open
         }
+    }
+
+    /** The evaluations in a transaction of their own. */
+    private void transaction(long tenantId, List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
+        Jdbc.transaction(adminDs, "ProcessConsumer.enter", (Jdbc.TxBody) c -> RowEntryWriter.evaluate(c, json, tenantId, es, rows));
+    }
+
+    /** The evaluations on a page's connection, in its transaction. */
+    private void evaluateOn(Connection c, long tenantId, List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
+        try {
+            RowEntryWriter.evaluate(c, json, tenantId, es, rows);
+        } catch (SQLException e) {
+            throw new IllegalStateException(Jdbc.failureText("ProcessConsumer.enter", e), e);
+        }
+    }
+
+    /** One decision per process and source event, on a table: a replay of the event decides nothing twice. */
+    static String tableDedupKey(String process, long eventId) {
+        return "process:" + process + ":" + eventId;
     }
 
     /** One decision per process, source event and fused row; bounded as every dedup key is (VARCHAR(200)). */
@@ -411,13 +441,17 @@ public class ProcessConsumer implements DeadLetterReplayer {
      * @param hashColumn one of the registry's two fixed names, never a caller's text: safe to write into the SQL
      */
     static String fetchSql(String table, String hashColumn) {
-        return "SELECT * FROM " + quoteTable(table) + SourceRows.where(hashColumn);
+        return "SELECT " + ROW_ID + " FROM " + quoteTable(table) + SourceRows.where(hashColumn);
     }
 
-    /** @param rowId the hybrid row's id, {@code null} for a dynamic table */
-    private Map<String, Object> fetchRow(String table, Long tenantId, String hashColumn, Long rowId, String rowHash) {
+    /**
+     * The id of the row the event names, at the version it names; empty when that version is no longer there.
+     *
+     * @param rowId the hybrid row's id, {@code null} for a dynamic table
+     */
+    private Optional<Long> rowIdOf(String table, Long tenantId, String hashColumn, Long rowId, String rowHash) {
         return Jdbc.queryOne(adminDs, "ProcessConsumer.fetchRow", fetchSql(table, hashColumn),
-                SourceRows.binder(rowId, tenantId, rowHash), SourceRows::toMap).orElse(null);
+            SourceRows.binder(rowId, tenantId, rowHash), rs -> rs.getLong(1));
     }
 
     /**
@@ -438,7 +472,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
      *
      * <p>A Process on a metric writes its decisions here too (#2212), on its evaluation's connection.
      */
-    static void emit(ObjectMapper json, DecisionSink sink, long tenantId, ProcessManifestStore.StoredProcess p,
+    static void emit(ObjectMapper json, Connection c, long tenantId, ProcessManifestStore.StoredProcess p,
                      Map<String, Object> content, String entity, String key, String dedupKey,
                      Map<String, Object> evidence) {
         String payload;
@@ -447,7 +481,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
         } catch (JsonProcessingException e) {
             throw new RuntimeException("ProcessConsumer.emit: payload build failed: " + e.getMessage(), e);
         }
-        sink.write("ProcessConsumer.emit", ps -> {
+        Jdbc.update(c, "ProcessConsumer.emit", EMIT_SQL, ps -> {
             ps.setLong(1, tenantId);
             ps.setString(2, p.emitType());
             ps.setString(3, "process:" + p.name());

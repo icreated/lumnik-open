@@ -29,6 +29,11 @@ public record RunAdminDto(
     long filesUnchanged,
     /** Files read and not moved or removed as after_process declares: still in the source folder (#1382). */
     long filesNotArchived,
+    /**
+     * The newest {@code mtime} of the files the run read to their end (#2248): the source's own clock, what an expected
+     * delivery is judged on (#2274). Null when the run read nothing new, or its source has no such clock.
+     */
+    Instant sourceCoverageAt,
     /** Each version of a Kotlin script the run's rows went through, in the order first run; empty when none (#1430). */
     List<ScriptVersion> scripts,
     String triggeredBy,
@@ -60,7 +65,8 @@ public record RunAdminDto(
         r.getEndpointId(), endpointName, r.getStatus(),
         r.getStartedAt(), r.getEndedAt(),
         r.getRecordsIn(), r.getRecordsOut(), r.getRecordsSkipped(), r.getCellErrors(),
-        r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived(), r.scriptVersions(), r.getTriggeredBy(), r.getChunkCount(),
+        r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived(), r.getSourceCoverageAt(),
+        r.scriptVersions(), r.getTriggeredBy(), r.getChunkCount(),
         r.getErrorMessage(), deadLetterCount,
         evaluation.evaluated(r)
     );

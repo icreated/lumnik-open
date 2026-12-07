@@ -126,6 +126,7 @@ nav:
     - Fuse: entities.md
     - Dates and numbers: entities-types.md
     - Joins: entities-joins.md
+    - Join a metric: entities-metric-joins.md
     - Resolve: entities-resolution.md
   - Search:
     - Declare an index: search/search-indexes.md
@@ -146,6 +147,7 @@ nav:
     - Metrics — position among peers: apps/metrics-across.md
     - Metrics — a measure over time: apps/metrics-over-time.md
     - Processes — react: apps/processes.md
+    - Periods — close: apps/periods.md
     - Workflows — declare: apps/workflows.md
     - Proposal dossiers: apps/proposal-dossier.md
     - Inbox — decide: apps/inbox.md

@@ -111,6 +111,7 @@ const (
 	colDuration
 	colRecords
 	colTrigger
+	colCoverage  // #2274: the newest file the run read to its end
 	colEvaluated // only when the hub answered for some run (#1351) — see types.AnyEvaluated
 )
 
@@ -173,11 +174,11 @@ func (r *Runs) Hints() string {
 }
 
 func (r *Runs) setHeader(showEvaluated bool) {
-	headers := make([]string, 0, len(runSortColumns)+3)
+	headers := make([]string, 0, len(runSortColumns)+4)
 	for i := range runSortColumns {
 		headers = append(headers, r.sort.HeaderLabel(i))
 	}
-	headers = append(headers, "RECORDS", "TRIGGER")
+	headers = append(headers, "RECORDS", "TRIGGER", "COVERAGE")
 	if showEvaluated {
 		headers = append(headers, "EVALUATED")
 	}
@@ -325,6 +326,7 @@ func (r *Runs) render() {
 		r.table.SetCell(row, colDuration, tview.NewTableCell(duration).SetExpansion(1))
 		r.table.SetCell(row, colRecords, tview.NewTableCell(fmt.Sprintf("%d/%d/%d", run.RecordsIn, run.RecordsOut, run.RecordsSkipped)).SetExpansion(1))
 		r.table.SetCell(row, colTrigger, dataCell(run.TriggeredBy).SetExpansion(1))
+		r.table.SetCell(row, colCoverage, tview.NewTableCell(output.HumanTime(run.SourceCoverageAt)).SetExpansion(1))
 		if showEvaluated {
 			r.table.SetCell(row, colEvaluated, tview.NewTableCell(run.EvaluatedLabel()).SetExpansion(1))
 		}
@@ -411,10 +413,10 @@ func (r *Runs) cancel() {
 			case err != nil:
 				say(r.toast, err.Error())
 			case status == "cancelled":
-				say(r.toast, fmt.Sprintf("cancelled: %s %s — it had not started", run.ConnectorLabel(), shortRunID(run.ID)))
+				say(r.toast, fmt.Sprintf("cancelled: %s %s — it had not started", run.ConnectorLabel(), output.ShortID(run.ID)))
 			default:
 				say(r.toast, fmt.Sprintf("cancellation requested: %s %s — ends after the current chunk",
-					run.ConnectorLabel(), shortRunID(run.ID)))
+					run.ConnectorLabel(), output.ShortID(run.ID)))
 			}
 		}
 	})
@@ -466,7 +468,7 @@ func (r *Runs) SelectedDescribe() (string, string, bool) {
 	if run.Evaluated != nil {
 		fmt.Fprintf(&b, "evaluated:       %s\n", run.EvaluatedLabel())
 	}
-	return shortRunID(run.ID), b.String(), true
+	return output.ShortID(run.ID), b.String(), true
 }
 
 func (r *Runs) OnSelectionChange(cb func()) { r.onSelect = cb }
@@ -485,9 +487,3 @@ func (r *Runs) SelectedYank() (string, bool) {
 	return string(data), true
 }
 
-func shortRunID(s string) string {
-	if len(s) > 8 {
-		return s[:8]
-	}
-	return s
-}

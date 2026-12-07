@@ -11,6 +11,7 @@ import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -25,12 +26,16 @@ public class ProcessManifestStore {
     @DataSource("admin")
     AgroalDataSource adminDs;
 
-    private final ProcessManifestParser parser = new ProcessManifestParser();
+    private static final ProcessManifestParser PARSER = new ProcessManifestParser();
 
-    /** Exactly one of {@code onTable} and {@code onMetric} (#2212) is set. */
+    /**
+     * Exactly one of {@code onTable} and {@code onMetric} (#2212) is set. {@code revision} is the row's: every apply,
+     * enable and disable takes a new one, so an evaluation can tell a rule it holds from the one stored now (#2287); 0
+     * for a manifest not read from its row.
+     */
     public record StoredProcess(String name, String scope, String onTable, List<String> when,
                                 String emitType, String emitMessage, List<String> emitFields, String emitKey,
-                                boolean enabled, String onMetric) {}
+                                boolean enabled, String onMetric, long revision) {}
 
     /** A stored Process with its id: what a metric watch is keyed by (V108). */
     public record Watching(UUID id, StoredProcess process) {}
@@ -112,13 +117,32 @@ public class ProcessManifestStore {
             }, rs -> new MetricTarget(rs.getObject(1, UUID.class), rs.getString(2)));
     }
 
+    /** Every row Process's watch phase of the tenant, by Process (#2287): what {@code lm process list} shows. */
+    public Map<UUID, RowWatchStore.Phased> rowPhases(long tenantId) {
+        return Jdbc.transaction(adminDs, "ProcessManifestStore.rowPhases", c -> {
+            return RowWatchStore.phases(c, tenantId);
+        });
+    }
+
     /** One Process by id, enabled or not; a manifest that cannot be read throws, it is never left out in silence. */
     public Optional<Watching> findWatching(Connection c, long tenantId, UUID id) {
         return Jdbc.queryOne(c, "ProcessManifestStore.findWatching",
-            "SELECT id, yaml_text, enabled FROM core.process_manifest WHERE tenant_id = ? AND id = ?", ps -> {
+            "SELECT id, yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? AND id = ?", ps -> {
                 ps.setLong(1, tenantId);
                 ps.setObject(2, id);
-            }, rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3))));
+            }, rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3), rs.getLong(4))));
+    }
+
+    /**
+     * One Process by name on {@code c}, enabled or not, with its revision: what a closed period's tier names (#2302), read
+     * in the close's own snapshot. A manifest that cannot be read throws.
+     */
+    public Optional<StoredProcess> findByName(Connection c, long tenantId, String name) {
+        return Jdbc.queryOne(c, "ProcessManifestStore.findByName",
+            "SELECT yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? AND name = ?", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+            }, rs -> stored(rs.getString(1), rs.getBoolean(2), rs.getLong(3)));
     }
 
     /**
@@ -182,9 +206,9 @@ public class ProcessManifestStore {
      */
     public List<Watching> listWatching(long tenantId) {
         return readable("ProcessManifestStore.listWatching",
-            "SELECT id, yaml_text, enabled FROM core.process_manifest WHERE tenant_id = ? ORDER BY name",
+            "SELECT id, yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? ORDER BY name",
             ps -> ps.setLong(1, tenantId),
-            rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3))));
+            rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3), rs.getLong(4))));
     }
 
     /** Whether the stored Process watches a metric (#2212): read from its column, its manifest not parsed. */
@@ -220,7 +244,7 @@ public class ProcessManifestStore {
 
     /** Enabled processes listening on this table — the ProcessConsumer's per-event lookup. */
     public List<StoredProcess> findEnabledFor(long tenantId, String table) {
-        return query("SELECT yaml_text, enabled FROM core.process_manifest "
+        return query("SELECT yaml_text, enabled, revision FROM core.process_manifest "
                    + "WHERE tenant_id = ? AND on_table = ? AND enabled",
                 ps -> { ps.setLong(1, tenantId); ps.setString(2, table); });
     }
@@ -233,7 +257,7 @@ public class ProcessManifestStore {
      * rows a change in one of the Entity's sources can reach.
      */
     public List<StoredProcess> findEnabledOnEntityViews(long tenantId) {
-        return query("SELECT yaml_text, enabled FROM core.process_manifest "
+        return query("SELECT yaml_text, enabled, revision FROM core.process_manifest "
                    + "WHERE tenant_id = ? AND enabled AND on_table LIKE ?",
                 ps -> { ps.setLong(1, tenantId); ps.setString(2, ENTITY_VIEW_LIKE); });
     }
@@ -259,7 +283,8 @@ public class ProcessManifestStore {
     }
 
     private List<StoredProcess> query(String sql, Jdbc.Binder binder) {
-        return readable("ProcessManifestStore.query", sql, binder, rs -> stored(rs.getString(1), rs.getBoolean(2)));
+        return readable("ProcessManifestStore.query", sql, binder,
+            rs -> stored(rs.getString(1), rs.getBoolean(2), rs.getLong(3)));
     }
 
     /**
@@ -281,13 +306,17 @@ public class ProcessManifestStore {
     }
 
     /** A stored manifest's yaml, read as the process it declares. */
-    StoredProcess stored(String yaml, boolean enabled) {
-        return stored(parser.parse(yaml), enabled);
+    static StoredProcess stored(String yaml, boolean enabled, long revision) {
+        return stored(PARSER.parse(yaml), enabled, revision);
     }
 
     /** A parsed manifest as the process it declares: the apply door has parsed its body already. */
     static StoredProcess stored(ProcessManifest m, boolean enabled) {
+        return stored(m, enabled, 0);
+    }
+
+    static StoredProcess stored(ProcessManifest m, boolean enabled, long revision) {
         return new StoredProcess(m.name(), m.scope(), m.onTable(), m.when(),
-                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric());
+                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric(), revision);
     }
 }

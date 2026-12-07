@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -161,6 +162,35 @@ class MetricApplyIT {
               rate:   { formula: placed / orders, unit: ratio }"""), 1L);
 
         assertThat(read(1L, "SELECT trim_scale(rate)::text FROM connector.\"metric_metric2150_rate\"")).containsExactly(List.of("0.75"));
+    }
+
+    /**
+     * #2299: the numerator and the denominator of a rate count the same rows. In b2b no row passes the filter: its
+     * count and its sum read 0, its average stays empty, its rate is 0 out of 2. A sum whose passing rows are all
+     * empty stays empty (b2b's O6), not 0.
+     */
+    @Test
+    void aFilteredCountOverItsUnfilteredOneIsAnHonestRate() {
+        rows(1, "('O1', 'paid', 4, 'retail', '2026-07-01')", "('O2', 'paid', 12, 'retail', '2026-07-01')",
+            "('O3', 'paid', 9, 'retail', '2026-07-01')", "('O4', 'open', 3, 'retail', '2026-07-01')",
+            "('O5', 'paid', 30, 'b2b', '2026-07-01')", "('O6', 'paid', NULL, 'b2b', '2026-07-01')");
+        applied(metric("metric2150_on_time", """
+            where:
+              - status=paid
+            by: [segment]
+            measures:
+              invoices: { count: rows }
+              on_time:  { count: rows, where: [amount<=10] }
+              on_time_amount: { sum: amount, unit: EUR, where: [amount<=10] }
+              on_time_mean:   { avg: amount, unit: EUR, where: [amount<=10] }
+              rate:     { formula: "round(on_time / invoices * 100, 1)", unit: "%" }
+              unpriced: { sum: amount, unit: EUR, where: [order_no=O6] }"""), 1L);
+
+        assertThat(read(1L, "SELECT segment, invoices::text, on_time::text, on_time_amount::text, "
+            + "trim_scale(on_time_mean)::text, trim_scale(rate)::text, unpriced::text "
+            + "FROM connector.\"metric_metric2150_on_time\" ORDER BY segment")).containsExactly(
+            Arrays.asList("b2b", "2", "0", "0", null, "0", null),
+            Arrays.asList("retail", "3", "2", "13", "6.5", "66.7", "0"));
     }
 
     @Test
@@ -926,7 +956,8 @@ class MetricApplyIT {
             + "nextval('core.metric_request_seq'), '{}', now(), 0, true) RETURNING id", ps -> {}, rs -> rs.getLong(1))
             .orElseThrow();
         String points = MetricCompiler.pointsInsert(MetricValidator.validate(
-            parser.parse(metric("metric2156_mat", MAT_ENTITY, "materialize: true\n" + MAT_SPEC)), columnsOf(MAT_ENTITY)));
+            parser.parse(metric("metric2156_mat", MAT_ENTITY, "materialize: true\n" + MAT_SPEC)), columnsOf(MAT_ENTITY)),
+            Map.of("label", "text", "big", "bigint"));
         try (Connection c = defaultDs.getConnection()) {
             c.setAutoCommit(false);
             try (Statement st = c.createStatement()) {

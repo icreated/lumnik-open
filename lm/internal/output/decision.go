@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math/big"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
 )
@@ -12,8 +17,8 @@ import (
 // DecisionDetail is one decision as `lm inbox get` prints it, and the TUI's :inbox pane (#2222): one labelled line per
 // section, every word from the hub's answer. The why and the end come from the hub's reading; the metric, the group,
 // the margin, since when and the disputed count from the evidence, each section read on its own — one of an
-// unexpected shape is left out and the others are shown. A number is printed as the hub wrote it, never through a
-// float.
+// unexpected shape is left out and the others are shown. A number is never read through a float: a condition's value
+// and its margin are cut for reading (readable), every other number is printed as the hub wrote it.
 func DecisionDetail(d client.InboxDetail) string {
 	var b strings.Builder
 	line := func(label, value string) { fmt.Fprintf(&b, "%-11s%s\n", label, value) }
@@ -41,15 +46,26 @@ func DecisionDetail(d client.InboxDetail) string {
 			if i == 0 {
 				label = "WHY"
 			}
-			why := fmt.Sprintf("%s %s %s: %s", Cell(c.Column), c.Operator, operandText(c.Operand), withUnit(c.Value, c.Unit))
+			why := fmt.Sprintf("%s %s %s: %s", Cell(c.Column), c.Operator, operandText(c.Operand), withUnit(observed(c), c.Unit))
 			if hasMargin && margin.Column == c.Column {
-				why += ", " + rawText(margin.DistanceInside) + " inside"
+				why += ", " + readable(margin.DistanceInside, c.Unit) + " inside"
 			}
 			if c.Definition != nil && strings.TrimSpace(*c.Definition) != "" {
 				why += "  (" + Cell(*c.Definition) + ")"
 			}
 			line(label, why)
 			ends = append(ends, endText(c))
+		}
+		// #2305: what the message and emit.fields show, each with its value, unit and definition — a field the message
+		// does not name is seen nowhere else
+		label := "CITED"
+		for _, v := range d.Reading.Cited {
+			cited := Cell(v.Column) + ": " + withUnit(readable(v.Value, v.Unit), v.Unit)
+			if v.Definition != nil && strings.TrimSpace(*v.Definition) != "" {
+				cited += "  (" + Cell(*v.Definition) + ")"
+			}
+			line(label, cited)
+			label = ""
 		}
 	}
 	if since, ok := sinceLine(evidence["entered_since"]); ok {
@@ -61,7 +77,225 @@ func DecisionDetail(d client.InboxDetail) string {
 	if n, ok := numberText(evidence["disputed"]); ok {
 		line("DISPUTED", n)
 	}
+	joinedLines(evidence["metrics"], line)
+	freshnessLines(evidence, line)
+	workflowLines(evidence, line)
 	return b.String()
+}
+
+// joinedLines says what a decision on a row of an Entity joining a metric read of it (#2288): per metric, the result it
+// was read from, then each value with its unit and its definition; a row that read no result says so. Nothing when the
+// evidence has no joined metric.
+func joinedLines(raw json.RawMessage, line func(label, value string)) {
+	var metrics []json.RawMessage
+	if json.Unmarshal(raw, &metrics) != nil {
+		return
+	}
+	for _, m := range metrics {
+		head, ok := metricLine(m)
+		if !ok {
+			var named struct {
+				Name  string  `json:"name"`
+				Title *string `json:"title"`
+			}
+			if json.Unmarshal(m, &named) != nil || named.Name == "" {
+				continue
+			}
+			name := named.Name
+			if named.Title != nil && strings.TrimSpace(*named.Title) != "" {
+				name = *named.Title
+			}
+			line("JOINED", Cell(name)+" · no result read")
+			continue
+		}
+		line("JOINED", head)
+		var read struct {
+			Values []struct {
+				Column     string          `json:"column"`
+				Value      json.RawMessage `json:"value"`
+				Unit       *string         `json:"unit"`
+				Definition *string         `json:"definition"`
+			} `json:"values"`
+		}
+		_ = json.Unmarshal(m, &read)
+		for _, v := range read.Values {
+			text := Cell(v.Column) + ": " + withUnit(readable(v.Value, v.Unit), v.Unit)
+			if v.Definition != nil && strings.TrimSpace(*v.Definition) != "" {
+				text += "  (" + Cell(*v.Definition) + ")"
+			}
+			line("", text)
+		}
+	}
+}
+
+// freshnessLines says a missed delivery (decision.freshness, #2274/#2281): what was expected, the deadline, the last
+// file read at or before it, and the run that looked. Nothing when the evidence is not a freshness one.
+func freshnessLines(evidence map[string]json.RawMessage, line func(label, value string)) {
+	var expects struct {
+		By   string   `json:"by"`
+		Zone string   `json:"zone"`
+		On   []string `json:"on"`
+	}
+	if json.Unmarshal(evidence["expects"], &expects) != nil || expects.By == "" {
+		return
+	}
+	days := strings.Join(expects.On, ", ")
+	if len(expects.On) == 7 {
+		days = "every day"
+	}
+	line("EXPECTED", fmt.Sprintf("by %s (%s) · %s", Cell(expects.By), Cell(expects.Zone), Cell(days)))
+	// the times in the expectation's zone, named: the message on the same screen speaks in it (#2281 review)
+	at := zoned(expects.Zone)
+	var occurrence string
+	if json.Unmarshal(evidence["occurrence"], &occurrence) == nil {
+		if t, ok := at(occurrence); ok {
+			line("DEADLINE", t)
+		}
+	}
+	last, ok := evidence["last_file"]
+	if !ok {
+		last, ok = evidence["last_delivered"] // a decision published before #2281
+	}
+	var lastText *string
+	if ok && json.Unmarshal(last, &lastText) == nil {
+		if lastText == nil {
+			line("LAST FILE", "none read")
+		} else if t, ok := at(*lastText); ok {
+			line("LAST FILE", t)
+		}
+	}
+	var proof struct {
+		Run            string `json:"run"`
+		Started        string `json:"started"`
+		FilesUnchanged int64  `json:"files_unchanged"`
+	}
+	if json.Unmarshal(evidence["proof"], &proof) == nil && proof.Run != "" {
+		started, _ := at(proof.Started)
+		line("LOOKED", fmt.Sprintf("run %s started %s · %d file(s) unchanged",
+			Cell(ShortID(proof.Run)), started, proof.FilesUnchanged))
+	}
+}
+
+// workflowLines says a Workflow decision (#2283): the state and its declared label, then the deadline that passed
+// (due, in the declared zone) or since when the document has not moved (dormancy, in UTC as its message), then each
+// carried field. Nothing when the evidence names no state.
+func workflowLines(evidence map[string]json.RawMessage, line func(label, value string)) {
+	text := func(key string) string { // "" for an absent key or a value that is not a string
+		var v string
+		_ = json.Unmarshal(evidence[key], &v)
+		return v
+	}
+	state := text("state")
+	if state == "" {
+		return
+	}
+	if label := text("state_label"); label != "" {
+		state += " · " + label
+	}
+	line("STATE", Cell(state))
+	if due := text("due"); due != "" {
+		at, ok := zoned(text("zone"))(text("due_at"))
+		switch {
+		case !isoDate.MatchString(due): // a timestamp: its instant, in the declared zone
+			if ok {
+				due = at
+			}
+		case ok: // a date: due at the end of its day there
+			due += " · passed " + at
+		}
+		line("DUE", Cell(due))
+	}
+	utc := zoned("")
+	if since, ok := utc(text("since")); ok {
+		unmoved := "since " + since
+		if first, ok := utc(text("first_observed_at")); ok {
+			unmoved += " · first observed " + first
+		}
+		if threshold := text("threshold"); threshold != "" {
+			unmoved += " · threshold " + Cell(threshold)
+		}
+		line("UNMOVED", unmoved)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(evidence["fields"], &fields) == nil {
+		for i, name := range slices.Sorted(maps.Keys(fields)) {
+			label := ""
+			if i == 0 {
+				label = "FIELDS"
+			}
+			line(label, Cell(name)+": "+rawText(fields[name]))
+		}
+	}
+	sourceLines(evidence["source_health"], line)
+}
+
+// sourceVerdicts are the source_health statuses said in one line (#2284); "unhealthy" lists its sources instead.
+var sourceVerdicts = map[string]string{
+	"healthy": "delivered as expected", "undeclared": "no delivery declared", "unavailable": "could not be checked",
+}
+
+// sourceLines says the verdict on the sources feeding the decision's table, as frozen when it was decided (#2284):
+// one line per source not delivered — a missed one since its first missed deadline, an unchecked one since the first
+// deadline no completed run has judged yet, in its expectation's zone; a paused one with why — or the verdict in words. Nothing for a decision of an earlier hub, nor an unknown status.
+func sourceLines(raw json.RawMessage, line func(label, value string)) {
+	var health struct {
+		Status  string `json:"status"`
+		Sources []struct {
+			Connector string `json:"connector"`
+			Endpoint  string `json:"endpoint"`
+			State     string `json:"state"`
+			Since     string `json:"since"`
+			Zone      string `json:"zone"`
+			Reason    string `json:"reason"`
+		} `json:"sources"`
+	}
+	if json.Unmarshal(raw, &health) != nil {
+		return
+	}
+	if said, ok := sourceVerdicts[health.Status]; ok {
+		line("SOURCES", said)
+		return
+	}
+	if health.Status != "unhealthy" {
+		return
+	}
+	for i, s := range health.Sources {
+		label := ""
+		if i == 0 {
+			label = "SOURCES"
+		}
+		text := Cell(s.Connector) + "/" + Cell(s.Endpoint) + " " + Cell(s.State)
+		if since, ok := zoned(s.Zone)(s.Since); ok {
+			text += " since " + since
+		}
+		if s.State == "UNCHECKED" {
+			text += " (no completed run has judged it yet)"
+		}
+		if s.Reason != "" {
+			text += " (" + Cell(s.Reason) + ")"
+		}
+		line(label, text)
+	}
+}
+
+// isoDate is a due date column's value as the hub writes it; a timestamp's carries its time.
+var isoDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
+// zoned formats an RFC 3339 instant in the named zone, the zone said after it; a zone this machine does not know
+// reads in UTC, said so. False for a value that is not an instant: its line is left out.
+func zoned(zone string) func(string) (string, bool) {
+	loc, err := time.LoadLocation(zone)
+	label := zone
+	if err != nil || zone == "" {
+		loc, label = time.UTC, "UTC"
+	}
+	return func(iso string) (string, bool) {
+		t, err := time.Parse(time.RFC3339Nano, iso)
+		if err != nil {
+			return "", false
+		}
+		return t.In(loc).Format("2006-01-02 15:04") + " " + Cell(label), true
+	}
 }
 
 func metricLine(raw json.RawMessage) (string, bool) {
@@ -78,11 +312,21 @@ func metricLine(raw json.RawMessage) (string, bool) {
 	if m.Title != nil && strings.TrimSpace(*m.Title) != "" {
 		name = *m.Title
 	}
-	text := Cell(name) + " · result " + string(m.Generation)
-	if m.AsOf != nil && *m.AsOf != "" {
-		text += " · as of " + HumanTimeStr(*m.AsOf)
+	asOf := ""
+	if m.AsOf != nil {
+		asOf = *m.AsOf
 	}
-	return text, true
+	return ResultRead(name, string(m.Generation), asOf), true
+}
+
+// ResultRead is a metric's result as a reader names what it read (#2213, #2288): the metric, the result's number and
+// the date of its data, when it has one.
+func ResultRead(name, generation, asOf string) string {
+	text := Cell(name) + " · result " + generation
+	if asOf != "" {
+		text += " · as of " + HumanTimeStr(asOf)
+	}
+	return text
 }
 
 // subjectLine is the group, its keys in the metric's by order (#2225): the stored subject is jsonb, whose keys come
@@ -192,8 +436,7 @@ func endText(c client.ReadingCondition) string {
 	}
 }
 
-func withUnit(value json.RawMessage, unit *string) string {
-	text := rawText(value)
+func withUnit(text string, unit *string) string {
 	if unit != nil && strings.TrimSpace(*unit) != "" {
 		text += " " + Cell(*unit)
 	}
@@ -207,6 +450,87 @@ func rawText(raw json.RawMessage) string {
 		return "—"
 	}
 	return Cell(client.StringifyJSON(raw))
+}
+
+// readable is a figure as a person reads it (#2269): a number with more decimals than its cap — 2 for a share in %,
+// 4 for anything else — is rounded half away from zero on its exact digits (big.Rat, never a float), the cut's digits
+// kept; an exponent form is always cut. A number within its cap, one the cut would turn to zero, or anything that is
+// not a number reads as rawText. The evidence, -o json and -o yaml keep the hub's digits.
+func readable(raw json.RawMessage, unit *string) string {
+	exact, ok := ratOf(raw)
+	if !ok {
+		return rawText(raw)
+	}
+	text := string(bytes.TrimSpace(raw))
+	limit := 4
+	if unit != nil && strings.TrimSpace(*unit) == "%" {
+		limit = 2
+	}
+	point := strings.IndexByte(text, '.')
+	if !strings.ContainsAny(text, "eE") && (point < 0 || len(text)-point-1 <= limit) {
+		return rawText(raw)
+	}
+	cut := exact.FloatString(limit)
+	if c, _ := new(big.Rat).SetString(cut); c.Sign() == 0 && exact.Sign() != 0 {
+		return rawText(raw)
+	}
+	return cut
+}
+
+// observed is a condition's value as readable shows it, unless the cut would not meet the condition the hub says the
+// value meets (25.004 > 25 cut to 25.00): the line then keeps the hub's digits.
+func observed(c client.ReadingCondition) string {
+	shown := readable(c.Value, c.Unit)
+	exact, ok := ratOf(c.Value)
+	operand, isNumber := ratOf(c.Operand.Value)
+	cut, isCut := new(big.Rat).SetString(shown)
+	if ok && isNumber && isCut && holds(c.Operator, exact, operand) && !holds(c.Operator, cut, operand) {
+		return rawText(c.Value)
+	}
+	return shown
+}
+
+// ratOf is a JSON number — or a JSON string holding one, as a numeric operand is written — as an exact rational. A
+// literal past maxLiteral bytes, an exponent past two digits, or any form but a plain decimal is refused before big.Rat
+// expands it: 1e999999999 would allocate a billion-digit number to print one line.
+func ratOf(raw json.RawMessage) (*big.Rat, bool) {
+	text, ok := numberText(raw)
+	if !ok {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return nil, false
+		}
+		text = strings.TrimSpace(s)
+	}
+	// A plain decimal only, allowed before SetString reads it: no 0x/0b prefix, no p exponent, no a/b fraction.
+	if len(text) > maxLiteral || !decimalLiteral.MatchString(text) {
+		return nil, false
+	}
+	return new(big.Rat).SetString(text)
+}
+
+// The hub bounds a decision's numbers to 38 digits each side (MetricDecisionEvidence): 100 bytes and a two-digit
+// exponent leave room, nothing more.
+const maxLiteral = 100
+
+var decimalLiteral = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,2})?$`)
+
+// holds says whether an ordering condition is met; any other operator is never contradicted by a cut.
+func holds(operator string, v, operand *big.Rat) bool {
+	switch c := v.Cmp(operand); operator {
+	case ">":
+		return c > 0
+	case ">=":
+		return c >= 0
+	case "<":
+		return c < 0
+	case "<=":
+		return c <= 0
+	case "=":
+		return c == 0
+	default:
+		return true
+	}
 }
 
 // refusedWords says why the hub's check refused the model's sentence (#2223); an unknown reason is printed as the hub sent it.

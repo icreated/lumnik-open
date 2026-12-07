@@ -134,7 +134,8 @@ public class EntityApplyResource {
       // Predictable fresh-install state — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
     } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException
-             | SourceNotIngestedException | SourceEntityScopesException | RunProvenanceMappedException e) {
+             | SourceNotIngestedException | SourceEntityScopesException | RunProvenanceMappedException
+             | MetricJoinRefusedException e) {
       throw new WebApplicationException(ApiErrors.badRequest(e.getMessage()));
     }
     registry.put(m, ManifestOwner.of(tenant));

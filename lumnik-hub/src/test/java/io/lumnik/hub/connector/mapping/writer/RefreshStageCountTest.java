@@ -6,7 +6,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** #1195: the guard measures how much the table would shrink, not how many versions would go. */
-class UnseenRowSweeperCountTest {
+class RefreshStageCountTest {
 
   @ParameterizedTest(name = "held {0}, met {1}, unseen {2}, max {3} → refused {4}")
   @CsvSource({
@@ -17,7 +17,7 @@ class UnseenRowSweeperCountTest {
       "0, 4, 0, 0.30, false",     // a first run holds nothing
   })
   void shrinking_beyond_the_limit_is_what_refuses(long before, long met, long unseen, double max, boolean refused) {
-    assertThat(new UnseenRowSweeper.Count(before, met, unseen).shrinksBeyond(max)).isEqualTo(refused);
+    assertThat(new RefreshStage.Count(before, met, unseen).shrinksBeyond(max)).isEqualTo(refused);
   }
 
   @ParameterizedTest(name = "held {0}, met {1}, unseen {2} → lost {3}")
@@ -29,6 +29,6 @@ class UnseenRowSweeperCountTest {
       "0, 4, 0, 0",      // a first run
   })
   void lost_is_how_much_the_table_shrinks(long before, long met, long unseen, long lost) {
-    assertThat(new UnseenRowSweeper.Count(before, met, unseen).lost()).isEqualTo(lost);
+    assertThat(new RefreshStage.Count(before, met, unseen).lost()).isEqualTo(lost);
   }
 }

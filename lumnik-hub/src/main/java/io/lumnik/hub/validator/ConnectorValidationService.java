@@ -40,6 +40,7 @@ public class ConnectorValidationService {
         // nothing" is a typo those rules exist to refuse. No reading of the document tells the two
         // apart, so the rules that want "absent" ask for it by name (JsonNodes.absent / nonBlank).
         all.addAll(v.validateCrossField(spec));
+        all.addAll(expectsOnFilesOnly(v, spec));
         all.addAll(ScopesValidator.warnings(manifest));
 
         List<ValidationError> errors = new ArrayList<>();
@@ -55,6 +56,20 @@ public class ConnectorValidationService {
         errors.forEach(e -> refused.add(e.path()));
         warnings.removeIf(w -> ConfigDefRunner.UNKNOWN_KEY.equals(w.message()) && refused.contains(w.path()));
         return new ValidationResult(errors, warnings);
+    }
+
+    /**
+     * #2274: a delivery is expected of a file connector only. Its coverage is the source's own clock (the newest file read
+     * to its end); a queried source's is when lumnik asked, which would make the expectation an assurance lumnik cannot
+     * give. Said here, once for every kind whose validator does not declare it, rather than as each closed ConfigDef's
+     * generic unknown key.
+     */
+    private static List<ValidationError> expectsOnFilesOnly(ConnectorValidator v, JsonNode spec) {
+        if (!spec.has("expects") || v.configDef().declares("expects")) return List.of();
+        return List.of(new ValidationError("spec.expects", Severity.ERROR,
+            "a delivery can be expected of a file connector only — the coverage of a queried source is when lumnik "
+                + "asked, not when the source produced (#2274)",
+            List.of("Remove spec.expects, or read the source's export as a csv-file connector")));
     }
 
     public Optional<ConfigDef> configDefFor(String kind) {

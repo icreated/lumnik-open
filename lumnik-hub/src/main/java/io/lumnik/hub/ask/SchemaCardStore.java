@@ -23,7 +23,8 @@ public class SchemaCardStore {
     private static final ObjectMapper M = new ObjectMapper().addMixIn(SchemaCard.Table.class, StoredTable.class);
 
     /**
-     * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161) and {@code across} (#2187) are written only when they say something, so a
+     * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161), {@code across} (#2187)
+     * and {@code joined} (#2288) are written only when they say something, so a
      * table that is not a metric is stored as it was before them, and Jackson reads it back with the defaults. On this
      * mapper, not the SPI, which carries no dependency.
      */
@@ -32,6 +33,7 @@ public class SchemaCardStore {
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> measures();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Distribution> distributions();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> across();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Joined> joined();
     }
 
     @Inject

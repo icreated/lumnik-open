@@ -101,6 +101,14 @@ public class MetricSchemaBuilder {
     }
 
     /**
+     * A measure's words on a card: its expression, then its unit — what {@link TotalForRowsGuard} reads, on a metric's
+     * entry and on an Entity's column joined from it (#2288).
+     */
+    static String words(StoredCitation.Measure measure) {
+        return Text.present(measure.unit()) ? measure.expression() + " (" + measure.unit() + ")" : measure.expression();
+    }
+
+    /**
      * One entry. {@code viewTypes} is the compiled view's columns in order (dimensions, grain, measures,
      * {@code _disputed}); the measures are those the citation names, listed first, then every across column (#2161)
      * in citation order, kept apart from the measures (#2187), then every over_time column (#2248), listed with them:
@@ -132,10 +140,8 @@ public class MetricSchemaBuilder {
         List<SchemaCard.Column> columns = new ArrayList<>(dimensions);
         for (StoredCitation.Measure measure : citation.measures()) {
             String column = measure.column();
-            String unit = measure.unit();
-            String expression = measure.expression();
-            columns.add(new SchemaCard.Column(column, viewTypes.getOrDefault(column, "numeric"), column,
-                Text.present(unit) ? expression + " (" + unit + ")" : expression, null, List.of()));
+            columns.add(new SchemaCard.Column(column, viewTypes.getOrDefault(column, "numeric"), column, words(measure),
+                null, List.of()));
         }
         List<SchemaCard.Distribution> distributions = new ArrayList<>();
         for (StoredCitation.AcrossEntry across : citation.across()) acrossColumns(across, viewTypes, columns, distributions);

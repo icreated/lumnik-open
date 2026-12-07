@@ -83,6 +83,25 @@ func TestDecisionDetail_aColumnOperand(t *testing.T) {
 	assertLines(t, got, "WHY        order_value > credit_limit: 5090.00 EUR", "ENDS WHEN  order_value <= credit_limit")
 }
 
+// #2305: what the message and emit.fields show is cited too, each with its value, unit and definition under the
+// conditions: a field the message does not name is seen nowhere else. One with no definition shows its value.
+func TestDecisionDetail_whatTheMessageShowsByItsDefinition(t *testing.T) {
+	body := strings.Replace(withReading(`{"client":"C-1"}`,
+		`{"column":"recent_mean","operator":"<=","value":0,"unit":null,"definition":"series of commandes",`+
+			`"operand":{"kind":"numeric","value":"0"},"endOperator":">"}`),
+		`]}}`, `],"cited":[{"column":"derniere_commande","value":"2026-10-09","unit":null,`+
+			`"definition":"max(date_commande), by client"},{"column":"commandes","value":23,"unit":null,`+
+			`"definition":"count(rows), by client"},{"column":"daily_sales","value":5.00,"unit":"u",`+
+			`"definition":"avg(daily_out), by client"},{"column":"bare","value":1,"unit":null,"definition":null}]}}`, 1)
+	got := DecisionDetail(detail(t, body))
+	assertLines(t, got,
+		"WHY        recent_mean <= 0: 0  (series of commandes)\n"+
+			"CITED      derniere_commande: 2026-10-09  (max(date_commande), by client)\n"+
+			"           commandes: 23  (count(rows), by client)\n"+
+			"           daily_sales: 5.00 u  (avg(daily_out), by client)\n"+
+			"           bare: 1\n")
+}
+
 func TestDecisionDetail_severalConditions(t *testing.T) {
 	got := DecisionDetail(detail(t, withReading(`{}`,
 		`{"column":"a","operator":">","value":2,"unit":null,"definition":null,"operand":{"kind":"numeric","value":"1"},"endOperator":"<="},`+
@@ -122,6 +141,73 @@ func TestDecisionDetail_digitsAsServed(t *testing.T) {
 			`{"column":"code","operator":"=","value":"0042","unit":null,"definition":null,"operand":{"kind":"text","value":"0042"},"endOperator":"not_equal"}`)))
 	assertLines(t, got, "x > 1e3: 1250.50", "code = 0042: 0042", "ENDS WHEN  x <= 1e3 or code is no longer 0042")
 	assert.False(t, strings.Contains(got, "1250.5\n") || strings.Contains(got, "1000"), got)
+}
+
+// #2269: a figure is read by a person: a share caps at 2 decimals, any other number at 4 (trailing zeros of the cut
+// dropped), rounded half away from zero, never through a float; a figure within its cap is printed as served.
+func TestDecisionDetail_figuresForReading(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":10,"occurredAt":"2026-12-03T07:47:00Z","process":"client-concentre","message":"m",`+
+		`"evidence":{"subject":{"client":"C-104"},`+
+		`"margin":{"value":27.8695857458810666,"column":"part","operator":">=","threshold":25,"distance_inside":2.8695857458810666}},`+
+		`"reading":{"match":"all","endsWhen":"any","conditions":[`+
+		`{"column":"retard","operator":">=","value":22430,"unit":"EUR","definition":null,"operand":{"kind":"numeric","value":"20000"},"endOperator":"<"},`+
+		`{"column":"part","operator":">=","value":27.8695857458810666,"unit":"%","definition":null,"operand":{"kind":"numeric","value":"25"},"endOperator":"<"},`+
+		`{"column":"mean","operator":">","value":8.0000000000000000,"unit":null,"definition":null,"operand":{"kind":"numeric","value":"7"},"endOperator":"<="},`+
+		`{"column":"cv","operator":">","value":1.07774999,"unit":null,"definition":null,"operand":{"kind":"numeric","value":"1"},"endOperator":"<="}]}}`))
+	assertLines(t, got,
+		"retard >= 20000: 22430 EUR",
+		"part >= 25: 27.87 %, 2.87 inside",
+		"mean > 7: 8.0000\n",
+		"cv > 1: 1.0777\n")
+	assert.NotContains(t, got, "27.8695857458810666")
+}
+
+// #2269 review: a figure is never rounded across its own condition — when the cut would not meet the condition the
+// hub says it meets, or turns a margin to zero, the line keeps the hub's digits.
+func TestDecisionDetail_aRoundingNeverContradictsTheCondition(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":11,"occurredAt":"2026-12-03T07:47:00Z","process":"p","message":"m",`+
+		`"evidence":{"subject":{"client":"C-1"},`+
+		`"margin":{"value":25.004,"column":"part","operator":">","threshold":25,"distance_inside":0.004}},`+
+		`"reading":{"match":"all","endsWhen":"any","conditions":[`+
+		`{"column":"part","operator":">","value":25.004,"unit":"%","definition":null,"operand":{"kind":"numeric","value":"25"},"endOperator":"<="},`+
+		`{"column":"cv","operator":">","value":1.00004,"unit":null,"definition":null,"operand":{"kind":"numeric","value":"1"},"endOperator":"<="},`+
+		`{"column":"low","operator":"<","value":24.996,"unit":"%","definition":null,"operand":{"kind":"column","column":"cap","value":25.00},"endOperator":">="},`+
+		`{"column":"far","operator":">=","value":30.12345,"unit":"%","definition":null,"operand":{"kind":"numeric","value":"30.1234"},"endOperator":"<"}]}}`))
+	assertLines(t, got,
+		"part > 25: 25.004 %, 0.004 inside",
+		"cv > 1: 1.00004\n",
+		"low < cap: 24.996 %",
+		"far >= 30.1234: 30.12345 %")
+}
+
+func TestRatOf_refusesAnExponentBomb(t *testing.T) {
+	for _, raw := range []string{"1e999999999", `"1e999999999"`, "1E-100000", `"` + strings.Repeat("9", 500) + `"`,
+		`"0x1p99999999"`, `"0x1p-2"`, `"1/3"`, `"0b101"`, `"1e"`, `"."`} {
+		_, ok := ratOf(json.RawMessage(raw))
+		assert.False(t, ok, raw)
+	}
+	r, ok := ratOf(json.RawMessage(`"2.5e3"`))
+	require.True(t, ok)
+	assert.Equal(t, "2500", r.FloatString(0))
+}
+
+func TestReadable(t *testing.T) {
+	for _, c := range []struct{ raw, unit, want string }{
+		{"1250.50", "", "1250.50"}, {"25", "", "25"}, {"0.125", "", "0.125"}, {`"0042"`, "", "0042"},
+		{"null", "", "—"}, {"8.0000000000000000", "", "8.0000"}, {"1.07774999", "", "1.0777"},
+		{"27.875", "%", "27.88"}, {"-27.875", "%", "-27.88"}, {"27.8695857458810666", "%", "27.87"}, {"25", "%", "25"},
+		// exponent form is rounded too; a figure the cap would turn to zero keeps the hub's digits (never -0.00)
+		{"2.7869585745881066E+1", "%", "27.87"}, {"2.7869585745881066E-7", "%", "2.7869585745881066E-7"},
+		{"-0.001", "%", "-0.001"}, {"0.00004", "", "0.00004"}, {"0", "%", "0"},
+		// an exponent bomb is never expanded: past a bounded exponent or length the hub's text is printed as it is
+		{"1e999999999", "", "1e999999999"}, {"1.5E-999999999", "%", "1.5E-999999999"},
+	} {
+		var unit *string
+		if c.unit != "" {
+			unit = &c.unit
+		}
+		assert.Equal(t, c.want, readable(json.RawMessage(c.raw), unit), c.raw+" "+c.unit)
+	}
 }
 
 // #2225: the group in the metric's by order — by's keys the subject holds, once each, then the subject's others in
@@ -183,4 +269,159 @@ func TestDecisionExplanation(t *testing.T) {
 		assert.Equal(t, "EXPLAINED  refused ("+words+"): the detail above stands alone\n",
 			DecisionExplanation(client.Explanation{Refused: reason}), reason)
 	}
+}
+
+// #2281: a missed delivery (decision.freshness, #2274) — what was expected, the deadline, the last file read, the run
+// that looked; the times as lm prints every time.
+const missedDelivery = `{"id":36382,"occurredAt":"2026-12-03T17:09:12Z","type":"decision.freshness.erp",
+ "process":"connector:erp","message":"the file expected by 17:04 (UTC) on 2026-12-03 did not come; last file: 2026-12-02 06:00",
+ "entity":"erp","entityKey":"default","acked":false,
+ "evidence":{"expects":{"every":"day","by":"17:04","zone":"UTC","on":["mon","tue","wed","thu","fri"]},
+  "occurrence":"2026-12-03T17:04:00Z","window":["2026-12-02T17:04:00Z","2026-12-03T17:04:00Z"],
+  "last_file":"2026-12-02T06:00:00Z",
+  "proof":{"run":"517c1625-0000-4000-8000-000000000001","started":"2026-12-03T17:04:06Z","ended":"2026-12-03T17:04:07Z","files_unchanged":3}}}`
+
+func TestDecisionDetail_aMissedDelivery(t *testing.T) {
+	got := DecisionDetail(detail(t, missedDelivery))
+	assertLines(t, got,
+		"KEY        default",
+		"EXPECTED   by 17:04 (UTC) · mon, tue, wed, thu, fri",
+		// in the expectation's zone, named: the message on the same screen speaks in it (#2281 review)
+		"DEADLINE   2026-12-03 17:04 UTC",
+		"LAST FILE  2026-12-02 06:00 UTC",
+		"LOOKED     run 517c1625 started 2026-12-03 17:04 UTC · 3 file(s) unchanged")
+}
+
+func TestDecisionDetail_aMissedDeliveryWithNoFileReadYet(t *testing.T) {
+	got := DecisionDetail(detail(t, strings.Replace(
+		strings.Replace(missedDelivery, `"last_file":"2026-12-02T06:00:00Z"`, `"last_file":null`, 1),
+		`"on":["mon","tue","wed","thu","fri"]`, `"on":["mon","tue","wed","thu","fri","sat","sun"]`, 1)))
+	assertLines(t, got, "LAST FILE  none read", "EXPECTED   by 17:04 (UTC) · every day")
+}
+
+// A decision published before #2281 names its last file under last_delivered: still read; neither key, no line; a
+// date that does not read, no line either — never "none read" for a file that came.
+func TestDecisionDetail_aMissedDeliveryOfAnEarlierHub(t *testing.T) {
+	old := DecisionDetail(detail(t, strings.Replace(missedDelivery, `"last_file"`, `"last_delivered"`, 1)))
+	assertLines(t, old, "LAST FILE  2026-12-02 06:00 UTC")
+	neither := DecisionDetail(detail(t, strings.Replace(missedDelivery, `"last_file":"2026-12-02T06:00:00Z",`, ``, 1)))
+	assert.NotContains(t, neither, "LAST FILE")
+	unreadable := DecisionDetail(detail(t, strings.Replace(missedDelivery, `"2026-12-02T06:00:00Z"`, `"\u001b[31mnot a date"`, 1)))
+	assert.NotContains(t, unreadable, "LAST FILE")
+	assert.NotContains(t, unreadable, "\u001b")
+}
+
+// A due decision of a Workflow (#2283), as the door serves it: the state, its label, the date that passed and where.
+const overdueDocument = `{"id":36473,"occurredAt":"2026-12-03T19:44:00Z","type":"decision.overdue.comptabilisation",
+ "process":"workflow:comptabilisation","message":"FAC-0403 (Garage Lefèvre, 1290 €) : jamais observée en comptabilité",
+ "entity":"connector.v_facture","entityKey":"FAC-0403","acked":false,
+ "evidence":{"state":"PLATEFORME","state_label":"vue sur la plateforme seulement","due":"2026-11-20",
+  "due_at":"2026-11-20T23:00:00Z","zone":"Europe/Paris",
+  "fields":{"montant":1290.00,"client":"Garage Lefèvre","compte":null}}}`
+
+func TestDecisionDetail_anOverdueDocument(t *testing.T) {
+	got := DecisionDetail(detail(t, overdueDocument))
+	assertLines(t, got,
+		"KEY        FAC-0403",
+		"STATE      PLATEFORME · vue sur la plateforme seulement",
+		// the deadline passes at the end of its day in the declared zone, said in that zone
+		"DUE        2026-11-20 · passed 2026-11-21 00:00 Europe/Paris",
+		// every carried field, sorted, numbers as the hub wrote them, an empty value as a dash
+		"FIELDS     client: Garage Lefèvre\n           compte: —\n           montant: 1290.00")
+}
+
+// A dormancy decision of a Workflow (#2283): the state, since when it has not moved, and the declared threshold.
+func TestDecisionDetail_aDormantDocument(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":47,"occurredAt":"2026-10-19T00:21:00Z","process":"workflow:acme-order-lifecycle",
+	 "message":"SO-000013: observed unmoved","entityKey":"SO-000013","acked":false,
+	 "evidence":{"state":"EN LITIGE","since":"2026-10-19T00:06:00Z","first_observed_at":"2026-10-18T23:51:00Z",
+	  "threshold":"1m"}}`))
+	assertLines(t, got,
+		"STATE      EN LITIGE\n",
+		"UNMOVED    since 2026-10-19 00:06 UTC · first observed 2026-10-18 23:51 UTC · threshold 1m")
+	assert.NotContains(t, got, "FIELDS")
+	assert.NotContains(t, got, "DUE")
+}
+
+// A section of an unexpected shape is left out, the others shown; a line break in a value never cuts the list.
+func TestDecisionDetail_aWorkflowEvidenceOfAnUnexpectedShape(t *testing.T) {
+	got := DecisionDetail(detail(t, strings.NewReplacer(
+		`"due_at":"2026-11-20T23:00:00Z"`, `"due_at":"not an instant"`,
+		`"client":"Garage Lefèvre"`, `"client":"Garage\nLefèvre"`).Replace(overdueDocument)))
+	assertLines(t, got, "STATE      PLATEFORME", "DUE        2026-11-20\n", `client: Garage\nLefèvre`)
+	none := DecisionDetail(detail(t, strings.Replace(overdueDocument, `"state":"PLATEFORME",`, ``, 1)))
+	assert.NotContains(t, none, "STATE")
+	assert.NotContains(t, none, "DUE")
+	assert.NotContains(t, none, "FIELDS")
+}
+
+// A due column that is a timestamp (#2283 review): due is the hub's own text of it, due_at its instant; the deadline
+// reads once, in the declared zone — "passed" belongs to a date, whose deadline is the end of its day.
+func TestDecisionDetail_anOverdueTimestamp(t *testing.T) {
+	got := DecisionDetail(detail(t, strings.NewReplacer(
+		`"due":"2026-11-20"`, `"due":"2026-11-20T10:00"`,
+		`"due_at":"2026-11-20T23:00:00Z"`, `"due_at":"2026-11-20T09:00:00Z"`).Replace(overdueDocument)))
+	assertLines(t, got, "DUE        2026-11-20 10:00 Europe/Paris\n")
+	assert.NotContains(t, got, "passed")
+}
+
+// #2284: a Workflow decision says the verdict on the sources feeding its table, a missed one in its expectation's zone.
+func TestDecisionDetail_aStaleSource(t *testing.T) {
+	got := DecisionDetail(detail(t, strings.Replace(overdueDocument, `"zone":"Europe/Paris",`,
+		`"zone":"Europe/Paris","source_health":{"status":"unhealthy","sources":[`+
+			`{"connector":"compta","endpoint":"default","state":"MISSED","since":"2026-12-03T06:00:00Z","zone":"Europe/Paris"},`+
+			`{"connector":"pa","endpoint":"default","state":"SUSPENDED","reason":"the connector is disabled"}]},`, 1)))
+	assertLines(t, got,
+		"SOURCES    compta/default MISSED since 2026-12-03 07:00 Europe/Paris\n"+
+			"           pa/default SUSPENDED (the connector is disabled)")
+}
+
+func TestDecisionDetail_theSourcesVerdicts(t *testing.T) {
+	for status, want := range map[string]string{
+		"healthy": "delivered as expected", "undeclared": "no delivery declared", "unavailable": "could not be checked",
+	} {
+		got := DecisionDetail(detail(t, strings.Replace(overdueDocument, `"zone":"Europe/Paris",`,
+			`"zone":"Europe/Paris","source_health":{"status":"`+status+`"},`, 1)))
+		assertLines(t, got, "SOURCES    "+want+"\n")
+	}
+	unknown := DecisionDetail(detail(t, strings.Replace(overdueDocument, `"zone":"Europe/Paris",`,
+		`"zone":"Europe/Paris","source_health":{"status":"later"},`, 1)))
+	assert.NotContains(t, unknown, "SOURCES")
+}
+
+// A decision of an earlier hub has no source_health: no SOURCES line, never one that would read as healthy.
+func TestDecisionDetail_noSourceHealth(t *testing.T) {
+	assert.NotContains(t, DecisionDetail(detail(t, overdueDocument)), "SOURCES")
+}
+
+// #2284 review: a deadline no completed run has judged yet is unchecked, said as such — never « delivered ».
+func TestDecisionDetail_anUncheckedSource(t *testing.T) {
+	got := DecisionDetail(detail(t, strings.Replace(overdueDocument, `"zone":"Europe/Paris",`,
+		`"zone":"Europe/Paris","source_health":{"status":"unhealthy","sources":[`+
+			`{"connector":"compta","endpoint":"default","state":"UNCHECKED","since":"2026-12-03T06:00:00Z","zone":"Europe/Paris"}]},`, 1)))
+	assertLines(t, got, "SOURCES    compta/default UNCHECKED since 2026-12-03 07:00 Europe/Paris (no completed run has judged it yet)")
+}
+
+// #2288: a decision on a row of an Entity joining a metric says the generation it read, each value with its unit and
+// its definition, after the row's key.
+func TestDecisionDetail_aRowJoiningAMetric(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":21,"occurredAt":"2026-12-05T10:00:00Z","process":"over-limit",`+
+		`"message":"P-1000: 1890","entityKey":"P-1000","acked":false,`+
+		`"evidence":{"metrics":[{"name":"open_by_customer","title":"En cours par client","definition_version":1,`+
+		`"generation":12,"as_of":"2026-12-05T09:28:15.155782Z","computed_at":"2026-12-05T09:28:23.062105Z",`+
+		`"values":[{"column":"open_amount","measure":"open_amount","value":1890.00,"unit":"EUR",`+
+		`"definition":"sum(amount) where status~cours, by code"}]}]}}`))
+	assertLines(t, got,
+		"KEY        P-1000",
+		"JOINED     En cours par client · result 12 · as of "+HumanTimeStr("2026-12-05T09:28:15.155782Z"),
+		"           open_amount: 1890.00 EUR  (sum(amount) where status~cours, by code)")
+}
+
+// #2288: a row that read no result of a joined metric says so, never hides the metric.
+func TestDecisionDetail_aRowJoiningAMetricWithNoResult(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":22,"occurredAt":"2026-12-05T10:00:00Z","process":"p","message":"m",`+
+		`"entityKey":"P-1000","acked":false,"evidence":{"metrics":[{"name":"open_by_customer","title":"En cours par client",`+
+		`"definition_version":null,"generation":null,"as_of":null,"computed_at":null,`+
+		`"values":[{"column":"open_amount","measure":"open_amount","value":null,"unit":null,"definition":null}]}]}}`))
+	assertLines(t, got, "JOINED     En cours par client · no result read")
 }

@@ -70,6 +70,9 @@ class AdminDatasourceTenantGuardTest {
   private static final Map<String, String> DELIBERATE = Map.ofEntries(
       // Four background @Scheduled sweeps: no HTTP caller, no tenant on the thread, cross-tenant
       // by design — the admin datasource is what lets them span tenants.
+      e("ExpectedDeliverySweep:select:connector.connector",
+          "the expected-delivery sweep (#2274): which connectors of any tenant expect a delivery — ids and tenants "
+          + "only; each is then reconciled and judged under its own tenant predicate"),
       e("ProcessManifestStore:select:core.process_manifest",
           "the managed-index pass (#1838): which Entity views any tenant's process watches — an index is per table, not per tenant; "
           + "no row is read back, only the view names"),
@@ -78,6 +81,15 @@ class AdminDatasourceTenantGuardTest {
           + "statement after the claim names the row's tenant"),
       e("LookupFanOut:delete:core.process_fanout",
           "the purge of finished fan-out rows is by age, across tenants; a finished row is read by no one"),
+      e("RowBaseline:update:core.process_row_watch",
+          "the row Process baseline worker (#2287) claims the oldest BASELINING watch of ANY tenant (FOR NO KEY UPDATE "
+          + "SKIP LOCKED) with a new token; every statement after the claim names the watch's tenant"),
+      e("RowBaseline:update:core.process_manifest",
+          "the same claim (#2292) reads the claimed watch's own Process — joined on the watch's process id and tenant "
+          + "— for the relation its table names now, to keep a read position only on the relation it was read from"),
+      e("RowSubjectSweep:select:core.process_row_watch",
+          "the row Process absence sweep (#2287) lists the observing watches of ANY tenant; every statement after it "
+          + "names the watch's tenant"),
       e("MetricProcessConsumer:select:core.process_manifest,core.process_watch",
           "the recheck sweep (#2212) takes the open obligations of ANY tenant; every statement after it names the "
           + "watch's tenant"),
@@ -168,6 +180,18 @@ class AdminDatasourceTenantGuardTest {
       e("MetricRefreshStore:select:core.metric_generation,core.metric_refresh",
           "anyOutside (#2156): whether any tenant outside a metric's universe still has a row of it, the sweep's "
           + "question before forgetOutside; it reads existence only"),
+      e("MetricJoinWatch:delete:core.metric_join_memory",
+          "forget (#2288): an Entity deleted, or its metric joins changed on its apply — the Entity's view is every "
+          + "tenant's, so each tenant's memory of its joins goes; refill then writes each tenant's from its own current "
+          + "generation (an INSERT stamping that generation's tenant_id)"),
+      e("MetricJoinWatch:select:core.metric_point",
+          "pointsByKey (#2288): one generation's points by key, read by generation_id — a generation is one tenant's "
+          + "(metric_point's foreign key is (generation_id, tenant_id)); the caller names a generation of the tenant it "
+          + "writes for"),
+      e("EntityViewCompiler:select:core.metric_generation",
+          "requestJoinableResults (#2288): whether ANY tenant's current generation of a joined metric was built before "
+          + "its points carried a key (V122), the Entity apply's question before it asks a new result of the metric's "
+          + "whole universe; it reads existence only, keyed by the metric"),
       e("MetricMaterializeScheduler:select:core.metric_refresh",
           "the sweep (#2156): a metric's pending obligations across its universe, tenant ids only; every obligation "
           + "it writes names its tenant"),

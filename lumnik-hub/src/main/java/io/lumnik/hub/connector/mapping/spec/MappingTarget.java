@@ -28,8 +28,8 @@ public record MappingTarget(
   ) {}
 
   /**
-   * @param marksSeen stamp {@code _seen_run} on every row a run writes or meets again, so a run that
-   *                  read its whole source can remove the rows it did not see (#1195). Set by the
+   * @param marksSeen the run reads its whole source (#1195): its rows are staged and published whole at the end of the
+   *                  stream, the rows it did not see removed, or discarded when refused (#2268). Set by the
    *                  connector type, never by a manifest: only a type knows its source is a state.
    * @param key       the columns that identify one source row (#1196): the table then holds one row per
    *                  key, and a changed row replaces its previous version. {@code null}: one row per

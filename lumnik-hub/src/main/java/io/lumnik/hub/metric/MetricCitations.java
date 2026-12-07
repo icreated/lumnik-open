@@ -105,14 +105,7 @@ public class MetricCitations {
      */
     private static Optional<MetricCitation> cite(String name, Definition d, MetricObservation o) {
         StoredCitation citation = StoredCitation.parse(name, d.citation());
-        List<CitedMeasure> measures = new ArrayList<>(citation.measures().stream()
-            .filter(m -> o.measures().contains(m.column())).map(StoredCitation.Measure::cited).toList());
-        for (StoredCitation.AcrossEntry entry : citation.across())
-            for (StoredCitation.CitedColumn column : entry.columns())
-                if (o.measures().contains(column.column())) measures.add(column.cited(entry));
-        for (StoredCitation.OverTimeEntry entry : citation.overTime())
-            for (StoredCitation.SeriesColumn column : entry.columns())
-                if (o.measures().contains(column.column())) measures.add(column.cited(entry));
+        List<CitedMeasure> measures = citation.cited(o.measures());
         if (measures.isEmpty()) return Optional.empty();
         return Optional.of(new MetricCitation(name, citation.title(), d.version(), o.disputed() || o.version() == null,
             measures));

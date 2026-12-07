@@ -10,13 +10,16 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.view.ViewFilter;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A decision's condition as its stored evidence holds it (#2222, spec §6), read once here with the {@code when:}
  * grammar's own parser so no client has to: per condition, the column, the operator, the observed value with its
- * unit and definition, the operand and the operator that ends it. Neutral — no words, no language — and additive: the
+ * unit and definition, the operand and the operator that ends it; then, as {@code cited}, every other value the
+ * evidence holds — what its message shows (#2305). Neutral — no words, no language — and additive: the
  * evidence is not touched. Everything comes from the evidence, nothing from the metric or the Process as they stand
  * now. All or nothing: a reading missing one condition would say the wrong thing about when the group leaves.
  */
@@ -56,8 +59,9 @@ public final class DecisionReading {
         if (!condition.isArray()) return null;
         Map<String, JsonNode> values = byColumn(evidence.path("values"));
         ArrayNode conditions = JSON.createArrayNode();
+        Set<String> named = new HashSet<>();
         for (JsonNode text : condition) {
-            ObjectNode read = text.isTextual() ? condition(text.asText(), values) : null;
+            ObjectNode read = text.isTextual() ? condition(text.asText(), values, named) : null;
             if (read == null) return null;
             conditions.add(read);
         }
@@ -65,7 +69,27 @@ public final class DecisionReading {
         reading.put("match", "all");
         reading.put("endsWhen", "any");
         reading.set("conditions", conditions);
+        ArrayNode cited = cited(evidence.path("values"), named);
+        if (!cited.isEmpty()) reading.set("cited", cited);
         return reading;
+    }
+
+    /**
+     * #2305: each value the evidence cites that no condition names — what its message and its fields show — in the
+     * evidence's order, with its value, unit and definition, so a reader can inspect what the message states.
+     */
+    private static ArrayNode cited(JsonNode values, Set<String> named) {
+        ArrayNode cited = JSON.createArrayNode();
+        if (!values.isArray()) return cited;
+        Set<String> seen = new HashSet<>(named);
+        for (JsonNode v : values) {
+            if (!v.isObject() || !v.path("column").isTextual() || !seen.add(v.get("column").asText())) continue;
+            ObjectNode read = JSON.createObjectNode();
+            read.put("column", v.get("column").asText());
+            copy(v, read);
+            cited.add(read);
+        }
+        return cited;
     }
 
     /** The evidence's {@code values} by column; empty when they are not a list of objects naming one. */
@@ -77,8 +101,11 @@ public final class DecisionReading {
         return byColumn;
     }
 
-    /** One condition read, or null when it does not parse or names a column the evidence holds no value of. */
-    private static ObjectNode condition(String text, Map<String, JsonNode> values) {
+    /**
+     * One condition read, or null when it does not parse or names a column the evidence holds no value of; the columns
+     * it names are added to {@code named}.
+     */
+    private static ObjectNode condition(String text, Map<String, JsonNode> values, Set<String> named) {
         ViewFilter f;
         try {
             f = ViewFilter.parseProcessCondition(text);
@@ -87,6 +114,8 @@ public final class DecisionReading {
         }
         JsonNode observed = values.get(f.column());
         if (observed == null) return null;
+        named.add(f.column());
+        if (f.operandColumn() != null) named.add(f.operandColumn());
         ObjectNode operand = JSON.createObjectNode();
         if (f.operandColumn() != null) {
             JsonNode other = values.get(f.operandColumn());

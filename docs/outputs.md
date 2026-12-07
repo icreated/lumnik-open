@@ -188,8 +188,10 @@ in the journal like any delivery.
 The hub's governed vocabulary — what `--events` patterns match against and what each
 payload carries. `decision.<name>` types are **dynamic**: your processes mint them, and your
 workflows mint `decision.dormant.<name>`, `decision.overdue.<name>`,
-`workflow.undeclared.<name>` and `workflow.entered.<workflow>.<entry>`. A workflow decision carries `fields` like a Process's when its
-message cites columns or it declares some ([what a decision carries](apps/workflows.md#what-a-decision-carries)).
+`workflow.undeclared.<name>` and `workflow.entered.<workflow>.<entry>`. A csv-file connector that declares `expects` mints
+`decision.freshness.<connector>` when a file did not come ([an expected delivery](connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)). A workflow decision carries `fields` like a Process's when its
+message cites columns or it declares some, and `evidence`: its state, the deadline that passed or since
+when it has not moved ([reading one decision](apps/workflows.md#reading-one-decision)).
 A decision of a process on a metric also carries `evidence`: the result read, the group, the condition
 and its values ([What a decision cites](apps/processes.md#what-a-decision-cites)).
 

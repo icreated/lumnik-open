@@ -2,6 +2,7 @@ package io.lumnik.hub.api.connector;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
@@ -38,6 +39,7 @@ public class EndpointResource {
     @Inject EntityManager em;
     @Inject RestPreflight preflight;
     @Inject ObjectMapper json;
+    @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
     @Inject MetricRefreshStore metricRefreshes;
 
     /**
@@ -88,6 +90,7 @@ public class EndpointResource {
         if (body.path() != null) ep.setPath(InlineCredentials.restoredPath(body.path(), ep.getPath(), false));   // #2003
         if (body.schedule() != null) ep.setSchedule(body.schedule());
         ep.setEnabled(body.enabled());
+        deliveries.reconcileAfterCommit(ep.getTenantId(), cid);
         if (body.config() != null) ep.setConfig(InlineCredentials.restored(body.config(), ep.getConfig()));   // #2003
 
         return Response.ok(EndpointDto.from(ep)).build();
@@ -100,6 +103,7 @@ public class EndpointResource {
         ConnectorEndpoint ep = heldEndpoint(cid, eid);
         if (ep == null) return ApiErrors.notFound("endpoint " + eid + " not found under connector " + cid);
         ep.softDelete();
+        deliveries.reconcileAfterCommit(ep.getTenantId(), cid);
         return Response.status(204).build();
     }
 

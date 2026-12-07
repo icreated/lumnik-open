@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.quarkus.agroal.DataSource;
@@ -299,7 +300,141 @@ class CsvFullRefreshIT {
             + " nothing while a row of the file is in the dead letters, whatever its reason (unreadable, dropped"
             + " by validate-row…) — nothing was removed. Fix the cause each dead letter reports"
             + " (lm dlq get <id>) and run again.");
-        assertThat(codes("t_refresh_validate")).containsExactly("C1=Acme Corp", "C1=Acme SA");
+        // #2268: the refused run's new version of C1 is never published
+        assertThat(codes("t_refresh_validate")).containsExactly("C1=Acme Corp");
+    }
+
+    /** The latest run's id. */
+    private UUID latestRunId(UUID connector) {
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id FROM connector.connector_run WHERE connector_id = '" + connector
+                 + "' ORDER BY ended_at DESC NULLS LAST, started_at DESC LIMIT 1")) {
+            rs.next();
+            return (UUID) rs.getObject(1);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** What a run left for the readers to see: its mutation-ledger rows (the metric sweep's signal) and its row events. */
+    private long[] traces(UUID run) {
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT (SELECT count(*) FROM connector.run_table_mutation WHERE run_id = '"
+                 + run + "'), (SELECT count(*) FROM core.event_outbox WHERE event_type = 'data.row.changed' AND payload->>'run_id' = '"
+                 + run + "')")) {
+            rs.next();
+            return new long[] {rs.getLong(1), rs.getLong(2)};
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @Test
+    void a_refused_run_publishes_nothing_and_the_next_one_judges_the_accepted_state(@TempDir Path dir) throws Exception {
+        // #2268: a run the guard refuses wrote its chunks on the way; none of it may reach a reader, and the next run's
+        // ratio is taken on the table as the last accepted run left it.
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b", "C3,c");
+        UUID id = seed(file.toString(), "refresh_unpublished", null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        write(file, "C1,changed", "C2,b");   // C3 lost: 1 of 3 = 33% > 30%; C1 changed
+        RunStatus refused = run(id);
+        assertThat(refused).isInstanceOf(RunStatus.Failed.class);
+        assertThat(((RunStatus.Failed) refused).message()).contains("1 of 3 rows").contains("nothing was removed");
+        assertThat(codes("t_refresh_unpublished")).containsExactly("C1=a", "C2=b", "C3=c");
+        assertThat(traces(latestRunId(id))).containsExactly(0L, 0L);
+
+        write(file, "C1,changed again", "C2,b");
+        RunStatus again = run(id);
+        assertThat(again).isInstanceOf(RunStatus.Failed.class);
+        assertThat(((RunStatus.Failed) again).message())
+            .contains("1 of 3 rows would be removed: the file holds 2 where the table held 3");
+        assertThat(codes("t_refresh_unpublished")).containsExactly("C1=a", "C2=b", "C3=c");
+    }
+
+    @Test
+    void a_table_older_than_the_refresh_publishes_its_rows(@TempDir Path dir) throws Exception {
+        // #2268 review: a table created before #1195 has no _seen_run; a publication must not need it.
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b");
+        UUID id = seed(file.toString(), "refresh_legacy_rows", null);
+        run(id);
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+            st.execute("ALTER TABLE connector.t_refresh_legacy_rows DROP COLUMN _seen_run");
+        }
+
+        write(file, "C1,changed", "C2,b");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_refresh_legacy_rows")).containsExactly("C1=changed", "C2=b");
+    }
+
+    @Test
+    void a_declared_unique_index_takes_a_changed_row(@TempDir Path dir) throws Exception {
+        // #2268 review: the old version goes before the new one lands, in the one publication.
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b");
+        UUID id = seed(file.toString(), "refresh_unique", null,
+            Map.of("indexes", List.of(Map.of("columns", List.of("code"), "unique", true))));
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        write(file, "C1,changed", "C2,b");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_refresh_unique")).containsExactly("C1=changed", "C2=b");
+    }
+
+    @Inject DynamicTableRegistry registry;
+
+    @Test
+    void a_connector_delete_takes_its_stage_too(@TempDir Path dir) throws Exception {
+        // #2268 review: a failed run's staged rows never outlive the table, the connector or its tenant.
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a");
+        UUID id = seed(file.toString(), "refresh_stage_gone", null);
+        run(id);
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+            st.execute("INSERT INTO connector_refresh.t_refresh_stage_gone (tenant_id, _source, _run_id, _row_hash) "
+                + "VALUES (1, 'csv:refresh_stage_gone', '" + latestRunId(id) + "', 'leftover')");
+        }
+
+        TenantContext.runAsSystem(() -> registry.purgeForConnector(id));
+
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT to_regclass('connector_refresh.t_refresh_stage_gone') IS NULL")) {
+            rs.next();
+            assertThat(rs.getBoolean(1)).isTrue();
+        }
+    }
+
+    @Test
+    void the_stage_is_crash_safe(@TempDir Path dir) throws Exception {
+        // #2268 review: a resumed run publishes what a failed one staged; crash recovery must not empty it (UNLOGGED).
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a");
+        run(seed(file.toString(), "refresh_logged", null));
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT relpersistence FROM pg_class "
+                 + "WHERE oid = to_regclass('connector_refresh.t_refresh_logged')")) {
+            rs.next();
+            assertThat(rs.getString(1)).isEqualTo("p");
+        }
+    }
+
+    @Test
+    void an_accepted_run_publishes_its_changes_and_records_them(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, rows(10).toArray(String[]::new));
+        UUID id = seed(file.toString(), "refresh_published", null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        List<String> next = new ArrayList<>(rows(10).subList(0, 9));
+        next.set(0, "C00,w");
+        write(file, next.toArray(String[]::new));
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(codes("t_refresh_published")).hasSize(9).contains("C00=w").doesNotContain("C00=v", "C09=v");
+        assertThat(removed(id)).isEqualTo(1);
+        assertThat(traces(latestRunId(id))[0]).isEqualTo(1L);   // one ledger row for the table: written 1, removed 2
     }
 
     @Test

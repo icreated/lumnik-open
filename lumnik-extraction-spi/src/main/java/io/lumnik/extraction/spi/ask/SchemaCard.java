@@ -40,16 +40,25 @@ public record SchemaCard(String scope, List<Table> tables) {
      * the field existed. {@code across} (#2187): a declared metric's across columns, each a position or a
      * distribution, and its over_time columns (#2248: each group's statistics over a series of periods, and that
      * series' proofs), which an answer cites when it reads one as it is, never for a value computed under a name of its
-     * own; empty on every other table, and on a card stored before the field existed.
+     * own; empty on every other table, and on a card stored before the field existed. {@code joined} (#2288): an
+     * Entity's columns joined from a metric, each its group's figure, never the row's own; empty on every other table,
+     * and on a card stored before the field existed.
      */
     public record Table(String name, String label, List<Column> columns, String description, List<Point> points,
-                        boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across) {
+                        boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
+                        List<Joined> joined) {
         public Table {
             requireName(name, "table name");
             points = points == null ? List.of() : List.copyOf(points);
             measures = measures == null ? List.of() : List.copyOf(measures);
             distributions = distributions == null ? List.of() : List.copyOf(distributions);
             across = across == null ? List.of() : List.copyOf(across);
+            joined = joined == null ? List.of() : List.copyOf(joined);
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across) {
+            this(name, label, columns, description, points, oneRow, measures, distributions, across, List.of());
         }
 
         public Table(String name, String label, List<Column> columns, String description, List<Point> points,
@@ -88,6 +97,21 @@ public record SchemaCard(String scope, List<Table> tables) {
         /** The columns its reading names: the partition first, then its own. */
         public List<String> readColumns() {
             return Stream.concat(within.stream(), columns.stream()).toList();
+        }
+    }
+
+    /**
+     * An Entity's column joined from a metric (#2288): the column, the metric, its title, the metric's {@code by} keys
+     * the join meets, the Entity's columns that meet them ({@code on}, in the same order), and the measure's words as a
+     * metric's card entry writes them (its expression, then its unit) — what a guard reads, as it reads a metric's
+     * measure. {@code rowPerGroup}: each row of the Entity is a group of the metric (the join meets its whole match
+     * key), so the column is the row's own figure, and adding it over those rows counts each group once.
+     */
+    public record Joined(String column, String metric, String title, List<String> keys, List<String> on, String words,
+                         boolean rowPerGroup) {
+        public Joined {
+            keys = keys == null ? List.of() : List.copyOf(keys);
+            on = on == null ? List.of() : List.copyOf(on);
         }
     }
 

@@ -2,6 +2,7 @@ package resources
 
 import (
 	"github.com/gdamore/tcell/v2"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/rivo/tview"
 )
 
@@ -28,7 +29,7 @@ func drillTitle(page, what, id, name string) string {
 		return " " + page + " "
 	}
 	if name == "" {
-		name = shortRunID(id)
+		name = output.ShortID(id)
 	}
 	if what != "" {
 		name = what + " " + name

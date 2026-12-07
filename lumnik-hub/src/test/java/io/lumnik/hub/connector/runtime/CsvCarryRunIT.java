@@ -146,7 +146,10 @@ class CsvCarryRunIT {
         Ids ids = connector("carry_resume", file, CELL);
         TestCarryHook.failWhen = "700";
         assertThat(runAgain(ids)).isInstanceOf(RunStatus.Failed.class);
-        assertThat(scalarText("SELECT count(*) FROM connector.t_carry_resume")).as("chunk 1 committed").isEqualTo("500");
+        // #2268: a failed full refresh publishes nothing — its first chunk waits in the stage for the run that resumes
+        assertThat(scalarText("SELECT count(*) FROM connector.t_carry_resume")).as("nothing published").isEqualTo("0");
+        assertThat(scalarText("SELECT count(*) FROM connector_refresh.t_carry_resume")).as("chunk 1 staged")
+            .isEqualTo("500");
         TestCarryHook.failWhen = null;
         assertThat(runAgain(ids)).isInstanceOf(RunStatus.Completed.class);
 

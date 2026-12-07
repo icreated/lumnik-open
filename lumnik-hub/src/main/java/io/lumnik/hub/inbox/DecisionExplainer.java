@@ -1,6 +1,9 @@
 package io.lumnik.hub.inbox;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.lumnik.hub.inbox.ExplanationCheck.Reason;
 import io.lumnik.hub.inbox.InboxResource.InboxEntry;
@@ -12,8 +15,10 @@ import io.lumnik.llm.spi.Role;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.jboss.logging.Logger;
 
 /**
@@ -40,6 +45,8 @@ public class DecisionExplainer {
         - Name what the decision is about, from the subject's values.
         - Say why the decision was opened (the condition and the value) and what would end it (the reading's \
         endOperator and operand), in plain words: never as code, never with symbols such as =, !=, < or >=.
+        - The reading's "conditions" hold only what opened the decision. The reading's "cited" holds other figures \
+        the message shows; they are no condition: never say one meets or fails a condition.
         - If "disputed" is above 0, say that this many rows behind the result are disputed.
         - Answer with the sentences only: no title, no list, no quotes.
         """;
@@ -65,8 +72,7 @@ public class DecisionExplainer {
      */
     public Outcome explain(long tenant, InboxEntry decision, String lang) {
         if (!ExplanationCheck.explainable(decision.evidence())) return refused(tenant, decision, Reason.EVIDENCE);
-        String answer = models.get().chat(messages(decision.message(), decision.evidence(),
-            DecisionReading.of(decision.evidence()), lang));
+        String answer = models.get().chat(forModel(decision.message(), decision.evidence(), lang));
         String text = answer == null ? "" : answer.strip();
         Optional<Reason> refusal = ExplanationCheck.refusal(text, decision.evidence(), decision.message());
         return refusal.isPresent() ? refused(tenant, decision, refusal.get()) : new Explained(text);
@@ -75,6 +81,34 @@ public class DecisionExplainer {
     private static Refused refused(long tenant, InboxEntry decision, Reason reason) {
         LOG.infof("decision %d of tenant %d: explanation refused (%s)", decision.id(), tenant, reason.wire());
         return new Refused(reason.wire());
+    }
+
+    /**
+     * What the model reads (#2305): the evidence, its {@code values} narrowed to the condition's ({@link #conditionOnly}),
+     * and the reading of the whole evidence, whose {@code cited} holds the other figures the message shows, typed as no
+     * condition. In one flat {@code values} list, a 7B read such a figure as a condition the group did not meet.
+     */
+    static List<ChatMessage> forModel(String message, String evidenceJson, String lang) {
+        return messages(message, conditionOnly(evidenceJson), DecisionReading.of(evidenceJson), lang);
+    }
+
+    /**
+     * The evidence's {@code values} narrowed to the columns its condition names; every other field as stored, its
+     * digits too; an evidence with no reading, as stored. The check reads the whole evidence.
+     */
+    static String conditionOnly(String evidenceJson) {
+        JsonNode evidence = DecisionReading.tree(evidenceJson);
+        ObjectNode reading = evidence == null ? null : DecisionReading.of(evidence);
+        if (reading == null || !reading.has("cited") || !evidence.isObject()) return evidenceJson;
+        Set<String> named = new HashSet<>();
+        for (JsonNode c : reading.path("conditions")) {
+            named.add(c.path("column").asText());
+            if (c.path("operand").has("column")) named.add(c.path("operand").path("column").asText());
+        }
+        ArrayNode kept = JsonNodeFactory.instance.arrayNode();
+        for (JsonNode v : evidence.path("values")) if (named.contains(v.path("column").asText())) kept.add(v);
+        ((ObjectNode) evidence).set("values", kept);
+        return evidence.toString();
     }
 
     /** The rules, then the decision: its message, its evidence verbatim (its digits as stored), its reading. */

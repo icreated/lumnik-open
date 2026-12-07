@@ -56,6 +56,7 @@ class SftpFileSourceIT {
             helper.put("upload/stat/sub/deep.csv", "deep,1\n");     // below the directory: READDIR is flat
             helper.put("upload/stat/dir.csv/in.txt", "in\n");       // a directory named like a match: listed
             helper.symlink("upload/stat/link.csv", "a.csv");        // listed with the LINK's attributes
+            helper.put("upload/meta/open-items(eu)+[1].csv", "x,1\n");   // #2276: regex metacharacters, literal
         }
     }
 
@@ -118,6 +119,38 @@ class SftpFileSourceIT {
             assertEquals(Optional.ofNullable(listed.get(path)), source.stat(path), path);
         }
 
+        source.close();
+    }
+
+    /** #2275 review: a snapshot asked by its name is found even empty; what is not one regular file never is. */
+    @Test
+    void statExact_keeps_an_empty_file_and_nothing_else_the_listing_leaves_out() throws Exception {
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var source = (SftpFileSource) factory.build(Map.of(
+            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS_UNSET",
+            "path", "/upload/stat/empty.csv", "strict_host_key", false));
+        source.setPasswordOverrideForTest(PASS);
+
+        Optional<FileDescriptor> empty = source.statExact("/upload/stat/empty.csv");
+        assertEquals(Optional.empty(), source.stat("/upload/stat/empty.csv"), "the listing's stat skips it");
+        assertEquals("/upload/stat/empty.csv", empty.map(FileDescriptor::path).orElse(null), "statExact finds it");
+        assertEquals(0L, empty.get().size());
+        assertEquals(Optional.empty(), source.statExact("/upload/stat/missing.csv"));
+        source.close();
+    }
+
+    /** #2276: a name with regex metacharacters is the file it names, in the listing and in stat. */
+    @Test
+    void a_name_with_regex_metacharacters_lists_its_own_file() throws Exception {
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var source = (SftpFileSource) factory.build(Map.of(
+            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS_UNSET",
+            "path", "/upload/meta/open-items(eu)+[1].csv", "strict_host_key", false));
+        source.setPasswordOverrideForTest(PASS);
+
+        assertEquals(List.of("/upload/meta/open-items(eu)+[1].csv"),
+            source.listSince(Instant.EPOCH).map(FileDescriptor::path).toList());
+        assertTrue(source.stat("/upload/meta/open-items(eu)+[1].csv").isPresent());
         source.close();
     }
 

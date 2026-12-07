@@ -13,7 +13,7 @@ import java.util.Map;
  * How a Process addresses the one row an event names, and reads it as a map: the consumer reads the row itself, and the
  * fused-row reader derives its Entity's key from it (#1833). One place, so the two cannot disagree on a hybrid table.
  */
-final class SourceRows {
+public final class SourceRows {
 
     /** The hash column the registry names for a hybrid table, whose row is read by its id too (#1816). */
     static final String HYBRID_HASH = DynamicTableRegistry.HYBRID_HASH_COLUMN;
@@ -47,8 +47,8 @@ final class SourceRows {
         };
     }
 
-    /** The current row of {@code rs}, every column by its label. */
-    static Map<String, Object> toMap(ResultSet rs) throws SQLException {
+    /** The current row of {@code rs}, every column by its label: as a decision reads a row, and a close (#2302). */
+    public static Map<String, Object> toMap(ResultSet rs) throws SQLException {
         ResultSetMetaData md = rs.getMetaData();
         Map<String, Object> out = new LinkedHashMap<>();
         for (int i = 1; i <= md.getColumnCount(); i++) out.put(md.getColumnLabel(i), rs.getObject(i));
