@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.scheduler.TenantScope;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.EventItSupport;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.workflow.WorkflowManifestParser;
@@ -194,25 +195,9 @@ abstract class ExportEntryITSupport {
         tickPast(last);
     }
 
-    /**
-     * Ticks the consumer until it has read past event {@code id}. It reads decided events only, below the snapshot's
-     * xmin: a sweep of another consumer (webhooks, e-mail, Processes tick every 5 s in tests) open at that moment holds
-     * the xmin back, and one tick then sees none of the facts just written (#2234).
-     */
+    /** {@link EventItSupport#tickPast} for the export-entries consumer. */
     void tickPast(long id) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        do {
-            consumer.tick();
-            if (Jdbc.exists(adminDs, "read past", "SELECT 1 FROM core.event_consumer c, core.event_outbox e "
-                    + "WHERE c.consumer_name = ? AND e.id = ? AND (c.last_xact_id, c.last_event_id) >= (e.xact_id, e.id)",
-                    ps -> {
-                        ps.setString(1, ExportEntryConsumer.CONSUMER_NAME);
-                        ps.setLong(2, id);
-                    }))
-                return;
-            Thread.onSpinWait();
-        } while (System.nanoTime() < deadline);
-        throw new AssertionError("the export-entries consumer never read past event " + id);
+        EventItSupport.tickPast(adminDs, ExportEntryConsumer.CONSUMER_NAME, consumer::tick, id);
     }
 
     /** Drains until nothing more starts; every run started has ended. */

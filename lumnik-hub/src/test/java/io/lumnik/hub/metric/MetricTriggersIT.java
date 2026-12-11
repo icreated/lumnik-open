@@ -360,27 +360,44 @@ class MetricTriggersIT {
         }
     }
 
-    // ---- a run that changed nothing moves the date, a mutation owes a build (#2168)
+    // ---- a run that changed nothing moves the date to what it attests, a mutation owes a build (#2168, #2343)
 
+    /** A newer file holding the same rows: the date moves to when that file was written, never to the run's end. */
     @Test
-    void an_unchanged_run_advances_the_date_and_builds_nothing() throws Exception {
+    void an_unchanged_run_moves_the_date_to_what_it_attests_and_builds_nothing() throws Exception {
         builtOverAMutatingRun();
         Generation built = generation();
         assertThat(built.asOf()).isEqualTo(T1);
         assertThat(published()).as("the build published once").isEqualTo(1);
 
-        for (Instant endedAt : List.of(T2, T3)) { // alone, then in a series
-            UUID unchanged = run("Completed", endedAt);
+        for (Instant at : List.of(T2, T3)) { // alone, then in a series
+            UUID unchanged = run("Completed", at);
             fire(unchanged, Set.of("connector." + TABLE));
 
             Generation now = generation();
-            assertThat(now.asOf()).isEqualTo(endedAt);
+            assertThat(now.asOf()).isEqualTo(at);
             assertThat(now.watermark()).contains(unchanged.toString());
             assertThat(List.of(now.id(), now.points(), now.computedAt()))
                 .as("the same generation, not rebuilt").isEqualTo(List.of(built.id(), 1, built.computedAt()));
             assertThat(obligation()).as("no build is owed").isNull();
             assertThat(published()).as("a moved date publishes nothing (#2210)").isEqualTo(1);
         }
+    }
+
+    /** The expected file did not come: the run completed, read nothing, attests nothing. The date stays. */
+    @Test
+    void an_unchanged_run_that_attests_nothing_moves_no_date() throws Exception {
+        builtOverAMutatingRun();
+        Generation built = generation();
+
+        UUID nothing = run("Completed", T2, null);
+        fire(nothing, Set.of("connector." + TABLE));
+
+        Generation now = generation();
+        assertThat(now.watermark()).as("advanced: the generation names the run as read").contains(nothing.toString());
+        assertThat(now.asOf()).as("the file did not come: the date stays").isEqualTo(T1);
+        assertThat(List.of(now.id(), now.computedAt())).isEqualTo(List.of(built.id(), built.computedAt()));
+        assertThat(obligation()).as("no build is owed").isNull();
     }
 
     @Test
@@ -622,14 +639,24 @@ class MetricTriggersIT {
         publishedGeneration();
     }
 
-    /** A run of the connector; {@code endedAt} null for one still running. */
-    private UUID run(String status, Instant endedAt) {
+    /**
+     * A run of the connector that read a file written at {@code at}: started then, ended a minute later; a completed
+     * one attests {@code at}. {@code at} null for one still running, started now.
+     */
+    private UUID run(String status, Instant at) {
+        return run(status, at, "Completed".equals(status) ? at : null);
+    }
+
+    /** {@link #run(String, Instant)}, attesting {@code attested} (null: nothing, as a run that found no new file). */
+    private UUID run(String status, Instant at, Instant attested) {
         return Jdbc.queryOne(adminDs, "MetricTriggersIT.run", "INSERT INTO connector.connector_run (tenant_id, "
-            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at) VALUES (1, ?, ?, 'Incremental', "
-            + "'test', now(), ?) RETURNING id", ps -> {
+            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at, source_coverage_at) VALUES (1, ?, ?, "
+            + "'Incremental', 'test', coalesce(?, now()), ?, ?) RETURNING id", ps -> {
                 ps.setObject(1, CONNECTOR);
                 ps.setString(2, status);
-                ps.setTimestamp(3, endedAt == null ? null : Timestamp.from(endedAt));
+                ps.setTimestamp(3, at == null ? null : Timestamp.from(at));
+                ps.setTimestamp(4, at == null ? null : Timestamp.from(at.plusSeconds(60)));
+                ps.setTimestamp(5, attested == null ? null : Timestamp.from(attested));
             }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
     }
 

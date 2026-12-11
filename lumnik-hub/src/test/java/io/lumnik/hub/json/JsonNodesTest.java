@@ -1,9 +1,11 @@
 package io.lumnik.hub.json;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JsonNodesTest {
     private final ObjectMapper m = new ObjectMapper();
@@ -49,5 +51,13 @@ class JsonNodesTest {
         // absent optional field, not an NPE.
         assertThat(JsonNodes.textOrNull(null)).isNull();
         assertThat(JsonNodes.textOrNull(m.createObjectNode().get("missing"))).isNull();
+    }
+
+    @Test void read_givesTheTreeOfAText() throws Exception {
+        assertThat(JsonNodes.read("{\"a\": [1, 2]}").path("a")).hasSize(2);
+    }
+
+    @Test void read_keepsTheJacksonFailureOfACorruptText() {
+        assertThatThrownBy(() -> JsonNodes.read("{not json")).isInstanceOf(JsonProcessingException.class);
     }
 }

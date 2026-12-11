@@ -40,18 +40,25 @@ lm ask "how many customers in Lyon?"   # no --scope: asks your default
 
 ```
 $ lm scopes
-SCOPE   CONNECTORS  CHUNKS  LAST INDEXED
-demo    0           1       2026-10-24 21:59
-desk    0           2       2026-10-24 23:35
-retail  0           1       2026-10-24 21:55
+SCOPE  CONNECTORS  CHUNKS  LAST INDEXED
+desk   0           1       2026-12-10 10:20
 $ lm scope set desk
 default scope set: desk
 $ lm ask "combien de clients à Lyon ?"
 Il y a 2 clients à Lyon.
-  data as of: 2026-10-24T21:35:11.811114Z (last completed run)
-…
-  SQL: SELECT COUNT(*) FROM "connector"."v_acmecustomer" WHERE "city" = 'Lyon'
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
+
+  disputed — a source disagrees on a value this answer filtered on:
+    P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
+
+  COUNT
+  2
+  1 row returned
+
+  SQL: SELECT COUNT(*) FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v_acmecustomer" WHERE "city" = 'Lyon'
 LIMIT 500
+
+  try: lm conflicts list  — where this scope has source conflicts or lookup ambiguities, row by row
 ```
 
 - `lm scopes` lists the scopes the chat has indexed content in. `CHUNKS` is what the chat can

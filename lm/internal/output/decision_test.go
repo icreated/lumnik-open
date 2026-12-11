@@ -59,6 +59,26 @@ func TestDecisionDetail_aNumberWithItsMargin(t *testing.T) {
 	assert.NotContains(t, got, "KEY ")
 }
 
+// #2330: a metric whose cited value counts its open lines to the sources' coverage says that coverage in its head; a
+// value the hub did not write as an instant stays on its one line.
+func TestDecisionDetail_theCoverageADurationIsCountedTo(t *testing.T) {
+	withCoverage := func(coverage string) string {
+		return DecisionDetail(detail(t, strings.Replace(productOver4500, `"generation":4,`,
+			`"generation":4,"coverage_as_of":`+coverage+`,`, 1)))
+	}
+	got := withCoverage(`"2026-11-27T22:30:00Z"`)
+	assertLines(t, got, "METRIC     Valeur commandée par produit (suivie) · result 4 · as of "+
+		HumanTimeStr("2026-11-28T23:26:02.773354Z")+", covered to "+HumanTimeStr("2026-11-27T22:30:00Z")+"\n")
+	assert.NotContains(t, DecisionDetail(detail(t, productOver4500)), "covered to")
+	hostile := withCoverage(`"x\nMESSAGE    forged\r"`)
+	assert.NotContains(t, hostile, "\nMESSAGE    forged")
+	assert.NotContains(t, hostile, "\r")
+	assert.Equal(t, 1, strings.Count(hostile, "\nMESSAGE "), hostile)
+	for _, absent := range []string{`null`, `""`, `4`} {
+		assert.NotContains(t, withCoverage(absent), "covered to", absent)
+	}
+}
+
 func TestDecisionDetail_aClass(t *testing.T) {
 	got := DecisionDetail(detail(t, withReading(`{"site":"Nantes"}`,
 		`{"column":"nc_quartile","operator":"=","value":"Q4","unit":null,"definition":"quantile of lots_nc, within site",`+
@@ -257,6 +277,7 @@ func TestDecisionExplanation(t *testing.T) {
 		DecisionExplanation(client.Explanation{Text: "A-1002: 8 days.\n\tIt ends at 15."}), "one line, whatever its breaks")
 	for reason, words := range map[string]string{
 		"figure":     "a figure the evidence does not hold",
+		"condition":  "a threshold, which the detail states",
 		"identifier": "a name the evidence does not hold",
 		"code":       "a code the evidence does not hold",
 		"class":      "a class the evidence does not hold",
@@ -424,4 +445,181 @@ func TestDecisionDetail_aRowJoiningAMetricWithNoResult(t *testing.T) {
 		`"definition_version":null,"generation":null,"as_of":null,"computed_at":null,`+
 		`"values":[{"column":"open_amount","measure":"open_amount","value":null,"unit":null,"definition":null}]}]}}`))
 	assertLines(t, got, "JOINED     En cours par client · no result read")
+}
+
+// #2300: a decision on a row reading an Entity formula shows the composed figure with its unit and definition, after
+// the joined metrics it read.
+func TestDecisionComposedFigure(t *testing.T) {
+	got := DecisionDetail(detail(t, `{"id":23,"occurredAt":"2026-12-05T10:00:00Z","process":"p","message":"m",`+
+		`"entityKey":"P-1000","acked":false,"evidence":{"formulas":[{"column":"taux_encaisse","value":91.2,"unit":"%",`+
+		`"definition":"round(paid / billed * 100, 1)"}],`+
+		`"metrics":[{"name":"billed_by_rep","title":"Facturé","definition_version":1,"generation":12,`+
+		`"as_of":"2026-12-05T09:28:15.155782Z","computed_at":"2026-12-05T09:28:23.062105Z",`+
+		`"values":[{"column":"billed","measure":"billed","value":1000,"unit":"EUR","definition":"sum(amount), by rep"}]}]}}`))
+	assertLines(t, got,
+		"JOINED     Facturé · result 12",
+		"COMPOSED   taux_encaisse: 91.2 %  (round(paid / billed * 100, 1))")
+	assert.Greater(t, strings.Index(got, "COMPOSED"), strings.Index(got, "JOINED"), "composed after joined")
+}
+
+// #2300: absent, null, not a list or holding non-objects: no COMPOSED line, never a crash.
+func TestDecisionComposedFigure_robust(t *testing.T) {
+	for _, formulas := range []string{``, `"formulas":null,`, `"formulas":"x",`, `"formulas":{"a":1},`, `"formulas":[1,"x",null],`} {
+		got := DecisionDetail(detail(t, `{"id":24,"occurredAt":"2026-12-05T10:00:00Z","process":"p","message":"m",`+
+			`"entityKey":"P-1000","acked":false,"evidence":{`+formulas+`"disputed":0}}`))
+		assert.NotContains(t, got, "COMPOSED", formulas)
+	}
+}
+
+// #2304: a decision entered at the first result of a new period (roll: rearm) says the period it entered in — each
+// entry that rolled, from its new start, in the order received — never a generation of the period before.
+func TestDecisionDetail_periodStartedSince(t *testing.T) {
+	decision := func(since string) string {
+		return DecisionDetail(detail(t, `{"id":31,"occurredAt":"2026-11-10T18:00:00Z","process":"croissance-baisse",`+
+			`"message":"m","entityKey":"k","acked":false,"evidence":{"entered_since":`+since+`}}`))
+	}
+	assertLines(t, decision(`{"period_started":[{"entry":"trimestre","start":"2026-10-01"}]}`),
+		"SINCE      a new period: trimestre from 2026-10-01\n")
+	assertLines(t, decision(`{"period_started":[{"entry":"trimestre","start":"2026-10-01"},`+
+		`{"start":"2026-11-01","entry":"mois"}]}`),
+		"SINCE      a new period: trimestre from 2026-10-01, mois from 2026-11-01\n")
+	assertLines(t, decision(`{"last_outside_generation":417}`), "SINCE      not met at result 417\n")
+	for _, malformed := range []string{`{"period_started":{}}`, `{"period_started":[]}`, `{"period_started":"x"}`,
+		`{"period_started":null}`, `{"period_started":{"trimestre":"2026-10-01"}}`, `{"period_started":[1]}`,
+		`{"period_started":[{"entry":"mois","start":1}]}`, `{"period_started":[{"entry":"mois","start":null}]}`,
+		`{"period_started":[{"entry":"mois"}]}`, `{"period_started":[{"start":"2026-11-01"}]}`,
+		`{"period_started":[{"entry":1,"start":"2026-11-01"}]}`, `{"period_started":[{"entry":"","start":"2026-11-01"}]}`,
+		`{"period_started":[{"entry":"mois","start":"2026-11-01"},{"entry":"trimestre","start":"octobre"}]}`,
+		`{"period_started":[{"entry":"mois","start":"2026-11-01\nX"}]}`} {
+		assert.NotContains(t, decision(malformed), "SINCE", malformed)
+	}
+}
+
+// #2304: a periodic value's definition carries its window — both intervals, the complete days, the coverage — and lm
+// prints it as the hub wrote it, beside the value, on a condition and on a cited figure alike.
+func TestDecisionDetail_windowInTheDefinition(t *testing.T) {
+	const window = `"window":{"entry":"trimestre","current_start":"2026-10-01","current_end":"2026-11-10",` +
+		`"previous_start":"2026-07-01","previous_end":"2026-08-10","days":40,"coverage_as_of":"2026-11-10T17:00:00Z"}`
+	const suffix = "; current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, " +
+		"coverage 2026-11-10T17:00:00Z"
+	body := strings.Replace(withReading(`{"famille":"Outillage"}`,
+		`{"column":"trimestre_days","operator":">=","value":40,"unit":"days",`+
+			`"definition":"over date_piece, the quarter to date against the previous quarter to the same day `+
+			`(Europe/Paris): the complete days in the current window`+suffix+`",`+window+`,`+
+			`"operand":{"kind":"numeric","value":"20"},"endOperator":"<"}`),
+		`]}}`, `],"cited":[{"column":"trimestre_croissance_ca","value":-22.1,"unit":"%",`+
+			`"definition":"formula(round(x)); over: by famille`+suffix+`",`+window+`}]}}`, 1)
+	got := DecisionDetail(detail(t, body))
+	assertLines(t, got,
+		"WHY        trimestre_days >= 20: 40 days  (over date_piece, the quarter to date against the previous quarter to the "+
+			"same day (Europe/Paris): the complete days in the current window"+suffix+")\n",
+		"CITED      trimestre_croissance_ca: -22.1 %  (formula(round(x)); over: by famille"+suffix+")\n")
+}
+
+func withBand(band string) client.InboxDetail {
+	var d client.InboxDetail
+	_ = json.Unmarshal([]byte(`{"id":7,"occurredAt":"2026-11-29T07:00:40Z","process":"p","message":"m","entityKey":"k","acked":false,"band":`+band+`}`), &d)
+	return d
+}
+
+func TestDecisionDetail_aRiseShowsTheBandAndItsLines(t *testing.T) {
+	got := DecisionDetail(withBand(`{"name":"palier-2","from":"hors-palier","move":"rise","lines":[
+	 {"line":"ca>=120000","holds":true,"values":[{"column":"ca","value":130000}]},
+	 {"line":"taux_encaisse>=90","holds":true,"values":[{"column":"taux_encaisse","value":92.5}]}]}`))
+	assert.Contains(t, got, "MESSAGE    m\n"+
+		"BAND       palier-2 · rise from hors-palier\n"+
+		"           ca>=120000: holds (ca 130000)\n"+
+		"           taux_encaisse>=90: holds (taux_encaisse 92.5)\n")
+	assert.NotContains(t, got, "LEFT")
+	assert.NotContains(t, got, "BANDS")
+}
+
+func TestDecisionDetail_aDescentIntoNoBandShowsLeftAndBands(t *testing.T) {
+	got := DecisionDetail(withBand(`{"name":"standard","from":"palier-2","move":"descent","lines":[],
+	 "left":[{"line":"taux_encaisse>=90","holds":false,"values":[{"column":"taux_encaisse","value":85}]},
+	         {"line":"x>1","holds":null,"values":[]}],
+	 "membership":[{"band":"palier-2","state":"OUTSIDE"},{"band":"palier-1","state":"OUTSIDE"},
+	              {"band":"palier-0","state":"OUTSIDE"}]}`))
+	assert.Contains(t, got, "BAND       standard · descent from palier-2\n"+
+		"LEFT       palier-2\n"+
+		"           taux_encaisse>=90: fails (taux_encaisse 85)\n"+
+		"           x>1: unknown\n"+
+		"BANDS      palier-2 out · palier-1 out · palier-0 out\n")
+}
+
+// #2327: a descent's facts — the band left, the lines that failed there, the band reached or none with every band's
+// membership — from the payloads a real Process over a real metric wrote (jsonb's key order, as the hub sends them).
+func TestDecisionDetail_aCapturedDescentStatesItsFacts(t *testing.T) {
+	oneLine := DecisionDetail(withBand(`{"from": "palier-1", "left": [{"line": "ca>=500", "holds": false, "values":
+	 [{"value": 300, "column": "ca"}]}], "move": "descent", "name": "hors-palier", "lines": [], "membership":
+	 [{"band": "palier-2", "state": "OUTSIDE"}, {"band": "palier-1", "state": "OUTSIDE"}]}`))
+	assert.Contains(t, oneLine, "BAND       hors-palier · descent from palier-1\n"+
+		"LEFT       palier-1\n"+
+		"           ca>=500: fails (ca 300)\n"+
+		"BANDS      palier-2 out · palier-1 out\n")
+
+	twoLines := DecisionDetail(withBand(`{"from": "palier-2", "left": [{"line": "ca>=1000", "holds": false, "values":
+	 [{"value": 100, "column": "ca"}]}, {"line": "taux_marge>=30", "holds": false, "values": [{"value":
+	 10.0000000000000000, "column": "taux_marge"}]}], "move": "descent", "name": "hors-palier", "lines": [],
+	 "membership": [{"band": "palier-2", "state": "OUTSIDE"}, {"band": "palier-1", "state": "OUTSIDE"}]}`))
+	assert.Contains(t, twoLines, "LEFT       palier-2\n"+
+		"           ca>=1000: fails (ca 100)\n"+
+		"           taux_marge>=30: fails (taux_marge 10.0000000000000000)\n"+
+		"BANDS      palier-2 out · palier-1 out\n")
+
+	intoBand := DecisionDetail(withBand(`{"from": "palier-2", "left": [{"line": "ca>=1000", "holds": true, "values":
+	 [{"value": 1200, "column": "ca"}]}, {"line": "taux_marge>=30", "holds": false, "values": [{"value": 10.0000000000000000,
+	 "column": "taux_marge"}]}], "move": "descent", "name": "palier-1", "lines": [{"line": "ca>=500", "holds": true,
+	 "values": [{"value": 1200, "column": "ca"}]}]}`))
+	assert.Contains(t, intoBand, "BAND       palier-1 · descent from palier-2\n"+
+		"           ca>=500: holds (ca 1200)\n"+
+		"LEFT       palier-2\n"+
+		"           ca>=1000: holds (ca 1200)\n"+
+		"           taux_marge>=30: fails (taux_marge 10.0000000000000000)\n")
+	assert.NotContains(t, intoBand, "BANDS")
+}
+
+// A line's values come as a list, in the line's order — jsonb re-sorts an object's keys (#2301): `objectif` before
+// `ca` stays so, and a value of another shape shows the line without them.
+func TestDecisionDetail_aLineShowsItsValuesInTheListsOrder(t *testing.T) {
+	got := DecisionDetail(withBand(`{"name":"palier-1","from":"hors-palier","move":"rise","lines":[
+	 {"line":"objectif<={ca}","holds":true,"values":[{"column":"objectif","value":100000},{"column":"ca","value":130000}]},
+	 {"line":"marge>=25","holds":null,"values":[{"column":"marge","value":null}]},
+	 {"line":"a>1","holds":true,"values":{"a":2}},
+	 {"line":"b>1","holds":true,"values":[{"value":2}]}]}`))
+	assert.Contains(t, got, "BAND       palier-1 · rise from hors-palier\n"+
+		"           objectif<={ca}: holds (objectif 100000, ca 130000)\n"+
+		"           marge>=25: unknown (marge —)\n"+
+		"           a>1: holds\n"+
+		"           b>1: holds\n")
+}
+
+func TestDecisionDetail_aMembershipNotAListOfBandsShowsNoBands(t *testing.T) {
+	for _, odd := range []string{`{"palier-2":"OUTSIDE"}`, `[{"band":"palier-2"}]`, `[{"state":"OUTSIDE"}]`, `["x"]`, `[]`} {
+		got := DecisionDetail(withBand(`{"name":"standard","from":"palier-2","move":"descent","lines":[],"membership":` + odd + `}`))
+		assert.Contains(t, got, "BAND       standard", odd)
+		assert.NotContains(t, got, "BANDS", odd)
+	}
+}
+
+func TestDecisionDetail_noBandNoLine(t *testing.T) {
+	got := DecisionDetail(detail(t, productOver4500))
+	assert.NotContains(t, got, "BAND")
+	for _, odd := range []string{`"x"`, `[]`, `{"name":"a"}`, `{"name":"a","from":"b","move":"sideways"}`, `null`,
+		`{"name":"a","from":"b","move":"rise","lines":null}`, `{"name":"a","from":"b","move":"rise","lines":[{}]}`,
+		`{"name":"a","from":"b","move":"rise","lines":[{"line":""}]}`} {
+		assert.NotContains(t, DecisionDetail(withBand(odd)), "BAND", odd)
+	}
+}
+
+// A table on a metric: the rows keep no generation for a band held across an unknown, so none is cited.
+func TestDecisionDetail_metricBandWithoutSince(t *testing.T) {
+	var d client.InboxDetail
+	require.NoError(t, json.Unmarshal([]byte(`{"id":7,"occurredAt":"2026-11-29T07:00:40Z","process":"p","message":"m",`+
+		`"entityKey":"k","acked":false,"evidence":{"metric":{"name":"x","generation":4},"subject":{"code":"P-1"}},`+
+		`"band":{"name":"palier-1","from":"palier-2","move":"descent","lines":[{"line":"ca>=100","holds":true}],`+
+		`"left":[{"line":"ca>=200","holds":false}]}}`), &d))
+	got := DecisionDetail(d)
+	assert.Contains(t, got, "BAND       palier-1 · descent from palier-2")
+	assert.NotContains(t, got, "SINCE")
 }

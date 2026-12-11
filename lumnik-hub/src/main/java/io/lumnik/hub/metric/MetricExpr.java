@@ -6,6 +6,18 @@ import java.util.List;
 /** A parsed metric expression. The hub writes SQL from this tree, never from the text it came from. */
 public sealed interface MetricExpr {
 
+    /** The expressions directly under this one, in order; none for a leaf. */
+    default List<MetricExpr> children() {
+        return switch (this) {
+            case Neg n -> List.of(n.e());
+            case Binary b -> List.of(b.l(), b.r());
+            case Call c -> c.args();
+            case Column c -> List.of();
+            case MeasureRef r -> List.of();
+            case Literal l -> List.of();
+        };
+    }
+
     /** A column of the entity (inside {@code sum/avg/min/max}); the name keeps the case it was written in. */
     record Column(String name) implements MetricExpr {}
 

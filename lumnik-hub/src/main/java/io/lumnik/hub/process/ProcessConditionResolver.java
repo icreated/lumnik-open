@@ -72,9 +72,12 @@ public final class ProcessConditionResolver {
         return true;   // text and choice: exact text, or text that holds a number or a date
     }
 
-    /** Apply-time honesty for spec.emit.fields (#1365): every declared field is a trigger table column. */
-    public static void validateFields(List<String> fields, SchemaCard.Table table) {
-        for (String f : fields) requireColumn(f, table, "spec.emit.fields names " + f);
+    /**
+     * Apply-time honesty for the declared fields (#1365): every one is a trigger table column. {@code path} is where the
+     * manifest lists them: {@code spec.emit.fields}, or a band's or the default's (#2301).
+     */
+    public static void validateFields(List<String> fields, String path, SchemaCard.Table table) {
+        for (String f : fields) requireColumn(f, table, path + " names " + f);
     }
 
     /** The decision's key column, when declared, is a column of the trigger table (#1823). */

@@ -1,0 +1,64 @@
+{
+  "id": 4,
+  "message": "A sort des paliers",
+  "evidence": {
+    "scope": "supply",
+    "metric": {
+      "by": [
+        "code"
+      ],
+      "name": "watch2212",
+      "as_of": null,
+      "title": "Stock",
+      "generation": 2,
+      "computed_at": "2026-12-10T09:46:17.003748Z",
+      "definition_version": 2
+    },
+    "values": [
+      {
+        "unit": "EUR",
+        "value": 300,
+        "column": "ca",
+        "definition": "sum(stock), by code"
+      },
+      {
+        "unit": "%",
+        "value": 10.0000000000000000,
+        "column": "taux_marge",
+        "definition": "avg(qty), by code"
+      }
+    ],
+    "subject": {
+      "code": "A"
+    },
+    "disputed": 0
+  },
+  "band": {
+    "from": "palier-1",
+    "left": [
+      {
+        "line": "ca>=500",
+        "holds": false,
+        "values": [
+          {
+            "value": 300,
+            "column": "ca"
+          }
+        ]
+      }
+    ],
+    "move": "descent",
+    "name": "hors-palier",
+    "lines": [],
+    "membership": [
+      {
+        "band": "palier-2",
+        "state": "OUTSIDE"
+      },
+      {
+        "band": "palier-1",
+        "state": "OUTSIDE"
+      }
+    ]
+  }
+}

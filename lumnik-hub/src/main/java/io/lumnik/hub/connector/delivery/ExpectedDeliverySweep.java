@@ -14,9 +14,9 @@ import java.util.UUID;
 
 /**
  * Judges expected deliveries (#2274): every connector expecting one (or still observed) is brought up to date by
- * {@link DeliveryJudgment} — the guarantee behind the doors' prompt reconcile, and behind a Workflow decision's sources
- * (#2284). A failure rolls the endpoint back whole: the next sweep replays the same runs to the same result, and the
- * outbox dedup key keeps a decision from being written twice.
+ * {@link DeliveryJudgment} — the guarantee behind the doors' prompt reconcile, the end of a run ({@link DeliveryRunHook},
+ * #2359), and a Workflow decision's sources (#2284). A failure rolls the endpoint back whole: the next sweep replays the
+ * same runs to the same result, and the outbox dedup key keeps a decision from being written twice.
  */
 @ApplicationScoped
 public class ExpectedDeliverySweep {

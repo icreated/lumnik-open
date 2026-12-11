@@ -44,6 +44,18 @@ test('a number with its margin, in French', () => {
   assert.deepEqual(s['Groupe'], ['code P-1003']);
 });
 
+// #2330: a value counting its open lines to the sources' coverage, its result says that coverage, as lm does
+test('the coverage a duration is counted to, after the result date', () => {
+  const at = (coverage) => sections({ ...productOver4500, evidence: { ...productOver4500.evidence,
+    metric: { ...productOver4500.evidence.metric, coverage_as_of: coverage } } })['Résultat'];
+  const lines = at('2026-11-27T22:30:00Z');
+  assert.equal(lines.length, 3);
+  assert.match(lines[1], /^données du /);
+  assert.match(lines[2], /^couverture du \d{1,2} nov\. à \d{2}:\d{2}$/);
+  for (const absent of [undefined, null, '', 'x\nforged', 4]) assert.equal(at(absent).length, 2, String(absent));
+  assert.equal(sections(productOver4500)['Résultat'].length, 2, 'no coverage, no line');
+});
+
 test('the sections come in the order of the spec', () => {
   assert.deepEqual(decisionSections(productOver4500).map((x) => x.label),
     ['Pourquoi', 'Résultat', 'Groupe', 'Depuis', 'Prendrait fin', 'Contesté']);
@@ -84,6 +96,63 @@ test('what the message shows, by its definition', () => {
   assert.deepEqual(sections(d)['Pourquoi'], ['recent_mean ≤ 0 : 0', 'series of commandes',
     'derniere_commande : 2026-10-09', 'max(date_commande), by client', 'commandes : 23', 'count(rows), by client',
     'daily_sales : 5 u', 'avg(daily_out), by client', 'sans_definition : 1', 'blanche : 2']);
+});
+
+// #2362: the lab replay's decision (class-a-part-falls-below-cover, R39006000), as the door answers it. Each formula's
+// definition unfolds every formula it reads; the hub hands its parts beside it, in its order.
+const PARETO = "pareto(valeur, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 "
+  + "unclassified: this group's class; null when unclassified";
+const ROWS = 'over: by fournisseur, article, libelle';
+const JOURS = ['formula(greatest(15 - couverture, 0))', 'couverture = formula(round(stock / conso, 1))',
+  'stock = sum(stock)', 'conso = sum(conso_jour)', ROWS];
+const COUVERTURE = ['formula(round(stock / conso, 1))', 'stock = sum(stock)', 'conso = sum(conso_jour)', ROWS];
+const MANQUE = ['formula(round(jours_sous_seuil * conso, 0))', 'jours_sous_seuil = formula(greatest(15 - couverture, 0))',
+  'conso = sum(conso_jour)', 'couverture = formula(round(stock / conso, 1))', 'stock = sum(stock)', ROWS];
+
+const replay = (parted) => {
+  const value = (v, parts) => ({ ...v, definition: parts.join('; '), ...(parted ? { parts } : {}) });
+  const d = withReading({ fournisseur: 'FOURN-A', article: 'R39006000', libelle: 'Joint de corps de pompe Ultraflow / 5P2R' },
+    cond('classe', '=', 'A', { kind: 'text', value: 'A' }, 'not_equal', null, PARETO),
+    value(cond('jours_sous_seuil', '>', 6.0, { kind: 'numeric', value: '0' }, '<=', 'j'), JOURS));
+  d.reading.cited = [value({ column: 'couverture', value: 9.0, unit: 'j' }, COUVERTURE),
+    value({ column: 'manque_unites', value: 72, unit: 'u' }, MANQUE)];
+  return d;
+};
+
+test('each part of a definition is shown once, by the first value that reads it', () => {
+  assert.deepEqual(sections(replay(true))['Pourquoi'], [
+    'classe = A : A', PARETO,
+    'jours_sous_seuil > 0 : 6 j', JOURS.join('; '),
+    // its formula and all it reads are said above: its figure alone
+    'couverture : 9 j',
+    // its own formula is new; what it reads is said above
+    'manque_unites : 72 u', 'formula(round(jours_sous_seuil * conso, 0))',
+  ]);
+});
+
+// a decision stored before #2362 has no parts: each definition whole, as before
+test('a decision without parts shows each definition whole', () => {
+  assert.deepEqual(sections(replay(false))['Pourquoi'], [
+    'classe = A : A', PARETO,
+    'jours_sous_seuil > 0 : 6 j', JOURS.join('; '),
+    'couverture : 9 j', COUVERTURE.join('; '),
+    'manque_unites : 72 u', MANQUE.join('; '),
+  ]);
+});
+
+// a part is the hub's, whole: a literal holding "; " is never cut, and parts that are no list of texts are none
+test('a part is compared whole; malformed parts fall back to the definition', () => {
+  const late = "late = count(rows) filter (libelle='x; y')";
+  const d = withReading({}, cond('rate', '>', 2, { kind: 'numeric', value: '1' }, '<=', '%',
+    `formula(late / n); ${late}; n = count(rows)`));
+  d.reading.conditions[0].parts = ['formula(late / n)', late, 'n = count(rows)'];
+  d.reading.cited = [
+    { column: 'double', value: 4, unit: null, definition: `formula(late * 2); ${late}`, parts: ['formula(late * 2)', late] },
+    { column: 'late', value: 3, unit: null, definition: "count(rows) filter (libelle='x; y')", parts: 'nope' },
+    { column: 'n', value: 9, unit: null, definition: 'count(rows)', parts: ['count(rows)', ''] },
+  ];
+  assert.deepEqual(sections(d)['Pourquoi'], ['rate > 1 : 2 %', `formula(late / n); ${late}; n = count(rows)`,
+    'double : 4', 'formula(late * 2)', 'late : 3', "count(rows) filter (libelle='x; y')", 'n : 9', 'count(rows)']);
 });
 
 test('several conditions', () => {
@@ -196,13 +265,25 @@ test("the door's answers become the sheet's states", () => {
   assert.deepEqual(explanationOf({ text: '' }), { status: 'unavailable' });
 });
 
-test('the action is offered only with a model there and a metric decision', () => {
-  assert.equal(offersExplanation(productOver4500, true), true);
-  for (const explains of [false, undefined, 'true', 1]) assert.equal(offersExplanation(productOver4500, explains), false);
-  assert.equal(offersExplanation({ ...productOver4500, evidence: undefined }, true), false);
-  assert.equal(offersExplanation({ ...productOver4500, evidence: { subject: {} } }, true), false);
-  assert.equal(offersExplanation({ ...productOver4500, evidence: { metric: 'x' } }, true), false);
+// #2327: the hub's `explainable` is the one rule — an entry's condition, a descent's band; the app guesses nothing
+// from the evidence, and a hub older than the flag, which sends none, offers nothing.
+test('the action is offered only with a model there and a decision the hub says is explainable', () => {
+  const explainable = { ...productOver4500, explainable: true };
+  assert.equal(offersExplanation(explainable, true), true);
+  for (const explains of [false, undefined, 'true', 1]) assert.equal(offersExplanation(explainable, explains), false);
+  for (const flag of [false, undefined, null, 'true', 1, 'yes']) {
+    assert.equal(offersExplanation({ ...productOver4500, explainable: flag }, true), false, String(flag));
+  }
+  assert.equal(offersExplanation(productOver4500, true), false, 'an old hub: no flag, not explainable');
   assert.equal(offersExplanation(null, true), false);
+  assert.equal(offersExplanation(undefined, true), false);
+});
+
+test("the flag decides, whatever the evidence says: a descent has no condition and is offered", () => {
+  const { condition, ...descent } = productOver4500.evidence;
+  assert.equal(offersExplanation({ ...productOver4500, evidence: descent, explainable: true }, true), true);
+  assert.equal(offersExplanation({ ...productOver4500, evidence: undefined, explainable: true }, true), true);
+  assert.equal(offersExplanation({ ...productOver4500, explainable: false }, true), false, 'a condition the hub cannot read');
 });
 
 test('an explanation lands only in the opening that asked', () => {
@@ -373,4 +454,254 @@ test('a row joining a metric with no result', () => {
   const joined = sections.find((s) => s.label === 'Métriques jointes');
   assert.ok(joined);
   assert.equal(joined.lines[0], 'En cours par client · aucun résultat lu');
+});
+
+// #2369: « Métriques jointes » says each part of a definition once, by the first value of its metric that reads it, as
+// « Pourquoi » does (#2362). A joined value's own expression is named by its measure; when the Entity calls it by another
+// column and it was said above, the measure's name stands for it. A measure that reads nothing is cited whole, with no
+// parts, as in « Pourquoi ».
+const SOUS = ['formula(greatest(15 - couverture, 0))', 'couverture = formula(round(stock / conso, 1))',
+  'stock = sum(stock)', 'conso = sum(conso_jour)', 'over: by article'];
+const COVER = ['formula(round(stock / conso, 1))', 'stock = sum(stock)', 'conso = sum(conso_jour)', 'over: by article'];
+const MANQUE_P = ['formula(round(jours_sous_seuil * conso, 0))', 'jours_sous_seuil = formula(greatest(15 - couverture, 0))',
+  'conso = sum(conso_jour)', 'couverture = formula(round(stock / conso, 1))', 'stock = sum(stock)', 'over: by article'];
+const parted = (column, measure, value, unit, parts) =>
+  ({ column, measure, value, unit, definition: parts.join('; '), parts });
+const cover = (name) => ({ name, title: 'Couverture', definition_version: 1, generation: 7,
+  as_of: '2026-12-05T09:28:15Z', computed_at: '2026-12-05T09:28:23Z',
+  values: [
+    parted('jours_sous_seuil', 'jours_sous_seuil', 6, 'j', SOUS),
+    parted('couverture_j', 'couverture', 9, 'j', COVER),
+    parted('manque', 'manque', 72, 'u', MANQUE_P),
+    { column: 'stock_u', measure: 'stock', value: 120, unit: 'u', definition: 'sum(stock), by article' },
+  ] });
+const rowDecision = (evidence) => ({ id: 26, occurredAt: '2026-12-05T10:00:00Z', process: 'p', message: 'm',
+  entityKey: 'R-1', acked: false, evidence });
+
+test('a joined metric says each part of its definitions once', () => {
+  const lines = sections(rowDecision({ metrics: [cover('stock_cover')] }))['Métriques jointes'];
+  assert.deepEqual(lines.slice(2), [
+    'jours_sous_seuil : 6 j', SOUS.join('; '),
+    // its formula and all it reads are said above: its measure's name, the Entity calling it couverture_j
+    'couverture_j : 9 j', 'couverture',
+    // its own formula is new; what it reads is said above
+    'manque : 72 u', 'formula(round(jours_sous_seuil * conso, 0))',
+    // a measure that reads nothing: whole, as in « Pourquoi »
+    'stock_u : 120 u', 'sum(stock), by article',
+  ]);
+});
+
+// two metrics may write the same text over other rows: a part is said once per metric
+test('a part said under one joined metric is said again under another', () => {
+  const lines = sections(rowDecision({ metrics: [cover('stock_cover'), cover('stock_cover_b')] }))['Métriques jointes'];
+  assert.equal(lines.filter((l) => l === SOUS.join('; ')).length, 2);
+});
+
+// #2369: « Chiffres composés » says each part once across the formulas; a formula's own one is what another writes
+// `<column> ← formula(…)`
+test('composed figures say each part once across the formulas', () => {
+  const CA = 'ca ← ef_ventes: sum(greatest(montant_ht, 0)), by commercial';
+  const AVOIRS = 'avoirs ← ef_ventes: sum(-least(montant_ht, 0)), by commercial';
+  const formula = (column, value, parts) => ({ column, value, unit: null, definition: parts.join('; '), parts });
+  const lines = sections(rowDecision({ formulas: [
+    formula('taux', 0.9, ['formula(net / ca)', 'net ← formula(ca - avoirs)', CA, AVOIRS]),
+    formula('net', 900, ['formula(ca - avoirs)', CA, AVOIRS]),
+    formula('marge', 300, ['formula(ca - cout)', CA, 'cout ← the row']),
+  ] }))['Chiffres composés'];
+  assert.deepEqual(lines, [
+    'taux : 0,9', `formula(net / ca); net ← formula(ca - avoirs); ${CA}; ${AVOIRS}`,
+    'net : 900',
+    'marge : 300', 'formula(ca - cout); cout ← the row',
+  ]);
+});
+
+// a decision stored before #2369: its joined values and formulas hand no parts, each definition whole
+test('joined values and formulas without parts keep their whole definitions', () => {
+  const whole = cover('stock_cover');
+  whole.values.forEach((v) => delete v.parts);
+  const lines = sections(rowDecision({ metrics: [whole],
+    formulas: [{ column: 'taux', value: 1, unit: '%', definition: 'formula(a / b); a ← the row' }] }));
+  assert.deepEqual(lines['Métriques jointes'].slice(2), ['jours_sous_seuil : 6 j', SOUS.join('; '),
+    'couverture_j : 9 j', COVER.join('; '), 'manque : 72 u', MANQUE_P.join('; '), 'stock_u : 120 u',
+    'sum(stock), by article']);
+  assert.deepEqual(lines['Chiffres composés'], ['taux : 1 %', 'formula(a / b); a ← the row']);
+});
+
+// #2300: the figures composed on the Entity, after the joined metrics
+test('composed figures are listed after the joined metrics', () => {
+  const sections = decisionSections({
+    id: 23, occurredAt: '2026-12-05T10:00:00Z', process: 'p', message: 'm', entityKey: 'P-1000', acked: false,
+    evidence: {
+      formulas: [{ column: 'taux_encaisse', value: 91.2, unit: '%', definition: 'round(paid / billed * 100, 1)' }],
+      metrics: [{ name: 'billed_by_rep', title: 'Facturé', definition_version: 1, generation: 12,
+        as_of: '2026-12-05T09:28:15.155782Z', computed_at: '2026-12-05T09:28:23.062105Z',
+        values: [{ column: 'billed', measure: 'billed', value: 1000, unit: 'EUR', definition: 'sum(amount), by rep' }] }],
+    },
+  });
+  const composed = sections.find((s) => s.label === 'Chiffres composés');
+  assert.ok(composed, 'a section of its own');
+  assert.equal(composed.lines[0], 'taux_encaisse : 91,2 %');
+  assert.equal(composed.lines[1], 'round(paid / billed * 100, 1)');
+  const labels = sections.map((s) => s.label);
+  assert.ok(labels.includes('Métriques jointes'), 'the joined metric has its section');
+  assert.ok(labels.indexOf('Chiffres composés') > labels.indexOf('Métriques jointes'), 'composed after joined');
+});
+
+test('composed figures: absent, not a list or non-objects show no section', () => {
+  for (const formulas of [undefined, null, 'x', { a: 1 }, [1, 'x', null]]) {
+    const sections = decisionSections({
+      id: 24, occurredAt: '2026-12-05T10:00:00Z', process: 'p', message: 'm', entityKey: 'P-1000', acked: false,
+      evidence: { formulas },
+    });
+    assert.equal(sections.find((s) => s.label === 'Chiffres composés'), undefined);
+  }
+});
+
+// #2300: a definition is a line only when it is text with something in it
+test('a blank or non-string definition prints no definition line', () => {
+  for (const definition of ['   ', {}, 5, true]) {
+    const sections = decisionSections({
+      id: 25, occurredAt: '2026-12-05T10:00:00Z', process: 'p', message: 'm', entityKey: 'P-1000', acked: false,
+      evidence: {
+        formulas: [{ column: 'taux', value: 91.2, unit: '%', definition }],
+        metrics: [{ name: 'billed_by_rep', title: 'Facturé', definition_version: 1, generation: 12,
+          as_of: '2026-12-05T09:28:15Z', computed_at: '2026-12-05T09:28:23Z',
+          values: [{ column: 'billed', measure: 'billed', value: 1000, unit: 'EUR', definition }] }],
+      },
+    });
+    const composed = sections.find((s) => s.label === 'Chiffres composés');
+    const joined = sections.find((s) => s.label === 'Métriques jointes');
+    assert.deepEqual(composed.lines, ['taux : 91,2 %']);
+    assert.equal(joined.lines.filter((l) => l.startsWith('billed')).length, 1);
+    assert.ok(!joined.lines.some((l) => l === '   ' || l.includes('[object')), JSON.stringify(joined.lines));
+  }
+});
+
+// #2304: a decision entered at the first result of a new period (roll: rearm) says the period it entered in — each
+// entry that rolled, from its new start, in the order received — never a generation of the period before; an entry of
+// an unexpected shape drops the section, as every section does.
+test('sinceSaysANewPeriod', () => {
+  const since = (entered_since) =>
+    sections({ ...productOver4500, evidence: { ...productOver4500.evidence, entered_since } })['Depuis'];
+  assert.deepEqual(since({ period_started: [{ entry: 'trimestre', start: '2026-10-01' }] }),
+    ['nouvelle période : trimestre depuis le 2026-10-01']);
+  assert.deepEqual(since({ period_started: [{ entry: 'trimestre', start: '2026-10-01' },
+    { start: '2026-11-01', entry: 'mois' }] }),
+  ['nouvelle période : trimestre depuis le 2026-10-01, mois depuis le 2026-11-01']);
+  assert.deepEqual(since({ last_outside_generation: 417 }), ['condition non remplie au résultat 417']);
+  for (const malformed of [{}, [], 'x', null, { trimestre: '2026-10-01' }, [1], [{ entry: 'mois', start: 1 }],
+    [{ entry: 'mois', start: null }], [{ entry: 'mois' }], [{ start: '2026-11-01' }], [{ entry: 1, start: '2026-11-01' }],
+    [{ entry: '', start: '2026-11-01' }],
+    [{ entry: 'mois', start: '2026-11-01' }, { entry: 'trimestre', start: 'octobre' }],
+    [{ entry: 'mois', start: '2026-11-01\nX' }]]) {
+    assert.equal(since({ period_started: malformed }), undefined, JSON.stringify(malformed));
+  }
+});
+
+// #2301: a band table's decision carries its band beside the evidence; « Palier » opens the detail.
+const bandDecision = (band) => ({ ...withReading({}), band });
+const bandLine = (line, holds, values = []) => ({ line, holds, values });
+// a line's values: a list in the line's order — jsonb would re-sort an object's keys
+const v = (column, value) => ({ column, value });
+
+test('a band decision opens with Palier', () => {
+  const d = bandDecision({ name: 'palier-2', from: 'hors-palier', move: 'rise', lines: [
+    bandLine('ca>=120000', true, [v('ca', 130000)]), bandLine('marge>=10', false, [v('marge', 4)]), bandLine('delai<=5', null) ] });
+  const all = decisionSections(d);
+  assert.equal(all[0].label, 'Palier');
+  assert.deepEqual(all[0].lines, ['palier-2 — monte depuis hors-palier',
+    'ca>=120000 : vérifiée (ca 130000)', 'marge>=10 : non vérifiée (marge 4)', 'delai<=5 : inconnue']);
+});
+
+test('a when decision has no Palier section', () => {
+  assert.ok(!decisionSections(productOver4500).some((x) => x.label === 'Palier'));
+  assert.ok(!decisionSections(bandDecision('palier')).some((x) => x.label === 'Palier'));
+  assert.ok(!decisionSections(bandDecision(null)).some((x) => x.label === 'Palier'));
+  assert.ok(!decisionSections(bandDecision(['x'])).some((x) => x.label === 'Palier'));
+});
+
+test('a descent into no band lists the band left and the memberships', () => {
+  const d = bandDecision({ name: 'hors-palier', from: 'palier-2', move: 'descent', lines: [],
+    left: [bandLine('ca>=120000', false, [v('ca', 90000)])],
+    membership: [{ band: 'palier-2', state: 'OUTSIDE' }, { band: 'palier-1', state: 'OUTSIDE' },
+      { band: 'palier-0', state: 'OUTSIDE' }] });
+  assert.deepEqual(sections(d)['Palier'], ['hors-palier — descend depuis palier-2',
+    'A quitté palier-2', 'ca>=120000 : non vérifiée (ca 90000)',
+    'palier-2 : dehors · palier-1 : dehors · palier-0 : dehors']);
+});
+
+test('a membership that is not a list says no band', () => {
+  const d = bandDecision({ name: 'hors-palier', from: 'palier-2', move: 'descent', lines: [],
+    membership: { 'palier-2': 'OUTSIDE' } });
+  assert.deepEqual(sections(d)['Palier'], ['hors-palier — descend depuis palier-2']);
+});
+
+// #2327: a descent's facts, from the payloads a real Process over a real metric wrote (jsonb's key order): the band
+// left, the lines that failed there, the band reached or none with every band's membership.
+test('a captured descent of one line into no band', () => {
+  const d = bandDecision({ from: 'palier-1', left: [bandLine('ca>=500', false, [v('ca', 300)])], move: 'descent',
+    name: 'hors-palier', lines: [],
+    membership: [{ band: 'palier-2', state: 'OUTSIDE' }, { band: 'palier-1', state: 'OUTSIDE' }] });
+  assert.deepEqual(sections(d)['Palier'], ['hors-palier — descend depuis palier-1',
+    'A quitté palier-1', 'ca>=500 : non vérifiée (ca 300)', 'palier-2 : dehors · palier-1 : dehors']);
+});
+
+test('a captured descent of two failing lines into no band', () => {
+  const d = bandDecision({ from: 'palier-2', left: [bandLine('ca>=1000', false, [v('ca', 100)]),
+    bandLine('taux_marge>=30', false, [v('taux_marge', 10)])], move: 'descent', name: 'hors-palier', lines: [],
+  membership: [{ band: 'palier-2', state: 'OUTSIDE' }, { band: 'palier-1', state: 'OUTSIDE' }] });
+  assert.deepEqual(sections(d)['Palier'], ['hors-palier — descend depuis palier-2', 'A quitté palier-2',
+    'ca>=1000 : non vérifiée (ca 100)', 'taux_marge>=30 : non vérifiée (taux_marge 10)',
+    'palier-2 : dehors · palier-1 : dehors']);
+});
+
+test('a captured descent into a band: the band reached with its line, the band left with the line that failed', () => {
+  const d = bandDecision({ from: 'palier-2', left: [bandLine('ca>=1000', true, [v('ca', 1200)]),
+    bandLine('taux_marge>=30', false, [v('taux_marge', 10)])], move: 'descent', name: 'palier-1',
+  lines: [bandLine('ca>=500', true, [v('ca', 1200)])] });
+  assert.deepEqual(sections(d)['Palier'], ['palier-1 — descend depuis palier-2', 'ca>=500 : vérifiée (ca 1200)',
+    'A quitté palier-2', 'ca>=1000 : vérifiée (ca 1200)', 'taux_marge>=30 : non vérifiée (taux_marge 10)']);
+});
+
+test("a line's values in the list's order, its column then its operand", () => {
+  const d = bandDecision({ name: 'palier-1', from: 'hors-palier', move: 'rise', lines: [
+    bandLine('objectif<={ca}', true, [v('objectif', 100000), v('ca', 130000)]),
+    bandLine('a>1', true, { a: 2 }), bandLine('b>1', true, [{ value: 2 }]) ] });
+  assert.deepEqual(sections(d)['Palier'], ['palier-1 — monte depuis hors-palier',
+    'objectif<={ca} : vérifiée (objectif 100000, ca 130000)', 'a>1 : vérifiée', 'b>1 : vérifiée']);
+});
+
+test('a malformed band leaves Palier out, as lm does', () => {
+  const ok = { name: 'p', from: 'q', move: 'rise', lines: [] };
+  for (const odd of [{ ...ok, name: '' }, { ...ok, name: 1 }, { ...ok, name: undefined }, { ...ok, from: '' },
+    { ...ok, from: null }, { ...ok, move: 'sideways' }, { ...ok, move: 'Rise' }, { ...ok, move: undefined },
+    { ...ok, lines: 'oops' }, { ...ok, lines: { a: 1 } }, { ...ok, lines: undefined }, { ...ok, lines: ['x'] },
+    { ...ok, lines: null }, { ...ok, lines: [{}] }, { ...ok, lines: [{ line: '' }] }, { ...ok, lines: [{ line: 3 }] }]) {
+    assert.ok(!decisionSections(bandDecision(odd)).some((x) => x.label === 'Palier'), JSON.stringify(odd));
+  }
+  assert.deepEqual(sections(bandDecision(ok))['Palier'], ['p — monte depuis q']);
+});
+
+test('a left that is not a list of lines, or on a rise, says no band left', () => {
+  const descent = { name: 'p', from: 'q', move: 'descent', lines: [] };
+  assert.deepEqual(sections(bandDecision({ ...descent, left: 'oops' }))['Palier'], ['p — descend depuis q']);
+  assert.deepEqual(sections(bandDecision({ name: 'p', from: 'q', move: 'rise', lines: [],
+    left: [bandLine('a>1', true)] }))['Palier'], ['p — monte depuis q']);
+});
+
+test('a band of an unexpected shape leaves its section out, not the others', () => {
+  const d = bandDecision({ name: 'p', from: 'q', move: 'rise', lines: 'oops' });
+  d.reading.conditions = [cond('a', '>', 1, { kind: 'numeric', value: '0' }, '<=')];
+  const labels = decisionSections(d).map((x) => x.label);
+  assert.ok(!labels.includes('Palier'));
+  assert.ok(labels.includes('Pourquoi'));
+});
+
+test('a metric band decision without entered_since shows Palier and no Depuis row', () => {
+  const d = bandDecision({ name: 'palier-1', from: 'palier-2', move: 'descent',
+    lines: [bandLine('ca>=100', true, [v('ca', 150)])], left: [bandLine('ca>=200', false, [v('ca', 150)])] });
+  d.evidence = { metric: { name: 'x', generation: 4 }, subject: { code: 'P-1' } };
+  const s = sections(d);
+  assert.ok('Palier' in s);
+  assert.ok(!('Depuis' in s));
 });

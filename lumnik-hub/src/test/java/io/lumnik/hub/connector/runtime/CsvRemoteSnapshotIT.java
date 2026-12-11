@@ -6,8 +6,10 @@ import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
+import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.quarkus.agroal.DataSource;
@@ -44,6 +46,7 @@ class CsvRemoteSnapshotIT {
     @Inject ConnectorEngine engine;
     @Inject ConnectorRepository connectors;
     @Inject ConnectorEndpointRepository endpoints;
+    @Inject ConnectorRunRepository runs;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -129,6 +132,26 @@ class CsvRemoteSnapshotIT {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < n; i++) out.add(String.format("F%02d,open", i));
         return out;
+    }
+
+    /** IN and files unchanged of the connector's latest run: what `lm run get` and a freshness proof say. */
+    private List<Long> latestRun(UUID id) {
+        ConnectorRun r = TenantContext.callAsSystem(() -> runs.findLatestActiveByConnector(id).orElseThrow());
+        return List.of(r.getRecordsIn(), r.getFilesUnchanged());
+    }
+
+    @Test
+    void the_same_snapshot_found_again_is_said_unchanged() throws Exception {
+        // #2360: the server still holds the version last read — the run says so, as for a local file, not "no file"
+        export("unchanged.csv", rows(3).toArray(String[]::new));
+        UUID id = seed("snapshot_unchanged", "unchanged.csv", true);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(latestRun(id)).containsExactly(3L, 0L);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(latestRun(id)).containsExactly(0L, 1L);
+        assertThat(codes("t_snapshot_unchanged")).hasSize(3);
     }
 
     @Test

@@ -33,6 +33,20 @@ public enum ConnectorRunStatus {
     return this != QUEUED && this != RUNNING;
   }
 
+  /**
+   * Whether a run that ended so attests what it read, when it stored a coverage (#2248): a Completed run, or a Partial
+   * one that read its source to the end (#2351). One stopped short stores none. Delivery Watch credits their files
+   * (#2374).
+   */
+  public boolean mayAttest() {
+    return this == COMPLETED || this == PARTIAL;
+  }
+
+  /** Whether a {@code status} column value {@link #mayAttest} — false for a value it does not know, never a throw. */
+  public static boolean mayAttest(String value) {
+    return Arrays.stream(values()).anyMatch(s -> s.mayAttest() && s.sql.equals(value));
+  }
+
   /** Whether a {@code status} column value is {@link #RUNNING} — the one check every reader makes. */
   public static boolean isRunning(String value) {
     return RUNNING.sql.equals(value);

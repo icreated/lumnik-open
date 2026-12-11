@@ -303,12 +303,12 @@ public class CsvFileConnectorType implements ConnectorType {
   @Override
   public StreamEnd endOfStream(ConnectorContext ctx) {
     // A file skipped as unchanged was not read: nothing to sweep, only something to say (#1371).
-    long unchanged = ctx.scope().resource(new UnchangedKey(), Unchanged::new).files;
+    long unchanged = Unchanged.of(ctx.scope()).files;
     if (unchanged > 0) return new StreamEnd.Unchanged(unchanged);
     // A remote file read and left where it was (#1382): a drop folder removes no rows, nothing else to say. A
     // declared snapshot is never archived (#2270): it never lands here.
-    // Exclusive with Unchanged by transport: only the local reader counts unchanged files, only a remote one
-    // archives (a local connector's after_process is refused).
+    // Exclusive with Unchanged: only the local reader and a remote snapshot count unchanged files (#2360), only a
+    // remote drop folder archives (a local connector's after_process is refused, a snapshot is left in place).
     long notArchived = ctx.scope().resource(new FileSourceCursorReader.NotArchivedKey(),
         FileSourceCursorReader.NotArchived::new).paths.size();
     if (notArchived > 0) return new StreamEnd.NotArchived(notArchived);
@@ -425,7 +425,7 @@ public class CsvFileConnectorType implements ConnectorType {
   record LocalListingKey(String pathPattern) {}
 
   /** The run-scope key of {@link Unchanged}: one per run, the read counts and endOfStream reports. */
-  record UnchangedKey() {}
+  private record UnchangedKey() {}
 
   /** One file's bytes, as its identity names them: a write changes the ctime, whatever a copy restores (#1452). */
   record ContentKey(String path, long size, String lastModified, String changed) {}
@@ -447,6 +447,11 @@ public class CsvFileConnectorType implements ConnectorType {
   /** Files the run did not read because they had not changed since they were read to the end (#1371). */
   static final class Unchanged implements AutoCloseable {
     long files;
+
+    /** The run's count, which the local reader and a remote snapshot fill (#2360). */
+    static Unchanged of(RunScope scope) {
+      return scope.resource(new UnchangedKey(), Unchanged::new);
+    }
 
     @Override
     public void close() {
@@ -572,7 +577,7 @@ public class CsvFileConnectorType implements ConnectorType {
         Path file = listed(fileIndex);
         FileDescriptor now = describe(file);
         if (start.version() != null && start.version().matches(now, () -> sha256(file))) {
-          ctx.scope().resource(new UnchangedKey(), Unchanged::new).files++;
+          Unchanged.of(ctx.scope()).files++;
           if (++fileIndex >= resolvedFiles.size()) return new ReadResult.EndOfStream<>(List.of());
           start = new CsvCursor(resolvedFiles.get(fileIndex).toString(), 0L);
         } else {

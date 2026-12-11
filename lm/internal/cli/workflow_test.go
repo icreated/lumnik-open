@@ -307,3 +307,19 @@ func TestWorkflowList_showsTheEntriesAndWhyOneIsSuspended(t *testing.T) {
 	assert.Contains(t, out, "ready-to-ship (observing), left (suspended: a writer without a key)")
 }
 
+
+// #2316: the list says why the hub disabled a workflow.
+func TestWorkflowList_saysWhyTheHubDisabledOne(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `[{"name":"suivi","table":"connector.v_x","column":"statut","scope":"ventes",`+
+			`"enabled":false,"reason":"an apply of entity X disabled it"}]`)
+	}))
+	defer srv.Close()
+
+	out, _, err := runLm(t, srv, "workflow", "list")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "REASON")
+	assert.Contains(t, out, "an apply of entity X disabled it")
+}

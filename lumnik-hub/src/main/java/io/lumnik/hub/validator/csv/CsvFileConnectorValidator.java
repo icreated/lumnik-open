@@ -91,6 +91,9 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
                         Expects::whyNotZone)
                     .optionalCustom("on", Type.LIST, Importance.MEDIUM,
                         "The days a file is expected, among mon..sun (every day by default)", Expects::whyNotOn)
+                    .optionalCustom("message", Type.STRING, Importance.MEDIUM,
+                        "The sentence a missed delivery says, with " + Expects.MESSAGE_NAMES + " (English by default)",
+                        Expects::whyNotMessage)
                     .closed())
             // Optional: its only key (`indexes`) is optional too, so requiring the block made every
             // csv manifest carry an empty `target: {}` that the runtime reads nothing from (#543).

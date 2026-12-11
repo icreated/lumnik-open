@@ -142,6 +142,11 @@ public class ExportRunResource {
             RetrySeed s = seed.get();
             if (s.trigger() == ExportTrigger.ENTRY) return redeliver(tenant, row, s);
             if (s.trigger() == ExportTrigger.METRIC) return redeliverMetric(tenant, row, id, s);
+            // a retry reads the source its run read (#2294): an entity's run is not redone as decisions, nor the reverse
+            if (s.decisions() != (row.sourceDecisions() != null))
+                return ApiErrors.conflict(s.decisions()
+                    ? "export '" + row.name() + "' no longer sends decisions: this run cannot be redone"
+                    : "export '" + row.name() + "' now sends decisions: a run of an entity cannot be redone");
             // a run made before the Export sent a metric read an entity the Export no longer names (#2242)
             if (row.sourceMetric() != null)
                 return ApiErrors.conflict("export '" + row.name() + "' now sends metric " + row.sourceMetric()

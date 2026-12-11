@@ -244,9 +244,12 @@ public record ViewFilter(String column, String op, String value, String operandC
         return value.matches(TEMPORAL_SHAPE) && TemporalText.parse(value) != null;
     }
 
+    /** How long a day is written: {@code 2026-07-01}, the start of every temporal value. */
+    public static final int DAY_LENGTH = "2026-07-01".length();
+
     /** A date with no time: a day, which an entity's zone bounds (#1912). */
     public static boolean isDayOnly(String value) {
-        return isTemporal(value) && value.strip().length() == "2026-07-01".length();
+        return isTemporal(value) && value.strip().length() == DAY_LENGTH;
     }
 
     /** A float column is compared natively ({@code ?::float8}); Postgres raises on a value it cannot hold

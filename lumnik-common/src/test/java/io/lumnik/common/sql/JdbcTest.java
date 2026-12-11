@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -673,5 +674,17 @@ class JdbcTest {
         assertThat(Jdbc.forReader("Failed processing table 't': Caller.op failed (SQLSTATE 42P01)"))
             .isEqualTo("Failed processing table 't': a database statement failed (SQLSTATE 42P01)");
         assertThat(Jdbc.forReader("JDBC discovery failed (SQLSTATE 08001)")).isEqualTo("JDBC discovery failed (SQLSTATE 08001)");
+    }
+
+    /** A {@code text[]} column read as a list: SQL NULL is the empty list, the way an absent set of tags reads. */
+    @Test
+    void a_text_array_column_reads_as_a_list_and_null_as_empty() throws Exception {
+        Array array = mock(Array.class);
+        when(array.getArray()).thenReturn(new String[] {"finance", "ops"});
+        when(rs.getArray(1)).thenReturn(array);
+        when(rs.getArray(2)).thenReturn(null);
+
+        assertThat(Jdbc.textArray(rs, 1)).containsExactly("finance", "ops");
+        assertThat(Jdbc.textArray(rs, 2)).isEmpty();
     }
 }

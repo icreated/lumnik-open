@@ -2,6 +2,7 @@ package io.lumnik.hub.period;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.manifest.ManifestKeys;
+import io.lumnik.hub.process.BandTable;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -12,10 +13,12 @@ import java.util.Set;
  * What closing a period asks (#2302): its name, its tiers in priority order — each named and defined by one Process —
  * its default tier, and the close it corrects, if any. Read strictly: a key it does not know, a name outside the rule,
  * two tiers of one name or one Process, a default named as a tier are refused, the refusal naming the field.
+ * Or (#2301) one {@code process} declaring a table of bands, in place of the tiers and the default: its bands are the
+ * tiers, its default the default tier — then {@code tiers} is empty and {@code defaultTier} null.
  */
-public record PeriodRequest(String name, List<TierRequest> tiers, String defaultTier, String replaces) {
+public record PeriodRequest(String name, List<TierRequest> tiers, String defaultTier, String replaces, String process) {
 
-    private static final Set<String> KEYS = Set.of("name", "tiers", "default", "replaces");
+    private static final Set<String> KEYS = Set.of("name", "tiers", "default", "replaces", "process");
     private static final Set<String> TIER_KEYS = Set.of("name", "process");
 
     /** One tier asked: its name, and the Process whose condition defines it. */
@@ -30,6 +33,12 @@ public record PeriodRequest(String name, List<TierRequest> tiers, String default
         if (body == null || !body.isObject()) throw new IllegalArgumentException("body: an object is expected");
         unknownKeys(body, KEYS, "");
         String name = name(body, "name");
+        if (body.has("process")) {
+            if (body.has("tiers") || body.has("default"))
+                throw new IllegalArgumentException(
+                    "process: the tiers and the default come from its bands; leave tiers and default out");
+            return new PeriodRequest(name, List.of(), null, replaces(body), text(body, "process", "process"));
+        }
         JsonNode list = body.path("tiers");
         if (!list.isArray() || list.isEmpty())
             throw new IllegalArgumentException("tiers: a list of at least one {name, process} is expected");
@@ -51,8 +60,11 @@ public record PeriodRequest(String name, List<TierRequest> tiers, String default
         String defaultTier = name(body, "default");
         if (names.contains(defaultTier))
             throw new IllegalArgumentException("default: " + defaultTier + " is also a tier; the default is the tier of none");
-        String replaces = body.hasNonNull("replaces") ? name(body, "replaces") : null;
-        return new PeriodRequest(name, tiers, defaultTier, replaces);
+        return new PeriodRequest(name, tiers, defaultTier, replaces(body), null);
+    }
+
+    private static String replaces(JsonNode body) {
+        return body.hasNonNull("replaces") ? name(body, "replaces") : null;
     }
 
     private static void unknownKeys(JsonNode node, Set<String> known, String prefix) {
@@ -70,7 +82,7 @@ public record PeriodRequest(String name, List<TierRequest> tiers, String default
     private static String name(JsonNode node, String key, String field) {
         String value = text(node, key, field);
         if (!CloseSnapshot.NAME.matcher(value).matches())
-            throw new IllegalArgumentException(field + ": lower-case letters, digits, - and _ (at most 63)");
+            throw new IllegalArgumentException(field + ": " + BandTable.NAME_RULE);
         return value;
     }
 

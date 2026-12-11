@@ -39,9 +39,13 @@ export function explanationOf(answer) {
   return { status: 'unavailable' };
 }
 
-/** The action is offered when the hub has a model to ask (`me`) and the decision is a metric's: its evidence says so. */
+/**
+ * The action is offered when the hub has a model to ask (`me`) and says the decision is explainable (#2327): the
+ * detail's `explainable` flag is the hub's one rule — an entry's condition, a descent's band — which this never
+ * guesses from the evidence. A hub older than the flag sends none: not explainable.
+ */
 export function offersExplanation(d, explains) {
-  return explains === true && isObject(d) && isObject(d.evidence) && isObject(d.evidence.metric);
+  return explains === true && d?.explainable === true;
 }
 
 /** An explanation's state lands only in the opening that asked for it — the same rule as `settle`, by its token. */
@@ -61,6 +65,8 @@ export function decisionSections(d) {
   const reading = d && isObject(d.reading) && Array.isArray(d.reading.conditions) ? d.reading : null;
   const workflow = typeof ev.state === 'string' && ev.state !== '';
   return [
+    // #2301: a band table's decision — the band reached, where it came from, each line's proof
+    ['Palier', () => isObject(d.band) && band(d.band)],
     // #2274: a missed delivery — what was expected, by when, the last file read, the run that looked
     ['Attendu', () => expected(ev.expects)],
     ['Échéance', () => isObject(ev.expects) && line(when(ev.occurrence, ev.expects.zone))],
@@ -75,10 +81,12 @@ export function decisionSections(d) {
     ['Champs', () => workflow && fields(ev.fields)],
     // #2284: the sources feeding its table, as they stood when it was decided — never their state now
     ['Sources', () => workflow && sources(ev.source_health)],
-    ['Pourquoi', () => reading && [...why(reading.conditions, ev.margin), ...cited(reading.cited)]],
+    ['Pourquoi', () => reading && because(reading, ev.margin)],
     ['Résultat', () => result(ev.metric)],
     // #2288: a row of an Entity joining a metric — the result it read, each value with its unit and definition
     ['Métriques jointes', () => joined(ev.metrics)],
+    // #2300: the figures composed on the Entity's own columns — each value with its unit and its formula
+    ['Chiffres composés', () => composed(ev.formulas)],
     ['Groupe', () => group(ev.subject, ev.metric)],
     ['Depuis', () => since(ev.entered_since)],
     // any: one condition that stops holding is enough
@@ -98,24 +106,101 @@ function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-function why(conditions, margin) {
+const MEMBERS = { INSIDE: 'dedans', OUTSIDE: 'dehors' };
+
+// the shape lm's bandLines reads: a name and a from, a move of rise or descent, lines a list — else no section
+function band(b) {
+  if (!filled(b.name) || !filled(b.from) || (b.move !== 'rise' && b.move !== 'descent') || !lineList(b.lines)) {
+    return undefined;
+  }
+  const lines = [`${b.name} — ${b.move === 'descent' ? 'descend' : 'monte'} depuis ${b.from}`, ...bandLines(b.lines)];
+  if (b.move === 'descent' && lineList(b.left)) lines.push(`A quitté ${b.from}`, ...bandLines(b.left));
+  // a list in the table's order: each band and its state
+  if (Array.isArray(b.membership) && b.membership.length) {
+    lines.push(b.membership.map((m) => `${m.band} : ${MEMBERS[m.state] ?? '?'}`).join(' · '));
+  }
+  return lines;
+}
+
+function filled(v) {
+  return typeof v === 'string' && v !== '';
+}
+
+function lineList(lines) {
+  return Array.isArray(lines) && lines.every((l) => isObject(l) && filled(l.line));
+}
+
+function bandLines(lines) {
+  return lines.map((l) => {
+    const verdict = l.holds === true ? 'vérifiée' : l.holds === false ? 'non vérifiée' : 'inconnue';
+    const seen = lineValues(l.values);
+    return `${l.line} : ${verdict}${seen.length ? ` (${seen.join(', ')})` : ''}`;
+  });
+}
+
+// a line's values, a list in its order — its column, then its {column} operand: jsonb would re-sort an object's keys
+function lineValues(values) {
+  if (!Array.isArray(values) || !values.every((x) => isObject(x) && filled(x.column))) return [];
+  return values.map((x) => `${x.column} ${cell(x.value)}`);
+}
+
+// the conditions, then the cited values: one set of the parts said for them all (#2362)
+function because(reading, margin) {
+  const said = new Set();
+  return [...why(reading.conditions, margin, said), ...cited(reading.cited, said)];
+}
+
+function why(conditions, margin, said) {
   return conditions.flatMap((c) => {
     let line = `${c.column} ${WORDS[c.operator] ?? c.operator} ${operand(c.operand)} : ${observed(c.value, c.unit)}`;
     if (isObject(margin) && margin.column === c.column && Number.isFinite(margin.distance_inside)) {
       const side = String(margin.operator).startsWith('<') ? 'en dessous du seuil' : 'au-dessus du seuil';
       line += `, ${amount(margin.distance_inside, c.unit)} ${side}`;
     }
-    return c.definition ? [line, c.definition] : [line];
+    const definition = unsaid(c, said);
+    return definition ? [line, definition] : [line];
   });
 }
 
 // #2305: what the message and emit.fields show, each with its value and its definition — a field the message does
 // not name is seen nowhere else
-function cited(values) {
-  return (Array.isArray(values) ? values : []).filter(isObject).flatMap((v) => {
-    const line = `${v.column} : ${observed(v.value, v.unit)}`;
-    return typeof v.definition === 'string' && v.definition.trim() !== '' ? [line, v.definition] : [line];
-  });
+function cited(values, said) {
+  return (Array.isArray(values) ? values : []).filter(isObject)
+    .flatMap((v) => valueLines({ ...v, definition: unsaid(v, said) }));
+}
+
+/**
+ * #2362: what a value's definition adds to the values above it. The hub hands an unfolded definition's parts beside
+ * it, in its order — its own expression, each measure it reads as `name = …`, `over: …` — and a part is said once, by
+ * the first value that reads it; the value's own expression is the part another value writes `<column> = <it>`. Each
+ * part is compared whole, never cut. Without parts — a decision stored before them, a definition not unfolded — the
+ * whole definition, as before. `own`: the key of the value's own expression (#2369).
+ */
+function unsaid(v, said, own = (part) => `${v.column} = ${part}`) {
+  if (!parted(v)) return v.definition;
+  return v.parts.filter((part, i) => {
+    const key = i === 0 ? own(part) : part;
+    if (said.has(key)) return false;
+    said.add(key);
+    return true;
+  }).join('; ');
+}
+
+function parted(v) {
+  return Array.isArray(v.parts) && v.parts.length > 0 && v.parts.every(filled);
+}
+
+/**
+ * #2369: a joined value's definition as « Pourquoi » says one, within its metric. Its own expression is the part
+ * another value of the metric writes `<measure> = <it>`: the Entity's column is only the Entity's name for it. When
+ * that was said above and the Entity calls it by another name, the measure's name stands for it.
+ */
+function joinedDefinition(v, said) {
+  const measure = filled(v.measure) ? v.measure : v.column;
+  const own = (part) => `${measure} = ${part}`;
+  const ownSaid = parted(v) && said.has(own(v.parts[0]));
+  const definition = unsaid(v, said, own);
+  return ownSaid && measure !== v.column ? [measure, definition].filter(filled).join('; ') : definition;
 }
 
 function end(c) {
@@ -147,7 +232,11 @@ function result(metric) {
   const lines = [`${metric.title || metric.name} · n° ${metric.generation}`];
   // the result's date, as lm prints it — never an age that drifts while the decision waits
   const asOf = when(metric.as_of);
-  return asOf ? [...lines, `données du ${asOf}`] : lines;
+  if (asOf) lines.push(`données du ${asOf}`);
+  // #2330: the coverage a cited duration counts its open lines to, as lm says it; an instant written as text only
+  const coverage = typeof metric.coverage_as_of === 'string' ? when(metric.coverage_as_of) : null;
+  if (coverage) lines.push(`couverture du ${coverage}`);
+  return lines;
 }
 
 function joined(metrics) {
@@ -156,12 +245,27 @@ function joined(metrics) {
     const head = result(m);
     // the row read no result of it: said, never hidden
     if (!head) return typeof m.name === 'string' && m.name ? [`${m.title || m.name} · aucun résultat lu`] : [];
-    const values = (Array.isArray(m.values) ? m.values : []).filter(isObject).flatMap((v) => {
-      const line = `${v.column} : ${observed(v.value, v.unit)}`;
-      return v.definition ? [line, v.definition] : [line];
-    });
+    // #2369: each part once per metric — two metrics may write the same text over other rows
+    const said = new Set();
+    const values = (Array.isArray(m.values) ? m.values : []).filter(isObject)
+      .flatMap((v) => valueLines({ ...v, definition: joinedDefinition(v, said) }));
     return [...head, ...values];
   });
+}
+
+// #2369: each part once across the formulas; a formula's own expression is the part another writes `<column> ← <it>`
+function composed(formulas) {
+  if (!Array.isArray(formulas)) return null;
+  const said = new Set();
+  return formulas.filter(isObject)
+    .flatMap((v) => valueLines({ ...v, definition: unsaid(v, said, (part) => `${v.column} ← ${part}`) }));
+}
+
+// One value a decision read, a field's, a joined measure's or a composed figure's: its value with its unit, then its
+// definition when that is text with something in it.
+function valueLines(v) {
+  const line = `${v.column} : ${observed(v.value, v.unit)}`;
+  return typeof v.definition === 'string' && v.definition.trim() !== '' ? [line, v.definition] : [line];
 }
 
 // The group, its keys in the metric's by order (#2225): the stored subject is jsonb, whose keys come sorted by length.
@@ -183,9 +287,19 @@ export function groupOrder(keys, by) {
   return [...new Set([...by, ...keys])].filter((k) => held.has(k));
 }
 
-// The condition was not met there: the group may have been absent, never said to be "outside".
+// The condition was not met there: the group may have been absent, never said to be "outside". A decision entered at
+// the first result of a new period (roll: rearm, #2304) says the period instead: each entry that rolled, from its new
+// start, in the array's order; an entry without a name or a date drops the section.
 function since(enteredSince) {
-  if (!isObject(enteredSince) || !Number.isFinite(enteredSince.last_outside_generation)) return null;
+  if (!isObject(enteredSince)) return null;
+  if ('period_started' in enteredSince) {
+    const started = enteredSince.period_started;
+    const read = (s) => isObject(s) && typeof s.entry === 'string' && s.entry !== '' && typeof s.start === 'string'
+      && /^\d{4}-\d{2}-\d{2}$/.test(s.start);
+    if (!Array.isArray(started) || !started.length || !started.every(read)) return null;
+    return [`nouvelle période : ${started.map((s) => `${s.entry} depuis le ${s.start}`).join(', ')}`];
+  }
+  if (!Number.isFinite(enteredSince.last_outside_generation)) return null;
   return [`condition non remplie au résultat ${enteredSince.last_outside_generation}`];
 }
 

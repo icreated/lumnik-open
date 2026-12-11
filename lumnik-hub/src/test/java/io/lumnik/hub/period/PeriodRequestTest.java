@@ -60,6 +60,57 @@ class PeriodRequestTest {
         assertThatThrownBy(() -> PeriodRequest.parse(null)).isInstanceOf(IllegalArgumentException.class);
     }
 
+    /** #2301: a band table's Process in place of the tiers and the default — its bands are the tiers. */
+    @Test
+    void processInPlaceOfTiers() throws Exception {
+        PeriodRequest r = PeriodRequest.parse(body("{'name':'q3','process':'bonus-commercial-a'}"));
+        assertThat(r.name()).isEqualTo("q3");
+        assertThat(r.process()).isEqualTo("bonus-commercial-a");
+        assertThat(r.tiers()).isEmpty();
+        assertThat(r.defaultTier()).isNull();
+        assertThat(r.replaces()).isNull();
+        assertThat(PeriodRequest.parse(body("{'name':'q3','process':'p','replaces':'q2'}")).replaces()).isEqualTo("q2");
+        assertThat(PeriodRequest.parse(body("{'name':'q3','tiers':[{'name':'gold','process':'g'}],'default':'std'}"))
+            .process()).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{'name':'q3','process':'p','tiers':[{'name':'gold','process':'g'}]}",
+        "{'name':'q3','process':'p','default':'std'}",
+        "{'name':'q3','process':'p','tiers':[{'name':'gold','process':'g'}],'default':'std'}"})
+    void processWithTiersOrDefault(String json) {
+        assertThatThrownBy(() -> PeriodRequest.parse(body(json))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("process: the tiers and the default come from its bands; leave tiers and default out");
+    }
+
+    @Test
+    void neitherTiersNorProcess() {
+        assertThatThrownBy(() -> PeriodRequest.parse(body("{'name':'q3','default':'std'}")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("tiers: a list of at least one {name, process} is expected");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"{'name':'q3','process':''}", "{'name':'q3','process':'   '}",
+        "{'name':'q3','process':null}"})
+    void processBlankIsRequired(String json) {
+        assertThatThrownBy(() -> PeriodRequest.parse(body(json))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("process is required");
+    }
+
+    @Test
+    void processNotAString() {
+        assertThatThrownBy(() -> PeriodRequest.parse(body("{'name':'q3','process':5}")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("process must be a string");
+    }
+
+    /** A padded name is read as written, as a tier's process is: never trimmed into another Process's name. */
+    @Test
+    void processPaddedIsKeptAsWritten() throws Exception {
+        assertThat(PeriodRequest.parse(body("{'name':'q3','process':' x '}")).process()).isEqualTo(" x ");
+    }
+
     @Test
     void tiersKeepTheirPriorityOrder() throws Exception {
         PeriodRequest r = PeriodRequest.parse(body("{'name':'q3','tiers':[{'name':'silver','process':'s'},"

@@ -2,9 +2,14 @@ package io.lumnik.hub.metric;
 
 import io.lumnik.hub.metric.MetricManifest.Grain;
 
+import java.time.Month;
+import java.time.format.TextStyle;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.SequencedMap;
 import java.util.stream.Stream;
 
@@ -19,14 +24,71 @@ public record OverTime(SequencedMap<String, Entry> entries) {
     public static final OverTime NONE = new OverTime(new LinkedHashMap<>());
 
     /**
-     * One entry: its {@code name} (the prefix of its columns), the measure it reads ({@code of}), the {@code period}
-     * the series is cut in (the grain grammar), its {@code horizon}, the number of complete periods it covers, and its
-     * {@code preset} (#2249), null when it has none.
+     * The months of each year an entry reads (#2333), {@code from} to {@code to}, both included; {@code from > to}
+     * wraps the year (November to February). Never the twelve months: that is no season. A day is in season by its
+     * month, a week by the month of its Thursday, a month by itself; a year never is.
      */
-    public record Entry(String name, String of, Grain period, int horizon, SeriesPreset preset) {
+    public record Season(int from, int to) {
+
+        /** The days a week's Monday is moved by to reach its Thursday, the day that places it in a month. */
+        static final int WEEK_TO_THURSDAY = 3;
+
+        /** The one rule a season holds, whoever builds it; the parser prefixes its path to the message. */
+        public Season {
+            if (from < 1 || from > 12 || to < 1 || to > 12)
+                throw new IllegalArgumentException("must run between two months, each from 1 to 12");
+            if (Math.floorMod(to - from, 12) == 11)
+                throw new IllegalArgumentException("covers the twelve months: that is no season, declare none");
+        }
+
+        /** Its months in season order, {@code from} first. */
+        public List<Integer> months() {
+            List<Integer> months = new ArrayList<>();
+            for (int m = from; ; m = m % 12 + 1) {
+                months.add(m);
+                if (m == to) return List.copyOf(months);
+            }
+        }
+
+        /** {@code March to August}, or {@code July} for one month. */
+        public String describe() {
+            return from == to ? name(from) : name(from) + " to " + name(to);
+        }
+
+        /**
+         * How a period of {@code unit} is placed in a month, in words: said for a week only, the one it is not plain
+         * for; {@link #WEEK_TO_THURSDAY} is the same rule in days.
+         */
+        public static String placement(String unit) {
+            return "week".equals(unit) ? " (a week in the month of its Thursday)" : "";
+        }
+
+        /** As a citation carries it, in order: the citation is stored and compared. */
+        public Map<String, Object> cited() {
+            Map<String, Object> cited = new LinkedHashMap<>();
+            cited.put("from", from);
+            cited.put("to", to);
+            return cited;
+        }
+
+        private static String name(int month) {
+            return Month.of(month).getDisplayName(TextStyle.FULL, Locale.ENGLISH);
+        }
+    }
+
+    /**
+     * One entry: its {@code name} (the prefix of its columns), the measure it reads ({@code of}), the {@code period}
+     * the series is cut in (the grain grammar), its {@code horizon}, the number of complete periods it covers (in
+     * season, with a season), its {@code preset} (#2249) and its {@code season} (#2333), each null when it has none.
+     */
+    public record Entry(String name, String of, Grain period, int horizon, SeriesPreset preset, Season season) {
 
         public Entry(String name, String of, Grain period, int horizon) {
-            this(name, of, period, horizon, null);
+            this(name, of, period, horizon, null, null);
+        }
+
+        public Entry(String name, String of, Grain period, int horizon, SeriesPreset preset) {
+            this(name, of, period, horizon, preset, null);
         }
 
         public Entry {
@@ -41,6 +103,8 @@ public record OverTime(SequencedMap<String, Entry> entries) {
                 throw new IllegalArgumentException(path + ".horizon: preset " + preset.name() + " classes a series of "
                     + "at least " + preset.minimumPeriods() + " periods; a horizon of " + horizon
                     + " never gives a class");
+            if (season != null && "year".equals(period.unit()))
+                throw new IllegalArgumentException(path + ".season: a year is never inside a season");
         }
 
         /** The statistics it publishes: the socle's, then those its preset needs. */

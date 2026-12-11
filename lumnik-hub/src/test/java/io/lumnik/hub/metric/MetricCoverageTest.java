@@ -34,6 +34,24 @@ class MetricCoverageTest {
     }
 
     @Test
+    void rebuildAtTakesAQuarter() {
+        List<Grain> quarter = List.of(new Grain("quarter", "ordered_on"));
+        // November is in Q4: it completes on 1 January, 00:00 in Paris (UTC+1)
+        assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-11-25T10:00:00Z"), quarter, PARIS))
+            .isEqualTo(Instant.parse("2026-12-31T23:00:00Z"));
+        // 30 September 22:30 UTC is 1 October in Paris: Q4 already
+        assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-09-30T22:30:00Z"), quarter, PARIS))
+            .isEqualTo(Instant.parse("2026-12-31T23:00:00Z"));
+        // the first quarter completes on 1 April, at UTC+2 (summer time since 03-29)
+        assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-02-10T10:00:00Z"), quarter, PARIS))
+            .isEqualTo(Instant.parse("2026-03-31T22:00:00Z"));
+        assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-05-10T10:00:00Z"), quarter, PARIS))
+            .isEqualTo(Instant.parse("2026-06-30T22:00:00Z"));
+        assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-08-10T10:00:00Z"), quarter, PARIS))
+            .isEqualTo(Instant.parse("2026-09-30T22:00:00Z"));
+    }
+
+    @Test
     void theCoveragesPeriodIsTakenInTheZone() {
         // Sunday 22:30 UTC is Sunday 23:30 in Paris: the week of 11-16, complete on Monday 11-23
         assertThat(MetricCoverage.rebuildAt(Instant.parse("2026-11-22T22:30:00Z"), WEEK, PARIS))

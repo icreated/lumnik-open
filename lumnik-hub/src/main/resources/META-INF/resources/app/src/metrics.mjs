@@ -108,9 +108,11 @@ export function groupLine(row, columns, definition, omit = [], first = null) {
   const across = new Set(((definition && definition.across) || []).flatMap((a) => (a.columns || []).map((c) => c.column)));
   const series = ((definition && definition.overTime) || []).flatMap((e) => e.columns || []);
   const overTime = new Set(series.map((c) => c.column));
+  // a periods column, of any role, is never a key (#2304): its sides and formulas are values the app does not line up here
+  const periods = new Set(((definition && definition.periods) || []).flatMap((e) => (e.columns || []).map((c) => c.column)));
   const measured = new Set(measures.map((m) => m.column));
   const keys = columns.filter((c) => c !== '_disputed' && !measured.has(c) && !across.has(c) && !overTime.has(c)
-    && !omit.includes(c)).map((c) => cell(row[c]));
+    && !periods.has(c) && !omit.includes(c)).map((c) => cell(row[c]));
   // a class reads with its numbers (#2249): the letter, then the statistics; an empty class says so, and why, with
   // the columns its preset marks as explaining it — this reader never knows which they are
   const shown = [...measures];
@@ -147,19 +149,43 @@ const PERIODS = {
   year: ['l\u2019année complète', 'années complètes'],
 };
 
+// A season's months in French (#2333): « de mars à août », « d’avril », one month alone
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre',
+  'novembre', 'décembre'];
+
+function seasonWords(season) {
+  if (!season) return '';
+  const from = MONTHS[season.from - 1];
+  const of = /^[aeiouéâ]/.test(from) ? `d\u2019${from}` : `de ${from}`;
+  return season.from === season.to ? ` ${of}` : ` ${of} à ${MONTHS[season.to - 1]}`;
+}
+
 /**
- * Each over_time entry's window, one sentence each (#2248): how many complete periods before the
- * sources' coverage, the coverage read as a day in the entity's zone; none yet when there is none.
+ * Each over_time entry's window, one sentence each (#2248), then each periods entry's (#2304, from the first row): how many complete periods before the
+ * sources' coverage, the coverage read as a day in the entity's zone; none yet when there is none; a periods entry covered with no row, no group to read.
  */
-export function windowSentence(definition, coverageAsOf) {
-  return ((definition && definition.overTime) || []).map((e) => {
+export function windowSentence(definition, coverageAsOf, firstRow) {
+  const series = ((definition && definition.overTime) || []).map((e) => {
     const period = e.period || {};
     const [one, many] = PERIODS[period.unit] || [period.unit, period.unit];
-    const window = e.horizon === 1 ? one : `${e.horizon} ${many}`;
+    const window = (e.horizon === 1 ? one : `${e.horizon} ${many}`) + seasonWords(e.season);
     if (!coverageAsOf) return `${e.entry} : ${window} avant la couverture, aucune encore`;
     const day = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeZone: period.zone || 'UTC' })
       .format(new Date(coverageAsOf));
     return `${e.entry} : ${window} avant la couverture du ${day}`;
+  });
+  return [...series, ...periodsSentences(definition, coverageAsOf, firstRow)];
+}
+
+// each periods entry's two windows, read from the result's first row, bounds as [start, end) (#2304); covered with no
+// row, the windows exist but no group holds them
+function periodsSentences(definition, coverageAsOf, row) {
+  return ((definition && definition.periods) || []).map((e) => {
+    if (coverageAsOf && !row) return `${e.entry} : aucun groupe à lire`;
+    const at = (s) => row && row[`${e.entry}_${s}`];
+    const [cs, ce, ps, pe, n] = ['current_start', 'current_end', 'previous_start', 'previous_end', 'days'].map(at);
+    if ([cs, ce, ps, pe, n].some((v) => v === undefined || v === null || v === '')) return `${e.entry} : aucune fenêtre encore`;
+    return `${e.entry} : en cours [${cs}, ${ce}), précédente [${ps}, ${pe}), ${Number(n) === 1 ? '1 jour complet' : `${n} jours complets`}`;
   });
 }
 

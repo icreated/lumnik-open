@@ -68,6 +68,84 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### Some metrics compute right once applied again { #some-metrics-compute-right-once-applied-again }
+
+**Who is concerned:** a metric whose formula uses `least` or `greatest`, and an `over_time` metric whose
+`_disputed` column you read.
+
+- `least(x, 0)` and `greatest(x, 0)` are now empty when `x` is. Before, `greatest(x, 0)` wrote `0` for an unknown
+  `x`.
+- `_disputed` now counts a row whose period date two sources dispute.
+
+A metric's query is built when it is applied, and an upgrade does not build it again: until you apply the metric
+again, it computes as before.
+
+**The gesture:** after the upgrade, apply each of these metrics again, `lm metric apply -f <file>`, or the Entity it
+reads, which builds its metrics again.
+
+### An open decision is kept until it is acked { #an-open-decision-is-kept-until-it-is-acked }
+
+**Who is concerned:** every hub with Processes or Workflows that raise decisions.
+
+An open decision is no longer deleted after the retention period: it waits for its ack. An acked decision is deleted
+`lumnik.events.retention-days` after its ack ([The decision inbox](../apps/inbox.md)). A decision stays visible in
+the scopes it was born in: changing a Process's scope, or a connector's tags, no longer moves it.
+
+The first start builds an index on the event table, and writes to it wait meanwhile: on a large hub, plan a longer
+first start.
+
+**The gesture:** ack the decisions that are done, `lm inbox ack`. Their message and evidence stay until then: read
+[GDPR](../security/gdpr.md) if they name people.
+
+### With several hub replicas, stop them, then start the new one { #with-several-hub-replicas-stop-then-start }
+
+**Who is concerned:** a hub run with more than one replica (Helm `hub.replicas` above 1).
+
+While an old replica runs beside a new one:
+
+- the decisions the old one raises are refused by the new database: they are retried, and it logs errors;
+- a connector endpoint created on the old one is not counted in « data as of » until a new replica's run writes its
+  table.
+
+**The gesture:** scale to zero, upgrade, then scale back, rather than a rolling update. Create no connector endpoint
+during the upgrade.
+
+### « data as of » counts each source, endpoint by endpoint { #data-as-of-counts-each-source }
+
+**Who is concerned:** every view, metric and decision that shows « data as of »
+([What it tells you](../apps/metrics.md#what-data-as-of-tells-you)).
+
+« data as of » is now what the oldest source attests, never when a run ended. Some dates read earlier after the
+upgrade, or are absent:
+
+- a day without the expected file no longer moves the date;
+- a table written by a disabled endpoint keeps the date that endpoint's runs last attested; a table that no live
+  endpoint writes has none;
+- a csv source whose encoding the hub guesses is dated by its file, not by its run;
+- data that reads a joined metric is as old as that metric's result, and has no date while the metric has none;
+- a csv-file source whose file has not changed since before v1.17 has no date until its next file: a file already
+  read attests nothing, and runs before v1.17 recorded no coverage.
+
+Each date is true: it is what the sources attest.
+
+**The gesture:** none on the hub. Install the matching `lm`: an older one labels the new date `(last completed run)`.
+Declare `parser.encoding` on a csv source whose encoding is guessed.
+
+### An expected delivery with an empty `zone:` or `on:` is judged { #an-expected-delivery-with-an-empty-zone-or-on-is-judged }
+
+**Who is concerned:** a csv-file connector with `expects:`
+([A file that did not come](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)).
+
+A `zone:` or an `on:` written with no value used to pass the apply, and the connector's deliveries were then never
+judged, with nothing said. They now mean UTC and every day: from the first check after the upgrade, a missed deadline
+opens a decision.
+
+`expects.message` is now checked at apply: a blank one, or one naming another placeholder than `{by}`, `{zone}`,
+`{day}` or `{last_file}`, is refused.
+
+**The gesture:** read each `expects:` block. Give `zone:` and `on:` their values, or remove the keys to take the
+defaults on purpose, then `lm connector apply -f <file>`.
+
 ### A row Process decides when a row enters { #a-row-process-decides-when-a-row-enters }
 
 **Who is concerned:** every Process on `data.row.changed`.

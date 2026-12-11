@@ -14,6 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -40,11 +42,16 @@ public class EntityManifestParser {
   // would cry wolf on our own demo — the failure mode the C3 verdict named.
   private static final Set<String> ROOT_KEYS = Set.of(
       "apiVersion", "kind", "name", "label", "match", "sources", "scopes", "description", "columns",
-      "resolution", "joins", "zone", "points");
+      "resolution", "joins", "zone", "points", "formulas");
   private static final Set<String> SOURCE_KEYS = Set.of("table", "map");
   private static final Set<String> POINT_KEYS = Set.of("name", "lat", "lon");
   /** The author's call (#1974): a card line per point, so a bound on what the model reads. */
   private static final int MAX_POINTS = 8;
+  private static final Set<String> FORMULA_KEYS = Set.of("formula", "unit");
+  /** As a metric's measures (#2300): a bound on what one manifest asks the hub to expand, and its view to carry. */
+  private static final int MAX_FORMULAS = 16;
+  /** A formula's name: a letter first, so never the hub's {@code _}; its view column stays under 63 bytes. */
+  private static final Pattern FORMULA_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,62}");
   private static final Set<String> JOIN_KEYS = Set.of("table", "from", "to", "map", "metric", "on");
   // A joined column named like a lookup CTE alias would make the CREATE VIEW ambiguous: a 500, not a 400.
   private static final Set<String> LOOKUP_INTERNAL = Set.of(
@@ -96,6 +103,7 @@ public class EntityManifestParser {
     }
     List<String> unknown = new ArrayList<>(ManifestKeys.unknownKeys(root, ALLOWED_BY_PATH));
     unknown.addAll(unknownCascadeShapeKeys(root));
+    unknown.addAll(unknownFormulaKeys(root));
     return List.copyOf(unknown);
   }
 
@@ -117,6 +125,15 @@ public class EntityManifestParser {
     return unknown;
   }
 
+  /** {@code formulas.<name>.<key>} by hand: a formula is keyed by the integrator's own name, which ManifestKeys cannot walk. */
+  private static List<String> unknownFormulaKeys(JsonNode root) {
+    List<String> unknown = new ArrayList<>();
+    JsonNode formulas = root.path("formulas");
+    if (!formulas.isObject()) return unknown;
+    formulas.fields().forEachRemaining(e -> collect(e.getValue(), FORMULA_KEYS, "formulas." + e.getKey() + ".", unknown));
+    return unknown;
+  }
+
   private static void collect(JsonNode node, Set<String> allowed, String prefix, List<String> out) {
     if (!node.isObject()) return;
     node.fieldNames().forEachRemaining(f -> { if (!allowed.contains(f)) out.add(prefix + f); });
@@ -129,6 +146,7 @@ public class EntityManifestParser {
   public static String honoredSurface() {
     return "root {" + sorted(ROOT_KEYS) + "}, sources[] {" + sorted(SOURCE_KEYS) + "}, "
         + "joins[] {" + sorted(JOIN_KEYS) + "}, points[] {" + sorted(POINT_KEYS) + "}, "
+        + "formulas.<name> {" + sorted(FORMULA_KEYS) + "}, "
         + "resolution {" + sorted(RESOLUTION_KEYS) + "}, resolution.cascade[] {"
         + sorted(CASCADE_RULE_KEYS) + "}, resolution.cascade[].exact {" + sorted(EXACT_KEYS)
         + "}, resolution.cascade[].propose {" + sorted(PROPOSE_KEYS) + "}";
@@ -153,6 +171,7 @@ public class EntityManifestParser {
     if (!hasResolution) requireMatchColumns(m);
     requireSources(m);
     requireJoins(m, read.tableAt());
+    requireFormulas(m);
     requireZone(m);
     if (!hasResolution) requireSourcesMapTheMatch(m);
     requireScopes(m);
@@ -196,6 +215,96 @@ public class EntityManifestParser {
       throw new IllegalArgumentException(at + " '" + column + "' is not a canonical column of the entity");
   }
 
+  /**
+   * #2300: what the manifest alone can say of its formulas. A name is free among every column of the Entity (any
+   * case), each text parses in the metrics' formula grammar, every operand is a column the manifest names or another
+   * formula, and the formulas form no cycle; at most {@link #MAX_FORMULAS} of them. Whether an operand is a number, and
+   * what unit a result has, are the apply's to answer, against the real columns.
+   */
+  private static void requireFormulas(EntityManifest m) {
+    if (m.formulas().isEmpty()) return;
+    if (m.formulas().size() > MAX_FORMULAS)
+      throw new IllegalArgumentException("formulas: at most " + MAX_FORMULAS + " formulas, found "
+          + m.formulas().size());
+    Set<String> taken = lowerSet(m.canonicalColumns());
+    taken.addAll(lowerSet(m.metricColumns()));
+    Set<String> matchLower = lowerSet(m.match() == null ? List.of() : m.match());
+    Map<String, List<String>> operands = new LinkedHashMap<>();
+    for (Map.Entry<String, EntityManifest.Formula> e : m.formulas().entrySet()) {
+      String name = e.getKey();
+      String at = "formulas." + name;
+      requireFormulaName(name, at, taken, matchLower);
+      EntityManifest.Formula f = e.getValue();
+      if (f == null) throw new IllegalArgumentException(at + " is required to carry a formula and a unit");
+      requireFormulaText(f.formula(), at + ".formula");
+      MetricManifestParser.requireUnit(f.unit(), at);
+      operands.put(name, formulaOperands(f, at));
+    }
+    Set<String> known = new HashSet<>(m.canonicalColumns());
+    known.addAll(m.metricColumns());
+    for (Map.Entry<String, List<String>> e : operands.entrySet())
+      for (String ref : e.getValue())
+        if (!known.contains(ref) && !operands.containsKey(ref))
+          throw new IllegalArgumentException("formulas." + e.getKey() + ".formula: '" + ref
+              + "' is not a column of the entity");
+    Set<String> done = new HashSet<>();
+    for (String name : operands.keySet()) requireNoCycle(name, name, operands, new ArrayList<>(), done);
+  }
+
+  /** Each name lower-cased: what a case-insensitive comparison of names reads. */
+  private static Set<String> lowerSet(Collection<String> names) {
+    Set<String> lower = new HashSet<>();
+    for (String name : names) lower.add(name.toLowerCase(Locale.ROOT));
+    return lower;
+  }
+
+  private static void requireFormulaText(String text, String at) {
+    if (text == null) throw new IllegalArgumentException(at + " is required");
+    if (Text.blank(text)) throw new IllegalArgumentException(at + " must not be blank");
+    if (!text.equals(text.strip())) throw new IllegalArgumentException(at + " must not start or end with spaces");
+  }
+
+  private static void requireFormulaName(String name, String at, Set<String> taken, Set<String> matchLower) {
+    if (Text.blank(name)) throw new IllegalArgumentException("formulas: a formula's name must not be blank");
+    if (name.startsWith("_") || RESERVED.contains(name))
+      throw new IllegalArgumentException(at + ": a name starting with _ is the hub's");
+    if (!FORMULA_NAME.matcher(name).matches())
+      throw new IllegalArgumentException(at + ": a name is a letter, then letters, digits or _ (at most 63)");
+    String lower = name.toLowerCase(Locale.ROOT);
+    if (matchLower.contains(lower))
+      throw new IllegalArgumentException(at + ": '" + name + "' is a match column — a formula cannot define identity");
+    if (!taken.add(lower))
+      throw new IllegalArgumentException(at + ": '" + name
+          + "' collides (case-insensitively) with another column of the entity");
+  }
+
+  /** The columns a formula reads, in order, once each; a text that does not parse is refused at its path. */
+  private static List<String> formulaOperands(EntityManifest.Formula f, String at) {
+    try {
+      return f.operands();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(at + ".formula: " + e.getMessage(), e);
+    }
+  }
+
+  private static void requireNoCycle(String root, String name, Map<String, List<String>> operands, List<String> path,
+                                      Set<String> done) {
+    if (!done.add(name)) return;   // read whole already: no cycle through it
+    path.add(name);
+    for (String ref : operands.get(name)) {
+      if (!operands.containsKey(ref)) continue;
+      int seen = path.indexOf(ref);
+      if (seen >= 0) {
+        List<String> cycle = new ArrayList<>(path.subList(seen, path.size()));
+        cycle.add(ref);
+        throw new IllegalArgumentException("formulas." + root + ".formula: the formulas form a cycle: "
+            + String.join(" -> ", cycle));
+      }
+      requireNoCycle(root, ref, operands, path, done);
+    }
+    path.remove(path.size() - 1);
+  }
+
   /** The manifest, and where each of its table joins sits in {@code joins[]}: what their refusals are named by. */
   private record Read(EntityManifest manifest, List<Integer> tableAt) {}
 
@@ -207,6 +316,8 @@ public class EntityManifestParser {
    */
   private Read deserialize(String yamlText) {
     try {
+      JsonNode tree = yaml.readTree(yamlText);
+      if (tree != null) requireFormulaShapes(tree);
       EntityManifest read = yaml.readValue(yamlText, EntityManifest.class);
       if (read == null || read.joins().isEmpty())
         return new Read(read, IntStream.range(0, read == null ? 0 : read.joins().size()).boxed().toList());
@@ -230,12 +341,36 @@ public class EntityManifestParser {
       }
       return new Read(new EntityManifest(read.kind(), read.name(), read.label(), read.match(), read.sources(),
           read.scopes(), read.description(), read.columns(), read.resolution(), tables, read.zone(), read.points(),
-          metrics), tableAt);
+          metrics, read.formulas()), tableAt);
     } catch (ManifestRefusal refusal) {
       throw new IllegalArgumentException(refusal.getMessage());
     } catch (Exception e) {
       throw new IllegalArgumentException("Invalid Entity manifest: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * {@code formulas}' shape, then its keys, asked of the tree before the reader: the reader's own failure names the
+   * hub's classes and quotes the value it could not read. A formula left empty ({@code taux:}) is
+   * {@link #requireFormulas}'s to refuse. One walk: every formula's shape first, then the first key a formula does not
+   * have ({@link #unknownFormulaKeys} lists them all for the lint, never refusing).
+   */
+  private static void requireFormulaShapes(JsonNode root) {
+    JsonNode formulas = root.path("formulas");
+    if (formulas.isMissingNode() || formulas.isNull()) return;
+    if (!formulas.isObject()) throw new ManifestRefusal("formulas must map each name to { formula, unit }");
+    List<String> unknown = new ArrayList<>();
+    formulas.fields().forEachRemaining(e -> {
+      String at = "formulas." + e.getKey();
+      JsonNode f = e.getValue();
+      if (f.isNull()) return;
+      if (!f.isObject()) throw new ManifestRefusal(at + " must be { formula, unit }");
+      if (f.path("formula").isContainerNode()) throw new ManifestRefusal(at + ".formula must be a text");
+      if (f.path("unit").isContainerNode()) throw new ManifestRefusal(at + ".unit must be a single text");
+      collect(f, FORMULA_KEYS, at + ".", unknown);
+    });
+    if (!unknown.isEmpty())
+      throw new ManifestRefusal(unknown.get(0) + " is not a key of a formula (" + sorted(FORMULA_KEYS) + ")");
   }
 
   /** What only a metric join says, read from the text as the manifest is: every scalar as written. */
@@ -356,7 +491,9 @@ public class EntityManifestParser {
                                         Set<String> taken, Set<String> metrics) {
     MetricManifestParser.metricName(j.metric(), "joins[].metric");
     String at = "joins: metric '" + j.metric() + "'";
-    for (String meta : EntityManifest.MetricJoin.metadataColumns(j.metric()))
+    List<String> hidden = new ArrayList<>(EntityManifest.MetricJoin.metadataColumns(j.metric()));
+    hidden.add(EntityManifest.MetricJoin.windowsColumn(j.metric()));
+    for (String meta : hidden)
       if (taken.contains(meta.toLowerCase(Locale.ROOT)))
         throw new IllegalArgumentException(at + ": canonical column '" + meta + "' is the hub's, beside the metric's values");
     if (!metrics.add(j.metric())) throw new IllegalArgumentException(at + " is joined more than once");

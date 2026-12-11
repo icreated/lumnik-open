@@ -88,7 +88,7 @@ public class MatchIndexes {
         for (EntityManifest.Source s : m.sources()) {
             List<String> keys = new ArrayList<>();
             keys.add("tenant_id");
-            keys.addAll(EntityViewCompiler.matchKeyExpressions(m, sources, s.table()));
+            keys.addAll(EntityViewCompiler.matchKeyExpressions(m, sources, s));
             Spec spec = new Spec("connector", s.table(), keys);
             if (!specs.contains(spec) && indexes.tableExists(spec)) specs.add(spec);
         }

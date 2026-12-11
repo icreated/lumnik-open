@@ -22,6 +22,7 @@ import java.util.function.Supplier;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The numbers a phrased answer states that its rows cannot back (#912) — the one deterministic check
@@ -76,7 +77,7 @@ public final class UnsupportedNumbers {
         List<BigDecimal> backed = backedBy(rows);
         List<BigDecimal> kilometres = new ArrayList<>();
         backed.addAll(comparedIn(sql, kilometres));
-        return unbacked(answer, backed, kilometres, () -> foldedTextCells(rows));
+        return tokens(unbacked(answer, backed, kilometres, () -> foldedTextCells(rows)));
     }
 
     /**
@@ -85,9 +86,22 @@ public final class UnsupportedNumbers {
      * its words, as a text cell's does.
      */
     public static List<String> in(String answer, List<BigDecimal> backed, List<String> quotable) {
+        return tokens(unbackedAt(answer, backed, quotable));
+    }
+
+    /**
+     * #2320: the same check, each unbacked number of {@code answer} with its place in it, every occurrence in order: the
+     * inbox's explanation check then reads the words around one.
+     */
+    public static List<MatchResult> unbackedAt(String answer, List<BigDecimal> backed, List<String> quotable) {
         if (Text.blank(answer)) return List.of();
         return unbacked(answer, backed, List.of(),
             () -> quotable.stream().filter(t -> !isWholeNumber(t)).map(UnsupportedNumbers::fold).toList());
+    }
+
+    /** Each unbacked number as written, once, in order of appearance. */
+    private static List<String> tokens(List<MatchResult> unbacked) {
+        return new ArrayList<>(unbacked.stream().map(MatchResult::group).collect(Collectors.toCollection(LinkedHashSet::new)));
     }
 
     /** #2223: every reading of every standalone number of {@code text}, as an answer's are read. */
@@ -99,13 +113,16 @@ public final class UnsupportedNumbers {
         return out;
     }
 
-    /** The shared check: {@code texts} folded only if a number is not backed — the rare path. */
-    private static List<String> unbacked(String answer, List<BigDecimal> backed, List<BigDecimal> kilometres,
-                                         Supplier<List<String>> texts) {
-        String text = LIST_MARKER.matcher(answer).replaceAll(" ");
+    /**
+     * The shared check: {@code texts} folded only if a number is not backed — the rare path. A list marker is blanked
+     * with as many spaces, so each number keeps its place in {@code answer}.
+     */
+    private static List<MatchResult> unbacked(String answer, List<BigDecimal> backed, List<BigDecimal> kilometres,
+                                              Supplier<List<String>> texts) {
+        String text = LIST_MARKER.matcher(answer).replaceAll(m -> " ".repeat(m.group().length()));
         List<MatchResult> words = WORD.matcher(text).results().toList();
         List<String> cellTexts = null;
-        Set<String> out = new LinkedHashSet<>();
+        List<MatchResult> out = new ArrayList<>();
         Matcher m = NUMBER.matcher(text);
         int wordsBefore = 0;
         while (m.find()) {
@@ -115,9 +132,9 @@ public final class UnsupportedNumbers {
             if (KM_AFTER.matcher(text).region(m.end(), text.length()).lookingAt() && isBacked(m.group(), kilometres)) continue;
             if (cellTexts == null) cellTexts = texts.get();
             if (quotedFromACell(words.subList(Math.max(0, wordsBefore - 2), wordsBefore), m.group(), cellTexts)) continue;
-            out.add(m.group());
+            out.add(m.toMatchResult());
         }
-        return new ArrayList<>(out);
+        return out;
     }
 
     /**
@@ -125,6 +142,16 @@ public final class UnsupportedNumbers {
      * 1.25 (decimal comma); with a space ({@code 2 480}) it may also be two figures, each backed.
      */
     private static boolean isBacked(String token, List<BigDecimal> backed) {
+        if (backedWhole(token, backed)) return true;
+        String[] parts = SPACE.split(token);
+        return parts.length > 1 && Arrays.stream(parts).allMatch(p -> isBacked(p, backed));
+    }
+
+    /**
+     * #2320: backed as one number only — {@code 2 480} as 2480, never as 2 and 480 — when one reading of the token is,
+     * compared at the token's own precision.
+     */
+    public static boolean backedWhole(String token, List<BigDecimal> backed) {
         for (BigDecimal n : readings(SPACE.matcher(token).replaceAll(""))) {
             int scale = Math.max(n.scale(), 0);
             BigDecimal rounded = n.setScale(scale, RoundingMode.HALF_UP);
@@ -132,8 +159,7 @@ public final class UnsupportedNumbers {
                 return true;
             }
         }
-        String[] parts = SPACE.split(token);
-        return parts.length > 1 && Arrays.stream(parts).allMatch(p -> isBacked(p, backed));
+        return false;
     }
 
     /** The values a token without spaces may mean, by where its separators sit. */

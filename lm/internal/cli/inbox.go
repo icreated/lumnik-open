@@ -81,16 +81,25 @@ func newInboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if format := outputFormat(cmd); format != "table" {
-				if !explain {
-					return output.PrintObject(cmd.OutOrStdout(), format, raw) // the hub's body, its digits as written
-				}
-				explanation, err := c.InboxExplain(id, lang)
-				if err != nil {
-					if perr := output.PrintObject(cmd.OutOrStdout(), format, raw); perr != nil {
-						return perr
+			format := outputFormat(cmd)
+			if format != "table" && !explain {
+				return output.PrintObject(cmd.OutOrStdout(), format, raw) // the hub's body, its digits as written
+			}
+			var d client.InboxDetail
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return fmt.Errorf("the hub's answer for decision %d is not a decision: %w", id, err)
+			}
+			// the hub's rule, not a guess of ours: false asks no model; absent (a hub before #2327), the door decides
+			asked := d.Explainable == nil || *d.Explainable
+			if format != "table" {
+				explanation := json.RawMessage(`{"refused":"evidence"}`)
+				if asked {
+					if explanation, err = c.InboxExplain(id, lang); err != nil {
+						if perr := output.PrintObject(cmd.OutOrStdout(), format, raw); perr != nil {
+							return perr
+						}
+						return err
 					}
-					return err
 				}
 				merged, err := withExplanation(raw, explanation)
 				if err != nil {
@@ -98,12 +107,12 @@ func newInboxCmd() *cobra.Command {
 				}
 				return output.PrintObject(cmd.OutOrStdout(), format, merged)
 			}
-			var d client.InboxDetail
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return fmt.Errorf("the hub's answer for decision %d is not a decision: %w", id, err)
-			}
 			fmt.Fprint(cmd.OutOrStdout(), output.DecisionDetail(d))
 			if !explain {
+				return nil
+			}
+			if !asked {
+				fmt.Fprint(cmd.OutOrStdout(), output.DecisionNotExplainable())
 				return nil
 			}
 			// The detail is printed first: a hub with no model, or one that fails, still leaves it on screen.

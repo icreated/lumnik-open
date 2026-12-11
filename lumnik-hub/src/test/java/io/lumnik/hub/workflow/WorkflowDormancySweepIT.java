@@ -98,6 +98,25 @@ class WorkflowDormancySweepIT {
         }
     }
 
+    /** #2294: a dormancy decision is born with the scope that makes it visible, its Workflow's. */
+    @Test
+    void aDormancyDecisionIsBornInItsWorkflowsScope() throws Exception {
+        sweep.sweepNow();
+        ageAll();
+        sweep.sweepNow();
+
+        try (Connection c = adminDs.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT visible_scopes::text FROM core.event_outbox "
+                    + "WHERE tenant_id = ? AND event_type LIKE 'decision.dormant.%'")) {
+            ps.setLong(1, TENANT);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<String> scopes = new ArrayList<>();
+                while (rs.next()) scopes.add(rs.getString(1));
+                assertThat(scopes).containsExactly("{demo}", "{demo}");
+            }
+        }
+    }
+
     @Test
     void cold_start_then_dormancy_then_idempotence_then_realert() throws Exception {
         // Sweep 1 — cold start: everything is "since now", nothing can be dormant. Honest.

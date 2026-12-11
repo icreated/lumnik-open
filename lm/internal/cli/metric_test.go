@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ func TestMetricGet_printsUnitsAndDataAsOf(t *testing.T) {
 	assert.Contains(t, out, "2026-01")
 	assert.Contains(t, out, "12.5")
 	// the table comes first, then the units, then the data-as-of line
-	table, unit, asOf := strings.Index(out, "2026-02"), strings.Index(out, "  total: EUR"), strings.Index(out, "  data as of: 2026-11-22T04:00:00Z (last completed run)")
+	table, unit, asOf := strings.Index(out, "2026-02"), strings.Index(out, "  total: EUR"), strings.Index(out, "  data as of: 2026-11-22T04:00:00Z (oldest source)")
 	assert.True(t, table >= 0 && unit > table && asOf > unit, "order wrong:\n%s", out)
 	assert.Contains(t, out, "sum(amount) over the Invoice rows")
 	assert.NotContains(t, out, "  n:", "a measure without a unit has no unit line")
@@ -230,6 +231,37 @@ func TestMetricGet_structuredOutputKeepsEveryOverTimeKey(t *testing.T) {
 	}
 }
 
+// A periods entry comes back whole under -o json and yaml (#2304): its rule's parts, its formulas and each side's
+// measure, as the hub sent them.
+func TestMetricGet_structuredOutputKeepsEveryPeriodsKey(t *testing.T) {
+	periods := `[{"entry":"trimestre","on":"date_piece","period":"quarter","compare":"complete","span":4,"zone":"Europe/Paris",
+		"definition":"over date_piece, the last 4 complete quarters against the 4 complete quarters before (Europe/Paris)",
+		"formulas":[{"column":"trimestre_croissance","unit":"%","expression":"formula(trimestre_ca_current - trimestre_ca_previous)",
+		 "definition":"formula(trimestre_ca_current - trimestre_ca_previous), by famille","reads":["trimestre_ca_current","trimestre_ca_previous"]}],
+		"columns":[{"column":"trimestre_ca_current","unit":"EUR","role":"current","of":"ca","meaning":"ca over the current window"},
+		 {"column":"trimestre_croissance","unit":"%","role":"formula","meaning":"the entry's formula"},
+		 {"column":"trimestre_current_start","role":"bound","meaning":"the first day of the current window"}]}]`
+	srv := metricHub(t, 200, `{"name":"r","title":"R","definition":{"measures":[],"periods":`+periods+`},
+		"columns":[],"rows":[],"truncated":false,"definitionVersion":1}`, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "r", "-o", "json")
+	require.NoError(t, err)
+	var got struct {
+		Definition struct {
+			Periods json.RawMessage `json:"periods"`
+		} `json:"definition"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.JSONEq(t, periods, string(got.Definition.Periods))
+
+	out, _, err = runLm(t, srv, "metric", "get", "r", "-o", "yaml")
+	require.NoError(t, err)
+	// "on" is quoted: YAML 1.1 reads a bare on as a boolean
+	for _, key := range []string{`"on": date_piece`, "period: quarter", "compare: complete", "span: 4", "zone: Europe/Paris",
+		"expression: formula(", "reads:", "of: ca"} {
+		assert.Contains(t, out, key, "-o yaml lost %q:\n%s", key, out)
+	}
+}
+
 func TestMetricGet_overTimeTextNeverForgesLines(t *testing.T) {
 	body := `{"name":"r","title":"R","definition":{"measures":[],"overTime":[{"entry":"e\nFORGED entry","definition":"d\n  forged",
 		"columns":[{"column":"c\nFORGED col","unit":"%\rX"}]}]},"columns":[],"rows":[],"truncated":false,"definitionVersion":1,
@@ -241,6 +273,97 @@ func TestMetricGet_overTimeTextNeverForgesLines(t *testing.T) {
 		assert.False(t, strings.HasPrefix(l, "FORGED") || strings.HasPrefix(l, "  forged"), "forged line %q in:\n%s", l, out)
 	}
 	assert.NotContains(t, out, "\r")
+}
+
+func periodsBody(rows string) string {
+	return `{"name":"rev","title":"R","definition":{"measures":[],"periods":[{"entry":"trimestre","on":"ordered_on","period":"quarter","compare":"to_date","span":1,"zone":"Europe/Paris",
+		"definition":"quarter to date against the previous quarter to the same day (Europe/Paris)","formulas":[],"columns":[]}]},
+		"columns":["article","trimestre_current_start"],"rows":` + rows + `,"truncated":false,"definitionVersion":1}`
+}
+
+func TestMetricGet_periodsPrintsItsWindows(t *testing.T) {
+	srv := metricHub(t, 200, periodsBody(`[{"article":"A","trimestre_current_start":"2026-10-01","trimestre_current_end":"2026-12-08",
+		"trimestre_previous_start":"2026-07-01","trimestre_previous_end":"2026-09-08","trimestre_days":68},{"article":"B","trimestre_days":9}]`), nil)
+	out, _, err := runLm(t, srv, "metric", "get", "rev")
+	require.NoError(t, err)
+	rule := strings.Index(out, "  trimestre = quarter to date against the previous quarter to the same day (Europe/Paris)\n")
+	window := strings.Index(out, "  trimestre: current [2026-10-01, 2026-12-08), previous [2026-07-01, 2026-09-08), 68 complete days\n")
+	assert.True(t, rule >= 0 && window > rule, "order wrong:\n%s", out)
+}
+
+func TestMetricGet_periodsPrintsItsUnits(t *testing.T) {
+	body := `{"name":"rev","title":"R","definition":{"measures":[{"column":"ca","unit":"EUR","definition":"sum(montant)"}],
+		"periods":[{"entry":"trimestre","definition":"d","columns":[
+		 {"column":"trimestre_ca_current","unit":"EUR","role":"current","meaning":"m"},
+		 {"column":"trimestre_ca_previous","unit":"EUR","role":"previous","meaning":"m"},
+		 {"column":"trimestre_croissance_ca","unit":"%","role":"formula","meaning":"m"},
+		 {"column":"trimestre_days","unit":"days","role":"days","meaning":"m"}]}]},
+		"columns":[],"rows":[],"truncated":false,"definitionVersion":1}`
+	srv := metricHub(t, 200, body, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "rev")
+	require.NoError(t, err)
+	assert.Contains(t, out, "  ca: EUR\n  trimestre_ca_current: EUR\n  trimestre_ca_previous: EUR\n  trimestre_croissance_ca: %\n  trimestre_days: days\n  ca = sum(montant)\n")
+}
+
+func TestMetricGet_periodsOneCompleteDay(t *testing.T) {
+	srv := metricHub(t, 200, periodsBody(`[{"trimestre_current_start":"2026-12-07","trimestre_current_end":"2026-12-08",
+		"trimestre_previous_start":"2026-09-07","trimestre_previous_end":"2026-09-08","trimestre_days":1}]`), nil)
+	out, _, err := runLm(t, srv, "metric", "get", "rev")
+	require.NoError(t, err)
+	assert.Contains(t, out, ", 1 complete day\n")
+}
+
+func TestMetricGet_periodsNoWindowWithoutBounds(t *testing.T) {
+	for _, rows := range []string{`[]`, `[{"trimestre_current_start":null,"trimestre_current_end":null,"trimestre_previous_start":null,"trimestre_previous_end":null,"trimestre_days":null}]`} {
+		srv := metricHub(t, 200, periodsBody(rows), nil)
+		out, _, err := runLm(t, srv, "metric", "get", "rev")
+		require.NoError(t, err)
+		assert.Contains(t, out, "  trimestre = quarter to date")
+		assert.NotContains(t, out, "  trimestre: current")
+	}
+}
+
+func TestMetricGet_periodsTextNeverForgesLines(t *testing.T) {
+	body := `{"name":"r","title":"R","definition":{"measures":[],"periods":[{"entry":"e\nFORGED entry","definition":"d\n  forged",
+		"columns":[{"column":"c\nFORGED col","unit":"%\rX"}]}]},
+		"columns":["e\nFORGED entry_current_start"],"rows":[{"e\nFORGED entry_current_start":"a\nFORGED a","e\nFORGED entry_current_end":"b\rX",
+		"e\nFORGED entry_previous_start":"c\nFORGED c","e\nFORGED entry_previous_end":"d\nFORGED d","e\nFORGED entry_days":"3\nFORGED n"}],
+		"truncated":false,"definitionVersion":1}`
+	srv := metricHub(t, 200, body, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "r")
+	require.NoError(t, err)
+	for _, l := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(l, "FORGED") || strings.HasPrefix(l, "  forged"), "forged line %q in:\n%s", l, out)
+	}
+	assert.NotContains(t, out, "\r")
+}
+
+func TestPrintMetricDurations(t *testing.T) {
+	rule := "days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage"
+	srv := metricHub(t, 200, `{"name":"r","title":"R","definition":{"measures":[{"column":"jours","unit":"days","definition":"sum(retard)"}],
+		"durations":[{"name":"retard","from":"promis_le","to":"recu_le","open":"coverage","zone":"Europe/Paris","definition":"`+rule+`"},
+		{"name":"delai","from":"commande_le","to":"promis_le","open":"empty","zone":"Europe/Paris","definition":"days from commande_le to promis_le (Europe/Paris), an open line left empty"}]},
+		"columns":[],"rows":[],"truncated":false,"definitionVersion":1}`, nil)
+	out, _, err := runLm(t, srv, "metric", "get", "r")
+	require.NoError(t, err)
+	measure, first, second := strings.Index(out, "  jours = sum(retard)"), strings.Index(out, "  retard = "+rule), strings.Index(out, "  delai = days from commande_le")
+	assert.True(t, measure >= 0 && first > measure && second > first, "order wrong:\n%s", out)
+
+	out, _, err = runLm(t, srv, "metric", "get", "r", "-o", "json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"open": "coverage"`)
+
+	// a name or a rule carrying a line break stays on its one line
+	srv = metricHub(t, 200, `{"name":"r","title":"R","definition":{"measures":[],
+		"durations":[{"name":"retard\nFORGED name","definition":"days from a to b\r\n  forged = rule"}]},
+		"columns":[],"rows":[],"truncated":false,"definitionVersion":1}`, nil)
+	out, _, err = runLm(t, srv, "metric", "get", "r")
+	require.NoError(t, err)
+	for _, l := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(l, "FORGED") || strings.HasPrefix(l, "  forged"), "forged line %q in:\n%s", l, out)
+	}
+	assert.NotContains(t, out, "\r")
+	assert.Equal(t, 1, strings.Count(out, "  retard"), out)
 }
 
 func TestMetricGet_printsNumbersExactly(t *testing.T) {
@@ -263,7 +386,7 @@ func TestMetricGet_noRowsStillPrintsHeadersUnitsAndDataAsOf(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "MONTH  TOTAL\n")
 	assert.Contains(t, out, "  total: EUR\n")
-	assert.Contains(t, out, "  data as of: 2026-11-22T04:00:00Z (last completed run)\n")
+	assert.Contains(t, out, "  data as of: 2026-11-22T04:00:00Z (oldest source)\n")
 }
 
 func TestMetricGet_truncationTextIsPinned(t *testing.T) {
@@ -335,15 +458,15 @@ func TestMetricGet_saysAMaterialisedMetricsState(t *testing.T) {
 	}
 }
 
-// A live metric's date and a current one's are the last completed run: an unchanged run moves a current generation's
-// date (#2168). A refreshing one's is the last completed run its served result reflects (#2156, #2168).
+// A live metric's date and a current one's are what the oldest source attests (#2343). A refreshing one's is that date
+// as the result it serves holds it (#2156, #2168), which may be older than what the sources attest now.
 func TestMetricGetDataAsOfSuffixFollowsTheState(t *testing.T) {
 	cases := []struct{ name, materialization, want, notWant string }{
-		{"live", `null`, "  data as of: 2026-11-22T04:00:00Z (last completed run)\n", "reflected"},
+		{"live", `null`, "  data as of: 2026-11-22T04:00:00Z (oldest source)\n", "served"},
 		{"current", `{"state":"current","computedAt":"c"}`,
-			"  data as of: 2026-11-22T04:00:00Z (last completed run)\n", "reflected"},
+			"  data as of: 2026-11-22T04:00:00Z (oldest source)\n", "served"},
 		{"refreshing", `{"state":"refreshing","computedAt":"c","since":"s"}`,
-			"  data as of: 2026-11-22T04:00:00Z (last completed run reflected)\n", "(last completed run)"},
+			"  data as of: 2026-11-22T04:00:00Z (oldest source, as served)\n", "(oldest source)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

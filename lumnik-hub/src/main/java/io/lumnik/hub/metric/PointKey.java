@@ -14,6 +14,9 @@ import java.util.List;
  */
 public final class PointKey {
 
+    /** The family a number is read as ({@link #family}): a row carries it as a BigDecimal. */
+    public static final String NUMERIC = "numeric";
+
     private PointKey() {
     }
 
@@ -46,7 +49,7 @@ public final class PointKey {
     public static String family(String formatType) {
         if (formatType == null) return null;
         ColumnKind kind = ColumnKind.ofType(formatType);
-        if (kind.number()) return "numeric";
+        if (kind.number()) return NUMERIC;
         if (kind == ColumnKind.DATE) return "date";
         if (kind == ColumnKind.DATETIME)
             return formatType.contains("with time zone") || formatType.startsWith("timestamptz") ? "timestamptz" : "timestamp";

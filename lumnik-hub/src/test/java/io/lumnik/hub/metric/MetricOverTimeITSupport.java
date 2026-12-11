@@ -5,6 +5,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
@@ -16,11 +17,13 @@ import org.junit.jupiter.api.BeforeEach;
 import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static io.lumnik.hub.metric.MaterializeOutcome.PUBLISHED;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static java.util.stream.Collectors.joining;
@@ -58,8 +61,17 @@ abstract class MetricOverTimeITSupport {
         over_time:
           demande: { of: quantite, period: { week: ordered_on }, horizon: 4 }""";
 
+    /** The coverage the preset ITs read at: Wednesday 2026-11-25, so the last complete week starts on 2026-11-16. */
+    static final String COVERAGE = "2026-11-25T10:00:00Z";
+    /** The Wednesday of the first week of a {@code horizon: 12} window at {@link #COVERAGE}. */
+    static final LocalDate FIRST_WEDNESDAY = LocalDate.parse("2026-09-02");
+
+    private int weeklyLine;
+
     @Inject MetricViewCompiler compiler;
     @Inject MetricStore store;
+    @Inject MetricMaterializer materializer;
+    @Inject MetricRefreshStore refreshes;
     @Inject EntityViewCompiler entities;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -111,6 +123,11 @@ abstract class MetricOverTimeITSupport {
 
     /** Applied from the hub's own tenant, so shared, as {@code MetricAcrossIT} does. */
     void entity(String yaml) {
+        entity(entities, yaml);
+    }
+
+    /** {@link #entity(String)}, for an IT of its own table and entity ({@code MetricDurationsIT}). */
+    static void entity(EntityViewCompiler entities, String yaml) {
         assertThat(entities.apply(new EntityManifestParser().parse(yaml), yaml, null,
             DeploymentTenancy.HUBADMIN_TENANT)).isInstanceOf(ScopeGuardedUpsert.Applied.class);
     }
@@ -121,6 +138,37 @@ abstract class MetricOverTimeITSupport {
             + Stream.of(values).map(v -> "(" + TENANT + ", " + v + ")").collect(joining(", ")));
     }
 
+    /**
+     * {@code article}'s rows, one per week from {@link #FIRST_WEDNESDAY}, each its {@code quantite}; null: no row that
+     * week.
+     */
+    void weekly(String article, Integer... values) {
+        List<String> rows = new ArrayList<>();
+        for (int w = 0; w < values.length; w++)
+            if (values[w] != null)
+                rows.add("'W" + (++weeklyLine) + "', '" + article + "', '" + FIRST_WEDNESDAY.plusWeeks(w) + "', "
+                    + values[w]);
+        rows(rows.toArray(String[]::new));
+    }
+
+    /** {@code columns} of {@code article}'s row of the compute view, read at {@link #COVERAGE} as a build reads it. */
+    List<String> readAt(String columns, String article) {
+        return readAt(COVERAGE, columns, article);
+    }
+
+    /** {@link #readAt(String, String)} at {@code coverage}. */
+    List<String> readAt(String coverage, String columns, String article) {
+        return Jdbc.transaction(adminDs, "MetricOverTimeITSupport.readAt", (Jdbc.TxFunction<List<String>>) c -> {
+            Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
+                ps.setString(1, OverTimeSql.SETTING);
+                ps.setString(2, coverage);
+            }, rs -> rs.getString(1));
+            return Jdbc.queryOne(c, "read", "SELECT " + columns + " FROM " + MetricCompiler.computeViewName(METRIC)
+                + " WHERE article IS NOT DISTINCT FROM ?", ps -> ps.setString(1, article), MetricOverTimeITSupport::row)
+                .orElseThrow();
+        });
+    }
+
     /** A live connector registered as a writer of {@code table}, one that queries its source; its id. */
     UUID writer(String name, String table) {
         return writer(name, table, "jdbc-generic");
@@ -128,19 +176,49 @@ abstract class MetricOverTimeITSupport {
 
     /** A live connector of {@code type} registered as a writer of {@code table}; its id. */
     UUID writer(String name, String table, String type) {
+        return writer(adminDs, name, table, type);
+    }
+
+    /** {@link #writer(String, String, String)}, for an IT of its own table. */
+    static UUID writer(AgroalDataSource adminDs, String name, String table, String type) {
         UUID id = UUID.randomUUID();
-        sql("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, "
-            + "skip_policy) VALUES ('" + id + "', 1, '" + name + "', '" + type + "', '{}'::jsonb, true, ARRAY['desk'], "
-            + "'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
-        sql("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
-            + "connector_id) VALUES (1, 'w2248:" + id + "', 'connector', '" + table + "', '{}', '" + id + "')");
+        execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, "
+            + "sync_mode, skip_policy) VALUES ('" + id + "', 1, '" + name + "', '" + type + "', '{}'::jsonb, true, "
+            + "ARRAY['desk'], 'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        registers(adminDs, id, table);
         return id;
     }
 
-    UUID endpoint(UUID connector, String name) {
+    /** {@code writer} registered as a writer of {@code table} ({@code connector.<name>}) too. */
+    void registers(UUID writer, String table) {
+        registers(adminDs, writer, table);
+    }
+
+    static void registers(AgroalDataSource adminDs, UUID writer, String table) {
+        execSql(adminDs, "INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred, connector_id) VALUES (1, 'w2248:" + writer + ":" + table + "', 'connector', '" + table
+            + "', '{}', '" + writer + "')");
+    }
+
+    /**
+     * An endpoint of {@code connector} that wrote each of {@code wrote} ({@code connector.<name>}), as a run's write
+     * records it (#2350); none: it wrote nothing yet, and counts for no table.
+     */
+    UUID endpoint(UUID connector, String name, String... wrote) {
         UUID id = UUID.randomUUID();
         sql("INSERT INTO connector.connector_endpoint (id, connector_id, tenant_id, name, path, config) VALUES ('" + id
             + "', '" + connector + "', 1, '" + name + "', '/" + name + "', '{}'::jsonb)");
+        for (String table : wrote) {
+            sql("INSERT INTO connector.endpoint_table (tenant_id, endpoint_id, table_schema, table_name) VALUES (1, '"
+                + id + "', 'connector', '" + table + "')");
+        }
+        return id;
+    }
+
+    /** An endpoint from before #2350, whose tables V138 did not know: it counts for every table of its writer. */
+    UUID endpointFromBefore(UUID connector, String name) {
+        UUID id = endpoint(connector, name);
+        sql("INSERT INTO connector.endpoint_table (tenant_id, endpoint_id) VALUES (1, '" + id + "')");
         return id;
     }
 
@@ -154,6 +232,12 @@ abstract class MetricOverTimeITSupport {
 
     /** {@link #run}, started at {@code start}, ended a minute later, attesting {@code attested} (null: nothing). */
     void run(UUID connector, UUID endpoint, String status, Instant start, Instant attested) {
+        run(adminDs, connector, endpoint, status, start, attested);
+    }
+
+    /** {@link #run(UUID, UUID, String, Instant, Instant)}, for an IT of its own table. */
+    static void run(AgroalDataSource adminDs, UUID connector, UUID endpoint, String status, Instant start,
+                    Instant attested) {
         Jdbc.update(adminDs, "MetricOverTimeITSupport.run", "INSERT INTO connector.connector_run (tenant_id, "
             + "connector_id, endpoint_id, status, sync_mode, triggered_by, started_at, ended_at, source_coverage_at) "
             + "VALUES (1, ?, ?, ?, 'Incremental', 'test', ?, ?, ?)", ps -> {
@@ -166,7 +250,68 @@ abstract class MetricOverTimeITSupport {
             });
     }
 
+    /** The metric's definition version, as its manifest holds it. */
+    int version() {
+        return version(adminDs, METRIC);
+    }
+
+    /** {@code metric}'s definition version, as its manifest holds it. */
+    static int version(AgroalDataSource adminDs, String metric) {
+        return Integer.parseInt(admin(adminDs, "SELECT definition_version FROM core.metric_manifest WHERE name = '"
+            + metric + "'").getFirst().getFirst());
+    }
+
+    /** Whether the tenant owes the metric a build. */
+    boolean pending() {
+        return pending(adminDs, METRIC);
+    }
+
+    static boolean pending(AgroalDataSource adminDs, String metric) {
+        return !admin(adminDs, "SELECT 1 FROM core.metric_refresh WHERE tenant_id = " + TENANT + " AND metric = '"
+            + metric + "'").isEmpty();
+    }
+
+    /** The tenant's obligation to build the metric. */
+    Due due() {
+        return due(adminDs, METRIC);
+    }
+
+    /** The tenant's obligation to build {@code metric}. */
+    static Due due(AgroalDataSource adminDs, String metric) {
+        return Jdbc.queryOne(adminDs, "MetricOverTimeITSupport.due", "SELECT tenant_id, metric, request_seq, "
+            + "definition_version, attempts FROM core.metric_refresh WHERE tenant_id = ? AND metric = ?", ps -> {
+                ps.setLong(1, TENANT);
+                ps.setString(2, metric);
+            }, rs -> new Due(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5))).orElseThrow();
+    }
+
+    /**
+     * An obligation (unless one is pending), then the build that answers it, at the coverage the runs attest: the
+     * published generation's id.
+     */
+    long build() {
+        return build(adminDs, refreshes, materializer, METRIC);
+    }
+
+    /** {@link #build()} of {@code metric}. */
+    static long build(AgroalDataSource adminDs, MetricRefreshStore refreshes, MetricMaterializer materializer,
+                      String metric) {
+        if (!pending(adminDs, metric)) {
+            int version = version(adminDs, metric);
+            Jdbc.transaction(adminDs, "MetricOverTimeITSupport.request", c -> {
+                refreshes.request(c, TENANT, metric, version, "run", null);
+            });
+        }
+        assertThat(materializer.materialize(due(adminDs, metric))).isEqualTo(PUBLISHED);
+        return Long.parseLong(admin(adminDs, "SELECT id::text FROM core.metric_generation WHERE tenant_id = " + TENANT
+            + " AND metric = '" + metric + "' AND current").getFirst().getFirst());
+    }
+
     List<List<String>> admin(String query) {
+        return admin(adminDs, query);
+    }
+
+    static List<List<String>> admin(AgroalDataSource adminDs, String query) {
         return Jdbc.query(adminDs, "MetricOverTimeITSupport.admin", query, ps -> {}, MetricOverTimeITSupport::row);
     }
 

@@ -424,6 +424,9 @@ func deliveryNote(d types.EndpointDelivery) string {
 	if d.StreakSince != nil {
 		note += " since " + output.HumanTime(d.StreakSince)
 	}
+	if d.State == "UNCHECKED" {
+		note += " (" + output.UncheckedMeaning + ")"
+	}
 	last := "none read"
 	if d.LastFile != nil {
 		last = output.HumanTime(d.LastFile)

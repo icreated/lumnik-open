@@ -116,7 +116,7 @@ export function Metrics({ api, scope }) {
       <div class="metric-head">
         <div class="title">${data.title || data.name}</div>
         <div class="sub">${c.entry} · ${c.population} classés${asOf ? ' · ' + asOf : ''}</div>
-        ${windowSentence(data.definition, data.materialization && data.materialization.coverageAsOf)
+        ${windowSentence(data.definition, data.materialization && data.materialization.coverageAsOf, (data.rows || [])[0])
           .map((w) => html`<div class="sub">${w}</div>`)}
       </div>
       ${parts.length > 1 && parts.length <= MAX_CHIPS ? html`

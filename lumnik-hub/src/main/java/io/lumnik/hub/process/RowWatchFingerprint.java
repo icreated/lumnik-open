@@ -2,6 +2,7 @@ package io.lumnik.hub.process;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.process.watch.ConditionText;
@@ -26,8 +27,33 @@ final class RowWatchFingerprint {
     static String of(String onTable, List<ViewFilter> when, SchemaCard.Table table) {
         ObjectNode doc = JSON.createObjectNode();
         doc.put("table", onTable);
+        condition(doc, when, table);
+        return written(doc);
+    }
+
+    /**
+     * A table of bands (#2301): each band's name and its lines, the bands in declared order, then the default's name.
+     * Renaming a band or the default, or reordering the bands, changes it: the default's name is a state's, as a
+     * band's is. The descent, the messages and the fields are not in it.
+     */
+    static String of(String onTable, List<String> names, List<List<ViewFilter>> lines, String otherwise,
+                     SchemaCard.Table table) {
+        ObjectNode doc = JSON.createObjectNode();
+        doc.put("table", onTable);
+        ArrayNode bands = doc.putArray("bands");
+        for (int i = 0; i < names.size(); i++)
+            condition(bands.addObject().put("name", names.get(i)), lines.get(i), table);
+        doc.put("default", otherwise);
+        return written(doc);
+    }
+
+    /** The lines as {@link ConditionText} writes them, sorted, under {@code condition}. */
+    private static void condition(ObjectNode doc, List<ViewFilter> when, SchemaCard.Table table) {
         when.stream().map(f -> ConditionText.written(f, number(table, f.column()))).sorted()
             .forEach(doc.putArray("condition")::add);
+    }
+
+    private static String written(ObjectNode doc) {
         try {
             return JSON.writeValueAsString(doc);
         } catch (JsonProcessingException e) {

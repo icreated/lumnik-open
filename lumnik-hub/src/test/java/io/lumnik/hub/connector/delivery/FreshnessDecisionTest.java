@@ -41,6 +41,30 @@ class FreshnessDecisionTest {
             .endsWith("did not come; last file: none read");
     }
 
+    private static Expects parisSaying(String message) throws IOException {
+        Expects p = paris();
+        return new Expects(p.by(), p.zone(), p.on(), message);
+    }
+
+    /** #2361: the expectation's own sentence, over what the judgment knows, in its zone — csv.md's example, verbatim. */
+    @Test
+    void a_declared_message_is_the_sentence() throws IOException {
+        assertThat(FreshnessDecision.message(
+                parisSaying("Export des encours attendu à {by} le {day} : non reçu. Dernier fichier lu : {last_file}"),
+                opened(), Instant.parse("2026-12-02T05:58:00Z")))
+            .isEqualTo("Export des encours attendu à 07:00 le 2026-12-03 : non reçu. "
+                + "Dernier fichier lu : 2026-12-02 06:58");
+        assertThat(FreshnessDecision.message(parisSaying("{by} ({zone})"), opened(), null))
+            .isEqualTo("07:00 (Europe/Paris)");
+    }
+
+    /** « none read » is the English sentence's own words: a declared one says nothing there, as a Process's empty value. */
+    @Test
+    void a_declared_message_says_no_file_read_as_nothing() throws IOException {
+        assertThat(FreshnessDecision.message(parisSaying("Non reçu le {day} ({last_file})"), opened(), null))
+            .isEqualTo("Non reçu le 2026-12-03 ()");
+    }
+
     @Test
     void the_payload_is_bounded() throws IOException {
         JsonNode p = JSON.readTree(FreshnessDecision.payload(paris(), "erp", "default", opened(), null));

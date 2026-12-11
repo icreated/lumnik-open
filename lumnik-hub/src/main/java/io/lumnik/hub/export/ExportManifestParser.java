@@ -6,6 +6,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.export.run.ArtifactName;
 import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.process.ProcessManifestParser;
 import io.lumnik.hub.workflow.WorkflowManifestParser;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.manifest.ManifestSurface;
@@ -35,7 +36,9 @@ public class ExportManifestParser {
     static final String WORKFLOW_ENTERED = "workflow.entered";
     static final String METRIC_PUBLISHED = "metric.published";
     private static final String DOC_KEY_TOKEN = ArtifactName.DOC_KEY_TOKEN;
-    private static final Set<String> SOURCE_KEYS = Set.of("entity", "metric");
+    private static final Set<String> SOURCE_KEYS = Set.of("entity", "metric", "decisions");
+    private static final Set<String> DECISIONS_KEYS = Set.of("processes");
+    private static final String DECISIONS_SOURCE = "spec.source.decisions";
     private static final Set<String> FORMAT_KEYS = Set.of("kind", "delimiter", "encoding", "header");
     private static final Set<String> COLUMN_KEYS = Set.of("name", "as", "format");
     private static final Set<String> FILTER_KEYS = Set.of("column", "equals", "in");
@@ -70,6 +73,7 @@ public class ExportManifestParser {
         .group(METADATA, "metadata", METADATA_KEYS)
         .group("spec", "spec", SPEC_KEYS)
         .group("spec.source", "spec.source", SOURCE_KEYS)
+        .group("spec.source.decisions", "spec.source.decisions", DECISIONS_KEYS)
         .group("spec.on", "spec.on", ON_KEYS)
         .group("spec.columns[]", "columns[]", COLUMN_KEYS)
         .group("spec.filter[]", "filter[]", FILTER_KEYS)
@@ -156,12 +160,14 @@ public class ExportManifestParser {
 
         ExportManifest.Source source = readSource(spec);
         boolean metric = source instanceof ExportManifest.Source.Metric;
+        boolean decisions = source instanceof ExportManifest.Source.Decisions;
         Subscription subscription = readOn(spec, source);
         ExportManifest.On on = subscription.entry();
         boolean entry = on != null;
-        ArtifactName.Kind kind = metric ? ArtifactName.Kind.METRIC : entry ? ArtifactName.Kind.ENTRY : ArtifactName.Kind.PLAIN;
+        ArtifactName.Kind kind = metric ? ArtifactName.Kind.METRIC : entry ? ArtifactName.Kind.ENTRY
+            : decisions ? ArtifactName.Kind.DECISIONS : ArtifactName.Kind.PLAIN;
 
-        List<ExportManifest.Column> output = readColumns(spec);
+        List<ExportManifest.Column> output = decisions ? readDecisionColumns(spec) : readColumns(spec);
         if (output.isEmpty())
             throw new IllegalArgumentException("spec.columns must declare at least one column");
         // No character-class check here: EntityViewCompiler quotes every canonical column via
@@ -185,14 +191,16 @@ public class ExportManifestParser {
                     + output.get(i).header() + "'");
         }
 
+        if (decisions) refuseWithDecisions(spec, "filter", "");
         List<ExportManifest.Filter> filter = readFilter(spec, entry);
         // An entry's file is one document's rows: without this filter every document's rows would leave under its name.
         if (entry && filter.stream().noneMatch(f -> f.values().equals(List.of(DOC_KEY_TOKEN))))
             throw new IllegalArgumentException("spec.filter: an Export with spec.on must keep its document's rows only "
                 + "— declare {column: <the document's column>, equals: " + DOC_KEY_TOKEN + "}");
 
+        if (decisions) refuseWithDecisions(spec, "order", " — the order is fixed: occurred_at, then decision_id");
         List<String> order = readStringList(spec, "order", "spec.order");
-        if (order.isEmpty())
+        if (order.isEmpty() && !decisions)
             throw new IllegalArgumentException("spec.order must declare at least one column");
         Set<String> seenOrder = new HashSet<>();
         for (String col : order) {
@@ -207,6 +215,11 @@ public class ExportManifestParser {
         ExportManifest.Destination destination = parseDestination(spec.path("destination"), kind);
         if (metric) {
             ArtifactName.generationMissing(artifactName(destination)).ifPresent(problem -> {
+                throw new IllegalArgumentException("spec.destination: " + problem);
+            });
+        }
+        if (decisions) {
+            ArtifactName.timestampMissing(artifactName(destination)).ifPresent(problem -> {
                 throw new IllegalArgumentException("spec.destination: " + problem);
             });
         }
@@ -237,15 +250,68 @@ public class ExportManifestParser {
             output, filter, on, subscription.metric());
     }
 
-    /** {@code spec.source}: exactly one of {@code entity} or {@code metric} (#2242), each a non-blank name. */
+    /**
+     * {@code spec.source}: exactly one of {@code entity}, {@code metric} (#2242), each a non-blank name, or
+     * {@code decisions} (#2294), the Processes whose open decisions the Export sends.
+     */
     private static ExportManifest.Source readSource(JsonNode spec) {
         JsonNode source = spec.path("source");
-        boolean entity = source.has("entity");
-        boolean metric = source.has("metric");
-        if (entity == metric)
-            throw new IllegalArgumentException("spec.source takes exactly one of entity or metric");
-        return entity ? new ExportManifest.Source.Entity(requireText(source, "entity", "spec.source.entity"))
-            : new ExportManifest.Source.Metric(requireText(source, "metric", "spec.source.metric"));
+        long declared = SOURCE_KEYS.stream().filter(source::has).count();
+        if (declared != 1)
+            throw new IllegalArgumentException("spec.source takes exactly one of entity, metric or decisions");
+        if (source.has("entity")) return new ExportManifest.Source.Entity(requireText(source, "entity", "spec.source.entity"));
+        if (source.has("metric")) return new ExportManifest.Source.Metric(requireText(source, "metric", "spec.source.metric"));
+        return readDecisions(source.path("decisions"));
+    }
+
+    /**
+     * {@code spec.source.decisions.processes}: a non-empty list of Process names, each once, each spelled as the
+     * Process parser takes it. Whether they exist, and in the Export's scope, is the apply door's question.
+     */
+    private static ExportManifest.Source.Decisions readDecisions(JsonNode decisions) {
+        if (!decisions.isObject())
+            throw new IllegalArgumentException(DECISIONS_SOURCE + " must be a mapping {processes}");
+        String path = DECISIONS_SOURCE + ".processes";
+        List<String> processes = readStringList(decisions, "processes", path);
+        if (processes.isEmpty())
+            throw new IllegalArgumentException(path + " must list at least one process");
+        Set<String> seen = new HashSet<>();
+        for (String process : processes) {
+            if (!process.matches(ProcessManifestParser.NAME_RX))
+                throw new IllegalArgumentException(path + ": '" + process + "' is not a process name");
+            if (!seen.add(process))
+                throw new IllegalArgumentException(path + ": duplicate process '" + process + "'");
+        }
+        return new ExportManifest.Source.Decisions(processes);
+    }
+
+    /**
+     * {@code spec.columns} of an Export of decisions: absent, all of {@link DecisionColumns#ALL}; else a non-empty list
+     * of those names, in the declared order. A column is a name: no {@code as}, no {@code format}. Each once: the
+     * shared check of every source refuses a duplicate.
+     */
+    private static List<ExportManifest.Column> readDecisionColumns(JsonNode spec) {
+        JsonNode arr = spec.path("columns");
+        if (arr.isMissingNode() || arr.isNull())
+            return DecisionColumns.ALL.stream().map(c -> new ExportManifest.Column(c, c, List.of())).toList();
+        List<ExportManifest.Column> output = readColumns(spec);
+        for (int i = 0; i < output.size(); i++) {
+            for (String key : List.of("as", "format"))
+                if (arr.get(i).has(key))
+                    throw new IllegalArgumentException("spec.columns[" + i + "]." + key + ": not accepted with "
+                        + DECISIONS_SOURCE);
+            String col = output.get(i).name();
+            if (!DecisionColumns.ALL.contains(col))
+                throw new IllegalArgumentException("spec.columns: '" + col + "' is not a decisions column — one of "
+                    + String.join(", ", DecisionColumns.ALL));
+        }
+        return output;
+    }
+
+    /** A {@code spec} key an Export of decisions does not take, refused by name whatever its value. */
+    private static void refuseWithDecisions(JsonNode spec, String key, String why) {
+        if (spec.has(key))
+            throw new IllegalArgumentException("spec." + key + ": not accepted with " + DECISIONS_SOURCE + why);
     }
 
     /** {@code spec.on} as read: a Workflow entry, or the source metric's publication (#2243); both null without it. */
@@ -257,6 +323,8 @@ public class ExportManifestParser {
      * metric (#2243) — equality is checked, never implied. Whether they exist is the apply door's question.
      */
     private static Subscription readOn(JsonNode spec, ExportManifest.Source source) {
+        if (source instanceof ExportManifest.Source.Decisions)
+            refuseWithDecisions(spec, "on", " — an Export of decisions runs by hand or on spec.schedule");
         JsonNode on = spec.path("on");
         if (on.isMissingNode() || on.isNull()) return new Subscription(null, null);
         if (!on.isObject())
@@ -445,8 +513,9 @@ public class ExportManifestParser {
 
         String encoding = optionalText(format, "encoding", "spec.format.encoding");
         if (encoding == null) encoding = ExportManifest.Format.DEFAULT.encoding();
-        if (!"UTF-8".equals(encoding))
-            throw new IllegalArgumentException("spec.format.encoding must be 'UTF-8': '" + encoding + "'");
+        if (!ExportManifest.Format.UTF_8.equals(encoding) && !ExportManifest.Format.UTF_8_BOM.equals(encoding))
+            throw new IllegalArgumentException(
+                "spec.format.encoding must be 'UTF-8' or 'UTF-8-BOM': '" + encoding + "'");
 
         JsonNode headerNode = format.path("header");
         boolean header;

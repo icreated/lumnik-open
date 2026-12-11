@@ -103,6 +103,8 @@ class CsvFileConnectorValidatorTest {
         ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
         expects.put("every", "day").put("by", "07:00").put("zone", "Europe/Paris");
         expects.putArray("on").add("mon").add("fri");
+        // #2361: padded is free text, kept without its padding (ExpectsTest); every name of the judgment is known
+        expects.put("message", "  Fichier attendu à {by} ({zone}) le {day} : non reçu. Dernier : {last_file}  ");
         ValidationResult r = service.validate(doc);
         assertTrue(r.isValid(), () -> r.errors().toString());
         assertTrue(r.warnings().stream().noneMatch(w -> w.path().startsWith("spec.expects")), () -> r.warnings().toString());
@@ -112,7 +114,10 @@ class CsvFileConnectorValidatorTest {
     @CsvSource(delimiter = '|', value = {
         "by|7:00|spec.expects.by|HH:MM",
         "every|week|spec.expects.every|only 'day'",
-        "zone|Mars/Olympus|spec.expects.zone|not a time zone"})
+        "zone|Mars/Olympus|spec.expects.zone|not a time zone",
+        "message|''|spec.expects.message|message: a sentence, not blank",
+        "message|'   '|spec.expects.message|message: a sentence, not blank",
+        "message|Non reçu le {jour}|spec.expects.message|message: {jour} is not one of {by}, {zone}, {day}, {last_file}"})
     void expects_malformed_isRefusedAtItsKey(String key, String value, String path, String said) throws Exception {
         ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
         ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
@@ -121,6 +126,16 @@ class CsvFileConnectorValidatorTest {
         ValidationResult r = service.validate(doc);
         assertTrue(r.errors().stream().anyMatch(e -> e.path().equals(path) && e.message().contains(said)),
             () -> r.errors().toString());
+    }
+
+    /** #2361: {@code message:} with nothing after it is no sentence: the English one. */
+    @Test void expects_message_null_isAccepted() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ObjectNode expects = ((ObjectNode) doc.path("spec")).putObject("expects");
+        expects.put("every", "day").put("by", "07:00").putNull("message");
+        ValidationResult r = service.validate(doc);
+        assertTrue(r.isValid(), () -> r.errors().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.path().startsWith("spec.expects")), () -> r.warnings().toString());
     }
 
     @Test void expects_withoutBy_isRefused() throws Exception {

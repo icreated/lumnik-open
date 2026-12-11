@@ -206,3 +206,35 @@ func TestPeriodClose_blankFlagsAreRefusedPaddedSentAsGiven(t *testing.T) {
 	assert.Contains(t, sent[0], `"default":" standard "`)
 	assert.Contains(t, sent[0], `"replaces":" q2 "`)
 }
+
+func TestPeriodClose_byProcessSendsProcessOnly(t *testing.T) {
+	var sent []string
+	srv := periodServer(t, 201, periodBody, &sent)
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	runRoot(t, "period", "close", "t4", "--process", "bonus-a")
+	require.Len(t, sent, 1)
+	assert.Equal(t, `POST /api/periods {"name":"t4","process":"bonus-a"}`, sent[0])
+}
+
+func TestPeriodClose_processAndTierAreExclusive(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--process", "a", "--tier", "g=a"}, "--process and --tier are exclusive"},
+		{[]string{"--process", "a", "--default", "d"}, "--process and --default are exclusive"},
+		{[]string{"--default", "d"}, "one of --tier or --process is required"},
+		{[]string{"--process", "  "}, "--process"},
+		{[]string{"--process", ""}, "--process"},
+	} {
+		var sent []string
+		srv := periodServer(t, 201, periodBody, &sent)
+		setupCfg(t, srv.URL)
+		err := runRootErr(t, append([]string{"period", "close", "q3"}, c.args...)...)
+		srv.Close()
+		require.Error(t, err, c.args)
+		assert.Contains(t, err.Error(), c.want)
+		assert.Empty(t, sent)
+	}
+}

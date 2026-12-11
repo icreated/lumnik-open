@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * {@link ConnectorRunCompleted} (never fired for a failed or cancelled run), failures logged and swallowed,
  * so a check can never fail a run that already ended. The memory of what was reported is
  * {@code core.workflow_undeclared_value} (V86), written with the event in one transaction on the admin
- * datasource under the due sweep's own lock and outbox statement. A value still undeclared on the next
+ * datasource under the due sweep's own lock. A value still undeclared on the next
  * run is not said twice, and two runs ending together cannot both say it: the primary key lets one
  * insert through.
  *
@@ -52,6 +52,10 @@ public class WorkflowIngestionCheck {
     private static final String REMEMBER_SQL =
         "INSERT INTO core.workflow_undeclared_value (tenant_id, workflow_name, value) "
         + "SELECT ?, ?, unnest(?::text[]) ON CONFLICT DO NOTHING RETURNING value";
+    /** Not a decision: no dedup key, no scopes of its own (#2294). */
+    private static final String EMIT_SQL =
+        "INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
+        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, NOW(), NOW())";
 
     @Inject WorkflowRegistry registry;
     @Inject WorkflowDataTruth truth;
@@ -160,7 +164,7 @@ public class WorkflowIngestionCheck {
         p.put("null_or_blank", report.nullOrBlank());
         p.put("run_id", runId);   // null after a one-shot import: said, not left out
         String payload = json.writeValueAsString(p);
-        Jdbc.update(c, "WorkflowIngestionCheck.emit", WorkflowDueSweep.EMIT_SQL, ps -> {
+        Jdbc.update(c, "WorkflowIngestionCheck.emit", EMIT_SQL, ps -> {
             ps.setLong(1, tenant);
             ps.setString(2, "workflow.undeclared." + g.name());
             ps.setString(3, "workflow:" + g.name());

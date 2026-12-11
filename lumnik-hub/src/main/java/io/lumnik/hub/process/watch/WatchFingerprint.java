@@ -3,11 +3,13 @@ package io.lumnik.hub.process.watch;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
 import io.lumnik.hub.metric.MetricColumns.Kind;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.process.ProcessConsumer.Rule;
 import io.lumnik.hub.view.ViewFilter;
 
 import java.util.LinkedHashSet;
@@ -19,10 +21,12 @@ import java.util.Set;
  * Whether two generations of a metric compare for one watch (#2211, spec §10): who is observed (the metric watched, the
  * entity it is computed over, its keys in order and its {@code within} partition), every column the condition reads
  * and everything those depend on, all the way down (each with its kind and its definition, a class with its labels),
- * and the condition, normalised: each filter as written, a number compared by value written by its value. Not in
+ * and the condition, normalised: each filter as written, a number compared by value written by its value (a table of
+ * bands: each band's name and lines, then the default's name, #2301). Not in
  * it: the title, a unit, the message, {@code fields}, {@code definition_version}, a column nothing in the condition
  * depends on. So an identical redeploy keeps every observation, and a change to who is observed or to what being
- * inside means starts a new baseline, which {@link #change} names.
+ * inside means starts a new baseline, which {@link #change} names. The rule of a periods entry the message or the
+ * fields read alone is the watch's anchors' (#2304, {@link WatchTransition.Anchor}), not the fingerprint's.
  *
  * <p>Stored readable, as {@code jsonb}: equality is the JSON's, object fields in any order, as {@code jsonb} hands
  * them back.
@@ -48,14 +52,40 @@ public record WatchFingerprint(JsonNode json) {
         return List.copyOf(read);
     }
 
-    /** {@code when} is the Process's parsed condition; each column it names must be a column of the metric's row. */
-    public static WatchFingerprint of(Validated v, List<ViewFilter> when) {
+    /**
+     * {@code rule} is the Process's, parsed; each column it names must be a column of the metric's row. A {@code when}
+     * Process writes its condition, as it always has. A table of bands (#2301) writes, in its place, each band's name
+     * and its lines in declared order, then the default's name: renaming a band or the default, or reordering the
+     * bands, is a new baseline. Its columns are those of every band's lines.
+     */
+    public static WatchFingerprint of(Validated v, Rule rule) {
+        if (!rule.table().declared()) return of(v, rule.conds());
         ObjectNode doc = JSON.createObjectNode();
+        SequencedMap<String, Column> closure = observed(doc, v, rule.conds());
+        ArrayNode bands = doc.putArray("bands");
+        for (int i = 0; i < rule.lines().size(); i++)
+            condition(bands.addObject().put("name", rule.table().bands().get(i).name()), rule.lines().get(i), closure);
+        doc.put("default", rule.table().otherwise().name());
+        return new WatchFingerprint(doc);
+    }
+
+    /** A {@code when} Process's fingerprint: {@code when} is its parsed condition. */
+    private static WatchFingerprint of(Validated v, List<ViewFilter> when) {
+        ObjectNode doc = JSON.createObjectNode();
+        condition(doc, when, observed(doc, v, when));
+        return new WatchFingerprint(doc);
+    }
+
+    /**
+     * Writes who is observed, and every column {@code read} depends on, each with its kind and its definition, into
+     * {@code doc}; returns those columns.
+     */
+    private static SequencedMap<String, Column> observed(ObjectNode doc, Validated v, List<ViewFilter> read) {
         doc.put("metric", v.m().name());
         doc.put("source", v.e().entity());
         MetricColumns.keys(v).forEach(doc.putArray("keys")::add);
         v.m().across().within().forEach(doc.putArray("within")::add);
-        SequencedMap<String, Column> closure = MetricColumns.closure(v, columnsRead(when));
+        SequencedMap<String, Column> closure = MetricColumns.closure(v, columnsRead(read));
         ObjectNode columns = doc.putObject("columns");
         closure.forEach((name, c) -> {
             ObjectNode column = columns.putObject(name);
@@ -63,9 +93,13 @@ public record WatchFingerprint(JsonNode json) {
             if (c.definition() != null) column.put("definition", c.definition());
             if (!c.labels().isEmpty()) c.labels().forEach(column.putArray("labels")::add);
         });
-        when.stream().map(f -> ConditionText.written(f, closure.get(f.column()).kind() == Kind.NUMBER)).sorted()
+        return closure;
+    }
+
+    /** The lines, each written as {@link ConditionText} writes it, sorted, under {@code condition}. */
+    private static void condition(ObjectNode doc, List<ViewFilter> lines, SequencedMap<String, Column> closure) {
+        lines.stream().map(f -> ConditionText.written(f, closure.get(f.column()).kind() == Kind.NUMBER)).sorted()
             .forEach(doc.putArray("condition")::add);
-        return new WatchFingerprint(doc);
     }
 
     /** A fingerprint as the {@code jsonb} column returns it. */
@@ -88,8 +122,8 @@ public record WatchFingerprint(JsonNode json) {
 
     /**
      * Null when this fingerprint and {@code before} compare; otherwise the first part that changed, in the order a
-     * reader needs it: who is observed, then the condition, then each column this one reads (in its order), then the
-     * ones only {@code before} read. A part missing from a parsed document reads as empty.
+     * reader needs it: who is observed, then the condition, then the bands and their default, then each column this one
+     * reads (in its order), then the ones only {@code before} read. A part missing from a parsed document reads as empty.
      */
     public String change(WatchFingerprint before) {
         if (!json.path("metric").equals(before.json.path("metric"))) return "the watched metric changed";
@@ -97,6 +131,8 @@ public record WatchFingerprint(JsonNode json) {
         if (!part("keys").equals(before.part("keys"))) return "the keys of the metric changed";
         if (!part("within").equals(before.part("within"))) return "the within partition changed";
         if (!part("condition").equals(before.part("condition"))) return "the condition changed";
+        if (!part("bands").equals(before.part("bands")) || !json.path("default").equals(before.json.path("default")))
+            return "the bands changed";
         JsonNode mine = json.path("columns");
         JsonNode theirs = before.json.path("columns");
         Set<String> names = new LinkedHashSet<>();

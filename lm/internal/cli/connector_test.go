@@ -257,6 +257,9 @@ func TestConnectorGet_saysWhereEachExpectedDeliveryStands(t *testing.T) {
 			{"endpoint": "default", "state": "MISSED", "lastFile": "2026-11-30T06:58:00Z",
 				"nextDeadline": "2026-12-02T07:00:00Z", "streakSince": "2026-12-01T07:00:00Z"},
 			{"endpoint": "eu", "state": "SUSPENDED", "reason": "the endpoint is disabled"},
+			// #2359: a deadline passed that no completed run has judged yet — the hub sends no next deadline
+			{"endpoint": "north", "state": "UNCHECKED", "lastFile": "2026-12-01T17:54:00Z",
+				"streakSince": "2026-12-03T17:57:00Z"},
 		},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -288,5 +291,10 @@ func TestConnectorGet_saysWhereEachExpectedDeliveryStands(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "• delivery eu: SUSPENDED — the endpoint is disabled") {
 		t.Errorf("stderr = %q, want the suspended endpoint and its reason", errOut.String())
+	}
+	unchecked := "• delivery north: UNCHECKED since " + at("2026-12-03T17:57:00Z") +
+		" (no completed run has judged it yet) · last file " + at("2026-12-01T17:54:00Z") + "\n"
+	if !strings.Contains(errOut.String(), unchecked) {
+		t.Errorf("stderr = %q, want it to contain %q", errOut.String(), unchecked)
 	}
 }

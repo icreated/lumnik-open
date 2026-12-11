@@ -38,21 +38,35 @@ public record ExportManifest(
     String onMetric
 ) {
 
-    /** {@code spec.source}: an entity's rows, or a materialised metric's newest result (#2242). */
-    public sealed interface Source permits Source.Entity, Source.Metric {
+    /**
+     * {@code spec.source}: an entity's rows, a materialised metric's newest result (#2242), or the open decisions of
+     * the listed Processes in the Export's scope (#2294).
+     */
+    public sealed interface Source permits Source.Entity, Source.Metric, Source.Decisions {
         record Entity(String name) implements Source {}
 
         record Metric(String name) implements Source {}
+
+        record Decisions(List<String> processes) implements Source {
+            public Decisions {
+                processes = List.copyOf(processes);
+            }
+        }
     }
 
-    /** The source entity's name; null for an Export of a metric. */
+    /** The source entity's name; null for an Export of a metric or of decisions. */
     public String entity() {
         return source instanceof Source.Entity e ? e.name() : null;
     }
 
-    /** The source metric's name; null for an Export of an entity. */
+    /** The source metric's name; null for an Export of an entity or of decisions. */
     public String metric() {
         return source instanceof Source.Metric m ? m.name() : null;
+    }
+
+    /** The Processes whose open decisions the Export sends, in declared order; null for any other source. */
+    public List<String> decisions() {
+        return source instanceof Source.Decisions d ? d.processes() : null;
     }
 
     /**
@@ -88,10 +102,25 @@ public record ExportManifest(
     /** One {@code spec.filter} entry: {@code column} equals one of {@code values} (equals = one value). */
     public record Filter(String column, List<String> values) {}
 
+    /**
+     * {@code spec.format}. {@code encoding} is the manifest's literal, {@link #UTF_8} or {@link #UTF_8_BOM}, never a
+     * charset name: the file is always UTF-8, and {@link #bom()} says whether a BOM starts it.
+     */
     public record Format(String kind, char delimiter, String encoding, boolean header) {
 
+        /** UTF-8, no BOM: the default. */
+        public static final String UTF_8 = "UTF-8";
+
+        /** #2379: UTF-8 after a BOM, so Excel on Windows reads a double-clicked file as UTF-8. */
+        public static final String UTF_8_BOM = "UTF-8-BOM";
+
         /** What an absent spec.format field means, and the one-shot download door's shape. */
-        public static final Format DEFAULT = new Format("csv", ',', "UTF-8", true);
+        public static final Format DEFAULT = new Format("csv", ',', UTF_8, true);
+
+        /** Whether the file starts with a BOM: its declared encoding says so. */
+        public boolean bom() {
+            return UTF_8_BOM.equals(encoding);
+        }
     }
 
     public sealed interface Destination permits Destination.Sftp, Destination.S3 {

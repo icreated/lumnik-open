@@ -15,7 +15,7 @@ The rules in full, for an auditor: [Ask — the rules, in detail](ask-rules.md).
 ```
 $ lm ask --scope desk "Combien de clients GOLD sont à Lyon ?"
 Il y a 2 clients GOLD à Lyon.
-  data as of: 2026-10-24T21:35:11.811114Z (last completed run)
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
@@ -24,8 +24,8 @@ Il y a 2 clients GOLD à Lyon.
   2
   1 row returned
 
-  SQL: SELECT COUNT(*)
-FROM "connector"."v_acmecustomer"
+  SQL: SELECT COUNT(*) 
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v_acmecustomer" 
 WHERE "segment" = 'GOLD' AND "city" = 'Lyon'
 LIMIT 500
 
@@ -35,7 +35,7 @@ LIMIT 500
 | Line | Tells you |
 |---|---|
 | the first sentence | the answer, written by the model from the rows below |
-| `data as of` | the last run of the connectors that wrote the rows the query read: the answer is as fresh as that |
+| `data as of` | what the oldest source of the rows the query read attests (the newest file a run read, or a run's start for a database): the answer is as fresh as that ([the rule](../apps/metrics.md#what-data-as-of-tells-you)) |
 | `disputed` | a record counted on a value its sources disagree on: here, P-1008 is Lyon in the ERP and Villeurbanne in the CRM |
 | `metric` | the answer read a declared [metric](../apps/metrics.md): its title, how each measure read is computed, and its unit, all from the manifest |
 | the rows | what the query returned. Always shown |
@@ -74,15 +74,19 @@ question's language.
 ```
 $ lm ask --scope desk "Quels clients sont à Villeurbanne ?"
 La requête n'a renvoyé aucune ligne. Il peut n'y en avoir réellement aucune, ou la requête n'a pas saisi votre question — vérifiez le SQL avant d'affirmer qu'il n'y en a pas.
-  data as of: 2026-10-24T21:35:11.811114Z (last completed run)
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Villeurbanne'  not counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
 
   no rows returned
 
-  SQL: SELECT "name" FROM "connector"."v_acmecustomer" WHERE "city" = 'Villeurbanne'
+  SQL: SELECT v.code, v.name, v.city, v.segment, v.credit_limit, v.email
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v"
+WHERE v.city = 'Villeurbanne'
 LIMIT 500
+
+  try: lm conflicts list  — where this scope has source conflicts or lookup ambiguities, row by row
 ```
 
 No customer reads Villeurbanne in the fused view. But the CRM places P-1008 there: `not counted`
@@ -110,14 +114,14 @@ Pass the previous question with `--previous`. The PWA's Chat does it for you:
 $ lm ask --scope desk --previous "Combien de clients GOLD sont à Lyon ?" "Et à Paris ?"
 La requête a renvoyé 0 ou aucune valeur. C'est peut-être la vraie réponse, ou la requête n'a pas saisi votre question — vérifiez le SQL avant de vous y fier.
   understood as: Combien de clients GOLD sont à Paris ?
-  data as of: 2026-11-13T21:41:19.439212Z (last completed run)
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   COUNT
   0
   1 row returned
 
-  SQL: SELECT COUNT(*)
-FROM "connector"."v_acmecustomer"
+  SQL: SELECT COUNT(*) 
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v_acmecustomer" 
 WHERE "segment" = 'GOLD' AND "city" = 'Paris'
 LIMIT 500
 ```

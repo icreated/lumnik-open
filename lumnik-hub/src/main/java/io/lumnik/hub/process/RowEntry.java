@@ -1,18 +1,21 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.process.BandTable.Descent;
 import io.lumnik.hub.process.ProcessRuleEvaluator.Verdict;
-import io.lumnik.hub.process.watch.WatchTransition;
-import io.lumnik.hub.process.watch.WatchTransition.Row;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
- * The transition of a Process on rows (#2287): it decides when its subject ENTERS the condition, stays silent while
- * the subject stays inside, and is re-armed once the subject is seen outside. Pure, so every rule is a unit test.
+ * The step of a Process (on rows or on a metric) through its table of bands (#2301): it decides when its subject rises
+ * to a higher band, stays silent while the subject stays in its band, and on a descent keeps the lower band, deciding
+ * only under {@code descent: decide}. A {@code when} Process is the one-band case (#2287): it decides when its subject
+ * enters the condition and is re-armed once the subject is seen outside. Pure, so every rule is a unit test.
  *
- * <p>A subject without a state was outside, or never seen since the baseline. {@code INSIDE} was last seen inside;
- * {@code UNKNOWN} has been unknown since the baseline and never seen outside, so seeing it inside is no entry. An
- * unknown verdict (a null the condition reads, a missing lookup row) changes nothing: it is not « outside ».
+ * <p>A subject without a state is in no band: seen there, or its row gone. {@code INSIDE} was last seen in its band;
+ * {@code UNKNOWN} has been unknown since the baseline and never seen in a band or in none, so what it is seen in next is
+ * adopted in silence. An unknown observation (a null a line reads, a missing lookup row) changes nothing: it is not
+ * « no band ».
  */
 public final class RowEntry {
 
@@ -20,20 +23,54 @@ public final class RowEntry {
 
     public enum State { INSIDE, UNKNOWN }
 
-    /** Whether to decide, and the state to keep afterwards; empty: no state (outside). */
-    public record Step(boolean decide, Optional<State> next) {}
+    /**
+     * What one observation says of a table: its rank (null: unknown; the bands' count: no band) and the bands'
+     * verdicts, in order, up to the first that is not {@code FALSE} — whole on no band.
+     */
+    public record Observed(Integer rank, List<Verdict> membership) {}
+
+    /** What a subject keeps: a state, and in a declared table the band it is inside. */
+    public record Kept(State state, String band) {
+        public Kept {
+            if (band != null && state != State.INSIDE) throw new IllegalArgumentException("a band is kept inside only");
+        }
+    }
+
+    /** What a step does: nothing, a rise to a higher band, or a descent that decides (a silent one is {@code NONE}). */
+    public enum Move { NONE, RISE, DESCENT }
+
+    /** The move, and what to keep afterwards; empty: no band. */
+    public record Step(Move move, Optional<Kept> next) {
+        public boolean decide() { return move != Move.NONE; }
+    }
 
     /**
-     * Decision Watch's one answer for every watcher ({@link WatchTransition#edge}), no state read as outside: the same
-     * table as a metric's groups and a Workflow's documents.
+     * The step of a table (#2301). With {@code n} bands rank 0 is the highest and {@code n} is no band; what is kept
+     * is that rank, a subject never known ({@code UNKNOWN}, or a band the table no longer names) adopting the
+     * observation in silence. An unknown observation changes nothing; a rise decides; a descent keeps the lower rank
+     * and decides only under {@link Descent#DECIDE}.
      */
-    public static Step step(Optional<State> now, Verdict verdict) {
-        Row.State before = now.map(st -> st == State.INSIDE ? Row.State.INSIDE : Row.State.UNKNOWN).orElse(Row.State.OUTSIDE);
-        return switch (WatchTransition.edge(before, verdict)) {
-            case ENTER -> new Step(true, Optional.of(State.INSIDE));
-            case HOLD -> new Step(false, now);
-            case INSIDE_SILENT -> new Step(false, Optional.of(State.INSIDE));
-            case OUTSIDE_SILENT -> new Step(false, Optional.empty());
-        };
+    public static Step step(Optional<Kept> before, Observed now, BandTable table) {
+        if (now.rank() == null) return new Step(Move.NONE, before);
+        int n = table.bands().size();
+        Optional<Kept> reached = now.rank() == n ? Optional.empty()
+            : Optional.of(new Kept(State.INSIDE, table.declared() ? table.bands().get(now.rank()).name() : null));
+        Integer held = rank(before, table);
+        if (held == null) return new Step(Move.NONE, reached);
+        if (now.rank() < held) return new Step(Move.RISE, reached);
+        if (now.rank() > held)
+            return new Step(table.descent() == Descent.DECIDE ? Move.DESCENT : Move.NONE, reached);
+        return new Step(Move.NONE, before);
+    }
+
+    /** The rank a kept state stands for; null: never known. */
+    static Integer rank(Optional<Kept> kept, BandTable table) {
+        if (kept.isEmpty()) return table.bands().size();
+        Kept k = kept.get();
+        if (k.state() == State.UNKNOWN) return null;
+        if (!table.declared()) return 0;
+        for (int i = 0; i < table.bands().size(); i++)
+            if (table.bands().get(i).name().equals(k.band())) return i;
+        return null;
     }
 }

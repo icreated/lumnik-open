@@ -30,7 +30,7 @@ Ask the same question again. Look at the `metric:` line under the answer:
 ```
 $ lm --context desk ask "Combien de commandes sont en cours ?" --scope desk
 4
-  data as of: 2026-11-23T15:58:48.165282Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
   metric: Commandes en cours — count(rows) where status~cours
 
   OPEN_ORDERS
@@ -46,7 +46,7 @@ The amount comes with its unit, taken from the manifest:
 ```
 $ lm --context desk ask "Quel est le montant total des commandes en cours ?" --scope desk
 The total amount of open orders is 1960.75.
-  data as of: 2026-11-23T15:58:48.165282Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
   metric: Commandes en cours — sum(amount) where status~cours (EUR)
 
   TOTAL_AMOUNT
@@ -139,11 +139,12 @@ OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
   open_amount: EUR
   open_amount = sum(amount) where status~cours
   open_orders = count(rows) where status~cours
-  data as of: 2026-11-23T15:58:48.165282Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
 ```
 
 - `_DISPUTED` counts the orders whose sources disagree on a column the metric reads.
-- `data as of` is the last completed run of the connectors under the entity.
+- `data as of` is how recent the data is: what the oldest source under the entity attests
+  ([Three dates](#three-dates-data-as-of-computed-coverage)).
 
 ## A rate over the same rows
 
@@ -175,7 +176,7 @@ COMMANDES  EN_LITIGE  MONTANT_EN_LITIGE  TAUX_LITIGE  _DISPUTED
   en_litige = count(rows) filter (status~litige)
   montant_en_litige = sum(amount) filter (status~litige)
   taux_litige = formula(round((en_litige / commandes) * 100, 1))
-  data as of: 2026-12-06T15:51:42.197912Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
 ```
 
 SO-000006 and SO-000010 are `EN LITIGE`: 2 orders out of 12, 4100 + 77 = 4177 EUR.
@@ -193,6 +194,10 @@ SO-000006 and SO-000010 are `EN LITIGE`: 2 orders out of 12, 4100 + 77 = 4177 EU
 - **A group where no row passes.** A count is 0. A sum is 0. An average, a `min` or a `max` stays
   empty: there is nothing to average.
 - **A denominator of 0.** A division by 0 gives an empty value, never 0.
+- **An empty operand.** `least` and `greatest` give an empty value when one of their operands is
+  empty, as `+` and `/` do: `greatest(retard, 0)` never writes 0 for an unknown delay. `coalesce`
+  is the one function that turns an empty into a value, and only where you write it:
+  `greatest(coalesce(retard, 0), 0)`.
 - **A minimum population.** A rate over 2 invoices says little. Keep the count beside the rate,
   and let the [Process](processes.md) that reads it ask for both: `commandes>=6` and
   `taux_litige>=10`.
@@ -260,7 +265,7 @@ DUE_AMOUNT  DATED_ORDERS  _DISPUTED
   due_amount: EUR
   due_amount = sum(amount)
   dated_orders = count(due)
-  data as of: 2026-11-23T15:59:04.878504Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
 ```
 
 The chat says it on the `metric:` line, and points to the conflicts:
@@ -268,7 +273,7 @@ The chat says it on the `metric:` line, and points to the conflicts:
 ```
 $ lm --context desk ask "Quel est le montant des Commandes à échéance ?" --scope desk
 The amount of Due Orders is 2480.5.
-  data as of: 2026-11-23T15:59:04.878504Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
   metric: Commandes à échéance — sum(amount) (EUR) (disputed)
 
   DUE_AMOUNT
@@ -302,18 +307,18 @@ only its keys. The answer may still be right, but it is not the metric's figure.
 
 Read the `SQL` line, then ask again in the metric's words.
 
-Ask the same question with a lower-case `commandes`. The chat sums the ERP's table on its own:
+Ask for the amount of the ERP's table instead. The chat sums that table on its own:
 
 ```
-$ lm --context desk ask "Quel est le montant des commandes à échéance ?" --scope desk
-The total amount of orders due is 2480.50.
-  data as of: 2026-11-23T15:59:04.803786Z (last completed run)
+$ lm --context desk ask "Quel est le montant total de la table t_due_erp ?" --scope desk
+The total amount of the table t_due_erp is 2480.50.
+  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
 
-  DUE_AMOUNT
+  TOTAL_AMOUNT
   2480.50
   1 row returned
 
-  SQL: SELECT SUM("amount") AS "due_amount" FROM (SELECT "order_no", "due_at", "amount" FROM connector."t_due_erp") AS "t_due_erp"
+  SQL: SELECT SUM(amount) AS total_amount FROM (SELECT "order_no", "due_at", "amount" FROM connector."t_due_erp") AS "t_due_erp"
 LIMIT 500
 ```
 
@@ -522,7 +527,7 @@ apply the metric. Right after the apply, it is not computed yet:
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 1)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-11-24T15:33:11.666656Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-10T09:24:28.992842Z) — retry in a moment
 $ lm metric list
 NAME            TITLE                  ENTITY     SCOPE  STATUS  MATERIALIZED  REASON
 orders_by_week  Commandes par semaine  DeskOrder  desk   valid   yes
@@ -542,13 +547,13 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-11-24T15:33:10.554679Z (last completed run)
-  computed 2026-11-24T15:34:09.022516Z
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  computed 2026-12-10T09:25:16.030128Z
 ```
 
 - `computed` is when the hub computed this result.
-- `data as of` is the last completed run of its sources, as its line says. It is not the time of
-  the computation.
+- `data as of` is what its oldest source attests, as its line says. It is not the time of the
+  computation. [Three dates](#three-dates-data-as-of-computed-coverage) sets them side by side.
 
 These captures were taken with a 1-minute computation interval, so that each state stays long
 enough to show. The default interval is 5 seconds.
@@ -560,7 +565,8 @@ not. The hub looks at the table, not at the rows the metric selects:
 
 - A run that changed a row of such a table makes the metric refreshing, even when the metric's
   `where` filters that row out. The hub computes it again.
-- A run that changed no row only moves `data as of`. The numbers and `computed` stay.
+- A run that changed no row keeps the numbers and `computed`. It moves `data as of` only when its
+  source attests something newer: a database or an API that answered, a new file.
 
 A run counts when it ends, whatever its status. A run that ends `Failed` or `Cancelled` may have
 written rows before it stopped. Those rows count too. The metric becomes refreshing within about a
@@ -568,16 +574,16 @@ minute.
 
 #### A run that changes nothing
 
-The ERP exports the same file again. Run the connector. The file has not changed, so the run reads
-nothing: `IN 0`.
+The ERP has not exported a new file. Run the connector. The file it finds is the one it last read,
+so the run reads nothing: `IN 0`.
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: f34f4172-ff37-4cf5-a0c3-e6492d8dd27a
+run scheduled: 06083115-007c-43e3-a6d8-a1f9f289821d
 $ lm run list
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-f34f4172  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-11-24 16:34  2026-11-24 16:34
-cffab801  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-24 16:33  2026-11-24 16:33
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+06083115  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 10:25  2026-12-10 10:25  
+1fea6f02  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 10:24  2026-12-10 10:24  2026-12-10 10:15
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -589,11 +595,15 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-11-24T15:34:29.239266Z (last completed run)
-  computed 2026-11-24T15:34:09.022516Z
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  computed 2026-12-10T09:25:16.030128Z
 ```
 
-The numbers and `computed` are the same. `data as of` moved to the end of the new run.
+The numbers, `computed` and `data as of` are the same. The run attests nothing: the file it found is
+the one the numbers came from. However long the export stays missing, the date does not move.
+
+A source the hub queries, a database or an API, attests each run's start, even when it returns
+nothing new. There, the same run moves `data as of` to its start.
 
 #### A run that changes a row
 
@@ -608,17 +618,17 @@ docker compose -f docker-compose.selfhost.yml exec hub sh -c \
 Run the connector. The run writes the new order to a table the entity reads. The metric is
 refreshing at once.
 
-While refreshing, the metric serves the numbers computed before the run. Its `data as of` is the
-last completed run those numbers reflect, as its line says. It is older than the run just listed:
+While refreshing, the metric serves the numbers computed before the run. Its `data as of` is what
+the sources of those numbers attested, as its line says. It is older than the new file:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 173af2ed-cce0-4223-afb5-56c6581e853d
+run scheduled: 8613b70f-5f6b-4774-b03e-961d96d68834
 $ lm run list
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-173af2ed  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-11-24 16:35  2026-11-24 16:35
-f34f4172  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-11-24 16:34  2026-11-24 16:34
-cffab801  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-24 16:33  2026-11-24 16:33
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+8613b70f  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-10 10:25  2026-12-10 10:25  2026-12-10 10:25
+06083115  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 10:25  2026-12-10 10:25  
+1fea6f02  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 10:24  2026-12-10 10:24  2026-12-10 10:15
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -630,8 +640,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-11-24T15:34:29.239266Z (last completed run reflected)
-  computed 2026-11-24T15:34:09.022516Z, refreshing since 2026-11-24T15:35:10.091485Z
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source, as served)
+  computed 2026-12-10T09:25:16.030128Z, refreshing since 2026-12-10T09:25:32.236753Z
 ```
 
 `refreshing since` is when the result became stale. Once the new result is computed, it replaces
@@ -649,19 +659,107 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-11-24T15:35:10.071246Z (last completed run)
-  computed 2026-11-24T15:36:09.011712Z
+  data as of: 2026-12-10T09:25:32.126449Z (oldest source)
+  computed 2026-12-10T09:26:16.021484Z
 ```
+
+### Three dates: `data as of`, `computed`, `coverage`
+
+Under a result, up to three lines carry a date. They answer three different questions.
+
+| Line | Answers | Moves when |
+|---|---|---|
+| `data as of` | how recent is the data? What the oldest source under the metric attests: the newest file a run read, or a run's start for a database ([below](#what-data-as-of-tells-you)) | a run attests a newer instant |
+| `computed` | when did the hub compute these numbers? | a new result is computed |
+| `coverage` | up to when does the result count? The instant it was cut at. Only a metric that counts time has it: an [`over_time`](metrics-over-time.md#the-coverage) series, a [`periods`](metrics-periods.md) window, or a [duration](metrics-durations.md) with `open: coverage` | a new result is cut at a newer coverage |
+
+`COVERAGE` in `lm run list` and `lm run get` is the instant one run attests, in your time. A
+result's `coverage` is cut from those of its sources.
+
+In [A delay in days](metrics-durations.md), the buyer's ERP exports its purchase lines at 07:00 UTC
+on 28 April, then again at 16:00 UTC the same day. Both files are read. The second one does not
+change the day, so the result is not computed again:
+
+```
+$ lm run list --connector acme-buy-purchase-lines
+ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+c08d52d2  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:29  2026-12-10 23:29  2026-04-28 18:00
+f9161be9  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:29  2026-12-10 23:29  2026-04-28 09:00
+$ lm metric get supplier_promises | tail -3
+  data as of: 2026-04-28T16:00:00Z (oldest source)
+  computed 2026-12-10T22:29:46.100274Z
+  coverage 2026-04-28T07:00:00Z
+```
+
+- `data as of` is 16:00 UTC: the newest file, from the second run (18:00 in Paris, as `lm run list`
+  shows it).
+- `coverage` is 07:00 UTC: the result was cut at the first file. A delay in days moves only with a
+  new day.
+- `computed` is when the hub computed it: in December, when this page was played, long after the
+  files' dates.
+
+Without a time measure, a metric has no `coverage` line: its numbers count every row. A metric
+computed at each read ([Heavy metrics](#heavy-metrics)) has no `computed` line either: it is computed
+when you read it.
 
 ### What `data as of` tells you
 
-- `data as of` is the newest run that ended `Completed` or `Partial` and that the numbers take
-  into account. It says how fresh they are.
-- A run still running is not counted yet. The rows it wrote count when it ends.
-- A run that ends while the metric is being computed makes it refreshing again once that
+`data as of` says how recent the data is, not when a run ended. The same rule dates a metric, the
+chat's answers, a view, and a decision on a metric:
+
+- **Each source.** A source is a connector, or each of its endpoints whose runs wrote the table,
+  even rows it already held. It is as recent as the newest instant its runs attest:
+    - a database, an API or a topic: a `Completed` run's start, whatever it returned;
+    - a file: when the newest file a `Completed` run read to its end was written;
+    - a `Partial` run that read its source to the end, the same. It guessed the file's encoding, or
+      the source deleted records before it read them.
+    - a `Partial` run that stopped before the end: its start. It wrote everything it read.
+- **Which endpoints.**
+    - A stuck endpoint holds its own table only.
+    - An endpoint just added counts once one of its runs writes the table.
+    - A disabled endpoint still counts, with what its runs last attested: its rows stop there.
+- **What attests nothing.** A file already read, or no file at all: the expected export did not
+  come. A `Failed` or `Cancelled` run. A run still running.
+- **The oldest one.** A metric reads several tables, through its entity, its joins and other
+  entities' views. Its date is the oldest of their sources. One stuck feed holds it.
+- **A joined metric.** An entity that [joins a metric](../entities-metric-joins.md) reads its
+  result. That result's own `data as of` counts as one more source. A joined metric with no result
+  yet leaves no date.
+- **No date.** A source with no run that attests has no date, so neither has what reads it. The
+  same for a table that no connector writes any more, its connector deleted: nothing attests it.
+  The same for a table only a deleted endpoint wrote.
+- **After an upgrade from before 1.17.** The runs from before it attest nothing. A file source has
+  no date until a run reads a new file. A database, an API or a topic gets one at its next run. An
+  endpoint that has not written since the upgrade counts for every table of its connector until one
+  of its runs writes its table.
+
+`lm run list` shows the last time the hub looked, and in `COVERAGE` what each run attests: a
+`Completed` run, or a `Partial` one that read its source to the end. A run that attests nothing
+moves no date. The purchase lines of [A delay in days](metrics-durations.md), run again with no new
+export:
+
+```
+$ lm connector run acme-buy-purchase-lines
+run scheduled: 324f6b18-249a-4623-a6dc-a6614758b7de
+$ lm run get 324f6b18
+ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+324f6b18  acme-buy-purchase-lines  default   Completed  0   0    0        0             2026-12-10 23:18  2026-12-10 23:18  
+• 1 file(s) unchanged since they were last read — not read again
+$ lm metric get supplier_promises | tail -3
+  data as of: 2026-04-29T16:00:00Z (oldest source)
+  computed 2026-12-10T22:16:33.011560Z
+  coverage 2026-04-29T16:00:00Z
+```
+
+The run read nothing, so its `COVERAGE` is empty, and `data as of` stays at the export of 29 April.
+A feed that stops this way holds the date of every metric that reads it.
+
+Two moments to know:
+
+- A run that ends while the metric is being computed: the metric is computed again once that
   computation ends.
-- While a run is still running, another run that changes nothing can move `data as of`. The rows
-  the running run already wrote are not in the numbers yet: wait until it ends.
+- A run still running: the rows it already wrote are not in the numbers yet. Another run that ends
+  meanwhile can still move `data as of`. Wait until the first one ends.
 
 Over the HTTP API, this date is the `dataAsOf` field.
 
@@ -721,7 +819,7 @@ prints, and `as_of` its `data as of`:
   remains, within seconds. That result is published, even when nothing remains: it has no row.
 - The event carries no number. Read the result with `lm metric get` or `GET /api/metrics/{name}`:
   by then, a newer one may be current.
-- `as_of` is `null` when no source of the metric has landed yet.
+- `as_of` is `null` when a source of the metric attests nothing yet.
 - A metric without `materialize: true` publishes nothing.
 
 To be told when a *group* changes, not every result: a process can watch the metric and decide
@@ -739,7 +837,7 @@ A materialised metric is then computed again, and reads not computed yet until i
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 2)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-11-24T15:36:09.620858Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-10T09:26:20.866627Z) — retry in a moment
 ```
 
 Apply a materialised metric when its manifest changes, not on every deployment.
@@ -772,13 +870,13 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-11-24T15:35:10.071246Z (last completed run reflected)
-  computed 2026-11-24T15:37:09.011240Z, refreshing since 2026-11-24T15:37:14.236761Z
+  data as of: 2026-12-10T09:25:32.126449Z (oldest source, as served)
+  computed 2026-12-10T09:27:16.028204Z, refreshing since 2026-12-10T09:27:36.895169Z
   last error: the metric has more than 2 groups
 ```
 
-`data as of` is still the last completed run the served numbers reflect. The run that just
-landed is not in them.
+`data as of` is still what the sources of the served numbers attested. The run that just landed
+is not in them.
 
 ## Limits
 
@@ -814,7 +912,7 @@ chat, whatever else the scope holds.
 |---|---|
 | **Kind** | `Metric` — `apps.lumnik.io/v1` |
 | **Over** | one [Entity](../entities.md), in one of its scopes |
-| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`; each but a formula with an optional `where` of its own, [a rate over the same rows](#a-rate-over-the-same-rows)), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)), an optional `over_time` ([a measure over time](metrics-over-time.md)) |
+| **Declares** | measures (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `formula`; each but a formula with an optional `where` of its own, [a rate over the same rows](#a-rate-over-the-same-rows)), an optional `where`, optional `by` columns, a unit on every amount, an optional `materialize: true` ([Heavy metrics](#heavy-metrics)), an optional `across` ([position among peers](metrics-across.md)), an optional `over_time` ([a measure over time](metrics-over-time.md)), an optional `periods` ([a period that follows the calendar](metrics-periods.md)), an optional `durations` ([a delay in days](metrics-durations.md)) |
 | **Commands** | `lm metric apply -f` · `lm metric delete` — `lm_integrator`. `lm metric list` · `lm metric get` — `lm_user`, only the scopes you hold |
 | **Edition** | Open. The chat (`lm ask`) needs Pro |
 
@@ -824,7 +922,11 @@ chat, whatever else the scope holds.
 - [kind: Metric — position among peers](metrics-across.md) — each group's share, rank and ABC class
   among the others.
 - [kind: Metric — a measure over time](metrics-over-time.md) — each group's mean and spread over complete periods,
-  and its XYZ class.
+  its XYZ class, and its Syntetos–Boylan class.
+- [kind: Metric — a period that follows the calendar](metrics-periods.md) — the quarter to date against the same
+  days of the one before, on each group's row.
+- [kind: Metric — a delay in days](metrics-durations.md) — the days between two dates of a row, a line still open
+  counted to the day the sources attest.
 - [Scopes](../rag/scopes.md) — who reads a metric.
 - [When Ask refuses](../transparency/ask-honesty.md) — the `metric:` line among the others.
 - [HTTP API](../rag/http-api.md#analytic-response-mode-analytic) — the `metrics` field of an Ask answer.

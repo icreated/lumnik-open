@@ -334,7 +334,8 @@ class WorkflowScopeBindingUnitTest {
             @Override public Optional<String> findScope(long tenantId, String name) { return Optional.of("magasin"); }
             @Override public boolean delete(long tenantId, String name) { return false; }
         };
-        res.sinks = new EmptyInstance<>();
+        res.chunks = new WorkflowChunks();
+        res.chunks.sinks = new EmptyInstance<>();
         res.audit = new AuditRecorder() {
             @Override public void record(String entityType, String entityKey, String operation,
                                          Map<String, Object> snapshot) {

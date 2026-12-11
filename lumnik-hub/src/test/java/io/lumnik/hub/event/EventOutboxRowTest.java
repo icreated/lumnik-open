@@ -3,6 +3,7 @@ package io.lumnik.hub.event;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,6 +66,26 @@ class EventOutboxRowTest {
         assertEquals(812345L, r.getId());
         assertEquals(9001L, r.getXactId());
         assertEquals(Map.of("status", "READY"), r.getCarried());
+    }
+
+    /** #2294: a replayed decision keeps the scopes it was born with, never the scopeless default. */
+    @Test
+    void aReplayedDecisionKeepsItsScopes() {
+        EventOutboxRow r = EventOutboxRow.restored("{\"id\": 7, \"tenant_id\": 1, \"event_type\": \"decision.x\", "
+            + "\"source\": \"process:x\", \"payload\": {}, \"visible_scopes\": [\"ventes\", \"ops\"], "
+            + "\"occurred_at\": \"2026-11-30T00:00:00+00:00\", \"created_at\": \"2026-11-30T00:00:00+00:00\"}");
+        assertEquals(List.of("ventes", "ops"), r.getVisibleScopes());
+    }
+
+    /** A letter from before V132 carries no scopes: a decision is scopeless, any other event has none. */
+    @Test
+    void aLetterFromBeforeTheScopesColumnTakesTheDefault() {
+        assertEquals(List.of(), EventOutboxRow.restored(Map.of("id", 7, "tenant_id", 1, "event_type", "decision.x",
+            "source", "s", "payload", Map.of(), "occurred_at", "2026-11-30T00:00:00+00:00",
+            "created_at", "2026-11-30T00:00:00+00:00")).getVisibleScopes());
+        assertNull(EventOutboxRow.restored(Map.of("id", 7, "tenant_id", 1, "event_type", "x.y",
+            "source", "s", "payload", Map.of(), "occurred_at", "2026-11-30T00:00:00+00:00",
+            "created_at", "2026-11-30T00:00:00+00:00")).getVisibleScopes());
     }
 
     @Test

@@ -16,8 +16,11 @@ import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.JoinedWindows.WindowRead;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import io.lumnik.hub.metric.MetricManifest;
+import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
 import io.lumnik.hub.process.MetricProcessFit.Unfit;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
@@ -26,6 +29,7 @@ import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.sql.ManagedIndex.Spec;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -69,6 +73,7 @@ public class ProcessApplyResource {
     @Inject MatchIndexes matchIndexes;
     @Inject DynamicTableRegistry tables;
     @Inject MetricProcessFit fit;
+    @Inject MetricStore metricStore;
     @Inject MetricWatchEvaluator evaluator;
     @Inject RowBaseline baseline;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -90,8 +95,8 @@ public class ProcessApplyResource {
     /**
      * One Process as listed. A Process on a metric carries the metric it watches, its watch's {@code state}
      * ({@code unknown}, {@code observing}, {@code suspended}) and, suspended, the {@code reason}; one on rows carries its
-     * table, its watch's {@code state} ({@code baselining}, {@code observing}, #2287) and, when its baseline failed,
-     * the {@code reason}.
+     * table, its watch's {@code state} ({@code baselining}, {@code observing}, #2287) and, when its baseline failed or
+     * an Entity's apply disabled it (#2304), the {@code reason}.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ProcessInfo(String name, String table, String metric, String emit, boolean enabled, String state,
@@ -155,19 +160,43 @@ public class ProcessApplyResource {
             return ApiErrors.badRequest(cannotFire);
         }
         EntityManifest entity = matchIndexes.storedEntity(tenant, m.onTable()).orElse(null);
-        SchemaCard.Table table = withMetricColumns(onCard, entity);
+        SchemaCard.Table table = withComputedColumns(onCard, entity);
         List<Spec> wantedIndexes = entity == null ? List.of() : matchIndexes.wanted(entity);
         Optional<String> unindexable = matchIndexes.refusal(wantedIndexes)
             .or(() -> matchIndexes.reverseRefusal(entity == null ? List.of() : matchIndexes.reverse(entity)));
         if (unindexable.isPresent()) return ApiErrors.badRequest(unindexable.get());
+        // a when is the one-band case of a table (#2301): its band has no name, and its refusals keep their words
+        StoredProcess p = ProcessManifestStore.stored(m, true);
+        BandTable bands = p.table();
         ApiErrors.checkOrBadRequest(() -> {
-            ProcessConditionResolver.resolve(m.when(), table);
-            ProcessConditionResolver.validateMessage(m.emitMessage(), table);
-            ProcessConditionResolver.validateFields(m.emitFields(), table);
+            for (int i = 0; i < bands.bands().size(); i++) {
+                BandTable.Band band = bands.bands().get(i);
+                String fields = bands.declared() ? "spec.bands[" + i + "].fields" : "spec.emit.fields";
+                inBand(band, () -> {
+                    ProcessConditionResolver.resolve(band.when(), table);
+                    ProcessConditionResolver.validateMessage(band.message(), table);
+                    ProcessConditionResolver.validateFields(band.fields(), fields, table);
+                });
+            }
+            if (bands.declared()) inBand(bands.otherwise(), () -> {
+                ProcessConditionResolver.validateMessage(bands.otherwise().message(), table);
+                ProcessConditionResolver.validateFields(bands.otherwise().fields(), "spec.default.fields", table);
+            });
             ProcessConditionResolver.validateKey(m.emitKey(), table);
         });
-        // what the baseline is taken under (#2287): the table and the condition, by the real kind of each column
-        String fingerprint = RowWatchFingerprint.of(m.onTable(), ProcessConditionResolver.resolve(m.when(), table), table);
+        List<List<ViewFilter>> lines = bands.bands().stream()
+            .map(band -> ProcessConditionResolver.resolve(band.when(), table)).toList();
+        Map<String, MetricManifest> joined = entity == null ? Map.of() : joinedMetrics(tenant, entity);
+        // the windows it reads (#2304), in the order it cites them: its roll is judged by them, its anchors start there
+        RowRollFit.Fit rollFit = RowRollFit.of(m.roll(), entity, ProcessConsumer.Rule.of(p).readSources(), joined);
+        if (rollFit.misfit().isPresent()) return ApiErrors.badRequest(rollFit.misfit().get().sentence());
+        List<WindowRead> windows = rollFit.windows();
+        // what the baseline is taken under (#2287): the table and the condition, by the real kind of each column; for a
+        // table of bands, each band's name and lines in order, then the default's name (#2301)
+        String fingerprint = bands.declared()
+            ? RowWatchFingerprint.of(m.onTable(), bands.bands().stream().map(BandTable.Band::name).toList(), lines,
+                bands.otherwise().name(), table)
+            : RowWatchFingerprint.of(m.onTable(), lines.getFirst(), table);
 
         // what the apply warns of, read before its transaction: it depends on nothing the transaction writes, and the
         // transaction holds the watch that every live evaluation of this Process waits for
@@ -185,6 +214,10 @@ public class ProcessApplyResource {
             Optional<RowWatchStore.Watch> w = RowWatchStore.lock(c, tenant, id);
             boolean reset = w.isEmpty() || !fingerprint.equals(w.get().fingerprint());
             if (reset) RowWatchStore.reset(c, tenant, id, fingerprint, w.isEmpty() ? APPLIED : RULE_CHANGED);
+            // a new baseline begins from the anchors now; one kept keeps its own, a window it starts reading at its
+            // anchor now (#2304)
+            MetricJoinWatch.anchorDoor(c, tenant, id, windows, w.map(RowWatchStore.Watch::anchors).orElse(List.of()),
+                reset);
             return new OnRows(id, reset);
         });
         if (applied.reset()) baselineNow(applied.id(), m.name());
@@ -198,21 +231,33 @@ public class ProcessApplyResource {
     }
 
     /**
-     * The card's table and the columns its Entity joins from metrics (#2288): a process reads them, as the Entity's view
-     * returns them. A card built from now on lists them already; one built before, or a joined metric this tenant reads
-     * no definition of, leaves them off — they are added here, typed as the view gives them, as the card types them.
+     * The metrics {@code entity} joins, as this tenant reads them ({@link MetricJoinWatch#manifests}, as the watch reads
+     * them); one it reads none of, or cannot parse, is left out: a column read of it is refused ({@link RowRollFit}).
      */
-    private SchemaCard.Table withMetricColumns(SchemaCard.Table table, EntityManifest entity) {
-        if (entity == null || entity.metricJoins().isEmpty()) return table;
+    private Map<String, MetricManifest> joinedMetrics(long tenant, EntityManifest entity) {
+        return Jdbc.transaction(adminDs, "ProcessApplyResource.joinedMetrics", c -> {
+            return MetricJoinWatch.manifests(c, metricStore, tenant, entity.metricJoins());
+        });
+    }
+
+    /**
+     * The card's table and the columns its Entity computes: those it joins from metrics (#2288) and its formulas (#2300).
+     * A process reads them, as the Entity's view returns them. A card built from now on lists them already; one built
+     * before, or a joined metric this tenant reads no definition of, leaves them off — they are added here, typed as the
+     * view gives them, as the card types them.
+     */
+    private SchemaCard.Table withComputedColumns(SchemaCard.Table table, EntityManifest entity) {
+        if (entity == null || entity.computedColumns().isEmpty()) return table;
         Map<String, String> types = Jdbc.transaction(adminDs, "ProcessApplyResource.viewTypes", c -> {
             return EntityViewCompiler.viewColumnTypes(c, entity.name());
         });
         List<SchemaCard.Column> columns = new ArrayList<>(table.columns());
-        for (String column : entity.metricColumns())
+        for (String column : entity.computedColumns())
             if (columns.stream().noneMatch(c -> c.name().equals(column)))
                 columns.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column));
         return new SchemaCard.Table(table.name(), table.label(), columns, table.description(), table.points(),
-            table.oneRow(), table.measures(), table.distributions(), table.across(), table.joined());
+            table.oneRow(), table.measures(), table.distributions(), table.across(), table.joined(),
+            table.composed());
     }
 
     /**
@@ -226,6 +271,16 @@ public class ProcessApplyResource {
         if (!MetricJoiners.storedEntity(c, tenant, name).equals(Optional.of(read)))
             throw new WebApplicationException(ApiErrors.conflict("Entity " + read.name()
                 + " was applied while this process was: apply the process again"));
+    }
+
+    /** {@code check} on one band, its refusal prefixed with the band's name; a {@code when}'s band has none. */
+    private static void inBand(BandTable.Band band, Runnable check) {
+        try {
+            check.run();
+        } catch (IllegalArgumentException e) {
+            if (band.name() == null) throw e;
+            throw new IllegalArgumentException("band " + band.name() + ": " + e.getMessage(), e);
+        }
     }
 
     /** A row Process applied: its id, and whether its baseline starts again. */
@@ -312,9 +367,13 @@ public class ProcessApplyResource {
             UUID process = store.idOf(c, tenant, name);
             Watching w = store.findWatching(c, tenant, process).orElseThrow();
             if (w.process().enabled()) return null;
+            Optional<List<WindowRead>> windows = fittingWindows(c, tenant, w.process());
             store.setEnabled(c, tenant, name, true);
             Optional<RowWatchStore.Watch> watch = RowWatchStore.lock(c, tenant, process);
             RowWatchStore.reset(c, tenant, process, watch.map(RowWatchStore.Watch::fingerprint).orElse(null), ENABLED_AGAIN);
+            // what rolled while it was off is no new period for it: its baseline begins from the anchors now (#2304)
+            windows.ifPresent(reads -> MetricJoinWatch.anchorDoor(c, tenant,
+                process, reads, watch.map(RowWatchStore.Watch::anchors).orElse(List.of()), true));
             return process;
         });
         if (reset != null) baselineNow(reset, name);
@@ -322,6 +381,47 @@ public class ProcessApplyResource {
 
     /** What a baseline taken at an enable says caused it. */
     private static final String ENABLED_AGAIN = "the process was enabled again";
+
+    /**
+     * #2304: the windows a row Process reads of its Entity as stored now, in the order it cites them, its roll judged to
+     * fit them ({@link RowRollFit}) — one judgment, whose windows the enable's anchors start from. An Entity applied
+     * while it was off may have made a column it reads a window, or taken its last one: a 409 with the apply door's
+     * sentence, applying it again fits it. The definition is held shared first, as the apply door holds it, so an Entity
+     * apply never judges the Process disabled while this enables it over the definition before.
+     *
+     * <p>Empty for a Process on a table, which joins no window (its apply refused a roll), or on an Entity none stored
+     * (deleted): nothing to judge it by, nor anchors to record — an Entity applied under that name finds none stored and
+     * judges every enabled Process on its view. A stored definition this hub cannot read refuses the enable, 409, and so
+     * does one this tenant does not read — another tenant's, whose applies judge only their owner's Processes: nothing
+     * is enabled unjudged.
+     */
+    private Optional<List<WindowRead>> fittingWindows(Connection c, long tenant, StoredProcess p) {
+        String entity = EntityViewCompiler.entityNameFromView(p.onTable());
+        if (entity == null) return Optional.empty();
+        EntityDefinitionLock.shared(c, entity);
+        Optional<EntityManifest> stored;
+        try {
+            stored = MetricJoiners.readableEntity(c, tenant, entity);
+        } catch (UnreadableEntityException unreadable) {
+            // the parser's words quote the text it choked on: structure only; and who may apply it, never a name —
+            // a tenant cannot apply a shared Entity
+            throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: the stored "
+                + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator "
+                + "for a shared Entity"));
+        }
+        if (stored.isEmpty() && MetricJoiners.storedForAnotherTenant(c, tenant, entity))
+            // its owner is not this tenant's to read: structure only
+            throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: the Entity "
+                + "under its view is not one this tenant reads"));
+        return stored.map(m -> {
+            RowRollFit.Fit fit = RowRollFit.of(c, metricStore, tenant, p, m);
+            fit.misfit().ifPresent(misfit -> {
+                throw new WebApplicationException(ApiErrors.conflict("process " + p.name()
+                    + " cannot be enabled until it is applied again: " + misfit.sentence()));
+            });
+            return fit.windows();
+        });
+    }
 
     /**
      * Why this trigger cannot fire, or null when it can. Being in the scope's card is not enough: a card also
@@ -347,7 +447,9 @@ public class ProcessApplyResource {
         } catch (UnreadableEntityException unreadable) {
             // written by another version: said as a refusal, without the parser's words (they quote the text it choked on);
             // a failure to reach the row is not caught here: it is the server's
-            return "spec.on.table '" + onTable + "' is the view of an Entity whose stored definition cannot be read — apply the Entity again first";
+            // who may apply it again, never a name: a tenant cannot apply a shared Entity (as the enable door says)
+            return "spec.on.table '" + onTable + "' is the view of an Entity whose stored definition cannot be read — its "
+                + "owner applies it again first, the hub's administrator for a shared Entity";
         }
         if (entity == null || entity.sources() == null || entity.sources().isEmpty()) {
             return cannotFireOn(onTable) + " — no Entity is stored under that view";
@@ -489,7 +591,10 @@ public class ProcessApplyResource {
             w.state().name().toLowerCase(Locale.ROOT), w.reason());
     }
 
-    /** A row Process (#2287): its phase, baselining or observing, and why its baseline failed if it did. */
+    /**
+     * A row Process (#2287): its phase, baselining or observing, and why its baseline failed if it did, or why an
+     * Entity's apply disabled it (#2304).
+     */
     private static ProcessInfo info(StoredProcess p, RowWatchStore.Phased phased) {
         return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(),
             phased == null ? null : phased.phase().name().toLowerCase(Locale.ROOT), phased == null ? null : phased.reason());

@@ -35,6 +35,8 @@ class RunMutationsIT {
     private static final UUID CONNECTOR_B = UUID.fromString("00000000-0000-0000-0000-000021680002");
     private static final UUID RUN_A = UUID.fromString("00000000-0000-0000-0000-000021680011");
     private static final UUID RUN_B = UUID.fromString("00000000-0000-0000-0000-000021680012");
+    private static final UUID ENDPOINT_A = UUID.fromString("00000000-0000-0000-0000-000021680021");
+    private static final UUID ENDPOINT_B = UUID.fromString("00000000-0000-0000-0000-000021680022");
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject AgroalDataSource appDs;   // the default datasource: lumnik_app, RLS-enforced
@@ -42,8 +44,10 @@ class RunMutationsIT {
     @BeforeEach
     void twoTenantsEachWithARun() {
         clean();
-        seedRun(1, CONNECTOR_A, RUN_A);
-        seedRun(2, CONNECTOR_B, RUN_B);
+        seedConnector(1, CONNECTOR_A, ENDPOINT_A);
+        seedRun(1, CONNECTOR_A, ENDPOINT_A, RUN_A);
+        seedConnector(2, CONNECTOR_B, ENDPOINT_B);
+        seedRun(2, CONNECTOR_B, ENDPOINT_B, RUN_B);
     }
 
     @AfterEach
@@ -75,6 +79,7 @@ class RunMutationsIT {
         record(1, noRun, 3, 1);
 
         assertThat(counts(noRun)).isEmpty();
+        assertThat(writes(ENDPOINT_A)).isEmpty();
     }
 
     @Test
@@ -82,27 +87,84 @@ class RunMutationsIT {
         record(2, RUN_A, 3, 1);
 
         assertThat(counts(RUN_A)).isEmpty();
+        assertThat(writes(ENDPOINT_A)).isEmpty();
     }
 
+    // ---- #2350: which tables an endpoint writes
+
+    @Test
+    void a_write_names_its_endpoint_a_writer_of_the_table_even_when_it_changed_nothing() throws Exception {
+        record(1, RUN_A, 0, 0);
+        record(1, RUN_A, 2, 0);
+
+        assertThat(writes(ENDPOINT_A)).containsExactly("connector.t_ledger2168");
+    }
+
+    @Test
+    void the_first_table_an_endpoint_from_before_writes_ends_its_unknown_row() throws Exception {
+        execSql(adminDs, "INSERT INTO connector.endpoint_table (tenant_id, endpoint_id) VALUES (1, '" + ENDPOINT_A
+            + "')");
+        assertThat(writes(ENDPOINT_A)).containsExactly("every table");
+
+        record(1, RUN_A, 0, 0);
+
+        assertThat(writes(ENDPOINT_A)).containsExactly("connector.t_ledger2168");
+    }
+
+    @Test
+    void a_run_of_no_endpoint_names_no_writer() throws Exception {
+        UUID run = UUID.randomUUID();
+        seedRun(1, CONNECTOR_A, null, run);
+
+        record(1, run, 1, 0);
+
+        assertThat(scalar(adminDs, "SELECT count(*) FROM connector.endpoint_table WHERE tenant_id IN (1, 2)"))
+            .isZero();
+    }
+
+    @Test
+    void the_endpoints_writers_go_with_it_never_with_a_run() throws Exception {
+        record(1, RUN_A, 1, 0);
+
+        execSql(adminDs, "DELETE FROM connector.connector_run WHERE id = '" + RUN_A + "'");
+        assertThat(writes(ENDPOINT_A)).as("a run deleted").containsExactly("connector.t_ledger2168");
+
+        execSql(adminDs, "DELETE FROM connector.connector_endpoint WHERE id = '" + ENDPOINT_A + "'");
+        assertThat(writes(ENDPOINT_A)).as("its endpoint deleted").isEmpty();
+    }
+
+    /** Both the ledger and the endpoints' tables (#2350). */
     @Test
     void the_app_role_reads_its_tenant_only_and_writes_nothing() throws Exception {
         record(1, RUN_A, 1, 0);
         record(2, RUN_B, 1, 0);
 
-        List<UUID> seenByOne = QuarkusTransaction.requiringNew().call(() -> {
+        assertThat(readAsOne("SELECT run_id FROM connector.run_table_mutation WHERE table_name = 't_ledger2168'"))
+            .containsExactly(RUN_A);
+        assertThat(readAsOne("SELECT endpoint_id FROM connector.endpoint_table WHERE table_name = 't_ledger2168'"))
+            .containsExactly(ENDPOINT_A);
+        assertRefusedToOne("INSERT INTO connector.run_table_mutation (tenant_id, run_id, table_schema, table_name) "
+            + "VALUES (1, '" + RUN_A + "', 'connector', 't_other2168')");
+        assertRefusedToOne("INSERT INTO connector.endpoint_table (tenant_id, endpoint_id, table_schema, table_name) "
+            + "VALUES (1, '" + ENDPOINT_A + "', 'connector', 't_other2350')");
+    }
+
+    /** The ids {@code query} returns to the app role bound to tenant 1. */
+    private List<UUID> readAsOne(String query) throws Exception {
+        return QuarkusTransaction.requiringNew().call(() -> {
             try (Connection c = appDs.getConnection()) {
                 TenantRlsScope.applyTo(c, 1);
-                return Jdbc.query(c, "read", "SELECT run_id FROM connector.run_table_mutation "
-                    + "WHERE table_name = 't_ledger2168'", ps -> {}, rs -> rs.getObject(1, UUID.class));
+                return Jdbc.query(c, "read", query, ps -> {}, rs -> rs.getObject(1, UUID.class));
             }
         });
-        assertThat(seenByOne).containsExactly(RUN_A);
+    }
 
+    /** The app role bound to tenant 1 may not run {@code statement}. */
+    private void assertRefusedToOne(String statement) {
         assertThatThrownBy(() -> QuarkusTransaction.requiringNew().run(() -> {
             try (Connection c = appDs.getConnection()) {
                 TenantRlsScope.applyTo(c, 1);
-                Jdbc.update(c, "write", "INSERT INTO connector.run_table_mutation (tenant_id, run_id, table_schema, "
-                    + "table_name) VALUES (1, '" + RUN_A + "', 'connector', 't_other2168')", ps -> {});
+                Jdbc.update(c, "write", statement, ps -> {});
             } catch (SQLException e) {
                 throw new IllegalStateException(e);
             }
@@ -129,10 +191,24 @@ class RunMutationsIT {
             + "connector.run_table_mutation WHERE run_id = ?", ps -> ps.setObject(1, run), rs -> rs.getString(1));
     }
 
-    private void seedRun(long tenant, UUID connector, UUID run) {
+    /** The tables {@code endpoint} is recorded a writer of; {@code every table} for its unknown row. */
+    private List<String> writes(UUID endpoint) {
+        return Jdbc.query(adminDs, "writes", "SELECT coalesce(table_schema || '.' || table_name, 'every table') FROM "
+            + "connector.endpoint_table WHERE endpoint_id = ? ORDER BY 1", ps -> ps.setObject(1, endpoint),
+            rs -> rs.getString(1));
+    }
+
+    private void seedConnector(long tenant, UUID connector, UUID endpoint) {
         execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, name, type_id) VALUES ('" + connector
             + "', " + tenant + ", 'ledger-" + connector + "', 'rest-generic')");
-        execSql(adminDs, "INSERT INTO connector.connector_run (id, tenant_id, connector_id, status, sync_mode, "
-            + "triggered_by) VALUES ('" + run + "', " + tenant + ", '" + connector + "', 'Completed', 'Full', 'test')");
+        execSql(adminDs, "INSERT INTO connector.connector_endpoint (id, connector_id, tenant_id, name, path, config) "
+            + "VALUES ('" + endpoint + "', '" + connector + "', " + tenant + ", 'ledger', '/ledger', '{}'::jsonb)");
+    }
+
+    /** A run of {@code endpoint} of {@code connector} ({@code null}: of the connector alone). */
+    private void seedRun(long tenant, UUID connector, UUID endpoint, UUID run) {
+        execSql(adminDs, "INSERT INTO connector.connector_run (id, tenant_id, connector_id, endpoint_id, status, "
+            + "sync_mode, triggered_by) VALUES ('" + run + "', " + tenant + ", '" + connector + "', "
+            + (endpoint == null ? "NULL" : "'" + endpoint + "'") + ", 'Completed', 'Full', 'test')");
     }
 }

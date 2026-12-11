@@ -47,4 +47,16 @@ class ExportDocExamplesTest {
         assertThat(manifest.metric()).isEqualTo("orders_by_week");
         assertThat(manifest.scope()).isEqualTo("desk");
     }
+
+    /** #2294: the documented Export of a scope's open decisions. */
+    @Test
+    void the_documented_decisions_example_passes_the_apply_door_parser() throws IOException {
+        JsonNode root = parser.readTree(Files.readString(EXAMPLES.resolve("70-open-decisions.yaml")));
+
+        assertThat(parser.refuseInlineCredentials(root)).isEmpty();
+        assertThat(parser.unknownKeys(root)).isEmpty();
+        ExportManifest manifest = parser.parse(root);
+        assertThat(manifest.decisions()).containsExactly("litige-ouvert", "grosse-commande");
+        assertThat(manifest.scope()).isEqualTo("desk");
+    }
 }

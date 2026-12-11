@@ -16,6 +16,7 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorCredential;
 import io.lumnik.hub.connector.mapping.MapColumnsRules;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.sql.TableLock;
 import io.lumnik.hub.connector.repository.ConnectorCredentialRepository;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
@@ -252,7 +253,11 @@ public class ConnectorAdminResource {
       return Response.ok(takes).build();
     }
     List<String> scopes = dynamicTables.scopesOfTablesWrittenBy(c.getTenantId(), id);
-    dynamicTables.purgeForConnector(id);
+    try {
+      dynamicTables.purgeForConnector(id);
+    } catch (TableLock.BuildRunning building) {
+      return ApiErrors.conflict(building.getMessage());   // an index build outlasted the wait: nothing was changed (#2337)
+    }
     ConnectorCredential credential = credentialGoingWith(c, LockModeType.PESSIMISTIC_WRITE);
     repo.delete(c);
     if (credential != null) credentials.delete(credential);

@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static io.restassured.RestAssured.given;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -136,10 +137,7 @@ class RowEntryIT {
     }
 
     private void awaitSwept() {
-        long max = scalar("SELECT COALESCE(MAX(id), 0) FROM core.event_outbox");
-        await().atMost(25, SECONDS).untilAsserted(() ->
-            assertThat(scalar("SELECT COALESCE(MAX(last_event_id), 0) FROM core.event_consumer WHERE consumer_name = 'process'"))
-                .isGreaterThanOrEqualTo(max));
+        sweptByHand(adminDs, "process", consumer::tick);
     }
 
     private long scalar(String sql) {
@@ -242,8 +240,8 @@ class RowEntryIT {
                 st.execute("INSERT INTO core.process_row_subject (process_id, tenant_id, subject_digest, subject, state) "
                     + "VALUES ('" + process + "', 1, '" + subject.digest() + "', '" + subject.json() + "'::jsonb, 'INSIDE') ON CONFLICT DO NOTHING");
                 st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, "
-                    + "occurred_at, created_at) VALUES (1, '" + ON_ENTITY + "', 'process:ree-entity', 'connector.v_reeorder', "
-                    + "'O-1', '{}'::jsonb, NOW(), NOW())");
+                    + "visible_scopes, occurred_at, created_at) VALUES (1, '" + ON_ENTITY + "', 'process:ree-entity', "
+                    + "'connector.v_reeorder', 'O-1', '{}'::jsonb, '{}', NOW(), NOW())");
             }
             held.commit();
         }

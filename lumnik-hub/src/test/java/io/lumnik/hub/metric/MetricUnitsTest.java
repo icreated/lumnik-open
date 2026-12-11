@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -101,5 +102,76 @@ class MetricUnitsTest {
     void declaredIsCaseSensitive() {
         assertThatThrownBy(() -> check("paid + 1", "eur"))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("EUR");
+    }
+
+    private static void strict(String formula, String declared, Map<String, String> units, Set<String> unitless) {
+        MetricUnits.checkStrict(MetricExprParser.parse(formula, true), declared, units, unitless, "formulas.x");
+    }
+
+    @Test
+    void strictRefusesAnUnknownOperandUnderPlusOrMinus() {
+        assertThatThrownBy(() -> strict("encaisse + credit_limit", "EUR", Map.of("encaisse", "EUR"), Set.of()))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith(
+                "formulas.x.formula: '+' needs operands of a known unit: credit_limit has none declared");
+    }
+
+    /**
+     * The refusal names what has no known unit: a product, a quotient (with the shape that has one), or the reference
+     * inside a negation or a call, never « a quotient » for all of them.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "ca * 1.2 - avoirs | '-' needs operands of a known unit: a product has none",
+        "encaisse / ca - 1 | '-' needs operands of a known unit: a quotient has none; put the difference first, then "
+            + "divide: (a - b) / b",
+        "-plafond + ca | '+' needs operands of a known unit: plafond has none declared",
+        "round(plafond, 0) + ca | '+' needs operands of a known unit: plafond has none declared",
+        "ca - abs(plafond) | '-' needs operands of a known unit: plafond has none declared",
+        "-(ca * 2) + avoirs | '+' needs operands of a known unit: a product has none",
+    })
+    void strictNamesWhatHasNoKnownUnit(String formula, String message) {
+        assertThatThrownBy(() -> strict(formula, "EUR", Map.of("encaisse", "EUR", "ca", "EUR", "avoirs", "EUR"), Set.of()))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("formulas.x.formula: " + message);
+    }
+
+    @Test
+    void strictAcceptsAQuotientAsWritten() {
+        strict("round(encaisse / (ca - avoirs) * 100, 1)", "%",
+            Map.of("encaisse", "EUR", "ca", "EUR", "avoirs", "EUR"), Set.of());
+    }
+
+    @Test
+    void strictRefusesTwoUnits() {
+        assertThatThrownBy(() -> strict("ca - kg", "EUR", Map.of("ca", "EUR", "kg", "kg"), Set.of()))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("needs one unit on every side");
+    }
+
+    /** Not declarable in #2300, with or without a unit: the refusal says so, and what is declarable instead. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"a - b | commandes", "a + b | EUR", "a | n", "round(a) + 1 | n"})
+    void strictRefusesAFormulaOverCountsAlone(String formula, String unit) {
+        assertThatThrownBy(() -> strict(formula, unit, Map.of(), Set.of("a", "b")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("formulas.x.formula: a formula over counts alone has no unit and cannot be declared yet; "
+                + "a rate can: write it as a / b * 100 with unit %");
+    }
+
+    @Test
+    void strictRefusesACountBesideAnAmount() {
+        assertThatThrownBy(() -> strict("a + ca", "EUR", Map.of("ca", "EUR"), Set.of("a")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("needs one unit on every side");
+    }
+
+    @Test
+    void strictAcceptsARatioOfCounts() {
+        strict("a / b * 100", "%", Map.of(), Set.of("a", "b"));
+    }
+
+    @Test
+    void strictLiteralFitsAny() {
+        strict("ca - 100", "EUR", Map.of("ca", "EUR"), Set.of());
+        assertThatThrownBy(() -> strict("ca - 100", "kg", Map.of("ca", "EUR"), Set.of()))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("formulas.x.unit: the unit is kg, but the formula comes out in EUR");
     }
 }

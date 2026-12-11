@@ -9,7 +9,8 @@ import java.util.List;
  * exposed by the grammar adds a line to the parser.
  */
 public sealed interface SeriesStatistic
-    permits SeriesStatistic.Mean, SeriesStatistic.StddevPop, SeriesStatistic.NegativePeriods {
+    permits SeriesStatistic.Mean, SeriesStatistic.StddevPop, SeriesStatistic.NegativePeriods,
+    SeriesStatistic.ActivePeriods, SeriesStatistic.ActiveMean, SeriesStatistic.ActiveStddevPop {
 
     /** The column's suffix: an entry {@code demande} publishes {@code demande_<suffix>}. */
     String suffix();
@@ -33,6 +34,11 @@ public sealed interface SeriesStatistic
     /** Whether it is in the unit of the measure the series follows: a mean and a spread are, a count of periods not. */
     default boolean inMeasureUnit() {
         return true;
+    }
+
+    /** The filter of an active period, one with a value above 0 (#2332): the one definition the active statistics read. */
+    private static String active(String value) {
+        return "FILTER (WHERE " + value + " > 0)";
     }
 
     /** The statistics every entry publishes. */
@@ -74,5 +80,43 @@ public sealed interface SeriesStatistic
         public OverTimeColumns.Role role() { return OverTimeColumns.Role.PROOF; }
 
         public boolean inMeasureUnit() { return false; }
+    }
+
+    /**
+     * The periods of the series with a value above 0, its active periods (#2332): how often the group sells. Under two,
+     * the sizes have no spread to read, so it says why a class is empty: a proof.
+     */
+    record ActivePeriods() implements SeriesStatistic {
+        public String suffix() { return "active_periods"; }
+
+        public String sql(String value) { return "count(*) " + active(value); }
+
+        public String sqlType() { return "integer"; }
+
+        public String describe() { return "the periods with a value above 0 in this group's series"; }
+
+        public OverTimeColumns.Role role() { return OverTimeColumns.Role.PROOF; }
+
+        public boolean inMeasureUnit() { return false; }
+    }
+
+    /** The mean of the active periods (#2332): how much the group sells when it sells. */
+    record ActiveMean() implements SeriesStatistic {
+        public String suffix() { return "active_mean"; }
+
+        public String sql(String value) { return "avg(" + value + ") " + active(value); }
+
+        public String describe() { return "the mean per period over the periods with a value above 0"; }
+    }
+
+    /** The population standard deviation of the active periods (#2332): how much what the group sells varies. */
+    record ActiveStddevPop() implements SeriesStatistic {
+        public String suffix() { return "active_stddev"; }
+
+        public String sql(String value) { return "stddev_pop(" + value + ") " + active(value); }
+
+        public String describe() {
+            return "the population standard deviation per period over the periods with a value above 0";
+        }
     }
 }

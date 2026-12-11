@@ -6,6 +6,7 @@ import static io.lumnik.hub.ask.SqlFilters.isPunct;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer.Kind;
 import io.lumnik.extraction.spi.ask.SqlLexer.Token;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -41,6 +42,16 @@ record SqlRelation(String schema, String name, String alias, int next) {
         }
         if (alias != null && next < t.size() && isPunct(t.get(next), "(")) return null;   // s(a, b): columns renamed
         return new SqlRelation(identifier(t.get(at)), identifier(t.get(at + 2)), alias, next);
+    }
+
+    /** Every relation written in the tokens, in order. */
+    static List<SqlRelation> in(List<Token> t) {
+        List<SqlRelation> relations = new ArrayList<>();
+        for (int i = 0; i < t.size(); i++) {
+            SqlRelation relation = at(t, i);
+            if (relation != null) relations.add(relation);
+        }
+        return relations;
     }
 
     String fqn() {

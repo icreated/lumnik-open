@@ -79,7 +79,7 @@ public class MetricSnapshotReader {
             betweenReads.run(c);
             String sql = EntitySnapshotStreamer.snapshotSql(view, shape.columns(), List.of(), order, keys, shape.filter(),
                 EntityViewCompiler.columnKindsOf(c, view));
-            Bounded out = new Bounded(metric);
+            Bounded out = new Bounded("the file of metric " + metric);
             SnapshotStats stats;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 for (int i = 0; i < shape.filter().size(); i++)
@@ -98,13 +98,17 @@ public class MetricSnapshotReader {
         });
     }
 
-    /** An in-memory file that refuses to grow past {@link #MAX_BYTES}: a failure of this result, said plainly. */
-    private static final class Bounded extends OutputStream {
+    /**
+     * An in-memory file that refuses to grow past {@link #MAX_BYTES}: a failure of this result, said plainly of
+     * {@code file}. The decisions file is held the same way ({@link DecisionSnapshotReader}).
+     */
+    static final class Bounded extends OutputStream {
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        private final String metric;
+        private final String file;
 
-        Bounded(String metric) {
-            this.metric = metric;
+        /** {@code file}: what the refusal names, as in "the file of metric m". */
+        Bounded(String file) {
+            this.file = file;
         }
 
         @Override
@@ -121,8 +125,7 @@ public class MetricSnapshotReader {
 
         private void check(int more) {
             if ((long) bytes.size() + more > MAX_BYTES)
-                throw new ExportRunFailure(ExportFailureCode.GENERATION,
-                    "the file of metric " + metric + " would pass 64 MiB");
+                throw new ExportRunFailure(ExportFailureCode.GENERATION, file + " would pass 64 MiB");
         }
 
         byte[] toByteArray() {

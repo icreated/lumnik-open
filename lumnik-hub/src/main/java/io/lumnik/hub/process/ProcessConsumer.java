@@ -10,12 +10,15 @@ import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.event.DeadLetterReplayer;
+import io.lumnik.hub.event.DecisionOutbox;
+import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.OutboxKey;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.event.consumer.BatchProcessor;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
+import io.lumnik.hub.process.watch.WatchFingerprint;
 import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
@@ -32,6 +35,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SequencedMap;
 import java.util.Set;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -50,17 +54,11 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 public class ProcessConsumer implements DeadLetterReplayer {
 
     static final String CONSUMER_NAME = "process";
-    /** A dead letter of one Process: {@code process:<name>}. */
-    static final String TARGET_PREFIX = "process:";
+    /** A dead letter of one Process, and the source of its decisions: {@code process:<name>}. */
+    public static final String TARGET_PREFIX = "process:";
     /** A table's own row id: a raw table's and a hybrid's primary key, the subject of a Process on it (#2287). */
     private static final String ROW_ID = "id";
     private static final Logger LOG = Logger.getLogger(ProcessConsumer.class);
-
-    private static final String EMIT_SQL =
-        "INSERT INTO core.event_outbox "
-        + "(tenant_id, event_type, source, entity, entity_key, payload, dedup_key, occurred_at, created_at) "
-        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, NOW(), NOW()) "
-        + "ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING";
 
     @Inject OutboxSweeper sweeper;
     @Inject ProcessManifestStore store;
@@ -83,12 +81,75 @@ public class ProcessConsumer implements DeadLetterReplayer {
     /** One tenant's table — what a batch looks its processes up by. */
     private record TableOf(long tenantId, String table) {}
 
-    /** A process with its {@code when} parsed: the parse is done when the process is loaded, not once per row. */
-    record Rule(ProcessManifestStore.StoredProcess process, List<ViewFilter> conds) {
-        static Rule of(ProcessManifestStore.StoredProcess p) {
+    /**
+     * A process with its {@code when} or its bands parsed, and its table built: both are done when the process is
+     * loaded, not once per row. {@code table} is the declared one, or a {@code when} as its one-band case;
+     * {@code lines} are each band's parsed lines, in the table's order.
+     *
+     * <p>{@code conds} is every line of every band, flattened — for readers that judge one line at a time
+     * ({@link AbsentReplay}, the columns read). Never evaluate it as one condition: a table is not the AND of its
+     * bands.
+     */
+    public record Rule(ProcessManifestStore.StoredProcess process, List<ViewFilter> conds, List<List<ViewFilter>> lines,
+                       BandTable table) {
+
+        public static Rule of(ProcessManifestStore.StoredProcess p) {
+            List<List<ViewFilter>> lines = new ArrayList<>();
+            for (BandTable.Band band : p.table().bands()) {
+                List<ViewFilter> parsed = new ArrayList<>();
+                for (String w : band.when()) parsed.add(ViewFilter.parseProcessCondition(w));
+                lines.add(parsed);
+            }
+            return of(p, lines);
+        }
+
+        /** {@code p}'s rule from its bands' lines, already parsed in the table's order: {@code conds} is their union. */
+        public static Rule of(ProcessManifestStore.StoredProcess p, List<List<ViewFilter>> lines) {
             List<ViewFilter> conds = new ArrayList<>();
-            for (String w : p.when()) conds.add(ViewFilter.parseProcessCondition(w));
-            return new Rule(p, conds);
+            lines.forEach(conds::addAll);
+            return new Rule(p, List.copyOf(conds), List.copyOf(lines), p.table());
+        }
+
+        /**
+         * The rank the row observes, and the bands' verdicts up to the first that is not {@code FALSE}: all a rank
+         * reads. On no band (every one {@code FALSE}) the list is whole.
+         */
+        public RowEntry.Observed observe(Map<String, Object> row) {
+            List<ProcessRuleEvaluator.Verdict> membership = new ArrayList<>(lines.size());
+            for (int i = 0; i < lines.size(); i++) {
+                ProcessRuleEvaluator.Verdict v = ProcessRuleEvaluator.verdict(row, lines.get(i));
+                membership.add(v);
+                if (v != ProcessRuleEvaluator.Verdict.FALSE) break;
+            }
+            return new RowEntry.Observed(BandTable.rank(membership), membership);
+        }
+
+        /**
+         * The columns each part reads, under the path of the manifest that cites it: a {@code when} Process's three
+         * parts, a table's lines, message and fields per band, then the default's message and fields.
+         */
+        SequencedMap<String, List<String>> readSources() {
+            if (!table.declared())
+                return MetricJoinEvidence.readSources(conds, process.emitMessage(), process.emitFields());
+            SequencedMap<String, List<String>> sources = new LinkedHashMap<>();
+            List<BandTable.Band> declared = table.bands();
+            for (int i = 0; i < declared.size(); i++) {
+                String at = "spec.bands[" + i + "].";
+                sources.put(at + "when", WatchFingerprint.columnsRead(lines.get(i)));
+                sources.put(at + "message", MessageTemplate.placeholders(declared.get(i).message()));
+                sources.put(at + "fields", declared.get(i).fields());
+            }
+            BandTable.Band none = table.otherwise();
+            sources.put("spec.default.message", MessageTemplate.placeholders(none.message()));
+            sources.put("spec.default.fields", none.fields());
+            return sources;
+        }
+
+        /** Every column the Process reads. */
+        public Set<String> columnsRead() {
+            Set<String> read = new LinkedHashSet<>();
+            readSources().values().forEach(read::addAll);
+            return read;
         }
     }
 
@@ -413,7 +474,10 @@ public class ProcessConsumer implements DeadLetterReplayer {
         }
     }
 
-    /** One decision per process and source event, on a table: a replay of the event decides nothing twice. */
+    /**
+     * One decision per process and source event, on a table: a replay of the event decides nothing twice. Never a
+     * deciding run's key (#2304), one per run: such a run reads an Entity's view only ({@link RowBaseline#start}).
+     */
     static String tableDedupKey(String process, long eventId) {
         return "process:" + process + ":" + eventId;
     }
@@ -465,41 +529,41 @@ public class ProcessConsumer implements DeadLetterReplayer {
     }
 
     /**
+     * One decision, in the words given: a table's decision (#2301) speaks with the {@code message} and {@code fields}
+     * of the band it reached, and says that band in {@code band} (null: a {@code when} Process, which has none).
+     *
      * @param entity the table, or the Entity's view, the decision is about
      * @param key the decision's key, whole (the outbox column keeps a bounded form of it)
      * @param dedupKey one value per decision: a replay of the same event cannot emit it twice
-     * @param evidence what a metric decision cites (#2213), null for a decision about a row
+     * @param evidence what a metric decision cites (#2213), and a row of an Entity joining metrics (#2288) or computing
+     *                 a formula (#2300); null for any other row
      *
      * <p>A Process on a metric writes its decisions here too (#2212), on its evaluation's connection.
      */
     static void emit(ObjectMapper json, Connection c, long tenantId, ProcessManifestStore.StoredProcess p,
+                     String message, List<String> fields, Map<String, Object> band,
                      Map<String, Object> content, String entity, String key, String dedupKey,
                      Map<String, Object> evidence) {
         String payload;
         try {
-            payload = buildPayload(json, p.emitMessage(), p.emitFields(), p.name(), entity, key, content, evidence);
+            payload = buildPayload(json, message, fields, p.name(), entity, key, content, band, evidence);
         } catch (JsonProcessingException e) {
             throw new RuntimeException("ProcessConsumer.emit: payload build failed: " + e.getMessage(), e);
         }
-        Jdbc.update(c, "ProcessConsumer.emit", EMIT_SQL, ps -> {
-            ps.setLong(1, tenantId);
-            ps.setString(2, p.emitType());
-            ps.setString(3, "process:" + p.name());
-            ps.setString(4, entity);
-            ps.setString(5, OutboxKey.bounded(key));   // the payload keeps the key whole
-            ps.setString(6, payload);
-            ps.setString(7, dedupKey);
-        });
+        // the payload keeps the key whole; the decision is born in its Process's scope (#2294)
+        DecisionOutbox.emit(c, "ProcessConsumer.emit", new Decision(tenantId, p.emitType(), TARGET_PREFIX + p.name(),
+            entity, OutboxKey.bounded(key), payload, dedupKey, List.of(p.scope())));
     }
 
     /** The decision event payload as valid JSON — Jackson-escaped so any message text is safe.
      *  {col} placeholders render from the row; the referenced columns ride along as `fields`
      *  (structured data for webhook consumers — n8n reads data, not text), and so do the declared
-     *  {@code extra} ones, which the sentence a human reads need not name (#1365). A metric decision's
-     *  {@code evidence} comes last (#2213); a row decision has none. */
+     *  {@code extra} ones, which the sentence a human reads need not name (#1365). A table's decision says
+     *  its {@code band} after them (#2301), only then. A metric decision's {@code evidence} comes last (#2213),
+     *  and so does that of a row of an Entity joining a metric. */
     static String buildPayload(ObjectMapper json, String template, List<String> extra, String process,
                                String entity, String entityKey, Map<String, Object> row,
-                               Map<String, Object> evidence)
+                               Map<String, Object> band, Map<String, Object> evidence)
             throws JsonProcessingException {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("message", MessageTemplate.render(template, row));
@@ -509,6 +573,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
         Set<String> refs = new LinkedHashSet<>(MessageTemplate.placeholders(template));
         refs.addAll(extra);
         if (!refs.isEmpty()) m.put("fields", MessageTemplate.fields(refs, row));
+        if (band != null) m.put("band", band);
         if (evidence != null) m.put("evidence", evidence);
         return json.writeValueAsString(m);
     }

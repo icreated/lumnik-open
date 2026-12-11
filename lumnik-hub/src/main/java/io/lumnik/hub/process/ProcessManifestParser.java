@@ -6,6 +6,7 @@ import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.manifest.ManifestSurface;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -15,6 +16,9 @@ import java.util.Set;
  * inside the decision.* taxonomy so the governed event namespace cannot be polluted.
  */
 public class ProcessManifestParser {
+
+    /** A Process's name: a simple identifier (a-z, 0-9, -). An Export of decisions spells its Processes by it. */
+    public static final String NAME_RX = "[a-z0-9-]+";
 
     private static final String TRIGGER = "data.row.changed";
     /** A materialised metric published a new result (#2212). */
@@ -29,9 +33,12 @@ public class ProcessManifestParser {
 
     private static final Set<String> ROOT_KEYS = Set.of("apiVersion", "kind", METADATA, "spec");
     private static final Set<String> METADATA_KEYS = Set.of("name");
-    private static final Set<String> SPEC_KEYS = Set.of("scope", "on", "when", "emit");
+    private static final Set<String> SPEC_KEYS = Set.of("scope", "on", "when", "bands", "default", "descent", "emit",
+        "roll");
     private static final Set<String> ON_KEYS = Set.of("event", "table", "metric");
     private static final Set<String> EMIT_KEYS = Set.of("type", "message", "fields", "key");
+    private static final Set<String> BAND_KEYS = Set.of("name", "when", "message", "fields");
+    private static final Set<String> DEFAULT_KEYS = Set.of("name", "message", "fields");
 
     private static final ManifestSurface SURFACE = ManifestSurface.builder()
         .group("", "root", ROOT_KEYS)
@@ -39,6 +46,8 @@ public class ProcessManifestParser {
         .group("spec", "spec", SPEC_KEYS)
         .group("spec.on", "spec.on", ON_KEYS)
         .group("spec.emit", "spec.emit", EMIT_KEYS)
+        .group("spec.bands[]", "spec.bands[]", BAND_KEYS)
+        .group("spec.default", "spec.default", DEFAULT_KEYS)
         .build();
 
     /**
@@ -89,7 +98,7 @@ public class ProcessManifestParser {
         // identifier..." sentence — a blank name and a malformed one are different rules and now
         // get different messages (#579's message-drift table).
         String name = ManifestKeys.requiredText(meta, "name", "metadata.name");
-        if (!name.matches("[a-z0-9-]+"))
+        if (!name.matches(NAME_RX))
             throw new IllegalArgumentException(
                 "metadata.name must be a simple identifier (a-z, 0-9, -): " + name);
 
@@ -118,22 +127,94 @@ public class ProcessManifestParser {
             case null, default -> throw new IllegalArgumentException(
                 "spec.on.event must be '" + TRIGGER + "' or '" + METRIC_TRIGGER + "', got: " + onEvent);
         }
-        List<String> when = new ArrayList<>();
-        for (JsonNode w : spec.path("when")) when.add(w.asText());
-        if (when.isEmpty())
-            throw new IllegalArgumentException("spec.when must declare at least one condition");
         JsonNode emit = spec.path("emit");
         String emitType = ManifestKeys.text(emit, "type");
+        BandTable bands = null;
+        List<String> when = null;
+        if (spec.has("bands")) {
+            bands = bands(spec, emit);
+        } else {
+            when = lines(spec.path("when"), "spec.when");
+            if (spec.has("default")) throw new IllegalArgumentException("spec.default is for spec.bands");
+            if (spec.has("descent")) throw new IllegalArgumentException("spec.descent is for spec.bands");
+        }
         if (emitType == null || !emitType.startsWith("decision."))
             throw new IllegalArgumentException(
                 "spec.emit.type is required and must start with 'decision.' — the governed taxonomy");
-        String emitMessage = ManifestKeys.requiredText(emit, "message", "spec.emit.message");
+        String emitMessage = bands != null ? null : ManifestKeys.requiredText(emit, "message", "spec.emit.message");
         String emitKey = emitKey(emit.path("key"));
         if (onMetric != null && emitKey != null)
             throw new IllegalArgumentException(
                 "spec.emit.key is refused with spec.on.metric: the decision's subject is the metric's group");
-        return new ProcessManifest(name, scope, onEvent, onTable, when, emitType, emitMessage,
-            ManifestKeys.columnNames(emit.path("fields"), "spec.emit.fields"), emitKey, onMetric);
+        List<String> emitFields = bands != null ? List.of()
+            : ManifestKeys.columnNames(emit.path("fields"), "spec.emit.fields");
+        return new ProcessManifest(name, scope, onEvent, onTable, when, emitType, emitMessage, emitFields, emitKey,
+            onMetric, Roll.parse(ManifestKeys.text(spec, "roll"), "spec.roll"), bands);
+    }
+
+    /** A list of condition lines, as written; empty is refused under {@code path}. */
+    private static List<String> lines(JsonNode node, String path) {
+        List<String> lines = new ArrayList<>();
+        for (JsonNode w : node) lines.add(w.asText());
+        if (lines.isEmpty())
+            throw new IllegalArgumentException(path + " must declare at least one condition");
+        return lines;
+    }
+
+    /**
+     * The table of bands a Process declares in place of a {@code when} (#2301), on rows or on a metric: its bands,
+     * highest first, its default and its descent. The emit keeps its type and key (a metric's refuses a key: the group
+     * is the key); each band carries its own message and fields.
+     */
+    private static BandTable bands(JsonNode spec, JsonNode emit) {
+        if (spec.has("when"))
+            throw new IllegalArgumentException(
+                "spec.when and spec.bands are exclusive: a table declares its lines in each band");
+        if (emit.has("message"))
+            throw new IllegalArgumentException(
+                "spec.emit.message is for spec.when: with spec.bands each band carries its message");
+        if (emit.has("fields"))
+            throw new IllegalArgumentException(
+                "spec.emit.fields is for spec.when: with spec.bands each band carries its fields");
+        JsonNode declaredBands = spec.path("bands");
+        if (!declaredBands.isArray() || declaredBands.isEmpty())
+            throw new IllegalArgumentException("spec.bands must list at least one band");
+        List<BandTable.Band> bands = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < declaredBands.size(); i++) {
+            JsonNode band = declaredBands.get(i);
+            String at = "spec.bands[" + i + "].";
+            String name = bandName(band, at + "name");
+            if (!names.add(name))
+                throw new IllegalArgumentException(at + "name: band " + name + " is named twice");
+            bands.add(new BandTable.Band(name, lines(band.path("when"), at + "when"),
+                ManifestKeys.requiredText(band, "message", at + "message"),
+                ManifestKeys.columnNames(band.path("fields"), at + "fields")));
+        }
+        JsonNode none = spec.path("default");
+        if (none.isMissingNode() || none.isNull())
+            throw new IllegalArgumentException(
+                "spec.default is required with spec.bands: it names the subjects in no band");
+        String noneName = bandName(none, "spec.default.name");
+        if (names.contains(noneName))
+            throw new IllegalArgumentException(
+                "spec.default.name: " + noneName + " is also a band; the default is the band of none");
+        String noneMessage = ManifestKeys.text(none, "message");
+        if (Text.blank(noneMessage)) noneMessage = null;   // optional: a blank message is no message
+        BandTable.Descent descent = BandTable.Descent.parse(ManifestKeys.text(spec, "descent"), "spec.descent");
+        if (descent == BandTable.Descent.DECIDE && noneMessage == null)
+            throw new IllegalArgumentException(
+                "spec.default.message is required with descent: decide — a descent into no band needs words");
+        return new BandTable(bands, new BandTable.Band(noneName, List.of(), noneMessage,
+            ManifestKeys.columnNames(none.path("fields"), "spec.default.fields")), descent);
+    }
+
+    /** A band's name, or the default's: the period close's tier rule, never trimmed into one. */
+    private static String bandName(JsonNode node, String path) {
+        JsonNode name = node.path("name");
+        if (!name.isTextual() || !BandTable.NAME.matcher(name.asText()).matches())
+            throw new IllegalArgumentException(path + ": " + BandTable.NAME_RULE);
+        return name.asText();
     }
 
     /** The decision's key column: absent or null is the row hash; anything else must be a column name. */

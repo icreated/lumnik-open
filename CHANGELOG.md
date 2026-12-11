@@ -7,6 +7,77 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.20.0 — 2026-12-11
+
+An Entity computes a figure on each row. A metric compares calendar periods, counts a delay in days, reads a season
+and sorts rare demand into Syntetos–Boylan's four classes. A Process can decide by bands. An open decision is kept until
+it is acked, and a scope's open decisions can be sent as a file. « data as of » is what the oldest source attests.
+Twelve database migrations, applied at start. `lm` 1.16.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Apply again a metric that uses `least` or `greatest`, or whose `_disputed` you read.** Until then it computes as
+  before.
+- **Ack what is done.** An open decision is no longer deleted after the retention period: it waits for its ack. Its
+  message and evidence stay until then.
+- **With several hub replicas, stop them, then start the new one.** An old replica's new decisions are refused while
+  the new database runs; create no connector endpoint during the upgrade.
+- **Some « data as of » dates read earlier, or are absent.** A day without the expected file no longer moves the date;
+  a table no live endpoint writes has none; a csv source whose encoding is guessed is dated by its file. Install the
+  new `lm` with the hub: an older one labels the date `(last completed run)`.
+- **Check each `expects:` block.** An empty `zone:` or `on:` used to leave the connector never judged; it now means UTC
+  and every day, so a missed deadline opens a decision. A blank `expects.message`, or one with an unknown placeholder,
+  is refused.
+- **Readers of a decision's JSON** see one more field, `parts`, in webhooks, the decisions Export and `-o json`. A
+  connector's delivery state can read `UNCHECKED`.
+- **New `409` answers:** a connector delete while an index is built on its table (retry), and an Entity or metric apply
+  that would break a Process or a Workflow watching it.
+- **Plan a longer first start on a large hub:** new indexes are built on the event table and the run history.
+
+### Added
+- **Figures computed on each row.** `formulas:` on an Entity computes a figure from the columns it holds, joined
+  metric measures included. Units are checked; an empty input gives an empty result, never 0. `lm inbox get` and the
+  app show them under « Chiffres composés ».
+- **A metric that follows the calendar.** `periods:` compares a week, a month, a quarter or a year, to date or
+  complete, each cut at what the sources attest. A Process reading it says what a new period does: `roll: rearm`
+  starts over, `roll: continue` keeps the state. An Entity can join such a window.
+- **A table of bands.** A Process can declare `bands`, a `default` and `descent: silent|decide` instead of one
+  condition: a subject that climbs gets one decision naming the band it reached and the one it left. `lm period close
+  --process` takes the tiers from it.
+- **A scope's open decisions as a file.** An Export with `source: { decisions: { processes: [...] } }` sends them as a
+  CSV, by hand or on a schedule; nothing is sent when nothing changed.
+- **A delay in days.** `durations:` on a metric counts the days between two dates; an open line can be counted up to
+  what the sources attest.
+- **Rare demand, classed.** `preset: sb` on an `over_time` entry puts each product in `smooth`, `erratic`,
+  `intermittent` or `lumpy`; `bounds: [adi, cv2]` moves the bounds.
+- **A series over its season.** `season: { from: 7, to: 9 }` reads only July to September; `{ from: 11, to: 2 }`
+  crosses the new year. Off-season the class holds still.
+- **A missed delivery in your words.** `expects.message` writes the decision's sentence, with `{by}`, `{zone}`, `{day}`
+  and `{last_file}`.
+- **CSV for Excel on Windows.** `format.encoding: UTF-8-BOM` on an Export starts the file with a BOM, so accented
+  letters open right. The docs have an « Open it in Excel » recipe.
+
+### Changed
+- **A decision stays in the scope it was born in.** Changing a Process's scope or a connector's tags no longer moves
+  its open decisions.
+- **A stuck endpoint holds its own table only.** « data as of » and a series' coverage count, for each table, the
+  endpoints that wrote it.
+- **The app says each part of a definition once** in « Pourquoi », « Métriques jointes » and « Chiffres composés ».
+- **A Process on rows starts much faster on a large Entity:** a pass over 100,000 rows went from minutes to seconds.
+
+### Fixed
+- **« data as of » is what the oldest source attests,** never when a run ended. A run that read its file to the end
+  while guessing its encoding now dates it, and its file counts as a delivery.
+- **A deadline is judged when the run that looked ends,** not at the next sweep; `lm connector get` says `UNCHECKED`
+  until then. An sftp snapshot found unchanged says `1 file(s) unchanged`.
+- **`least` and `greatest` are empty when an input is,** and `_disputed` counts a row whose period date two sources
+  dispute.
+- **Re-applying an Entity never turns a column a Workflow watches into a computed one:** the apply is refused, or the
+  other tenant's Workflow is switched off with its reason in `lm workflow list`.
+- **Deleting a connector waits for an index build on its table,** up to 60 seconds, then asks you to try again.
+- **A local file at an exact path is read alone,** never its whole folder.
+- **An Export run never starts before the previous one ended.**
+
 ## v1.19.0 — 2026-12-06
 
 A period can be closed: each subject's figures and tier on that day, kept as they were and read back months later. A

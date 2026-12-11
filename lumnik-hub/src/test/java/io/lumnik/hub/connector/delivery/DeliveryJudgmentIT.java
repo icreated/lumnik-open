@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -84,17 +85,22 @@ class DeliveryJudgmentIT {
     }
 
     private void run(String started, String coverage) {
+        run(started, "Completed", coverage);
+    }
+
+    private void run(String started, String status, String coverage) {
         Instant s = Instant.parse(started + ":00Z");
         Jdbc.update(admin, "it", "INSERT INTO connector.connector_run (id, tenant_id, connector_id, endpoint_id, status, "
             + "sync_mode, triggered_by, started_at, ended_at, source_coverage_at, files_unchanged) "
-            + "VALUES (?, 1, ?, ?, 'Completed', 'Incremental', 'test', ?, ?, ?, ?)", ps -> {
+            + "VALUES (?, 1, ?, ?, ?, 'Incremental', 'test', ?, ?, ?, ?)", ps -> {
                 ps.setObject(1, UUID.randomUUID());
                 ps.setObject(2, connector);
                 ps.setObject(3, endpoint);
-                ps.setTimestamp(4, Timestamp.from(s));
-                ps.setTimestamp(5, Timestamp.from(s.plusSeconds(60)));
-                ps.setTimestamp(6, coverage == null ? null : Timestamp.from(Instant.parse(coverage + ":00Z")));
-                ps.setLong(7, coverage == null ? 1 : 0);
+                ps.setString(4, status);
+                ps.setTimestamp(5, Timestamp.from(s));
+                ps.setTimestamp(6, Timestamp.from(s.plusSeconds(60)));
+                ps.setTimestamp(7, coverage == null ? null : Timestamp.from(Instant.parse(coverage + ":00Z")));
+                ps.setLong(8, coverage == null ? 1 : 0);
             });
     }
 
@@ -119,6 +125,40 @@ class DeliveryJudgmentIT {
             assertThat(e.reason()).isNull();
         });
         assertThat(decisions()).isEqualTo(1);
+    }
+
+    /**
+     * #2374: the file came and was read to its end on a guessed encoding, so its run ended Partial. The Completed run
+     * after the deadline finds it unchanged: the file still delivers Tuesday. Judged in two passes, the second reads
+     * the Partial run back from the store, behind the cursor.
+     */
+    @Test
+    void a_file_a_partial_run_read_delivers_its_deadline() {
+        run("2026-12-01T06:58", "Partial", "2026-12-01T06:55");
+        judgment.bringUpToDate(1, connector, Instant.parse("2026-12-01T06:59:30Z"));
+        run("2026-12-01T07:10", null);
+
+        Judged j = judgment.bringUpToDate(1, connector, NOW);
+
+        assertThat(j.opened()).isZero();
+        assertThat(decisions()).isZero();
+        assertThat(Jdbc.queryOne(admin, "it", "SELECT state, last_judged, consumed_at FROM connector.delivery_observation "
+                + "WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint),
+            rs -> List.of(rs.getString(1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3))).orElseThrow())
+            .as("Tuesday judged and credited with the file the Partial run read")
+            .containsExactly("HEALTHY", Instant.parse("2026-12-01T07:00:00Z"), Instant.parse("2026-12-01T06:55:00Z"));
+    }
+
+    /** #2294: a missed delivery is born with the scopes that make it visible, its connector's tags. */
+    @Test
+    void aMissedDeliveryIsBornUnderItsConnectorsTags() {
+        run("2026-12-01T07:10", null);   // looked after Tuesday's 07:00 UTC: no file
+
+        assertThat(judgment.bringUpToDate(1, connector, NOW).opened()).isEqualTo(1);
+        assertThat(Jdbc.query(admin, "it", "SELECT visible_scopes::text FROM core.event_outbox "
+                + "WHERE tenant_id = 1 AND event_type = ?",
+            ps -> ps.setString(1, "decision.freshness." + name), rs -> rs.getString(1)))
+            .containsExactly("{finance}");
     }
 
     @Test

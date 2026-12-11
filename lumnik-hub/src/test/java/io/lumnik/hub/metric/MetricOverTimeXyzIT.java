@@ -1,12 +1,10 @@
 package io.lumnik.hub.metric;
 
-import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,8 +19,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestProfile(RlsEnforcedProfile.class)
 class MetricOverTimeXyzIT extends MetricOverTimeITSupport {
 
-    static final String COVERAGE = "2026-11-25T10:00:00Z";
-    static final LocalDate FIRST_WEDNESDAY = LocalDate.parse("2026-09-02");
     static final String XYZ = """
         materialize: true
         by: [article]
@@ -31,29 +27,10 @@ class MetricOverTimeXyzIT extends MetricOverTimeITSupport {
         over_time:
           xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12 }""";
 
-    private int line;
-
-    /** {@code article}'s rows, one per week of the window from its first, each its value; null: no row that week. */
-    void weekly(String article, Integer... values) {
-        List<String> rows = new ArrayList<>();
-        for (int w = 0; w < values.length; w++)
-            if (values[w] != null)
-                rows.add("'L" + (++line) + "', '" + article + "', '" + FIRST_WEDNESDAY.plusWeeks(w) + "', " + values[w]);
-        rows(rows.toArray(String[]::new));
-    }
-
     /** {@code article}'s class, cv (4 decimals), negative periods and period count, as the compute view reads them. */
     List<String> xyz(String article) {
-        return Jdbc.transaction(adminDs, "MetricOverTimeXyzIT.read", (Jdbc.TxFunction<List<String>>) c -> {
-            Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
-                ps.setString(1, OverTimeSql.SETTING);
-                ps.setString(2, COVERAGE);
-            }, rs -> rs.getString(1));
-            return Jdbc.queryOne(c, "read", "SELECT coalesce(xyz, '-'), coalesce(round(xyz_cv, 4)::text, '-'), "
-                + "coalesce(xyz_negative_periods::text, '-'), xyz_period_count::text FROM "
-                + MetricCompiler.computeViewName(METRIC) + " WHERE article IS NOT DISTINCT FROM ?",
-                ps -> ps.setString(1, article), MetricOverTimeITSupport::row).orElseThrow();
-        });
+        return readAt("coalesce(xyz, '-'), coalesce(round(xyz_cv, 4)::text, '-'), "
+            + "coalesce(xyz_negative_periods::text, '-'), xyz_period_count::text", article);
     }
 
     @Test

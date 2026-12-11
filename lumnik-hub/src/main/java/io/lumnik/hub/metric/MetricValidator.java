@@ -18,6 +18,7 @@ import io.lumnik.hub.metric.MetricExpr.Neg;
 import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
+import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ResolvedView;
@@ -26,12 +27,15 @@ import io.lumnik.hub.view.ViewFilter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Checks a parsed {@link MetricManifest} against what its entity really has: scope, columns and their types,
@@ -44,25 +48,44 @@ public final class MetricValidator {
 
     /**
      * The manifest with what validation learned: each measure's unit (counts and date min/max have none) and kind, and
-     * the columns of its {@code across} entries in view order (empty when it declares none).
+     * the columns of its {@code across} entries in view order (empty when it declares none), then those of its
+     * {@code over_time} and {@code periods} entries.
      */
     public record Validated(MetricManifest m, EntityColumns e, Map<String, String> unitByMeasure,
                             Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across,
-                            List<OverTimeColumn> overTime) {}
+                            List<OverTimeColumn> overTime, List<PeriodColumn> periods,
+                            Map<String, PeriodColumn> periodByColumn) {
+
+        /** {@code periods} by column, built once: what {@link #periodColumn} reads. */
+        public Validated(MetricManifest m, EntityColumns e, Map<String, String> unitByMeasure,
+                         Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across,
+                         List<OverTimeColumn> overTime, List<PeriodColumn> periods) {
+            this(m, e, unitByMeasure, kindByMeasure, across, overTime, periods,
+                periods.stream().collect(Collectors.toUnmodifiableMap(PeriodColumn::column, c -> c)));
+        }
+
+        /** The column of a periods entry named {@code name} (#2304), if it is one. */
+        public Optional<PeriodColumn> periodColumn(String name) {
+            return Optional.ofNullable(periodByColumn.get(name));
+        }
+    }
 
     public static Validated validate(MetricManifest m, EntityColumns e) {
         checkEntityAndScope(m, e);
         MetricManifestParser.measureCount(m.measures().size());
         Map<String, String> seen = new HashMap<>();
         checkOutputNames(m, seen);
-        checkBy(m, e);
-        checkFilters(m.where(), "spec.where", e);
-        Measures measures = new Measures(m, e);
+        checkDurations(m, e, seen);
+        EntityColumns rows = e.withDurations(m.durations());
+        checkBy(m, rows);
+        checkFilters(m.where(), "spec.where", rows);
+        Measures measures = new Measures(m, rows);
         measures.resolveAll();
         Map<String, String> units = measures.units();
         Map<String, MeasureKind> kinds = measures.kinds();
         List<AcrossColumn> across = checkAcross(m, kinds, units, seen);
-        return new Validated(m, e, units, kinds, across, checkOverTime(m, e, seen));
+        return new Validated(m, rows, units, kinds, across, checkOverTime(m, rows, seen),
+            checkPeriods(m, rows, units, seen));
     }
 
     private static void checkEntityAndScope(MetricManifest m, EntityColumns e) {
@@ -90,6 +113,60 @@ public final class MetricValidator {
                         + "' is both a dimension and the grain column; keep one of them");
         }
         for (String name : m.measures().keySet()) claim(seen, name, "spec.measures");
+    }
+
+    /**
+     * {@code spec.durations} (#2330): first no duration is read as a key or a period column, whatever else its entry
+     * says, then each duration against the entity: both dates are temporal columns, distinct, the name is no column of
+     * the entity's view (its formulas and joined columns too), claims an output name, and {@code open: coverage} has a
+     * materialised metric.
+     */
+    private static void checkDurations(MetricManifest m, EntityColumns e, Map<String, String> seen) {
+        Durations durations = m.durations();
+        if (!durations.declared()) return;
+        checkNoDurationIsAKey(m, durations);
+        durations.entries().forEach((name, d) -> {
+            String path = MetricManifestParser.SPEC_DURATIONS + "." + name;
+            requireDurationDate(e, d.from(), path + ".from");
+            requireDurationDate(e, d.to(), path + ".to");
+            if (d.from().equals(d.to()))
+                throw new IllegalArgumentException(path + ": from and to are the same column");
+            // any column of the view, a formula's or a joined metric's too: the subselect reads it with *
+            for (String column : e.viewColumns())
+                if (column.equalsIgnoreCase(name))
+                    throw new IllegalArgumentException(path + ": " + name + " is already a column of " + e.entity());
+            claim(seen, name, path);
+            if (d.open() == Durations.Open.COVERAGE) requireMaterialized(m, path + ".open", "its open lines are");
+        });
+    }
+
+    private static void requireDurationDate(EntityColumns e, String column, String path) {
+        requireColumn(e, column, path);
+        if (!ColumnKind.ofType(e.pgTypes().get(column)).temporal())
+            throw new IllegalArgumentException(path + ": " + column + " is a " + e.pgTypes().get(column)
+                + " column; a duration needs a date or a timestamp");
+    }
+
+    /** A duration is a number of days per row: no key, no periods entry's column, no over_time period's. */
+    private static void checkNoDurationIsAKey(MetricManifest m, Durations durations) {
+        List<String> by = m.by();
+        for (int i = 0; i < by.size(); i++) requireNotADuration(durations, by.get(i), "spec.by[" + i + "]", "a key");
+        Grain grain = m.grain();
+        if (grain != null)
+            requireNotADuration(durations, grain.column(), "spec.by." + grain.unit(), "a key");
+        List<String> within = m.across().within();
+        for (int i = 0; i < within.size(); i++)
+            requireNotADuration(durations, within.get(i), "spec.across.within[" + i + "]", "a key");
+        m.periods().entries().forEach((name, entry) -> requireNotADuration(durations, entry.on(),
+            "spec.periods." + name + ".on", "a periods entry"));
+        m.overTime().entries().forEach((name, entry) -> requireNotADuration(durations, entry.period().column(),
+            "spec.over_time." + name + ".period", "an over_time period"));
+    }
+
+    private static void requireNotADuration(Durations durations, String column, String path, String role) {
+        if (column != null && durations.of(column).isPresent())
+            throw new IllegalArgumentException(path + ": " + column + " is a duration, a number of days per row; "
+                + role + " reads a column of the entity");
     }
 
     /**
@@ -149,15 +226,11 @@ public final class MetricValidator {
     private static List<OverTimeColumn> checkOverTime(MetricManifest m, EntityColumns e, Map<String, String> seen) {
         OverTime overTime = m.overTime();
         if (!overTime.declared()) return List.of();
-        if (m.grain() != null)
-            throw new IllegalArgumentException("spec.over_time: a metric with over_time has no time grain in spec.by; "
-                + "the period is the entry's own");
+        requireNoGrain(m, "spec.over_time", "over_time");
         List<OverTimeColumn> columns = new ArrayList<>();
         overTime.entries().forEach((name, entry) -> {
             String path = "spec.over_time." + name;
-            if (!m.materialize())
-                throw new IllegalArgumentException(path + " needs materialize: true: its series is cut at the sources' "
-                    + "coverage, known when a result is built");
+            requireMaterialized(m, path, "its series is");
             Measure measure = m.measures().get(entry.of());
             if (measure == null)
                 throw new IllegalArgumentException(path + ": '" + Text.clip(entry.of(), 40)
@@ -165,17 +238,81 @@ public final class MetricValidator {
             if (!additive(measure))
                 throw new IllegalArgumentException(path + ": '" + entry.of() + "' is not a sum or a count; "
                     + "over_time reads a sum or a count, a value that adds up period by period");
-            String periodPath = path + ".period";
-            requireColumn(e, entry.period().column(), periodPath);
-            if (!ColumnKind.ofType(e.pgTypes().get(entry.period().column())).temporal())
-                throw new IllegalArgumentException(periodPath + ": " + entry.period().column() + " is a "
-                    + e.pgTypes().get(entry.period().column()) + " column; a period needs a date or a timestamp");
+            requireTemporal(e, entry.period().column(), path + ".period");
             for (OverTimeColumn c : OverTimeColumns.of(entry)) {
                 claimEntryColumn(seen, c.column(), name, path);
                 columns.add(c);
             }
         });
         return List.copyOf(columns);
+    }
+
+    /**
+     * {@code spec.periods} (#2304): a materialised metric with no time grain in {@code by}; each entry over {@code sum}
+     * and {@code count} measures, cut in a temporal column of the entity; the entry's name and every column it adds
+     * claimed in the same {@code seen} map and held to PostgreSQL's length; then each formula over the entry's own
+     * operands, its units held strictly ({@link MetricUnits#checkStrict}).
+     */
+    private static List<PeriodColumn> checkPeriods(MetricManifest m, EntityColumns e, Map<String, String> units,
+                                                   Map<String, String> seen) {
+        Periods periods = m.periods();
+        if (!periods.declared()) return List.of();
+        List<PeriodColumn> columns = new ArrayList<>();
+        periods.entries().forEach((name, entry) -> {
+            String path = "spec.periods." + name;
+            requireMaterialized(m, path, "its windows are");
+            requireNoGrain(m, path, "periods");
+            requireTemporal(e, entry.on(), path + ".on");
+            for (int i = 0; i < entry.measures().size(); i++) {
+                String of = entry.measures().get(i);
+                Measure measure = m.measures().get(of);
+                if (measure == null)
+                    throw new IllegalArgumentException(path + ".measures[" + i + "]: '" + Text.clip(of, 40)
+                        + "' is not a measure of this metric");
+                if (!additive(measure))
+                    throw new IllegalArgumentException(path + ".measures[" + i + "]: '" + of + "' is not a sum or a "
+                        + "count; periods read a sum or a count, a value that adds up over a window");
+            }
+            claim(seen, name, path);
+            List<PeriodColumn> own = PeriodColumns.of(entry, units, m.measures());
+            for (PeriodColumn c : own) claimEntryColumn(seen, c.column(), name, path);
+            checkPeriodFormulas(entry, units, path);
+            columns.addAll(own);
+        });
+        return List.copyOf(columns);
+    }
+
+    /**
+     * The formulas of one entry, in declared order: an operand is {@code <measure>_current} or {@code <measure>_previous}
+     * of the entry's measures, or an earlier formula (so the formulas form no cycle). A measure's sides carry its unit,
+     * a count's carry none, an earlier formula its declared one.
+     */
+    private static void checkPeriodFormulas(Periods.Entry entry, Map<String, String> units, String path) {
+        Map<String, String> known = new HashMap<>();
+        Set<String> unitless = new HashSet<>();
+        for (String of : entry.measures())
+            for (String side : List.of(of + "_current", of + "_previous")) {
+                String unit = units.get(of);
+                if (unit == null) unitless.add(side);
+                else known.put(side, unit);
+            }
+        for (Map.Entry<String, Periods.Formula> declared : entry.formulas().entrySet()) {
+            String at = path + ".formulas." + declared.getKey();
+            Periods.Formula f = declared.getValue();
+            for (String ref : f.operands()) {
+                if (known.containsKey(ref) || unitless.contains(ref)) continue;
+                if (entry.formulas().containsKey(ref))
+                    throw new IllegalArgumentException(at + ".formula: '" + Text.clip(ref, 40) + "' is not declared "
+                        + "before this formula; a formula reads the entry's earlier formulas only, which keeps them "
+                        + "acyclic");
+                throw new IllegalArgumentException(at + ".formula: '" + Text.clip(ref, 40) + "' is not an operand of "
+                    + "this entry; an operand is <measure>_current or <measure>_previous of the entry's measures, or "
+                    + "an earlier formula");
+            }
+            MetricManifestParser.requireUnit(f.unit(), at);
+            MetricUnits.checkStrict(f.expr(), f.unit(), known, unitless, at);
+            known.put(declared.getKey(), f.unit());
+        }
     }
 
     /**
@@ -205,6 +342,31 @@ public final class MetricValidator {
     private static void requireColumn(EntityColumns e, String column, String path) {
         if (column == null || !e.pgTypes().containsKey(column))
             throw new IllegalArgumentException(path + ": " + e.entity() + " has no column '" + column + "'");
+    }
+
+    /**
+     * A windowed entry — over_time's (#2248), periods' (#2304) — is cut at the sources' coverage, known when a result
+     * is built: a materialised metric. {@code cut} names what is cut ("its series is", "its windows are").
+     */
+    private static void requireMaterialized(MetricManifest m, String path, String cut) {
+        if (!m.materialize())
+            throw new IllegalArgumentException(path + " needs materialize: true: " + cut + " cut at the sources' "
+                + "coverage, known when a result is built");
+    }
+
+    /** A windowed {@code section} (over_time, periods) has no time grain in {@code spec.by}: the period is its entry's. */
+    private static void requireNoGrain(MetricManifest m, String path, String section) {
+        if (m.grain() != null)
+            throw new IllegalArgumentException(path + ": a metric with " + section + " has no time grain in spec.by; "
+                + "the period is the entry's own");
+    }
+
+    /** The column a windowed entry is cut on: a column of the entity, a date or a timestamp. */
+    private static void requireTemporal(EntityColumns e, String column, String path) {
+        requireColumn(e, column, path);
+        if (!ColumnKind.ofType(e.pgTypes().get(column)).temporal())
+            throw new IllegalArgumentException(path + ": " + column + " is a " + e.pgTypes().get(column)
+                + " column; a period needs a date or a timestamp");
     }
 
     private static void checkBy(MetricManifest m, EntityColumns e) {
@@ -349,24 +511,15 @@ public final class MetricValidator {
         }
 
         private void requireNumeric(String column, String fnPath) {
-            String type = e.pgTypes().get(column);
-            ColumnKind kind = ColumnKind.ofType(type);
-            if (kind.number()) return;
-            if (kind == ColumnKind.TEXT)
-                throw new IllegalArgumentException(fnPath + ": " + column + " is text in " + e.entity()
-                    + ". To retype it: type it in the connector's mapping (`parse-number`), delete the entities over "
-                    + "its table, `lm connector delete <connector> --force` (drops the table and its rows), apply "
-                    + "the connector, run it, apply the entities, then the metrics again.");
-            throw new IllegalArgumentException(fnPath + ": " + column + " is a " + type + " column in "
-                + e.entity() + "; it needs a numeric column");
+            notANumber(column, e.pgTypes().get(column), e.entity()).ifPresent(why -> {
+                throw new IllegalArgumentException(fnPath + ": " + why);
+            });
         }
 
         private void formula(String name, Formula f, String path) {
             String fnPath = path + ".formula";
             resolving.add(name);
-            Set<String> refs = new LinkedHashSet<>();
-            for (MetricExpr leaf : leaves(f.expr())) if (leaf instanceof MeasureRef r) refs.add(r.name());
-            for (String ref : refs) {
+            for (String ref : measureRefs(f.expr())) {
                 if (!m.measures().containsKey(ref))
                     throw new IllegalArgumentException(fnPath + ": '" + ref + "' is not a measure of this metric");
                 if (resolving.contains(ref)) {
@@ -387,11 +540,33 @@ public final class MetricValidator {
         }
     }
 
+    /**
+     * Why {@code column} of {@code entity}, of catalog type {@code type} (null: text), is not a number, and for text how to
+     * retype it; empty when it is one. Asked of a measure's column, and of an Entity formula's operand (#2300).
+     */
+    public static Optional<String> notANumber(String column, String type, String entity) {
+        ColumnKind kind = ColumnKind.ofType(type);
+        if (kind.number()) return Optional.empty();
+        if (kind == ColumnKind.TEXT)
+            return Optional.of(column + " is text in " + entity
+                + ". To retype it: type it in the connector's mapping (`parse-number`), delete the entities over "
+                + "its table, `lm connector delete <connector> --force` (drops the table and its rows), apply "
+                + "the connector, run it, apply the entities, then the metrics again.");
+        return Optional.of(column + " is a " + type + " column in " + entity + "; it needs a numeric column");
+    }
+
     /** The leaves of an expression (columns, measure references, literals), in order of appearance. */
-    static List<MetricExpr> leaves(MetricExpr expr) {
+    public static List<MetricExpr> leaves(MetricExpr expr) {
         List<MetricExpr> out = new ArrayList<>();
         addLeaves(expr, out);
         return out;
+    }
+
+    /** The names an expression's measure references name, in order of appearance, each once. */
+    public static List<String> measureRefs(MetricExpr expr) {
+        Set<String> refs = new LinkedHashSet<>();
+        for (MetricExpr leaf : leaves(expr)) if (leaf instanceof MeasureRef r) refs.add(r.name());
+        return List.copyOf(refs);
     }
 
     private static void addLeaves(MetricExpr expr, List<MetricExpr> out) {

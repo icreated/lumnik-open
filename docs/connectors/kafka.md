@@ -389,13 +389,15 @@ A space, a dot, a currency sign or a capital is kept. The hub and the chat quote
 
 ```
 $ lm ask --scope billing "How many rows are in connector.t_acme_partners_raw and what is the largest MONTANT_€?"
-There are 500 rows in connector.t_acme_partners_raw. The largest MONTANT_€ is 748.5000.
-  data as of: 2026-09-13T00:23:26.656851Z (last completed run)
+There are 500 rows in connector.t_acme_partners_raw. The largest MONTANT_€ is 748.5.
+  data as of: 2026-12-10T09:35:56.490840Z (oldest source)
 
-…
+  COUNT  LARGEST_AMOUNT
+  500    748.5
   1 row returned
 
-  SQL: SELECT COUNT(*), MAX("MONTANT_€") AS max_montant_eur FROM "connector"."t_acme_partners_raw"
+  SQL: SELECT COUNT(*), MAX("MONTANT_€") AS largest_amount FROM (SELECT "partner_id", "Partner Name", "credit.limit", "MONTANT_€", "address", "tags" FROM connector."t_acme_partners_raw") AS "t_acme_partners_raw"
+LIMIT 500
 ```
 
 `address` and `tags` landed as `jsonb`, values intact. The order of an object's keys is not

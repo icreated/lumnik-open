@@ -219,7 +219,7 @@ func TestAsk_theWholeBlockGoesToStdoutInOrder(t *testing.T) {
 	})
 	args := []string{"ask", "--scope", "desk", "combien ?"}
 	want := "Il y a 2 clients GOLD à Lyon.\n" +
-		"  data as of: 2026-08-20T06:05:00Z (last completed run)\n" +
+		"  data as of: 2026-08-20T06:05:00Z (oldest source)\n" +
 		"\n" +
 		"  disputed — a source disagrees on a value this answer filtered on:\n" +
 		"    P-1008  city = 'Lyon'  counted  t_erp: Lyon · t_crm: Villeurbanne\n" +
@@ -292,7 +292,7 @@ func TestAsk_aWithheldAnswerShowsTheRowsItPointsTo(t *testing.T) {
 	require.Zero(t, code, stderr)
 	assert.Equal(t, "La réponse rédigée citait un chiffre que ces lignes ne confirment pas ; elle est donc retenue. "+
 		"Les lignes et le SQL ci-dessous font foi.\n"+
-		"  data as of: 2026-10-16T08:00:00Z (last completed run)\n"+
+		"  data as of: 2026-10-16T08:00:00Z (oldest source)\n"+
 		"\n"+
 		"  REFERENCE     DESCRIPTION\n"+
 		"  2195.300.037  Pompe Badu Resort\n"+
@@ -528,7 +528,7 @@ func TestAsk_printsMetricLinesUnderDataAsOf(t *testing.T) {
 				{"column": "open_amount", "unit": "EUR", "definition": "sum(amount) where status~cours, by segment"},
 				{"column": "open_orders", "unit": nil, "definition": "count(rows) where status~cours, by segment"}}}},
 	}, "--scope", "desk", "combien ?")
-	want := "  data as of: 2026-11-20T08:00:00Z (last completed run)\n" +
+	want := "  data as of: 2026-11-20T08:00:00Z (oldest source)\n" +
 		"  metric: Commandes en cours — sum(amount) where status~cours, by segment (EUR)\n" +
 		"  metric: Commandes en cours — count(rows) where status~cours, by segment\n"
 	assert.Contains(t, out, want)

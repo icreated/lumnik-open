@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
 /**
  * #1212: the doors that reach a connector's data without naming it in their path — dead letters,
@@ -236,8 +238,10 @@ class ConnectorDataDoorsScopeIT {
     as().multiPart("file", csv).multiPart("name", n).multiPart("scope", "magasin")
         .post("/api/platform/sources/csv/ingest").then().statusCode(200);
 
-    refused(as("catalogue").multiPart("transport", "{\"kind\":\"" + TestDirFileSourceFactory.KIND + "\",\"path\":\"" + csv.getAbsolutePath() + "\"}")
-        .multiPart("name", n).multiPart("scope", "catalogue").post("/api/platform/sources/csv/ingest"));
+    // #2358: the file lies in the system's temp folder, where the transport stat'ed every entry before the refusal.
+    assertTimeout(Duration.ofSeconds(5), () -> refused(as("catalogue").multiPart("transport", "{\"kind\":\"" + TestDirFileSourceFactory.KIND + "\",\"path\":\"" + csv.getAbsolutePath() + "\"}")
+        .multiPart("name", n).multiPart("scope", "catalogue").post("/api/platform/sources/csv/ingest")),
+        "the refusal waits on nothing");
     assertThat(tagsOf(n)).isEqualTo("magasin");
   }
 

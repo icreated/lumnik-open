@@ -21,6 +21,46 @@ public class EventRetentionPurger {
     private static final Logger LOG = Logger.getLogger(EventRetentionPurger.class);
     private static final long STALE_CURSOR_LAG_WARN = 500_000;
 
+    /**
+     * A decision is an obligation (#2294): an open one is never purged, however old. An acked one goes with its ack, in
+     * this one statement: the acks the retention has passed (below the floor, older than the window, as any row), then
+     * the decisions they close, each by its primary key. The acks are found by idx_event_outbox_acks, so this statement
+     * costs the acks that age out, never the open decisions. An ack is newer than its decision, so the pair has passed
+     * both.
+     * An ack whose decision is gone goes alone. Only a key the inbox writes, {@code ack:<id>}, is read as an id: another
+     * cannot fail the purge. An id is any positive bigint, up to 19 digits, written as the inbox writes it and matches it:
+     * no leading zero. A padded, longer or larger key reads as no id, and its ack goes alone. PostgreSQL does not promise to cut an AND short, so nested CASEs keep the order: the shape, then
+     * the bound, then the cast. Answers the rows deleted, acks and decisions together.
+     */
+    static final String DELETE_ACKED = """
+        WITH acks AS (
+            DELETE FROM core.event_outbox a
+            WHERE a.event_type = '{ackType}'
+              AND (a.xact_id, a.id) <= (:floorXact, :floor) AND a.created_at < NOW() - make_interval(days => :days)
+            RETURNING a.tenant_id,
+                      CASE WHEN a.dedup_key ~ '^{ackKey}[1-9][0-9]{0,18}$'
+                           THEN CASE WHEN substr(a.dedup_key, length('{ackKey}') + 1)::numeric <= 9223372036854775807
+                                     THEN substr(a.dedup_key, length('{ackKey}') + 1)::bigint END END AS decision_id
+        ), decisions AS (
+            DELETE FROM core.event_outbox d USING acks
+            WHERE d.id = acks.decision_id AND d.tenant_id = acks.tenant_id AND d.event_type LIKE '{decision}%'
+            RETURNING 1
+        )
+        SELECT (SELECT count(*) FROM acks) + (SELECT count(*) FROM decisions)
+        """.replace("{ackType}", DecisionOutbox.ACK_TYPE).replace("{ackKey}", DecisionOutbox.ACK_KEY)
+        .replace("{decision}", DecisionOutbox.DECISION_PREFIX);
+
+    /**
+     * Every other row the retention has passed: no decision (an open one stays, an acked one went with its ack), no ack.
+     * It walks the whole aged range, so it still reads the open decisions in that range, without a probe each, only to
+     * leave them: unlike {@link #DELETE_ACKED}, its cost grows with the open decisions that have aged.
+     */
+    static final String DELETE_AGED = """
+        DELETE FROM core.event_outbox
+        WHERE (xact_id, id) <= (:floorXact, :floor) AND created_at < NOW() - make_interval(days => :days)
+          AND event_type NOT LIKE '{decision}%' AND event_type <> '{ackType}'
+        """.replace("{ackType}", DecisionOutbox.ACK_TYPE).replace("{decision}", DecisionOutbox.DECISION_PREFIX);
+
     @Inject EntityManager em;
 
     @ConfigProperty(name = "lumnik.events.retention-days", defaultValue = "30")
@@ -59,10 +99,12 @@ public class EventRetentionPurger {
                       floor.longValue(), maxId.longValue(), STALE_CURSOR_LAG_WARN);
         }
 
-        int purged = em.createNativeQuery("""
-            DELETE FROM core.event_outbox
-            WHERE (xact_id, id) <= (:floorXact, :floor) AND created_at < NOW() - make_interval(days => :days)
-            """)
+        int purged = ((Number) em.createNativeQuery(DELETE_ACKED)
+            .setParameter("floorXact", floorXact)
+            .setParameter("floor", floor.longValue())
+            .setParameter("days", retentionDays)
+            .getSingleResult()).intValue()
+            + em.createNativeQuery(DELETE_AGED)
             .setParameter("floorXact", floorXact)
             .setParameter("floor", floor.longValue())
             .setParameter("days", retentionDays)

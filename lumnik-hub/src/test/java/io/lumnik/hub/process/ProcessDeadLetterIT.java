@@ -1,9 +1,8 @@
 package io.lumnik.hub.process;
 
+import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static io.restassured.RestAssured.given;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -34,6 +33,7 @@ class ProcessDeadLetterIT {
     private static final String TOO_LONG = "decision.dl-bad-" + "x".repeat(120);
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject ProcessConsumer consumer;
 
     private void exec(String sql) {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
@@ -77,10 +77,7 @@ class ProcessDeadLetterIT {
     private void changeAndSweep() {
         exec("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
            + "VALUES (4302, 'data.row.changed', 'it-dl', 'connector.t_dl', 'h1', '{\"op\":\"insert\"}'::jsonb, NOW(), NOW())");
-        long max = scalar("SELECT MAX(id) FROM core.event_outbox");
-        await().atMost(25, SECONDS).untilAsserted(() ->
-            assertThat(scalar("SELECT COALESCE(MAX(last_event_id), 0) FROM core.event_consumer WHERE consumer_name = 'process'"))
-                .isGreaterThanOrEqualTo(max));
+        sweptByHand(adminDs, "process", consumer::tick);
     }
 
     private long decisions(String type) {

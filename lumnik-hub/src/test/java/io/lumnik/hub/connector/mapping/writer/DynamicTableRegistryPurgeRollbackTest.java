@@ -31,6 +31,10 @@ class DynamicTableRegistryPurgeRollbackTest {
         ResultSet deleted = mock(ResultSet.class);
         when(ds.getConnection()).thenReturn(conn);
         when(conn.getAutoCommit()).thenReturn(true);   // as Agroal hands it out
+        PreparedStatement tables = mock(PreparedStatement.class);   // the tables to lock first (#2337): none
+        ResultSet none = mock(ResultSet.class);
+        when(conn.prepareStatement(contains("SELECT table_schema"))).thenReturn(tables);
+        when(tables.executeQuery()).thenReturn(none);
         when(conn.prepareStatement(contains("RETURNING"))).thenReturn(delete);
         when(delete.executeQuery()).thenReturn(deleted);
         StackOverflowError error = new StackOverflowError("injected");

@@ -205,10 +205,20 @@ class ProcessConditionTest {
     void refusesADeclaredFieldThatIsNotAColumn() {
         SchemaCard.Table t = new SchemaCard.Table("connector.t_cust_csv", "Cust", List.of(
             new SchemaCard.Column("cname", "text", "Nom")));
-        assertThatThrownBy(() -> ProcessConditionResolver.validateFields(List.of("cname", "iban"), t))
+        assertThatThrownBy(() -> ProcessConditionResolver.validateFields(List.of("cname", "iban"), "spec.emit.fields", t))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessage("spec.emit.fields names iban — not a column of connector.t_cust_csv");
-        ProcessConditionResolver.validateFields(List.of("cname"), t);
+        ProcessConditionResolver.validateFields(List.of("cname"), "spec.emit.fields", t);
+    }
+
+    /** #2301: a band's fields are refused under the band's own path. */
+    @Test
+    void refusesABandFieldUnderItsPath() {
+        SchemaCard.Table t = new SchemaCard.Table("connector.t_cust_csv", "Cust", List.of(
+            new SchemaCard.Column("cname", "text", "Nom")));
+        assertThatThrownBy(() -> ProcessConditionResolver.validateFields(List.of("iban"), "spec.bands[1].fields", t))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.bands[1].fields names iban — not a column of connector.t_cust_csv");
     }
 
     @Test

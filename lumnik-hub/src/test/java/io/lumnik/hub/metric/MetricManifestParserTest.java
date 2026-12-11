@@ -20,6 +20,8 @@ import io.lumnik.hub.view.ViewFilter;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -741,7 +743,7 @@ class MetricManifestParserTest {
         overTimeRefused("""
               over_time:
                 demande: { of: quantite, period: { week: ordered_on }, horizon: 12, every: 1 }
-            """, "spec.over_time.demande.every is not a key of over_time (of, period, horizon, preset, bounds)");
+            """, "spec.over_time.demande.every is not a key of over_time (of, period, horizon, preset, bounds, season)");
     }
 
     @Test
@@ -776,6 +778,79 @@ class MetricManifestParserTest {
               over_time:
                 demande: { of: quantite, period: { week: ordered_on } }
             """, "spec.over_time.demande.horizon is required");
+    }
+
+    // ── season (#2333) ──────────────────────────────────────────────────────────────────────────
+
+    private OverTime.Season season(String season) {
+        return overTime("  over_time:\n    e: { of: quantite, period: { week: ordered_on }, horizon: 26, season: "
+            + season + " }\n").entries().get("e").season();
+    }
+
+    @Test
+    void aSeasonEntry() {
+        OverTime.Season s = season("{ from: 3, to: 8 }");
+        assertThat(s).isEqualTo(new OverTime.Season(3, 8));
+        assertThat(s.months()).containsExactly(3, 4, 5, 6, 7, 8);
+        assertThat(s.describe()).isEqualTo("March to August");
+    }
+
+    @Test
+    void aWrappedSeasonAndAOneMonthSeason() {
+        assertThat(season("{ from: 11, to: 2 }").months()).containsExactly(11, 12, 1, 2);
+        assertThat(season("{ from: 11, to: 2 }").describe()).isEqualTo("November to February");
+        assertThat(season("{ from: 7, to: 7 }").months()).containsExactly(7);
+        assertThat(season("{ from: 7, to: 7 }").describe()).isEqualTo("July");
+    }
+
+    @Test
+    void aNullSeasonIsAnAbsentOne() {
+        assertThat(season("null")).isNull();
+        assertThat(overTime("""
+              over_time:
+                demande: { of: quantite, period: { week: ordered_on }, horizon: 12 }
+            """).entries().get("demande").season()).isNull();
+    }
+
+    static Stream<Arguments> seasonRefusals() {
+        String p = "spec.over_time.e.season";
+        return Stream.of(
+            Arguments.of("3", p + " must be a mapping { from, to } of two months, 1 to 12"),
+            Arguments.of("{ to: 8 }", p + ".from is required"),
+            Arguments.of("{ from: 3 }", p + ".to is required"),
+            Arguments.of("{ from: \"3\", to: 8 }", p + ".from must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: \" 3\", to: 8 }", p + ".from must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: \"\", to: 8 }", p + ".from must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: 3.5, to: 8 }", p + ".from must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: 0, to: 8 }", p + ".from must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: 3, to: 13 }", p + ".to must be a month, a whole number from 1 to 12"),
+            Arguments.of("{ from: 3, to: null }", p + ".to is required"),
+            Arguments.of("{ from: 1, to: 12 }", p + " covers the twelve months: that is no season, declare none"),
+            Arguments.of("{ from: 5, to: 4 }", p + " covers the twelve months: that is no season, declare none"),
+            Arguments.of("{ from: 3, to: 8, every: 1 }", p + ".every is not a key of season (from, to)"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("seasonRefusals")
+    void aSeasonRefusesWhatItCannotRead(String season, String message) {
+        overTimeRefused("  over_time:\n    e: { of: quantite, period: { week: ordered_on }, horizon: 26, season: "
+            + season + " }\n", message);
+    }
+
+    /** The record holds its rule whoever builds it; the parser only adds the path. */
+    @Test
+    void aSeasonHoldsItsRuleWhoeverBuildsIt() {
+        assertThatThrownBy(() -> new OverTime.Season(0, 3)).hasMessage("must run between two months, each from 1 to 12");
+        assertThatThrownBy(() -> new OverTime.Season(3, 2))
+            .hasMessage("covers the twelve months: that is no season, declare none");
+    }
+
+    @Test
+    void aYearIsNeverInsideASeason() {
+        overTimeRefused("""
+              over_time:
+                e: { of: quantite, period: { year: ordered_on }, horizon: 3, season: { from: 3, to: 8 } }
+            """, "spec.over_time.e.season: a year is never inside a season");
     }
 
     // ── preset: xyz (#2249) ──────────────────────────────────────────────────────────────────────
@@ -813,16 +888,67 @@ class MetricManifestParserTest {
             """).entries().get("demande").preset()).isNull();
     }
 
+    // ── preset: sb (#2332) ───────────────────────────────────────────────────────────────────────
+
+    @Test
+    void anSbPresetEntry() {
+        OverTime.Entry e = overTime("""
+              over_time:
+                sb: { preset: sb, of: quantite, period: { week: ordered_on }, horizon: 26 }
+            """).entries().get("sb");
+        assertThat(e.preset()).isEqualTo(new SeriesPreset.SyntetosBoylan(
+            List.of(new BigDecimal("1.32"), new BigDecimal("0.49"))));
+        OverTime.Entry bounded = overTime("""
+              over_time:
+                sb: { preset: sb, of: quantite, period: { week: ordered_on }, horizon: 26, bounds: [1.5, 0.5] }
+            """).entries().get("sb");
+        assertThat(((SeriesPreset.SyntetosBoylan) bounded.preset()).bounds())
+            .containsExactly(new BigDecimal("1.5"), new BigDecimal("0.5"));
+    }
+
+    /** Every preset type parses by its word, and a refusal names every word: the list never drifts from the types. */
+    @Test
+    void everySeriesPresetIsParsedAndNamed() {
+        List<SeriesPreset> presets = List.of(new SeriesPreset.Xyz(SeriesPreset.Xyz.BOUNDS),
+            new SeriesPreset.SyntetosBoylan(SeriesPreset.SyntetosBoylan.BOUNDS));
+        assertThat(presets).hasSize(SeriesPreset.class.getPermittedSubclasses().length);
+        for (SeriesPreset p : presets)
+            assertThat(overTime("  over_time:\n    e: { preset: " + p.name()
+                + ", of: quantite, period: { week: ordered_on }, horizon: 12 }\n").entries().get("e").preset())
+                .isEqualTo(p);
+        overTimeRefused("  over_time:\n    e: { preset: nope, of: quantite, period: { week: ordered_on }, horizon: 12 }\n",
+            "spec.over_time.e.preset: 'nope' is not a preset of over_time ("
+                + String.join(", ", presets.stream().map(SeriesPreset::name).toList()) + ")");
+    }
+
+    @Test
+    void anSbPresetRefusesWhatItCannotRead() {
+        overTimeRefused("""
+              over_time:
+                sb: { preset: sb, of: quantite, period: { week: ordered_on }, horizon: 26, bounds: [0.9, 0.49] }
+            """, "spec.over_time.sb.bounds[0] is an adi, at least 1 for every series: it must lie between 1 and 100, "
+            + "both excluded");
+        overTimeRefused("""
+              over_time:
+                sb: { preset: sb, of: quantite, period: { week: ordered_on }, horizon: 26, bounds: [1.32] }
+            """, "spec.over_time.sb.bounds must hold two bounds, the adi's then the cv2's (as [1.32, 0.49])");
+        overTimeRefused("""
+              over_time:
+                sb: { preset: sb, of: quantite, period: { week: ordered_on }, horizon: 6 }
+            """, "spec.over_time.sb.horizon: preset sb classes a series of at least 8 periods; a horizon of 6 never "
+            + "gives a class");
+    }
+
     @Test
     void anXyzPresetRefusesWhatItCannotRead() {
         overTimeRefused("""
               over_time:
                 xyz: { preset: abc, of: quantite, period: { week: ordered_on }, horizon: 12 }
-            """, "spec.over_time.xyz.preset: 'abc' is not a preset of over_time (xyz)");
+            """, "spec.over_time.xyz.preset: 'abc' is not a preset of over_time (xyz, sb)");
         overTimeRefused("""
               over_time:
                 xyz: { of: quantite, period: { week: ordered_on }, horizon: 12, bounds: [0.5, 1] }
-            """, "spec.over_time.xyz.bounds needs a preset (xyz)");
+            """, "spec.over_time.xyz.bounds needs a preset (xyz, sb)");
         overTimeRefused("""
               over_time:
                 xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: "0.5" }
@@ -835,5 +961,323 @@ class MetricManifestParserTest {
               over_time:
                 xyz: { preset: xyz, of: quantite, period: { week: ordered_on }, horizon: 12, bounds: [1, 0.5] }
             """, "spec.over_time.xyz.bounds[1] must be greater than the one before: strictly increasing");
+    }
+
+    // ── spec.periods (#2304) ─────────────────────────────────────────────────────────────────────
+
+    private Periods periods(String block) {
+        return parser.parse(withSpecLine(block)).periods();
+    }
+
+    private void periodsRefused(String block, String message) {
+        assertThatThrownBy(() -> parser.parse(withSpecLine(block)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
+    }
+
+    /** One entry's line, the rest of it as written. */
+    private static String periodsEntry(String body) {
+        return "  periods:\n    trimestre: { " + body + " }\n";
+    }
+
+    private static final String PERIODS_OK = "on: date_piece, period: quarter, compare: to_date, measures: [ca]";
+
+    @Test
+    void periodsParsesAnEntry() {
+        Periods p = periods("""
+              periods:
+                trimestre:
+                  on: date_piece
+                  period: quarter
+                  compare: to_date
+                  measures: [ca, marge]
+                  formulas:
+                    croissance_ca: { formula: "round((ca_current - ca_previous) / ca_previous * 100, 1)", unit: "%" }
+                    marge_perdue: { formula: "marge_previous - marge_current", unit: EUR }
+            """);
+        LinkedHashMap<String, Periods.Formula> formulas = new LinkedHashMap<>();
+        formulas.put("croissance_ca", new Periods.Formula("round((ca_current - ca_previous) / ca_previous * 100, 1)", "%"));
+        formulas.put("marge_perdue", new Periods.Formula("marge_previous - marge_current", "EUR"));
+        assertThat(p.entries()).containsExactly(entry("trimestre", new Periods.Entry("trimestre", "date_piece",
+            "quarter", Periods.Compare.TO_DATE, 1, List.of("ca", "marge"), formulas)));
+        assertThat(p.declared()).isTrue();
+        assertThat(p.entries().get("trimestre").formulas().get("marge_perdue").operands())
+            .containsExactly("marge_previous", "marge_current");
+    }
+
+    @Test
+    void noPeriodsIsNone() {
+        assertThat(parser.parse(withMeasures(ONE_MEASURE)).periods()).isSameAs(Periods.NONE);
+        assertThat(Periods.NONE.declared()).isFalse();
+    }
+
+    @Test
+    void periodsSpanDefaultsToOne() {
+        assertThat(periods(periodsEntry("on: d, period: month, compare: complete, measures: [ca]"))
+            .entries().get("trimestre")).satisfies(e -> {
+                assertThat(e.span()).isEqualTo(1);
+                assertThat(e.compare()).isEqualTo(Periods.Compare.COMPLETE);
+                assertThat(e.formulas()).isEmpty();
+            });
+        assertThat(periods(periodsEntry("on: d, period: month, compare: complete, span: 12, measures: [ca]"))
+            .entries().get("trimestre").span()).isEqualTo(12);
+    }
+
+    @Test
+    void periodsRefusesAnUnknownKey() {
+        periodsRefused(periodsEntry(PERIODS_OK + ", every: 1"),
+            "spec.periods.trimestre.every is not a key of periods (on, period, compare, span, measures, formulas)");
+        periodsRefused(periodsEntry(PERIODS_OK).replace("measures: [ca]",
+                "measures: [ca], formulas: { f: { formula: ca_current, unit: EUR, where: x } }"),
+            "spec.periods.trimestre.formulas.f.where is not a key of a periods formula (formula, unit)");
+    }
+
+    @Test
+    void periodsRequiresOnPeriodCompareMeasures() {
+        periodsRefused(periodsEntry("period: quarter, compare: to_date, measures: [ca]"),
+            "spec.periods.trimestre.on is required");
+        periodsRefused(periodsEntry("on: d, compare: to_date, measures: [ca]"),
+            "spec.periods.trimestre.period is required");
+        periodsRefused(periodsEntry("on: d, period: quarter, measures: [ca]"),
+            "spec.periods.trimestre.compare is required");
+        periodsRefused(periodsEntry("on: d, period: quarter, compare: to_date"),
+            "spec.periods.trimestre.measures is required");
+        periodsRefused(periodsEntry("on: d, period: quarter, compare: to_date, measures: []"),
+            "spec.periods.trimestre.measures takes at least one measure");
+    }
+
+    @Test
+    void periodsBlankPaddedAndNullStringsAreRefused() {
+        for (String on : new String[] {"null", "\"\"", "\"   \"", "\" x \""})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(
+                periodsEntry("on: " + on + ", period: quarter, compare: to_date, measures: [ca]"))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith("spec.periods.trimestre.on ");
+        for (String period : new String[] {"null", "\"\"", "\"   \"", "\" month \""})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(
+                periodsEntry("on: d, period: " + period + ", compare: to_date, measures: [ca]"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.periods.trimestre.period ");
+        for (String compare : new String[] {"null", "\"\"", "\"   \"", "\" complete \""})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(
+                periodsEntry("on: d, period: week, compare: " + compare + ", measures: [ca]"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.periods.trimestre.compare ");
+        for (String measure : new String[] {"null", "\"\"", "\"   \"", "\" ca \""})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(
+                periodsEntry("on: d, period: week, compare: complete, measures: [" + measure + "]"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.periods.trimestre.measures[0]");
+        for (String text : new String[] {"null", "\"\"", "\"   \"", "5"})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(periodsEntry(PERIODS_OK)
+                .replace("measures: [ca]", "measures: [ca], formulas: { f: { formula: " + text + ", unit: EUR } }"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.periods.trimestre.formulas.f.formula ");
+        for (String unit : new String[] {"null", "\"\"", "\"   \"", "5"})
+            assertThatThrownBy(() -> parser.parse(withSpecLine(periodsEntry(PERIODS_OK)
+                .replace("measures: [ca]", "measures: [ca], formulas: { f: { formula: ca_current, unit: " + unit
+                    + " } }"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.periods.trimestre.formulas.f.unit");
+    }
+
+    @Test
+    void periodsPeriodIsWeekMonthQuarterYear() {
+        for (String period : new String[] {"day", "fortnight", "Month"})
+            periodsRefused(periodsEntry("on: d, period: " + period + ", compare: to_date, measures: [ca]"),
+                "spec.periods.trimestre.period must be week, month, quarter or year");
+        for (String period : new String[] {"week", "month", "quarter", "year"})
+            assertThat(periods(periodsEntry("on: d, period: " + period + ", compare: to_date, measures: [ca]"))
+                .entries().get("trimestre").period()).isEqualTo(period);
+    }
+
+    @Test
+    void periodsCompareIsCompleteOrToDate() {
+        for (String compare : new String[] {"to-date", "TO_DATE", "partial"})
+            periodsRefused(periodsEntry("on: d, period: week, compare: " + compare + ", measures: [ca]"),
+                "spec.periods.trimestre.compare must be complete or to_date");
+        assertThat(Periods.Compare.TO_DATE.stored()).isEqualTo("to_date");
+        assertThat(Periods.Compare.ofStored("complete")).isEqualTo(Periods.Compare.COMPLETE);
+        assertThat(Periods.Compare.ofStored("nope")).isNull();
+    }
+
+    @Test
+    void periodsSpanRefusedWithToDate() {
+        periodsRefused(periodsEntry("on: d, period: week, compare: to_date, span: 2, measures: [ca]"),
+            "spec.periods.trimestre.span: a span reads complete periods; it is refused with compare: to_date");
+        // written, a span of 1 is refused too: the record cannot tell it from none, only the parser sees the key
+        periodsRefused(periodsEntry("on: d, period: week, compare: to_date, span: 1, measures: [ca]"),
+            "spec.periods.trimestre.span: a span reads complete periods; it is refused with compare: to_date");
+        assertThatThrownBy(() -> new Periods.Entry("trimestre", "d", "week", Periods.Compare.TO_DATE, 2, List.of("ca"),
+            new LinkedHashMap<>())).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.periods.trimestre.span: a span reads complete periods; it is refused with compare: to_date");
+    }
+
+    @Test
+    void periodsSpanIsOneTo104() {
+        for (String span : new String[] {"0", "105", "1.5", "\"4\"", "null"})
+            periodsRefused(periodsEntry("on: d, period: week, compare: complete, span: " + span + ", measures: [ca]"),
+                "spec.periods.trimestre.span must be a whole number of periods from 1 to 104");
+        assertThat(periods(periodsEntry("on: d, period: week, compare: complete, span: 104, measures: [ca]"))
+            .entries().get("trimestre").span()).isEqualTo(104);
+    }
+
+    @Test
+    void periodsMeasuresAreDistinctMeasureNames() {
+        periodsRefused(periodsEntry("on: d, period: week, compare: complete, measures: [ca, ca]"),
+            "spec.periods.trimestre.measures[1] is a duplicate");
+        periodsRefused(periodsEntry("on: d, period: week, compare: complete, measures: ca"),
+            "spec.periods.trimestre.measures must be a list of measure names");
+        periodsRefused(periodsEntry("on: d, period: week, compare: complete, measures: [CA]"),
+            "spec.periods.trimestre.measures[0] is not a measure name (lower-case letters, digits and _, start with a "
+                + "letter, at most 63 characters)");
+    }
+
+    @Test
+    void periodsAtMostFourEntries() {
+        StringBuilder five = new StringBuilder("  periods:\n");
+        for (int i = 1; i <= 5; i++)
+            five.append("    p").append(i).append(": { on: d, period: week, compare: to_date, measures: [ca] }\n");
+        periodsRefused(five.toString(), "spec.periods takes at most 4 entries");
+        assertThat(periods(five.toString().replace("    p5: { on: d, period: week, compare: to_date, measures: [ca] }\n",
+            "")).entries()).hasSize(4);
+    }
+
+    @Test
+    void periodsAtMostSixteenFormulas() {
+        StringBuilder many = new StringBuilder();
+        for (int i = 1; i <= 17; i++) many.append(i > 1 ? ", " : "").append("f").append(i)
+            .append(": { formula: ca_current, unit: EUR }");
+        periodsRefused(periodsEntry(PERIODS_OK + ", formulas: { " + many + " }"),
+            "spec.periods.trimestre.formulas takes at most 16 formulas");
+        assertThat(periods(periodsEntry(PERIODS_OK + ", formulas: { "
+            + many.toString().replace(", f17: { formula: ca_current, unit: EUR }", "") + " }"))
+            .entries().get("trimestre").formulas()).hasSize(16);
+    }
+
+    @Test
+    void periodsRefusesWhatIsNotAMapping() {
+        periodsRefused("  periods: [a]\n", "spec.periods must be a mapping of name to entry");
+        periodsRefused("  periods: {}\n", "spec.periods declares no entry");
+        periodsRefused("  periods:\n    trimestre: 5\n",
+            "spec.periods.trimestre must be a mapping { on, period, compare, measures }");
+        periodsRefused(periodsEntry(PERIODS_OK + ", formulas: [a]"),
+            "spec.periods.trimestre.formulas must be a mapping of name to formula");
+        periodsRefused(periodsEntry(PERIODS_OK + ", formulas: { f: 5 }"),
+            "spec.periods.trimestre.formulas.f must be a mapping { formula, unit }");
+        periodsRefused(periodsEntry(PERIODS_OK + ", formulas: { F: { formula: ca_current, unit: EUR } }"),
+            "spec.periods.trimestre.formulas: 'F' is not a formula name (lower-case letters, digits and _, start with "
+                + "a letter, at most 63 characters)");
+    }
+
+    @Test
+    void aPeriodsFormulaThatDoesNotParseIsRefusedAtItsPath() {
+        assertThatThrownBy(() -> parser.parse(withSpecLine(
+            periodsEntry(PERIODS_OK + ", formulas: { f: { formula: \"ca_current +\", unit: EUR } }"))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageStartingWith("spec.periods.trimestre.formulas.f.formula: ");
+    }
+
+    @Test
+    void periodsBuiltByHandIsCheckedAsTheParserChecks() {
+        assertThatThrownBy(() -> new Periods.Entry("trimestre", "d", "day", Periods.Compare.COMPLETE, 1, List.of("ca"),
+            new LinkedHashMap<>())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Periods.Entry("trimestre", "d", "week", null, 1, List.of("ca"),
+            new LinkedHashMap<>())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Periods.Entry("trimestre", "d", "week", Periods.Compare.COMPLETE, 1, List.of(),
+            new LinkedHashMap<>())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Periods.Entry("Trimestre", "d", "week", Periods.Compare.COMPLETE, 1, List.of("ca"),
+            new LinkedHashMap<>())).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ── spec.durations (#2330) ───────────────────────────────────────────────────────────────────
+
+    private static String durationsEntry(String body) {
+        return "  durations:\n    retard: { " + body + " }\n";
+    }
+
+    private static final String DURATION_OK = "from: promis_le, to: recu_le, open: coverage";
+
+    @Test
+    void durationsParseInDeclaredOrder() {
+        Durations d = parser.parse(withSpecLine("""
+              durations:
+                delai_promis: { from: commande_le, to: promis_le, open: empty }
+                retard:       { from: promis_le, to: recu_le, open: coverage }
+            """)).durations();
+        assertThat(d.declared()).isTrue();
+        assertThat(d.entries().keySet()).containsExactly("delai_promis", "retard");
+        assertThat(d.of("delai_promis")).contains(
+            new Durations.Duration("delai_promis", "commande_le", "promis_le", Durations.Open.EMPTY));
+        assertThat(d.of("retard")).contains(
+            new Durations.Duration("retard", "promis_le", "recu_le", Durations.Open.COVERAGE));
+        assertThat(d.of("nope")).isEmpty();
+        assertThat(Durations.Open.COVERAGE.stored()).isEqualTo("coverage");
+        assertThat(Durations.Open.ofStored("empty")).isEqualTo(Durations.Open.EMPTY);
+        assertThat(Durations.Open.ofStored("later")).isNull();
+    }
+
+    @Test
+    void durationsAbsentAreNone() {
+        assertThat(parser.parse(withMeasures(ONE_MEASURE)).durations()).isSameAs(Durations.NONE);
+        assertThat(Durations.NONE.declared()).isFalse();
+    }
+
+    static Stream<Arguments> durationsRefusals() {
+        String seventeen = IntStream.rangeClosed(1, 17)
+            .mapToObj(i -> "    d" + i + ": { from: a, to: b, open: empty }\n")
+            .collect(Collectors.joining("", "  durations:\n", ""));
+        return Stream.of(
+            Arguments.of("  durations: [a, b]\n", "spec.durations must be a mapping of name to entry"),
+            Arguments.of("  durations: {}\n", "spec.durations declares no duration"),
+            Arguments.of(seventeen, "spec.durations declares more than 16 durations"),
+            Arguments.of(durationsEntry(DURATION_OK + ", unit: days"),
+                "spec.durations.retard.unit is not a key of durations (from, to, open)"),
+            Arguments.of(durationsEntry("to: recu_le, open: empty"), "spec.durations.retard.from is required"),
+            Arguments.of(durationsEntry("from: promis_le, open: empty"), "spec.durations.retard.to is required"),
+            Arguments.of(durationsEntry("from: promis_le, to: recu_le"), "spec.durations.retard.open is required"),
+            Arguments.of(durationsEntry("from: promis_le, to: recu_le, open: later"),
+                "spec.durations.retard.open must be coverage or empty"),
+            Arguments.of("  durations:\n    Retard: { " + DURATION_OK + " }\n",
+                "spec.durations: 'Retard' is not a duration name (lower-case letters, digits and _, start with a "
+                    + "letter, at most 63 characters)"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("durationsRefusals")
+    void durationsRefusals(String block, String message) {
+        assertThatThrownBy(() -> parser.parse(withSpecLine(block)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "\"\"", "\"   \"", "\" x \"", "5"})
+    void durationsBlankPaddedAndNullStringsAreRefused(String value) {
+        for (String key : new String[] {"from", "to", "open"}) {
+            String body = DURATION_OK.replaceAll(key + ": \\w+", key + ": " + value);
+            assertThatThrownBy(() -> parser.parse(withSpecLine(durationsEntry(body))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("spec.durations.retard." + key + " ");
+        }
+    }
+
+    @Test
+    void durationRecordRepeatsTheParsersRules() {
+        assertThatThrownBy(() -> new Durations.Duration("Retard", "a", "b", Durations.Open.EMPTY))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Durations.Duration("retard", "a", "b", null))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.durations.retard.open is required");
+        assertThatThrownBy(() -> new Durations.Duration("retard", " a", "b", Durations.Open.EMPTY))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void durationsKeyedUnderAnotherNameSayTheNamesDiffer() {
+        LinkedHashMap<String, Durations.Duration> renamed = new LinkedHashMap<>();
+        renamed.put("retard", new Durations.Duration("delai", "a", "b", Durations.Open.EMPTY));
+        assertThatThrownBy(() -> new Durations(renamed))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.durations.retard: the entry is named 'delai'");
+        LinkedHashMap<String, Durations.Duration> missing = new LinkedHashMap<>();
+        missing.put("retard", null);
+        assertThatThrownBy(() -> new Durations(missing))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.durations.retard is required");
     }
 }

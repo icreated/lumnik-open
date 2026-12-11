@@ -1,8 +1,10 @@
 package io.lumnik.hub.search;
 
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.search.SearchIndexManifest.Field;
 import io.lumnik.hub.search.SearchIndexManifest.Match;
+import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -62,6 +64,13 @@ class SearchIndexDefinitionCheckTest {
             List.of(new EntityManifest.MetricJoin("overdue", Map.of("code", "code"), Map.of("total", "overdue"))));
         assertThat(SearchIndexDefinitionCheck.problem(index(new Field("overdue", Match.EXACT, false)), joined))
             .hasValueSatisfying(p -> assertThat(p).contains("spec.fields[0].name").contains("metric overdue"));
+    }
+
+    /** #2300: a formula follows a joined column's limits — it is not a canonical column, so it is not indexed yet. */
+    @Test void a_formula_of_the_entity_is_not_indexed_yet() {
+        EntityManifest commercial = new EntityManifestParser().parse(EntityFormulaFixture.commercial(EntityFormulaFixture.TAUX));
+        assertThat(SearchIndexDefinitionCheck.problem(index(new Field("taux_encaisse", Match.EXACT, false)), commercial))
+            .contains("spec.fields[0].name: 'taux_encaisse' is not a canonical column of entity 'EfCommercial'");
     }
 
     private static EntityManifest productWithCategory() {

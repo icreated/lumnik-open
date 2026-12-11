@@ -64,4 +64,14 @@ public final class EntitySourceTableFixture {
         // as the hub's writer records a table it made, for the tenant that applies its Entity (#2023)
         RegisteredTables.register(adminDs, tenant, tableName);
     }
+
+    /**
+     * {@code table} filled with one row per {@code g} of {@code from..to}, for {@code tenant}: {@code columns} (a
+     * comma-separated list) take the SQL expressions of {@code values}, which may read {@code g}.
+     */
+    public static void insertSeries(AgroalDataSource adminDs, long tenant, String table, String columns, String values,
+                                    long from, long to) {
+        EventItSupport.execSql(adminDs, "INSERT INTO connector." + table + " (tenant_id, " + columns + ") SELECT " + tenant
+            + ", " + values + " FROM generate_series(" + from + ", " + to + ") g");
+    }
 }

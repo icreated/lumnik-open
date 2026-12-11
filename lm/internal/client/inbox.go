@@ -20,6 +20,8 @@ type InboxEntry struct {
 	// Evidence is what a decision cites, as the hub wrote it: a metric's (#2213), a missed delivery's (#2274), a
 	// Workflow's (#2283); absent for any other.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
+	// Band is where a band-table Process moved the subject (#2301), as the hub wrote it; absent for any other.
+	Band json.RawMessage `json:"band,omitempty"`
 }
 
 // InboxQuery is what one inbox read asks for. All includes acked decisions; Process and Type,
@@ -55,6 +57,10 @@ func (c *Client) InboxList(q InboxQuery) ([]InboxEntry, error) {
 type InboxDetail struct {
 	InboxEntry
 	Reading *DecisionReading `json:"reading,omitempty"`
+	// Explainable is the hub's own rule of whether a model can be asked about the decision (#2327): its condition's
+	// reading, or a descent's band. Nil when the hub does not send it (older than #2327): the door is asked, and the hub's
+	// own refusal stands.
+	Explainable *bool `json:"explainable,omitempty"`
 }
 
 // DecisionReading is the hub's neutral reading of a decision's condition; EndsWhen "any": the group leaves as soon as

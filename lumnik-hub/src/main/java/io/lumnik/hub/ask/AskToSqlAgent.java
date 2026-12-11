@@ -53,7 +53,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -66,7 +66,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Orchestrates NL to SQL to SqlGuard to read-only query to NL answer. */
 @ApplicationScoped
@@ -292,11 +291,21 @@ public class AskToSqlAgent implements AskPort {
             LOG.infof("TotalForRowsGuard refused a metric's sum read for rows (scope %s)", scope);
             return new AskResult(totalForRows.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
-        // #2288: a group's figure an Entity joins, added over rows that are not the groups, counts each group per row
+        // #2288: a group's figure an Entity joins, added over rows that are not the groups, counts each group per row;
+        // #2300: an Entity's formula, computed on each row, is never added nor averaged over rows; #2304: nor a metric's
+        // period formula over its groups
         var joinedSum = JoinedSumGuard.check(tokens, card);
         if (joinedSum.isPresent()) {
-            LOG.infof("JoinedSumGuard refused a joined metric column added over rows (scope %s)", scope);
+            LOG.infof("JoinedSumGuard refused a joined metric column, an Entity formula or a period formula added over "
+                + "rows (scope %s)", scope);
             return new AskResult(joinedSum.get().message(lang), safeSql, List.of(), 0).withAbstained();
+        }
+        // #2315: a figure an Entity declares as a formula is read from its column, never built again from its operands
+        var declaredFormula = DeclaredFormulaGuard.check(tokens, card);
+        if (declaredFormula.isPresent()) {
+            LOG.infof("DeclaredFormulaGuard refused a declared Entity formula worked out again from its operands (scope %s)",
+                scope);
+            return new AskResult(declaredFormula.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
         // #2288: the metrics whose columns an Entity joins and the SQL reads: whether each has a result, in the rows'
         // snapshot — with none, every joined value is empty, and that is never « none »
@@ -390,7 +399,7 @@ public class AskToSqlAgent implements AskPort {
             String caveat = rows.isEmpty() ? AskSentences.zeroRows(lang) : AskSentences.nothingCounted(lang);
             var abstention = abstentionGuard.signpost(caveat, lang, lifecycleDoorIsRelevant, conflictsDoorIsRelevant);
             return new AskResult(abstention.answer(), safeSql, rows, rows.size(),
-                dataAsOf(tenantId, safeSql, card, materialised), abstention.otherDoors())
+                dataAsOf(tenantId, safeSql, card, materialised, joined), abstention.otherDoors())
                 .withDisputed(disputed.disputed(), disputed.truncated()).withAbstained();
         }
 
@@ -408,8 +417,9 @@ public class AskToSqlAgent implements AskPort {
             // runtime error, output limit) is said so, once — the analytic client makes a single attempt
             // (AnalyticSingleAttempt), and this agent does not replay it.
             LOG.warn("AskToSqlAgent phrasing failed for scope " + scope + " (" + rows.size() + " rows)", e);
-            return new AskResult(AskSentences.phrasingFailed(lang), safeSql, rows, rows.size(), dataAsOf(tenantId, safeSql, card, materialised))
-                .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics))
+            return new AskResult(AskSentences.phrasingFailed(lang), safeSql, rows, rows.size(),
+                dataAsOf(tenantId, safeSql, card, materialised, joined))
+                .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised))
                 .withAbstained();
         }
 
@@ -436,8 +446,9 @@ public class AskToSqlAgent implements AskPort {
         // P5: successful asks leave a trace too — counts and timing only, never the
         // question or the SQL (both can carry user values; same posture as chat logging).
         LOG.infof("ask answered: scope=%s rows=%d", scope, rows.size());
-        AskResult result = new AskResult(answer, safeSql, rows, rows.size(), dataAsOf(tenantId, safeSql, card, materialised))
-            .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics));
+        AskResult result = new AskResult(answer, safeSql, rows, rows.size(),
+            dataAsOf(tenantId, safeSql, card, materialised, joined))
+            .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised));
         return withheld ? result.withAbstained() : result;
     }
 
@@ -796,16 +807,22 @@ public class AskToSqlAgent implements AskPort {
     }
 
     /**
-     * The newest landed run of what wrote the card's tables this query read (#2146); a materialised metric's view
-     * (#2156) by the {@code as_of} of the generation read, in the rows' snapshot: no connector writes what it reads.
+     * The date of the data this query read (#2146, #2343): of the card's tables it read, what their writers attest, and
+     * of each metric an Entity's view among them joins, its result's {@code as_of} (#2349) ({@link ScopeFreshness});
+     * of a materialised metric's view (#2156), and of each joined metric whose columns it read, the {@code as_of} of
+     * the generation read, in the rows' snapshot: a result published since cannot date them newer than their figures.
+     * The oldest of them: an answer is as recent as its oldest source, and one source without a date leaves the answer
+     * without one.
      */
-    private String dataAsOf(long tenantId, String safeSql, SchemaCard card, Map<String, Availability> materialised) {
+    private String dataAsOf(long tenantId, String safeSql, SchemaCard card, Map<String, Availability> materialised,
+                            Map<String, Availability> joined) {
         List<String> walked = LeakGuard.declaredReads(safeSql, card).stream()
             .filter(r -> !materialised.containsKey(r)).toList();
-        Optional<Instant> walkedRun = freshness.lastLandedRun(tenantId, walked);
-        Stream<Instant> generationsAsOf = materialised.values().stream().map(Availability::asOf).filter(Objects::nonNull);
-        return Stream.concat(walkedRun.stream(), generationsAsOf)
-            .max(Comparator.naturalOrder()).map(Instant::toString).orElse(null);
+        List<Instant> dates = new ArrayList<>();
+        if (!walked.isEmpty()) dates.add(freshness.asOf(tenantId, walked).orElse(null));
+        materialised.values().forEach(a -> dates.add(a.asOf()));
+        joined.values().forEach(a -> dates.add(a.asOf()));
+        return dates.isEmpty() || dates.contains(null) ? null : Collections.min(dates).toString();
     }
 
     /**
@@ -827,7 +844,8 @@ public class AskToSqlAgent implements AskPort {
     /**
      * #2288: the metrics an Entity joins whose columns the SQL reads on that Entity's view: named, every column of a row
      * ({@code *}, {@code v.*}), or the whole row by its alias ({@code row_to_json(v)}, {@code SELECT v}). The ones whose
-     * result the answer depends on. Coarse where it cannot tell: a {@code *} anywhere reads every Entity's.
+     * result the answer depends on. Coarse where it cannot tell: a {@code *} anywhere reads every Entity's. A formula
+     * read (#2300) reads every metric it is composed from: each of them joined to the same Entity.
      */
     static Set<String> joinedMetricsRead(List<SqlLexer.Token> tokens, SchemaCard card) {
         Set<String> metrics = new LinkedHashSet<>();
@@ -840,6 +858,8 @@ public class AskToSqlAgent implements AskPort {
             for (SchemaCard.Joined j : table.joined())
                 if (wholeRow || tokens.stream().anyMatch(k -> TotalForRowsGuard.names(k, j.column())))
                     metrics.add(j.metric());
+            for (SchemaCard.Composed f : table.composed())
+                if (tokens.stream().anyMatch(k -> TotalForRowsGuard.names(k, f.column()))) metrics.addAll(f.metrics());
         }
         return metrics;
     }

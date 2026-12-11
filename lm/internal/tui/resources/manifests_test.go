@@ -22,7 +22,9 @@ func (h *manifestHub) serve(t *testing.T) *client.Client {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/apps/desk":
 			_, _ = w.Write([]byte(`{"name":"desk","title":"Desk","scope":"clients","icon":"clients","default":true,"tabs":["chat"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/workflows":
-			_, _ = w.Write([]byte(`[{"name":"commande","table":"connector.t_cmd","column":"status","scope":"ventes","enabled":true}]`))
+			_, _ = w.Write([]byte(`[{"name":"commande","table":"connector.t_cmd","column":"status","scope":"ventes","enabled":true},` +
+				`{"name":"suivi","table":"connector.v_x","column":"statut","scope":"ventes","enabled":false,` +
+				`"reason":"an apply of entity X disabled it"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/views":
 			_, _ = w.Write([]byte(`[{"name":"clients-desk","scope":"clients","title":"Clients"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/processes":
@@ -91,6 +93,26 @@ func TestManifestPages(t *testing.T) {
 				t.Errorf("Del: asked %q, calls %v", asked, h.calls)
 			}
 		})
+	}
+}
+
+// #2316: :workflows says why the hub disabled one, as :processes says it of a Process.
+func TestWorkflowsSource_showsWhyTheHubDisabledOne(t *testing.T) {
+	h := &manifestHub{}
+	p := NewManifests(nil, WorkflowsSource(h.serve(t)), nil, nil)
+	p.Refresh()
+	row := func(r int) string {
+		var cells []string
+		for c := 0; c < p.table.GetColumnCount(); c++ {
+			cells = append(cells, p.table.GetCell(r, c).Text)
+		}
+		return strings.Join(cells, "|")
+	}
+	if got := row(0); got != "NAME|STATUS COLUMN|SCOPE|REASON|ENABLED" {
+		t.Errorf("header = %q", got)
+	}
+	if got := row(2); got != "suivi|connector.v_x.statut|ventes|an apply of entity X disabled it|no" {
+		t.Errorf("row 2 = %q", got)
 	}
 }
 

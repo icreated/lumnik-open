@@ -14,6 +14,17 @@ class ConnectorRunStatusTest {
     }
   }
 
+  /** #2351, #2374: what may attest a file it read; a run stopped short stores no coverage, so Partial is not enough. */
+  @Test
+  void only_a_completed_or_partial_run_may_attest() {
+    assertThat(ConnectorRunStatus.values()).filteredOn(ConnectorRunStatus::mayAttest)
+        .containsExactly(ConnectorRunStatus.COMPLETED, ConnectorRunStatus.PARTIAL);
+    assertThat(ConnectorRunStatus.mayAttest("Partial")).isTrue();
+    assertThat(ConnectorRunStatus.mayAttest("Failed")).isFalse();
+    assertThat(ConnectorRunStatus.mayAttest("Archived")).as("a value it does not know: no throw").isFalse();
+    assertThat(ConnectorRunStatus.mayAttest(null)).isFalse();
+  }
+
   @Test
   void the_spellings_are_the_ones_the_column_has_always_held() {
     assertThat(ConnectorRunStatus.values()).extracting(ConnectorRunStatus::sqlValue)

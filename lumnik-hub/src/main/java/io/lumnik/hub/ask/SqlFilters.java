@@ -199,6 +199,11 @@ final class SqlFilters {
         "lateral", "like", "limit", "materialized", "not", "offset", "on", "or", "over", "select", "some", "then",
         "union", "using", "values", "when", "where", "with");
 
+    /** A bare word of SQL's own syntax ({@link #SYNTAX}): never a column, a function nor a type. */
+    static boolean isSyntaxWord(Token t) {
+        return t.kind() == Kind.IDENT && !t.quoted() && SYNTAX.contains(t.text().toLowerCase(Locale.ROOT));
+    }
+
     /**
      * The function the token at {@code i} calls, or null when it calls none: a name followed by its opening bracket,
      * as PostgreSQL reads it (a bare name folded to lower case, a quoted one exactly). Never a word of {@link #SYNTAX},
@@ -209,7 +214,7 @@ final class SqlFilters {
     static String calledFunction(List<Token> tokens, int i) {
         Token t = tokens.get(i);
         if (t.kind() != Kind.IDENT || i + 1 >= tokens.size() || !isPunct(tokens.get(i + 1), "(")) return null;
-        if (!t.quoted() && SYNTAX.contains(t.text().toLowerCase(Locale.ROOT))) return null;
+        if (isSyntaxWord(t)) return null;
         Token before = i > 0 ? tokens.get(i - 1) : null;
         if (before != null && (isOp(before, "::") || isKeyword(before, "as"))) return null;
         String name = SqlRelation.identifier(t);

@@ -12,6 +12,7 @@ import (
 	"github.com/icreated/lumnik-open/lm/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestMetricApply_postsYamlVerbatim(t *testing.T) {
@@ -159,4 +160,20 @@ func TestMetricGet_trimsTheMaterializationOnce(t *testing.T) {
 				*got.Materialization)
 		})
 	}
+}
+
+// #2333: an over_time entry's season survives -o yaml/json, and an entry without one carries no season key.
+func TestMetricOverTime_keepsItsSeason(t *testing.T) {
+	var seasonal, plain MetricOverTime
+	require.NoError(t, json.Unmarshal([]byte(`{"entry":"sb","of":"q","period":{"unit":"week","column":"d"},"horizon":26,"season":{"from":3,"to":8}}`), &seasonal))
+	require.NotNil(t, seasonal.Season)
+	assert.Equal(t, MetricOverTimeSeason{From: 3, To: 8}, *seasonal.Season)
+	y, err := yaml.Marshal(seasonal)
+	require.NoError(t, err)
+	assert.Contains(t, string(y), "season:\n    from: 3\n    to: 8\n")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"entry":"e","of":"q","period":{"unit":"week","column":"d"},"horizon":12}`), &plain))
+	j, err := json.Marshal(plain)
+	require.NoError(t, err)
+	assert.NotContains(t, string(j), "season")
 }

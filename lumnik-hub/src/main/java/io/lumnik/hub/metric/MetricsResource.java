@@ -69,9 +69,9 @@ public class MetricsResource {
 
   /**
    * One metric's numbers: the definition and {@code definitionVersion} are those of the compilation the rows were read
-   * from; {@code dataAsOf} is the last landed run of what wrote its entity's rows, null when there is none, and for a
-   * materialised metric the {@code as_of} of the generation served. {@code materialization} is that metric's state
-   * ({@link Availability#said}), absent for a live metric.
+   * from; {@code dataAsOf} is what the oldest source of its entity's rows attests ({@code ScopeFreshness}, #2343), null
+   * when there is none, and for a materialised metric the {@code as_of} of the generation served.
+   * {@code materialization} is that metric's state ({@link Availability#said}), absent for a live metric.
    */
   public record MetricResponse(String name, String title, Map<String, Object> definition, List<String> columns,
                                List<Map<String, Object>> rows, boolean truncated, String dataAsOf,
@@ -146,7 +146,7 @@ public class MetricsResource {
     } else {
       // The data-as-of belongs to the version served: read now, once the version and the definition hold, then checked
       // against the row again. A re-apply landing in between would date these rows with the next version's view.
-      dataAsOf = freshness.lastLandedRun(tenant, List.of(MetricCompiler.VIEW_PREFIX + name))
+      dataAsOf = freshness.asOf(tenant, List.of(MetricCompiler.VIEW_PREFIX + name))
           .map(Instant::toString).orElse(null);
       if (store.find(tenant, name).map(StoredMetric::definitionVersion).orElse(-1) != version)
         return changedMeanwhile(tenant, name);
@@ -157,6 +157,8 @@ public class MetricsResource {
     // a metric without across keeps today's body: the key is absent, not empty
     if (cited.get("across") != null) shown.put("across", cited.get("across"));
     if (cited.get("overTime") != null) shown.put("overTime", cited.get("overTime"));
+    if (cited.get("periods") != null) shown.put("periods", cited.get("periods"));
+    if (cited.get("durations") != null) shown.put("durations", cited.get("durations"));
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
         read.columns(), read.rows(), read.truncated(), dataAsOf, version,
         materialized.map(Availability::said).orElse(null),

@@ -35,7 +35,7 @@ final class PeriodFreshness {
         List<String> tables = MetricWatermark.reads(c, tenant, entity).map(MetricWatermark.Reads::tables)
             .orElse(List.of());
         if (tables.isEmpty()) return List.of();
-        MetricWatermark.Watermark landed = MetricWatermark.read(c, tenant, tables);
+        MetricWatermark.Watermark landed = MetricWatermark.read(c, tenant, tables, List.of());
         Set<String> running = new TreeSet<>(Jdbc.query(c, "PeriodFreshness.running", RUNNING, ps -> {
             ps.setLong(1, tenant);
             ps.setLong(2, tenant);

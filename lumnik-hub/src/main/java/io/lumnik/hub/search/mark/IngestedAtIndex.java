@@ -50,28 +50,30 @@ public class IngestedAtIndex {
         String qualifiedTable = SCHEMA + "." + quoteIdent(table);
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(true);
-            if (!IndexBuilds.tryLock(c, SCHEMA + "." + index)) return; // another node is on it
-            try {
-                if (!tableExists(c, qualifiedTable)) return;
-                Existing existing = existing(c, index, qualifiedTable);
-                if (existing == null) {
-                    Jdbc.update(c, "IngestedAtIndex.ensure create", "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
-                        + quoteIdent(index) + " ON " + qualifiedTable + " (tenant_id, _ingested_at)", ps -> {});
-                } else if (!existing.ours()) {
-                    // Index names are unique per schema: an object under our name that is not our index (valid
-                    // or not -- it may be someone's own build in progress) would otherwise be taken for it
-                    // forever, and it is not ours to drop.
-                    LOG.warnf("%s.%s exists but is not a (tenant_id, _ingested_at) index on %s — leaving it; "
-                        + "%s is scanned without an index", SCHEMA, index, table, table);
-                } else if (!existing.valid()) {
-                    LOG.warnf("%s.%s is invalid (an interrupted build?) — dropping it; the next tick rebuilds it",
-                        SCHEMA, index);
-                    Jdbc.update(c, "IngestedAtIndex.ensure drop invalid",
-                        "DROP INDEX CONCURRENTLY IF EXISTS " + SCHEMA + "." + quoteIdent(index), ps -> {});
-                }
-            } finally {
-                IndexBuilds.unlock(c, SCHEMA + "." + index);
-            }
+            // the steady state, every tick for every observed table: a plain read, no lock
+            Existing seen = existing(c, index, qualifiedTable);
+            if (seen != null && seen.ours() && seen.valid()) return;
+            IndexBuilds.guarded(c, SCHEMA, table, SCHEMA + "." + index, () -> pass(c, table, index, qualifiedTable));
+        }
+    }
+
+    private void pass(Connection c, String table, String index, String qualifiedTable) {
+        if (!tableExists(c, qualifiedTable)) return;
+        Existing existing = existing(c, index, qualifiedTable);
+        if (existing == null) {
+            Jdbc.update(c, "IngestedAtIndex.ensure create", "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+                + quoteIdent(index) + " ON " + qualifiedTable + " (tenant_id, _ingested_at)", ps -> {});
+        } else if (!existing.ours()) {
+            // Index names are unique per schema: an object under our name that is not our index (valid
+            // or not -- it may be someone's own build in progress) would otherwise be taken for it
+            // forever, and it is not ours to drop.
+            LOG.warnf("%s.%s exists but is not a (tenant_id, _ingested_at) index on %s — leaving it; "
+                + "%s is scanned without an index", SCHEMA, index, table, table);
+        } else if (!existing.valid()) {
+            LOG.warnf("%s.%s is invalid (an interrupted build?) — dropping it; the next tick rebuilds it",
+                SCHEMA, index);
+            Jdbc.update(c, "IngestedAtIndex.ensure drop invalid",
+                "DROP INDEX CONCURRENTLY IF EXISTS " + SCHEMA + "." + quoteIdent(index), ps -> {});
         }
     }
 
@@ -96,7 +98,7 @@ public class IngestedAtIndex {
     /** Null = no index holds the name. */
     private static Existing existing(Connection c, String index, String qualifiedTable) {
         return Jdbc.queryOne(c, "IngestedAtIndex.existing",
-                "SELECT i.indisvalid, (i.indrelid = ?::regclass AND NOT i.indisunique AND i.indpred IS NULL "
+                "SELECT i.indisvalid, (i.indrelid = to_regclass(?) AND NOT i.indisunique AND i.indpred IS NULL "
               + "AND i.indnkeyatts = 2 AND i.indnatts = 2 AND (SELECT array_agg(a.attname ORDER BY k.ord) "
               + "FROM unnest(i.indkey::int2[]) WITH ORDINALITY k(attnum, ord) "
               + "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum) "

@@ -65,7 +65,7 @@ class MetricWatchEvaluatorIT {
         assertThat(f.decisions(1, PROCESS)).as("the baseline").isEmpty();
 
         long g2 = f.publish(1, "A=8", "B=8");
-        // when its data last landed, as an as_of advance stamps it (no run lands in this fixture)
+        // how recent its data is, as an as_of advance stamps it (no run lands in this fixture)
         f.sql("UPDATE core.metric_generation SET as_of = '2026-11-28T09:00:00Z' WHERE id = " + g2);
         assertThat(f.evaluate(1, PROCESS)).isEqualTo(Action.COMPARE);
         assertThat(f.decisions(1, PROCESS)).singleElement().satisfies(d -> {

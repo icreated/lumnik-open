@@ -9,6 +9,7 @@ import io.lumnik.hub.metric.MetricExpr.Neg;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * How a unit travels through a formula, minimally, so a citation never lends authority to a wrong unit: a measure
@@ -43,12 +44,7 @@ public final class MetricUnits {
      * at {@code <path>.unit}.
      */
     public static void checkDeclared(MetricExpr expr, String declared, Map<String, String> measureUnits, String path) {
-        Res r;
-        try {
-            r = eval(expr, measureUnits);
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException(path + ".formula: " + ex.getMessage(), ex);
-        }
+        Res r = evalAt(expr, new Ctx(measureUnits, Set.of(), false), path);
         if (r.shape == Shape.UNIT && !r.unit.equals(declared)) {
             String what = expr instanceof MeasureRef ref ? ref.name() + " is " + r.unit
                 : "the formula comes out in " + r.unit;
@@ -56,31 +52,68 @@ public final class MetricUnits {
         }
     }
 
-    private static Res eval(MetricExpr expr, Map<String, String> units) {
+    /**
+     * The stricter check of a formula over an Entity's row, where a reference is known or it is not: one in
+     * {@code units} has that unit, one in {@code unitless} has none (a count), any other is unknown. Under
+     * {@code + - coalesce least greatest} an unknown operand is refused (a literal fits any), at
+     * {@code <path>.formula}. Then the result decides: a known unit must be the declared one, at {@code <path>.unit};
+     * a count is refused at {@code <path>.formula}, since every formula declares a unit and a count has none — the
+     * refusal names the rate a formula over counts can be instead; after {@code * /} (unknown) or a bare literal, the
+     * declared unit is taken as written.
+     */
+    public static void checkStrict(MetricExpr expr, String declared, Map<String, String> units,
+                                   Set<String> unitless, String path) {
+        Res r = evalAt(expr, new Ctx(units, unitless, true), path);
+        switch (r.shape) {
+            case NONE -> throw new IllegalArgumentException(path + ".formula: a formula over counts alone has no unit "
+                + "and cannot be declared yet; a rate can: write it as a / b * 100 with unit %");
+            case UNIT -> {
+                if (!r.unit.equals(declared)) {
+                    throw new IllegalArgumentException(path + ".unit: the unit is " + declared
+                        + ", but the formula comes out in " + r.unit);
+                }
+            }
+            default -> { }
+        }
+    }
+
+    /** What a reference is known as; {@code strict} refuses an unknown operand where the lenient check lets it pass. */
+    private record Ctx(Map<String, String> units, Set<String> unitless, boolean strict) {}
+
+    private static Res evalAt(MetricExpr expr, Ctx ctx, String path) {
+        try {
+            return eval(expr, ctx);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(path + ".formula: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static Res eval(MetricExpr expr, Ctx ctx) {
         return switch (expr) {
             case Literal l -> Res.NEUTRAL;
             case Column c -> Res.UNKNOWN;
-            case MeasureRef r -> units.containsKey(r.name()) ? Res.of(units.get(r.name())) : Res.NONE;
-            case Neg n -> eval(n.e(), units);
+            case MeasureRef r -> ctx.units.containsKey(r.name()) ? Res.of(ctx.units.get(r.name()))
+                : !ctx.strict || ctx.unitless.contains(r.name()) ? Res.NONE : Res.UNKNOWN;
+            case Neg n -> eval(n.e(), ctx);
             case Binary b -> {
-                Res l = eval(b.l(), units);
-                Res r = eval(b.r(), units);
+                Res l = eval(b.l(), ctx);
+                Res r = eval(b.r(), ctx);
                 yield b.op() == '+' || b.op() == '-'
-                    ? combine("'" + b.op() + "'", b.l(), l, b.r(), r) : Res.UNKNOWN;
+                    ? combine("'" + b.op() + "'", b.l(), l, b.r(), r, ctx) : Res.UNKNOWN;
             }
-            case Call c -> call(c, units);
+            case Call c -> call(c, ctx);
         };
     }
 
-    private static Res call(Call c, Map<String, String> units) {
+    private static Res call(Call c, Ctx ctx) {
         return switch (c.fn()) {
-            case "round", "abs" -> eval(c.args().get(0), units);
+            case "round", "abs" -> eval(c.args().get(0), ctx);
             case "coalesce", "least", "greatest" -> {
                 MetricExpr accExpr = c.args().get(0);
-                Res acc = eval(accExpr, units);
+                Res acc = eval(accExpr, ctx);
                 for (MetricExpr arg : c.args().subList(1, c.args().size())) {
-                    Res next = eval(arg, units);
-                    Res merged = combine(c.fn(), accExpr, acc, arg, next);
+                    Res next = eval(arg, ctx);
+                    Res merged = combine(c.fn(), accExpr, acc, arg, next, ctx);
                     if (acc.shape == Shape.NEUTRAL) accExpr = arg;
                     acc = merged;
                 }
@@ -90,13 +123,38 @@ public final class MetricUnits {
         };
     }
 
-    private static Res combine(String op, MetricExpr le, Res l, MetricExpr re, Res r) {
+    private static Res combine(String op, MetricExpr le, Res l, MetricExpr re, Res r, Ctx ctx) {
+        refuseUnknown(op, le, l, ctx);
+        refuseUnknown(op, re, r, ctx);
         if (l.shape == Shape.NEUTRAL) return r;
         if (r.shape == Shape.NEUTRAL) return l;
         if (l.shape == Shape.UNKNOWN || r.shape == Shape.UNKNOWN) return Res.UNKNOWN;
         if (l.shape == r.shape && Objects.equals(l.unit, r.unit)) return l;
         throw new IllegalArgumentException(op + " needs one unit on every side, not " + describe(le, l)
             + " and " + describe(re, r));
+    }
+
+    private static void refuseUnknown(String op, MetricExpr e, Res r, Ctx ctx) {
+        if (ctx.strict && r.shape == Shape.UNKNOWN)
+            throw new IllegalArgumentException(op + " needs operands of a known unit: " + unknown(e));
+    }
+
+    /**
+     * What has no known unit in {@code e}, an operand that came out unknown: a reference, or a product or a quotient,
+     * named through the negation or the {@code round}/{@code abs} that keeps its unit. A {@code + -} or a
+     * {@code coalesce least greatest} never comes out unknown under the strict check: it refused its operand first.
+     */
+    private static String unknown(MetricExpr e) {
+        return switch (e) {
+            case MeasureRef ref -> ref.name() + " has none declared";
+            case Column col -> col.name() + " has none declared";
+            case Neg n -> unknown(n.e());
+            case Call c -> unknown(c.args().get(0));
+            case Binary b when b.op() == '/' ->
+                "a quotient has none; put the difference first, then divide: (a - b) / b";
+            case Binary b when b.op() == '*' -> "a product has none";
+            default -> throw new IllegalStateException("only a reference, * and / come out of no known unit");
+        };
     }
 
     private static String describe(MetricExpr e, Res r) {

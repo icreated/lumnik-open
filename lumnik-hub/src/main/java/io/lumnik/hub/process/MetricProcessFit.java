@@ -3,14 +3,19 @@ package io.lumnik.hub.process;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
 import io.lumnik.hub.metric.MetricColumns.Kind;
+import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricValidator;
 import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.metric.MetricViewCompiler;
+import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
+import io.lumnik.hub.process.ProcessConsumer.Rule;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
+import io.lumnik.hub.process.watch.PublishedPoints;
 import io.lumnik.hub.process.watch.WatchFingerprint;
+import io.lumnik.hub.process.watch.WatchTransition.Anchor;
 import io.lumnik.hub.view.ViewFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,19 +23,48 @@ import jakarta.ws.rs.NotFoundException;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.SequencedMap;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
  * Whether a Process fits the metric it watches, as the metric now is (#2212, spec §6). One check, two uses: the apply
  * door refuses an unfit Process; an evaluation suspends one, with the same reason, never a dead letter per publish.
- * No metric or entity door is ever refused for a Process: a metric shared by every tenant cannot wait on one tenant's
- * Process. Each reason says structure, never a value.
+ * No metric or entity door is ever refused for a Process on a metric: a metric shared by every tenant cannot wait on one
+ * tenant's Process (an Entity apply is, for a row Process's roll: {@link RowRollFit}). Each reason says structure,
+ * never a value.
  */
 @ApplicationScoped
 public class MetricProcessFit {
+
+    /** A {@code roll} on a Process that reads no column of a periods entry (#2304): an option doing nothing. */
+    static final String ROLL_DOES_NOTHING =
+        "spec.roll: the Process reads no column of a periods entry; roll would do nothing";
+
+    /** What a Process declares when it reads a period (#2304): the two rules, as both sentences below end. */
+    private static final String ROLL_CHOICE = "declare roll: rearm (a new period starts every subject outside) or roll: "
+        + "continue (the state crosses the period)";
+
+    /** A Process on a metric reading a periods column without a {@code roll}; {@code %s}: the column, then the entry. */
+    private static final String ROLL_REQUIRED = "spec.roll is required: the Process reads %s, a column of the periods "
+        + "entry %s; " + ROLL_CHOICE;
+
+    /**
+     * A row Process reading a window joined from a periods entry without a {@code roll} (#2304); {@code %s}: the Entity's
+     * column, the entry, then the metric.
+     */
+    static final String ROLL_REQUIRED_JOINED = "spec.roll is required: the Process reads %s, joined from the periods "
+        + "entry %s of %s; " + ROLL_CHOICE;
+
+    /**
+     * A row Process reading a column joined from a metric this tenant cannot read or parse (#2304); {@code %s}: the
+     * Process's path, the Entity's column, then the metric.
+     */
+    static final String JOIN_UNREADABLE = "%s reads %s, joined from the metric %s, whose definition this tenant cannot "
+        + "read: whether it is a period's window is unknown; apply the metric first";
 
     @Inject MetricStore metrics;
     @Inject MetricViewCompiler compiler;
@@ -38,12 +72,33 @@ public class MetricProcessFit {
     /** What the check found. */
     public sealed interface Fit permits Fits, Unfit {}
 
-    /** It fits: the metric, as validated now, and the Process's condition, parsed once. */
-    public record Fits(StoredMetric metric, Validated v, List<ViewFilter> when) implements Fit {
+    /**
+     * It fits: the metric, as validated now, and the Process's rule, parsed once — its {@code when} or its table of
+     * bands (#2301). {@code periodEntries} are the periods entries whose columns the Process reads (#2304), in the
+     * order it cites them, each once. {@code keys} are the metric's group keys: built once per evaluation, never once
+     * per decision.
+     */
+    public record Fits(StoredMetric metric, Validated v, Rule rule, List<String> periodEntries, List<String> keys)
+        implements Fit {
+
+        public Fits(StoredMetric metric, Validated v, Rule rule, List<String> periodEntries) {
+            this(metric, v, rule, periodEntries, MetricColumns.keys(v));
+        }
 
         /** Whether two generations compare for this Process on this metric (spec §10). */
         public WatchFingerprint fingerprint() {
-            return WatchFingerprint.of(v, when);
+            return WatchFingerprint.of(v, rule);
+        }
+
+        /**
+         * Each periods entry the Process reads (#2304), in its order, with its rule and its anchor in the generation
+         * {@code points} reads: what its watch rolls on.
+         */
+        public SequencedMap<String, Anchor> anchors(PublishedPoints points) {
+            SequencedMap<String, Anchor> anchors = new LinkedHashMap<>();
+            points.anchors(periodEntries).forEach((entry, start) -> anchors.put(entry,
+                new Anchor(MetricCompiler.periodsRule(v, v.m().periods().entries().get(entry)), start)));
+            return anchors;
         }
     }
 
@@ -68,6 +123,7 @@ public class MetricProcessFit {
     /**
      * The pure check, in the spec's order: the metric (known to the caller, valid, materialised, compiling), its groups
      * (no period), its scope, then each column the Process reads — the condition's, the message's placeholders, the
+     * fields; for a table of bands (#2301), each band's in turn under its own path, then the default's message and
      * fields. A metric in a scope the caller does not read is answered as one that is not there: a bound caller learns
      * nothing of it, not even that it exists, as every manifest door answers (#2212 security review).
      */
@@ -95,48 +151,88 @@ public class MetricProcessFit {
             return new Unfit("spec.on.metric: " + name + " groups by a period (" + unit + "); a Process watches a "
                 + "metric without one: declare one without the " + unit);
         }
-        List<ViewFilter> when = new ArrayList<>();
-        for (String raw : p.when()) {
-            ViewFilter f;
-            try {
-                f = ViewFilter.parseProcessCondition(raw);
-            } catch (IllegalArgumentException e) {
-                return new Unfit("spec.when: " + e.getMessage());
+        // a when is the one-band case of a table (#2301): its paths stay spec.when and spec.emit.*
+        BandTable table = p.table();
+        List<List<ViewFilter>> lines = new ArrayList<>();
+        List<BandTable.Band> worded = table.worded();
+        for (int i = 0; i < worded.size(); i++) {
+            BandTable.Band band = worded.get(i);
+            boolean isDefault = i == table.bands().size();   // the default has no lines
+            String at = !table.declared() ? "spec." : isDefault ? "spec.default." : "spec.bands[" + i + "].";
+            if (!isDefault) {
+                List<ViewFilter> parsed = new ArrayList<>();
+                for (String raw : band.when()) {
+                    ViewFilter f;
+                    try {
+                        f = ViewFilter.parseProcessCondition(raw);
+                    } catch (IllegalArgumentException e) {
+                        return new Unfit(at + "when: " + e.getMessage());
+                    }
+                    Optional<String> refused = condition(v, name, at + "when", f);
+                    if (refused.isPresent()) return new Unfit(refused.get());
+                    parsed.add(f);
+                }
+                lines.add(List.copyOf(parsed));
             }
-            Optional<String> refused = condition(v, name, f);
+            Optional<String> refused = words(v, name, table.declared() ? at : "spec.emit.", band);
             if (refused.isPresent()) return new Unfit(refused.get());
-            when.add(f);
         }
-        for (String placeholder : MessageTemplate.placeholders(p.emitMessage()))
-            if (column(v, placeholder).isEmpty())
-                return new Unfit("spec.emit.message: {" + placeholder + "} is not a column of " + name);
-        for (String field : p.emitFields())
-            if (column(v, field).isEmpty()) return new Unfit("spec.emit.fields: " + field + " is not a column of " + name);
-        return new Fits(metric, v, List.copyOf(when));
+        Rule rule = Rule.of(p, lines);
+        List<String> entries = new ArrayList<>();
+        String first = null;
+        for (String column : MetricDecisionEvidence.cited(v, rule)) {
+            String entry = periodEntry(v, column);
+            if (entry == null) continue;
+            if (first == null) first = column;
+            if (!entries.contains(entry)) entries.add(entry);
+        }
+        if (entries.isEmpty() && p.roll() != null)
+            return new Unfit(ROLL_DOES_NOTHING);
+        if (!entries.isEmpty() && p.roll() == null)
+            return new Unfit(ROLL_REQUIRED.formatted(first, entries.getFirst()));
+        return new Fits(metric, v, rule, List.copyOf(entries));
     }
 
-    /** One filter against the metric's row: its columns exist, a class is compared to a declared label, text is never ordered. */
-    private static Optional<String> condition(Validated v, String name, ViewFilter f) {
+    /** A band's message placeholders, then its fields, each a column of the metric's row; {@code at} ends with a dot. */
+    private static Optional<String> words(Validated v, String name, String at, BandTable.Band band) {
+        for (String placeholder : MessageTemplate.placeholders(band.message()))
+            if (column(v, placeholder).isEmpty())
+                return Optional.of(at + "message: {" + placeholder + "} is not a column of " + name);
+        for (String field : band.fields())
+            if (column(v, field).isEmpty()) return Optional.of(at + "fields: " + field + " is not a column of " + name);
+        return Optional.empty();
+    }
+
+    /** The periods entry the column belongs to, null for any other column. */
+    private static String periodEntry(Validated v, String column) {
+        return v.periodColumn(column).map(PeriodColumn::entry).orElse(null);
+    }
+
+    /**
+     * One filter against the metric's row, refused under {@code at}: its columns exist, a class is compared to a
+     * declared label, text is never ordered.
+     */
+    private static Optional<String> condition(Validated v, String name, String at, ViewFilter f) {
         Optional<Column> column = column(v, f.column());
-        if (column.isEmpty()) return Optional.of("spec.when: " + f.column() + " is not a column of " + name);
+        if (column.isEmpty()) return Optional.of(at + ": " + f.column() + " is not a column of " + name);
         Kind kind = column.get().kind();
         if (f.operandColumn() != null) {
             Optional<Column> operand = column(v, f.operandColumn());
-            if (operand.isEmpty()) return Optional.of("spec.when: " + f.operandColumn() + " is not a column of " + name);
+            if (operand.isEmpty()) return Optional.of(at + ": " + f.operandColumn() + " is not a column of " + name);
             if (f.operandColumn().equals(f.column()))
-                return Optional.of("spec.when: " + f.column() + " is compared with itself");
+                return Optional.of(at + ": " + f.column() + " is compared with itself");
             // a key and a class are both text; a number, a date and a text never compare: the verdict would stay unknown
             Kind other = operand.get().kind();
             if (family(kind) != family(other))
-                return Optional.of("spec.when: " + f.column() + " is a " + kind.stored() + " and " + f.operandColumn()
+                return Optional.of(at + ": " + f.column() + " is a " + kind.stored() + " and " + f.operandColumn()
                     + " a " + other.stored() + " of " + name + ": they cannot be compared");
         }
         if (f.ordering() && (kind == Kind.TEXT || kind == Kind.LABEL))
-            return Optional.of("spec.when: an ordering on " + f.column() + " is refused: it is text (a key or a class) of "
+            return Optional.of(at + ": an ordering on " + f.column() + " is refused: it is text (a key or a class) of "
                 + name);
         List<String> labels = column.get().labels();
         if (kind == Kind.LABEL && "=".equals(f.op()) && f.operandColumn() == null && !labels.contains(f.value()))
-            return Optional.of("spec.when: " + f.column() + " is a class of " + name + ": its labels are "
+            return Optional.of(at + ": " + f.column() + " is a class of " + name + ": its labels are "
                 + String.join(", ", labels));
         return Optional.empty();
     }

@@ -259,13 +259,11 @@ SQL. When the hub withholds a phrased answer, these rows are the answer. Played 
 
 ```
 $ lm ask --scope desk "Quels clients GOLD sont à Lyon ? Donne leur code et leur nom."
-Il y a 2 clients GOLD à Lyon :
+Il y a 2 clients GOLD à Lyon. Voici leur code et leur nom :
 
-- Code : P-1000, Nom : Hydraulique Lyon 1000
-- Code : P-1008, Nom : Filtration Lyon 1008
-
-Total de clients : 2
-  data as of: 2026-10-16T08:50:37.235585Z (last completed run)
+1. Code : P-1000, Nom : Hydraulique Lyon 1000
+2. Code : P-1008, Nom : Filtration Lyon 1008
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
@@ -276,7 +274,7 @@ Total de clients : 2
   2 rows returned
 
   SQL: SELECT v.code, v.name
-FROM connector."v_acmecustomer" v
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v"
 WHERE v.segment = 'GOLD' AND v.city = 'Lyon'
 LIMIT 500
 
@@ -299,7 +297,7 @@ P-1008  Filtration Lyon 1008
 | `answer` | the sentence |
 | `abstained` | `true` for a refusal. Test this, never the wording of `answer` |
 | `sql`, `columns`, `rows`, `rowCount` | the query and what it returned; numbers stay numbers |
-| `dataAsOf` | the last run of the connectors that wrote the rows read |
+| `dataAsOf` | what the oldest source of the rows read attests (the newest file a run read, or a run's start for a database) ([the rule](../apps/metrics.md#what-data-as-of-tells-you)) |
 | `understoodAs` | the full question, when `--previous` was used |
 | `disputed`, `disputedTruncated` | the disputed rows, and whether the list was cut |
 | `otherDoors` | the `try:` suggestions printed under the answer |
@@ -319,14 +317,15 @@ P-1008  Filtration Lyon 1008
 | `lm workflow …` | lifecycles — see [Manifests](#manifests) |
 | `lm export apply -f FILE` | declare a [`kind: Export`](../apps/exports.md); inline credentials are refused, naming the field |
 | `lm export list` / `lm export get NAME` | the exports your scopes can see; one export's manifest YAML (`user:password@` printed as `***@`) |
-| `lm export run NAME [--wait]` | start a managed run. Without `--wait` it returns once the run is **accepted**; `--wait` follows it to `Completed` (prints the receipt) or `Failed` (exit 1). `--timeout` (default 30m) and an interrupt stop the waiting, never the run. On a metric, it reserves a delivery of the current result: it ends `Unchanged` when the file is the one last delivered. Refused on an export on a Workflow entry: it has no document to run by hand |
+| `lm export run NAME [--wait]` | start a managed run. Without `--wait` it returns once the run is **accepted**; `--wait` follows it to `Completed` (prints the receipt) or `Failed` (exit 1). `--timeout` (default 30m) and an interrupt stop the waiting, never the run. On a metric, it reserves a delivery of the current result: it ends `Unchanged` when the file is the one last delivered. On a scope's open decisions, it renders the file and ends `Unchanged` the same way. Refused on an export on a Workflow entry: it has no document to run by hand |
 | `lm export retry NAME RUN_ID [--wait]` | a new attempt of a `Failed` run, regenerated from byte 0. On a metric, it reserves the current result. Refused while the export's queue is paused or suspended: use `lm export resume` instead |
 | `lm export runs NAME [--limit N]` / `lm export status NAME [RUN_ID]` | the export's run ledger, newest first; one run in full (latest by default), with its export's queue when it is paused or suspended |
 | `lm export resume NAME` | an export whose queue is [paused or suspended](../apps/exports.md#when-the-destination-fails), on a Workflow entry or on a metric: its oldest waiting delivery leaves now. Refused when the queue is not held |
 | `lm inbox [--limit N] [--all] [--process NAME] [--type TYPE]` | recent `decision.*` events — [what needs you](../apps/inbox.md); `--process`/`--type` narrow the hub's read |
-| `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading`. `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr` — [the explanation](../apps/processes.md#the-models-explanation) |
+| `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading` and `explainable`. A [table of bands](../apps/processes.md#the-decision)' decision shows `BAND` (the band reached, from where), `LEFT` on a descent (the band left, its lines read again) and `BANDS` on a descent into no band (each band in order, the subject out of it). `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr`, when the detail says the decision is `explainable`; else it prints `not asked` and asks no model — [the explanation](../apps/processes.md#the-models-explanation) |
 | `lm inbox ack ID` | dispose of a decision (idempotent) |
 | `lm period close NAME --tier NAME=PROCESS… --default NAME [--replaces NAME]` | [close a period](../apps/periods.md): every subject of the tiers' source, its figures and its tier at the cut, kept as it was. `lm_integrator` |
+| `lm period close NAME --process NAME [--replaces NAME]` | [close a period on a table of bands](../apps/periods.md#close-by-a-table-of-bands): its bands are the tiers, its default the default tier. Exclusive with `--tier` and `--default`. `lm_integrator` |
 | `lm period list` / `lm period get NAME` | the closed periods your scopes can see; one close whole, each subject with its tier, its place in each tier and its figures |
 
 ## Admin & platform

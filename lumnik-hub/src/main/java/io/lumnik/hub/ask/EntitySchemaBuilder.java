@@ -5,10 +5,12 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.extraction.spi.ask.SchemaCard;
+import io.lumnik.hub.entity.EntityFormulaCitation;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.PeriodColumns;
 import io.lumnik.hub.metric.StoredCitation;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
@@ -73,7 +75,9 @@ public class EntitySchemaBuilder {
                             meta.description(), meta.example(), meta.values()));
                     }
                 }
-                List<SchemaCard.Joined> joined = joinedColumns(cx, tenantId, m, types, cols);
+                Map<String, StoredCitation> byMetric = citations(cx, tenantId, m);
+                List<SchemaCard.Joined> joined = joinedColumns(m, byMetric, types, cols);
+                List<SchemaCard.Composed> composed = formulaColumns(m, byMetric, types, cols);
                 if (m.resolution() != null) {
                     addResolutionColumns(cols);
                 }
@@ -83,7 +87,7 @@ public class EntitySchemaBuilder {
                 // manifest could carry one the ladder's every rung was the technical name
                 // and a generated view was headed `acmecustomer` (#501).
                 return new SchemaCard.Table(cardTableName(name), or(m.label(), name), cols, m.description(),
-                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined);
+                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined, composed);
             });
         } catch (SQLException e) {
             throw new RuntimeException(Jdbc.failureText("EntitySchemaBuilder.resolve", e), e);
@@ -91,18 +95,28 @@ public class EntitySchemaBuilder {
     }
 
     /**
+     * The citation of each metric {@code m} joins, of its newest definition this tenant reads; a metric it reads none of
+     * is not in it, and leaves its columns off the card.
+     */
+    private static Map<String, StoredCitation> citations(Connection cx, long tenantId, EntityManifest m) {
+        Map<String, StoredCitation> byMetric = new HashMap<>();
+        for (String metric : m.metricJoins().stream().map(EntityManifest.MetricJoin::metric).distinct().toList())
+            MetricStore.latestCitation(cx, tenantId, metric).ifPresent(citation -> byMetric.put(metric, citation));
+        return byMetric;
+    }
+
+    /**
      * #2288: the columns an Entity joins from metrics, added to {@code cols} as the view types them, each described by its
      * metric's definition — the figure of the row's group, the same on each of its rows — and where each comes from, as
-     * a metric's card entry words its measure: what a guard reads by origin ({@link TotalForRowsGuard}). The metric's
-     * newest definition this tenant reads; a metric it reads none of leaves its columns off the card.
+     * a metric's card entry words its measure: what a guard reads by origin ({@link TotalForRowsGuard}). Only the
+     * metrics of {@code byMetric}.
      */
-    private static List<SchemaCard.Joined> joinedColumns(Connection cx, long tenantId, EntityManifest m,
+    static List<SchemaCard.Joined> joinedColumns(EntityManifest m, Map<String, StoredCitation> byMetric,
                                                          Map<String, String> types, List<SchemaCard.Column> cols) {
         List<SchemaCard.Joined> joined = new ArrayList<>();
         for (EntityManifest.MetricJoin j : m.metricJoins()) {
-            Optional<MetricStore.Definition> definition = MetricStore.latestDefinition(cx, tenantId, j.metric());
-            if (definition.isEmpty()) continue;
-            StoredCitation citation = StoredCitation.parse(j.metric(), definition.get().citation());
+            StoredCitation citation = byMetric.get(j.metric());
+            if (citation == null) continue;
             String title = or(citation.title(), j.metric());
             List<String> keys = List.copyOf(j.on().keySet());
             boolean rowPerGroup = rowPerGroup(m, j);
@@ -114,7 +128,8 @@ public class EntitySchemaBuilder {
                 String suffix = c != null && Text.present(c.unit()) ? " (" + c.unit() + ")" : "";
                 // a measure's words as its metric's card entry writes them; an across or over_time column's definition
                 String words = citation.measures().stream().filter(x -> x.column().equals(measure)).findFirst()
-                    .map(MetricSchemaBuilder::words).orElse(c == null ? null : c.definition() + suffix);
+                    .or(() -> windowSide(citation, measure)).map(x -> MetricSchemaBuilder.words(citation, x))
+                    .orElse(c == null ? null : c.definition() + suffix);
                 cols.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column, title + ", by "
                     + String.join(", ", keys) + ": " + (c == null ? measure : c.definition()) + suffix
                     + " — the figure of the row's group, the same on each of its rows, not the row's own", null, List.of()));
@@ -122,6 +137,43 @@ public class EntitySchemaBuilder {
             });
         }
         return joined;
+    }
+
+    /**
+     * #2304: the measure a column of a window reads, when it is one of its sides — the measure over the current or the
+     * previous window, a total of the same rows, read as the measure is by what a guard reads by origin; empty for any
+     * other column of a window, and for a column of none.
+     */
+    private static Optional<StoredCitation.Measure> windowSide(StoredCitation citation, String column) {
+        return citation.periodsEntryOf(column).flatMap(entry -> entry.columns().stream()
+            .filter(x -> x.column().equals(column) && x.of() != null
+                && (x.role() == PeriodColumns.Role.CURRENT || x.role() == PeriodColumns.Role.PREVIOUS))
+            .findFirst()).flatMap(side -> citation.measures().stream().filter(x -> x.column().equals(side.of()))
+            .findFirst());
+    }
+
+    /**
+     * #2300: the formulas {@code m} declares, added to {@code cols} as the view types them, each described as the figure
+     * its Entity declares — as written, its unit right after it, then each column it reads unfolded down to the metrics —
+     * computed on each row, never added nor averaged over rows; and the metrics it is composed from, transitively, whose
+     * results the figure waits for ({@link AskToSqlAgent#joinedMetricsRead}). Computed on each row, never said to be the
+     * row's own: an operand joined from a metric may be its group's figure, the same on each of its rows. The chat reads
+     * it, never recomputes it. A formula over a metric off {@code byMetric} is off the card, as that metric's columns are.
+     */
+    static List<SchemaCard.Composed> formulaColumns(EntityManifest m, Map<String, StoredCitation> byMetric,
+                                                     Map<String, String> types, List<SchemaCard.Column> cols) {
+        List<SchemaCard.Composed> composed = new ArrayList<>();
+        for (String column : m.formulaColumns()) {
+            List<String> metrics = m.withFormulaOperands(List.of(column)).stream().map(m::metricOf)
+                .flatMap(Optional::stream).distinct().toList();
+            if (!byMetric.keySet().containsAll(metrics)) continue;
+            String words = EntityFormulaCitation.definitionWithUnit(m, column, byMetric);
+            cols.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column, "a figure declared on "
+                + m.name() + ": " + words + AskSentences.ROW_FORMULA, null, List.of()));
+            String written = m.formulaOf(column).map(EntityManifest.Formula::formula).orElse(null);
+            composed.add(new SchemaCard.Composed(column, words, metrics, written));
+        }
+        return composed;
     }
 
     /**

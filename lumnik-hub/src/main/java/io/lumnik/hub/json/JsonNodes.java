@@ -1,10 +1,46 @@
 package io.lumnik.hub.json;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
-/** Null/blank helpers for optional config fields read as Jackson nodes (the NullNode.asText()=="null" trap). */
+/**
+ * Jackson helpers: the null/blank tests of optional config fields read as nodes (the NullNode.asText()=="null" trap),
+ * and the reader of the JSON the hub keeps in its own columns.
+ */
 public final class JsonNodes {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     private JsonNodes() {}
+
+    /**
+     * A stored {@code jsonb}'s text read as a tree, the one reader of what the hub keeps as JSON in its own columns (a
+     * generation's windows, a row's, a watch's anchors). A corrupt text is the {@link JsonProcessingException} itself:
+     * each caller says what that means of it, and keeps it as the cause when it refuses.
+     */
+    public static JsonNode read(String stored) throws JsonProcessingException {
+        return JSON.readTree(stored);
+    }
+
+    /**
+     * {@link #read} of a column the hub wrote itself: null for null, and a text that is no JSON is an
+     * {@link IllegalStateException} saying {@code failure}, the parse failure its cause: the policy of the readers that
+     * refuse a corrupt text (a generation's windows, a join memory's absent read, a watch's anchors); a caller words the
+     * failure, never rethrows. A row's windows are read otherwise: a corrupt one cites its value by its rule alone.
+     */
+    public static JsonNode readStored(String stored, String failure) {
+        if (stored == null) return null;
+        try {
+            return JSON.readTree(stored);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(failure, e);
+        }
+    }
+
+    /** The one mapper of the hub's stored JSON, for a caller that converts a tree to a value. */
+    public static ObjectMapper mapper() {
+        return JSON;
+    }
 
     /** True iff the node is present, textual, and not blank. */
     public static boolean nonBlank(JsonNode n) {

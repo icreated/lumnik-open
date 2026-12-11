@@ -5,6 +5,8 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.event.DecisionOutbox;
+import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
@@ -80,10 +82,6 @@ public class WorkflowDueSweep {
      *  the rows it wrote — no alert lands for a declaration already gone, no ledger row outlives it. */
     static final String STILL_DECLARED_SQL =
         "SELECT 1 FROM core.workflow_manifest WHERE tenant_id = ? AND name = ? AND enabled FOR SHARE";
-    static final String EMIT_SQL =
-        "INSERT INTO core.event_outbox "
-        + "(tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
-        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, NOW(), NOW())";
 
     /** One overdue document: its key, its state, the instant its deadline passed, the date as the data says it, and
      *  the cited and declared columns of the version it is about (#1588). */
@@ -393,14 +391,10 @@ public class WorkflowDueSweep {
         evidence.put("source_health", health.get());
         p.put("evidence", evidence);
         String payload = json.writeValueAsString(p);
-        Jdbc.update(c, "WorkflowDueSweep.emit", EMIT_SQL, ps -> {
-            ps.setLong(1, tenant);
-            ps.setString(2, "decision.overdue." + g.name());
-            ps.setString(3, "workflow:" + g.name());
-            ps.setString(4, g.table());
-            ps.setString(5, OutboxKey.bounded(o.key()));
-            ps.setString(6, payload);
-        });
+        // no dedup key: the alert ledger, not the outbox, keeps a deadline from being told twice
+        DecisionOutbox.emit(c, "WorkflowDueSweep.emit", new Decision(tenant,
+            DecisionOutbox.DECISION_PREFIX + "overdue." + g.name(), "workflow:" + g.name(), g.table(),
+            OutboxKey.bounded(o.key()), payload, null, List.of(g.scope())));   // born in its scope (#2294)
     }
 
     /** The column's type as the catalog names it, null when it is not there — as the readonly role, which reads it. */

@@ -21,6 +21,8 @@ type ExportApplied struct {
 	Entity string `json:"entity,omitempty" yaml:"entity,omitempty"`
 	// Metric is the metric an Export of a metric's newest result reads (#2242); empty for an Export of an entity.
 	Metric string `json:"metric,omitempty" yaml:"metric,omitempty"`
+	// Processes are the Processes an Export of a scope's open decisions reads (#2294); empty for any other.
+	Processes []string `json:"processes,omitempty" yaml:"processes,omitempty"`
 	// Waiting is how many deliveries of an Export on a Workflow entry wait, and will take this definition (#2233);
 	// absent for any other Export.
 	Waiting *int `json:"waiting,omitempty" yaml:"waiting,omitempty"`
@@ -46,14 +48,16 @@ type ExportQueue struct {
 // ExportSummary is one row of GET /api/exports (ExportRegistryResource.Listed). On is the Workflow entry an Export
 // delivers on ("loading/ready-to-ship"), and Waiting why that subscription cannot fire now (#2233).
 type ExportSummary struct {
-	Name            string `json:"name" yaml:"name"`
-	Scope           string `json:"scope" yaml:"scope"`
-	Entity          string `json:"entityName" yaml:"entityName"`
-	Metric          string `json:"metric,omitempty" yaml:"metric,omitempty"` // an Export of a metric (#2242)
-	DestinationKind string `json:"destinationKind" yaml:"destinationKind"`
-	Schedule        string `json:"schedule,omitempty" yaml:"schedule,omitempty"`
-	On              string `json:"on,omitempty" yaml:"on,omitempty"`
-	Waiting         string `json:"waiting,omitempty" yaml:"waiting,omitempty"`
+	Name   string `json:"name" yaml:"name"`
+	Scope  string `json:"scope" yaml:"scope"`
+	Entity string `json:"entityName" yaml:"entityName"`
+	Metric string `json:"metric,omitempty" yaml:"metric,omitempty"` // an Export of a metric (#2242)
+	// Processes are the Processes of an Export of a scope's open decisions (#2294).
+	Processes       []string `json:"processes,omitempty" yaml:"processes,omitempty"`
+	DestinationKind string   `json:"destinationKind" yaml:"destinationKind"`
+	Schedule        string   `json:"schedule,omitempty" yaml:"schedule,omitempty"`
+	On              string   `json:"on,omitempty" yaml:"on,omitempty"`
+	Waiting         string   `json:"waiting,omitempty" yaml:"waiting,omitempty"`
 	// Queue is the Export's held queue (#2234); nil while it flows.
 	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
 }
@@ -62,6 +66,9 @@ type ExportSummary struct {
 func (e ExportSummary) Source() string {
 	if e.Metric != "" {
 		return "metric " + e.Metric
+	}
+	if len(e.Processes) > 0 {
+		return "decisions: " + strings.Join(e.Processes, ", ")
 	}
 	return e.Entity
 }
@@ -105,7 +112,9 @@ type ExportRun struct {
 	EntrySeq *int64 `json:"entrySeq,omitempty" yaml:"entrySeq,omitempty"`
 	// A metric run's metric and the result it read (#2242); an Unchanged run's file had the same bytes as SameAsRun's,
 	// at SameAsLocation, and nothing was written.
-	Metric         string `json:"metric,omitempty" yaml:"metric,omitempty"`
+	Metric string `json:"metric,omitempty" yaml:"metric,omitempty"`
+	// Decisions is a run of a scope's open decisions (#2294): no entity, no metric.
+	Decisions      bool   `json:"decisions,omitempty" yaml:"decisions,omitempty"`
 	Generation     *int64 `json:"generation,omitempty" yaml:"generation,omitempty"`
 	SameAsRun      string `json:"sameAsRun,omitempty" yaml:"sameAsRun,omitempty"`
 	SameAsLocation string `json:"sameAsLocation,omitempty" yaml:"sameAsLocation,omitempty"`

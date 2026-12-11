@@ -26,23 +26,48 @@ public final class LockWaits {
     }
   }
 
-  /**
-   * Until {@code n} sessions wait for the transaction-scoped advisory lock of {@code key}, the
-   * {@code pg_advisory_xact_lock(hashtextextended(key, 0))} idiom, whose bigint splits into {@code classid} (high half)
-   * and {@code objid} (low half); 30 seconds at most. A session that never asks for the lock never appears, and fails here.
-   */
-  public static void awaitAdvisoryWaiters(DataSource ds, String key, int n) throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-    while (Jdbc.queryOne(ds, "LockWaits.advisoryWaiters", "SELECT count(*) FROM pg_catalog.pg_locks "
-        + "WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 "
-        + "AND classid::bigint = (hashtextextended(?, 0) >> 32) & 4294967295 "
-        + "AND objid::bigint = hashtextextended(?, 0) & 4294967295", ps -> {
+  /** An advisory lock taken as {@code hashtextextended(key, 0)}: its bigint splits into {@code classid} (high half) and {@code objid} (low half). Two binds, both the key. */
+  private static final String ON_KEY = "locktype = 'advisory' AND objsubid = 1 "
+      + "AND classid::bigint = (hashtextextended(?, 0) >> 32) & 4294967295 "
+      + "AND objid::bigint = hashtextextended(?, 0) & 4294967295";
+
+  private static long advisoryCount(DataSource ds, String key, String granted) {
+    return Jdbc.queryOne(ds, "LockWaits.advisoryCount", "SELECT count(*) FROM pg_catalog.pg_locks WHERE " + granted
+        + " AND " + ON_KEY, ps -> {
           ps.setString(1, key);
           ps.setString(2, key);
-        }, rs -> rs.getLong(1)).orElseThrow() < n) {
+        }, rs -> rs.getLong(1)).orElseThrow();
+  }
+
+  /** Until {@code n} sessions wait for the advisory lock of {@code key}; 30 seconds at most. A session that never asks for it never appears, and fails here. */
+  public static void awaitAdvisoryWaiters(DataSource ds, String key, int n) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (advisoryCount(ds, key, "NOT granted") < n) {
       if (System.nanoTime() > deadline)
         throw new AssertionError(n + " session(s) never waited on the advisory lock " + key + " within 30 s");
       Thread.sleep(20);
     }
+  }
+
+  /** How many sessions hold the advisory lock of {@code key} in {@code mode} ({@code ShareLock}, {@code ExclusiveLock}): zero once a pooled connection is back. */
+  public static long advisoryHeld(DataSource ds, String key, String mode) {
+    return advisoryCount(ds, key, "granted AND mode = '" + mode + "'");
+  }
+
+  /** The backends of this database that touch {@code table} or an advisory lock; bind {@code table} once. */
+  private static final String BACKENDS_OF = "pid <> pg_backend_pid() AND datname = current_database() "
+      + "AND (query LIKE '%' || ? || '%' OR query LIKE '%advisory%')";
+
+  /** What every backend of {@code table} is doing: for the message of a call that did not return. */
+  public static String describeWaits(DataSource ds, String table) {
+    return Jdbc.query(ds, "LockWaits.describe", "SELECT pid || ' ' || state || ' ' || coalesce(wait_event_type || '/' "
+        + "|| wait_event, '-') || ' ' || left(query, 90) FROM pg_stat_activity WHERE " + BACKENDS_OF,
+        ps -> ps.setString(1, table), rs -> rs.getString(1)).toString();
+  }
+
+  /** Cancels the statements of {@link #describeWaits} that are running, so nothing outlives a failed test. */
+  public static void cancelStuck(DataSource ds, String table) {
+    Jdbc.query(ds, "LockWaits.cancel", "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE " + BACKENDS_OF
+        + " AND state = 'active'", ps -> ps.setString(1, table), rs -> rs.getBoolean(1));
   }
 }

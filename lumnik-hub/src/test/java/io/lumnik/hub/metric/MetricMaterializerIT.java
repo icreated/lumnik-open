@@ -325,14 +325,22 @@ class MetricMaterializerIT {
 
         Watermark w = Jdbc.transaction(defaultDs, "MetricMaterializerIT.watermark", c -> {
             TenantRlsScope.applyToOwnTransaction(c, 1L);
-            return MetricWatermark.read(c, 1L, List.of("connector." + TABLE, "connector." + OTHER_TABLE));
+            return MetricWatermark.read(c, 1L, List.of("connector." + TABLE, "connector." + OTHER_TABLE), List.of());
         });
 
         Instant at = Instant.parse("2026-11-03T10:00:00.123456Z");
         assertThat(w.sources()).containsOnlyKeys("connector." + TABLE, "connector." + OTHER_TABLE);
         assertThat(w.sources().get("connector." + TABLE)).isEqualTo(new Landed(newest, at));
         assertThat(w.sources().get("connector." + OTHER_TABLE)).as("registered, never landed").isNull();
-        assertThat(w.asOf()).isEqualTo(at);
+        // #2343: no live writer attests OTHER_TABLE, so the metric has no date
+        assertThat(w.asOf()).isNull();
+        // TABLE alone is as recent as its oldest stream, the first writer's: the second's Partial run dates with its
+        // start, the deleted writer and the other tenant's date nothing
+        Watermark table = Jdbc.transaction(defaultDs, "MetricMaterializerIT.watermark", c -> {
+            TenantRlsScope.applyToOwnTransaction(c, 1L);
+            return MetricWatermark.read(c, 1L, List.of("connector." + TABLE), List.of());
+        });
+        assertThat(table.asOf()).isEqualTo(Instant.parse("2026-11-01T10:00:00Z"));
     }
 
     @Test
@@ -914,15 +922,17 @@ class MetricMaterializerIT {
             + connector + "')");
     }
 
-    private UUID run(UUID connector, long tenant, String status, String endedAt) {
+    /** A run of {@code connector} started and ended at {@code at}; a completed one attests {@code at}. */
+    private UUID run(UUID connector, long tenant, String status, String at) {
         return Jdbc.queryOne(adminDs, "MetricMaterializerIT.run", "INSERT INTO connector.connector_run (tenant_id, "
-            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at) VALUES (?, ?, ?, 'Incremental', "
-            + "'test', ?::timestamptz, ?::timestamptz) RETURNING id", ps -> {
+            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at, source_coverage_at) VALUES (?, ?, ?, "
+            + "'Incremental', 'test', ?::timestamptz, ?::timestamptz, ?::timestamptz) RETURNING id", ps -> {
                 ps.setLong(1, tenant);
                 ps.setObject(2, connector);
                 ps.setString(3, status);
-                ps.setString(4, endedAt);
-                ps.setString(5, endedAt);
+                ps.setString(4, at);
+                ps.setString(5, at);
+                ps.setString(6, "Completed".equals(status) ? at : null);
             }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
     }
 

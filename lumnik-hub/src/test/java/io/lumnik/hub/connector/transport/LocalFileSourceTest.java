@@ -6,11 +6,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class LocalFileSourceTest {
 
@@ -61,6 +63,44 @@ class LocalFileSourceTest {
             for (String path : probes) {
                 assertEquals(Optional.ofNullable(listed.get(path)), source.stat(path), glob + " → " + path);
             }
+        }
+    }
+
+    @Test
+    void an_exact_path_is_read_without_listing_its_folder() throws Exception {
+        // #2358: an exact path in a folder of 246,000 entries stat'ed every entry, 7 s quiet and 30 s under load. A
+        // folder that may be entered but not listed (-wx) tells whether the source lists it.
+        Path folder = Files.createDirectories(dir.resolve("unlistable"));
+        Path file = Files.write(folder.resolve("a.csv"), "x".getBytes());
+        Files.setLastModifiedTime(file, FileTime.from(Instant.parse("2026-02-01T00:00:00Z")));
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("-wx------"));
+        try {
+            assumeFalse(Files.isReadable(folder), "permissions are not enforced (root): the folder could be listed");
+            var source = new LocalFileSource(LocalRoot.at(dir), file.toString());
+            assertEquals(List.of(file.toString()),
+                source.listSince(Instant.EPOCH).map(FileDescriptor::path).toList());
+            assertEquals(List.of(), source.listSince(Instant.parse("2026-03-01T00:00:00Z")).toList(),
+                "the cursor still filters");
+            assertEquals(List.of(), new LocalFileSource(LocalRoot.at(dir), folder.resolve("b.csv").toString())
+                .listSince(Instant.EPOCH).toList(), "a missing file is no file");
+        } finally {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    void an_exact_path_in_a_folder_that_cannot_be_entered_fails_as_its_listing_would() throws Exception {
+        // A broken mount is not "no new file": reading the one file never hides that its folder is closed.
+        Path folder = Files.createDirectories(dir.resolve("closed"));
+        Path file = Files.write(folder.resolve("a.csv"), "x".getBytes());
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rw-------"));
+        try {
+            assumeFalse(Files.isExecutable(folder), "permissions are not enforced (root): the folder could be entered");
+            var source = new LocalFileSource(LocalRoot.at(dir), file.toString());
+            RuntimeException e = assertThrows(RuntimeException.class, () -> source.listSince(Instant.EPOCH));
+            assertEquals("LocalFileSource.list failed for " + folder, e.getMessage());
+        } finally {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
         }
     }
 

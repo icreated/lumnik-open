@@ -13,4 +13,12 @@ record RunFact(RunRef ref, Instant endedAt, String status, Instant coverage, lon
     boolean completed() {
         return ConnectorRunStatus.COMPLETED.sqlValue().equals(status);
     }
+
+    /**
+     * Whether it brings a file: a Completed run, or a Partial one that read its source to the end (#2351, #2374) — its
+     * doubt is about the content, not about the file, which came.
+     */
+    boolean attests() {
+        return coverage != null && ConnectorRunStatus.mayAttest(status);
+    }
 }

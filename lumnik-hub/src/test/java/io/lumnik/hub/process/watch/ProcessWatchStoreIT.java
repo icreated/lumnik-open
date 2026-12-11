@@ -8,6 +8,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.process.ProcessRuleEvaluator.Verdict;
+import io.lumnik.hub.process.RowEntry;
+import io.lumnik.hub.process.watch.WatchTransition.Anchor;
 import io.lumnik.hub.process.watch.WatchTransition.Change;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
@@ -19,10 +22,13 @@ import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SequencedMap;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,6 +122,13 @@ class ProcessWatchStoreIT {
         return WatchSubject.of(KEYS, point(article));
     }
 
+    /** A rise of {@code s} from no band, last there at {@code since}, into {@code band} (null: a {@code when}). */
+    private static Change.Decide rise(WatchSubject s, String article, Long since, String band) {
+        return new Change.Decide(s, point(article), RowEntry.Move.RISE, Optional.empty(),
+            new RowEntry.Observed(0, List.of(Verdict.TRUE)), since, Optional.of(new RowEntry.Kept(RowEntry.State.INSIDE,
+                band)));
+    }
+
     private long count(String table, UUID process) {
         return scalar(adminDs, "SELECT count(*) FROM core." + table + " WHERE process_id = '" + process + "'");
     }
@@ -140,13 +153,45 @@ class ProcessWatchStoreIT {
         assertThat(lock(1, 1, p1)).contains(Watch.fresh(FP));
     }
 
+    /**
+     * #2304 V127: a watch's period reads back equal too, or an evaluation that changed nothing would write — and in
+     * its order: arrays, which jsonb keeps, where an object's keys come back sorted (mois before trimestre).
+     */
+    @Test
+    void a_watch_with_its_period_reads_back_equal() {
+        SequencedMap<String, Anchor> anchors = new LinkedHashMap<>();
+        anchors.put("trimestre", new Anchor("the quarter to date", LocalDate.parse("2026-10-01")));
+        anchors.put("mois", new Anchor("the month to date", LocalDate.parse("2026-11-01")));
+        SequencedMap<String, LocalDate> started = new LinkedHashMap<>();
+        started.put("trimestre", LocalDate.parse("2026-10-01"));
+        started.put("mois", LocalDate.parse("2026-11-01"));
+        Watch rolled = new Watch(Watch.State.OBSERVING, null, FP, 5L, null, 7L, 70L, anchors, 7L, started);
+        save(1, p1, rolled);
+        Watch read = lock(1, 1, p1).orElseThrow();
+        assertThat(read).isEqualTo(rolled);
+        assertThat(read.anchors().sequencedKeySet()).containsExactly("trimestre", "mois");
+        assertThat(read.periodStarted().sequencedKeySet()).containsExactly("trimestre", "mois");
+        assertThat(scalar(adminDs, "SELECT count(*) FROM core.process_watch WHERE process_id = '" + p1 + "' AND "
+            + "anchors = '[{\"entry\": \"trimestre\", \"rule\": \"the quarter to date\", \"start\": \"2026-10-01\"}, "
+            + "{\"entry\": \"mois\", \"rule\": \"the month to date\", \"start\": \"2026-11-01\"}]' AND "
+            + "period_generation = 7 AND period_started = '[{\"entry\": \"trimestre\", \"start\": \"2026-10-01\"}, "
+            + "{\"entry\": \"mois\", \"start\": \"2026-11-01\"}]'")).as("[{entry, rule, start: YYYY-MM-DD}]")
+            .isEqualTo(1);
+
+        save(1, p1, OBSERVING);
+        assertThat(lock(1, 1, p1)).contains(OBSERVING);
+        assertThat(scalar(adminDs, "SELECT count(*) FROM core.process_watch WHERE process_id = '" + p1 + "' AND "
+            + "anchors IS NULL AND period_generation IS NULL AND period_started IS NULL"))
+            .as("no period: nothing stored").isEqualTo(1);
+    }
+
     @Test
     void changes_land_as_rows() {
         save(1, p1, OBSERVING);
         WatchSubject b = subject("B");
         WatchSubject cc = subject("C");
         WatchSubject d = subject("D");
-        apply(1, p1, new Change.Put(b, new Row(Row.State.UNKNOWN, null)), new Change.Enter(cc, point("C"), 7),
+        apply(1, p1, new Change.Put(b, new Row(Row.State.UNKNOWN, null)), rise(cc, "C", 7L, null),
             new Change.Put(d, new Row(Row.State.OUTSIDE, 6L)));
         assertThat(rows(1, 1, p1)).isEqualTo(Map.of(
             b.digest(), new Row(Row.State.UNKNOWN, null),
@@ -162,6 +207,38 @@ class ProcessWatchStoreIT {
 
         run(1, c -> ProcessWatchStore.clear(c, 1, p1));
         assertThat(rows(1, 1, p1)).isEmpty();
+    }
+
+    @Test
+    void aRowKeepsItsBand() {
+        save(1, p1, OBSERVING);
+        WatchSubject b = subject("B");
+        apply(1, p1, new Change.Put(b, new Row(Row.State.INSIDE, null, "palier-2")));
+        assertThat(rows(1, 1, p1)).isEqualTo(Map.of(b.digest(), new Row(Row.State.INSIDE, null, "palier-2")));
+        apply(1, p1, new Change.Put(b, new Row(Row.State.INSIDE, null)));
+        assertThat(rows(1, 1, p1).get(b.digest()).band()).as("a rewrite without a band clears it").isNull();
+    }
+
+    @Test
+    void aDecideWritesTheBandReachedOrDeletesTheRow() {
+        save(1, p1, OBSERVING);
+        WatchSubject b = subject("B");
+        apply(1, p1, rise(b, "B", 4L, "palier-1"));
+        assertThat(rows(1, 1, p1)).isEqualTo(Map.of(b.digest(), new Row(Row.State.INSIDE, 4L, "palier-1")));
+        apply(1, p1, new Change.Decide(b, point("B"), RowEntry.Move.DESCENT,
+            Optional.of(new RowEntry.Kept(RowEntry.State.INSIDE, "palier-1")),
+            new RowEntry.Observed(2, List.of(Verdict.FALSE, Verdict.FALSE)), null, Optional.empty()));
+        assertThat(rows(1, 1, p1)).as("a descent into no band deletes the row").isEmpty();
+    }
+
+    @Test
+    void theDatabaseRefusesABandOutside() {
+        save(1, p1, OBSERVING);
+        WatchSubject d = subject("D");
+        apply(1, p1, new Change.Put(d, new Row(Row.State.OUTSIDE, 6L)));
+        assertThatThrownBy(() -> execSql(adminDs, "UPDATE core.process_watch_subject SET band = 'x' "
+            + "WHERE process_id = '" + p1 + "' AND subject_digest = '" + d.digest() + "'"))
+            .hasMessageContaining("process_watch_subject_band_check");
     }
 
     @Test

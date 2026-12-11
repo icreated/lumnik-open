@@ -24,6 +24,8 @@ import java.util.function.Supplier;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.event.DecisionOutbox;
+import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
@@ -49,12 +51,6 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 public class WorkflowDormancySweep {
 
     private static final Logger LOG = Logger.getLogger(WorkflowDormancySweep.class);
-
-    private static final String EMIT_SQL =
-        "INSERT INTO core.event_outbox "
-        + "(tenant_id, event_type, source, entity, entity_key, payload, dedup_key, occurred_at, created_at) "
-        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, NOW(), NOW()) "
-        + "ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING";
 
     /** Rows the sweep holds at a time: the hub's heap does not depend on how many documents a workflow has. */
     private static final int PAGE = 1_000;
@@ -441,16 +437,11 @@ public class WorkflowDormancySweep {
         } catch (Exception e) {
             throw new RuntimeException("WorkflowDormancySweep.emit: payload build failed", e);
         }
-        Jdbc.update(adminDs, "WorkflowDormancySweep.emit", EMIT_SQL, ps -> {
-            ps.setLong(1, tenant);
-            ps.setString(2, "decision.dormant." + g.name());
-            ps.setString(3, "workflow:" + g.name());
-            ps.setString(4, g.table());
-            ps.setString(5, OutboxKey.bounded(obs.docKey()));
-            ps.setString(6, payload);
-            ps.setString(7, OutboxKey.bounded(
-                "dormant:" + g.name() + ":" + obs.docKey() + ":" + obs.since().toEpochMilli()));
-        });
+        DecisionOutbox.emit(adminDs, "WorkflowDormancySweep.emit", new Decision(tenant,
+            DecisionOutbox.DECISION_PREFIX + "dormant." + g.name(), "workflow:" + g.name(), g.table(),
+            OutboxKey.bounded(obs.docKey()), payload,
+            OutboxKey.bounded("dormant:" + g.name() + ":" + obs.docKey() + ":" + obs.since().toEpochMilli()),
+            List.of(g.scope())));   // born in its scope (#2294)
     }
 
     private List<Long> tenants() {

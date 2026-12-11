@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -146,7 +147,7 @@ class MetricMutationsIT {
         mutates(run(FOREIGN, 2L, "Running", null), 2L, A);
 
         Digest d = Jdbc.transaction(adminDs, "MetricMutationsIT.admin", c -> {
-            return MetricMutations.read(c, 1L, List.of("connector." + A));
+            return MetricMutations.read(c, 1L, List.of("connector." + A), Collections.emptySortedMap());
         });
 
         assertThat(d.counts()).containsExactly(entry("connector." + A, 1L));
@@ -184,7 +185,7 @@ class MetricMutationsIT {
         List<String> qualified = Arrays.stream(tables).map(t -> "connector." + t).toList();
         return Jdbc.transaction(defaultDs, "MetricMutationsIT.digest", c -> {
             TenantRlsScope.applyToOwnTransaction(c, tenant);
-            return MetricMutations.read(c, tenant, qualified);
+            return MetricMutations.read(c, tenant, qualified, Collections.emptySortedMap());
         });
     }
 

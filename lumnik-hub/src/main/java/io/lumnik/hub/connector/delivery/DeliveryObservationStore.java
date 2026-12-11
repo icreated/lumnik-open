@@ -13,6 +13,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** {@code connector.delivery_observation} and the runs it replays (#2274), on the admin datasource. */
 final class DeliveryObservationStore {
@@ -96,34 +98,53 @@ final class DeliveryObservationStore {
             rs -> new RunRef(Jdbc.instant(rs, 1), rs.getObject(2, UUID.class))).orElse(null);
     }
 
+    /** The statuses of a run that may attest a file ({@link RunFact#attests}). */
+    private static final List<String> ATTESTING_STATUSES = Arrays.stream(ConnectorRunStatus.values())
+        .filter(ConnectorRunStatus::mayAttest).map(ConnectorRunStatus::sqlValue).toList();
+
+    /** The runs that attest a file, as literals: a status that may, and a coverage. */
+    private static final String ATTESTING = "status IN (" + ATTESTING_STATUSES.stream().map(s -> "'" + s + "'")
+        .collect(Collectors.joining(", ")) + ") AND source_coverage_at IS NOT NULL";
+
+    /**
+     * The newest of {@code probe} over each status that may attest, its status a literal: a status list would match no
+     * partial index's predicate, and each probe reads the first entry of its own, V120's or V137's.
+     */
+    private static String newestOverStatuses(Function<String, String> probe) {
+        return "greatest(" + ATTESTING_STATUSES.stream().map(probe).collect(Collectors.joining(", ")) + ")";
+    }
+
     /**
      * The newest file a run read to its end, credited or not (#2281), as a column of a query over an observation
-     * ({@code o}): what {@code lm connector get} calls the last file. The status is a literal, so V120's partial index
-     * serves it.
+     * ({@code o}): what {@code lm connector get} calls the last file.
      */
-    static final String LAST_FILE_OF_ENDPOINT = "(SELECT max(r.source_coverage_at) FROM connector.connector_run r "
-        + "WHERE r.endpoint_id = o.endpoint_id AND r.status = '" + ConnectorRunStatus.COMPLETED.sqlValue() + "' "
-        + "AND r.source_coverage_at IS NOT NULL)";
+    static final String LAST_FILE_OF_ENDPOINT = newestOverStatuses(status -> "(SELECT max(r.source_coverage_at) "
+        + "FROM connector.connector_run r WHERE r.endpoint_id = o.endpoint_id AND r.status = '" + status + "' "
+        + "AND r.source_coverage_at IS NOT NULL)");
+
+    static final String LAST_FILE_SQL = "SELECT " + newestOverStatuses(status -> "(SELECT "
+        + "max(source_coverage_at) FROM connector.connector_run WHERE endpoint_id = ? AND status = '" + status + "' "
+        + "AND source_coverage_at IS NOT NULL AND (started_at, id) <= (?, ?) AND source_coverage_at <= ?)");
 
     /**
      * A decision's last file (#2281): the newest file a run read to its end at or before {@code deadline}, among the
-     * completed runs at or before {@code proof}, credited or not; null when none. The status is a literal, as above.
+     * runs that attest at or before {@code proof}, credited or not; null when none.
      */
     static Instant lastFile(Connection c, UUID endpointId, RunRef proof, Instant deadline) {
-        return Jdbc.queryOne(c, LABEL, "SELECT max(source_coverage_at) FROM connector.connector_run WHERE endpoint_id = ? "
-                + "AND status = '" + ConnectorRunStatus.COMPLETED.sqlValue() + "' AND source_coverage_at IS NOT NULL "
-                + "AND (started_at, id) <= (?, ?) AND source_coverage_at <= ?",
+        return Jdbc.queryOne(c, LABEL, LAST_FILE_SQL,
             ps -> {
-                ps.setObject(1, endpointId);
-                ps.setTimestamp(2, ts(proof.startedAt()));
-                ps.setObject(3, proof.id());
-                ps.setTimestamp(4, ts(deadline));
+                for (int i = 0; i < ATTESTING_STATUSES.size(); i++) {
+                    ps.setObject(4 * i + 1, endpointId);
+                    ps.setTimestamp(4 * i + 2, ts(proof.startedAt()));
+                    ps.setObject(4 * i + 3, proof.id());
+                    ps.setTimestamp(4 * i + 4, ts(deadline));
+                }
             },
             rs -> Jdbc.instant(rs, 1)).orElse(null);
     }
 
     /**
-     * The completed runs at or before the cursor whose coverage may still deliver a deadline not judged yet: above
+     * The runs that attest at or before the cursor whose coverage may still deliver a deadline not judged yet: above
      * {@code max(lastJudged, consumed)} — a coverage at or below it is below every floor to come.
      */
     static List<RunFact> earlier(Connection c, UUID endpointId, Observation o) {
@@ -132,14 +153,13 @@ final class DeliveryObservationStore {
             : o.lastJudged();
         // a coverage is never after its run's start (V116): started_at > above bounds the scan to the runs since
         return Jdbc.query(c, LABEL, "SELECT " + RUN_COLUMNS + " FROM connector.connector_run WHERE endpoint_id = ? "
-                + "AND status = ? AND (started_at, id) <= (?, ?) AND started_at > ? AND source_coverage_at > ?",
+                + "AND " + ATTESTING + " AND (started_at, id) <= (?, ?) AND started_at > ? AND source_coverage_at > ?",
             ps -> {
                 ps.setObject(1, endpointId);
-                ps.setString(2, ConnectorRunStatus.COMPLETED.sqlValue());
-                ps.setTimestamp(3, ts(o.replayedTo().startedAt()));
-                ps.setObject(4, o.replayedTo().id());
+                ps.setTimestamp(2, ts(o.replayedTo().startedAt()));
+                ps.setObject(3, o.replayedTo().id());
+                ps.setTimestamp(4, ts(above));
                 ps.setTimestamp(5, ts(above));
-                ps.setTimestamp(6, ts(above));
             },
             DeliveryObservationStore::fact);
     }

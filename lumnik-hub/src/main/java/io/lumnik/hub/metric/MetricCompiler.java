@@ -5,6 +5,7 @@ import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
 import io.lumnik.hub.metric.AcrossMeasure.Cut;
 import io.lumnik.hub.metric.AcrossMeasure.Rank;
 import io.lumnik.hub.metric.AcrossMeasure.Share;
+import io.lumnik.hub.metric.Durations.Duration;
 import io.lumnik.hub.metric.MetricExpr.Binary;
 import io.lumnik.hub.metric.MetricExpr.Call;
 import io.lumnik.hub.metric.MetricExpr.Column;
@@ -15,6 +16,8 @@ import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
+import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
+import io.lumnik.hub.metric.PeriodColumns.Role;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.view.ColumnKind;
@@ -23,7 +26,9 @@ import io.lumnik.hub.view.ViewFilter;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,6 +38,7 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -58,15 +64,17 @@ public final class MetricCompiler {
 
     /**
      * What one measure's SQL, the grouped SELECT and the whole view may weigh: a formula over formulas doubles at each
-     * step.
+     * step. An Entity's formula is held to it too (#2300).
      */
-    static final int MAX_SQL = 64 * 1024;
+    public static final int MAX_SQL = 64 * 1024;
 
     /** The column every metric view ends with: how many disputed rows each group counts. Never on a card. */
     public static final String DISPUTED_COLUMN = "_disputed";
 
     private static final String GRANT_TAG = "$lumnik_metric$";
     private static final String DISPUTED = quoteIdent(DISPUTED_COLUMN);
+    /** The key-value pairs one {@code jsonb_build_object} takes: PostgreSQL passes a function 100 arguments at most. */
+    private static final int MAX_PAIRS = 50;
     /** The precision the catalogue writes inside a type's name: {@code timestamp(3) with time zone}. */
     private static final Pattern PRECISION = Pattern.compile("\\(\\d+\\)");
 
@@ -170,7 +178,9 @@ public final class MetricCompiler {
      * its dimensions and grain as their text, each value column ({@link #valueColumns}) as the JSON of its own value (a
      * number keeps every digit, a {@code real} its shortest exact form, a class label is a string), a null staying a
      * JSON null; and the key an Entity joining it looks the point up by ({@link PointKey}, #2288), from its {@code by}
-     * columns as the compute view types them ({@code types}).
+     * columns as the compute view types them ({@code types}). PostgreSQL passes a function 100 arguments at most: the
+     * values are built 50 pairs a call, the calls joined with {@code ||} (#2304: one periods entry over sixteen measures
+     * is 54 values).
      */
     public static String pointsInsert(Validated v, Map<String, String> types) {
         MetricManifest m = v.m();
@@ -178,21 +188,26 @@ public final class MetricCompiler {
             .map(key -> PointKey.canonical(quoteIdent(key), typeOf(types, key))).toList());
         String groupKey = String.join(", ", groupKeys(m).stream()
             .map(key -> quoteLiteral(key) + ", " + quoteIdent(key) + "::text").toList());
-        String values = String.join(", ", valueColumns(v).stream()
-            .map(value -> quoteLiteral(value) + ", to_jsonb(" + quoteIdent(value) + ")").toList());
+        List<String> pairs = valueColumns(v).stream()
+            .map(value -> quoteLiteral(value) + ", to_jsonb(" + quoteIdent(value) + ")").toList();
+        List<String> calls = new ArrayList<>();
+        for (int from = 0; from < pairs.size(); from += MAX_PAIRS)
+            calls.add("jsonb_build_object(" + String.join(", ",
+                pairs.subList(from, Math.min(from + MAX_PAIRS, pairs.size()))) + ")");
         return "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed, join_key) "
-            + "SELECT ?, ?, jsonb_build_object(" + groupKey + "), jsonb_build_object(" + values + "), " + DISPUTED + ", "
+            + "SELECT ?, ?, jsonb_build_object(" + groupKey + "), " + String.join(" || ", calls) + ", " + DISPUTED + ", "
             + joinKey + " FROM " + computeViewName(m.name());
     }
 
     /**
-     * What a point stores in {@code measures}, in view order: the measures, then every {@code across} column. A
-     * materialised metric's published view casts each back to its compute view's type.
+     * What a point stores in {@code measures}, in view order: the measures, then every {@code across}, {@code over_time}
+     * and {@code periods} column. A materialised metric's published view casts each back to its compute view's type.
      */
     static List<String> valueColumns(Validated v) {
         List<String> columns = new ArrayList<>(v.m().measures().keySet());
         for (AcrossColumn c : v.across()) columns.add(c.column());
         for (OverTimeColumn c : v.overTime()) columns.add(c.column());
+        for (PeriodColumn c : v.periods()) columns.add(c.column());
         return columns;
     }
 
@@ -223,8 +238,14 @@ public final class MetricCompiler {
             cited.put("column", name);
             cited.put("unit", v.unitByMeasure().get(name));
             cited.put("expression", definition(measure));
-            cited.put("definition", measureDefinition(v, measure));
+            cited.put("definition", measureDefinition(v, name));
             if (measure instanceof Measure.Formula f) cited.put("reads", reads(f));
+            List<String> durations = durationsRead(v, List.of(name));
+            if (!durations.isEmpty()) {
+                cited.put("durations", durations);
+                // the rows apart from the clauses, which a reader of the definition could not tell from them
+                cited.put("over", rows(m, v.e()));
+            }
             measures.add(cited);
         });
         Map<String, Object> citation = new LinkedHashMap<>();
@@ -235,13 +256,197 @@ public final class MetricCompiler {
         citation.put("measures", measures);
         if (m.across().declared()) citation.put("across", acrossCitation(v));
         if (m.overTime().declared()) citation.put("overTime", overTimeCitation(v));
+        if (m.periods().declared()) citation.put("periods", periodsCitation(v));
+        if (m.durations().declared()) citation.put("durations", durationsCitation(v));
         return citation;
+    }
+
+    /** Each duration (#2330) as written, in the entity's zone, with its rule ({@link #durationRule}). */
+    private static List<Map<String, Object>> durationsCitation(Validated v) {
+        String zone = v.e().zone();
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (Duration d : v.m().durations().entries().values()) {
+            Map<String, Object> cited = new LinkedHashMap<>();
+            cited.put("name", d.name());
+            cited.put("from", d.from());
+            cited.put("to", d.to());
+            cited.put("open", d.open().stored());
+            cited.put("zone", zone);
+            cited.put("definition", durationRule(d, zone));
+            entries.add(cited);
+        }
+        return entries;
+    }
+
+    /**
+     * A duration's rule, in words (#2330): {@code days from <from> to <to> (<zone>), an open line counted to the
+     * sources' coverage}, or under {@code open: empty}, {@code …, an open line left empty}.
+     */
+    static String durationRule(Duration d, String zone) {
+        return "days from " + d.from() + " to " + d.to() + " (" + zone + "), " + switch (d.open()) {
+            case COVERAGE -> "an open line counted to the sources' coverage";
+            case EMPTY -> "an open line left empty";
+        };
+    }
+
+    /**
+     * The durations {@code measures} read (#2330), in declared order: those the metric's {@code where} names, and
+     * those each one names in its expression or filters, with each measure it takes in turn
+     * ({@link MetricColumns#measuresOf}: a formula's, a periods formula's). The one answer the definition, the
+     * citation and a decision's evidence share.
+     */
+    public static List<String> durationsRead(Validated v, Collection<String> measures) {
+        return durationsOf(v, measures).stream().map(Duration::name).toList();
+    }
+
+    /**
+     * The durations the cited column {@code column} reads (#2330), in declared order: those of the measures it takes
+     * ({@link MetricColumns#measuresOf}). A column that takes no measure — a key, the disputed count, a periods bound,
+     * the days or the coverage — reads none, whatever the metric's {@code where} names.
+     */
+    public static List<Duration> durationsCited(Validated v, String column) {
+        return durationsOf(v, List.of(column));
+    }
+
+    /**
+     * The durations {@code columns} read, each whole, in declared order: the measures they take are walked once
+     * ({@link MetricColumns#measuresOf}), then the metric's {@code where} and each of those measures name theirs. No
+     * measure, no duration, whatever the {@code where} names.
+     */
+    private static List<Duration> durationsOf(Validated v, Collection<String> columns) {
+        MetricManifest m = v.m();
+        if (!m.durations().declared()) return List.of();
+        Set<String> measures = new LinkedHashSet<>();
+        for (String column : columns) measures.addAll(MetricColumns.measuresOf(v, column));
+        if (measures.isEmpty()) return List.of();
+        Set<String> read = new HashSet<>();
+        m.where().forEach(f -> read.add(f.column()));
+        for (String measure : measures) readColumns(m.measures().get(measure), read);
+        return m.durations().entries().values().stream().filter(d -> read.contains(d.name())).toList();
+    }
+
+    /** {@code durations} as a definition ends with them: each a {@link #durationClause}, in the entity's zone. */
+    public static String durationClauses(Validated v, List<Duration> durations) {
+        return durations.stream().map(d -> durationClause(d.name(), durationRule(d, v.e().zone())))
+            .collect(Collectors.joining());
+    }
+
+    /** One duration as a definition ends with it: {@code ; <name> = <rule>}. */
+    static String durationClause(String name, String rule) {
+        return "; " + durationPart(name, rule);
+    }
+
+    /** One duration as a part of a definition (#2362): {@code <name> = <rule>}. */
+    static String durationPart(String name, String rule) {
+        return name + " = " + rule;
+    }
+
+    /**
+     * Each periods entry (#2304) as written ({@code on}, {@code period}, {@code compare}, {@code span}) in the entity's
+     * zone, its rule ({@link #periodsRule}), its formulas (each with its expression, its definition and the entry's
+     * columns it reads, in its order, each once) and its columns in view order, each with its unit, role, meaning and,
+     * for a side, the measure it reads. The rule, never a date: the windows are each result's own.
+     */
+    private static List<Map<String, Object>> periodsCitation(Validated v) {
+        List<Map<String, Object>> entries = new ArrayList<>();
+        v.m().periods().entries().forEach((name, entry) -> {
+            List<Map<String, Object>> formulas = new ArrayList<>();
+            List<Map<String, Object>> columns = new ArrayList<>();
+            for (PeriodColumn c : v.periods()) {
+                if (!c.entry().equals(name)) continue;
+                boolean side = c.role() == Role.CURRENT || c.role() == Role.PREVIOUS;
+                String definition = periodsDefinition(v, entry, c);
+                Map<String, Object> column = new LinkedHashMap<>();
+                column.put("column", c.column());
+                column.put("unit", c.unit());
+                column.put("role", c.role().stored());
+                if (side) column.put("of", c.of());
+                column.put("meaning", c.meaning());
+                columns.add(column);
+                // the column's own rule, the one a metric decision cites it by: a reader of the citation never rebuilds
+                // it; a formula's is its formula's, below
+                if (c.role() != Role.FORMULA) {
+                    column.put("definition", definition);
+                    continue;
+                }
+                Periods.Formula f = entry.formulas().get(c.of());
+                Map<String, Object> formula = new LinkedHashMap<>();
+                formula.put("column", c.column());
+                formula.put("unit", c.unit());
+                formula.put("expression", periodsExpression(entry, f));
+                formula.put("definition", definition);
+                formula.put("reads", f.operands().stream().map(operand -> OverTimeColumns.name(name, operand)).toList());
+                formulas.add(formula);
+            }
+            Map<String, Object> cited = new LinkedHashMap<>();
+            cited.put("entry", name);
+            cited.put("on", entry.on());
+            cited.put("period", entry.period());
+            cited.put("compare", entry.compare().stored());
+            cited.put("span", entry.span());
+            cited.put("zone", v.e().zone());
+            cited.put("definition", periodsRule(v, entry));
+            cited.put("formulas", formulas);
+            cited.put("columns", columns);
+            entries.add(cited);
+        });
+        return entries;
+    }
+
+    /**
+     * A periods column's rule (#2304), in words, never a date: a side is its measure's definition, then the window it is
+     * read over; a formula its expression over the entry's columns, the rows, the rules of the durations the measures
+     * it reads read (#2330), then the entry's rule; a bound, the days and the coverage the entry's rule alone. A new
+     * period moves none of it: a roll is no change of definition.
+     * {@code …; over <on>, the quarter to date (<zone>)}, {@code the previous quarter to the same day};
+     * {@code the last 12 complete months}, {@code the 12 complete months before}; one complete period in the singular.
+     */
+    static String periodsDefinition(Validated v, Periods.Entry e, PeriodColumn c) {
+        String zone = v.e().zone();
+        return switch (c.role()) {
+            case CURRENT -> measureDefinition(v, c.of()) + "; "
+                + periodsOver(e, currentWindow(e), zone);
+            case PREVIOUS -> measureDefinition(v, c.of()) + "; "
+                + periodsOver(e, previousWindow(e), zone);
+            case FORMULA -> periodsExpression(e, e.formulas().get(c.of())) + over(v.m(), v.e())
+                + durationClauses(v, durationsOf(v, List.of(c.column()))) + "; " + periodsRule(v, e);
+            case BOUND, DAYS, COVERAGE -> periodsRule(v, e);
+        };
+    }
+
+    /** An entry's rule, both windows of its {@code on} column in the entity's zone: what its proofs say of it. */
+    public static String periodsRule(Validated v, Periods.Entry e) {
+        return periodsOver(e, currentWindow(e) + " against " + previousWindow(e), v.e().zone());
+    }
+
+    private static String periodsOver(Periods.Entry e, String windows, String zone) {
+        return "over " + e.on() + ", " + windows + " (" + zone + ")";
+    }
+
+    /** An entry's formula as a reader writes it, each operand by its column's name: {@code <entry>_<operand>}. */
+    private static String periodsExpression(Periods.Entry e, Periods.Formula f) {
+        return "formula(" + written(f.expr(), operand -> OverTimeColumns.name(e.name(), operand)) + ")";
+    }
+
+    private static String currentWindow(Periods.Entry e) {
+        return switch (e.compare()) {
+            case TO_DATE -> "the " + e.period() + " to date";
+            case COMPLETE -> e.span() == 1 ? "the last complete " + e.period()
+                : "the last " + e.span() + " complete " + e.period() + "s";
+        };
+    }
+
+    private static String previousWindow(Periods.Entry e) {
+        return switch (e.compare()) {
+            case TO_DATE -> "the previous " + e.period() + " to the same day";
+            case COMPLETE -> e.span() == 1 ? "the complete " + e.period() + " before"
+                : "the " + e.span() + " complete " + e.period() + "s before";
+        };
     }
 
     /** The measures a formula names, in its order, each once (#2303): what a decision unfolds it with. */
     private static List<String> reads(Measure.Formula f) {
-        return MetricValidator.leaves(f.expr()).stream().filter(MeasureRef.class::isInstance)
-            .map(leaf -> ((MeasureRef) leaf).name()).distinct().toList();
+        return MetricValidator.measureRefs(f.expr());
     }
 
     /** A grain or a period as a citation states it: its unit, its column, the entity's zone. */
@@ -278,6 +483,7 @@ public final class MetricCompiler {
             cited.put("of", entry.of());
             cited.put("period", cited(entry.period(), v.e().zone()));
             cited.put("horizon", entry.horizon());
+            if (entry.season() != null) cited.put("season", entry.season().cited());
             cited.put("definition", overTimeDefinition(entry, v.e().zone()));
             if (entry.preset() != null && !entry.preset().labels().isEmpty())
                 cited.put("labels", entry.preset().labels());
@@ -290,13 +496,16 @@ public final class MetricCompiler {
     /**
      * An over_time entry's rule, in words: {@code series of <of> by <unit> of <column> (<zone>): the <n> complete
      * <unit>s before the sources' coverage, from the group's first <unit>, a <unit> with no row counting 0}, then its
-     * preset's rule after {@code ; } (#2249).
+     * preset's rule after {@code ; } (#2249). A season names its months after the count, and for a week how a week is
+     * placed in a month (#2333).
      */
     static String overTimeDefinition(OverTime.Entry e, String zone) {
         String unit = e.period().unit();
         String window = e.horizon() == 1 ? "the complete " + unit : "the " + e.horizon() + " complete " + unit + "s";
+        if (e.season() != null) window += " of " + e.season().describe();
+        String placed = e.season() == null ? "" : OverTime.Season.placement(unit);
         String series = "series of " + e.of() + " by " + unit + " of " + e.period().column() + " (" + zone + "): "
-            + window + " before the sources' coverage, from the group's first " + unit + ", a " + unit
+            + window + " before the sources' coverage" + placed + ", from the group's first " + unit + ", a " + unit
             + " with no row counting 0";
         return e.preset() == null ? series : series + "; " + e.preset().describe();
     }
@@ -349,11 +558,13 @@ public final class MetricCompiler {
     }
 
     /**
-     * A measure's definition: its expression, then the rows it is taken over. The one text the Ask cites and a watch
-     * compares (#2211), so the two can never drift apart.
+     * A measure's definition: its expression, then the rows it is taken over, then each duration it reads with its rule
+     * (#2330, {@link #durationsRead}). The one text the Ask cites and a watch compares (#2211), so the two can never
+     * drift apart.
      */
-    static String measureDefinition(Validated v, Measure measure) {
-        return definition(measure) + over(v.m(), v.e());
+    static String measureDefinition(Validated v, String name) {
+        return definition(v.m().measures().get(name)) + over(v.m(), v.e())
+            + durationClauses(v, durationsOf(v, List.of(name)));
     }
 
     private static String definition(Measure measure) {
@@ -374,40 +585,54 @@ public final class MetricCompiler {
 
     /**
      * A filter's value in a definition: bare, unless it holds what separates filters there — a closing bracket, a comma,
-     * {@code " and "} — or a quote; then in quotes, a quote doubled. So two different metrics never read the same
-     * definition, which a watch compares (#2211): {@code filter (a=1) where b=2)} is not {@code filter (a='1) where b=2)')}.
+     * {@code " and "}, the {@code ;} before a duration's clause (#2330) — or a quote; then in quotes, a quote doubled.
+     * So two different metrics never read the same definition, which a watch compares (#2211): {@code filter (a=1)
+     * where b=2)} is not {@code filter (a='1) where b=2)')}.
      */
     private static String writtenValue(String value) {
         boolean bare = value.indexOf(')') < 0 && value.indexOf(',') < 0 && value.indexOf('\'') < 0
-            && !value.contains(" and ");
+            && value.indexOf(';') < 0 && !value.contains(" and ");
         return bare ? value : "'" + value.replace("'", "''") + "'";
     }
 
-    /** The rows a measure is taken over: {@code where} as written, the dimensions, the grain in its zone. */
+    /**
+     * The rows a measure is taken over: {@code where} as written, the dimensions, the grain in its zone, joined by
+     * {@code , }; empty for every row.
+     */
+    private static String rows(MetricManifest m, EntityColumns e) {
+        List<String> parts = new ArrayList<>();
+        if (!m.where().isEmpty()) parts.add("where " + written(m.where()));
+        if (!m.by().isEmpty()) parts.add("by " + String.join(", ", m.by()));
+        if (m.grain() != null) parts.add("by " + m.grain().unit() + " of " + m.grain().column() + ", " + e.zone());
+        return String.join(", ", parts);
+    }
+
+    /** {@link #rows} as a definition writes them after its expression: {@code  where …}, else {@code , by …}. */
     private static String over(MetricManifest m, EntityColumns e) {
-        StringBuilder sb = new StringBuilder();
-        if (!m.where().isEmpty()) sb.append(" where ").append(written(m.where()));
-        if (!m.by().isEmpty()) sb.append(", by ").append(String.join(", ", m.by()));
-        if (m.grain() != null)
-            sb.append(", by ").append(m.grain().unit()).append(" of ").append(m.grain().column())
-                .append(", ").append(e.zone());
-        return sb.toString();
+        String rows = rows(m, e);
+        if (rows.isEmpty()) return "";
+        return (m.where().isEmpty() ? ", " : " ") + rows;
     }
 
     /** An expression as a reader writes it; a nested operation keeps its parentheses. */
-    private static String written(MetricExpr e) {
+    public static String written(MetricExpr e) {
+        return written(e, UnaryOperator.identity());
+    }
+
+    /** {@link #written(MetricExpr)}, each {@link MeasureRef} by the name {@code ref} gives it (#2304). */
+    private static String written(MetricExpr e, UnaryOperator<String> ref) {
         return switch (e) {
             case Column c -> c.name();
-            case MeasureRef r -> r.name();
+            case MeasureRef r -> ref.apply(r.name());
             case Literal n -> n.value().toPlainString();
-            case Neg n -> "-" + writtenOperand(n.e());
-            case Binary b -> writtenOperand(b.l()) + " " + b.op() + " " + writtenOperand(b.r());
-            case Call c -> c.fn() + "(" + String.join(", ", c.args().stream().map(MetricCompiler::written).toList()) + ")";
+            case Neg n -> "-" + writtenOperand(n.e(), ref);
+            case Binary b -> writtenOperand(b.l(), ref) + " " + b.op() + " " + writtenOperand(b.r(), ref);
+            case Call c -> c.fn() + "(" + String.join(", ", c.args().stream().map(a -> written(a, ref)).toList()) + ")";
         };
     }
 
-    private static String writtenOperand(MetricExpr e) {
-        return e instanceof Binary || e instanceof Neg ? "(" + written(e) + ")" : written(e);
+    private static String writtenOperand(MetricExpr e, UnaryOperator<String> ref) {
+        return e instanceof Binary || e instanceof Neg ? "(" + written(e, ref) + ")" : written(e, ref);
     }
 
     static MetricSelect select(Validated v) {
@@ -421,8 +646,48 @@ public final class MetricCompiler {
             grainSql = expression + " AS " + quoteIdent(m.grain().unit());
             groupBy.add(expression);
         }
-        return new MetricSelect(dimensions, grainSql, measureSql(m, e), disputedSql(m, e), EntityViewCompiler.viewName(m.entity()),
+        return new MetricSelect(dimensions, grainSql, measureSql(m, e), disputedSql(m, e), fromView(m, e),
             inlined(m.where(), e), groupBy);
+    }
+
+    /**
+     * What the metric reads its rows from: the entity view, or, when it declares durations (#2330), one subselect over
+     * it adding each as a column of its rows, {@code (SELECT *, <duration> AS "<name>", … FROM <view>) r}. PostgreSQL
+     * pulls a plain subselect up into its parent, so the grouped SELECT, {@code over_time} and {@code periods} read
+     * the same rows.
+     */
+    private static String fromView(MetricManifest m, EntityColumns e) {
+        String view = EntityViewCompiler.viewName(m.entity());
+        if (!m.durations().declared()) return view;
+        List<String> columns = m.durations().entries().values().stream()
+            .map(d -> durationSql(d, e) + " AS " + quoteIdent(d.name())).toList();
+        return "(SELECT *, " + String.join(", ", columns) + " FROM " + view + ") r";
+    }
+
+    /**
+     * One duration's SQL: its {@code to} day less its {@code from} day, a whole number of days, negative when
+     * {@code to} comes first, each day the column's in the entity's zone ({@link #day}). An empty {@code from} is an
+     * empty duration; an empty {@code to} too under {@code open: empty}, the day of the coverage the build set
+     * ({@link OverTimeSql#coverage}, NULL outside a build) under {@code open: coverage}, an uncorrelated subquery
+     * PostgreSQL computes once per statement. Never the clock.
+     */
+    static String durationSql(Duration d, EntityColumns e) {
+        String from = day(d.from(), e);
+        String to = day(d.to(), e);
+        return switch (d.open()) {
+            case EMPTY -> to + " - " + from;
+            case COVERAGE -> "coalesce(" + to + ", (SELECT (" + OverTimeSql.coverage() + " AT TIME ZONE "
+                + quoteLiteral(e.zone()) + ")::date)) - " + from;
+        };
+    }
+
+    /**
+     * A column's calendar day in the entity's zone, as {@code periods} reads a row's: a date is its own day, a
+     * timestamp's is its {@link #grainExpression}'s.
+     */
+    private static String day(String column, EntityColumns e) {
+        if (ColumnKind.ofType(e.pgTypes().get(column)) == ColumnKind.DATE) return quoteIdent(column);
+        return "(" + grainExpression(new Grain("day", column), e) + ")::date";
     }
 
     /** Filters as SQL, each typed by its entity column: the metric's {@code where} and a measure's own. */
@@ -431,9 +696,10 @@ public final class MetricCompiler {
     }
 
     /**
-     * The view's SELECT: {@link #select}'s when the metric declares neither {@code across} nor {@code over_time}.
-     * Otherwise that SELECT is {@code g}, one row per group, {@code go} when {@link #overTime} adds its series to it, and
-     * window functions place each group among its peers (#2161), partitioned by
+     * The view's SELECT: {@link #select}'s when the metric declares no {@code across}, {@code over_time} or
+     * {@code periods}. Otherwise that SELECT is {@code g}, one row per group, {@code go} when {@link #overTime} adds its
+     * series to it, {@code gp} (then {@code gf}) when {@link #periods} adds its windows (then their formulas) after
+     * them, and window functions place each group among its peers (#2161), partitioned by
      * {@code within} (absent: the whole view is one population). A cut takes three levels, its internal columns
      * numbered by its index so that no two cuts collide, and none an output name, which never starts with {@code _}:
      * {@code a} its weight {@code _w<i>} (the value when above zero for a pareto, any value for a quantile: its
@@ -455,22 +721,32 @@ public final class MetricCompiler {
                 + "reference fewer measures");
         boolean across = v.m().across().declared();
         boolean overTime = v.m().overTime().declared();
-        if (!across && !overTime) return grouped;
+        boolean periods = v.m().periods().declared();
+        if (!across && !overTime && !periods) return grouped;
         StringBuilder with = new StringBuilder("WITH g AS (").append(grouped).append(")");
         if (overTime) overTime(v, select, with);
         String base = overTime ? "go" : "g";
+        if (periods) base = periods(v, select, with, base);
         String sql = across ? across(v, with, base) : with.append(" SELECT ")
             .append(String.join(", ", plainColumns(v))).append(" FROM ").append(base).toString();
-        if (sql.length() > MAX_SQL)
-            throw new IllegalArgumentException(across && overTime
-                ? "spec.across and spec.over_time: the metric and its across and over_time entries expand past 64 KiB "
-                    + "of SQL; declare fewer entries or reference fewer measures"
-                : across
-                ? "spec.across: the metric and its across entries expand past 64 KiB of SQL; declare fewer entries "
-                    + "or reference fewer measures"
-                : "spec.over_time: the metric and its over_time entries expand past 64 KiB of SQL; declare fewer "
-                    + "entries or reference fewer measures");
+        if (sql.length() > MAX_SQL) throw new IllegalArgumentException(tooLong(across, overTime, periods));
         return sql;
+    }
+
+    /** The statement's refusal past {@link #MAX_SQL}, naming every part the metric declares beside its measures. */
+    private static String tooLong(boolean across, boolean overTime, boolean periods) {
+        List<String> parts = new ArrayList<>();
+        if (across) parts.add("across");
+        if (overTime) parts.add("over_time");
+        if (periods) parts.add("periods");
+        return listed(parts.stream().map(part -> "spec." + part).toList()) + ": the metric and its " + listed(parts)
+            + " entries expand past 64 KiB of SQL; declare fewer entries or reference fewer measures";
+    }
+
+    /** {@code a}, {@code a and b}, {@code a, b and c}. */
+    private static String listed(List<String> parts) {
+        if (parts.size() == 1) return parts.getFirst();
+        return String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.getLast();
     }
 
     /**
@@ -491,6 +767,32 @@ public final class MetricCompiler {
             .append(String.join("", joins)).append(")");
     }
 
+    /**
+     * {@code spec.periods} (#2304): each entry's windows ({@link PeriodsSql}) after {@code base} ({@code g}, or
+     * {@code go} with over_time), then {@code gp}, the base with every entry's sides and proofs, then {@code gf},
+     * {@code gp} with the entries' formulas, which read the sides by name, when any entry declares one; columns named as
+     * {@link Validated#periods} names them. Returns the last one's name, the base of what follows.
+     */
+    private static String periods(Validated v, MetricSelect select, StringBuilder with, String base) {
+        List<String> keys = select.dimensions().stream().map(key -> base + "." + key).toList();
+        List<String> columns = new ArrayList<>();
+        List<String> formulas = new ArrayList<>();
+        List<String> joins = new ArrayList<>();
+        int i = 0;
+        for (Periods.Entry e : v.m().periods().entries().values()) {
+            for (String cte : PeriodsSql.ctes(select, e, i, v.m(), v.e())) with.append(", ").append(cte);
+            columns.addAll(PeriodsSql.columns(e, i, v));
+            formulas.addAll(PeriodsSql.formulas(e, v));
+            joins.add(PeriodsSql.join(i, keys));
+            i++;
+        }
+        with.append(", gp AS (SELECT ").append(base).append(".*, ").append(String.join(", ", columns)).append(" FROM ")
+            .append(base).append(String.join("", joins)).append(")");
+        if (formulas.isEmpty()) return "gp";
+        with.append(", gf AS (SELECT gp.*, ").append(String.join(", ", formulas)).append(" FROM gp)");
+        return "gf";
+    }
+
     /** A metric's columns with no across: the keys, then the values ({@link #valueColumns}), then {@code _disputed}. */
     private static List<String> plainColumns(Validated v) {
         List<String> select = new ArrayList<>();
@@ -501,8 +803,9 @@ public final class MetricCompiler {
     }
 
     /**
-     * {@link #sql} over {@code base} ({@code g}, or {@code go} with the over_time columns): each entry's values, named
-     * by its own columns of {@link Validated#across} in their view order.
+     * {@link #sql} over {@code base} ({@code g}, {@code go} with the over_time columns, {@code gp} or {@code gf} with
+     * the periods ones): each entry's values, named by its own columns of {@link Validated#across} in their view order.
+     * An entry reads a measure, never a series or a window.
      */
     private static String across(Validated v, StringBuilder sql, String base) {
         MetricManifest m = v.m();
@@ -534,6 +837,7 @@ public final class MetricCompiler {
                 select.add(values.get(i) + " AS " + quoteIdent(columns.get(i).column()));
         });
         for (OverTimeColumn c : v.overTime()) select.add(quoteIdent(c.column()));
+        for (PeriodColumn c : v.periods()) select.add(quoteIdent(c.column()));
         select.add("sum(" + DISPUTED + ")" + population + "::bigint AS " + DISPUTED);
         String from = base;
         if (!weights.isEmpty()) {
@@ -666,11 +970,36 @@ public final class MetricCompiler {
      * null; an average, a min or a max over nothing stays null.
      */
     private static String filteredSql(Measure.Filtered f, EntityColumns e) {
-        String filter = " FILTER (WHERE " + String.join(" AND ", inlined(f.where(), e)) + ")";
-        String aggregate = aggregateSql(f.measure()) + filter;
-        return f.measure() instanceof Measure.Aggregate a && a.fn().equals("sum")
+        return filteredSql(f.measure(), inlined(f.where(), e));
+    }
+
+    /**
+     * The one writer of a measure over the group's rows that pass every condition: over none, a count is 0 and so is
+     * a sum, written; a sum of empty values stays null.
+     */
+    private static String filteredSql(Measure.Plain measure, List<String> conditions) {
+        String filter = " FILTER (WHERE " + String.join(" AND ", conditions) + ")";
+        String aggregate = aggregateSql(measure) + filter;
+        return measure instanceof Measure.Aggregate a && a.fn().equals("sum")
             ? "CASE WHEN count(*)" + filter + " = 0 THEN 0 ELSE " + aggregate + " END"
             : aggregate;
+    }
+
+    /**
+     * A periods entry's measure (#2304), a count or a sum, filtered or not, over the group's rows inside a window: the
+     * {@code window} condition, then the measure's own filters, as {@link #filteredSql} writes a filtered measure — 0
+     * over no such row, a sum of empty values null.
+     */
+    static String windowSql(Measure measure, String window, EntityColumns e) {
+        return switch (measure) {
+            case Measure.Filtered f -> {
+                List<String> conditions = new ArrayList<>(List.of(window));
+                conditions.addAll(inlined(f.where(), e));
+                yield filteredSql(f.measure(), conditions);
+            }
+            case Measure.Plain p -> filteredSql(p, List.of(window));
+            case Measure.Formula f -> throw new IllegalStateException("a formula is never read over a window");
+        };
     }
 
     /** A count or an aggregate over the group's rows. */
@@ -683,13 +1012,22 @@ public final class MetricCompiler {
         };
     }
 
-    /** Rows whose {@code _conflicts} names a column the metric reads (measured, filtered or grouped) and that is not a match key. */
+    /**
+     * Rows whose {@code _conflicts} names a column the metric reads (measured, filtered, grouped, or the date an
+     * {@code over_time} or {@code periods} entry places a row by) and that is not a match key. A duration (#2330) is no
+     * column of the entity, so {@code _conflicts} never names it: it is read as its {@code from} and {@code to}.
+     */
     private static String disputedSql(MetricManifest m, EntityColumns e) {
-        Set<String> read = new LinkedHashSet<>();
-        m.measures().values().forEach(measure -> readColumns(measure, read));
-        m.where().forEach(f -> read.add(f.column()));
-        read.addAll(m.by());
-        if (m.grain() != null) read.add(m.grain().column());
+        Set<String> named = new LinkedHashSet<>();
+        m.measures().values().forEach(measure -> readColumns(measure, named));
+        m.where().forEach(f -> named.add(f.column()));
+        named.addAll(m.by());
+        if (m.grain() != null) named.add(m.grain().column());
+        m.overTime().entries().values().forEach(o -> named.add(o.period().column()));
+        m.periods().entries().values().forEach(p -> named.add(p.on()));
+        Set<String> read = named.stream().flatMap(column -> m.durations().of(column)
+                .map(d -> Stream.of(d.from(), d.to())).orElseGet(() -> Stream.of(column)))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
         read.removeAll(e.matchColumns());
         if (read.isEmpty()) return "0::bigint AS " + DISPUTED;
         return "count(*) FILTER (WHERE " + quoteIdent("_conflicts") + " ?| ARRAY["
@@ -720,7 +1058,11 @@ public final class MetricCompiler {
         });
     }
 
-    private static String sql(MetricExpr e, UnaryOperator<String> measure) {
+    /**
+     * One expression, rendered, each {@link MeasureRef} as {@code measure} renders its name: a metric's formula over its
+     * measures, an Entity's over its row's columns (#2300).
+     */
+    public static String sql(MetricExpr e, UnaryOperator<String> measure) {
         return switch (e) {
             case Column c -> quoteIdent(c.name());
             case MeasureRef r -> measure.apply(r.name());
@@ -730,8 +1072,18 @@ public final class MetricCompiler {
             case Binary b when b.op() == '/' ->
                 "(" + sql(b.l(), measure) + ")::numeric / nullif((" + sql(b.r(), measure) + ")::numeric, 0)";
             case Binary b -> operand(b.l(), measure) + " " + b.op() + " " + operand(b.r(), measure);
+            case Call c when c.fn().equals("least") || c.fn().equals("greatest") -> emptyWhenAnyIs(c, measure);
             case Call c -> c.fn() + "(" + arguments(c, measure) + ")";
         };
+    }
+
+    /**
+     * {@code least} or {@code greatest}, empty when one operand is (#2342): PostgreSQL's skip a NULL, so
+     * {@code greatest(x, 0)} would write 0 where {@code x} is unknown. Each operand is rendered twice, once to test it.
+     */
+    private static String emptyWhenAnyIs(Call c, UnaryOperator<String> measure) {
+        String anyEmpty = String.join(" OR ", c.args().stream().map(a -> "(" + sql(a, measure) + ") IS NULL").toList());
+        return "(CASE WHEN " + anyEmpty + " THEN NULL ELSE " + c.fn() + "(" + arguments(c, measure) + ") END)";
     }
 
     /** A nested operation keeps its place under its parent. */

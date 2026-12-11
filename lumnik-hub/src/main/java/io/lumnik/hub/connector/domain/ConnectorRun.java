@@ -82,8 +82,9 @@ public class ConnectorRun extends TenantedEntity {
   private long filesNotArchived = 0;
 
   /**
-   * What a Completed run attests of its source (#2248, V116): the instant up to which it observed it, never after its
-   * start. Null on any other ending, and when the run saw nothing new (a file found as last read, no file).
+   * What a run that read its source to the end attests of it (#2248, V116), Completed or Partial (#2351): the instant up
+   * to which it observed it, never after its start. Null on any other ending (a Partial run stopped short included), and
+   * when the run saw nothing new (a file found as last read, no file).
    */
   @Column(name = "source_coverage_at")
   private Instant sourceCoverageAt;

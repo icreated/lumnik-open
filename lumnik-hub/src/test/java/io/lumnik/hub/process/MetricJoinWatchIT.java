@@ -1,5 +1,9 @@
 package io.lumnik.hub.process;
 
+import static io.lumnik.hub.testsupport.EntityFormulaFixture.PAYMENTS;
+import static io.lumnik.hub.testsupport.EntityFormulaFixture.SALES;
+import static io.lumnik.hub.testsupport.EntityFormulaFixture.TAUX;
+import static io.lumnik.hub.testsupport.EntityFormulaFixture.commercial;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -8,8 +12,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.entity.EntityManifestParser;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricMaterializer;
@@ -17,6 +23,7 @@ import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
@@ -54,6 +61,8 @@ class MetricJoinWatchIT {
     @Inject LookupFanOut fanOut;
     @Inject RowBaseline baseline;
     @Inject MatchIndexes matchIndexes;
+    @Inject EntityRegistry registry;
+    @Inject SchemaCardStore cards;
 
     private static final String INVOICES = """
         kind: Entity
@@ -106,6 +115,18 @@ class MetricJoinWatchIT {
           on: { event: data.row.changed, table: connector.v_mjwcommande }
           when: [ "echu > 1000" ]
           emit: { type: decision.mjw, message: "{commande}: {echu}", key: commande }
+        """;
+
+    /** #2300: a row Process on an Entity formula, the commercial's collection rate. */
+    private static final String TAUX_PROCESS = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Process
+        metadata: { name: mjw-taux }
+        spec:
+          scope: ventes
+          on: { event: data.row.changed, table: connector.v_efcommercial }
+          when: [ "taux_encaisse>=90" ]
+          emit: { type: decision.mjw, message: "{matricule}: {taux_encaisse}", key: matricule }
         """;
 
     @BeforeEach
@@ -180,8 +201,12 @@ class MetricJoinWatchIT {
     }
 
     private String baselineCause() {
+        return baselineCause("mjw-gros");
+    }
+
+    private String baselineCause(String process) {
         return Jdbc.queryOne(adminDs, "MetricJoinWatchIT.cause", "SELECT baseline_cause FROM core.process_row_watch w "
-            + "JOIN core.process_manifest m ON m.id = w.process_id WHERE m.name = 'mjw-gros'", ps -> {},
+            + "JOIN core.process_manifest m ON m.id = w.process_id WHERE m.name = ?", ps -> ps.setString(1, process),
             rs -> rs.getString(1)).orElseThrow();
     }
 
@@ -451,6 +476,89 @@ class MetricJoinWatchIT {
         assertThat(work()).as("a new definition is a baseline, not a change").isZero();
         assertThat(decisions()).isEmpty();
         assertThat(baselineCause()).isEqualTo(MetricJoinWatch.NEW_DEFINITION);
+    }
+
+    /**
+     * #2300: another formula changes what the Entity's rows read, as another metric join does: the row Processes on it
+     * take a new baseline, silently. A row the new formula puts inside does not decide on the next change reaching it.
+     */
+    @Test
+    void aChangedFormulaStartsTheRowProcessesAgainSilently() throws Exception {
+        EntityFormulaFixture fixture = new EntityFormulaFixture(adminDs, entities, registry, metrics, cards);
+        dropTaux(fixture);
+        try {
+            fixture.seed(List.of(T));
+            fixture.apply(commercial(TAUX));
+            // V-01 sold 100000, took 2000 back and was paid 85750: 85750 / 98000 = 87.5 %, outside
+            execSql(adminDs, "INSERT INTO connector.t_ef_commerciaux (tenant_id, matricule, commercial) VALUES (" + T
+                + ", 'M-1', 'V-01')");
+            execSql(adminDs, "INSERT INTO connector.t_ef_ventes (tenant_id, ligne, commercial, montant_ht) VALUES (" + T
+                + ", 'L-1', 'V-01', 100000), (" + T + ", 'L-2', 'V-01', -2000)");
+            paid("P-1", "85750");
+            execSql(adminDs, "INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) "
+                + "VALUES (" + T + ", 'mjw-taux', '" + TAUX_PROCESS.replace("'", "''") + "', 'ventes', "
+                + "'connector.v_efcommercial', '" + TYPE + "')");
+            RowWatchFixture.observeAll(adminDs);
+            matchIndexes.ensureReverse(matchIndexes.reverse(matchIndexes.storedEntityHubwide("connector.v_efcommercial")
+                .orElseThrow()));
+            publishOf(T, SALES);
+            publishOf(T, PAYMENTS);
+            assertThat(decisions()).isEmpty();
+
+            // V-01: 85750 / 93000 = 92.2 %, inside under the new formula
+            fixture.apply(commercial(
+                "  taux_encaisse: { formula: \"round(encaisse / (ca - avoirs - 5000) * 100, 1)\", unit: \"%\" }\n"));
+            paid("P-2", "10");   // a change of V-01's group, which reaches its row
+            publishOf(T, PAYMENTS);
+
+            assertThat(decisions()).as("a new formula is a new baseline, not an entry").isEmpty();
+            assertThat(baselineCause("mjw-taux")).isEqualTo("the Entity's formula changed");
+        } finally {
+            dropTaux(fixture);
+        }
+    }
+
+    /** A formula written again with other spaces is the same tree: no row Process starts over. */
+    @Test
+    void aFormulaWrittenAgainWithOtherSpacesKeepsTheBaselines() throws Exception {
+        EntityFormulaFixture fixture = new EntityFormulaFixture(adminDs, entities, registry, metrics, cards);
+        dropTaux(fixture);
+        try {
+            fixture.seed(List.of(T));
+            fixture.apply(commercial(TAUX));
+            execSql(adminDs, "INSERT INTO connector.t_ef_commerciaux (tenant_id, matricule, commercial) VALUES (" + T
+                + ", 'M-1', 'V-01')");
+            execSql(adminDs, "INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) "
+                + "VALUES (" + T + ", 'mjw-taux', '" + TAUX_PROCESS.replace("'", "''") + "', 'ventes', "
+                + "'connector.v_efcommercial', '" + TYPE + "')");
+            RowWatchFixture.observeAll(adminDs);
+            String before = baselineCause("mjw-taux");
+
+            fixture.apply(commercial(
+                "  taux_encaisse: { formula: \"round( encaisse/(ca-avoirs)*100 , 1 )\", unit: \"%\" }\n"));
+            assertThat(baselineCause("mjw-taux")).as("the same tree: the baseline keeps its cause").isEqualTo(before)
+                .isNotEqualTo("the Entity's formula changed");
+
+            fixture.apply(commercial(
+                "  taux_encaisse: { formula: \"round(encaisse / (ca - avoirs) * 10, 1)\", unit: \"%\" }\n"));
+            assertThat(baselineCause("mjw-taux")).as("another tree: a new baseline").isEqualTo("the Entity's formula changed");
+        } finally {
+            dropTaux(fixture);
+        }
+    }
+
+    /** The formula's Process, what the publications of its metrics left, and the fixture. */
+    private void dropTaux(EntityFormulaFixture fixture) {
+        execSql(adminDs, "DELETE FROM core.process_manifest WHERE name = 'mjw-taux'");
+        execSql(adminDs, "DELETE FROM core.metric_join_memory WHERE metric IN ('" + SALES + "', '" + PAYMENTS + "')");
+        execSql(adminDs, "DELETE FROM core.event_outbox WHERE event_type = 'metric.published' AND entity_key IN ('"
+            + SALES + "', '" + PAYMENTS + "')");
+        fixture.drop();
+    }
+
+    private void paid(String piece, String amount) {
+        execSql(adminDs, "INSERT INTO connector.t_ef_encaissements (tenant_id, piece, commercial, montant) VALUES (" + T
+            + ", '" + piece + "', 'V-01', " + amount + ")");
     }
 
     @Test

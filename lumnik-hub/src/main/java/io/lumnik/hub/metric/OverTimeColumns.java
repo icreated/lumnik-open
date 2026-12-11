@@ -47,6 +47,18 @@ public final class OverTimeColumns {
 
     record Proof(String suffix, String sqlType, String meaning) {}
 
+    /** A proof's meaning; with a season (#2333) the series' bounds are periods in season, and the proof says so. */
+    private static String meaning(OverTime.Entry e, Proof p) {
+        if (e.season() == null) return p.meaning();
+        return switch (p.suffix()) {
+            case "period_start" -> "the first day of this group's first period in season in the series";
+            case "period_end" -> "the first day of the last complete period in season ("
+                + e.season().describe() + ") the sources' coverage attests";
+            case PERIOD_COUNT -> "the periods in season in this group's series";
+            default -> p.meaning();
+        };
+    }
+
     private OverTimeColumns() {}
 
     public static List<OverTimeColumn> of(OverTime.Entry e) {
@@ -60,7 +72,7 @@ public final class OverTimeColumns {
             columns.add(new OverTimeColumn(e.name(), name(e, s.suffix()), s.role(), s.sqlType(),
                 s.describe() + " of " + e.of(), s.inMeasureUnit(), explains.contains(s.suffix())));
         for (Proof p : PROOFS)
-            columns.add(new OverTimeColumn(e.name(), name(e, p.suffix()), Role.PROOF, p.sqlType(), p.meaning(), false,
+            columns.add(new OverTimeColumn(e.name(), name(e, p.suffix()), Role.PROOF, p.sqlType(), meaning(e, p), false,
                 explains.contains(p.suffix())));
         return List.copyOf(columns);
     }

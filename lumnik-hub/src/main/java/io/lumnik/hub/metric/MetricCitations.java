@@ -1,5 +1,6 @@
 package io.lumnik.hub.metric;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.extraction.spi.ask.MetricCitation;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.hub.metric.MetricStore.Definition;
@@ -9,6 +10,7 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -33,7 +35,12 @@ public class MetricCitations {
 
     @Inject MetricStore store;
 
-    public List<MetricCitation> of(long tenant, List<MetricObservation> seen) {
+    /**
+     * {@code states}: the state of each materialised view the Ask read, in the snapshot of its rows (#2319): a periodic
+     * column is cited with the window the generation it came from was cut at, never a newer one's. A windows text that
+     * cannot be read is no window, as a joined metric's is: the figure is cited by its rule alone, and never disputed.
+     */
+    public List<MetricCitation> of(long tenant, List<MetricObservation> seen, Map<String, Availability> states) {
         List<MetricCitation> cited = new ArrayList<>();
         List<MetricCitation> disputed = new ArrayList<>();   // what stays said when the witnessed citations go
         boolean lost = false;   // a view the witness relied on that cannot be cited
@@ -55,7 +62,7 @@ public class MetricCitations {
                 // held by an owner this tenant does not read, its name and versions are theirs
                 ours = d.isPresent() || !store.held(name);
                 byName = d.isEmpty() && ours;
-                Optional<MetricCitation> c = d.isPresent() ? cite(name, d.get(), o)
+                Optional<MetricCitation> c = d.isPresent() ? cite(name, d.get(), o, states.get(o.view()))
                     : ours ? Optional.of(byName(name, o)) : Optional.empty();
                 c.ifPresent(cited::add);
                 lost |= c.isEmpty();
@@ -99,15 +106,47 @@ public class MetricCitations {
     }
 
     /**
-     * Empty when neither a measure, an across nor an over_time column of the stored definition witnessed a number (a
-     * card older than the definition). The measures come first, then the across columns, then the over_time ones
-     * (#2248), each in the order the citation holds them.
+     * Empty when neither a measure, an across, an over_time nor a periods column of the stored definition witnessed a
+     * number (a card older than the definition). The measures come first, then the across columns, then the over_time
+     * ones (#2248), then the periods ones (#2304), each in the order the citation holds them.
      */
-    private static Optional<MetricCitation> cite(String name, Definition d, MetricObservation o) {
+    private static Optional<MetricCitation> cite(String name, Definition d, MetricObservation o, Availability at) {
         StoredCitation citation = StoredCitation.parse(name, d.citation());
-        List<CitedMeasure> measures = citation.cited(o.measures());
+        List<CitedMeasure> measures = citation.cited(o.measures(), at, new Windows(name, at)::window);
         if (measures.isEmpty()) return Optional.empty();
         return Optional.of(new MetricCitation(name, citation.title(), d.version(), o.disputed() || o.version() == null,
             measures));
+    }
+
+    /**
+     * The windows of one cited view's generation, read once and only when a periods entry is cited: its stored text
+     * parsed on the first ask. A text that is no JSON reads as no window, as {@code JoinedWindows.Memo} reads a row's,
+     * and is logged once, naming the generation; an entry that holds none is empty.
+     */
+    private static final class Windows {
+        private final String metric;
+        private final Availability at;
+        private JsonNode tree;
+        private boolean read;
+
+        Windows(String metric, Availability at) {
+            this.metric = metric;
+            this.at = at;
+        }
+
+        Optional<PeriodWindow> window(String entry) {
+            if (!read) {
+                read = true;
+                if (at != null && at.windows() != null) {
+                    try {
+                        tree = MetricReader.windows(at.windows());
+                    } catch (IllegalStateException e) {
+                        LOG.warn("the windows of the current generation of metric " + metric + " (as of " + at.asOf()
+                            + ") are not JSON; its periods are cited by their rule alone", e);
+                    }
+                }
+            }
+            return tree == null ? Optional.empty() : PeriodWindow.of(tree.path(entry));
+        }
     }
 }

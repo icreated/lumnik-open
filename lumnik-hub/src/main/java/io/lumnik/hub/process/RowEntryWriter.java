@@ -2,8 +2,8 @@ package io.lumnik.hub.process;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.sql.Jdbc;
-import io.lumnik.hub.process.ProcessRuleEvaluator.Verdict;
-import io.lumnik.hub.process.RowEntry.State;
+import io.lumnik.hub.entity.JoinedWindows;
+import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.Step;
 import io.lumnik.hub.process.RowWatchStore.Phase;
 import io.lumnik.hub.process.RowWatchStore.Shared;
@@ -17,8 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 
@@ -92,8 +94,11 @@ final class RowEntryWriter {
         };
     }
 
-    /** A subject held for a Process: the evaluation to decide once its row is read. */
-    record Held(UUID process, Evaluation evaluation) {}
+    /**
+     * A subject held for a Process: the evaluation to decide once its row is read, and the anchors its watch holds, read
+     * in the holder's transaction with the phase (#2304) — a row out of step with them is neither kept nor decided.
+     */
+    record Held(UUID process, Evaluation evaluation, List<RowAnchor> anchors) {}
 
     /**
      * Evaluations of one event or one page (#2292), in the caller's transaction: each Process's phase and revision
@@ -124,7 +129,9 @@ final class RowEntryWriter {
         }
         Optional<ProcessConsumer.Rule> rule = storedRule(c, tenant, process, es.get(0).rule(), shared.get().revision());
         if (rule.isEmpty()) return List.of();
-        return es.stream().map(e -> new Held(process, e.under(rule.get()))).toList();
+        // the anchors of the read that judged the phase: the watch before a roll, or after it, never half of it
+        List<RowAnchor> anchors = shared.get().watch().anchors();
+        return es.stream().map(e -> new Held(process, e.under(rule.get()), anchors)).toList();
     }
 
     /**
@@ -152,9 +159,18 @@ final class RowEntryWriter {
     }
 
     /**
-     * The transitions themselves, the phases already judged: evaluations while observing, or a baseline's replay. Each
-     * subject held, in {@code (digest, process)} order — one total order for every holder of several, so two never wait
-     * on each other in a circle — then the rows read once, after the last hold, then each one decided.
+     * The transitions themselves, the phases already judged: evaluations while observing, or a baseline's replay or
+     * deciding page. Each subject held, in {@code (digest, process)} order — one total order for every holder of
+     * several, so two never wait on each other in a circle — then the rows read once, after the last hold, then each one
+     * decided. A row that is gone is forgotten in silence (#2301): no current value is left to prove a descent, so its
+     * return into a band is a rise from no band. A row out of step with its watch's anchors (#2304) is skipped, neither
+     * kept nor decided — never parked, a flip would meet it again: only a publication whose step has not run yet, or
+     * one moving back, puts a row there, and the run that step starts reads every row.
+     *
+     * <p>One gap stays, seconds wide: a generation ahead and then one back at the anchor held, both published before the
+     * step of the first runs. Generations merge, so the step reads the second, finds nothing to roll and starts no run:
+     * an evaluation skipped under the first is not done again, and its row's change waits for that row's next
+     * evaluation.
      */
     static void decide(Connection c, ObjectMapper json, long tenant, List<Held> held, Rows rows) throws SQLException {
         // a digest is fixed-width hex: its text, then the process's, orders by (digest, process); a subject met twice
@@ -163,21 +179,47 @@ final class RowEntryWriter {
         for (Held h : held) byOrder.putIfAbsent(h.evaluation().subject().digest() + ":" + h.process(), h);
         List<Held> ordered = List.copyOf(byOrder.values());
         if (ordered.isEmpty()) return;
-        List<Optional<State>> before = new ArrayList<>();
+        List<Optional<Kept>> before = new ArrayList<>();
         for (Held h : ordered) before.add(RowWatchStore.hold(c, tenant, h.process(), h.evaluation().subject()));
         Map<String, Map<String, Object>> now = rows.read(c, ordered.stream().map(h -> h.evaluation().subject())
             .distinct().toList());
+        // each stored Entity, each citation and each windows text read once per batch
+        MetricJoinEvidence.Batch batch = new MetricJoinEvidence.Batch();
         for (int i = 0; i < ordered.size(); i++) {
             Held h = ordered.get(i);
             Evaluation e = h.evaluation();
             Map<String, Object> content = now.get(e.subject().digest());
-            Verdict verdict = content == null ? Verdict.FALSE : ProcessRuleEvaluator.verdict(content, e.rule().conds());
-            Step step = RowEntry.step(before.get(i), verdict);
+            if (outOfStep(h, content, batch.windows)) continue;
+            if (content == null) {
+                if (before.get(i).isPresent()) RowWatchStore.keep(c, tenant, h.process(), e.subject(), Optional.empty());
+                continue;
+            }
+            ProcessConsumer.Rule rule = e.rule();
+            RowEntry.Observed observed = rule.observe(content);
+            Step step = RowEntry.step(before.get(i), observed, rule.table());
             if (!step.next().equals(before.get(i))) RowWatchStore.keep(c, tenant, h.process(), e.subject(), step.next());
             if (step.decide()) {
-                ProcessConsumer.emit(json, c, tenant, e.rule().process(), content, e.entity(), e.key(content), e.dedupKey(),
-                    MetricJoinEvidence.of(c, tenant, e.rule(), content));
+                // a table speaks with the band it decides on; a when Process, its one band, as it always did
+                BandTable table = rule.table();
+                BandTable.Band shown = BandDecision.shown(table, observed);
+                Map<String, Object> band = table.declared()
+                    ? BandDecision.of(table, rule.lines(), before.get(i), observed, content) : null;
+                Optional<Kept> was = before.get(i);
+                Supplier<Set<String>> cited = table.declared()
+                    ? () -> BandDecision.cited(table, rule.lines(), was, observed) : rule::columnsRead;
+                ProcessConsumer.emit(json, c, tenant, rule.process(), shown.message(), shown.fields(), band, content,
+                    e.entity(), e.key(content), e.dedupKey(), MetricJoinEvidence.of(c, tenant, rule, cited, content, batch));
             }
         }
+    }
+
+    /**
+     * Whether a held row is out of step with its watch (#2304), its windows as {@code windows} reads them. A Process
+     * with no roll, a watch with no anchor, or a row gone (outside) pays nothing: no window is read.
+     */
+    private static boolean outOfStep(Held h, Map<String, Object> content, JoinedWindows.Memo windows) {
+        Roll roll = h.evaluation().rule().process().roll();
+        if (roll == null || h.anchors().isEmpty() || content == null) return false;
+        return RowRoll.outOfStep(h.anchors(), RowAnchor.inRow(content, h.anchors(), windows), roll);
     }
 }

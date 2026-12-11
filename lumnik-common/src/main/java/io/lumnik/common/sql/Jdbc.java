@@ -4,6 +4,7 @@ import io.lumnik.common.error.Throwables;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -154,6 +155,17 @@ public final class Jdbc {
     /** {@link #instant(ResultSet, int)} by column label. */
     public static Instant instant(ResultSet rs, String col) throws SQLException {
         return instant(rs, rs.findColumn(col));
+    }
+
+    /** Binds {@code values} as a {@code text[]} parameter: an empty list is {@code '{}'}, never SQL NULL. */
+    public static void textArray(PreparedStatement ps, int index, List<String> values) throws SQLException {
+        ps.setArray(index, ps.getConnection().createArrayOf("text", values.toArray()));
+    }
+
+    /** A {@code text[]} column as a list: SQL NULL is the empty list. */
+    public static List<String> textArray(ResultSet rs, int col) throws SQLException {
+        Array array = rs.getArray(col);
+        return array == null ? List.of() : List.of((String[]) array.getArray());
     }
 
     /**

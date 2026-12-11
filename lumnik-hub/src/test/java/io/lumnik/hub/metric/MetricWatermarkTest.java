@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.hub.entity.EntityManifestParser;
+import io.lumnik.hub.metric.MetricWatermark.Joined;
 import io.lumnik.hub.metric.MetricWatermark.Landed;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
 
@@ -50,10 +51,47 @@ class MetricWatermarkTest {
         TreeMap<String, Landed> sources = new TreeMap<>();
         sources.put("connector.t_b", null);
         sources.put("connector.t_a", new Landed(run, Instant.parse("2026-11-23T10:00:00.123456Z")));
-        Watermark w = new Watermark(sources, Instant.parse("2026-11-23T10:00:00.123456Z"));
+        Watermark w = new Watermark(sources, new TreeMap<>(), Instant.parse("2026-11-23T10:00:00.123456Z"));
         assertThat(w.json()).isEqualTo("{\"connector.t_a\":{\"run\":\"" + run + "\",\"endedAt\":"
             + "\"2026-11-23T10:00:00.123456Z\"},\"connector.t_b\":null}");
-        assertThat(new Watermark(new TreeMap<>(), null).json()).isEqualTo("{}");
+        assertThat(new Watermark(new TreeMap<>(), new TreeMap<>(), null).json()).isEqualTo("{}");
+    }
+
+    /**
+     * #2349: the joined results beside the tables, in both watermarks, under a key no table takes; none, the json of a
+     * metric without one is the same as before, so its generations are neither owed nor advanced on an upgrade.
+     */
+    @Test
+    void the_joined_results_are_beside_the_tables_and_absent_without_one() {
+        TreeMap<String, Landed> sources = new TreeMap<>();
+        sources.put("connector.t_a", null);
+        TreeMap<String, Joined> joined = new TreeMap<>();
+        joined.put("echu", new Joined(42, Instant.parse("2026-12-07T06:00:00Z")));
+        joined.put("absent", null);
+        Watermark w = new Watermark(sources, joined, null);
+
+        assertThat(w.json())
+            .isEqualTo("{\"connector.t_a\":null,\"joined\":{\"absent\":null,\"echu\":\"2026-12-07T06:00:00Z\"}}");
+        TreeMap<String, Long> counts = new TreeMap<>(Map.of("connector.t_a", 3L));
+        assertThat(new MetricMutations.Digest(counts, joined).json())
+            .isEqualTo("{\"connector.t_a\":3,\"joined\":{\"absent\":null,\"echu\":42}}");
+        assertThat(new MetricMutations.Digest(counts, new TreeMap<>()).json()).isEqualTo("{\"connector.t_a\":3}");
+    }
+
+    /** #2349: the oldest of the tables' date and each joined result's; one without a date leaves none. */
+    @Test
+    void the_date_is_the_oldest_of_the_tables_and_each_joined_result() {
+        Instant tables = Instant.parse("2026-12-09T06:00:00Z");
+        Instant older = Instant.parse("2026-12-07T06:00:00Z");
+
+        assertThat(MetricWatermark.oldest(tables, Map.of())).isEqualTo(tables);
+        assertThat(MetricWatermark.oldest(tables, Map.of("a", new Joined(1, older)))).isEqualTo(older);
+        assertThat(MetricWatermark.oldest(older, Map.of("a", new Joined(1, tables)))).isEqualTo(older);
+        assertThat(MetricWatermark.oldest(tables, Map.of("a", new Joined(1, null)))).isNull();
+        Map<String, Joined> none = new TreeMap<>();
+        none.put("a", null);
+        assertThat(MetricWatermark.oldest(tables, none)).isNull();
+        assertThat(MetricWatermark.oldest(null, Map.of("a", new Joined(1, older)))).isNull();
     }
 
     /**

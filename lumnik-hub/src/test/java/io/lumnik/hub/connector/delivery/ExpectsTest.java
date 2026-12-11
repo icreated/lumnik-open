@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.DayOfWeek;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -93,5 +94,60 @@ class ExpectsTest {
     @Test
     void a_well_formed_expectation_has_no_problem() {
         assertThat(Expects.whyNot(yaml("{every: day, by: '07:00', zone: Europe/Paris, on: [mon, fri]}"))).isEmpty();
+    }
+
+    /**
+     * {@code zone:} or {@code on:} with nothing after it is the key left out, as the apply door reads it: UTC, every day.
+     * Read otherwise, the stored expectation is no expectation, and its deliveries are never judged.
+     */
+    @Test
+    void an_empty_zone_or_on_is_its_default() {
+        JsonNode empty = yaml("{every: day, by: '07:00', zone: , on: }");
+
+        assertThat(Expects.whyNot(empty)).isEmpty();
+        Expects e = Expects.of(empty);
+        assertThat(e.zone()).isEqualTo(expects("{every: day, by: '07:00'}").zone());
+        assertThat(e.on()).containsExactlyInAnyOrder(DayOfWeek.values());
+        assertThat(e.fingerprint()).isEqualTo(expects("{every: day, by: '07:00'}").fingerprint());
+        assertThat(Expects.stored("{\"every\": \"day\", \"by\": \"07:00\", \"zone\": null, \"on\": null}"))
+            .contains(e);
+    }
+
+    /** #2361: the sentence is free text, kept without its padding; absent or {@code message:} is the English one. */
+    @Test
+    void a_declared_message_is_read_without_its_padding() {
+        assertThat(expects("{every: day, by: '07:00', message: '  Export du {day} non reçu  '}").message())
+            .isEqualTo("Export du {day} non reçu");
+        assertThat(expects("{every: day, by: '07:00'}").message()).isNull();
+        assertThat(expects("{every: day, by: '07:00', message: }").message()).isNull();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = ';', quoteCharacter = '"', value = {
+        "'';message: a sentence",
+        "'   ';message: a sentence",
+        "42;message: a sentence",
+        "[a, b];message: a sentence",
+        "'non reçu le {jour}';message: {jour} is not one of {by}, {zone}, {day}, {last_file}",
+        "'{by} {lastfile}';message: {lastfile} is not one of",
+        "'{ day }{Day}';message: {Day} is not one of"})
+    void a_message_the_sentence_cannot_say_is_refused_naming_why(String message, String reason) {
+        assertThat(Expects.whyNotMessage(yaml(message))).hasValueSatisfying(w -> assertThat(w).startsWith(reason));
+    }
+
+    @Test
+    void every_name_of_the_judgment_is_a_placeholder() {
+        assertThat(Expects.whyNotMessage(yaml("'{by} ({zone}) {day} : {last_file}'"))).isEmpty();
+    }
+
+    /** The words are not when a file is expected: rewording them is not a new expectation, nor a malformed one. */
+    @Test
+    void the_message_is_not_part_of_the_expectation() {
+        String plain = expects("{every: day, by: '07:00'}").fingerprint();
+
+        assertThat(expects("{every: day, by: '07:00', message: 'Export du {day} non reçu'}").fingerprint())
+            .isEqualTo(plain);
+        assertThat(Expects.whyNot(yaml("{every: day, by: '07:00', message: '{jour}'}"))).isEmpty();
+        assertThat(expects("{every: day, by: '07:00', message: '{jour}'}").message()).isNull();
     }
 }

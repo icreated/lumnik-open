@@ -17,12 +17,29 @@ import java.util.SequencedMap;
 public record MetricManifest(String name, String scope, String title, String description, String entity,
                              List<ViewFilter> where, List<String> by, Grain grain,
                              SequencedMap<String, Measure> measures, boolean materialize,
-                             Across across, OverTime overTime) {
+                             Across across, OverTime overTime, Periods periods,
+                             Durations durations) {
 
     /** A metric that is not materialised, the default. */
     public MetricManifest(String name, String scope, String title, String description, String entity,
                           List<ViewFilter> where, List<String> by, Grain grain, SequencedMap<String, Measure> measures) {
         this(name, scope, title, description, entity, where, by, grain, measures, false, Across.NONE, OverTime.NONE);
+    }
+
+    /** A metric with no {@code durations} (#2330). */
+    public MetricManifest(String name, String scope, String title, String description, String entity,
+                          List<ViewFilter> where, List<String> by, Grain grain, SequencedMap<String, Measure> measures,
+                          boolean materialize, Across across, OverTime overTime, Periods periods) {
+        this(name, scope, title, description, entity, where, by, grain, measures, materialize, across, overTime,
+            periods, Durations.NONE);
+    }
+
+    /** A metric with no {@code periods} (#2304). */
+    public MetricManifest(String name, String scope, String title, String description, String entity,
+                          List<ViewFilter> where, List<String> by, Grain grain, SequencedMap<String, Measure> measures,
+                          boolean materialize, Across across, OverTime overTime) {
+        this(name, scope, title, description, entity, where, by, grain, measures, materialize, across, overTime,
+            Periods.NONE);
     }
 
     /** A metric with no {@code over_time} (#2248). */
@@ -61,6 +78,8 @@ public record MetricManifest(String name, String scope, String title, String des
         measures = Collections.unmodifiableSequencedMap(declared);
         across = across == null ? Across.NONE : across;
         overTime = overTime == null ? OverTime.NONE : overTime;
+        periods = periods == null ? Periods.NONE : periods;
+        durations = durations == null ? Durations.NONE : durations;
     }
 
     private static <T> List<T> copy(List<T> list, String path) {

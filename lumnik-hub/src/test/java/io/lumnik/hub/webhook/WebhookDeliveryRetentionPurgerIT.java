@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -112,6 +113,28 @@ class WebhookDeliveryRetentionPurgerIT {
 
         assertThat(purged).as("7 finished rows over 90 days = 2 + 5, in batches of 2").isEqualTo(7);
         assertThat(surviving()).doesNotContain("old_ok", "old_capped", "bulk0", "bulk4");
+    }
+
+    /**
+     * #2323: one batch deletes at most its size, whatever the statistics say: taken with one row on a compacted table,
+     * the plan must not read the batch's subquery again for each row, each read skipping what the last took (#2304's
+     * claim did).
+     */
+    @Test
+    void a_batch_takes_no_more_than_its_size_on_the_statistics_of_one_row() throws Exception {
+        exec("DELETE FROM core.webhook_delivery");
+        exec("VACUUM FULL core.webhook_delivery");
+        delivery("ret940.stat0", 120, true, 1, null);
+        exec("ANALYZE core.webhook_delivery");
+        for (int i = 1; i <= 30; i++) delivery("ret940.stat" + i, 120, true, 1, null);
+
+        int deleted = Jdbc.update(adminDs, "WebhookDeliveryRetentionPurgerIT.batch",
+            WebhookDeliveryRetentionPurger.PURGE_BATCH_SQL, ps -> {
+                ps.setInt(1, 90);
+                ps.setInt(2, 5);
+            });
+
+        assertThat(deleted).isEqualTo(5);
     }
 
     /**

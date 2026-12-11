@@ -25,14 +25,29 @@ import java.util.regex.Pattern;
  *
  * <p>#2288: an Entity's column joined from a metric is that metric's measure for the row's group, by its origin
  * ({@link SchemaCard.Table#joined}): read as the measure is, on the Entity's view the SQL reads.
+ *
+ * <p>#2304: a periods entry's side is its measure over a window, a total of the same rows: read as the measure its own
+ * words name is, named by its own column.
  */
 final class TotalForRowsGuard {
 
     /**
      * A measure's words on its card entry, as {@link MetricSchemaBuilder} writes them: its expression, its own filter if
-     * it has one (#2299: a filtered sum is still a total of the rows' column), then its unit.
+     * it has one (#2299: a filtered sum is still a total of the rows' column), its unit, then a clause per duration it
+     * reads (#2330: a sum of the rows' column filtered by a duration is still one). A sum of a duration names a column
+     * no row carries, so no table of rows holds it: never refused. The duration clause mirrors
+     * {@code MetricCompiler.durationRule}'s wording, {@code ; <name> = days from …}: a change there changes this
+     * pattern.
      */
-    private static final Pattern SUM_OF_A_COLUMN = Pattern.compile("sum\\(([^()\\s]+)\\)(?: filter \\(.*\\))?(?: \\(.*\\))?");
+    private static final Pattern SUM_OF_A_COLUMN = Pattern.compile(
+        "sum\\(([^()\\s]+)\\)(?: filter \\(.*\\))?(?: \\(.*\\))?(?:; [\\p{L}\\p{N}_]+ = days from .*)?");
+
+    /**
+     * A periods side's words (#2304), as {@link MetricSchemaBuilder} writes them from {@code PeriodColumns}' meaning: on
+     * the entry's first column its rule first, then {@code <measure> over the current|previous window}, its unit last.
+     */
+    private static final Pattern SIDE = Pattern.compile(
+        "(?:.*: )?([\\p{L}\\p{N}_]+) over the (?:current|previous) window(?: \\(.*\\))?");
 
     /** Every comparison, the ordering ones too: {@code SqlFilters}' equalities are only the first three of them. */
     private static final Set<String> COMPARISONS = Set.of("=", "<>", "!=", "<", ">", "<=", ">=");
@@ -56,9 +71,13 @@ final class TotalForRowsGuard {
             if (metricViews.contains(LeakGuard.withSchema(table.name()))) {
                 for (SchemaCard.Column measure : table.columns()) {
                     if (!table.measures().contains(measure.name())) continue;
-                    Optional<Refusal> refusal = refusal(t, card, read, table, measure.name(), measure.description(),
-                        AskToSqlAgent.keys(table), table.label());
-                    if (refusal.isPresent()) return refusal;
+                    List<String> columns = new ArrayList<>(List.of(measure.name()));
+                    columns.addAll(sides(table, measure.name()));
+                    for (String column : columns) {
+                        Optional<Refusal> refusal = refusal(t, card, read, table, column, measure.description(),
+                            AskToSqlAgent.keys(table), table.label());
+                        if (refusal.isPresent()) return refusal;
+                    }
                 }
             }
             if (!read.contains(LeakGuard.withSchema(table.name()))) continue;
@@ -90,6 +109,25 @@ final class TotalForRowsGuard {
         return Optional.of(new Refusal(title, column, summed, label));
     }
 
+    /**
+     * The sides of {@code measure} among the metric's own figures ({@link SchemaCard.Table#across}): a periods entry's
+     * current and previous readings of it (#2304), the measure over a window, a total of the same rows. Each side is
+     * the measure its own words name ({@link #SIDE}), never one its name ends like: {@code trimestre_nb_remise_current}
+     * is {@code nb_remise}'s, never {@code remise}'s. A formula, a bound or the days name no measure.
+     */
+    private static List<String> sides(SchemaCard.Table table, String measure) {
+        return table.columns().stream()
+            .filter(c -> table.across().contains(c.name()) && measure.equals(sideOf(c.description())))
+            .map(SchemaCard.Column::name).toList();
+    }
+
+    /** The measure a periods side reads, from its words; {@code null} for any other column. */
+    private static String sideOf(String words) {
+        if (words == null) return null;
+        Matcher m = SIDE.matcher(words);
+        return m.matches() ? m.group(1) : null;
+    }
+
     /** The column a measure sums, from its words; {@code null} for any other measure. */
     private static String summed(String words) {
         if (words == null) return null;
@@ -104,11 +142,8 @@ final class TotalForRowsGuard {
     static Set<String> qualifiers(List<Token> t, SchemaCard.Table metric) {
         String view = LeakGuard.withSchema(metric.name()).toLowerCase(Locale.ROOT);
         Set<String> qualifiers = new HashSet<>();
-        for (int i = 0; i < t.size(); i++) {
-            SqlRelation relation = SqlRelation.at(t, i);
-            if (relation != null && relation.fqn().toLowerCase(Locale.ROOT).equals(view))
-                qualifiers.add(relation.qualifier());
-        }
+        for (SqlRelation relation : SqlRelation.in(t))
+            if (relation.fqn().toLowerCase(Locale.ROOT).equals(view)) qualifiers.add(relation.qualifier());
         return qualifiers;
     }
 

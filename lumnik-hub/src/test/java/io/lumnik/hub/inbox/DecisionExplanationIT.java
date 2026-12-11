@@ -2,6 +2,7 @@ package io.lumnik.hub.inbox;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -33,7 +34,8 @@ class DecisionExplanationIT {
 
     private static final long TENANT = 5200;
     private static final long OTHER = 5201;
-    private static final String SENTENCE = "A-1002 à Lyon : 8 jours de stock, 7 sous le seuil de 15.";
+    /** The subject and its value only: since #2326 a sentence stating the threshold (15) is refused as `condition`. */
+    private static final String SENTENCE = "A-1002 à Lyon : 8 jours de stock.";
 
     @InjectMock @Analytic ChatPort model;
 
@@ -136,6 +138,65 @@ class DecisionExplanationIT {
     void meSaysTheModelIsThere() {
         given().header("X-Tenant-Id", "1").when().get("/api/bff/v1/me")
             .then().statusCode(200).body("decisionExplanation", is(true));
+    }
+
+    /** #2327: the detail says whether the model can be asked, as one rule for every client. */
+    @Test
+    void theDetailSaysWhetherItIsExplainable() throws Exception {
+        long descent = ExplanationFixtures.seedDescent(adminDs, TENANT, "descent-two-lines.json");
+        long dormant = ExplanationFixtures.seed(adminDs, TENANT, "decision.dormant.po", "workflow:po", "{\"message\": \"m\"}");
+        for (long id : new long[]{stock, descent}) {
+            given().header("X-Tenant-Id", String.valueOf(TENANT)).when().get("/api/inbox/" + id)
+                .then().statusCode(200).body("explainable", is(true));
+        }
+        given().header("X-Tenant-Id", String.valueOf(TENANT)).when().get("/api/inbox/" + dormant)
+            .then().statusCode(200).body("explainable", is(false));
+        given().header("X-Tenant-Id", String.valueOf(TENANT)).when().get("/api/inbox/" + descent)
+            .then().statusCode(200)
+            .body("band.from", is("palier-2"))
+            .body("band.left.line", contains("ca>=1000", "taux_marge>=30"))
+            .body("band.left.holds", contains(false, false))
+            .body("band.membership.band", contains("palier-2", "palier-1"))
+            .body("reading", nullValue());
+    }
+
+    /** #2327 R5: odd evidence or an odd band never fails the detail on its flag: 200, {@code explainable} false. */
+    @Test
+    void theDetailNeverFailsOnItsFlag() {
+        String[] payloads = {
+            "{\"message\": \"m\", \"evidence\": {}}",
+            "{\"message\": \"m\", \"evidence\": {\"metric\": \"x\", \"disputed\": \"a\", \"condition\": 7}}",
+            "{\"message\": \"m\", \"evidence\": {\"metric\": {}, \"disputed\": 0, \"condition\": [null, 3, {}]}}",
+            "{\"message\": \"m\", \"evidence\": {\"metric\": {}, \"disputed\": 0, \"condition\": [\"x > 1\"], \"values\": 5}}",
+            "{\"message\": \"m\", \"evidence\": [1, 2], \"band\": [1]}",
+            "{\"message\": \"m\", \"evidence\": {\"metric\": {}, \"disputed\": 0}, \"band\": {\"move\": \"descent\", "
+                + "\"name\": 3, \"from\": {}, \"left\": \"x\", \"lines\": null, \"membership\": 7}}"};
+        for (String payload : payloads) {
+            long id = ExplanationFixtures.seed(adminDs, TENANT, "decision.odd", "process:odd", payload);
+            given().header("X-Tenant-Id", String.valueOf(TENANT)).when().get("/api/inbox/" + id)
+                .then().statusCode(200).body("explainable", is(false));
+        }
+    }
+
+    /** #2327: a descent is explained through the model's double, which is told the move as a fact in the answer's language, and no line. */
+    @Test
+    void aDescentIsExplained() throws Exception {
+        long descent = ExplanationFixtures.seedDescent(adminDs, TENANT, "descent-two-lines.json");
+        Mockito.when(model.chat(Mockito.anyList())).thenReturn("A a quitté palier-2 : CA de 100 EUR, marge de 10 %.");
+        explain(TENANT, descent, "?lang=fr").then().statusCode(200)
+            .body("text", is("A a quitté palier-2 : CA de 100 EUR, marge de 10 %."))
+            .body("refused", nullValue());
+        String asked = askedOnce().get(1).content();
+        assertThat(asked).contains("\"descent\": \"est descendu de palier-2 hors de toute bande\"")
+            .doesNotContain(">=", "1000", "\"line\"", "\"holds\"");
+    }
+
+    /** #2327: a descent's sentence stating its threshold is refused as the entry's is, by its reason alone. */
+    @Test
+    void aDescentStatingItsThresholdIsRefused() throws Exception {
+        long descent = ExplanationFixtures.seedDescent(adminDs, TENANT, "descent-two-lines.json");
+        Mockito.when(model.chat(Mockito.anyList())).thenReturn("A a quitté palier-2 : son CA de 100 EUR est sous 1000 EUR.");
+        explain(TENANT, descent, "?lang=fr").then().statusCode(200).body("refused", is("condition"));
     }
 
     @Test

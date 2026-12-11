@@ -1,8 +1,14 @@
 package io.lumnik.hub.ask;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.metric.EntityColumns;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.MetricValidator;
+import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.metric.MetricStore.ListedMetric;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import org.junit.jupiter.api.Test;
@@ -461,5 +467,133 @@ class MetricSchemaBuilderTest {
             new SchemaCard("desk", List.of(t))).orElseThrow();
         assertThat(label.message()).as("refused as a class label, never as an entity value")
             .isEqualTo(AskSentences.outOfDomainLabel(null, "xyz", "W", List.of("X", "Y", "Z")));
+    }
+
+    // ── spec.periods (#2304) ─────────────────────────────────────────────────────────────────────
+
+    private static final String TO_DATE = "over date_piece, the quarter to date against the previous quarter to the "
+        + "same day (Europe/Paris)";
+    private static final String FORMULA = "formula(round(((trimestre_ca_current - trimestre_ca_previous) / "
+        + "trimestre_ca_previous) * 100, 1)), by famille; " + TO_DATE + " (%)";
+
+    /** A family's sales, the quarter to date against the previous one, with its growth: the card of the compiled citation. */
+    private static SchemaCard.Table periods() throws Exception {
+        String yaml = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: croissance
+            spec:
+              scope: ventes
+              title: Croissance par famille
+              source: { entity: ligne }
+              materialize: true
+              by: [famille]
+              measures:
+                ca: { sum: "greatest(montant_ht, 0)", unit: EUR }
+              periods:
+                trimestre:
+                  on: date_piece
+                  period: quarter
+                  compare: to_date
+                  measures: [ca]
+                  formulas:
+                    croissance_ca: { formula: "round((ca_current - ca_previous) / ca_previous * 100, 1)", unit: "%" }
+            """;
+        Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml),
+            new EntityColumns("ligne", Set.of("ventes"), Map.of("famille", "text", "montant_ht", "numeric",
+                "date_piece", "date"), Map.of(), Set.of(), "Europe/Paris"));
+        Map<String, String> t = new LinkedHashMap<>();
+        t.put("famille", "text");
+        t.put("ca", "numeric");
+        for (String side : List.of("ca_current", "ca_previous", "croissance_ca")) t.put("trimestre_" + side, "numeric");
+        for (String bound : List.of("current_start", "current_end", "previous_start", "previous_end"))
+            t.put("trimestre_" + bound, "date");
+        t.put("trimestre_days", "integer");
+        t.put("trimestre_coverage_as_of", "timestamp with time zone");
+        t.put("_disputed", "bigint");
+        return MetricSchemaBuilder.entry("croissance", "Croissance par famille", t,
+            new ObjectMapper().writeValueAsString(MetricCompiler.citation(v)), null);
+    }
+
+    /** #2304: a periods column is the group's own figure, read as it is: never a dimension, never a key. */
+    @Test
+    void periodsColumnsAreNotDimensions() throws Exception {
+        SchemaCard.Table t = periods();
+        assertThat(t.description()).endsWith("one row per famille");
+        assertThat(t.measures()).containsExactly("ca");
+        assertThat(t.across()).as("read as they are, never keys").containsExactly("trimestre_ca_current",
+            "trimestre_ca_previous", "trimestre_croissance_ca", "trimestre_current_start", "trimestre_current_end",
+            "trimestre_previous_start", "trimestre_previous_end", "trimestre_days", "trimestre_coverage_as_of");
+        assertThat(AskToSqlAgent.keys(t)).containsExactly("famille");
+        assertThat(t.columns()).extracting(SchemaCard.Column::name).startsWith("famille", "ca", "trimestre_ca_current")
+            .endsWith("trimestre_coverage_as_of").doesNotContain("_disputed");
+        assertThat(t.composed()).as("an entry's formula is never added").containsExactly(
+            new SchemaCard.Composed("trimestre_croissance_ca", FORMULA, List.of("croissance"), null));
+    }
+
+    /**
+     * #2304: the entry's rule, once, on its first column, then what each holds, a unit last; a formula by its own
+     * definition, never added. The rule, never a bound: the bounds are each row's.
+     */
+    @Test
+    void theCardStatesThePeriodRule() throws Exception {
+        SchemaCard.Table t = periods();
+        assertThat(column(t, "trimestre_ca_current").description())
+            .isEqualTo(TO_DATE + ": ca over the current window (EUR)");
+        assertThat(column(t, "trimestre_ca_previous").description()).isEqualTo("ca over the previous window (EUR)");
+        // per group, as its refusal says (JoinedSumGuard.Refusal.Period): a metric's row is a group, never a row
+        assertThat(column(t, "trimestre_croissance_ca").description()).isEqualTo(FORMULA
+            + " — computed for each group from its two windows; never added or averaged over groups");
+        assertThat(column(t, "trimestre_current_end").description())
+            .isEqualTo("the day the current window ends on, exclusive");
+        assertThat(column(t, "trimestre_coverage_as_of").pgType()).isEqualTo("timestamp with time zone");
+        assertThat(t.columns()).extracting(SchemaCard.Column::description)
+            .noneMatch(d -> d != null && d.matches(".*\\d{4}-.*"));
+    }
+
+    /**
+     * #2330: a measure's words are its expression, its unit, then one clause per duration it reads, in declared order,
+     * each its rule as the citation states it; a measure that reads none keeps its words.
+     */
+    @Test
+    void measureWordsCarryDurations() throws Exception {
+        String yaml = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: retards
+            spec:
+              scope: achats
+              title: Retards par fournisseur
+              source: { entity: ligne }
+              materialize: true
+              by: [fournisseur]
+              durations:
+                delai_promis: { from: commande_le, to: promis_le, open: empty }
+                retard: { from: promis_le, to: recu_le, open: coverage }
+              measures:
+                lignes: { count: rows }
+                en_retard: { count: rows, where: [retard>7] }
+                retard_moyen: { avg: retard, where: [delai_promis>=1], unit: days }
+            """;
+        Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml),
+            new EntityColumns("ligne", Set.of("achats"), Map.of("fournisseur", "text", "commande_le", "date",
+                "promis_le", "date", "recu_le", "date"), Map.of(), Set.of(), "Europe/Paris"));
+        Map<String, String> t = new LinkedHashMap<>();
+        t.put("fournisseur", "text");
+        t.put("lignes", "bigint");
+        t.put("en_retard", "bigint");
+        t.put("retard_moyen", "numeric");
+        t.put("_disputed", "bigint");
+        SchemaCard.Table entry = MetricSchemaBuilder.entry("retards", "Retards par fournisseur", t,
+            new ObjectMapper().writeValueAsString(MetricCompiler.citation(v)), null);
+        String retard = "retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' "
+            + "coverage";
+        assertThat(column(entry, "lignes").description()).isEqualTo("count(rows)");
+        assertThat(column(entry, "en_retard").description()).isEqualTo("count(rows) filter (retard>7); " + retard);
+        assertThat(column(entry, "retard_moyen").description()).isEqualTo("avg(retard) filter (delai_promis>=1) (days); "
+            + "delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; " + retard);
+        assertThat(entry.columns()).extracting(SchemaCard.Column::name).doesNotContain("retard", "delai_promis");
     }
 }

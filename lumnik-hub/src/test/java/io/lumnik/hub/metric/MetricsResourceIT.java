@@ -86,7 +86,7 @@ class MetricsResourceIT {
   void aSharedEntityOfTwoScopes() throws Exception {
     clean();
     EntitySourceTableFixture.create(adminDs, TABLE, "v_" + ENTITY, "order_no", "status", "amount numeric", "segment",
-        "ordered_on date");
+        "ordered_on date", "shipped_on date");
     String yaml = """
         kind: Entity
         name: AcmeDoor2150
@@ -94,7 +94,8 @@ class MetricsResourceIT {
         match: [order_no]
         sources:
           - table: t_door2150
-            map: { order_no: order_no, status: status, amount: amount, segment: segment, ordered_on: ordered_on }
+            map: { order_no: order_no, status: status, amount: amount, segment: segment, ordered_on: ordered_on,
+                   shipped_on: shipped_on }
         """;
     assertThat(entities.apply(new EntityManifestParser().parse(yaml), yaml, null, DeploymentTenancy.HUBADMIN_TENANT))
         .isInstanceOf(ScopeGuardedUpsert.Applied.class);
@@ -141,6 +142,7 @@ class MetricsResourceIT {
         .body("definition.measures.unit", contains("EUR", null))
         .body("definition.measures[0].definition", containsString("sum(amount)"))
         .body("definition", not(hasKey("across")))
+        .body("definition", not(hasKey("durations")))
         .body("columns", contains("segment", "total", "orders", "_disputed"))
         .body("rows.segment", contains("b2b", "retail"))
         .body("rows.total", contains(5, 30))
@@ -152,6 +154,23 @@ class MetricsResourceIT {
     // a re-apply is the next version, and the get says so
     apply(integrator("desk"), metric("door2150_open", "desk")).then().statusCode(200).body("definitionVersion", is(2));
     user("desk").get("/api/metrics/door2150_open").then().statusCode(200).body("definitionVersion", is(2));
+  }
+
+  @Test
+  void getCarriesEachDurationWithItsRule() {
+    rows(1, "('O1', 'open', 10, 'retail')");
+    String yaml = metric("door2330_days", "desk").replace("  measures:\n",
+        "  durations:\n    delai: { from: ordered_on, to: shipped_on, open: empty }\n"
+            + "  measures:\n    jours: { sum: delai, unit: days }\n");
+    apply(integrator("desk"), yaml).then().statusCode(200);
+
+    user("desk").get("/api/metrics/door2330_days").then().statusCode(200)
+        .body("definition.durations.name", contains("delai"))
+        .body("definition.durations[0].from", is("ordered_on"))
+        .body("definition.durations[0].to", is("shipped_on"))
+        .body("definition.durations[0].open", is("empty"))
+        .body("definition.durations[0].definition",
+            is("days from ordered_on to shipped_on (UTC), an open line left empty"));
   }
 
   @Test
@@ -592,7 +611,7 @@ class MetricsResourceIT {
     applied(yaml, 1L);
     QuarkusMock.installMockForType(new ScopeFreshness() {
       @Override
-      public Optional<Instant> lastLandedRun(long tenantId, Collection<String> relations) {
+      public Optional<Instant> asOf(long tenantId, Collection<String> relations) {
         MetricApplyResult r = compiler.apply(parser.parse(yaml), yaml, null, 1L);
         assertThat(r).isEqualTo(new MetricApplyResult.Applied(2, Optional.of("desk")));
         return Optional.empty();
@@ -767,6 +786,53 @@ class MetricsResourceIT {
         .body("rows[0].xyz", nullValue())
         .body("rows[0].xyz_period_count", is(3))
         .body("rows[0].xyz_cv", notNullValue());
+  }
+
+  /**
+   * #2304: the definition carries each periods entry as stored: as written, its rule, its formulas with what they read,
+   * then its columns, each with its role. Cut at 11-25 (UTC): the quarter's 55 complete days, against Q3's first 55.
+   */
+  @Test
+  void definitionCarriesPeriodsWithRoles() {
+    sql("INSERT INTO connector." + TABLE + " (tenant_id, order_no, status, amount, segment, ordered_on) VALUES "
+        + "(1, 'O1', 'open', 10, 'retail', '2026-11-17')");
+    datedBy("2026-11-25T10:00:00Z");
+    applied(materialised("door2150_periods") + """
+          periods:
+            trimestre:
+              on: ordered_on
+              period: quarter
+              compare: to_date
+              measures: [total, orders]
+              formulas:
+                ecart: { formula: "total_current - total_previous", unit: EUR }
+        """, 1L);
+    built("door2150_periods");
+
+    user("desk").get("/api/metrics/door2150_periods").then().statusCode(200)
+        .body("definition.periods.entry", contains("trimestre"))
+        .body("definition.periods[0].on", is("ordered_on"))
+        .body("definition.periods[0].period", is("quarter"))
+        .body("definition.periods[0].compare", is("to_date"))
+        .body("definition.periods[0].span", is(1))
+        .body("definition.periods[0].zone", is("UTC"))
+        .body("definition.periods[0].definition",
+            is("over ordered_on, the quarter to date against the previous quarter to the same day (UTC)"))
+        .body("definition.periods[0].formulas.column", contains("trimestre_ecart"))
+        .body("definition.periods[0].formulas[0].unit", is("EUR"))
+        .body("definition.periods[0].formulas[0].reads", contains("trimestre_total_current", "trimestre_total_previous"))
+        .body("definition.periods[0].formulas[0].definition", startsWith("formula(trimestre_total_current - "))
+        .body("definition.periods[0].columns.column", contains("trimestre_total_current", "trimestre_total_previous",
+            "trimestre_orders_current", "trimestre_orders_previous", "trimestre_ecart", "trimestre_current_start",
+            "trimestre_current_end", "trimestre_previous_start", "trimestre_previous_end", "trimestre_days",
+            "trimestre_coverage_as_of"))
+        .body("definition.periods[0].columns.role", contains("current", "previous", "current", "previous", "formula",
+            "bound", "bound", "bound", "bound", "days", "coverage"))
+        .body("definition.periods[0].columns[0].unit", is("EUR"))
+        .body("definition.periods[0].columns[0].meaning", is("total over the current window"))
+        .body("rows[0].trimestre_days", is(55))
+        .body("definition", not(hasKey("overTime")))
+        .body("definition", not(hasKey("across")));
   }
 
   /** The coverage a result was cut at is the materialization's, even when no group has a row to carry it. */

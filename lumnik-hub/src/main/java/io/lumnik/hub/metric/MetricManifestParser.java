@@ -49,6 +49,10 @@ public class MetricManifestParser {
     static final int MAX_OVER_TIME = 4;
     /** The most complete periods an {@code over_time} entry reads: two years of weeks. */
     static final int MAX_HORIZON = 104;
+    /** {@code spec.periods} entries per metric. */
+    static final int MAX_PERIODS = 4;
+    /** Formulas in one {@code spec.periods} entry. */
+    static final int MAX_PERIOD_FORMULAS = 16;
     static final int MAX_BOUNDS = 9;
     static final int MAX_BOUND_DECIMALS = 4;
     static final int MAX_LABEL = 16;
@@ -62,7 +66,7 @@ public class MetricManifestParser {
     private static final Set<String> METADATA_KEYS = Set.of("name");
     private static final Set<String> SPEC_KEYS =
         Set.of("scope", "title", "description", "source", "where", "by", "measures", "materialize", "across",
-            "over_time");
+            "over_time", "periods", "durations");
     private static final Set<String> ACROSS_PRIMARY = Set.of("share", "rank", "pareto", "quantile", "preset");
     private static final Set<String> SOURCE_KEYS = Set.of("entity");
 
@@ -118,7 +122,8 @@ public class MetricManifestParser {
         By by = parseBy(spec.path("by"));
         return new MetricManifest(name, scope, title, description, entity, parseWhere(spec.path("where")),
             by.columns(), by.grain(), parseMeasures(spec.path("measures")), materialize(spec.path("materialize")),
-            parseAcross(spec.path("across")), parseOverTime(spec.path("over_time")));
+            parseAcross(spec.path("across")), parseOverTime(spec.path("over_time")),
+            parsePeriods(spec.path("periods")), parseDurations(spec.path("durations")));
     }
 
     /**
@@ -309,10 +314,69 @@ public class MetricManifestParser {
         if (n > max) throw new IllegalArgumentException(section + " takes at most " + max + " entries");
     }
 
+    // ── spec.durations ───────────────────────────────────────────────────────────────────────────
+
+    static final String SPEC_DURATIONS = "spec.durations";
+    private static final List<String> DURATIONS_KEYS = List.of("from", "to", "open");
+
+    /**
+     * {@code spec.durations} (#2330): up to {@link #MAX_MEASURES} named entries, each {@code from}, {@code to} and
+     * {@code open}. Structural only: the columns, the collisions and {@code materialize} are the validator's.
+     */
+    private static Durations parseDurations(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return Durations.NONE;
+        if (!node.isObject())
+            throw new IllegalArgumentException(SPEC_DURATIONS + " must be a mapping of name to entry");
+        LinkedHashMap<String, Durations.Duration> entries = new LinkedHashMap<>();
+        for (var it = node.fields(); it.hasNext(); ) {
+            var field = it.next();
+            String name = durationsName(field.getKey());
+            entries.put(name, parseDuration(name, field.getValue(), SPEC_DURATIONS + "." + name));
+        }
+        if (entries.isEmpty()) throw new IllegalArgumentException(SPEC_DURATIONS + " declares no duration");
+        return new Durations(entries);
+    }
+
+    private static Durations.Duration parseDuration(String name, JsonNode entry, String path) {
+        if (!entry.isObject())
+            throw new IllegalArgumentException(path + " must be a mapping { from, to, open }");
+        for (var it = entry.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!DURATIONS_KEYS.contains(key)) throw new IllegalArgumentException(path + "." + Text.clip(key, 40)
+                + " is not a key of durations (" + String.join(", ", DURATIONS_KEYS) + ")");
+        }
+        for (String key : DURATIONS_KEYS)
+            if (entry.path(key).isMissingNode() || entry.path(key).isNull())
+                throw new IllegalArgumentException(path + "." + key + " is required");
+        String from = columnValue(entry.path("from"), path + ".from");
+        String to = columnValue(entry.path("to"), path + ".to");
+        Durations.Open open = Durations.Open.ofStored(textValue(entry.path("open"), path + ".open"));
+        if (open == null) throw new IllegalArgumentException(path + ".open must be coverage or empty");
+        return new Durations.Duration(name, from, to, open);
+    }
+
+    /** A duration's name: the measure-name rule, at the {@code spec.durations} path. */
+    static String durationsName(String name) {
+        if (name == null || !MEASURE_NAME.matcher(name).matches())
+            throw new IllegalArgumentException(SPEC_DURATIONS + ": '" + Text.clip(String.valueOf(name), 40)
+                + "' is not a duration name (lower-case letters, digits and _, start with a letter, "
+                + "at most 63 characters)");
+        return name;
+    }
+
+    /** At most {@link #MAX_MEASURES} durations: the rule of the YAML and of a caller building the record. */
+    static void durationsCount(int n) {
+        if (n > MAX_MEASURES)
+            throw new IllegalArgumentException(SPEC_DURATIONS + " declares more than " + MAX_MEASURES + " durations");
+    }
+
     // ── spec.over_time ───────────────────────────────────────────────────────────────────────────
 
     static final String SPEC_OVER_TIME = "spec.over_time";
-    private static final List<String> OVER_TIME_KEYS = List.of("of", "period", "horizon", "preset", "bounds");
+    /** The words {@code spec.over_time.<entry>.preset} takes, as a refusal names them. */
+    private static final String SERIES_PRESETS = "xyz, sb";
+    private static final List<String> OVER_TIME_KEYS = List.of("of", "period", "horizon", "preset", "bounds", "season");
+    private static final List<String> SEASON_KEYS = List.of("from", "to");
     private static final List<String> OVER_TIME_REQUIRED = List.of("of", "period", "horizon");
 
     /**
@@ -353,7 +417,34 @@ public class MetricManifestParser {
         if (!h.isIntegralNumber() || !h.canConvertToInt())
             throw new IllegalArgumentException(path + ".horizon must be a whole number of periods from 1 to "
                 + MAX_HORIZON);
-        return new OverTime.Entry(name, of, grain, h.intValue(), parsePreset(entry, path));
+        return new OverTime.Entry(name, of, grain, h.intValue(), parsePreset(entry, path),
+            parseSeason(entry.path("season"), path + ".season"));
+    }
+
+    /** An entry's {@code season} (#2333): two months, each a whole number from 1 to 12; null when absent or null. */
+    private static OverTime.Season parseSeason(JsonNode season, String path) {
+        if (season.isMissingNode() || season.isNull()) return null;
+        if (!season.isObject())
+            throw new IllegalArgumentException(path + " must be a mapping { from, to } of two months, 1 to 12");
+        for (var it = season.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!SEASON_KEYS.contains(key)) throw new IllegalArgumentException(path + "." + Text.clip(key, 40)
+                + " is not a key of season (" + String.join(", ", SEASON_KEYS) + ")");
+        }
+        int from = month(season.path("from"), path + ".from");
+        int to = month(season.path("to"), path + ".to");
+        try {
+            return new OverTime.Season(from, to);
+        } catch (IllegalArgumentException refused) {
+            throw new IllegalArgumentException(path + " " + refused.getMessage());
+        }
+    }
+
+    private static int month(JsonNode month, String path) {
+        if (month.isMissingNode() || month.isNull()) throw new IllegalArgumentException(path + " is required");
+        if (!month.isIntegralNumber() || !month.canConvertToInt() || month.intValue() < 1 || month.intValue() > 12)
+            throw new IllegalArgumentException(path + " must be a month, a whole number from 1 to 12");
+        return month.intValue();
     }
 
     /**
@@ -365,15 +456,17 @@ public class MetricManifestParser {
         JsonNode bounds = entry.path("bounds");
         boolean noBounds = bounds.isMissingNode() || bounds.isNull();   // a null key is an absent one
         if (word.isMissingNode() || word.isNull()) {
-            if (!noBounds) throw new IllegalArgumentException(path + ".bounds needs a preset (xyz)");
+            if (!noBounds) throw new IllegalArgumentException(path + ".bounds needs a preset (" + SERIES_PRESETS + ")");
             return null;
         }
         String preset = identifierValue(word, path + ".preset");
         return switch (preset) {
             case "xyz" -> new SeriesPreset.Xyz(noBounds ? SeriesPreset.Xyz.BOUNDS
                 : SeriesPreset.Xyz.bounds(numbers(bounds, path + ".bounds"), path + ".bounds"));
+            case "sb" -> new SeriesPreset.SyntetosBoylan(noBounds ? SeriesPreset.SyntetosBoylan.BOUNDS
+                : SeriesPreset.SyntetosBoylan.bounds(numbers(bounds, path + ".bounds"), path + ".bounds"));
             default -> throw new IllegalArgumentException(
-                path + ".preset: '" + Text.clip(preset, 40) + "' is not a preset of over_time (xyz)");
+                path + ".preset: '" + Text.clip(preset, 40) + "' is not a preset of over_time (" + SERIES_PRESETS + ")");
         };
     }
 
@@ -403,6 +496,131 @@ public class MetricManifestParser {
     static void horizon(int periods, String path) {
         if (periods < 1 || periods > MAX_HORIZON)
             throw new IllegalArgumentException(path + " must be a whole number of periods from 1 to " + MAX_HORIZON);
+    }
+
+    // ── spec.periods ─────────────────────────────────────────────────────────────────────────────
+
+    static final String SPEC_PERIODS = "spec.periods";
+    private static final List<String> PERIODS_KEYS = List.of("on", "period", "compare", "span", "measures", "formulas");
+    private static final List<String> PERIODS_REQUIRED = List.of("on", "period", "compare", "measures");
+    private static final List<String> PERIOD_UNITS = List.of("week", "month", "quarter", "year");
+    private static final List<String> PERIODS_FORMULA_KEYS = List.of("formula", "unit");
+
+    /**
+     * {@code spec.periods} (#2304): up to {@link #MAX_PERIODS} named entries, each reading {@code measures} over the
+     * current and the previous window of a {@code period}, with {@code formulas} over them. Structural only: the
+     * measures, the {@code on} column, the operands and {@code materialize} are the validator's.
+     */
+    private static Periods parsePeriods(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return Periods.NONE;
+        if (!node.isObject())
+            throw new IllegalArgumentException(SPEC_PERIODS + " must be a mapping of name to entry");
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        for (var it = node.fields(); it.hasNext(); ) {
+            var field = it.next();
+            String name = periodsName(field.getKey(), SPEC_PERIODS, "an entry");
+            entries.put(name, parsePeriodsEntry(name, field.getValue(), SPEC_PERIODS + "." + name));
+        }
+        if (entries.isEmpty()) throw new IllegalArgumentException(SPEC_PERIODS + " declares no entry");
+        return new Periods(entries);
+    }
+
+    private static Periods.Entry parsePeriodsEntry(String name, JsonNode entry, String path) {
+        if (!entry.isObject())
+            throw new IllegalArgumentException(path + " must be a mapping { on, period, compare, measures }");
+        for (var it = entry.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!PERIODS_KEYS.contains(key)) throw new IllegalArgumentException(path + "." + Text.clip(key, 40)
+                + " is not a key of periods (" + String.join(", ", PERIODS_KEYS) + ")");
+        }
+        for (String key : PERIODS_REQUIRED)
+            if (entry.path(key).isMissingNode() || entry.path(key).isNull())
+                throw new IllegalArgumentException(path + "." + key + " is required");
+        String on = columnValue(entry.path("on"), path + ".on");
+        String period = periodsPeriod(textValue(entry.path("period"), path + ".period"), path + ".period");
+        Periods.Compare compare = Periods.Compare.ofStored(textValue(entry.path("compare"), path + ".compare"));
+        if (compare == null) throw new IllegalArgumentException(path + ".compare must be complete or to_date");
+        int span = 1;
+        if (entry.has("span")) {
+            JsonNode s = entry.get("span");
+            if (!s.isIntegralNumber() || !s.canConvertToInt()) horizon(0, path + ".span");
+            span = s.intValue();
+            if (compare == Periods.Compare.TO_DATE)
+                throw new IllegalArgumentException(periodsSpanWithToDate(path));
+        }
+        return new Periods.Entry(name, on, period, compare, span, periodsMeasures(entry.path("measures"), path),
+            periodsFormulas(entry.path("formulas"), path));
+    }
+
+    private static List<String> periodsMeasures(JsonNode node, String path) {
+        if (!node.isArray()) throw new IllegalArgumentException(path + ".measures must be a list of measure names");
+        List<String> measures = new ArrayList<>();
+        for (JsonNode m : node) {
+            String at = path + ".measures[" + measures.size() + "]";
+            measures.add(measureRef(textValue(m, at), at));
+        }
+        return measures;
+    }
+
+    private static LinkedHashMap<String, Periods.Formula> periodsFormulas(JsonNode node, String path) {
+        LinkedHashMap<String, Periods.Formula> formulas = new LinkedHashMap<>();
+        if (node.isMissingNode() || node.isNull()) return formulas;
+        if (!node.isObject())
+            throw new IllegalArgumentException(path + ".formulas must be a mapping of name to formula");
+        periodsFormulaCount(path, node.size());
+        for (var it = node.fields(); it.hasNext(); ) {
+            var field = it.next();
+            String name = periodsName(field.getKey(), path + ".formulas", "a formula");
+            String at = path + ".formulas." + name;
+            JsonNode f = field.getValue();
+            if (!f.isObject()) throw new IllegalArgumentException(at + " must be a mapping { formula, unit }");
+            for (var keys = f.fieldNames(); keys.hasNext(); ) {
+                String key = keys.next();
+                if (!PERIODS_FORMULA_KEYS.contains(key)) throw new IllegalArgumentException(at + "."
+                    + Text.clip(key, 40) + " is not a key of a periods formula ("
+                    + String.join(", ", PERIODS_FORMULA_KEYS) + ")");
+            }
+            formulas.put(name, new Periods.Formula(ManifestKeys.strictRequiredText(f, "formula", at + ".formula"),
+                requireUnit(unit(f, at), at)));
+        }
+        return formulas;
+    }
+
+    /**
+     * A periods name at {@code path}, {@code noun} what it names with its article ({@code an entry} at
+     * {@code spec.periods}, {@code a formula} at an entry's {@code formulas}): the measure-name rule, which its columns
+     * carry.
+     */
+    static String periodsName(String name, String path, String noun) {
+        if (name == null || !MEASURE_NAME.matcher(name).matches())
+            throw new IllegalArgumentException(path + ": " + (name == null ? noun + " name is required"
+                : "'" + Text.clip(name, 40) + "' is not " + noun + " name (lower-case letters, digits and _, start with "
+                    + "a letter, at most 63 characters)"));
+        return name;
+    }
+
+    /** At most {@link #MAX_PERIODS} entries: the rule of the YAML and of a caller building the record. */
+    static void periodsCount(int n) {
+        entryCount(SPEC_PERIODS, MAX_PERIODS, n);
+    }
+
+    /** At most {@link #MAX_PERIOD_FORMULAS} formulas in the entry at {@code path}. */
+    static void periodsFormulaCount(String path, int n) {
+        if (n > MAX_PERIOD_FORMULAS)
+            throw new IllegalArgumentException(path + ".formulas takes at most " + MAX_PERIOD_FORMULAS + " formulas");
+    }
+
+    /** A period is week, month, quarter or year, as written: the rule of the YAML and of a caller building the record. */
+    static String periodsPeriod(String period, String path) {
+        if (period == null || !PERIOD_UNITS.contains(period))
+            throw new IllegalArgumentException(path + " must be " + String.join(", ", PERIOD_UNITS.subList(0, 3))
+                + " or " + PERIOD_UNITS.get(3));
+        return period;
+    }
+
+    /** A span counts complete periods, so a {@code to_date} entry, which compares part of one, takes none. */
+    static String periodsSpanWithToDate(String path) {
+        return path + ".span: a span reads complete periods; it is refused with compare: to_date";
     }
 
     // ── strings ──────────────────────────────────────────────────────────────────────────────────
@@ -652,7 +870,7 @@ public class MetricManifestParser {
     }
 
     /** A unit this measure must carry, and {@link #unitText}'s shape. */
-    static String requireUnit(String unit, String path) {
+    public static String requireUnit(String unit, String path) {
         if (unit == null)
             throw new IllegalArgumentException(path + ".unit is required for this measure, e.g. EUR, kg or %");
         return unitText(unit, path);

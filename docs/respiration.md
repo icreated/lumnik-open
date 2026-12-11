@@ -97,7 +97,8 @@ commande-lifecycle  7        5        900
 
 ## What remains, three months later
 
-Events — decisions *and* acks — are kept **30 days** by default (`LUMNIK_EVENTS_RETENTION_DAYS`).
+Events are kept **30 days** by default (`LUMNIK_EVENTS_RETENTION_DAYS`). Decisions are the exception:
+an open decision is kept until someone acks it, and an acked one goes that long after its ack.
 Three things outlive that window:
 
 | What | Where to look |

@@ -42,7 +42,22 @@ class ExpectedDeliverySweepIT {
 
     @BeforeEach
     void apply() {
+        observedSinceMonday("{ every: day, by: '07:00' }");
+    }
+
+    /** A connector applied with {@code expects}, its endpoint observed since Monday morning. */
+    private void observedSinceMonday(String expects) {
         name = "erp-%d".formatted(System.nanoTime());
+        connector = applyExpecting(expects);
+        endpoint = Jdbc.queryOne(admin, "it", "SELECT id FROM connector.connector_endpoint WHERE connector_id = ?",
+            ps -> ps.setObject(1, connector), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+        // observed since Monday morning: Monday judged, nothing credited
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET baseline_at = '2026-11-30T06:00Z', "
+            + "last_judged = '2026-11-30T07:00Z', replayed_started_at = NULL, replayed_id = NULL, consumed_at = NULL "
+            + "WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint));
+    }
+
+    private UUID applyExpecting(String expects) {
         String yaml = """
             apiVersion: connectors.lumnik.io/v1
             kind: Connector
@@ -55,20 +70,14 @@ class ExpectedDeliverySweepIT {
               transport:
                 kind: local
                 path: export/open-items.csv
-              expects: { every: day, by: '07:00' }
+              expects: %s
               after_process: none
-            """.formatted(name);
-        connector = UUID.fromString(given().config(YamlBody.CONFIG)
+            """.formatted(name, expects);
+        return UUID.fromString(given().config(YamlBody.CONFIG)
             .headers(TestIdentity.tenantAndUser(1))
-            .contentType("application/yaml").body(yaml)
+            .contentType("application/yaml; charset=UTF-8").body(yaml)   // a declared sentence is the business's words
         .when().post("/api/platform/connectors/apply")
         .then().statusCode(200).extract().path("connectorId"));
-        endpoint = Jdbc.queryOne(admin, "it", "SELECT id FROM connector.connector_endpoint WHERE connector_id = ?",
-            ps -> ps.setObject(1, connector), rs -> rs.getObject(1, UUID.class)).orElseThrow();
-        // observed since Monday morning: Monday judged, nothing credited
-        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET baseline_at = '2026-11-30T06:00Z', "
-            + "last_judged = '2026-11-30T07:00Z', replayed_started_at = NULL, replayed_id = NULL, consumed_at = NULL "
-            + "WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint));
     }
 
     @AfterEach
@@ -78,17 +87,22 @@ class ExpectedDeliverySweepIT {
     }
 
     private void run(String started, String coverage) {
+        run(started, "Completed", coverage);
+    }
+
+    private void run(String started, String status, String coverage) {
         Instant s = Instant.parse(started + ":00Z");
         Jdbc.update(admin, "it", "INSERT INTO connector.connector_run (id, tenant_id, connector_id, endpoint_id, status, "
             + "sync_mode, triggered_by, started_at, ended_at, source_coverage_at, files_unchanged) "
-            + "VALUES (?, 1, ?, ?, 'Completed', 'Incremental', 'test', ?, ?, ?, ?)", ps -> {
+            + "VALUES (?, 1, ?, ?, ?, 'Incremental', 'test', ?, ?, ?, ?)", ps -> {
                 ps.setObject(1, UUID.randomUUID());
                 ps.setObject(2, connector);
                 ps.setObject(3, endpoint);
-                ps.setTimestamp(4, Timestamp.from(s));
-                ps.setTimestamp(5, Timestamp.from(s.plusSeconds(60)));
-                ps.setTimestamp(6, coverage == null ? null : Timestamp.from(Instant.parse(coverage + ":00Z")));
-                ps.setLong(7, coverage == null ? 1 : 0);
+                ps.setString(4, status);
+                ps.setTimestamp(5, Timestamp.from(s));
+                ps.setTimestamp(6, Timestamp.from(s.plusSeconds(60)));
+                ps.setTimestamp(7, coverage == null ? null : Timestamp.from(Instant.parse(coverage + ":00Z")));
+                ps.setLong(8, coverage == null ? 1 : 0);
             });
     }
 
@@ -125,6 +139,19 @@ class ExpectedDeliverySweepIT {
         assertThat(key()).isEqualTo(d.get(0).dedupKey());
     }
 
+    /** #2374: a file a Partial run read to its end is a file read, whatever its encoding. */
+    @Test
+    void a_missing_file_names_the_last_file_a_partial_run_read() {
+        run("2026-11-30T06:30", "Partial", "2026-11-30T06:00");
+        run("2026-12-01T07:10", null);
+
+        sweep.sweep(NOW);
+
+        List<Decision> d = decisions();
+        assertThat(d).hasSize(1);
+        assertThat(d.get(0).payload().get("message").asText()).endsWith("last file: 2026-11-30 06:00");
+    }
+
     /** #2281: the decision names the last file read at or before the deadline, credited or not. */
     @Test
     void a_missing_file_names_the_last_file_read() {
@@ -138,6 +165,41 @@ class ExpectedDeliverySweepIT {
         assertThat(d.get(0).payload().get("message").asText()).endsWith("last file: 2026-11-30 06:00");
         assertThat(d.get(0).payload().get("evidence").get("last_file").asText())
             .isEqualTo("2026-11-30T06:00:00Z");
+    }
+
+    /**
+     * #2361: the expectation declares its sentence, through the apply door, padded as a manifest may write it. Adding it
+     * keeps the observation and its baseline of Monday: had the re-apply started the expectation again, from now, these
+     * runs would judge nothing (seen red by moving the epoch on any config change).
+     */
+    @Test
+    void a_declared_message_is_the_decisions_sentence() {
+        applyExpecting("{ every: day, by: '07:00', message: '  Export ERP attendu à {by} ({zone}) le {day} : "
+            + "non reçu. Dernier fichier : {last_file}  ' }");
+        run("2026-11-30T06:30", "2026-11-30T06:00");
+        run("2026-12-01T07:10", null);
+
+        sweep.sweep(NOW);
+
+        List<Decision> d = decisions();
+        assertThat(d).hasSize(1);
+        assertThat(d.get(0).payload().get("message").asText())
+            .isEqualTo("Export ERP attendu à 07:00 (UTC) le 2026-12-01 : non reçu. Dernier fichier : 2026-11-30 06:00");
+    }
+
+    /** {@code zone:} and {@code on:} left empty pass the apply door; the hub reads them as left out — UTC, every day. */
+    @Test
+    void an_expectation_with_an_empty_zone_and_on_is_judged() {
+        observedSinceMonday("{ every: day, by: '07:00', zone: , on: }");
+        run("2026-12-01T07:10", null);
+
+        sweep.sweep(NOW);
+
+        List<Decision> d = decisions();
+        assertThat(d).hasSize(1);
+        assertThat(d.get(0).payload().get("message").asText())
+            .isEqualTo("the file expected by 07:00 (UTC) on 2026-12-01 did not come; last file: none read");
+        assertThat(d.get(0).payload().get("evidence").get("expects").get("on")).hasSize(7);
     }
 
     @Test

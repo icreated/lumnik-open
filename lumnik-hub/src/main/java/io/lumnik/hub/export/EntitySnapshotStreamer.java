@@ -124,8 +124,9 @@ public class EntitySnapshotStreamer {
      * says which result it wrote.
      */
     public static List<String> metricsRead(EntityManifest entity, SnapshotShape shape) {
-        Set<String> touched = new HashSet<>(shape.columns());
-        for (ExportManifest.Filter f : shape.filter()) touched.add(f.column());
+        Set<String> written = new HashSet<>(shape.columns());
+        for (ExportManifest.Filter f : shape.filter()) written.add(f.column());
+        Set<String> touched = entity.withFormulaOperands(written);   // a formula reads the metrics its operands come from
         return entity.metricJoins().stream().filter(j -> j.map().values().stream().anyMatch(touched::contains))
             .map(EntityManifest.MetricJoin::metric).toList();
     }
@@ -211,17 +212,17 @@ public class EntitySnapshotStreamer {
         return sql.toString();
     }
 
-    /**
-     * Encodes {@code rows} (each already read as one String per {@code header} column, SQL NULL
-     * as Java {@code null}) as CSV in {@code format} into {@code sink}: never closes it, only
-     * flushes. Counts rows and emitted bytes and computes SHA-256 over exactly those bytes in one
-     * pass.
-     */
     /** The rows of {@code rs}, {@code width} columns each, as the file shows them: each through its formatter. */
     static Iterator<String[]> formatted(ResultSet rs, int width, List<ColumnFormatter> formatters) {
         return new FormattingIterator(new ResultSetRowIterator(rs, width, row -> {}), formatters);
     }
 
+    /**
+     * Encodes {@code rows} (each already read as one String per {@code header} column, SQL NULL
+     * as Java {@code null}) as CSV in {@code format} into {@code sink}: never closes it, only
+     * flushes. Counts rows and emitted bytes and computes SHA-256 over exactly those bytes in one
+     * pass, the BOM first when {@code format} declares one (#2379), even before no record at all.
+     */
     static SnapshotStats writeCsv(List<String> header, Iterator<String[]> rows, ExportManifest.Format format,
                            OutputStream sink) throws IOException {
         MessageDigest digest;
@@ -234,6 +235,8 @@ public class EntitySnapshotStreamer {
         CountingOutputStream counting = new CountingOutputStream(sink);
         DigestOutputStream digested = new DigestOutputStream(counting, digest);
         Writer writer = new OutputStreamWriter(digested, StandardCharsets.UTF_8);
+        // Before the header: the BOM is the file's first bytes, counted and digested with the rest.
+        if (format.bom()) writer.write('\uFEFF');
 
         CSVFormat.Builder builder = CSVFormat.DEFAULT.builder().setDelimiter(format.delimiter());
         if (format.header()) builder.setHeader(header.toArray(new String[0]));

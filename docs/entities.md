@@ -468,30 +468,36 @@ OrderStage  L2   article  t_stage_deliveries,t_stage_orders
 
 ```
 $ lm ask --scope desk "Combien de clients GOLD sont à Lyon, et quel est leur encours autorisé total ?"
-Il y a 2 clients GOLD à Lyon et leur encours autorisé total est de 2096.
-  data as of: 2026-10-16T08:43:46.474408Z (last completed run)
+Il y a 2 clients GOLD à Lyon. Leur encours autorisé total est de 2096.
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
 
-  GOLD_CUSTOMERS_COUNT  TOTAL_CREDIT_LIMIT
-  2                     2096
+  GOLD_CUSTOMERS  TOTAL_CREDIT_LIMIT
+  2               2096
   1 row returned
 
-  SQL: SELECT COUNT(*) AS gold_customers_count, SUM(CAST(credit_limit AS INTEGER)) AS total_credit_limit
-FROM connector."v_acmecustomer"
+  SQL: SELECT COUNT(*) AS gold_customers, SUM(CAST(credit_limit AS DECIMAL)) AS total_credit_limit
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v_acmecustomer"
 WHERE city = 'Lyon' AND segment = 'GOLD'
 LIMIT 500
 
   try: lm conflicts list  — where this scope has source conflicts or lookup ambiguities, row by row
 ```
 
+- `data as of` is how recent the rows read are: what their oldest source attests
+  ([Three dates](apps/metrics.md#three-dates-data-as-of-computed-coverage)).
+- `SQL:` is the query the hub ran. It reads the entity's view through the columns the chat knows,
+  those of its card: `FROM (SELECT "code", "name", … FROM connector."v_acmecustomer") AS
+  "v_acmecustomer"`. A column off the card does not exist for the chat.
+
 And when the filter matches nothing, a record the fused view filtered *out* is named too:
 
 ```
 $ lm ask --scope desk "Quels clients sont à Villeurbanne ?"
 La requête n'a renvoyé aucune ligne. Il peut n'y en avoir réellement aucune, ou la requête n'a pas saisi votre question — vérifiez le SQL avant d'affirmer qu'il n'y en a pas.
-  data as of: 2026-10-16T08:43:46.474408Z (last completed run)
+  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Villeurbanne'  not counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
@@ -499,7 +505,7 @@ La requête n'a renvoyé aucune ligne. Il peut n'y en avoir réellement aucune, 
   no rows returned
 
   SQL: SELECT v.code, v.name, v.city, v.segment, v.credit_limit, v.email
-FROM connector."v_acmecustomer" v
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v"
 WHERE v.city = 'Villeurbanne'
 LIMIT 500
 
@@ -536,7 +542,7 @@ Ask from coordinates. Type them as a pair, latitude first:
 ```
 $ lm ask --scope dispatch "Which sites are within 20 km of 45.764, 4.8357?"
 There are 2 sites within 20 km of 45.764, 4.8357. The sites are S01 and S02.
-  data as of: 2026-11-13T13:10:21.140201Z (last completed run)
+  data as of: 2026-12-10T09:15:34.472755Z (oldest source)
 
   SITE
   S01
@@ -544,7 +550,7 @@ There are 2 sites within 20 km of 45.764, 4.8357. The sites are S01 and S02.
   2 rows returned
 
   SQL: SELECT "site"
-FROM "connector"."v_deliverysite"
+FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
 WHERE connector.distance_m(45.764, 4.8357, "latitude", "longitude") <= 20000
 LIMIT 500
 ```
@@ -554,7 +560,7 @@ Or from a row that has a point:
 ```
 $ lm ask --scope dispatch "Quels sites sont à moins de 20 km du site S01 ?"
 There are 2 sites within 20 km of S01. The sites are S01 and S02.
-  data as of: 2026-11-13T13:10:21.140201Z (last completed run)
+  data as of: 2026-12-10T09:15:34.472755Z (oldest source)
 
   SITE
   S01
@@ -562,8 +568,8 @@ There are 2 sites within 20 km of S01. The sites are S01 and S02.
   2 rows returned
 
   SQL: SELECT "site"
-FROM "connector"."v_deliverysite"
-WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM "connector"."v_deliverysite" WHERE "site" = 'S01'), (SELECT "longitude" FROM "connector"."v_deliverysite" WHERE "site" = 'S01')) <= 20000
+FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
+WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'S01'), (SELECT "longitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'S01')) <= 20000
 LIMIT 500
 ```
 
@@ -573,13 +579,13 @@ none, and the answer says so:
 ```
 $ lm ask --scope dispatch "Which sites are within 20 km of Grenoble?"
 The query returned no rows. That can mean there are genuinely none, or that the query did not capture your question — verify the SQL before reporting that there are none.
-  data as of: 2026-11-13T13:10:21.140201Z (last completed run)
+  data as of: 2026-12-10T09:15:34.472755Z (oldest source)
 
   no rows returned
 
   SQL: SELECT DISTINCT "site"
-FROM "connector"."v_deliverysite"
-WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM "connector"."v_deliverysite" WHERE "site" = 'Grenoble'), (SELECT "longitude" FROM "connector"."v_deliverysite" WHERE "site" = 'Grenoble')) <= 20000
+FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
+WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'Grenoble'), (SELECT "longitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'Grenoble')) <= 20000
 LIMIT 500
 ```
 
@@ -598,7 +604,7 @@ type the coordinates, latitude first: 45.764, 4.8357."
 ```
 $ lm ask --scope dispatch "Which sites are north of latitude 45.75?"
 There are 4 sites north of latitude 45.75. The sites are S02, S03, S04, and S06.
-  data as of: 2026-11-13T19:30:49.097728Z (last completed run)
+  data as of: 2026-12-10T09:15:34.472755Z (oldest source)
 
   SITE
   S02
@@ -607,7 +613,7 @@ There are 4 sites north of latitude 45.75. The sites are S02, S03, S04, and S06.
   S06
   4 rows returned
 
-  SQL: SELECT "site" FROM "connector"."v_deliverysite" WHERE "latitude" > 45.75
+  SQL: SELECT "site" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "latitude" > 45.75
 LIMIT 500
 ```
 
@@ -659,27 +665,27 @@ I can't answer that from the data available for this scope — the question does
 
 ```text
 $ lm ask --scope dispatch "Pour chaque site, quels autres sites sont à moins de 20 km de lui ?"
-There are 2 rows in the result set. The key totals are:
+There are 2 rows in the result. The key totals are:
 
-- Count of rows: 2
-- Total unique sites: 2 (S01 and S02)
-  data as of: 2026-11-14T00:13:22.161018Z (last completed run)
+- S01 is within 20 km of S02.
+- S02 is within 20 km of S01.
+  data as of: 2026-12-10T09:15:34.472755Z (oldest source)
 
   SITE1  SITE2
   S01    S02
   S02    S01
   2 rows returned
 
-  SQL: SELECT
+  SQL: SELECT 
     ds1."site" AS "site1",
     ds2."site" AS "site2"
-FROM
-    "connector"."v_deliverysite" ds1
-JOIN
-    "connector"."v_deliverysite" ds2
-ON
+FROM 
+    (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "ds1"
+JOIN 
+    (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "ds2"
+ON 
     ds1."site" <> ds2."site"
-WHERE
+WHERE 
     connector.distance_m(ds1."latitude", ds1."longitude", ds2."latitude", ds2."longitude") <= 20000
 LIMIT 500
 ```

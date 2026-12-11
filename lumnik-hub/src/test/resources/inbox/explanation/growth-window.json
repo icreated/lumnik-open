@@ -1,0 +1,104 @@
+{
+  "id": 35102,
+  "message": "Outillage : CA du trimestre 41200 EUR contre 52900 EUR (-22.1 %)",
+  "evidence": {
+    "scope": "ventes",
+    "metric": {
+      "by": [
+        "famille"
+      ],
+      "name": "croissance",
+      "as_of": "2026-11-10T17:00:41.512304Z",
+      "title": "Croissance par famille",
+      "generation": 418,
+      "computed_at": "2026-11-10T17:01:03.208611Z",
+      "definition_version": 1
+    },
+    "values": [
+      {
+        "unit": "EUR",
+        "value": 41200.00,
+        "column": "trimestre_ca_current",
+        "window": {
+          "days": 40,
+          "entry": "trimestre",
+          "current_end": "2026-11-10",
+          "previous_end": "2026-08-10",
+          "current_start": "2026-10-01",
+          "coverage_as_of": "2026-11-10T17:00:00Z",
+          "previous_start": "2026-07-01"
+        },
+        "definition": "sum(greatest(montant_ht, 0)), by famille; over date_piece, the quarter to date (Europe/Paris): ca over the current window; current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, coverage 2026-11-10T17:00:00Z"
+      },
+      {
+        "unit": "EUR",
+        "value": 52900.00,
+        "column": "trimestre_ca_previous",
+        "window": {
+          "days": 40,
+          "entry": "trimestre",
+          "current_end": "2026-11-10",
+          "previous_end": "2026-08-10",
+          "current_start": "2026-10-01",
+          "coverage_as_of": "2026-11-10T17:00:00Z",
+          "previous_start": "2026-07-01"
+        },
+        "definition": "sum(greatest(montant_ht, 0)), by famille; over date_piece, the previous quarter to the same day (Europe/Paris): ca over the previous window; current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, coverage 2026-11-10T17:00:00Z"
+      },
+      {
+        "unit": "days",
+        "value": 40,
+        "column": "trimestre_days",
+        "window": {
+          "days": 40,
+          "entry": "trimestre",
+          "current_end": "2026-11-10",
+          "previous_end": "2026-08-10",
+          "current_start": "2026-10-01",
+          "coverage_as_of": "2026-11-10T17:00:00Z",
+          "previous_start": "2026-07-01"
+        },
+        "definition": "over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris): the complete days in the current window; current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, coverage 2026-11-10T17:00:00Z"
+      },
+      {
+        "unit": "%",
+        "parts": [
+          "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1))",
+          "trimestre_ca_current = ca over the current window",
+          "trimestre_ca_previous = ca over the previous window",
+          "ca = sum(greatest(montant_ht, 0))",
+          "over: by famille",
+          "over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, coverage 2026-11-10T17:00:00Z"
+        ],
+        "value": -22.1,
+        "column": "trimestre_croissance_ca",
+        "window": {
+          "days": 40,
+          "entry": "trimestre",
+          "current_end": "2026-11-10",
+          "previous_end": "2026-08-10",
+          "current_start": "2026-10-01",
+          "coverage_as_of": "2026-11-10T17:00:00Z",
+          "previous_start": "2026-07-01"
+        },
+        "definition": "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-11-10), previous [2026-07-01, 2026-08-10), 40 complete days, coverage 2026-11-10T17:00:00Z"
+      }
+    ],
+    "subject": {
+      "famille": "Outillage"
+    },
+    "disputed": 0,
+    "condition": [
+      "trimestre_ca_current<{trimestre_ca_previous}",
+      "trimestre_days>=20"
+    ],
+    "entered_since": {
+      "period_started": [
+        {
+          "entry": "trimestre",
+          "start": "2026-10-01"
+        }
+      ]
+    }
+  }
+}

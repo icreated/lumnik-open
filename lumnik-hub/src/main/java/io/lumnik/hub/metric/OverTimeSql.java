@@ -4,6 +4,7 @@ import io.lumnik.hub.metric.MetricCompiler.MetricSelect;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -30,6 +31,11 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  *   an empty one 0 — a NULL bound makes no period, so no coverage means no series;</li>
  *   <li>{@code ot<i>_stats}: the statistics per group, the series' first period and its count.</li>
  * </ol>
+ *
+ * <p>With a season (#2333), a sixth, {@code ot<i>_periods}, comes before {@code _bounds}: the newest {@code horizon}
+ * complete periods in season, computed once. {@code _bounds} then takes its newest and its oldest, so {@code _last} is
+ * the last complete period in season, not the last before the coverage; {@code _series} joins each group to those
+ * periods from its first.
  */
 public final class OverTimeSql {
 
@@ -37,6 +43,15 @@ public final class OverTimeSql {
     public static final String SETTING = "lumnik.metric_coverage_as_of";
 
     private OverTimeSql() {}
+
+    /**
+     * The coverage a build set ({@link #SETTING}) as a {@code timestamptz}, in SQL: absent, NULL; reset on a pooled
+     * connection after a build's transaction, {@code ''} — both mean no coverage. The one definition every window
+     * reads, {@link PeriodsSql}'s too.
+     */
+    static String coverage() {
+        return "NULLIF(current_setting(" + quoteLiteral(SETTING) + ", true), '')::timestamptz";
+    }
 
     /** The CTE definitions (each {@code name AS (…)}), in order. */
     static List<String> ctes(MetricSelect select, OverTime.Entry e, int index, List<SeriesStatistic> statistics,
@@ -54,19 +69,33 @@ public final class OverTimeSql {
         if (!select.whereSql().isEmpty()) rows.append(" WHERE ").append(String.join(" AND ", select.whereSql()));
         rows.append(" GROUP BY ").append(keysComma).append(period);
 
-        // absent: NULL; reset on a pooled connection after a build's transaction: '' — both mean no coverage
-        String coverage = "NULLIF(current_setting(" + quoteLiteral(SETTING) + ", true), '')::timestamptz";
+        String coverage = coverage();
         String coveragePeriod = "date_trunc(" + quoteLiteral(unit) + ", " + coverage + " AT TIME ZONE "
             + quoteLiteral(entity.zone()) + ")::date";
-        String bounds = "SELECT " + coverage + " AS _cov, (" + coveragePeriod + " - " + step + ")::date AS _last, ("
-            + coveragePeriod + " - " + step + " * " + e.horizon() + ")::date AS _start";
-
         // a group with no dated row has no first period, and no series (an ungrouped metric with no row neither)
         String first = "SELECT _k, min(_p) AS _first FROM " + p + "_rows GROUP BY _k HAVING min(_p) IS NOT NULL";
 
-        String series = "SELECT f._k, s._p::date AS _p, coalesce(r._v, 0) AS _v FROM " + p + "_first f CROSS JOIN "
-            + p + "_bounds b CROSS JOIN LATERAL generate_series(greatest(f._first, b._start)::timestamp, "
-            + "b._last::timestamp, " + step + ") AS s(_p) LEFT JOIN " + p + "_rows r ON r._k = f._k AND r._p = s._p::date";
+        List<String> ctes = new ArrayList<>(List.of(p + "_rows AS (" + rows + ")"));
+        String series;
+        if (e.season() == null) {
+            // unchanged since #2248: every group walks the window from its first period
+            ctes.add(p + "_bounds AS (SELECT " + coverage + " AS _cov, (" + coveragePeriod + " - " + step
+                + ")::date AS _last, (" + coveragePeriod + " - " + step + " * " + e.horizon() + ")::date AS _start)");
+            series = "SELECT f._k, s._p::date AS _p, coalesce(r._v, 0) AS _v FROM " + p + "_first f CROSS JOIN "
+                + p + "_bounds b CROSS JOIN LATERAL generate_series(greatest(f._first, b._start)::timestamp, "
+                + "b._last::timestamp, " + step + ") AS s(_p) LEFT JOIN " + p + "_rows r ON r._k = f._k AND r._p = "
+                + "s._p::date";
+        } else {
+            // #2333: the newest horizon complete periods in season, once for every group, among enough candidates to
+            // hold them whatever the season; each group joins those from its first period
+            ctes.add(p + "_periods AS (SELECT g._p::date AS _p FROM generate_series((" + coveragePeriod + " - " + step
+                + " * " + candidates(e) + ")::timestamp, (" + coveragePeriod + " - " + step + ")::timestamp, " + step
+                + ") AS g(_p) WHERE " + inSeason(e, "g._p::date") + " ORDER BY 1 DESC LIMIT " + e.horizon() + ")");
+            ctes.add(p + "_bounds AS (SELECT " + coverage + " AS _cov, max(_p) AS _last, min(_p) AS _start FROM " + p
+                + "_periods)");
+            series = "SELECT f._k, s._p, coalesce(r._v, 0) AS _v FROM " + p + "_first f JOIN " + p + "_periods s ON "
+                + "s._p >= f._first LEFT JOIN " + p + "_rows r ON r._k = f._k AND r._p = s._p";
+        }
 
         List<String> stats = new ArrayList<>();
         for (SeriesStatistic s : statistics) stats.add(s.sql("_v") + " AS _" + s.suffix());
@@ -74,8 +103,39 @@ public final class OverTimeSql {
         stats.add("count(*) AS _n");
         String statsSql = "SELECT _k, " + String.join(", ", stats) + " FROM " + p + "_series GROUP BY _k";
 
-        return List.of(p + "_rows AS (" + rows + ")", p + "_bounds AS (" + bounds + ")",
-            p + "_first AS (" + first + ")", p + "_series AS (" + series + ")", p + "_stats AS (" + statsSql + ")");
+        ctes.add(p + "_first AS (" + first + ")");
+        ctes.add(p + "_series AS (" + series + ")");
+        ctes.add(p + "_stats AS (" + statsSql + ")");
+        return List.copyOf(ctes);
+    }
+
+    /**
+     * Whether the period starting on {@code period} (a date) is in the entry's season (#2333): a day and a month by
+     * their month, a week by the month of its Thursday.
+     */
+    static String inSeason(OverTime.Entry e, String period) {
+        String day = switch (e.period().unit()) {
+            case "week" -> "(" + period + " + " + OverTime.Season.WEEK_TO_THURSDAY + ")";
+            case "day", "month" -> period;
+            default -> throw new IllegalStateException("a " + e.period().unit() + " is never inside a season");
+        };
+        return "extract(month from " + day + ")::int IN (" + e.season().months().stream().map(String::valueOf)
+            .collect(Collectors.joining(", ")) + ")";
+    }
+
+    /**
+     * How many periods back {@code _bounds} looks for the entry's newest {@code horizon} periods in season: a season of
+     * m months holds at least 4m weeks, 28m days or m months a year, so that many years, and one more for the year
+     * the coverage cuts.
+     */
+    static int candidates(OverTime.Entry e) {
+        int months = e.season().months().size();
+        return switch (e.period().unit()) {
+            case "week" -> (Math.ceilDiv(e.horizon(), 4 * months) + 1) * 53;
+            case "day" -> (Math.ceilDiv(e.horizon(), 28 * months) + 1) * 366;
+            case "month" -> (Math.ceilDiv(e.horizon(), months) + 1) * 12;
+            default -> throw new IllegalStateException("a " + e.period().unit() + " is never inside a season");
+        };
     }
 
     /**
@@ -125,7 +185,7 @@ public final class OverTimeSql {
      * Two groups' arrays are equal exactly when their keys are: the same columns in the same order, each to its JSON
      * form, a number compared by value as the keys are.
      */
-    private static String key(List<String> keys, String alias) {
+    static String key(List<String> keys, String alias) {
         return "jsonb_build_array(" + String.join(", ", keys.stream().map(k -> alias == null ? k : alias + "." + k)
             .toList()) + ")";
     }

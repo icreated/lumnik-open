@@ -36,7 +36,8 @@ type Connector struct {
 }
 
 // EndpointDelivery is one endpoint's expected delivery (#2274): its state, the newest file a run read to its end
-// (#2281), the open streak and the next deadline to judge (nil while suspended).
+// (#2281), the open streak — or, UNCHECKED, the first deadline passed that no completed run has judged yet (#2359) —
+// and the next deadline to judge (nil while suspended or unchecked).
 type EndpointDelivery struct {
 	Endpoint      string     `json:"endpoint"`
 	State         string     `json:"state"`

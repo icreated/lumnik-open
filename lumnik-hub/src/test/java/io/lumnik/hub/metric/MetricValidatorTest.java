@@ -17,10 +17,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -784,5 +787,390 @@ class MetricValidatorTest {
             new SeriesPreset.Xyz(SeriesPreset.Xyz.BOUNDS)));
         refused(seriesMetric(true, null, ms, Across.NONE, new OverTime(entries)),
             "spec.over_time.xyz", "'xyz' is already an output name");
+    }
+
+    // ── spec.periods (#2304) ─────────────────────────────────────────────────────────────────────
+
+    private static final LinkedHashMap<String, Measure> PERIOD_MEASURES = measures(
+        "ca", agg("sum", "amount", "EUR"), "marge", agg("sum", "amount", "EUR"), "n", new Measure.CountRows(),
+        "late", filtered(agg("sum", "amount", "EUR"), "quantity>10"), "mean", agg("avg", "amount", "EUR"),
+        "lowest", agg("min", "amount", "EUR"), "highest", agg("max", "amount", "EUR"),
+        "customers", new Measure.CountDistinct("segment"), "ratio", formula("ca / n", "EUR"));
+
+    private static Periods.Formula pf(String text, String unit) {
+        return new Periods.Formula(text, unit);
+    }
+
+    /** One {@code trimestre} entry, to date, over the measures; each formula as a name then a {@link #pf}. */
+    private static Periods periods(String on, List<String> ms, Object... formulas) {
+        return periods("trimestre", on, ms, formulas);
+    }
+
+    private static Periods periods(String name, String on, List<String> ms, Object... formulas) {
+        LinkedHashMap<String, Periods.Formula> fs = new LinkedHashMap<>();
+        for (int i = 0; i < formulas.length; i += 2) fs.put((String) formulas[i], (Periods.Formula) formulas[i + 1]);
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        entries.put(name, new Periods.Entry(name, on, "quarter", Periods.Compare.TO_DATE, 1, ms, fs));
+        return new Periods(entries);
+    }
+
+    private static MetricManifest periodsMetric(boolean materialize, Grain grain, LinkedHashMap<String, Measure> ms,
+                                                Across across, Periods periods) {
+        return new MetricManifest("m", "desk", "T", null, "AcmeOrder", List.of(), List.of("segment"), grain, ms,
+            materialize, across, OverTime.NONE, periods);
+    }
+
+    private static MetricManifest withPeriods(Periods periods) {
+        return periodsMetric(true, null, PERIOD_MEASURES, Across.NONE, periods);
+    }
+
+    private static void periodsRefused(MetricManifest m, String message) {
+        assertThatThrownBy(() -> MetricValidator.validate(m, ENTITY)).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage(message);
+    }
+
+    @Test
+    void periodsNeedsMaterialize() {
+        periodsRefused(periodsMetric(false, null, PERIOD_MEASURES, Across.NONE, periods("due", List.of("ca"))),
+            "spec.periods.trimestre needs materialize: true: its windows are cut at the sources' coverage, known when "
+                + "a result is built");
+    }
+
+    @Test
+    void periodsRefusesAGrainInBy() {
+        periodsRefused(periodsMetric(true, new Grain("month", "due"), PERIOD_MEASURES, Across.NONE,
+                periods("due", List.of("ca"))),
+            "spec.periods.trimestre: a metric with periods has no time grain in spec.by; the period is the entry's own");
+    }
+
+    /**
+     * The three refusals periods shares with over_time — materialize, a grain in by, a temporal column — word for word
+     * as over_time has said them, and in each section's own order: over_time refuses a grain once for the section,
+     * before any entry; periods, per entry, after materialize.
+     */
+    @Test
+    void overTimeSaysTheRefusalsItSharesWithPeriodsAsBefore() {
+        Grain week = new Grain("week", "due");
+        periodsRefused(seriesMetric(false, null, SERIES_MEASURES, Across.NONE, overTime("demande", "revenue", week, 12)),
+            "spec.over_time.demande needs materialize: true: its series is cut at the sources' coverage, known when a "
+                + "result is built");
+        periodsRefused(seriesMetric(true, new Grain("month", "due"), SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", week, 12)),
+            "spec.over_time: a metric with over_time has no time grain in spec.by; the period is the entry's own");
+        periodsRefused(seriesMetric(true, null, SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "status"), 12)),
+            "spec.over_time.demande.period: status is a text column; a period needs a date or a timestamp");
+        periodsRefused(seriesMetric(false, new Grain("month", "due"), SERIES_MEASURES, Across.NONE,
+                overTime("demande", "revenue", week, 12)),
+            "spec.over_time: a metric with over_time has no time grain in spec.by; the period is the entry's own");
+        periodsRefused(periodsMetric(false, new Grain("month", "due"), PERIOD_MEASURES, Across.NONE,
+                periods("due", List.of("ca"))),
+            "spec.periods.trimestre needs materialize: true: its windows are cut at the sources' coverage, known when "
+                + "a result is built");
+    }
+
+    @Test
+    void periodsOnIsADateOrTimestamp() {
+        periodsRefused(withPeriods(periods("status", List.of("ca"))),
+            "spec.periods.trimestre.on: status is a text column; a period needs a date or a timestamp");
+        periodsRefused(withPeriods(periods("nope", List.of("ca"))),
+            "spec.periods.trimestre.on: AcmeOrder has no column 'nope'");
+        assertThat(MetricValidator.validate(withPeriods(periods("due", List.of("ca"))), ENTITY).periods()).isNotEmpty();
+        assertThat(MetricValidator.validate(withPeriods(periods("ordered_at", List.of("ca"))), ENTITY).periods())
+            .isNotEmpty();
+    }
+
+    @Test
+    void periodsMeasureIsASumOrCount() {
+        periodsRefused(withPeriods(periods("due", List.of("nope"))),
+            "spec.periods.trimestre.measures[0]: 'nope' is not a measure of this metric");
+        for (String of : List.of("mean", "lowest", "highest", "customers", "ratio"))
+            periodsRefused(withPeriods(periods("due", List.of("ca", of))),
+                "spec.periods.trimestre.measures[1]: '" + of + "' is not a sum or a count; periods read a sum or a "
+                    + "count, a value that adds up over a window");
+        assertThat(MetricValidator.validate(withPeriods(periods("due", List.of("ca", "n", "late"))), ENTITY).periods())
+            .isNotEmpty();
+    }
+
+    @Test
+    void periodsEntryNameCollidesWithAMeasure() {
+        periodsRefused(withPeriods(periods("ca", "due", List.of("ca"))),
+            "spec.periods.ca: 'ca' is already an output name (spec.measures), names differ by more than case");
+        periodsRefused(withPeriods(periods("segment", "due", List.of("ca"))),
+            "spec.periods.segment: 'segment' is already an output name (spec.by[0]), names differ by more than case");
+    }
+
+    @Test
+    void periodsColumnsAreClaimed() {
+        LinkedHashMap<String, Measure> ms = new LinkedHashMap<>(PERIOD_MEASURES);
+        ms.put("trimestre_ca_current", agg("sum", "amount", "EUR"));
+        periodsRefused(periodsMetric(true, null, ms, Across.NONE, periods("due", List.of("ca"))),
+            "spec.periods.trimestre: 'trimestre_ca_current' is already an output name (spec.measures), names differ by "
+                + "more than case");
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "current_start", pf("ca_current", "EUR"))),
+            "spec.periods.trimestre: 'trimestre_current_start' is already an output name (spec.periods.trimestre), "
+                + "names differ by more than case");
+        // a formula named like an operand of its entry makes that operand's column
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "ca_current", pf("ca_previous", "EUR"))),
+            "spec.periods.trimestre: 'trimestre_ca_current' is already an output name (spec.periods.trimestre), names "
+                + "differ by more than case");
+    }
+
+    @Test
+    void periodsColumnNamesFitIn63Bytes() {
+        String name = "d".repeat(55);
+        periodsRefused(withPeriods(periods(name, "due", List.of("ca"))),
+            "spec.periods." + name + ": the column the entry's name makes with '_ca_current' is longer than 63 bytes, "
+                + "PostgreSQL's limit for a column name; shorten the entry's name");
+    }
+
+    @Test
+    void periodsFormulaOperandOutsideTheEntry() {
+        String tail = " is not an operand of this entry; an operand is <measure>_current or <measure>_previous of the "
+            + "entry's measures, or an earlier formula";
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("ca - 1", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: 'ca'" + tail);
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("ca_current - marge_current", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: 'marge_current'" + tail);
+    }
+
+    @Test
+    void periodsFormulaReadsAnEarlierFormulaOnly() {
+        String tail = " is not declared before this formula; a formula reads the entry's earlier formulas only, which "
+            + "keeps them acyclic";
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("g + 1", "EUR"), "g", pf("ca_current", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: 'g'" + tail);
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("g + 1", "EUR"), "g", pf("f + 1", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: 'g'" + tail);
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("f + 1", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: 'f'" + tail);
+        assertThat(MetricValidator.validate(withPeriods(periods("due", List.of("ca"),
+            "g", pf("ca_current - ca_previous", "EUR"), "f", pf("g + 1", "EUR"))), ENTITY).periods()).isNotEmpty();
+    }
+
+    @Test
+    void periodsFormulaUnitsAreStrict() {
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("ca_current / ca_previous - 1", "%"))),
+            "spec.periods.trimestre.formulas.f.formula: '-' needs operands of a known unit: a quotient has none; put "
+                + "the difference first, then divide: (a - b) / b");
+        assertThat(MetricValidator.validate(withPeriods(periods("due", List.of("ca"),
+            "f", pf("(ca_current - ca_previous) / ca_previous * 100", "%"))), ENTITY).periods()).isNotEmpty();
+        periodsRefused(withPeriods(periods("due", List.of("n"), "f", pf("n_current + n_previous", "EUR"))),
+            "spec.periods.trimestre.formulas.f.formula: a formula over counts alone has no unit and cannot be declared "
+                + "yet; a rate can: write it as a / b * 100 with unit %");
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "f", pf("ca_current - ca_previous", "USD"))),
+            "spec.periods.trimestre.formulas.f.unit: the unit is USD, but the formula comes out in EUR");
+        // an earlier formula carries its declared unit
+        periodsRefused(withPeriods(periods("due", List.of("ca"), "g", pf("ca_current - ca_previous", "EUR"),
+                "f", pf("g + ca_current", "USD"))),
+            "spec.periods.trimestre.formulas.f.unit: the unit is USD, but the formula comes out in EUR");
+    }
+
+    @Test
+    void periodsColumnsInOrder() {
+        Periods.Entry e = periods("due", List.of("ca", "n"),
+            "croissance", pf("round((ca_current - ca_previous) / ca_previous * 100, 1)", "%"),
+            "perdu", pf("ca_previous - ca_current", "EUR")).entries().get("trimestre");
+        assertThat(PeriodColumns.of(e, Map.of("ca", "EUR"), PERIOD_MEASURES))
+            .extracting(PeriodColumns.PeriodColumn::column, PeriodColumns.PeriodColumn::role,
+                PeriodColumns.PeriodColumn::of, PeriodColumns.PeriodColumn::sqlType, PeriodColumns.PeriodColumn::unit)
+            .containsExactly(
+                tuple("trimestre_ca_current", PeriodColumns.Role.CURRENT, "ca", "numeric", "EUR"),
+                tuple("trimestre_ca_previous", PeriodColumns.Role.PREVIOUS, "ca", "numeric", "EUR"),
+                tuple("trimestre_n_current", PeriodColumns.Role.CURRENT, "n", "bigint", null),
+                tuple("trimestre_n_previous", PeriodColumns.Role.PREVIOUS, "n", "bigint", null),
+                tuple("trimestre_croissance", PeriodColumns.Role.FORMULA, "croissance", "numeric", "%"),
+                tuple("trimestre_perdu", PeriodColumns.Role.FORMULA, "perdu", "numeric", "EUR"),
+                tuple("trimestre_current_start", PeriodColumns.Role.BOUND, null, "date", null),
+                tuple("trimestre_current_end", PeriodColumns.Role.BOUND, null, "date", null),
+                tuple("trimestre_previous_start", PeriodColumns.Role.BOUND, null, "date", null),
+                tuple("trimestre_previous_end", PeriodColumns.Role.BOUND, null, "date", null),
+                tuple("trimestre_days", PeriodColumns.Role.DAYS, null, "integer", "days"),
+                tuple("trimestre_coverage_as_of", PeriodColumns.Role.COVERAGE, null, "timestamptz", null));
+        assertThat(MetricValidator.validate(withPeriods(periods("due", List.of("ca", "n"))), ENTITY).periods())
+            .extracting(PeriodColumns.PeriodColumn::column).hasSize(10).startsWith("trimestre_ca_current");
+        assertThat(PeriodColumns.Role.ofStored(PeriodColumns.Role.COVERAGE.stored())).isEqualTo(PeriodColumns.Role.COVERAGE);
+        assertThat(PeriodColumns.Role.ofStored("nope")).isNull();
+        assertThat(PeriodColumns.Role.ofStored(null)).isNull();
+    }
+
+    @Test
+    void acrossCannotReadAPeriodsColumn() {
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        entries.put("rang", new Rank("trimestre_ca_current"));
+        refused(periodsMetric(true, null, PERIOD_MEASURES, new Across(List.of(), entries),
+                periods("due", List.of("ca"))),
+            "spec.across.rang", "'trimestre_ca_current' is not a measure of this metric");
+    }
+
+    @Test
+    void noPeriodsAddsNoColumn() {
+        assertThat(MetricValidator.validate(periodsMetric(true, null, PERIOD_MEASURES, Across.NONE, Periods.NONE),
+            ENTITY).periods()).isEmpty();
+    }
+
+    // ── spec.durations (#2330) ───────────────────────────────────────────────────────────────────
+
+    private static Durations durations(Object... pairs) {
+        LinkedHashMap<String, Durations.Duration> entries = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2)
+            entries.put((String) pairs[i], (Durations.Duration) pairs[i + 1]);
+        return new Durations(entries);
+    }
+
+    private static Durations.Duration dur(String name, String from, String to, Durations.Open open) {
+        return new Durations.Duration(name, from, to, open);
+    }
+
+    private static MetricManifest durationMetric(List<String> where, List<String> by, Grain grain,
+                                                 LinkedHashMap<String, Measure> ms, boolean materialize,
+                                                 Across across, OverTime overTime, Periods periods,
+                                                 Durations durations) {
+        return new MetricManifest("m", "desk", "T", null, "AcmeOrder",
+            where.stream().map(ViewFilter::parse).toList(), by, grain, ms, materialize, across, overTime, periods,
+            durations);
+    }
+
+    private static MetricManifest withDurations(boolean materialize, Durations durations,
+                                                LinkedHashMap<String, Measure> ms) {
+        return durationMetric(List.of(), List.of(), null, ms, materialize, Across.NONE, OverTime.NONE, Periods.NONE,
+            durations);
+    }
+
+    private static final Durations RETARD = durations("retard", dur("retard", "due", "seen", Durations.Open.EMPTY));
+
+    @Test
+    void aDurationReadsAsANumber() {
+        Durations both = durations("retard", dur("retard", "due", "seen", Durations.Open.EMPTY),
+            "delai_promis", dur("delai_promis", "due", "ordered_at", Durations.Open.EMPTY));
+        MetricManifest m = durationMetric(List.of("delai_promis>=1"), List.of(), null, measures(
+            "n", new Measure.CountRows(), "late", filtered(new Measure.CountRows(), "retard>7"),
+            "c", new Measure.CountColumn("retard"), "mean", agg("avg", "retard", "days")),
+            false, Across.NONE, OverTime.NONE, Periods.NONE, both);
+        Validated v = MetricValidator.validate(m, ENTITY);
+        assertThat(v.e().pgTypes()).containsEntry("retard", "integer").containsEntry("delai_promis", "integer")
+            .containsEntry("due", "date");
+        assertThat(v.e().entity()).isEqualTo("AcmeOrder");
+        assertThat(ENTITY.pgTypes()).doesNotContainKey("retard");
+    }
+
+    @Test
+    void noDurationLeavesTheEntityAsItIs() {
+        assertThat(ENTITY.withDurations(Durations.NONE)).isSameAs(ENTITY);
+    }
+
+    @Test
+    void openEmptyNeedsNoMaterialize() {
+        MetricValidator.validate(withDurations(false, RETARD, ONE), ENTITY);
+        MetricValidator.validate(withDurations(true, durations("retard",
+            dur("retard", "due", "seen", Durations.Open.COVERAGE)), ONE), ENTITY);
+    }
+
+    private static Stream<Arguments> durationRefusals() {
+        Durations.Open empty = Durations.Open.EMPTY;
+        return Stream.of(
+            Arguments.of(durations("retard", dur("retard", "ghost", "seen", empty)),
+                "spec.durations.retard.from: AcmeOrder has no column 'ghost'"),
+            Arguments.of(durations("retard", dur("retard", "due", "ghost", empty)),
+                "spec.durations.retard.to: AcmeOrder has no column 'ghost'"),
+            Arguments.of(durations("retard", dur("retard", "due", "status", empty)),
+                "spec.durations.retard.to: status is a text column; a duration needs a date or a timestamp"),
+            Arguments.of(durations("retard", dur("retard", "amount", "due", empty)),
+                "spec.durations.retard.from: amount is a numeric column; a duration needs a date or a timestamp"),
+            Arguments.of(durations("retard", dur("retard", "due", "due", empty)),
+                "spec.durations.retard: from and to are the same column"),
+            Arguments.of(durations("status", dur("status", "due", "seen", empty)),
+                "spec.durations.status: status is already a column of AcmeOrder"),
+            Arguments.of(durations("n", dur("n", "due", "seen", empty)),
+                "spec.durations.n: 'n' is already an output name (spec.measures), names differ by more than case"),
+            Arguments.of(durations("retard", dur("retard", "due", "seen", Durations.Open.COVERAGE)),
+                "spec.durations.retard.open needs materialize: true: its open lines are cut at the sources' "
+                    + "coverage, known when a result is built"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("durationRefusals")
+    void durationColumnRefusals(Durations durations, String message) {
+        assertThatThrownBy(() -> MetricValidator.validate(withDurations(false, durations, ONE), ENTITY))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
+    }
+
+    @Test
+    void aDurationNamedLikeAnEntityColumnIsRefusedWhateverTheCase() {
+        // a name is lower-case, so only an entity column in another case reaches the comparison
+        EntityColumns upper = new EntityColumns("AcmeOrder", Set.of("desk"),
+            Map.of("due", "date", "seen", "date", "Retard", "integer"), Map.of(), Set.of(), null);
+        assertThatThrownBy(() -> MetricValidator.validate(withDurations(false, RETARD, ONE), upper))
+            .hasMessage("spec.durations.retard: retard is already a column of AcmeOrder");
+    }
+
+    /**
+     * The view the duration's subselect reads with {@code *} carries more than the canonical columns a metric reads: an
+     * Entity formula (#2300), a joined metric's column (#2288). A duration named like one would make that column
+     * ambiguous; refused as an entity column, whatever the case.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"retard", "Retard"})
+    void aDurationNamedLikeAFormulaOrAJoinedColumnOfTheViewIsRefused(String viewColumn) {
+        EntityColumns view = new EntityColumns("AcmeOrder", Set.of("desk"), Map.of("due", "date", "seen", "date"),
+            Map.of(), Set.of(), null, Set.of("due", "seen", viewColumn, "_conflicts"));
+        assertThatThrownBy(() -> MetricValidator.validate(withDurations(false, RETARD, ONE), view))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.durations.retard: retard is already a column of AcmeOrder");
+    }
+
+    @Test
+    void theViewsOtherColumnsAreNoColumnAMetricReads() {
+        EntityColumns view = new EntityColumns("AcmeOrder", Set.of("desk"), Map.of("due", "date", "seen", "date"),
+            Map.of(), Set.of(), null, Set.of("echu", "marge"));
+        assertThat(view.viewColumns()).containsExactlyInAnyOrder("due", "seen", "echu", "marge");
+        assertThatThrownBy(() -> MetricValidator.validate(withDurations(false,
+            durations("retard", dur("retard", "due", "marge", Durations.Open.EMPTY)), ONE), view))
+            .hasMessage("spec.durations.retard.to: AcmeOrder has no column 'marge'");
+    }
+
+    @Test
+    void aDurationCollidesWithAGeneratedColumnAtTheLaterEntry() {
+        // rang_population is a column the rang across entry makes
+        Durations d = durations("rang_population", dur("rang_population", "due", "seen", Durations.Open.EMPTY));
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        entries.put("rang", new Rank("revenue"));
+        refused(durationMetric(List.of(), List.of("segment"), null, ACROSS_MEASURES, false,
+                new Across(List.of(), entries), OverTime.NONE, Periods.NONE, d),
+            "spec.across.rang", "'rang_population' is already an output name (spec.durations.rang_population)");
+    }
+
+    private static Stream<Arguments> durationKeys() {
+        Durations d = RETARD;
+        LinkedHashMap<String, AcrossMeasure> entries = new LinkedHashMap<>();
+        entries.put("rang", new Rank("revenue"));
+        LinkedHashMap<String, Measure> ms = measures("revenue", agg("sum", "amount", "EUR"),
+            "n", new Measure.CountRows());
+        return Stream.of(
+            Arguments.of(durationMetric(List.of(), List.of("retard"), null, ms, false, Across.NONE, OverTime.NONE,
+                Periods.NONE, d), "spec.by[0]: retard is a duration, a number of days per row; a key reads a "
+                + "column of the entity"),
+            Arguments.of(durationMetric(List.of(), List.of(), new Grain("month", "retard"), ms, false, Across.NONE,
+                OverTime.NONE, Periods.NONE, d), "spec.by.month: retard is a duration, a number of days per row; "
+                + "a key reads a column of the entity"),
+            Arguments.of(durationMetric(List.of(), List.of("segment"), null, ms, false,
+                new Across(List.of("retard"), entries), OverTime.NONE, Periods.NONE, d),
+                "spec.across.within[0]: retard is a duration, a number of days per row; a key reads a column of "
+                    + "the entity"),
+            Arguments.of(durationMetric(List.of(), List.of("segment"), null, ms, true, Across.NONE, OverTime.NONE,
+                periods("retard", List.of("revenue")), d),
+                "spec.periods.trimestre.on: retard is a duration, a number of days per row; a periods entry reads "
+                    + "a column of the entity"),
+            Arguments.of(durationMetric(List.of(), List.of("segment"), null, ms, true, Across.NONE,
+                overTime("demande", "revenue", new Grain("week", "retard"), 12), Periods.NONE, d),
+                "spec.over_time.demande.period: retard is a duration, a number of days per row; an over_time "
+                    + "period reads a column of the entity"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("durationKeys")
+    void aDurationIsNoKey(MetricManifest m, String message) {
+        assertThatThrownBy(() -> MetricValidator.validate(m, ENTITY))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(message);
     }
 }

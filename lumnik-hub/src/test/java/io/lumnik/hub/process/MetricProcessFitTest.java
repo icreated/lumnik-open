@@ -11,6 +11,8 @@ import io.lumnik.hub.process.MetricProcessFit.Unfit;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
 import io.lumnik.hub.view.ViewFilter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -92,8 +94,16 @@ class MetricProcessFitTest {
         assertThat(fit).isInstanceOfSatisfying(Fits.class, f -> {
             assertThat(f.metric()).isEqualTo(VALID);
             assertThat(f.v().m().name()).isEqualTo(METRIC);
-            assertThat(f.when()).containsExactly(ViewFilter.parseProcessCondition("coverage_days < 15"));
+            assertThat(f.rule().conds()).containsExactly(ViewFilter.parseProcessCondition("coverage_days < 15"));
         });
+    }
+
+    /** A fit is a plain value: two of the same metric, condition and entries are equal, as a record's are. */
+    @Test
+    void two_fits_of_the_same_inputs_are_equal() {
+        Fits fit = (Fits) MetricProcessFit.fit(VALID, validated(COVERAGE), FITTING, EVERY_SCOPE);
+        Fits same = new Fits(fit.metric(), fit.v(), fit.rule(), fit.periodEntries());
+        assertThat(same).isEqualTo(fit).hasSameHashCodeAs(fit);
     }
 
     @Test
@@ -216,5 +226,199 @@ class MetricProcessFitTest {
         IllegalArgumentException refused = catchThrowableOfType(IllegalArgumentException.class,
             () -> ViewFilter.parseProcessCondition("coverage_days"));
         assertThat(when("coverage_days")).isEqualTo("spec.when: " + refused.getMessage());
+    }
+
+    // ── roll (#2304) ─────────────────────────────────────────────────────────────────────────────
+
+    private static final EntityColumns LIGNE = new EntityColumns("stock_level", Set.of("supply"),
+        Map.of("article", "text", "warehouse", "text", "status", "text", "on_hand", "numeric", "daily_out", "numeric",
+            "counted_on", "date"), Map.of(), Set.of(), "Europe/Paris");
+
+    /** Two periods entries beside a plain measure: a quarter and a month, each with a formula. */
+    private static final String PERIODIC = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: coverage_by_article
+        spec:
+          scope: supply
+          title: Couverture par article
+          source: { entity: stock_level }
+          materialize: true
+          by: [article]
+          measures:
+            stock_qty: { sum: on_hand, unit: u }
+          periods:
+            trimestre:
+              on: counted_on
+              period: quarter
+              compare: to_date
+              measures: [stock_qty]
+              formulas:
+                ecart: { formula: "stock_qty_current - stock_qty_previous", unit: u }
+            mois:
+              on: counted_on
+              period: month
+              compare: to_date
+              measures: [stock_qty]
+        """;
+
+    private static StoredProcess rolled(Roll roll, List<String> when, String message, List<String> fields) {
+        return new StoredProcess("low-coverage", "supply", null, when, "decision.low-coverage", message, fields, null,
+            true, METRIC, 0, roll);
+    }
+
+    private static Fit periodic(StoredProcess p) {
+        return MetricProcessFit.fit(VALID, () -> MetricValidator.validate(MetricManifestParser.INSTANCE.parse(PERIODIC),
+            LIGNE), p, EVERY_SCOPE);
+    }
+
+    private static String required(String column, String entry) {
+        return "spec.roll is required: the Process reads " + column + ", a column of the periods entry " + entry
+            + "; declare roll: rearm (a new period starts every subject outside) or roll: continue (the state crosses "
+            + "the period)";
+    }
+
+    @Test
+    void rollIsRequiredForAPeriodicCondition() {
+        assertThat(reason(periodic(rolled(null, List.of("trimestre_ecart < 0"), "{article}", List.of()))))
+            .isEqualTo(required("trimestre_ecart", "trimestre"));
+        assertThat(periodic(rolled(Roll.REARM, List.of("trimestre_ecart < 0"), "{article}", List.of())))
+            .isInstanceOf(Fits.class);
+        assertThat(periodic(rolled(Roll.CONTINUE, List.of("trimestre_ecart < 0"), "{article}", List.of())))
+            .isInstanceOf(Fits.class);
+    }
+
+    @Test
+    void rollIsRequiredForAPeriodicMessageOrField() {
+        List<String> plain = List.of("stock_qty < 15");
+        assertThat(reason(periodic(rolled(null, plain, "{article}: {mois_stock_qty_current}", List.of()))))
+            .isEqualTo(required("mois_stock_qty_current", "mois"));
+        assertThat(reason(periodic(rolled(null, plain, "{article}", List.of("trimestre_stock_qty_previous")))))
+            .isEqualTo(required("trimestre_stock_qty_previous", "trimestre"));
+    }
+
+    /** A bound, the days: still the entry's rule, so still a periodic read (Review Focus 4). */
+    @Test
+    void aBoundColumnIsAPeriodicRead() {
+        assertThat(reason(periodic(rolled(null, List.of("trimestre_days > 0"), "{article}", List.of()))))
+            .isEqualTo(required("trimestre_days", "trimestre"));
+        assertThat(reason(periodic(rolled(null, List.of("stock_qty < 15"), "{article}",
+            List.of("mois_current_start")))))
+            .isEqualTo(required("mois_current_start", "mois"));
+    }
+
+    @Test
+    void rollIsRefusedWithoutAPeriodicRead() {
+        String refused = "spec.roll: the Process reads no column of a periods entry; roll would do nothing";
+        assertThat(MetricProcessFit.ROLL_DOES_NOTHING).as("one sentence, the door's and the fit's").isEqualTo(refused);
+        assertThat(reason(periodic(rolled(Roll.REARM, List.of("stock_qty < 15"), "{article}", List.of()))))
+            .isEqualTo(refused);
+        assertThat(reason(MetricProcessFit.fit(VALID, validated(COVERAGE), rolled(Roll.CONTINUE,
+            List.of("coverage_days < 15"), "{article}", List.of()), EVERY_SCOPE))).isEqualTo(refused);
+        assertThat(periodic(rolled(null, List.of("stock_qty < 15"), "{article}", List.of()))).isInstanceOf(Fits.class);
+    }
+
+    /** An unknown column is still said first, whatever the roll. */
+    @Test
+    void anUnknownColumnIsReportedBeforeTheRoll() {
+        assertThat(reason(periodic(rolled(null, List.of("trimestre_nope < 1"), "{article}", List.of()))))
+            .isEqualTo("spec.when: trimestre_nope is not a column of coverage_by_article");
+    }
+
+    @Test
+    void periodEntriesAreTheEntriesRead() {
+        Fit fit = periodic(rolled(Roll.REARM, List.of("mois_stock_qty_current > 0", "trimestre_ecart < 0"),
+            "{article}: {mois_days} {trimestre_days}", List.of("trimestre_stock_qty_current")));
+        assertThat(fit).isInstanceOfSatisfying(Fits.class,
+            f -> assertThat(f.periodEntries()).containsExactly("mois", "trimestre"));
+        assertThat(MetricProcessFit.fit(VALID, validated(COVERAGE), FITTING, EVERY_SCOPE))
+            .isInstanceOfSatisfying(Fits.class, f -> assertThat(f.periodEntries()).isEmpty());
+    }
+
+    // ── #2301 PR 2: a table of bands ─────────────────────────────────────────────────────────────
+
+    private static BandTable.Band band(String name, String message, List<String> fields, String... when) {
+        return new BandTable.Band(name, List.of(when), message, fields);
+    }
+
+    private static final BandTable.Band CRITICAL = band("critique", "{article}: {coverage_days}", List.of("stock_qty"),
+        "coverage_days < 5");
+    private static final BandTable.Band LOW = band("bas", "{article} bas", List.of(), "coverage_days < 15",
+        "abc_class = A");
+    private static final BandTable.Band NONE = band("ok", "{article} remonte", List.of("daily_sales"));
+
+    private static StoredProcess table(Roll roll, BandTable.Band otherwise, BandTable.Band... bands) {
+        return new StoredProcess("low-coverage", "supply", null, null, "decision.low-coverage", null, List.of(), null,
+            true, METRIC, 0, roll, new BandTable(List.of(bands), otherwise, BandTable.Descent.DECIDE));
+    }
+
+    @Test
+    void aTableFitsTheMetric() {
+        StoredProcess p = table(null, NONE, CRITICAL, LOW);
+        assertThat(MetricProcessFit.fit(VALID, validated(COVERAGE), p, EVERY_SCOPE)).isInstanceOfSatisfying(Fits.class,
+            f -> {
+                assertThat(f.rule().table()).isEqualTo(p.table());
+                assertThat(f.rule().lines()).containsExactly(
+                    List.of(ViewFilter.parseProcessCondition("coverage_days < 5")),
+                    List.of(ViewFilter.parseProcessCondition("coverage_days < 15"),
+                        ViewFilter.parseProcessCondition("abc_class = A")));
+                assertThat(f.periodEntries()).isEmpty();
+            });
+    }
+
+    @Test
+    void aBandLineOnAMissingColumnIsRefusedUnderItsBand() {
+        assertThat(unfit(table(null, NONE, CRITICAL, band("bas", "{article}", List.of(), "nope < 1"))))
+            .isEqualTo("spec.bands[1].when: nope is not a column of coverage_by_article");
+        assertThat(unfit(table(null, NONE, CRITICAL, band("bas", "{article}", List.of(), "warehouse < 1"))))
+            .isEqualTo("spec.bands[1].when: an ordering on warehouse is refused: it is text (a key or a class) of "
+                + "coverage_by_article");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "coverage_days"})
+    void aBandLineThatDoesNotParseIsRefusedUnderItsBand(String line) {
+        IllegalArgumentException refused = catchThrowableOfType(IllegalArgumentException.class,
+            () -> ViewFilter.parseProcessCondition(line));
+        assertThat(unfit(table(null, NONE, band("critique", "{article}", List.of(), line))))
+            .isEqualTo("spec.bands[0].when: " + refused.getMessage());
+    }
+
+    @Test
+    void aBandMessageOrFieldOnAMissingColumnIsRefusedUnderItsBand() {
+        assertThat(unfit(table(null, NONE, CRITICAL, band("bas", "{nope}", List.of(), "coverage_days < 15"))))
+            .isEqualTo("spec.bands[1].message: {nope} is not a column of coverage_by_article");
+        assertThat(unfit(table(null, NONE, CRITICAL, band("bas", "{article}", List.of("nope"), "coverage_days < 15"))))
+            .isEqualTo("spec.bands[1].fields: nope is not a column of coverage_by_article");
+    }
+
+    @Test
+    void aDefaultMessagePlaceholderOnAMissingColumnIsRefused() {
+        assertThat(unfit(table(null, band("ok", "{nope} remonte", List.of()), CRITICAL, LOW)))
+            .isEqualTo("spec.default.message: {nope} is not a column of coverage_by_article");
+        assertThat(unfit(table(null, band("ok", "{article}", List.of("nope")), CRITICAL, LOW)))
+            .isEqualTo("spec.default.fields: nope is not a column of coverage_by_article");
+    }
+
+    /** A default with no words reads no column: it fits. */
+    @Test
+    void aDefaultWithoutAMessageFits() {
+        assertThat(MetricProcessFit.fit(VALID, validated(COVERAGE), table(null, band("ok", null, List.of()), CRITICAL),
+            EVERY_SCOPE)).isInstanceOf(Fits.class);
+    }
+
+    @Test
+    void aTableReadingAPeriodColumnInOneBandRequiresRoll() {
+        BandTable.Band plain = band("bas", "{article}", List.of(), "stock_qty < 15");
+        BandTable.Band periodic = band("recul", "{article}", List.of(), "trimestre_ecart < 0");
+        BandTable.Band none = band("ok", "{article}", List.of());
+        assertThat(reason(periodic(table(null, none, plain, periodic))))
+            .isEqualTo(required("trimestre_ecart", "trimestre"));
+        assertThat(periodic(table(Roll.REARM, none, plain, periodic))).isInstanceOfSatisfying(Fits.class,
+            f -> assertThat(f.periodEntries()).containsExactly("trimestre"));
+        // the default's words are read too, after every band's
+        assertThat(reason(periodic(table(null, band("ok", "{mois_days}", List.of()), plain))))
+            .isEqualTo(required("mois_days", "mois"));
     }
 }

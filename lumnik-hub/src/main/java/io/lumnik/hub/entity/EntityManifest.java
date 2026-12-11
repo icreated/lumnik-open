@@ -3,13 +3,19 @@ package io.lumnik.hub.entity;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.metric.MetricValidator;
+import io.lumnik.hub.metric.MetricExpr;
+import io.lumnik.hub.metric.MetricExprParser;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A v1 canonical entity fused from one or more sources.
@@ -22,11 +28,13 @@ import java.util.Optional;
  * @param zone       the business's time zone (#1881), where a date meets a time: a date is its midnight there, a time
  *                   falls on the day it has there. Null: UTC, as every entity applied before it.
  * @param points     the #1974 points: two canonical columns read as one WGS84 point, which the chat may measure.
+ * @param formulas   the #2300 formulas: columns computed from the others of the row, in declared order.
  */
 public record EntityManifest(String kind, String name, String label,
     List<String> match, List<Source> sources, List<String> scopes,
     String description, Map<String, ColumnMeta> columns, Resolution resolution,
-    List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins) {
+    List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins,
+    @JsonDeserialize(as = LinkedHashMap.class) Map<String, Formula> formulas) {
 
   /**
    * Null-safe collections (a manifest with no scopes is simply not discoverable; no columns = no extra grounding).
@@ -39,6 +47,16 @@ public record EntityManifest(String kind, String name, String label,
     joins = joins == null ? List.of() : joins;
     points = points == null ? List.of() : points;
     metricJoins = metricJoins == null ? List.of() : metricJoins;
+    formulas = formulas == null ? new LinkedHashMap<>() : formulas;
+  }
+
+  /** The pre-#2300 shape: no formulas. */
+  public EntityManifest(String kind, String name, String label,
+      List<String> match, List<Source> sources, List<String> scopes,
+      String description, Map<String, ColumnMeta> columns, Resolution resolution,
+      List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins) {
+    this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, zone, points, metricJoins,
+        null);
   }
 
   /** The pre-#2288 shape: no metric joins. */
@@ -55,6 +73,21 @@ public record EntityManifest(String kind, String name, String label,
       String description, Map<String, ColumnMeta> columns, Resolution resolution,
       List<Join> joins, String zone) {
     this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, zone, List.of());
+  }
+
+  /**
+   * A formula (#2300): a column computed from the others of the row, in the grammar of a metric's {@code formula}
+   * measure. A reference names a column of the Entity (a {@code MeasureRef} to the parser, which knows no other kind).
+   */
+  public record Formula(String formula, String unit) {
+    public MetricExpr expr() {
+      return MetricExprParser.parse(formula, true);
+    }
+
+    /** The columns it reads, in order of appearance, each once. */
+    public List<String> operands() {
+      return MetricValidator.measureRefs(expr());
+    }
   }
 
   /** A point (#1974): its name, then the canonical columns of its latitude and its longitude, in that order. */
@@ -133,9 +166,20 @@ public record EntityManifest(String kind, String name, String label,
       return METADATA.keySet().stream().map(suffix -> "_" + metric + "_" + suffix).toList();
     }
 
+    /** The hidden column carrying the generation's windows, present when the join maps a period's column (#2304). */
+    public static String windowsColumn(String metric) {
+      return "_" + metric + "_windows";
+    }
+
     /** The three that say which result a row read: its generation, definition version and {@code as_of}, in order. */
     public static List<String> resultColumns(String metric) {
       return metadataColumns(metric).subList(0, 3);
+    }
+
+    /** The measure {@code map} puts on a canonical column; null for a column it does not map. */
+    String measureOf(String column) {
+      return map.entrySet().stream().filter(e -> e.getValue().equals(column)).map(Map.Entry::getKey).findFirst()
+          .orElse(null);
     }
   }
 
@@ -241,19 +285,57 @@ public record EntityManifest(String kind, String name, String label,
     return new ArrayList<>(cols);
   }
 
-  /** The metric a canonical column is joined from (#2288); empty for a column the row holds itself. */
-  public Optional<String> metricOf(String column) {
-    return metricJoins.stream().filter(j -> j.map().containsValue(column)).map(MetricJoin::metric).findFirst();
+  /** What the formulas add, in declared order (#2300). */
+  public List<String> formulaColumns() {
+    return List.copyOf(formulas.keySet());
+  }
+
+  /** What the view computes beside the row's own columns: the metrics' values (#2288), then the formulas (#2300). */
+  public List<String> computedColumns() {
+    LinkedHashSet<String> cols = new LinkedHashSet<>(metricColumns());
+    cols.addAll(formulaColumns());
+    return new ArrayList<>(cols);
+  }
+
+  /** The formula that computes a column (#2300); empty for a column the row holds. */
+  public Optional<Formula> formulaOf(String column) {
+    return Optional.ofNullable(formulas.get(column));
   }
 
   /**
-   * What the compiled view shows: {@link #canonicalColumns()}, then the metrics' values (#2288). Asked by the readers
+   * {@code read}, in its order, then every column the formulas among them compute from, transitively, each once: what
+   * a reader must select so a formula it shows can be computed (#2300).
+   */
+  public Set<String> withFormulaOperands(Collection<String> read) {
+    LinkedHashSet<String> all = new LinkedHashSet<>(read);
+    ArrayDeque<String> pending = new ArrayDeque<>(all);
+    while (!pending.isEmpty()) {
+      Formula f = formulas.get(pending.poll());
+      if (f == null) continue;
+      for (String operand : f.operands())
+        if (all.add(operand)) pending.add(operand);
+    }
+    return all;
+  }
+
+  /** The metric join a canonical column comes from (#2288); empty for a column the row holds itself. */
+  public Optional<MetricJoin> metricJoinOf(String column) {
+    return metricJoins.stream().filter(j -> j.map().containsValue(column)).findFirst();
+  }
+
+  /** The metric a canonical column is joined from (#2288); empty for a column the row holds itself. */
+  public Optional<String> metricOf(String column) {
+    return metricJoinOf(column).map(MetricJoin::metric);
+  }
+
+  /**
+   * What the compiled view shows: {@link #canonicalColumns()}, then the metrics' values (#2288), then the formulas (#2300). Asked by the readers
    * that show a value as it stands (the Entity's read), and by those that write one and say which result they read (an
    * Export's run records it); a reader that indexes, cites or computes from a value asks {@link #canonicalColumns()}.
    */
   public List<String> viewColumns() {
     LinkedHashSet<String> cols = new LinkedHashSet<>(canonicalColumns());
-    cols.addAll(metricColumns());
+    cols.addAll(computedColumns());
     return new ArrayList<>(cols);
   }
 

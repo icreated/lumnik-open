@@ -25,10 +25,10 @@ import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * #2146: "data as of" dates the rows read — the newest landed run of the connectors that wrote the relations an answer
- * read, through every entity view between them — never the connectors a scope's tag happens to name. An Entity may
- * publish a table under a scope its writer does not carry (#2048), and another connector of that scope writes
- * something else.
+ * #2146: "data as of" dates the rows read — what the connectors that wrote the relations an answer read attest, through
+ * every entity view between them — never the connectors a scope's tag happens to name. An Entity may publish a table
+ * under a scope its writer does not carry (#2048), and another connector of that scope writes something else. #2343:
+ * over several writers, the oldest.
  */
 @QuarkusTest
 class ScopeFreshnessReadsIT {
@@ -38,6 +38,9 @@ class ScopeFreshnessReadsIT {
   private static final String EMPLOYEES = "t_fr2146emp";
   private static final String ORDERS_TABLE = "t_fr2146ord";
   private static final String MIXED = "t_Fr2146Mix";   // a JDBC target named Fr2146Mix: the hub keeps its case
+  private static final String NOBODY = "t_fr2343nobody";   // a table of data no connector registered
+  private static final String HUB_READ = "fr2343_hub_read";   // a view over a source and a hub table
+  private static final String ORPHAN = "v_fr2349orphan";    // an Entity view no Entity holds any more
 
   @Inject ScopeFreshness freshness;
   @Inject DynamicTableWriter writer;
@@ -64,6 +67,9 @@ class ScopeFreshnessReadsIT {
     sql("DELETE FROM connector.entity_manifest WHERE name IN ('fr2146dir', 'fr2146dir2')");
     sql("DROP VIEW IF EXISTS connector.\"v_fr2146dir2\"");
     sql("DROP VIEW IF EXISTS connector.\"v_fr2146dir\"");
+    sql("DROP VIEW IF EXISTS connector." + HUB_READ);
+    sql("DROP VIEW IF EXISTS connector." + ORPHAN);
+    sql("DROP TABLE IF EXISTS connector." + NOBODY);
     sql("DELETE FROM connector.dynamic_table WHERE table_name IN ('" + EMPLOYEES + "', '" + ORDERS_TABLE + "', '" + MIXED + "')");
     sql("DROP TABLE IF EXISTS connector.\"" + MIXED + "\"");
     sql("DROP TABLE IF EXISTS connector." + EMPLOYEES);
@@ -74,26 +80,27 @@ class ScopeFreshnessReadsIT {
 
   @Test
   void an_entity_view_is_dated_by_the_writer_of_its_table_not_by_its_scope() {
-    assertThat(freshness.lastLandedRun(1L, List.of("connector.v_fr2146dir")))
+    assertThat(freshness.asOf(1L, List.of("connector.v_fr2146dir")))
         .contains(Instant.parse("2026-08-01T10:00:00Z"));
   }
 
   @Test
   void an_entity_over_an_entity_view_reaches_the_table_beneath() {
-    assertThat(freshness.lastLandedRun(1L, List.of("connector.v_fr2146dir2")))
+    assertThat(freshness.asOf(1L, List.of("connector.v_fr2146dir2")))
         .contains(Instant.parse("2026-08-01T10:00:00Z"));
   }
 
   @Test
   void a_table_is_dated_by_its_own_writer() {
-    assertThat(freshness.lastLandedRun(1L, List.of("connector." + EMPLOYEES)))
+    assertThat(freshness.asOf(1L, List.of("connector." + EMPLOYEES)))
         .contains(Instant.parse("2026-08-01T10:00:00Z"));
   }
 
+  /** #2343: an answer is as recent as its oldest source — one stuck feed holds the date. */
   @Test
-  void several_relations_are_dated_by_their_newest_writer() {
-    assertThat(freshness.lastLandedRun(1L, List.of("connector.v_fr2146dir", "connector." + ORDERS_TABLE)))
-        .contains(Instant.parse("2026-08-08T10:00:00Z"));
+  void several_relations_are_dated_by_their_oldest_writer() {
+    assertThat(freshness.asOf(1L, List.of("connector.v_fr2146dir", "connector." + ORDERS_TABLE)))
+        .contains(Instant.parse("2026-08-01T10:00:00Z"));
   }
 
   /** A table the hub created in mixed case is read, and dated, under the name its card gives it. */
@@ -105,14 +112,42 @@ class ScopeFreshnessReadsIT {
     var reads = LeakGuard.declaredReads("SELECT code FROM connector.\"" + MIXED + "\"", card);
 
     assertThat(reads).containsExactly("connector." + MIXED);
-    assertThat(freshness.lastLandedRun(1L, reads)).contains(Instant.parse("2026-08-01T10:00:00Z"));
+    assertThat(freshness.asOf(1L, reads)).contains(Instant.parse("2026-08-01T10:00:00Z"));
+  }
+
+  /** #2343: a table of data no live connector writes has no date, so neither has what reads it with a dated one. */
+  @Test
+  void a_table_nobody_writes_leaves_no_date_beside_a_dated_one() {
+    sql("CREATE TABLE connector." + NOBODY + " (code text)");
+
+    assertThat(freshness.asOf(1L, List.of("connector." + EMPLOYEES, "connector." + NOBODY))).isEmpty();
+  }
+
+  /** A hub table beneath a view (an identity, a metric's points) is not a source: it holds no date back. */
+  @Test
+  void a_hub_table_beneath_a_view_is_no_source() {
+    sql("CREATE VIEW connector." + HUB_READ + " AS SELECT e.code FROM connector." + EMPLOYEES + " e "
+        + "WHERE NOT EXISTS (SELECT 1 FROM core.metric_generation g WHERE g.metric = e.code)");
+
+    assertThat(freshness.asOf(1L, List.of("connector." + HUB_READ))).contains(Instant.parse("2026-08-01T10:00:00Z"));
+  }
+
+  /**
+   * #2349: an Entity view whose Entity this tenant does not read may join a metric nobody can name: what it holds is
+   * not dated, as a table nothing attests.
+   */
+  @Test
+  void an_entity_view_no_entity_holds_leaves_no_date() {
+    sql("CREATE VIEW connector." + ORPHAN + " AS SELECT code FROM connector." + EMPLOYEES);
+
+    assertThat(freshness.asOf(1L, List.of("connector." + ORPHAN))).isEmpty();
   }
 
   @Test
   void another_tenants_runs_date_nothing_and_an_unknown_relation_dates_nothing() {
-    assertThat(freshness.lastLandedRun(2L, List.of("connector.v_fr2146dir"))).isEmpty();
-    assertThat(freshness.lastLandedRun(1L, List.of("connector.v_fr2146nowhere"))).isEmpty();
-    assertThat(freshness.lastLandedRun(1L, List.of())).isEmpty();
+    assertThat(freshness.asOf(2L, List.of("connector.v_fr2146dir"))).isEmpty();
+    assertThat(freshness.asOf(1L, List.of("connector.v_fr2146nowhere"))).isEmpty();
+    assertThat(freshness.asOf(1L, List.of())).isEmpty();
   }
 
   private void connector(UUID id, String name, String tag) {
@@ -121,9 +156,11 @@ class ScopeFreshnessReadsIT {
         + "'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
   }
 
-  private void run(UUID connector, String endedAt) {
-    sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at) "
-        + "VALUES (1, '" + connector + "', 'Completed', 'Incremental', 'test', '" + endedAt + "', '" + endedAt + "')");
+  /** A completed run that read a file written at {@code at}, ended a minute later. */
+  private void run(UUID connector, String at) {
+    sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at, "
+        + "source_coverage_at) VALUES (1, '" + connector + "', 'Completed', 'Incremental', 'test', '" + at + "', '" + at
+        + "'::timestamptz + interval '1 minute', '" + at + "')");
   }
 
   private void write(UUID connector, String table, Map<String, Object> row) {

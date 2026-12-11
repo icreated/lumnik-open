@@ -13,9 +13,10 @@ import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
-import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.rag.chunk.WorkflowChunkBuilder;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -40,8 +41,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.sql.Connection;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -68,6 +69,7 @@ public class WorkflowApplyResource {
     @Inject SchemaCardStore cards;
     @Inject ModuleManifestRegistry modules;
     @Inject Instance<ExtractionSink> sinks;
+    @Inject WorkflowChunks chunks;
     @Inject EntryWriters entryWriters;
     @Inject EntryEpochs entryEpochs;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -82,8 +84,10 @@ public class WorkflowApplyResource {
                               WorkflowDataTruth.Report dataTruth,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EntryInfo> entries) {}
+    /** {@code reason}: why the hub disabled it (#2316); absent when it did not. */
     public record WorkflowInfo(String name, String table, String column, String scope, boolean enabled,
-                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EntryInfo> entries) {}
+                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EntryInfo> entries,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String reason) {}
 
     /**
      * One {@code spec.entries} entry and where its epoch stands (#2232): {@code UNKNOWN} until its baseline is taken,
@@ -173,10 +177,6 @@ public class WorkflowApplyResource {
             return ApiErrors.badRequest(columnTaken(m, owner.get()));
         }
 
-        // #2288: a lifecycle over a metric's value would move with a generation no document of it can name
-        Optional<String> metricColumn = watchesAMetric(tenant, m);
-        if (metricColumn.isPresent()) return ApiErrors.badRequest(metricColumn.get());
-
         // store.upsert / truth.check throw a bare RuntimeException on anything beyond the
         // modeled "table missing" case (e.g. a DB outage) — caught here so the caller gets a
         // stable JSON error that quotes nothing of the failure (a driver message can name a
@@ -211,6 +211,19 @@ public class WorkflowApplyResource {
             // The manifest and its entries' epochs in one transaction (#2232): a consumer never reads the new manifest
             // beside an old watch, and a hub that stops between the two leaves neither.
             List<String> warnings = new ArrayList<>(Jdbc.transaction(adminDs, "WorkflowApplyResource.apply", c -> {
+                // #2288, #2300: a lifecycle over a metric's value would move with a generation no document of it can
+                // name. #2316: judged under the Entity's definition lock, so an Entity apply in flight is read as it
+                // commits, and one after waits for this commit and judges this Workflow
+                try {
+                    watchesAMetric(c, tenant, m).ifPresent(why -> {
+                        throw new WebApplicationException(ApiErrors.badRequest(why));
+                    });
+                } catch (UnreadableEntityException unreadable) {
+                    // the parser's words quote the text it choked on: structure only, as the Process door says it
+                    throw new WebApplicationException(ApiErrors.badRequest("spec.on.table '" + m.table() + "' is the view "
+                        + "of an Entity whose stored definition cannot be read — its owner applies it again first, the "
+                        + "hub's administrator for a shared Entity"));
+                }
                 ApplyScopeBoundary.refuseUnlessApplied(
                     store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
                 return entryEpochs.reconcile(c, tenant, g);
@@ -272,6 +285,42 @@ public class WorkflowApplyResource {
     }
 
     /**
+     * The first column the lifecycle reads (its status, key, order, due date) that its Entity joins from a metric or
+     * computes as a formula (#2300), read under the Entity's definition lock, shared, as an Entity's apply holds it
+     * exclusive while it judges the Workflows on its view (#2316). A stored definition that cannot be read throws
+     * {@link UnreadableEntityException}: each door fails closed, as #2304's Process doors do.
+     */
+    private static Optional<String> watchesAMetric(Connection c, long tenant, WorkflowManifest m) {
+        String entity = EntityViewCompiler.entityNameFromView(m.table());
+        if (entity == null) return Optional.empty();
+        EntityDefinitionLock.shared(c, entity);
+        // a bound caller that does not read the Entity is not told which metric it joins
+        return MetricJoiners.readableEntity(c, tenant, entity).flatMap(e -> WorkflowColumnFit.of(m, e)
+            .map(misfit -> misfit.sentence(m.table(), e.name(), ScopeGrants.allowsAll(e.scopes()))));
+    }
+
+    /**
+     * #2316: a Workflow is enabled only on columns its Entity's rows hold, as stored now: a 409 with the apply door's
+     * sentence, applying it again fits it. A disabled Workflow is not judged by an Entity's apply: its enable is. A
+     * stored manifest that no longer parses ({@code m} empty) is not judged; a stored Entity that cannot be read refuses.
+     */
+    private static void requireEnableable(Connection c, long tenant, String name, Optional<WorkflowManifest> m) {
+        if (m.isEmpty()) return;
+        Optional<String> why;
+        try {
+            why = watchesAMetric(c, tenant, m.get());
+        } catch (UnreadableEntityException unreadable) {
+            throw new WebApplicationException(ApiErrors.conflict("workflow " + name + " cannot be enabled: the stored "
+                + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator "
+                + "for a shared Entity"));
+        }
+        why.ifPresent(sentence -> {
+            throw new WebApplicationException(ApiErrors.conflict("workflow " + name
+                + " cannot be enabled until it is applied again: " + sentence));
+        });
+    }
+
+    /**
      * The refusal for a column that already carries a lifecycle — and how much of the owner it
      * may say.
      *
@@ -287,25 +336,6 @@ public class WorkflowApplyResource {
      * meet a 403 there instead. Naming "another scope" is the same disclosure the table
      * check above already makes at this very door.
      */
-    /** The first column the lifecycle reads (its status, key, order, due date) that its Entity joins from a metric. */
-    private Optional<String> watchesAMetric(long tenant, WorkflowManifest m) {
-        String entity = EntityViewCompiler.entityNameFromView(m.table());
-        if (entity == null) return Optional.empty();
-        return Jdbc.transaction(adminDs, "WorkflowApplyResource.watchesAMetric", c -> {
-            Optional<EntityManifest> read = MetricJoiners.storedEntity(c, tenant, entity);
-            if (read.isEmpty()) return Optional.<String>empty();
-            for (String column : Arrays.asList(m.column(), m.key(), m.order(), m.due() == null ? null : m.due().column())) {
-                Optional<String> metric = column == null ? Optional.empty() : read.get().metricOf(column);
-                // a bound caller that does not read the Entity is not told which metric it joins
-                if (metric.isPresent())
-                    return Optional.of("spec: '" + column + "' of " + m.table() + " is joined from "
-                        + (ScopeGrants.allowsAll(read.get().scopes()) ? "metric " + metric.get() : "a metric")
-                        + ": a workflow does not watch a metric's columns yet — its new generation would move no document");
-            }
-            return Optional.<String>empty();
-        });
-    }
-
     private static String columnTaken(WorkflowManifest m, WorkflowManifestStore.ColumnOwner owner) {
         String head = "column " + m.table() + "." + m.column() + " already has a declared lifecycle";
         if (!ScopeGrants.allows(owner.scope())) {
@@ -318,10 +348,19 @@ public class WorkflowApplyResource {
 
     private static final String UNIQUE_VIOLATION_SQLSTATE = "23505";
 
-    /** The stored manifest's graph; empty when it no longer parses (the registry says so when it skips one). */
-    private Optional<WorkflowGraph> graphOf(String yaml) {
+    /** The stored manifest; empty when it no longer parses (the registry says so when it skips one). */
+    private Optional<WorkflowManifest> manifestOf(String yaml) {
         try {
-            return Optional.of(WorkflowGraph.from(parser.parse(yaml)));
+            return Optional.of(parser.parse(yaml));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** Its graph; empty when it cannot be drawn. */
+    private static Optional<WorkflowGraph> graphOf(WorkflowManifest m) {
+        try {
+            return Optional.of(WorkflowGraph.from(m));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
@@ -352,7 +391,7 @@ public class WorkflowApplyResource {
         List<WorkflowInfo> out = store.listByTenant(tenant).stream()
             .filter(w -> ScopeGrants.allows(w.scope()))   // a bound user must not learn the rest exist
             .map(w -> new WorkflowInfo(w.name(), w.table(), w.column(), w.scope(), w.enabled(),
-                entries.getOrDefault(w.name(), List.of())))
+                entries.getOrDefault(w.name(), List.of()), w.disabledReason()))
             .toList();
         return Response.ok(out).build();
     }
@@ -380,7 +419,7 @@ public class WorkflowApplyResource {
      * not hold exists by trying to delete it.
      *
      * <p>Deliberately NOT {@code @Transactional} — same reason as {@link #apply}: {@link
-     * #clearIndex} calls the sink and must run with no ambient JTA transaction (review round
+     * WorkflowChunks#clear} calls the sink and must run with no ambient JTA transaction (review round
      * on #507; a deleted workflow's chunk was otherwise left servable, so the chat could keep
      * answering from a lifecycle that no longer exists).
      */
@@ -392,7 +431,7 @@ public class WorkflowApplyResource {
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
         boolean removed = store.delete(tenant, name);
-        clearIndex(tenant, name);
+        chunks.clear(tenant, name);
         // Same rationale as the apply's record: the store writes raw JDBC (#1232). Only the
         // removal that removed it is recorded (#1237).
         if (removed) {
@@ -407,7 +446,7 @@ public class WorkflowApplyResource {
      * {@code WorkflowDormancySweep} already filter on {@code enabled} — this door is the hand
      * that was missing to reach the switch (#507).
      *
-     * <p>Also the reversible half of {@link #clearIndex}: disabling clears the chunk the same
+     * <p>Also the reversible half of {@link WorkflowChunks#clear}: disabling clears the chunk the same
      * way delete does (review round on #507 — the promise that the hub stops treating this as
      * a live lifecycle must hold for what the chat can retrieve too), and enabling rebuilds it
      * from the stored manifest rather than leaving the corpus silently missing it until a future
@@ -425,8 +464,12 @@ public class WorkflowApplyResource {
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
         // a stored manifest that no longer parses can still be switched: only its entries and its index need the graph
-        Optional<WorkflowGraph> g = body.enabled() ? store.findYaml(tenant, name).flatMap(this::graphOf) : Optional.empty();
+        Optional<WorkflowManifest> stored =
+            body.enabled() ? store.findYaml(tenant, name).flatMap(this::manifestOf) : Optional.empty();
+        Optional<WorkflowGraph> g = stored.flatMap(WorkflowApplyResource::graphOf);
         Jdbc.transaction(adminDs, "WorkflowApplyResource.setEnabled", c -> {
+            // #2316: an Entity applied while it was off may have made a column it watches a figure computed elsewhere
+            if (body.enabled()) requireEnableable(c, tenant, name, stored);
             Optional<Boolean> was = store.setEnabled(c, tenant, name, body.enabled());
             // Disabling closes its entries with the switch (#2232): an evaluation holding the graph publishes nothing
             // after this commit. Enabling a disabled Workflow starts each entry's epoch again: what happened while it
@@ -441,24 +484,9 @@ public class WorkflowApplyResource {
         if (body.enabled()) {
             g.ifPresent(graph -> index(tenant, graph));
         } else {
-            clearIndex(tenant, name);
+            chunks.clear(tenant, name);
         }
         return Response.ok(new EnabledResult(name, body.enabled())).build();
-    }
-
-    /**
-     * Removes this workflow's chunk from every sink — the disable/delete half of {@link #index}.
-     * Same no-ambient-transaction requirement, and the same per-sink catch-and-warn so one
-     * sink's failure cannot block the others or the door's 200/204.
-     */
-    private void clearIndex(long tenant, String name) {
-        for (ExtractionSink sink : sinks) {
-            try {
-                sink.clear(tenant, "workflow:" + name);
-            } catch (Exception e) {
-                LOG.warnf("workflow chunk clear failed on sink %s: %s", sink.name(), e.getMessage());
-            }
-        }
     }
 
     /** 404 when this tenant has no such workflow ({@code scope} empty), 403 when the caller's scopes

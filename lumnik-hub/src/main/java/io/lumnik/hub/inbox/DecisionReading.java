@@ -9,8 +9,10 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.view.ViewFilter;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +36,22 @@ public final class DecisionReading {
     private static final Map<String, String> END = Map.of(
         ">", "<=", ">=", "<", "<", ">=", "<=", ">", "=", "not_equal", "~", "not_contains");
 
+    /** The key a periodic value's window is held under, in the evidence and in its reading (#2304). */
+    static final String WINDOW = "window";
+
+    /** The key an unfolded definition's parts are held under, in the evidence and in its reading (#2362). */
+    static final String PARTS = "parts";
+
     private DecisionReading() {}
+
+    /**
+     * #2362: a cited value without its {@code parts}, in place; whether it held them. They say its definition again, cut
+     * up for the app's « Pourquoi », a periodic formula's window last: the model and the explanation check read the
+     * definition alone, as before them.
+     */
+    static boolean withoutParts(JsonNode value) {
+        return value instanceof ObjectNode o && o.remove(PARTS) != null;
+    }
 
     /** A stored evidence's text read with this exact reader (#2223's check); null when null, blank or malformed. */
     static JsonNode tree(String json) {
@@ -45,6 +62,18 @@ public final class DecisionReading {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * Every value {@code evidence} cites, in its order: its {@code values}, then — a window an Entity joins (#2304) —
+     * those of its joined {@code metrics} and its {@code formulas}.
+     */
+    static List<JsonNode> citedValues(JsonNode evidence) {
+        List<JsonNode> cited = new ArrayList<>();
+        evidence.path("values").forEach(cited::add);
+        for (JsonNode metric : evidence.path("metrics")) metric.path("values").forEach(cited::add);
+        evidence.path("formulas").forEach(cited::add);
+        return cited;
     }
 
     /** The reading of a stored evidence's text, or null when there is none to give (spec §6's omissions). */
@@ -136,11 +165,17 @@ public final class DecisionReading {
         return read;
     }
 
-    /** A {@code values} entry's value, unit and definition, as the evidence wrote them (an absent one is null). */
+    /**
+     * A {@code values} entry's value, unit and definition, as the evidence wrote them (an absent one is null); and a
+     * periodic value's {@code window} (#2304) and an unfolded definition's {@code parts} (#2362), only when it has
+     * them: a reading of any other value is as before.
+     */
     private static void copy(JsonNode entry, ObjectNode into) {
         for (String field : new String[]{"value", "unit", "definition"}) {
             JsonNode node = entry.get(field);
             into.set(field, node == null ? NullNode.getInstance() : node.deepCopy());
         }
+        for (String field : new String[]{WINDOW, PARTS})
+            if (entry.has(field)) into.set(field, entry.get(field).deepCopy());
     }
 }

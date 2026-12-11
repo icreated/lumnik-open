@@ -46,7 +46,7 @@ type AskResult struct {
 	RowCount int
 	Columns  []string   // ordered column names (taken from the first row)
 	Rows     [][]string // each row aligned to Columns, values stringified
-	DataAsOf string     // ISO end of the scope's last completed run; "" when unknown
+	DataAsOf string     // ISO date of the data read: what its oldest source attests; "" when unknown
 	// OtherDoors names, as hub tokens ("lifecycle", "conflicts"), the doors that CAN answer when
 	// this one abstains; usually empty. Rendering a token is each surface's own job — see the
 	// hub's AskResult for why the wire carries tokens and not commands.

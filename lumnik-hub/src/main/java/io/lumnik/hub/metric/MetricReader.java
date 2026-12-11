@@ -1,8 +1,10 @@
 package io.lumnik.hub.metric;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.json.JsonNodes;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.view.ViewDataReader;
 import io.quarkus.agroal.DataSource;
@@ -151,7 +153,7 @@ public class MetricReader {
             if (plan.isPresent() && plan.get().version() != version) throw new VersionMoved();
             int width = cat.width();
             Optional<Availability> state = cat.materialised()
-                ? Optional.of(inSnapshot(c, tenant, name, version)) : Optional.empty();
+                ? Optional.of(inSnapshot(c, tenant, name, version, false)) : Optional.empty();
             betweenReads.run(c);
             Optional<MetricDistributions.Distributions> distributions = Optional.empty();
             String where = "";
@@ -239,17 +241,21 @@ public class MetricReader {
     /**
      * A materialised metric's state for {@code tenant} at {@code version} ({@code null}: unreadable), on the reader's
      * connection, in its snapshot: the current generation's dates, or {@link Availability#NO_GENERATION} when there is
-     * none at that version. Never inferred from an empty view.
+     * none at that version. Never inferred from an empty view. {@code withWindows} (#2319) also reads the generation's
+     * {@code windows}, which only the Ask's citation says: no other reader pays for the column. Generation rows are
+     * written once, so it is the very generation whose dates are read, in the same statement.
      */
-    public static Availability inSnapshot(Connection c, long tenant, String metric, Integer version) {
+    public static Availability inSnapshot(Connection c, long tenant, String metric, Integer version,
+                                          boolean withWindows) {
         if (version == null) return Availability.NO_GENERATION;
-        return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at, coverage_as_of "
-            + "FROM core.metric_generation "
+        return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at, coverage_as_of, "
+            + (withWindows ? "windows::text" : "NULL::text") + " FROM core.metric_generation "
             + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
                 ps.setInt(3, version);
-            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3)))
+            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3),
+                rs.getString(4)))
             .orElse(Availability.NO_GENERATION);
     }
 
@@ -270,19 +276,40 @@ public class MetricReader {
     /** The generation an Entity's view joins, one owner for every reader of it: current, its points keyed (V122). */
     private static final String JOINED = "tenant_id = ? AND metric = ? AND current AND joinable";
 
-    /** The generation an Entity joining a metric reads: its id, its definition version, its {@code as_of}, its build. */
-    public record JoinedGeneration(long id, int definitionVersion, Instant asOf, Instant computedAt) {}
+    /**
+     * The generation an Entity joining a metric reads: its id, its definition version, its {@code as_of}, its build,
+     * and its {@code periods} windows by entry ({@link PeriodWindow}; null when it has none).
+     */
+    public record JoinedGeneration(long id, int definitionVersion, Instant asOf, Instant computedAt, JsonNode windows) {}
+
+    /** A generation's stored windows ({@code jsonb} keeps no key order: the manifest's declares it); null for none. */
+    static JsonNode windows(String stored) {
+        return JsonNodes.readStored(stored, "a generation's windows are not JSON");
+    }
 
     /**
      * {@link #joinedInSnapshot}'s generation itself (#2302: what a close cites of a joined metric), on the reader's
      * connection, in its snapshot; empty when the view joins none.
      */
     public static Optional<JoinedGeneration> joinedGeneration(Connection c, long tenant, String metric) {
-        return Jdbc.queryOne(c, "MetricReader.joinedGeneration", "SELECT id, definition_version, as_of, computed_at "
-            + "FROM core.metric_generation WHERE " + JOINED, ps -> {
+        return Jdbc.queryOne(c, "MetricReader.joinedGeneration", "SELECT id, definition_version, as_of, computed_at, "
+            + "windows::text FROM core.metric_generation WHERE " + JOINED, ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
-            }, rs -> new JoinedGeneration(rs.getLong(1), rs.getInt(2), Jdbc.instant(rs, 3), Jdbc.instant(rs, 4)));
+            }, rs -> new JoinedGeneration(rs.getLong(1), rs.getInt(2), Jdbc.instant(rs, 3), Jdbc.instant(rs, 4),
+                windows(rs.getString(5))));
+    }
+
+    /**
+     * #2349: {@link #joinedGeneration}'s id and {@code as_of} only, what dates a reader of the Entity, on the reader's
+     * connection, in its snapshot; empty when the view joins none.
+     */
+    static Optional<MetricWatermark.Joined> joinedResult(Connection c, long tenant, String metric) {
+        return Jdbc.queryOne(c, "MetricReader.joinedResult", "SELECT id, as_of FROM core.metric_generation WHERE "
+            + JOINED, ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, metric);
+            }, rs -> new MetricWatermark.Joined(rs.getLong(1), Jdbc.instant(rs, 2)));
     }
 
     /** A current generation: its id and when it was computed (#2242). */

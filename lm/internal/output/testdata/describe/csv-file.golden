@@ -119,6 +119,8 @@ expects              optional  [NESTED, MEDIUM]
     IANA time zone of by (UTC by default)
   on                   optional  [LIST, MEDIUM]
     The days a file is expected, among mon..sun (every day by default)
+  message              optional  [STRING, MEDIUM]
+    The sentence a missed delivery says, with {by}, {zone}, {day}, {last_file} (English by default)
 target               optional  [NESTED, HIGH]
   Target persistence
   indexes              optional  [LIST, LOW]

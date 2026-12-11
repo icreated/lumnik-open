@@ -7,7 +7,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.format.ColumnFormatter;
@@ -18,6 +20,7 @@ import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
@@ -30,6 +33,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -89,6 +93,52 @@ class EntitySnapshotOnAMetricJoinIT {
             map: { echu: echu }
         """;
 
+    private static final String CROISSANCE = "esm_croissance";
+
+    private static final String SALES = """
+        kind: Entity
+        name: EsmVente
+        scopes: [credit]
+        match: [ligne]
+        zone: Europe/Paris
+        sources:
+          - table: t_esm_ventes
+            map: { ligne: ligne, client: client, date_piece: date_piece, montant: montant }
+        """;
+
+    private static final String CROISSANCE_YAML = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: esm_croissance
+        spec:
+          scope: credit
+          title: Croissance
+          source:
+            entity: EsmVente
+          materialize: true
+          by: [client]
+          measures:
+            ca: { sum: montant, unit: EUR }
+          periods:
+            trimestre: { on: date_piece, period: quarter, compare: to_date, measures: [ca] }
+        """;
+
+    /** The clients, joining the quarter to date of what each sold: its side, its days and its first day. */
+    private static final String CLIENTS = """
+        kind: Entity
+        name: EsmClient
+        scopes: [credit]
+        match: [client]
+        sources:
+          - table: t_esm_clients
+            map: { client: client }
+        joins:
+          - metric: esm_croissance
+            on: { client: client }
+            map: { trimestre_ca_current: ca_trim, trimestre_days: jours_trim, trimestre_current_start: debut_trim }
+        """;
+
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
     @Inject EntityViewCompiler entities;
@@ -96,6 +146,10 @@ class EntitySnapshotOnAMetricJoinIT {
     @Inject MetricRefreshStore refreshes;
     @Inject MetricMaterializer materializer;
     @Inject EntitySnapshotStreamer streamer;
+    @Inject EntityRegistry registry;
+    @Inject SchemaCardStore cards;
+
+    private EntityFormulaFixture formulas;
 
     @BeforeEach
     void seed() throws Exception {
@@ -117,6 +171,20 @@ class EntitySnapshotOnAMetricJoinIT {
 
     @AfterEach
     void clean() {
+        if (formulas != null) {
+            formulas.drop();
+            formulas = null;
+        }
+        execSql(adminDs, "DROP VIEW IF EXISTS connector.v_esmclient");
+        execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'esmclient'");
+        execSql(adminDs, "DELETE FROM core.event_outbox WHERE event_type = 'metric.published' AND entity_key = '"
+            + CROISSANCE + "'");
+        MetricBuilds.drop(adminDs, CROISSANCE);
+        execSql(adminDs, "DELETE FROM connector.connector WHERE name = 'esm_writer'");   // its runs and tables
+        execSql(adminDs, "DROP VIEW IF EXISTS connector.v_esmvente");
+        execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'esmvente'");
+        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_esm_ventes, connector.t_esm_clients");
+        execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name IN ('t_esm_ventes', 't_esm_clients')");
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_esmcommande");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'esmcommande'");
         execSql(adminDs, "DELETE FROM core.event_outbox WHERE event_type = 'metric.published' AND entity_key = '"
@@ -135,14 +203,19 @@ class EntitySnapshotOnAMetricJoinIT {
     private record Read(SnapshotStats stats, String csv) {}
 
     private Read snapshot(List<String> columns, List<ExportManifest.Filter> filter) {
-        EntityManifest entity = new EntityManifestParser().parse(ORDERS);
+        return snapshot(ORDERS, columns, filter);
+    }
+
+    private Read snapshot(String entityYaml, List<String> columns, List<ExportManifest.Filter> filter) {
+        EntityManifest entity = new EntityManifestParser().parse(entityYaml);
         SnapshotShape shape = new SnapshotShape(columns, columns,
             Collections.nCopies(columns.size(), ColumnFormatter.IDENTITY), filter);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         SnapshotStats stats = QuarkusTransaction.requiringNew().call(() -> {
             try (Connection c = readonlyDs.getConnection()) {
                 TenantRlsScope.applyTo(c, T);
-                return streamer.stream(c, entity, shape, List.of("commande"), ExportManifest.Format.DEFAULT, out);
+                return streamer.stream(c, entity, shape, List.of(columns.getFirst()),
+                    ExportManifest.Format.DEFAULT, out);
             }
         });
         return new Read(stats, out.toString(StandardCharsets.UTF_8));
@@ -217,5 +290,93 @@ class EntitySnapshotOnAMetricJoinIT {
         Read read = snapshot(List.of("commande", "echu"), List.of(new ExportManifest.Filter("commande", List.of("none"))));
         assertThat(read.stats().rowCount()).isZero();
         assertThat(read.stats().metricsRead()).isEmpty();
+    }
+
+    /** V-01 sold 100000, took 2000 back and was paid 85750: 87.5 %, from two metrics. */
+    private String commercialOnAFormula() throws Exception {
+        formulas = new EntityFormulaFixture(adminDs, entities, registry, metrics, cards);
+        formulas.seed(List.of(T));
+        String yaml = EntityFormulaFixture.commercial(EntityFormulaFixture.TAUX);
+        formulas.apply(yaml);
+        execSql(adminDs, "INSERT INTO connector.t_ef_commerciaux (tenant_id, matricule, commercial) VALUES (" + T
+            + ", 'M-1', 'V-01')");
+        execSql(adminDs, "INSERT INTO connector.t_ef_ventes (tenant_id, ligne, commercial, montant_ht) VALUES (" + T
+            + ", 'L-1', 'V-01', 100000), (" + T + ", 'L-2', 'V-01', -2000)");
+        execSql(adminDs, "INSERT INTO connector.t_ef_encaissements (tenant_id, piece, commercial, montant) VALUES (" + T
+            + ", 'P-1', 'V-01', 85750)");
+        MetricBuilds.publish(adminDs, refreshes, materializer, T, EntityFormulaFixture.SALES);
+        MetricBuilds.publish(adminDs, refreshes, materializer, T, EntityFormulaFixture.PAYMENTS);
+        return yaml;
+    }
+
+    @Test
+    void anExportOfAFormulaRecordsEveryMetricRead() throws Exception {
+        Read read = snapshot(commercialOnAFormula(), List.of("commercial", "taux_encaisse"), List.of());
+
+        assertThat(read.csv()).contains("\"V-01\",\"87.5\"");
+        assertThat(read.stats().metricsRead()).extracting(MetricRead::metric)
+            .containsExactlyInAnyOrder(EntityFormulaFixture.SALES, EntityFormulaFixture.PAYMENTS);
+    }
+
+    @Test
+    void anExportFilteringOnAFormulaReadsItsMetrics() throws Exception {
+        Read read = snapshot(commercialOnAFormula(), List.of("commercial"),
+            List.of(new ExportManifest.Filter("taux_encaisse", List.of("87.5"))));
+
+        assertThat(read.csv()).contains("\"V-01\"");
+        assertThat(read.stats().metricsRead()).extracting(MetricRead::metric)
+            .containsExactlyInAnyOrder(EntityFormulaFixture.SALES, EntityFormulaFixture.PAYMENTS);
+    }
+
+    /**
+     * #2304: the sales of C-1 (150 on 5 July, 100 on 5 October), attested up to 10 November, and the clients joining
+     * the quarter to date of them.
+     */
+    private void aWindow() throws Exception {
+        EntitySourceTableFixture.create(adminDs, T, "t_esm_ventes", "v_esmvente", "ligne", "client", "date_piece date",
+            "montant numeric");
+        EntitySourceTableFixture.create(adminDs, T, "t_esm_clients", "v_esmclient", "client");
+        RegisteredTables.register(adminDs, T, "t_esm_ventes");
+        RegisteredTables.register(adminDs, T, "t_esm_clients");
+        apply(SALES);
+        assertThat(metrics.apply(MetricManifestParser.INSTANCE.parse(CROISSANCE_YAML), CROISSANCE_YAML, null,
+            DeploymentTenancy.HUBADMIN_TENANT)).isInstanceOf(MetricApplyResult.Applied.class);
+        apply(CLIENTS);
+        execSql(adminDs, "INSERT INTO connector.t_esm_clients (tenant_id, client) VALUES (" + T + ", 'C-1')");
+        execSql(adminDs, "INSERT INTO connector.t_esm_ventes (tenant_id, ligne, client, date_piece, montant) VALUES ("
+            + T + ", 'L-1', 'C-1', '2026-07-05', 150), (" + T + ", 'L-2', 'C-1', '2026-10-05', 100)");
+        String writer = UUID.randomUUID().toString();
+        execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, "
+            + "sync_mode, skip_policy) VALUES ('" + writer + "', " + T + ", 'esm_writer', 'jdbc-generic', '{}'::jsonb, "
+            + "true, ARRAY['credit'], 'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        execSql(adminDs, "INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred, connector_id) VALUES (" + T + ", 'esm:" + writer + "', 'connector', 't_esm_ventes', "
+            + "'{}', '" + writer + "')");
+        execSql(adminDs, "INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, "
+            + "triggered_by, started_at, ended_at, source_coverage_at) VALUES (" + T + ", '" + writer + "', "
+            + "'Completed', 'Incremental', 'test', '2026-11-10T17:00:00Z', '2026-11-10T17:01:00Z', "
+            + "'2026-11-10T17:00:00Z')");
+        MetricBuilds.publish(adminDs, refreshes, materializer, T, CROISSANCE);
+    }
+
+    /** #2304: an Export over an Entity joining a window writes its columns, and records the metric it read. */
+    @Test
+    void anExportWritesAJoinedWindowAndRecordsItsMetric() throws Exception {
+        aWindow();
+        Read read = snapshot(CLIENTS, List.of("client", "ca_trim", "jours_trim", "debut_trim"), List.of());
+
+        assertThat(read.csv()).contains("\"C-1\",\"100\",\"40\",\"2026-10-01\"");
+        assertThat(read.stats().metricsRead()).extracting(MetricRead::metric).containsExactly(CROISSANCE);
+    }
+
+    @Test
+    void anExportFilteringOnAJoinedWindowReadsItsMetric() throws Exception {
+        aWindow();
+        Read read = snapshot(CLIENTS, List.of("client"), List.of(new ExportManifest.Filter("jours_trim", List.of("40"))));
+
+        assertThat(read.csv()).contains("\"C-1\"");
+        assertThat(read.stats().metricsRead()).extracting(MetricRead::metric).containsExactly(CROISSANCE);
+        Read none = snapshot(CLIENTS, List.of("client"), List.of(new ExportManifest.Filter("jours_trim", List.of("39"))));
+        assertThat(none.stats().rowCount()).isZero();
     }
 }

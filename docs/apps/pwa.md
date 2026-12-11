@@ -84,7 +84,8 @@ The screens below are the desk app on a phone, against the demo desk.
   a chip; tap it to remove it.
 - **Tap a row:** its record opens, ending with its conflicts and ambiguities — here, the city of P-1008: *Lyon*
   in the ERP, *Villeurbanne* in the CRM.
-- The data age is the time since the last run of the connectors that wrote the rows shown.
+- The data age is the time since what the oldest source of the rows shown attests: a file's time, or
+  when a database was last asked ([the rule](metrics.md#what-data-as-of-tells-you)).
 - **A view declared with a map** gets a **Liste · Carte** switch: one dot per row, tap a dot to open
   its record. See [On a map](views.md#on-a-map).
 
@@ -103,11 +104,26 @@ The screens below are the desk app on a phone, against the demo desk.
   result, since when, and what would end it ([The detail of one decision](processes.md#the-detail-of-one-decision)).
   **✓ Traiter** is there too.
 - **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
-  detail and marked as the model's. Shown on a decision of a process on a metric, when the hub has a
-  model ([what it may say](processes.md#the-models-explanation)).
+  detail and marked as the model's. Shown when the hub has a model and says the decision is explainable: a
+  decision of a process on a metric, a descent of a table of bands included ([what it may
+  say](processes.md#the-models-explanation)).
 
 ![A decision's detail: why, the result, the group, since when, what would end it](img/pwa-08-decision.png){ width="260" }
-![The same detail, then the model's sentence](img/pwa-10-decision-explained.png){ width="260" }
+
+The detail says why and what would end it (« Pourquoi », « Prendrait fin »); the model's sentence
+names the group and its values. A formula's definition lists each formula and measure it reads, then
+its `over:` rows. Within « Pourquoi », each of these is written once, under the first value that reads
+it. A later value shows its figure, and only what is new. The two sections of a decision on rows do
+the same:
+
+- « Métriques jointes »: each metric writes each part once. Two metrics may show the same part:
+  each computes it over its own rows. A value whose formula is already written above shows only the
+  metric's name for it, when the entity calls the column by another name.
+- « Chiffres composés »: a column two formulas read is written under the first. A formula over a
+  window always shows its whole definition, with its window.
+
+Any other value shows its whole definition, and so does every value of a decision recorded by an
+earlier version.
 
 ### Chat — ask your data (Pro)
 

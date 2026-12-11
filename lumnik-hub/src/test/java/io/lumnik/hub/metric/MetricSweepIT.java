@@ -310,23 +310,27 @@ class MetricSweepIT {
         assertThat(obligation(METRIC, 1L)).isEqualTo("sweep");
     }
 
-    /** A is Running with committed chunks; B, a no-change run, ends: the date moves; A ends: the build is owed. */
+    /**
+     * A is Running with committed chunks; B, a no-change run of a second writer, ends: nothing is owed, and the date
+     * stays the oldest stream's (A's writer, at T1, #2343); A ends: the build is owed.
+     */
     @Test
     void the_ab_interleaving() throws Exception {
         builtOverAMutatingRun();
         writer(OTHER_CONNECTOR);
         UUID a = run(CONNECTOR, "Running", null);
         mutates(a);
-        run(OTHER_CONNECTOR, "Completed", T2);
+        UUID b = run(OTHER_CONNECTOR, "Completed", T2);
 
         scheduler.sweep();
         assertThat(obligation(METRIC, 1L)).isNull();
-        assertThat(state()).isEqualTo(State.CURRENT + " " + T2);
+        assertThat(watermark(METRIC, 1L)).as("advanced over B").contains(b.toString());
+        assertThat(state()).isEqualTo(State.CURRENT + " " + T1);
 
         end(a, "Completed", T3);
         scheduler.sweep();
         assertThat(obligation(METRIC, 1L)).isEqualTo("sweep");
-        assertThat(state()).isEqualTo(State.REFRESHING + " " + T2);
+        assertThat(state()).isEqualTo(State.REFRESHING + " " + T1);
     }
 
     /** A generation from before the ledger never equals a live digest: one build, then the dates move alone. */
@@ -363,15 +367,18 @@ class MetricSweepIT {
         assertThat(obligation(METRIC, 1L)).isNull();
     }
 
-    /** The newest writer deleted, the live date falls behind the generation's: it keeps the later one, owes nothing. */
+    /**
+     * A second writer whose newest run attests older than the generation's date (#2343: the date is the oldest
+     * stream's): the live date falls behind the generation's; it keeps the later one, owes nothing.
+     */
     @Test
     void a_live_date_older_than_the_generations_moves_nothing() throws Exception {
         builtOverAMutatingRun();
-        writer(OTHER_CONNECTOR);
-        run(OTHER_CONNECTOR, "Completed", T2);
+        run(CONNECTOR, "Completed", T2);
         scheduler.sweep();
         assertThat(generation().asOf()).isEqualTo(T2);
-        sql("UPDATE connector.connector SET deleted_at = now() WHERE id = '" + OTHER_CONNECTOR + "'");
+        writer(OTHER_CONNECTOR);
+        run(OTHER_CONNECTOR, "Completed", T3, T1);
 
         assertThat(judge(live())).isEqualTo(MetricFreshness.Verdict.NOTHING);
         scheduler.sweep();
@@ -453,25 +460,35 @@ class MetricSweepIT {
         mutates(run(CONNECTOR, "Completed", Instant.now()));
     }
 
-    /** A connector of tenant 1, registered as a writer of the source table. */
+    /** A connector of tenant 1 that queries its source, registered as a writer of the source table. */
     private void writer(UUID connector) {
         sql("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, "
             + "skip_policy) VALUES ('" + connector + "', 1, 'c2156_sweep_" + connector.toString().substring(32)
-            + "', 'csv-file', '{}'::jsonb, true, ARRAY['desk'], 'Incremental', "
+            + "', 'jdbc-generic', '{}'::jsonb, true, ARRAY['desk'], 'Incremental', "
             + "'{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
         sql("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
             + "connector_id) VALUES (1, 'w2156s:" + connector + "', 'connector', '" + TABLE + "', '{}', '"
             + connector + "')");
     }
 
-    /** A run of {@code connector}; {@code endedAt} null for one still running. */
-    private UUID run(UUID connector, String status, Instant endedAt) {
+    /**
+     * A run of {@code connector} started at {@code at} and ended a minute later; a completed one attests its start, as
+     * a queried source does. {@code at} null for one still running, started now.
+     */
+    private UUID run(UUID connector, String status, Instant at) {
+        return run(connector, status, at, "Completed".equals(status) ? at : null);
+    }
+
+    /** {@link #run(UUID, String, Instant)}, attesting {@code attested} (null: nothing). */
+    private UUID run(UUID connector, String status, Instant at, Instant attested) {
         return Jdbc.queryOne(adminDs, "MetricSweepIT.run", "INSERT INTO connector.connector_run (tenant_id, "
-            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at) VALUES (1, ?, ?, 'Incremental', "
-            + "'test', now(), ?) RETURNING id", ps -> {
+            + "connector_id, status, sync_mode, triggered_by, started_at, ended_at, source_coverage_at) VALUES (1, ?, ?, "
+            + "'Incremental', 'test', coalesce(?, now()), ?, ?) RETURNING id", ps -> {
                 ps.setObject(1, connector);
                 ps.setString(2, status);
-                ps.setTimestamp(3, endedAt == null ? null : Timestamp.from(endedAt));
+                ps.setTimestamp(3, at == null ? null : Timestamp.from(at));
+                ps.setTimestamp(4, at == null ? null : Timestamp.from(at.plusSeconds(60)));
+                ps.setTimestamp(5, attested == null ? null : Timestamp.from(attested));
             }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
     }
 

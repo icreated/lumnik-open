@@ -760,7 +760,7 @@ final class MetricReads {
         for (Materialised m : materialised) {
             String view = candidates.get(m.index());
             states.put(view, MetricReader.inSnapshot(c, tenant, MetricCompiler.metricNameFromView(view),
-                version(m.comment(), compiled[m.index()])));
+                version(m.comment(), compiled[m.index()]), true));
         }
         return states;
     }

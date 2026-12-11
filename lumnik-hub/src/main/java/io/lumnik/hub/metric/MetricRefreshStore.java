@@ -282,7 +282,7 @@ public class MetricRefreshStore {
                 ps.setString(2, metric);
             }, rs -> new Pending(Jdbc.instant(rs, 1), rs.getString(2)))
             .map(p -> new Availability(decided.computing() ? Availability.State.COMPUTING : Availability.State.REFRESHING,
-                decided.asOf(), decided.computedAt(), p.since(), p.lastError(), decided.coverageAsOf()))
+                decided.asOf(), decided.computedAt(), p.since(), p.lastError(), decided.coverageAsOf(), decided.windows()))
             .orElse(decided);
     }
 

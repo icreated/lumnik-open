@@ -322,7 +322,7 @@ func AppsSource(c *client.Client) ManifestSource {
 // losing it.
 func WorkflowsSource(c *client.Client) ManifestSource {
 	return ManifestSource{
-		Title: "workflows", Kind: "Workflow", Columns: []string{"status column", "scope"},
+		Title: "workflows", Kind: "Workflow", Columns: []string{"status column", "scope", "reason"},
 		List: func() ([]ManifestRow, error) {
 			wfs, err := c.ListWorkflows()
 			if err != nil {
@@ -331,7 +331,8 @@ func WorkflowsSource(c *client.Client) ManifestSource {
 			rows := make([]ManifestRow, len(wfs))
 			for i, w := range wfs {
 				on := w.Enabled
-				rows[i] = ManifestRow{Name: w.Name, Cells: []string{w.Table + "." + w.Column, w.Scope}, Enabled: &on}
+				// #2316: why the hub disabled it, as :processes says it of a Process
+				rows[i] = ManifestRow{Name: w.Name, Cells: []string{w.Table + "." + w.Column, w.Scope, w.Reason}, Enabled: &on}
 			}
 			return rows, nil
 		},

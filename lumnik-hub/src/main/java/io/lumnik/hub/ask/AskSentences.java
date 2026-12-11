@@ -21,6 +21,20 @@ final class AskSentences {
     /** The "known: …" lists are cut here so a wide card cannot bloat a message. */
     private static final int MAX_SHOWN = 12;
 
+    /**
+     * #2300: the card's words after an Entity's formula, the model's reading of what {@link #composedSum} refuses:
+     * computed on each row, never added nor averaged over rows.
+     */
+    static final String ROW_FORMULA = " — computed on each row from the columns it names; never added or averaged over "
+        + "rows";
+
+    /**
+     * #2304: the card's words after a metric's periods entry formula, the model's reading of what
+     * {@link #periodFormulaSum} refuses: a metric's row is a group, the formula computed for it from its two windows.
+     */
+    static final String GROUP_FORMULA = " — computed for each group from its two windows; never added or averaged over "
+        + "groups";
+
     private AskSentences() {}
 
     private static boolean french(String lang) {
@@ -327,6 +341,58 @@ final class AskSentences {
                 + " » (par " + by + "), le même sur chacune de ses lignes ; l'additionner ou en faire la moyenne sur les "
                 + "lignes compte chaque groupe autant de fois qu'il a de lignes. Demandez-le par " + by + ", ou lisez la "
                 + "métrique « " + metric + " ».");
+    }
+
+    /**
+     * #2300: an Entity's formula, added or averaged over rows — whatever the rows are. {@code metrics}: the titles of the
+     * metrics it reads, offered as joinedSum offers its metric; none for a formula over the row alone, which reads none.
+     */
+    static String composedSum(String lang, String column, List<String> metrics) {
+        String read = readTheMetrics(lang, metrics);
+        return pick(lang,
+            "I won't run this: '" + column + "' is a figure its Entity computes on each row from the columns its formula "
+                + "names, such as a rate: it is read per row, never added or averaged over rows. Ask for it per row" + read
+                + ".",
+            "Je n'exécuterai pas cette requête : « " + column + " » est un chiffre que son entité calcule sur chaque ligne "
+                + "à partir des colonnes que nomme sa formule, comme un taux : il se lit ligne par ligne, jamais additionné "
+                + "ni moyenné sur les lignes. Demandez-le par ligne" + read + ".");
+    }
+
+    /**
+     * #2304: a periods entry's formula on its metric's own entry — a growth over its two windows — added or averaged
+     * over the groups. {@code metric}: the metric's title.
+     */
+    static String periodFormulaSum(String lang, String column, String metric) {
+        return pick(lang,
+            "I won't run this: '" + column + "' is a figure the metric '" + metric + "' computes for each group from its "
+                + "two windows, such as a growth: it is read per group, never added or averaged over groups. Ask for it "
+                + "per group.",
+            "Je n'exécuterai pas cette requête : « " + column + " » est un chiffre que la métrique « " + metric
+                + " » calcule pour chaque groupe à partir de ses deux fenêtres, comme une croissance : il se lit groupe "
+                + "par groupe, jamais additionné ni moyenné sur les groupes. Demandez-le par groupe.");
+    }
+
+    /**
+     * #2315: a query that computes again, from its operands, a figure its Entity declares as a formula: the chat reads
+     * the declared column.
+     */
+    static String declaredFormula(String lang, String column) {
+        return pick(lang,
+            "I won't run this: it works out again '" + column + "' from the columns its formula names. '" + column
+                + "' is a figure its Entity declares and computes on each row: read that column instead of building the "
+                + "figure from its parts.",
+            "Je n'exécuterai pas cette requête : elle recalcule « " + column + " » à partir des colonnes que nomme sa "
+                + "formule. « " + column + " » est un chiffre que son entité déclare et calcule sur chaque ligne : lisez "
+                + "cette colonne plutôt que de reconstruire le chiffre à partir de ses éléments.");
+    }
+
+    /** ", or read the metric 'a'", ", ou lisez les métriques « a », « b »": nothing when there is no metric to read. */
+    private static String readTheMetrics(String lang, List<String> titles) {
+        if (titles.isEmpty()) return "";
+        boolean one = titles.size() == 1;
+        return pick(lang, ", or read the " + (one ? "metric " : "metrics "),
+                ", ou lisez " + (one ? "la métrique " : "les métriques "))
+            + titles.stream().map(t -> pick(lang, "'" + t + "'", "« " + t + " »")).collect(Collectors.joining(", "));
     }
 
     /** #2204: a class's labels are the metric's own, declared in its across, never in an entity manifest. */

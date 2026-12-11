@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.Map;
@@ -19,6 +20,8 @@ public class LocalFileSource implements FileSource, SeekableSource {
     private final LocalRoot root;
     private final Path baseDir;
     private final PathMatcher matcher;
+    /** The one file an exact path names, {@code null} for a glob: read alone, never by listing its folder (#2358). */
+    private final Path exact;
 
     /** @throws io.lumnik.hub.connector.exceptions.ConfigValidationException when the folder lies outside {@code root} */
     public LocalFileSource(LocalRoot root, String pathGlob) {
@@ -29,11 +32,13 @@ public class LocalFileSource implements FileSource, SeekableSource {
             this.baseDir = full.getParent() != null ? full.getParent() : Paths.get(".");
             String fileName = full.getFileName().toString();
             this.matcher = p -> p.getFileName().toString().equals(fileName);
+            this.exact = baseDir.resolve(fileName);
         } else {
             this.baseDir = Paths.get(pathGlob.substring(0, globIdx)).normalize();
             String pattern = pathGlob.substring(globIdx);
             PathMatcher m = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
             this.matcher = p -> m.matches(p.getFileName());
+            this.exact = null;
         }
         root.confine(baseDir);
     }
@@ -41,7 +46,7 @@ public class LocalFileSource implements FileSource, SeekableSource {
     @Override
     public Stream<FileDescriptor> listSince(Instant cursor) {
         if (!Files.isDirectory(baseDir)) return Stream.empty();
-        try (Stream<Path> paths = Files.list(baseDir)) {
+        try (Stream<Path> paths = exact != null ? alone(exact) : Files.list(baseDir)) {
             return paths
                 .flatMap(p -> listed(p).stream())
                 .filter(d -> !d.lastModified().isBefore(cursor))   // >= cursor: inclusive boundary (callers dedup via FileProcessingCursor)
@@ -53,6 +58,19 @@ public class LocalFileSource implements FileSource, SeekableSource {
         }
     }
 
+    /**
+     * The exact path's file as a one-entry listing, none when it does not exist. Any other failure (a folder that cannot
+     * be entered) is the listing's own: a closed folder never reads as "no new file".
+     */
+    private static Stream<Path> alone(Path file) throws IOException {
+        try {
+            Files.readAttributes(file, BasicFileAttributes.class);
+        } catch (NoSuchFileException e) {
+            return Stream.empty();
+        }
+        return Stream.of(file);
+    }
+
     /** Only a direct child of {@code baseDir} can be listed — the same path string the listing builds. */
     @Override
     public Optional<FileDescriptor> stat(String path) {
@@ -62,9 +80,12 @@ public class LocalFileSource implements FileSource, SeekableSource {
         return child.toAbsolutePath().toString().equals(path) ? listed(child) : Optional.empty();
     }
 
-    /** The listing's filters, shared with {@link #stat}: a non-empty regular file matching the glob. */
+    /**
+     * The listing's filters, shared with {@link #stat}: a non-empty regular file matching the glob. The name is matched
+     * first: it costs no system call, and a folder's other entries are never stat'ed.
+     */
     private Optional<FileDescriptor> listed(Path p) {
-        if (!Files.isRegularFile(p) || !matcher.matches(p) || !root.holds(p)) return Optional.empty();
+        if (!matcher.matches(p) || !Files.isRegularFile(p) || !root.holds(p)) return Optional.empty();
         FileDescriptor d = toDescriptor(p);
         return d.size() > 0 ? Optional.of(d) : Optional.empty();
     }

@@ -24,7 +24,7 @@ Il y a 4 produits dans la classe A, représentant 36,36% des produits en tout. L
 Il y a 2 produits dans la classe B, représentant 18,18% des produits en tout. La classe B porte 10,68% de la valeur totale.
 
 Il y a 5 produits dans la classe C, représentant 45,45% des produits en tout. La classe C porte 2,77% de la valeur totale.
-  data as of: 2026-11-26T19:10:36.612389Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: groups in this class
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: share of the classified groups in this class (%)
@@ -331,7 +331,7 @@ P-1015  2026-08-10                                                              
   abc_class_share: %
   order_value = sum(amount), by code, by week of ordered_on, UTC
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) within week, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-11-26T19:10:45.379884Z (last completed run)
+  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
 ```
 
 - P-1000 is A in the week of 27 July: it is the only product that week. It is B in the week of
@@ -391,7 +391,7 @@ SO-2      980.5       2026-07-03T09:00:00.000+00:00  1
   due_amount: EUR
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
-  data as of: 2026-11-26T19:10:46.766563Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
 ```
 
 Add each order's share of the amount at the end of the file:
@@ -420,7 +420,7 @@ SO-2      980.5       2026-07-03T09:00:00.000+00:00  39.5283209030437412  2480.5
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
   weight = share(due_amount) over every group
-  data as of: 2026-11-26T19:10:46.766563Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
 ```
 
 Delete it before you go on:
@@ -466,7 +466,7 @@ P-1015                                        12878.24                13        
   weight = share(order_value) over every group
   position = rank(order_value) over every group, 1 = largest
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-11-26T19:10:45.379884Z (last completed run)
+  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
 ```
 
 - `abc_class` reads as the `pareto` that `preset: abc` stands for, with its bounds and labels.
@@ -487,7 +487,7 @@ Il y a 4 produits dans la classe A, représentant 36,36% des produits en tout. L
 Il y a 2 produits dans la classe B, représentant 18,18% des produits en tout. La classe B porte 10,68% de la valeur totale.
 
 Il y a 5 produits dans la classe C, représentant 45,45% des produits en tout. La classe C porte 2,77% de la valeur totale.
-  data as of: 2026-11-26T19:10:45.379884Z (last completed run)
+  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: groups in this class
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: share of the classified groups in this class (%)
@@ -516,7 +516,7 @@ A list of products is cited when each row shows the class beside the product:
 ```
 $ lm ask "Quels produits sont en A ?" --scope desk
 Il y a 4 produits en A. Les codes sont : P-1008, P-1006, P-1002 et P-1000.
-  data as of: 2026-11-26T19:10:45.379884Z (last completed run)
+  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
 
   CODE    ABC_CLASS
@@ -538,7 +538,7 @@ Three answers are not cited:
   ```
   $ lm ask "Donne seulement les codes des produits en A, sans leur classe." --scope desk
   Il y a 4 produits en classe A. Les codes sont : P-1008, P-1006, P-1002 et P-1000.
-    data as of: 2026-11-26T19:10:45.379884Z (last completed run)
+    data as of: 2026-12-10T09:29:51.034774Z (oldest source)
 
     CODE
     P-1008

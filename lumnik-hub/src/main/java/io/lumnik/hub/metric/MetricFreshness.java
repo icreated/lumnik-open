@@ -12,28 +12,39 @@ import java.util.Optional;
 
 /**
  * Whether a tenant's materialised metric owes a build (#2168): the one decision of the run hook, the sweep and the
- * recheck after a build (#2170). A run that changed none of the tables the metric reads only moves its current
- * generation's date forward; a run that changed one, whatever its ending (Failed, Cancelled and reaped included), owes
- * a build. Eventually true: a Running run's committed chunks are left out of the digest until it ends, and the decision
- * is taken again then.
+ * recheck after a build (#2170). A run that changed none of the tables the metric reads only advances its current
+ * generation: the runs it names, and its date when the sources now attest a newer one (#2343) — a run that saw nothing
+ * new attests nothing and moves no date. A run that changed one, whatever its ending (Failed, Cancelled and reaped
+ * included), owes a build. Eventually true: a Running run's committed chunks are left out of the digest until it ends,
+ * and the decision is taken again then. #2349: a metric an Entity read joins is read the same way — a new result of it
+ * owes a build, its result's date moving alone only advances the date. The sweep sees either at its next turn.
  */
 public final class MetricFreshness {
 
     private MetricFreshness() {}
 
-    /** {@link #judge}'s answer. {@code ADVANCED}: the current generation's date moved; no build is owed. */
+    /**
+     * {@link #judge}'s answer. {@code ADVANCED}: the current generation names the live runs, its date what the sources
+     * attest; no build is owed.
+     */
     public enum Verdict { NOTHING, OWED, ADVANCED }
 
     /**
-     * What the metric's tables say now: the newest landed run per table, and the ended runs that mutated them; the
-     * entity they were read for, whose coverage {@link #judge} walks for an {@code over_time} generation only.
+     * What the metric's tables say now: the newest landed run per table and the data's date, and the ended runs that
+     * mutated them; the entity they were read for, whose coverage {@link #judge} walks for an {@code over_time}
+     * generation only.
      */
     public record Live(Watermark watermark, Digest mutations, String entity) {}
 
-    /** {@link Live} for {@code entity}'s tables, in {@code c}'s snapshot; empty when the tenant reads no such entity. */
+    /**
+     * {@link Live} for what {@code entity} reads, in {@code c}'s snapshot; empty when the tenant reads no such entity.
+     * The one reading of both watermarks, for the judge here and for a build ({@code MetricMaterializer}).
+     */
     public static Optional<Live> live(Connection c, long tenant, String entity) {
-        return MetricWatermark.reads(c, tenant, entity).map(r -> new Live(MetricWatermark.read(c, tenant, r.tables()),
-            MetricMutations.read(c, tenant, r.tables()), entity));
+        return MetricWatermark.reads(c, tenant, entity).map(r -> {
+            Watermark watermark = MetricWatermark.read(c, tenant, r.tables(), r.joined());
+            return new Live(watermark, MetricMutations.read(c, tenant, r.tables(), watermark.joined()), entity);
+        });
     }
 
     /**

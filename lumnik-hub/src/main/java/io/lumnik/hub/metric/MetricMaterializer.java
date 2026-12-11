@@ -1,11 +1,15 @@
 package io.lumnik.hub.metric;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricCoverage.Coverage;
+import io.lumnik.hub.metric.MetricFreshness.Live;
+import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
@@ -23,8 +27,10 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -283,8 +289,8 @@ public class MetricMaterializer {
     }
 
     /**
-     * Step 1 once locked, in its snapshot: the obligation, the manifest, both watermarks ({@link MetricWatermark}, then
-     * {@link MetricMutations}), then the writes.
+     * Step 1 once locked, in its snapshot: the obligation, the manifest, both watermarks ({@link MetricFreshness#live}:
+     * {@link MetricWatermark}, then {@link MetricMutations}), then the writes.
      */
     private Build locked(Connection c, Due due, AtomicReference<Due> answers) throws Exception {
         // metric-build:<tenant>:<metric>, held to the commit
@@ -310,23 +316,43 @@ public class MetricMaterializer {
         EntityManifest entity = compiler.entityOf(c, due.tenant(), stored.get().entity());
         MetricValidator.Validated v = MetricValidator.validate(m, MetricViewCompiler.columnsOf(c, entity));
         hook(Stage.BUILD, c);
-        List<String> tables = MetricWatermark.reads(c, due.tenant(), stored.get().entity()).orElseThrow().tables();
-        Watermark watermark = MetricWatermark.read(c, due.tenant(), tables);
-        Digest mutations = MetricMutations.read(c, due.tenant(), tables);
+        Live live = MetricFreshness.live(c, due.tenant(), stored.get().entity()).orElseThrow();
         Coverage coverage = coverage(c, due, v, stored.get().entity());
         int version = stored.get().version();
-        long generation = write(c, answering, v, version, watermark, mutations, coverage, owed.get().run());
+        long generation = write(c, answering, v, version, live.watermark(), live.mutations(), coverage,
+            owed.get().run());
         return new Build.Built(generation, answering, version, stored.get().entity());
     }
 
     /**
-     * An {@code over_time} metric's coverage (#2248): its sources' as walked, never older than the current generation's
-     * when the participants are the same ({@link MetricCoverage#floor}); null for a metric without over_time. Set for
-     * this transaction only ({@link OverTimeSql#SETTING}, bound), where its compute view reads it; the published view
-     * never does.
+     * The grains whose completion owes a build: every {@code over_time} period, per {@code periods} entry the day
+     * ({@code to_date}) or the entry's period ({@code complete}), and per {@code open: coverage} duration (#2330) a
+     * measure or the {@code where} reads ({@link MetricCompiler#durationsRead}) the day of its {@code from}: an open
+     * line grows by a day each local midnight, never within one. A metric with one is cut at a coverage.
+     */
+    private static List<Grain> rebuildGrains(MetricValidator.Validated v) {
+        MetricManifest m = v.m();
+        List<Grain> grains = new ArrayList<>(m.overTime().entries().values().stream().map(OverTime.Entry::period).toList());
+        for (Periods.Entry e : m.periods().entries().values())
+            grains.add(switch (e.compare()) {
+                case TO_DATE -> new Grain("day", e.on());
+                case COMPLETE -> new Grain(e.period(), e.on());
+            });
+        for (String name : MetricCompiler.durationsRead(v, m.measures().keySet())) {
+            Durations.Duration d = m.durations().entries().get(name);
+            if (d.open() == Durations.Open.COVERAGE) grains.add(new Grain("day", d.from()));
+        }
+        return grains;
+    }
+
+    /**
+     * An {@code over_time} or {@code periods} metric's coverage (#2248, #2304): its sources' as walked, never older than
+     * the current generation's when the participants are the same ({@link MetricCoverage#floor}); null for a metric
+     * without over_time or periods. Set for this transaction only ({@link OverTimeSql#SETTING}, bound), where its
+     * compute view reads it; the published view never does.
      */
     private static Coverage coverage(Connection c, Due due, MetricValidator.Validated v, String entity) {
-        if (!v.m().overTime().declared()) return null;
+        if (rebuildGrains(v).isEmpty()) return null;   // nothing grows with the coverage: cut at none
         Coverage current = Jdbc.queryOne(c, "MetricMaterializer.build coverage", "SELECT coverage_as_of, "
             + "coverage_fingerprint FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current "
             + "AND coverage_fingerprint IS NOT NULL", ps -> {
@@ -348,7 +374,7 @@ public class MetricMaterializer {
     private long write(Connection c, Due due, MetricValidator.Validated v, int version, Watermark watermark,
                        Digest mutations, Coverage coverage, UUID triggeringRun) throws Exception {
         Instant rebuildAt = coverage == null ? null : MetricCoverage.rebuildAt(coverage.asOf(),
-            v.m().overTime().entries().values().stream().map(OverTime.Entry::period).toList(), ZoneId.of(v.e().zone()));
+            rebuildGrains(v), ZoneId.of(v.e().zone()));
         long generation = Jdbc.queryOne(c, "MetricMaterializer.build generation",
             "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, triggering_run_id, "
             + "watermark, mutations, as_of, computed_at, points, coverage_as_of, coverage_fingerprint, "
@@ -375,12 +401,29 @@ public class MetricMaterializer {
             ps.setLong(3, maxPoints + 1L);
         });
         if (points > maxPoints) throw new TooManyPoints(maxPoints);
-        Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ?, joinable = true WHERE id = ?",
-            ps -> {
+        ObjectNode windows = windows(c, v, coverage);
+        Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ?, joinable = true, "
+            + "windows = ?::jsonb WHERE id = ?", ps -> {
                 ps.setInt(1, points);
-                ps.setLong(2, generation);
+                ps.setString(2, windows == null ? null : windows.toString());
+                ps.setLong(3, generation);
             });
         return generation;
+    }
+
+    /**
+     * Each {@code periods} entry's window, by entry name in declared order, at the coverage the build set for this
+     * transaction ({@link #coverage}): from {@link PeriodsSql#bounds} alone, never from a point, so a result with no
+     * group has its windows. Null for a metric without {@code periods} or without a coverage.
+     */
+    private static ObjectNode windows(Connection c, MetricValidator.Validated v, Coverage coverage) {
+        if (v.m().periods().entries().isEmpty() || coverage == null || coverage.asOf() == null) return null;
+        ObjectNode windows = JsonNodeFactory.instance.objectNode();
+        v.m().periods().entries().forEach((name, e) -> windows.set(name, Jdbc.queryOne(c, "MetricMaterializer.build window",
+            PeriodsSql.bounds(e, v.e().zone()), ps -> {}, rs -> new PeriodWindow(rs.getObject(2, LocalDate.class),
+                rs.getObject(3, LocalDate.class), rs.getObject(4, LocalDate.class), rs.getObject(5, LocalDate.class),
+                rs.getInt(6), Jdbc.instant(rs, 1)).json()).orElseThrow()));
+        return windows;
     }
 
     /**

@@ -154,7 +154,7 @@ func explanationHub(t *testing.T, status int, answer string, asked *[]string) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"m","entityKey":"k",` +
-			`"evidence":{"condition":["x > 4500"],"margin":{"distance_inside":590.00}}}`))
+			`"explainable":true,"evidence":{"condition":["x > 4500"],"margin":{"distance_inside":590.00}}}`))
 	}))
 	t.Cleanup(srv.Close)
 	setupCfg(t, srv.URL)
@@ -205,6 +205,47 @@ func TestInboxGetCmd_explainJSON(t *testing.T) {
 	assert.Contains(t, got, "id")
 }
 
+// #2327: the hub's `explainable` is the one rule. False asks no model: lm says so below the detail, and -o json keeps the
+// refusal it always gave. True, or absent (a hub older than the flag), asks the door, whose own answer stands.
+func TestInboxGetCmd_explainAsksOnlyWhatTheHubSaysIsExplainable(t *testing.T) {
+	cases := []struct {
+		name, flag string
+		asks       bool
+	}{{"false", `"explainable":false,`, false}, {"true", `"explainable":true,`, true},
+		{"absent (an old hub)", "", true}}
+	for _, c := range cases {
+		var asked []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/explanation") {
+				asked = append(asked, r.URL.RequestURI())
+				_, _ = w.Write([]byte(`{"refused":"condition"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"m",` + c.flag +
+				`"evidence":{"condition":["x > 4500"]}}`))
+		}))
+		setupCfg(t, srv.URL)
+		out, _, code := runCmd(t, "inbox", "get", "16", "--explain")
+		assert.Equal(t, 0, code, c.name)
+		assert.Contains(t, out, "MESSAGE    m\n", c.name)
+		js := runRoot(t, "-o", "json", "inbox", "get", "16", "--explain")
+		var got map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(js), &got), c.name)
+		if c.asks {
+			assert.NotContains(t, out, "not asked", c.name)
+			assert.Contains(t, out, "refused", c.name)
+			assert.JSONEq(t, `{"refused":"condition"}`, string(got["explanation"]), c.name)
+			assert.Len(t, asked, 2, c.name)
+		} else {
+			assert.Contains(t, out,
+				"EXPLAINED  not asked (not a decision its evidence can explain): the detail above stands alone\n", c.name)
+			assert.JSONEq(t, `{"refused":"evidence"}`, string(got["explanation"]), "the refusal -o json always gave: "+c.name)
+			assert.Empty(t, asked, c.name)
+		}
+		srv.Close()
+	}
+}
+
 func TestInboxGetCmd_langIsRefusedBeforeAnyCall(t *testing.T) {
 	for _, lang := range []string{"", " fr", "fr ", "FR", "de"} {
 		var asked []string
@@ -247,7 +288,7 @@ func TestInboxGetCmd_explainJSONKeepsTheHubsBody(t *testing.T) {
 			_, _ = w.Write([]byte(`{"text":"R&D < 4500","lang":"en"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"Pièces R&D < seuil"}`))
+		_, _ = w.Write([]byte(`{"id":16,"occurredAt":"2026-11-28T23:26:09Z","process":"p","message":"Pièces R&D < seuil","explainable":true}`))
 	}))
 	t.Cleanup(srv.Close)
 	setupCfg(t, srv.URL)

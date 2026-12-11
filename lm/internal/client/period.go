@@ -29,11 +29,13 @@ type PeriodTierRequest struct {
 	Process string `json:"process"`
 }
 
-// PeriodCloseRequest is what closing a period sends: the tiers in priority order, the default, the close it corrects.
+// PeriodCloseRequest is what closing a period sends: the tiers in priority order and the default, or the band-table
+// Process whose bands are the tiers (#2301), and the close it corrects.
 type PeriodCloseRequest struct {
 	Name     string              `json:"name"`
-	Tiers    []PeriodTierRequest `json:"tiers"`
-	Default  string              `json:"default"`
+	Tiers    []PeriodTierRequest `json:"tiers,omitempty"`
+	Default  string              `json:"default,omitempty"`
+	Process  string              `json:"process,omitempty"`
 	Replaces *string             `json:"replaces,omitempty"`
 }
 

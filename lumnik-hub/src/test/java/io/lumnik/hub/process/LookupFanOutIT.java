@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static io.restassured.RestAssured.given;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,6 +48,7 @@ class LookupFanOutIT {
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject LookupFanOut fanOut;
+    @Inject ProcessConsumer consumer;
     @Inject MatchIndexes matchIndexes;
     @Inject ManagedIndex indexes;
 
@@ -170,10 +172,7 @@ class LookupFanOutIT {
     }
 
     private void awaitSwept() {
-        long max = scalar("SELECT COALESCE(MAX(id), 0) FROM core.event_outbox");
-        await().atMost(25, SECONDS).untilAsserted(() ->
-            assertThat(scalar("SELECT COALESCE(MAX(last_event_id), 0) FROM core.event_consumer WHERE consumer_name = 'process'"))
-                .isGreaterThanOrEqualTo(max));
+        sweptByHand(adminDs, "process", consumer::tick);
     }
 
     private List<String> decidedKeys(int tenant) {

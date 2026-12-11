@@ -3,12 +3,14 @@ package io.lumnik.hub.ask;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.NoSchemaException;
 import io.lumnik.extraction.spi.ask.SchemaCard;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,11 +22,17 @@ import java.util.Optional;
 @ApplicationScoped
 public class SchemaCardStore {
 
-    private static final ObjectMapper M = new ObjectMapper().addMixIn(SchemaCard.Table.class, StoredTable.class);
+    /**
+     * Reading ignores a property it does not know (#2315): a later hub's new field on a card must not make this one's
+     * reads fail. (It cannot help a hub older than this one, whose mapper is fixed.)
+     */
+    private static final ObjectMapper M = new ObjectMapper().addMixIn(SchemaCard.Table.class, StoredTable.class)
+        .addMixIn(SchemaCard.Composed.class, StoredComposed.class)
+        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     /**
-     * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161), {@code across} (#2187)
-     * and {@code joined} (#2288) are written only when they say something, so a
+     * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161), {@code across} (#2187),
+     * {@code joined} (#2288) and {@code composed} (#2300) are written only when they say something, so a
      * table that is not a metric is stored as it was before them, and Jackson reads it back with the defaults. On this
      * mapper, not the SPI, which carries no dependency.
      */
@@ -34,6 +42,12 @@ public class SchemaCardStore {
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Distribution> distributions();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> across();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Joined> joined();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Composed> composed();
+    }
+
+    /** {@code formula} (#2315) is written only when a manifest gave one: a metric's periods and older cards say nothing. */
+    private interface StoredComposed {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String formula();
     }
 
     @Inject
@@ -132,6 +146,21 @@ public class SchemaCardStore {
     }
 
     /**
+     * Every card, in every tenant, with a {@code composed} entry on an Entity's view that carries no {@code formula}
+     * (#2315): a card stored before the formula was kept on it. A metric's own entries (its periods) have none by design
+     * and are not asked: the table's kind is its name's prefix. Addresses only, as {@link #cardsListingAnyOrIn}.
+     */
+    public List<Held> cardsWithoutAFormula() {
+        String sql = "SELECT c.tenant_id, c.scope FROM connector.schema_card c "
+                   + "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.card -> 'tables') tb, "
+                   + "                  jsonb_array_elements(COALESCE(tb -> 'composed', '[]'::jsonb)) cp "
+                   + "              WHERE starts_with(tb ->> 'name', ?) AND cp -> 'formula' IS NULL) "
+                   + "ORDER BY c.tenant_id, c.scope";
+        return Jdbc.query(adminDs, "SchemaCardStore.cardsWithoutAFormula", sql,
+            ps -> ps.setString(1, EntityViewCompiler.VIEW_PREFIX), rs -> new Held(rs.getLong(1), rs.getString(2)));
+    }
+
+    /**
      * Deserialize OUTSIDE {@link Jdbc#queryOne}, on purpose: that helper catches {@code Exception} and
      * rethrows a plain {@code RuntimeException}, so a typed refusal raised inside its row mapper would
      * be wrapped away and reach the door as an anonymous 500 — the very outcome this exists to avoid.
@@ -141,7 +170,7 @@ public class SchemaCardStore {
      * name. {@code SchemaCard} refuses such a name at construction, which is where Jackson lands, and
      * the refusal becomes the same typed exception the chat door already renders as a 409.
      */
-    private static SchemaCard readCard(String scope, String json) {
+    static SchemaCard readCard(String scope, String json) {
         try {
             return M.readValue(json, SchemaCard.class);
         } catch (JacksonException e) {

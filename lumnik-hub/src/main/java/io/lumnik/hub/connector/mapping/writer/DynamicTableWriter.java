@@ -12,6 +12,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.EntityViewCompiler.Rebuilt;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.sql.TableLock;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -224,7 +225,7 @@ public class DynamicTableWriter {
 
   /** The lock a table's first write holds; a connector delete takes it too before dropping the table. */
   static void firstWriteLock(Connection c, String schema, String table) throws SQLException {
-    advisory(c, "pg_advisory_xact_lock", schema, table);
+    TableLock.exclusive(c, schema, table);
   }
 
   /**
@@ -234,18 +235,11 @@ public class DynamicTableWriter {
    * Pair it with {@link #releaseWriteLock} in a {@code finally}: a pooled connection keeps it otherwise.
    */
   static void writeLock(Connection c, String schema, String table) throws SQLException {
-    advisory(c, "pg_advisory_lock_shared", schema, table);
+    TableLock.shared(c, schema, table);
   }
 
   static void releaseWriteLock(Connection c, String schema, String table) throws SQLException {
-    advisory(c, "pg_advisory_unlock_shared", schema, table);
-  }
-
-  private static void advisory(Connection c, String function, String schema, String table) throws SQLException {
-    try (PreparedStatement ps = c.prepareStatement("SELECT " + function + "(hashtextextended(?, 0))")) {
-      ps.setString(1, schema + "." + table);
-      ps.execute();
-    }
+    TableLock.releaseShared(c, schema, table);
   }
 
   /**

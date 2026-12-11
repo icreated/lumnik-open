@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.tuple;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.State;
 import io.lumnik.hub.process.RowWatchStore.Phase;
 import io.lumnik.hub.process.RowWatchStore.Watch;
@@ -18,6 +19,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +42,8 @@ class RowWatchStoreIT {
     private static final String NAME = "v121-row-watch-it";
     private static final RowSubject O2 = RowSubject.ofMatch(List.of("O-2"));
     private static final RowSubject O3 = RowSubject.ofMatch(List.of("O-3"));
+    private static final Optional<Kept> INSIDE = Optional.of(new Kept(State.INSIDE, null));
+    private static final Kept UNKNOWN = new Kept(State.UNKNOWN, null);
 
     @Inject AgroalDataSource defaultDs;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -80,17 +85,17 @@ class RowWatchStoreIT {
         return as(tenant, c -> RowWatchStore.reset(c, tenant, process, "fp", "applied"));
     }
 
-    private Optional<State> hold(long tenant, UUID process, RowSubject s) {
-        Optional<State> held = as(tenant, c -> RowWatchStore.hold(c, tenant, process, s));
+    private Optional<Kept> hold(long tenant, UUID process, RowSubject s) {
+        Optional<Kept> held = as(tenant, c -> RowWatchStore.hold(c, tenant, process, s));
         return held;
     }
 
-    private void keep(long tenant, UUID process, RowSubject s, Optional<State> next) {
+    private void keep(long tenant, UUID process, RowSubject s, Optional<Kept> next) {
         as(tenant, c -> { RowWatchStore.keep(c, tenant, process, s, next); return null; });
     }
 
-    private boolean baselineWrite(long tenant, UUID process, RowSubject s, State state) {
-        Integer written = as(tenant, c -> RowWatchStore.baseline(c, tenant, process, Map.of(s, state)));
+    private boolean baselineWrite(long tenant, UUID process, RowSubject s, Kept kept) {
+        Integer written = as(tenant, c -> RowWatchStore.baseline(c, tenant, process, Map.of(s, kept)));
         return written == 1;
     }
 
@@ -105,31 +110,63 @@ class RowWatchStoreIT {
         return parked;
     }
 
-    private Map<String, State> subjects(long asTenant, long named, UUID process) {
+    private Map<String, Kept> subjects(long asTenant, long named, UUID process) {
         return as(asTenant, c -> RowWatchStore.subjects(c, named, process));
     }
 
     @Test
     void a_reset_starts_a_baseline_with_a_new_token_and_forgets_what_was_kept() {
         UUID first = reset(1, p1);
-        keep(1, p1, O2, Optional.of(State.INSIDE));
+        keep(1, p1, O2, INSIDE);
         as(1, c -> { RowWatchStore.park(c, 1, p1, O3, 41); return null; });
 
         UUID second = reset(1, p1);
 
         assertThat(second).isNotEqualTo(first);
         assertThat(watch(1, 1, p1))
-            .contains(new Watch(Phase.BASELINING, "fp", "applied", second));
+            .contains(new Watch(Phase.BASELINING, "fp", "applied", second, List.of(), null, null));
         assertThat(subjects(1, 1, p1)).isEmpty();
         assertThat(parked(1, 1, p1)).isEmpty();
+    }
+
+    /**
+     * #2304: a deciding run carries the event that started it — a replay forgets nothing, a rearm what a reset forgets;
+     * a replay owed meanwhile keeps the first event that asked; a reset is silent again and keeps the anchors.
+     */
+    @Test
+    void a_deciding_run_carries_its_event_and_a_reset_is_silent_again() {
+        reset(1, p1);
+        keep(1, p1, O2, INSIDE);
+        as(1, c -> { RowWatchStore.replay(c, 1, p1, "fp", "the window changed", 51); return null; });
+        assertThat(watch(1, 1, p1)).get().extracting(Watch::phase, Watch::cause, Watch::runEvent, Watch::replayEvent)
+            .containsExactly(Phase.BASELINING, "the window changed", 51L, null);
+        assertThat(subjects(1, 1, p1)).as("a replay forgets nothing").containsOnlyKeys(O2.digest());
+
+        as(1, c -> {
+            RowWatchStore.oweReplay(c, 1, p1, 52);
+            RowWatchStore.oweReplay(c, 1, p1, 53);
+            return null;
+        });
+        assertThat(watch(1, 1, p1).orElseThrow().replayEvent()).as("the first event that asked").isEqualTo(52L);
+
+        as(1, c -> { RowWatchStore.rearm(c, 1, p1, "fp", "a new period", 54); return null; });
+        assertThat(watch(1, 1, p1)).get().extracting(Watch::cause, Watch::runEvent, Watch::replayEvent)
+            .containsExactly("a new period", 54L, null);
+        assertThat(subjects(1, 1, p1)).as("a rearm forgets the subjects").isEmpty();
+
+        List<RowAnchor> anchors = List.of(new RowAnchor("m", "e", LocalDate.parse("2026-10-01")));
+        as(1, c -> { RowWatchStore.anchor(c, 1, p1, anchors); return null; });
+        reset(1, p1);
+        assertThat(watch(1, 1, p1)).get().extracting(Watch::runEvent, Watch::replayEvent, Watch::anchors)
+            .containsExactly(null, null, anchors);
     }
 
     @Test
     void a_subject_held_reads_what_was_kept() {
         reset(1, p1);
         assertThat(hold(1, p1, O2)).isEmpty();
-        keep(1, p1, O2, Optional.of(State.INSIDE));
-        assertThat(hold(1, p1, O2)).contains(State.INSIDE);
+        keep(1, p1, O2, INSIDE);
+        assertThat(hold(1, p1, O2)).isEqualTo(INSIDE);
         assertThat(scalar(adminDs, "SELECT count(*) FROM core.process_row_subject WHERE process_id = '" + p1
             + "' AND subject = '" + O2.json() + "'::jsonb")).as("the subject, whole").isEqualTo(1);
         keep(1, p1, O2, Optional.empty());
@@ -139,10 +176,32 @@ class RowWatchStoreIT {
     @Test
     void a_baseline_writes_only_what_is_absent() {
         reset(1, p1);
-        keep(1, p1, O2, Optional.of(State.INSIDE));
-        assertThat(baselineWrite(1, p1, O2, State.UNKNOWN)).isFalse();
-        assertThat(baselineWrite(1, p1, O3, State.UNKNOWN)).isTrue();
-        assertThat(subjects(1, 1, p1)).isEqualTo(Map.of(O2.digest(), State.INSIDE, O3.digest(), State.UNKNOWN));
+        keep(1, p1, O2, INSIDE);
+        assertThat(baselineWrite(1, p1, O2, UNKNOWN)).isFalse();
+        assertThat(baselineWrite(1, p1, O3, UNKNOWN)).isTrue();
+        assertThat(subjects(1, 1, p1)).isEqualTo(Map.of(O2.digest(), INSIDE.get(), O3.digest(), UNKNOWN));
+    }
+
+    /**
+     * #2301 V130: a subject inside a band table keeps the band it is in — kept, held, and written by a baseline. The
+     * database refuses a band on a subject that is not inside.
+     */
+    @Test
+    void keepsTheBandOfAnInsideSubject() {
+        reset(1, p1);
+        Kept palier2 = new Kept(State.INSIDE, "palier-2");
+        keep(1, p1, O2, Optional.of(palier2));
+        assertThat(hold(1, p1, O2)).contains(palier2);
+
+        Kept palier1 = new Kept(State.INSIDE, "palier-1");
+        assertThat(baselineWrite(1, p1, O3, palier1)).isTrue();
+        assertThat(subjects(1, 1, p1)).isEqualTo(Map.of(O2.digest(), palier2, O3.digest(), palier1));
+
+        assertThatThrownBy(() -> execSql(adminDs, "UPDATE core.process_row_subject SET state = 'UNKNOWN' WHERE "
+                + "process_id = '" + p1 + "' AND subject_digest = '" + O2.digest() + "'"))
+            .as("a band is kept inside only")
+            .hasRootCauseInstanceOf(SQLException.class)
+            .rootCause().satisfies(e -> assertThat(((SQLException) e).getSQLState()).isEqualTo("23514"));
     }
 
     @Test
@@ -150,7 +209,8 @@ class RowWatchStoreIT {
         UUID token = reset(1, p1);
         Optional<RowWatchStore.Shared> shared = as(1, c -> RowWatchStore.shareByName(c, 1, NAME));
         long revision = scalar(adminDs, "SELECT revision FROM core.process_manifest WHERE id = '" + p1 + "'");
-        assertThat(shared).contains(new RowWatchStore.Shared(p1, new Watch(Phase.BASELINING, "fp", "applied", token), revision));
+        assertThat(shared).contains(new RowWatchStore.Shared(p1, new Watch(Phase.BASELINING, "fp", "applied", token, List.of(), null,
+            null), revision));
         Optional<RowWatchStore.Shared> other = as(1, c -> RowWatchStore.shareByName(c, 1, "no-such-process"));
         assertThat(other).isEmpty();
     }
@@ -188,16 +248,37 @@ class RowWatchStoreIT {
         assertThat(parked(1, 1, p1)).extracting(RowWatchStore.Parked::eventId).containsExactly(42L);
     }
 
+    /**
+     * #2323: one call takes at most {@code limit} subjects, whatever the statistics say. The statistics are taken with
+     * one parked subject on a compacted table, and more are written after: the plan the one-row estimate gives must not
+     * read the page's subquery again for each row, each read skipping what the last took (#2304's claim did).
+     */
+    @Test
+    void unpark_takes_no_more_than_its_limit_on_the_statistics_of_one_row() {
+        reset(1, p1);
+        execSql(adminDs, "DELETE FROM core.process_row_parked");
+        execSql(adminDs, "VACUUM FULL core.process_row_parked");
+        as(1, c -> { RowWatchStore.park(c, 1, p1, RowSubject.ofMatch(List.of("P-0")), 1); return null; });
+        execSql(adminDs, "ANALYZE core.process_row_parked");
+        as(1, c -> {
+            for (int i = 1; i <= 30; i++) RowWatchStore.park(c, 1, p1, RowSubject.ofMatch(List.of("P-" + i)), 1 + i);
+            return null;
+        });
+
+        List<RowWatchStore.Parked> taken = as(1, c -> RowWatchStore.unpark(c, 1, p1, 5));
+        assertThat(taken).hasSize(5);
+    }
+
     @Test
     void another_tenant_sees_nothing_and_writes_nothing() {
         reset(1, p1);
-        keep(1, p1, O2, Optional.of(State.INSIDE));
+        keep(1, p1, O2, INSIDE);
         as(1, c -> { RowWatchStore.park(c, 1, p1, O3, 41); return null; });
         // naming tenant 1 from tenant 2's transaction: the policy, not the predicate, hides the rows
         assertThat(watch(2, 1, p1)).isEmpty();
         assertThat(subjects(2, 1, p1)).isEmpty();
         assertThat(parked(2, 1, p1)).isEmpty();
-        assertThatThrownBy(() -> as(2, c -> { RowWatchStore.keep(c, 1, p1, O3, Optional.of(State.INSIDE)); return null; }))
+        assertThatThrownBy(() -> as(2, c -> { RowWatchStore.keep(c, 1, p1, O3, INSIDE); return null; }))
             .as("the policy's WITH CHECK")
             .isInstanceOf(RuntimeException.class);
         assertThat(watch(2, 2, p2)).as("tenant 2 has no watch of its own yet").isEqualTo(Optional.empty());
@@ -206,7 +287,7 @@ class RowWatchStoreIT {
     @Test
     void everything_goes_with_its_process() {
         reset(1, p1);
-        keep(1, p1, O2, Optional.of(State.INSIDE));
+        keep(1, p1, O2, INSIDE);
         as(1, c -> { RowWatchStore.park(c, 1, p1, O3, 41); return null; });
         execSql(adminDs, "DELETE FROM core.process_manifest WHERE id = '" + p1 + "'");
         for (String t : List.of("process_row_watch", "process_row_subject", "process_row_parked"))

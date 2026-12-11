@@ -41,6 +41,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -122,15 +123,14 @@ class MetricCitationIT {
         given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
             .contentType("application/yaml").body(ENTITY_YAML).post("/api/entities/apply").then().statusCode(200);
         apply(METRIC, "sum", TENANT);
-        // the writer of the entity's table, with a landed run: what dates the answer
+        // the writer of the entity's two tables, with a landed run: what dates the answer (#2343: a table nobody writes
+        // would leave it no date)
         sql("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
             + "VALUES ('" + CONNECTOR + "', 1, 'cite2150', 'csv-file', '{}'::jsonb, true, ARRAY['cite2150'], "
             + "'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
-        sql("UPDATE connector.dynamic_table SET connector_id = '" + CONNECTOR + "' WHERE tenant_id = 1 AND table_name = '"
-            + TABLE + "'");
-        sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, "
-            + "ended_at) VALUES (1, '" + CONNECTOR + "', 'Completed', 'Incremental', 'test', '2026-11-20T08:00:00Z', "
-            + "'2026-11-20T08:00:00Z')");
+        sql("UPDATE connector.dynamic_table SET connector_id = '" + CONNECTOR + "' WHERE tenant_id = 1 "
+            + "AND table_name IN ('" + TABLE + "', '" + SECOND + "')");
+        landed("2026-11-20T08:00:00Z");
         saveCard(metricSchemas.resolve(TENANT, SCOPE));
     }
 
@@ -593,7 +593,7 @@ class MetricCitationIT {
             assertThat(o.disputed()).isTrue();
             assertThat(o.measures()).containsExactly("total");
         });
-        assertThat(new AskResult("a", run, read.rows(), 1).withMetrics(citations.of(TENANT, read.metrics())).otherDoors())
+        assertThat(new AskResult("a", run, read.rows(), 1).withMetrics(citations.of(TENANT, read.metrics(), Map.of())).otherDoors())
             .containsOnlyOnce(AskResult.DOOR_CONFLICTS);
     }
 
@@ -718,12 +718,12 @@ class MetricCitationIT {
 
         assertThat(r.rowCount()).as(r.answer()).isEqualTo(1);
         assertThat(r.metrics()).isEmpty();
-        assertThat(citations.of(TENANT, List.of(new MetricObservation(VIEW, Set.of("total"), null, true)))).isEmpty();
-        assertThat(citations.of(OTHER, List.of(new MetricObservation(VIEW, Set.of("total"), 1, false))))
+        assertThat(citations.of(TENANT, List.of(new MetricObservation(VIEW, Set.of("total"), null, true)), Map.of())).isEmpty();
+        assertThat(citations.of(OTHER, List.of(new MetricObservation(VIEW, Set.of("total"), 1, false)), Map.of()))
             .as("nor to its new owner: version 1 is the old owner's words").isEmpty();
-        assertThat(citations.of(TENANT, List.of(new MetricObservation(VIEW, Set.of(), 1, true))))
+        assertThat(citations.of(TENANT, List.of(new MetricObservation(VIEW, Set.of(), 1, true)), Map.of()))
             .as("a disputed view that witnessed nothing: its name is another owner's").isEmpty();
-        assertThat(citations.of(TENANT, List.of(MetricObservation.unknown(VIEW))))
+        assertThat(citations.of(TENANT, List.of(MetricObservation.unknown(VIEW)), Map.of()))
             .as("a probe that could not tell: its name is another owner's").isEmpty();
     }
 
@@ -1222,9 +1222,7 @@ class MetricCitationIT {
         built();
         AskResult today = ask("SELECT segment, total FROM " + MAT_VIEW, "Retail is open.");
         request();
-        sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, "
-            + "ended_at) VALUES (1, '" + CONNECTOR + "', 'Completed', 'Incremental', 'test', '2026-11-22T08:00:00Z', "
-            + "'2026-11-22T08:00:00Z')");
+        landed("2026-11-22T08:00:00Z");
 
         AskResult refreshing = ask("SELECT segment, total FROM " + MAT_VIEW, "Retail is open.");
 
@@ -1233,6 +1231,24 @@ class MetricCitationIT {
         assertThat(refreshing.answer()).isEqualTo("Retail is open.");
         assertThat(refreshing.metrics()).isNotEmpty().isEqualTo(today.metrics());
         assertThat(refreshing.dataAsOf()).isEqualTo("2026-11-20T08:00:00Z");
+    }
+
+    /**
+     * #2343: an answer over a generation and the live rows of its entity is as recent as its oldest source: the
+     * generation's date, older than a run landed since on the entity's table.
+     */
+    @Test
+    void an_answer_over_a_generation_and_live_rows_is_dated_by_the_older() {
+        applyMaterialised();
+        built();
+        landed("2026-11-22T08:00:00Z");
+        saveCard(both());
+
+        AskResult r = ask("SELECT o.status, m.total FROM " + MAT_VIEW + " m JOIN " + ENTITY_VIEW
+            + " o ON o.segment = m.segment ORDER BY o.order_no", "Open, 30.");
+
+        assertThat(r.abstained()).as(r.answer()).isFalse();
+        assertThat(r.dataAsOf()).as("the generation's date, not the run landed since").isEqualTo("2026-11-20T08:00:00Z");
     }
 
     /** The probe reads the published view as it reads a live one: version, measures, dispute. */
@@ -1533,6 +1549,13 @@ class MetricCitationIT {
         List<SchemaCard.Table> tables = new ArrayList<>(entitySchemas.resolve(TENANT, SCOPE));
         tables.addAll(metricSchemas.resolve(TENANT, SCOPE));
         return tables;
+    }
+
+    /** A completed run of the entity's writer, started and ended at {@code at}, that read a file written then. */
+    private void landed(String at) {
+        sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, "
+            + "ended_at, source_coverage_at) VALUES (1, '" + CONNECTOR + "', 'Completed', 'Incremental', 'test', '" + at
+            + "', '" + at + "', '" + at + "')");
     }
 
     private void saveCard(List<SchemaCard.Table> tables) {

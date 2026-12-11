@@ -260,7 +260,7 @@ when the model abstained before writing any):
 }
 ```
 
-`dataAsOf` is the end of the last completed run of the connectors that wrote the tables the query read; `null` when there is none, and on refusals.
+`dataAsOf` is how recent the data the query read is: what the oldest source of its tables attests (the newest file a run read, or a run's start for a database), never when a run ended ([the rule](../apps/metrics.md#what-data-as-of-tells-you)). `null` when a source attests nothing yet, and on refusals.
 
 `otherDoors` names the doors that *can* answer when this one abstains, as tokens; `[]` otherwise:
 

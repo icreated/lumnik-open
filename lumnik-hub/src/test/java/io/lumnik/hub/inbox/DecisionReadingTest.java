@@ -142,6 +142,52 @@ class DecisionReadingTest {
         assertThat(cited.get(1).get("unit").isNull()).isTrue();
     }
 
+    /**
+     * #2304: a periodic value's window is read with it — on a condition, a column operand and a cited value alike — as
+     * the evidence wrote it; a value without one reads as before, with no {@code window} key.
+     */
+    @Test
+    void theWindowIsRead() {
+        String window = "{\"entry\":\"trimestre\",\"current_start\":\"2026-10-01\",\"current_end\":\"2026-11-10\","
+            + "\"previous_start\":\"2026-07-01\",\"previous_end\":\"2026-08-10\",\"days\":40,"
+            + "\"coverage_as_of\":\"2026-11-10T17:00:00Z\"}";
+        ObjectNode r = DecisionReading.of("""
+            {"condition":["trimestre_ca_current < {trimestre_ca_previous}", "ca > 0"],
+             "values":[{"column":"trimestre_ca_current","value":41200.00,"unit":"EUR","definition":"d1","window":%1$s},
+                       {"column":"trimestre_ca_previous","value":52900.00,"unit":"EUR","definition":"d2","window":%1$s},
+                       {"column":"ca","value":93400.00,"unit":"EUR","definition":"sum(ca)"},
+                       {"column":"trimestre_days","value":40,"unit":null,"definition":"d3","window":%1$s}]}"""
+            .formatted(window));
+        JsonNode condition = r.get("conditions").get(0);
+        assertThat(condition.get("window").toString()).isEqualTo(window);
+        assertThat(condition.get("operand").get("window").toString()).isEqualTo(window);
+        assertThat(r.get("conditions").get(1).has("window")).as("a value without one").isFalse();
+        assertThat(r.get("cited").get(0).get("window").toString()).isEqualTo(window);
+        assertThat(r.get("cited").get(0).get("value").toString()).isEqualTo("40");
+    }
+
+    /**
+     * #2362: an unfolded definition's parts are read with it — on a condition, a column operand and a cited value
+     * alike — as the evidence wrote them; a value without them reads as before, with no {@code parts} key.
+     */
+    @Test
+    void thePartsAreRead() {
+        ObjectNode r = DecisionReading.of("""
+            {"condition":["rate > {floor}", "n > 0"],
+             "values":[{"column":"rate","value":0.5,"unit":"%","definition":"formula(late / n); late = count(rows); \
+            n = count(rows)","parts":["formula(late / n)","late = count(rows)","n = count(rows)"]},
+                       {"column":"floor","value":0.1,"unit":"%","definition":"formula(n * 0)","parts":["formula(n * 0)"]},
+                       {"column":"n","value":4,"unit":null,"definition":"count(rows)"},
+                       {"column":"double","value":1,"unit":"%","definition":"formula(rate * 2)",
+                        "parts":["formula(rate * 2)"]}]}""");
+        JsonNode condition = r.get("conditions").get(0);
+        assertThat(condition.get("parts").toString())
+            .isEqualTo("[\"formula(late / n)\",\"late = count(rows)\",\"n = count(rows)\"]");
+        assertThat(condition.get("operand").get("parts").toString()).isEqualTo("[\"formula(n * 0)\"]");
+        assertThat(r.get("conditions").get(1).has("parts")).as("a value without them").isFalse();
+        assertThat(r.get("cited").get(0).get("parts").toString()).isEqualTo("[\"formula(rate * 2)\"]");
+    }
+
     /** A reading whose evidence cites nothing beyond its condition is as before: no {@code cited} key. */
     @Test
     void nothing_beyond_the_condition_adds_no_key() {

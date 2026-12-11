@@ -185,7 +185,7 @@ catalogue rows), and **its first sentence says so** — a sentence the hub write
 $ lm ask --scope pwa-chat "Give me the references and descriptions of the items whose description does not contain Badu"
 The answer summarises the first 48 of the 312 rows returned.
 312 references do not mention Badu in their description; they are pumps and pool accessories.
-  data as of: 2026-10-14T17:21:04Z (last completed run)
+  data as of: 2026-10-14T17:21:04Z (oldest source)
 
 …
   312 rows returned

@@ -206,6 +206,53 @@ public class MetricDemoFilesTest {
             .contains("--8<-- \"" + JOINING_ENTITY + "\"");
     }
 
+    /** #2300: the share still in progress, a formula over two metrics joined to the customer, as the page shows it. */
+    static final String ORDERED_METRIC = "docs/apps/demo/metrics/17-ordered-by-customer.yaml";
+    static final String OPEN_SHARE_ENTITY = "docs/apps/demo/entities/16-customer-open-share.yaml";
+    static final String TYPED_ERP = "docs/apps/demo/sources/11-erp-typed.yaml";
+
+    @Test
+    void theOpenShareEntityDeclaresAFormula() {
+        ValidationResult r = connectors.validate(mapper.valueToTree(new Yaml().load(read(TYPED_ERP))));
+        assertThat(r.errors()).isEmpty();
+        assertThat(ValidationWarnings.unknownKeyPaths(r)).isEmpty();
+
+        EntityManifest orders = new EntityManifestParser().parse(read(ENTITY));
+        MetricManifestParser parser = new MetricManifestParser();
+        assertThat(parser.unknownKeys(read(ORDERED_METRIC))).isEmpty();
+        MetricManifest ordered = parser.parse(read(ORDERED_METRIC));
+        MetricManifest open = parser.parse(read(JOINED_METRIC));
+        assertThat(ordered.materialize()).isTrue();
+        assertThat(ordered.where()).isEmpty();
+        assertThat(ordered.by()).containsExactly("code");
+        MetricValidator.Validated v = MetricValidator.validate(ordered, new EntityColumns(orders.name(),
+            Set.copyOf(orders.scopes()), LANDED, Map.of(), Set.copyOf(orders.match()), orders.zone()));
+        assertThat(v.unitByMeasure()).containsEntry("ordered_amount", "EUR");
+
+        EntityManifest share = new EntityManifestParser().parse(read(OPEN_SHARE_ENTITY));
+        assertThat(share.sources()).singleElement()
+            .satisfies(s -> assertThat(s.table()).isEqualTo(landedTable(TYPED_ERP)));
+        assertThat(share.metricJoins()).extracting(EntityManifest.MetricJoin::metric)
+            .containsExactly(open.name(), ordered.name());
+        for (MetricManifest m : List.of(open, ordered)) {
+            EntityManifest.MetricJoin j = share.metricJoins().stream().filter(x -> x.metric().equals(m.name()))
+                .findFirst().orElseThrow();
+            assertThat(j.on().keySet()).containsExactlyElementsOf(m.by());
+            assertThat(m.measures().keySet()).containsAll(j.map().keySet());
+            assertThat(share.scopes()).containsExactly(m.scope());
+        }
+        assertThat(share.formulas()).containsOnlyKeys("part_en_cours");
+        EntityManifest.Formula f = share.formulas().get("part_en_cours");
+        assertThat(share.withFormulaOperands(List.of("part_en_cours")))
+            .containsExactly("part_en_cours", "open_amount", "ordered_amount");
+        MetricUnits.checkStrict(f.expr(), f.unit(), Map.of("open_amount", "EUR", "ordered_amount", "EUR"), Set.of(),
+            "formulas.part_en_cours");
+        assertThat(f.unit()).isEqualTo("%");
+
+        assertThat(read("docs/entities-metric-joins.md")).contains("--8<-- \"" + ORDERED_METRIC + "\"")
+            .contains("--8<-- \"" + OPEN_SHARE_ENTITY + "\"");
+    }
+
     /** #2161: the across example, each product's share of the ordered value, its rank and its ABC class. */
     public static final String ABC_METRIC = "docs/apps/demo/metrics/40-products-abc.yaml";
 
@@ -228,6 +275,45 @@ public class MetricDemoFilesTest {
         assertThat(v.unitByMeasure()).containsEntry("order_value", "EUR");
         assertThat(v.across()).extracting(AcrossColumns.AcrossColumn::column)
             .contains("abc_class", "abc_class_count", "abc_class_count_share", "abc_class_share");
+    }
+
+    /** #2332: the sb example, each product's Syntetos–Boylan class over 20 complete weeks of orders. */
+    public static final String SB_METRIC = "docs/apps/demo/metrics/73-orders-sb.yaml";
+
+    @Test
+    void theOrdersSbDemoValidatesOverTheTypedOrders() {
+        EntityManifest e = new EntityManifestParser().parse(read(ENTITY));
+        MetricManifestParser parser = new MetricManifestParser();
+        String yaml = read(SB_METRIC);
+
+        assertThat(parser.unknownKeys(yaml)).isEmpty();
+        MetricManifest m = parser.parse(yaml);
+        assertThat(m.name()).isEqualTo("demand_sb");
+        assertThat(m.entity()).isEqualTo(e.name());
+        assertThat(m.overTime().entries().get("sb").preset())
+            .isEqualTo(new SeriesPreset.SyntetosBoylan(SeriesPreset.SyntetosBoylan.BOUNDS));
+
+        MetricValidator.Validated v = MetricValidator.validate(m,
+            new EntityColumns(e.name(), Set.copyOf(e.scopes()), LANDED, Map.of(), Set.copyOf(e.match()), e.zone()));
+        assertThat(v.overTime()).extracting(OverTimeColumns.OverTimeColumn::column)
+            .startsWith("sb", "sb_adi", "sb_cv2", "sb_mean", "sb_stddev", "sb_negative_periods", "sb_active_periods");
+    }
+
+    /** #2333: the season example, XYZ over the weeks of July to September. */
+    public static final String SEASON_METRIC = "docs/apps/demo/metrics/74-orders-season.yaml";
+
+    @Test
+    void theOrdersSeasonDemoValidatesOverTheTypedOrders() {
+        EntityManifest e = new EntityManifestParser().parse(read(ENTITY));
+        MetricManifestParser parser = new MetricManifestParser();
+        String yaml = read(SEASON_METRIC);
+
+        assertThat(parser.unknownKeys(yaml)).isEmpty();
+        MetricManifest m = parser.parse(yaml);
+        assertThat(m.name()).isEqualTo("demand_season");
+        assertThat(m.overTime().entries().get("xyz").season()).isEqualTo(new OverTime.Season(7, 9));
+        assertThat(MetricValidator.validate(m, new EntityColumns(e.name(), Set.copyOf(e.scopes()), LANDED, Map.of(),
+            Set.copyOf(e.match()), e.zone())).overTime()).isNotEmpty();
     }
 
     /** #2191: the quantile example, each product's quartile by ordered value, head first: Q4 the top one. */

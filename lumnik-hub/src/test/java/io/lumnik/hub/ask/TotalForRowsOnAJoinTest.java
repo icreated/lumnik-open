@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,58 @@ class TotalForRowsOnAJoinTest {
             "SELECT c FROM connector.v_customerexposure c"), card)).containsExactly("open_by_customer");
         assertThat(AskToSqlAgent.joinedMetricsRead(SqlLexer.tokenize(
             "SELECT c.code FROM connector.v_customerexposure c"), card)).isEmpty();
+    }
+
+    /**
+     * #2300: the customers' card with a rate: the share of each customer's open orders in all its orders, two group
+     * totals joined from two metrics — its words unfold to both {@code sum(amount)}, after {@code formula(}.
+     */
+    private static SchemaCard formulaCard() {
+        SchemaCard desk = card("sum(amount) (EUR)");
+        SchemaCard.Table customers = desk.tables().get(1);
+        List<SchemaCard.Column> columns = new ArrayList<>(customers.columns());
+        columns.add(new SchemaCard.Column("amount_total", "numeric", "amount_total"));
+        columns.add(new SchemaCard.Column("open_share", "numeric", "open_share"));
+        List<SchemaCard.Joined> joined = new ArrayList<>(customers.joined());
+        joined.add(new SchemaCard.Joined("amount_total", "orders_by_customer", "Commandes par client", List.of("code"),
+            List.of("code"), "sum(amount) (EUR)", true));
+        return new SchemaCard("desk", List.of(desk.tables().get(0), new SchemaCard.Table(customers.name(),
+            customers.label(), columns, null, List.of(), false, List.of(), List.of(), List.of(), joined,
+            List.of(new SchemaCard.Composed("open_share", "formula((open_amount / amount_total) * 100) (%); "
+                + "open_amount ← open_by_customer: sum(amount), by code; "
+                + "amount_total ← orders_by_customer: sum(amount), by code",
+                List.of("open_by_customer", "orders_by_customer"), "(open_amount / amount_total) * 100")))));
+    }
+
+    /**
+     * #2300: a rate is not a total. The share of a customer's orders still open is that customer's own ratio: compared
+     * with a number, it answers about each customer, never about the orders it adds up, so a question about the orders is
+     * not refused for it. It passes because the guard reads a joined column's words only ({@link SchemaCard.Table#joined}),
+     * never a formula's ({@link SchemaCard.Table#composed}).
+     *
+     * <p>Known limit: a formula that is a multiple of one joined sum ({@code open_amount / 1000}) is a total too, and a
+     * question about the rows that compares it is not refused today.
+     */
+    @Test
+    void aFormulaIsNotATotal() {
+        SchemaCard card = formulaCard();
+        String sql = "SELECT code FROM connector.v_customerexposure WHERE open_share > 50";
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, MetricReads.viewsRead(sql, card), ROWS_QUESTION))
+            .isEmpty();
+    }
+
+    /** #2300: a formula read reads every metric it is composed from, as a joined column of each would. */
+    @Test
+    void aFormulaReadReadsTheMetricsItIsComposedFrom() {
+        SchemaCard card = formulaCard();
+        assertThat(AskToSqlAgent.joinedMetricsRead(SqlLexer.tokenize(
+            "SELECT code, open_share FROM connector.v_customerexposure"), card))
+            .containsExactly("open_by_customer", "orders_by_customer");
+        assertThat(AskToSqlAgent.joinedMetricsRead(SqlLexer.tokenize(
+            "SELECT code FROM connector.v_customerexposure WHERE \"open_share\" > 1"), card))
+            .containsExactly("open_by_customer", "orders_by_customer");
+        assertThat(AskToSqlAgent.joinedMetricsRead(SqlLexer.tokenize(
+            "SELECT code, name FROM connector.v_customerexposure"), card)).isEmpty();
     }
 
     @Test

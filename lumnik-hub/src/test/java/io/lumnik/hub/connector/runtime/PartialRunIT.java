@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.ConnectException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -98,6 +99,7 @@ class PartialRunIT {
         assertThat(errorMessage(s.runId()))
             .as("the message names the target, so the operator knows what was not reached")
             .contains("partition offsets [0: 9000]");
+        assertThat(coverage(s.runId())).as("#2351: it did not read everything, so it attests nothing").isNull();
         // Compared by VALUE, never node-to-node: this cursor went out a LongNode and comes back an
         // IntNode, which is half of the serialization boundary the no-progress net documents. The
         // first draft of this assertion compared the nodes and failed for that reason alone.
@@ -131,6 +133,7 @@ class PartialRunIT {
         assertThat(errorMessage(s.runId()))
             .as("the operator reads WHAT was lost, not merely that something was")
             .contains("will never be read");
+        assertThat(coverage(s.runId())).as("#2351: what was left, it read to the end, and attests").isNotNull();
     }
 
     @Test
@@ -149,6 +152,9 @@ class PartialRunIT {
         assertThat(status).isInstanceOf(RunStatus.Partial.class);
         assertThat(persistedStatus(s.runId())).isEqualTo("Partial");
         assertThat(errorMessage(s.runId())).contains("encoding guessed as windows-1252");
+        assertThat(coverage(s.runId()))
+            .as("#2351: it read everything, so it attests what a Completed run would (its type's default: the start)")
+            .isEqualTo(readCommitted(runs, () -> runs.findById(s.runId()).getStartedAt()));
     }
 
     @Test
@@ -303,6 +309,10 @@ class PartialRunIT {
 
     private String errorMessage(UUID runId) {
         return readCommitted(runs, () -> runs.findById(runId).getErrorMessage());
+    }
+
+    private Instant coverage(UUID runId) {
+        return readCommitted(runs, () -> runs.findById(runId).getSourceCoverageAt());
     }
 
     private String lastRunStatus(UUID endpointId) {

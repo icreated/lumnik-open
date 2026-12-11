@@ -429,14 +429,15 @@ public class MetricViewCompiler {
     /** {@link #columnsOf(Connection, long, String)} of a manifest in hand, with the types of its view as {@code c} sees it. */
     static EntityColumns columnsOf(Connection c, EntityManifest m) {
         Set<String> canonical = Set.copyOf(m.canonicalColumns());
-        Map<String, String> types = new HashMap<>(EntityViewCompiler.viewColumnTypes(c, m.name()));
+        Map<String, String> view = EntityViewCompiler.viewColumnTypes(c, m.name());
+        Map<String, String> types = new HashMap<>(view);
         types.keySet().retainAll(canonical);
         Map<String, List<String>> domains = new HashMap<>();
         m.columns().forEach((column, meta) -> {
             if (canonical.contains(column) && !meta.values().isEmpty()) domains.put(column, meta.values());
         });
         return new EntityColumns(m.name(), Set.copyOf(m.scopes()), types, domains,
-            m.match() == null ? Set.of() : Set.copyOf(m.match()), m.sqlZone());
+            m.match() == null ? Set.of() : Set.copyOf(m.match()), m.sqlZone(), view.keySet());
     }
 
     /** What an entity event did to one metric over it, for its caller to act on once it has committed. */

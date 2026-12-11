@@ -42,7 +42,7 @@ func TestExportApply_postsYamlVerbatim(t *testing.T) {
 	if gotBody != manifest {
 		t.Errorf("body rewritten in flight: %q", gotBody)
 	}
-	if *got != (ExportApplied{Name: "customers-daily", Scope: "sales", Entity: "Customer"}) {
+	if got.Name != "customers-daily" || got.Scope != "sales" || got.Entity != "Customer" || got.Processes != nil {
 		t.Errorf("decoded %+v", *got)
 	}
 }

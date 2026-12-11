@@ -131,7 +131,7 @@ replayed: delivery 1001 — a new attempt is on record
 | What | Kept | Setting | Purged |
 |---|---|---|---|
 | delivery journal (payload + receiver's response) | 90 days; `0` = forever | `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` | nightly — a purged delivery cannot be replayed |
-| events | 30 days | `LUMNIK_EVENTS_RETENTION_DAYS` | nightly |
+| events | 30 days by default; an open decision until acked, an acked one that long after its ack | `LUMNIK_EVENTS_RETENTION_DAYS` | nightly |
 
 ## Route events to email
 

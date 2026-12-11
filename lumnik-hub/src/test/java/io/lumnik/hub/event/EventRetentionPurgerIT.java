@@ -3,14 +3,27 @@ package io.lumnik.hub.event;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agroal.api.AgroalDataSource;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
+import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -21,12 +34,14 @@ class EventRetentionPurgerIT {
     @Inject EventRetentionPurger purger;
     @Inject EventHorizonWatch watch;
     @Inject EntityManager em;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @BeforeEach
     @Transactional
     void clean() {
-        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-        em.createNativeQuery("DELETE FROM core.event_outbox WHERE event_type LIKE 'purge.test.%'").executeUpdate();
+        deleteTestEvents();
         // Scheduler is paused (profile): safe to clear ALL cursors so MIN() is fully ours.
         em.createNativeQuery("DELETE FROM core.event_consumer").executeUpdate();
     }
@@ -64,10 +79,16 @@ class EventRetentionPurgerIT {
     @AfterEach
     @Transactional
     void dropTestEvents() {
-        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-        em.createNativeQuery("DELETE FROM core.event_outbox WHERE event_type LIKE 'purge.test.%'").executeUpdate();
+        deleteTestEvents();
         em.createNativeQuery("DELETE FROM core.event_dead_letter WHERE consumer_name LIKE 'purge-%'").executeUpdate();
         em.createNativeQuery("DELETE FROM core.notification_delivery WHERE recipient LIKE '%@purge.local'").executeUpdate();
+    }
+
+    /** This class's events, decisions and acks; called inside the caller's transaction. */
+    private void deleteTestEvents() {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("DELETE FROM core.event_outbox WHERE event_type LIKE 'purge.test.%' OR event_type LIKE 'decision.purge.test.%' "
+            + "OR (event_type = 'annotation.decision.acked' AND payload->>'t' = 'purge-test')").executeUpdate();
     }
 
     @Transactional
@@ -208,5 +229,273 @@ class EventRetentionPurgerIT {
         seedOldEvent("purge.test.lonely");
         TenantContext.runAsSystem(purger::purge);
         assertEquals(1, countTestEvents());
+    }
+
+    /** A decision row of the given family, with the scopes that make it visible (the CHECK of V132). */
+    @Transactional
+    Position seedDecision(String family, String age) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("""
+            INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, visible_scopes)
+            VALUES (1, :t, '{}'::jsonb, NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), ARRAY['s'])
+            """).setParameter("t", family).setParameter("a", age).executeUpdate();
+        return position(family);
+    }
+
+    /** The ack of a decision: as InboxResource writes it, deduplicated by 'ack:' + the decision id. */
+    @Transactional
+    Position seedAck(Position decision, String age) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("""
+            INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, dedup_key)
+            VALUES (1, 'annotation.decision.acked', '{"t":"purge-test"}'::jsonb,
+                    NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), 'ack:' || :d)
+            """).setParameter("a", age).setParameter("d", decision.id()).executeUpdate();
+        Object[] row = (Object[]) em.createNativeQuery(
+            "SELECT xact_id, id FROM core.event_outbox WHERE dedup_key = 'ack:' || :d")
+            .setParameter("d", decision.id()).getSingleResult();
+        return new Position(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+    }
+
+    @Transactional
+    long countRows(long... ids) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        long n = 0;
+        for (long id : ids) {
+            n += ((Number) em.createNativeQuery("SELECT count(*) FROM core.event_outbox WHERE id = :i")
+                .setParameter("i", id).getSingleResult()).longValue();
+        }
+        return n;
+    }
+
+    private static final String[] FAMILIES = {"decision.purge.test.process", "decision.dormant.purge.test",
+        "decision.overdue.purge.test", "decision.freshness.purge.test"};
+
+    /** #2294: an open decision is an obligation, whatever its family and age. */
+    @Test
+    void anOpenDecisionIsNeverPurged() {
+        long[] ids = new long[FAMILIES.length];
+        Position last = null;
+        for (int i = 0; i < FAMILIES.length; i++) {
+            last = seedDecision(FAMILIES[i], "400 days");
+            ids[i] = last.id();
+        }
+        seedConsumer("purge-any", last);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(FAMILIES.length, countRows(ids), "no decision family is purged while it is open");
+    }
+
+    /** The ack's age decides, not the decision's: both stay while the ack is recent, both go once it is old. */
+    @Test
+    void aRecentAckKeepsItsOldDecision() {
+        Position oldDecision = seedDecision("decision.purge.test.process", "400 days");
+        Position recentAck = seedAck(oldDecision, "1 day");
+        seedConsumer("purge-any", recentAck);
+
+        TenantContext.runAsSystem(purger::purge);
+        assertEquals(2, countRows(oldDecision.id(), recentAck.id()), "a recent ack keeps the pair");
+    }
+
+    @Test
+    void anAckedPairWhoseAckIsOldGoesTogether() {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position ack = seedAck(decision, "60 days");
+        seedConsumer("purge-any", ack);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(0, countRows(decision.id(), ack.id()), "an old ack takes its decision with it");
+    }
+
+    /**
+     * An outbox id is a positive bigint: from 10^18 on it has 19 digits, and its ack still takes it. The decision is
+     * written first, so its transaction stands below the ack's, and the floor (at the ack) above both.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = {1_000_000_000_000_000_000L, Long.MAX_VALUE})
+    void anAckedPairWhoseDecisionIdHas19DigitsGoesTogether(long id) {
+        Position decision = seedDecision("decision.purge.test.process", "400 days", id);
+        Position ack = seedAck(decision, "60 days");
+        seedConsumer("purge-any", ack);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(0, countRows(decision.id(), ack.id()), "a 19-digit decision id is read from its ack's key");
+    }
+
+    /** A key past the bigint range reads as no id: its ack goes alone, the purge does not fail, the rest is as ever. */
+    @ParameterizedTest
+    @ValueSource(strings = {"ack:99999999999999999999", "ack:9223372036854775808"})
+    void anAckKeyPastTheBigintRangeGoesAloneAndFailsNothing(String key) {
+        Position open = seedDecision("decision.purge.test.open", "400 days");
+        Position acked = seedDecision("decision.purge.test.process", "400 days");
+        Position ack = seedAck(acked, "60 days");
+        Position plain = seedOldEvent("purge.test.plain");
+        Position outOfRange = seedAckKeyed(key, "60 days");
+        seedConsumer("purge-any", outOfRange);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(0, countRows(outOfRange.id()), "the out-of-range ack goes alone");
+        assertEquals(0, countRows(acked.id(), ack.id()), "the acked pair still goes together");
+        assertEquals(1, countRows(open.id()), "the open decision stays");
+        assertEquals(0, countRows(plain.id()), "the aged event goes");
+    }
+
+    /**
+     * The inbox reads an ack only under its exact key, {@code ack:<id>}: a zero-padded key leaves the decision open for
+     * the inbox, so the purge must not read it as that decision's ack either.
+     */
+    @Test
+    void aZeroPaddedAckKeyGoesAloneAndLeavesTheDecisionOpen() {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position padded = seedAckKeyed("ack:000" + decision.id(), "60 days");
+        seedConsumer("purge-any", padded);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(0, countRows(padded.id()), "the padded ack ages out alone");
+        assertEquals(1, countRows(decision.id()), "the decision it does not ack stays open");
+    }
+
+    /** {@link #seedDecision(String, String)} with an explicit id. */
+    @Transactional
+    Position seedDecision(String family, String age, long id) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("""
+            INSERT INTO core.event_outbox (id, tenant_id, event_type, payload, occurred_at, created_at, visible_scopes)
+            VALUES (:i, 1, :t, '{}'::jsonb, NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), ARRAY['s'])
+            """).setParameter("i", id).setParameter("t", family).setParameter("a", age).executeUpdate();
+        return position(family);
+    }
+
+    /** An ack row under any key, as a hand-written or a damaged one would stand. */
+    @Transactional
+    Position seedAckKeyed(String key, String age) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("""
+            INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, dedup_key)
+            VALUES (1, 'annotation.decision.acked', '{"t":"purge-test"}'::jsonb,
+                    NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), :k)
+            """).setParameter("a", age).setParameter("k", key).executeUpdate();
+        Object[] row = (Object[]) em.createNativeQuery(
+            "SELECT xact_id, id FROM core.event_outbox WHERE tenant_id = 1 AND dedup_key = :k")
+            .setParameter("k", key).getSingleResult();
+        return new Position(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+    }
+
+    @Test
+    void aPairWhoseAckIsAboveTheFloorIsKept() {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position ack = seedAck(decision, "60 days");
+        seedConsumer("purge-any", decision);   // read the decision, not yet its ack
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(2, countRows(decision.id(), ack.id()), "the ack is above the floor: the decision stays with it");
+    }
+
+    @Test
+    void anAckWithoutItsDecisionAgesOutAsAnyRow() {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position ack = seedAck(decision, "60 days");
+        deleteRow(decision.id());
+        seedConsumer("purge-any", ack);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(0, countRows(ack.id()));
+    }
+
+    @Transactional
+    void deleteRow(long id) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("DELETE FROM core.event_outbox WHERE id = :i").setParameter("i", id).executeUpdate();
+    }
+
+    /**
+     * The night costs the acks that age out, never the open decisions (#2294): the acked pairs' statement finds the acks
+     * by idx_event_outbox_acks and each decision they close by its id. Explains the production statement over
+     * rows and statistics rolled back with it. At test volume a scan or a hash join may cost less, so they are turned
+     * off: this proves the paths exist, as the inbox's plan test does.
+     */
+    @Test
+    void theAckedPairsAreFoundByTheAcksIndexAndThePrimaryKey() throws Exception {
+        List<JsonNode> plan = plan();
+        Assertions.assertThat(plan).as("the acks are read from their own index: %s", plan.get(0))
+            .anyMatch(n -> "idx_event_outbox_acks".equals(n.path("Index Name").asText()));
+        // by its id: the primary key, or idx_event_outbox_decisions (tenant_id, id), which the planner may prefer
+        Assertions.assertThat(plan).as("each decision is one lookup by its id: %s", plan.get(0))
+            .anyMatch(n -> n.path("Index Cond").asText().contains("id = acks.decision_id"));
+    }
+
+    /** Every node of EXPLAIN (FORMAT JSON) of the acked pairs' delete, over rows and statistics rolled back with it. */
+    private List<JsonNode> plan() throws Exception {
+        try (Connection c = adminDs.getConnection()) {
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement()) {
+                // On a tiny table every plan costs the same: give the planner a table worth an index.
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at) "
+                    + "SELECT 5200, 'purge.test.filler', '{}'::jsonb, NOW() - INTERVAL '60 days', "
+                    + "NOW() - INTERVAL '60 days' FROM generate_series(1, 20000) g");
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, "
+                    + "visible_scopes) SELECT 5200, 'decision.purge.test.plan', '{}'::jsonb, NOW() - INTERVAL '400 days', "
+                    + "NOW() - INTERVAL '400 days', '{s}' FROM generate_series(1, 200) g");
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, dedup_key) "
+                    + "SELECT 5200, 'annotation.decision.acked', '{\"t\":\"purge-test\"}'::jsonb, NOW() - INTERVAL '60 days', "
+                    + "NOW() - INTERVAL '60 days', 'ack:' || id FROM core.event_outbox "
+                    + "WHERE tenant_id = 5200 AND event_type = 'decision.purge.test.plan'");
+                st.execute("ANALYZE core.event_outbox");   // samples this transaction's own rows
+                st.execute("SET LOCAL enable_seqscan = off");
+                st.execute("SET LOCAL enable_hashjoin = off");
+                st.execute("SET LOCAL enable_mergejoin = off");
+                long floorId;
+                try (ResultSet rs = st.executeQuery("SELECT max(id) FROM core.event_outbox")) {
+                    rs.next();
+                    floorId = rs.getLong(1);
+                }
+                // A consumer far ahead, as in production: the floor stands above almost every row.
+                String sql = EventRetentionPurger.DELETE_ACKED
+                    .replace(":floorXact", "9223372036854775807").replace(":floor", Long.toString(floorId))
+                    .replace(":days", "30");
+                try (ResultSet rs = st.executeQuery("EXPLAIN (FORMAT JSON) " + sql)) {
+                    rs.next();
+                    List<JsonNode> nodes = new ArrayList<>();
+                    collect(MAPPER.readTree(rs.getString(1)).get(0).path("Plan"), nodes);
+                    return nodes;
+                }
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    private static void collect(JsonNode node, List<JsonNode> out) {
+        out.add(node);
+        for (JsonNode child : node.path("Plans")) collect(child, out);
+    }
+
+    /** The inbox counts as an ack only an {@code annotation.decision.acked} row: no other writer's key may ack. */
+    @Test
+    void aRowOfAnotherTypeKeyedLikeAnAckDoesNotCloseTheDecision() {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position impostor = seedKeyed("purge.test.impostor", "ack:" + decision.id(), "60 days");
+        seedConsumer("purge-any", impostor);
+
+        TenantContext.runAsSystem(purger::purge);
+
+        assertEquals(1, countRows(decision.id()), "a foreign row keyed ack:<id> leaves the decision open");
+    }
+
+    @Transactional
+    Position seedKeyed(String type, String dedupKey, String age) {
+        em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
+        em.createNativeQuery("""
+            INSERT INTO core.event_outbox (tenant_id, event_type, payload, occurred_at, created_at, dedup_key)
+            VALUES (1, :t, '{}'::jsonb, NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), :k)
+            """).setParameter("t", type).setParameter("a", age).setParameter("k", dedupKey).executeUpdate();
+        return position(type);
     }
 }

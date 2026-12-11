@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
@@ -57,6 +58,9 @@ func newExportApplyCmd() *cobra.Command {
 			if applied.Metric != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → metric %s, scope %s\n",
 					applied.Name, applied.Metric, applied.Scope)
+			} else if len(applied.Processes) > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → decisions: %s, scope %s\n",
+					applied.Name, strings.Join(applied.Processes, ", "), applied.Scope)
 			} else {
 				fmt.Fprintf(cmd.OutOrStdout(), "Applied export %q → entity %s, scope %s\n",
 					applied.Name, applied.Entity, applied.Scope)
@@ -590,6 +594,9 @@ func printExportRun(cmd *cobra.Command, run *client.ExportRun) error {
 	line("Export", run.Export)
 	line("Entity", run.Entity)
 	line("Metric", run.Metric)
+	if run.Decisions {
+		line("Source", "open decisions")
+	}
 	line("Scope", run.Scope)
 	line("Destination", run.DestinationKind)
 	line("Status", run.Status)

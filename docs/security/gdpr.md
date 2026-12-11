@@ -26,7 +26,7 @@ advice.
 | `connector.t_*` mirror tables | whatever your sources contain | kept until the connector is deleted; see the per-type list below |
 | `rag.chunk` corpus | text chunks and embeddings derived from ingested rows | a changed row adds a chunk, the old one stays; deleting the connector removes every chunk it produced |
 | Dead letters | the raw payload of rows a run set aside, for any reason | kept with the connector; `lm dlq discard` marks an entry handled and keeps the payload |
-| Event outbox | entity name, a key hash, the operation | purged nightly past `LUMNIK_EVENTS_RETENTION_DAYS` (default 30) |
+| Event outbox | entity name, a key hash, the operation. A decision also holds its message and its evidence: the values its Process names, which can be personal data (a customer's name in a message) | purged nightly past `LUMNIK_EVENTS_RETENTION_DAYS` (default 30). Except decisions: an open decision is kept, with its message and evidence, until someone acks it; an acked one goes one retention after its ack |
 | Audit trail | the acting user and what they wrote, read or exported. [What it records](index.md#the-audit-trail) | purged nightly past `LUMNIK_AUDIT_RETENTION_DAYS` (default 365, `0` = forever). No per-row erasure |
 | Webhook payloads | the column values a `kind: Process` template references, posted to the tenant's target URL (n8n, Make, your endpoint); HMAC-signed when a secret is set, otherwise protected only by that URL's TLS | leaves lumnik; retention is the receiver's |
 | Webhook delivery history | the posted payload and the receiver's response body, plus status and attempts | purged nightly past `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` (default 90, `0` = forever) |

@@ -8,7 +8,8 @@ func (c *Client) ApplyWorkflow(body []byte) ([]byte, error) {
 }
 
 // WorkflowInfo is one declared kind:Workflow, as GET /api/workflows lists it — the one decoding
-// of that list `lm workflow list` and :workflows share (#1140).
+// of that list `lm workflow list` and :workflows share (#1140). Reason says why the hub disabled it: an
+// Entity's apply made a column it watches a joined metric column or a formula (#2316).
 type WorkflowInfo struct {
 	Name    string          `json:"name"`
 	Table   string          `json:"table"`
@@ -16,6 +17,7 @@ type WorkflowInfo struct {
 	Scope   string          `json:"scope"`
 	Enabled bool            `json:"enabled"`
 	Entries []WorkflowEntry `json:"entries,omitempty"`
+	Reason  string          `json:"reason,omitempty"`
 }
 
 // WorkflowEntry is one of a workflow's spec.entries (#2232): its states, and where its epoch stands —

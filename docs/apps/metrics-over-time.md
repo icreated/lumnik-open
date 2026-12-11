@@ -43,16 +43,19 @@ docker compose -f docker-compose.selfhost.yml exec hub \
   touch -d '2026-12-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
 ```
 
+The file then carries the ERP's date; the run itself may come later. So in the captures, `STARTED`
+and `computed` show when the hub ran, and `COVERAGE` and `data as of` show the export it read.
+
 Then run the connector and apply the metric:
 
 ```
 $ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
 Applied connector "acme-desk-orders-typed" — 1 endpoint
 $ lm connector run acme-desk-orders-typed
-run scheduled: fcb577b1-73c3-4573-9ca2-54f3c053f172
-$ lm run get fcb577b1
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-fcb577b1  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-02 06:14  2026-12-02 06:14
+run scheduled: f71f8972-760d-4c07-86a7-dc92352d0e17
+$ lm run get f71f8972
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f71f8972  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 23:19  2026-12-10 23:19  2026-12-02 00:00
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
 Applied entity "DeskOrder" → connector."v_deskorder"
 $ lm metric apply -f docs/apps/demo/metrics/70-orders-over-time.yaml
@@ -89,8 +92,8 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   order_value = sum(amount), by code
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
-  data as of: 2026-12-02T05:14:24.466687Z (last completed run)
-  computed 2026-12-02T05:14:28.064283Z
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T22:19:35.056522Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -128,9 +131,9 @@ runs that write the entity's sources:
 
 - **The sources.** Each table under the entity's `sources`. When a source is another entity, its own
   tables count. A `joins` table only adds columns to rows: it never holds a series back.
-- **The writers.** Each connector that writes a source table, and each enabled endpoint of it. Every
-  enabled endpoint counts, even one that writes another table: one stuck endpoint holds every series
-  over that connector's tables.
+- **The writers.** Each connector that writes a source table, and each endpoint of it whose runs
+  wrote that table, the same as for [`data as of`](metrics.md#what-data-as-of-tells-you). A stuck
+  endpoint holds the series over its own table only.
 - **What each run attests.** A run that ends `Completed` says up to when it saw its source:
     - a database, an API or a topic: the run's start, whatever it returned. A run started on Sunday
       at 23:59 and ended on Monday has not seen Monday;
@@ -150,24 +153,26 @@ A file copied with its old date (`cp -p`, `rsync -t`, `docker compose cp`) attes
 the series waits for a newer file.
 
 `coverage` is the coverage the result was cut at. It also sits on every row, `<entry>_coverage_as_of`.
-`data as of` is the last completed run, whatever it read.
+It is not `data as of`, nor `computed`: [Three dates](metrics.md#three-dates-data-as-of-computed-coverage) sets the three side by side.
+`data as of` reads the same runs over every table the metric reads, and a `Partial` run too
+([What `data as of` tells you](metrics.md#what-data-as-of-tells-you)). Here, one file feeds the
+metric: both say 23:00 on 1 December.
 
 ### A run with nothing new
 
 The file has not changed since the last run: the run reads nothing, and attests nothing new. The
-coverage stays at 23:00 on 1 December, and the result is kept. Only `data as of` moves, once the
-next check of the metric has passed, within a minute:
+coverage stays at 23:00 on 1 December, `data as of` too, and the result is kept:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 066733f2-736e-4b42-90fa-86a10bac7a65
-$ lm run get 066733f2
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-066733f2  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-02 06:14  2026-12-02 06:14
+run scheduled: dd2807af-a11c-4dc9-bd96-2a88eff8ab0b
+$ lm run get dd2807af
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+dd2807af  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 23:19  2026-12-10 23:19  
 • 1 file(s) unchanged since they were last read — not read again
 $ lm metric get demand_over_time | tail -3
-  data as of: 2026-12-02T05:14:29.074817Z (last completed run)
-  computed 2026-12-02T05:14:28.064283Z
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T22:19:35.056522Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -184,18 +189,19 @@ The run ends `Completed` with nothing read:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 36cc6545-f60c-4b5c-97ee-2fce76452dfe
-$ lm run get 36cc6545
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-36cc6545  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-02 06:15  2026-12-02 06:15
+run scheduled: 3fdcc453-b8ba-4a51-ab87-e2dc9dfe09ed
+$ lm run get 3fdcc453
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+3fdcc453  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 23:19  2026-12-10 23:19  
 $ lm metric get demand_over_time | tail -3
-  data as of: 2026-12-02T05:15:23.408990Z (last completed run)
-  computed 2026-12-02T05:14:28.064283Z
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T22:19:35.056522Z
   coverage 2026-12-01T23:00:00Z
 ```
 
-`data as of` moves: the run completed. The coverage does not: the run read no file. However long the
-feed stays silent, no day after 30 November becomes a 0.
+The run completed, and read no file: it attests nothing. Neither `data as of` nor the coverage
+moves. However long the feed stays silent, the date says the data is from 1 December, and no day
+after 30 November becomes a 0.
 
 ### A new complete period
 
@@ -205,17 +211,19 @@ file comes back with that order appended:
 ```bash
 docker compose -f docker-compose.selfhost.yml exec hub sh -c \
   "printf 'SO-000013,P-1000,En cours,10.00,2026-12-02\n' >> /tmp/acme-orders.csv \
-   && mv /tmp/acme-orders.csv /tmp/drop/1/acme-desk/acme-orders.csv"
+   && mv /tmp/acme-orders.csv /tmp/drop/1/acme-desk/acme-orders.csv \
+   && touch -d '2026-12-02 05:16:23.883777 UTC' /tmp/drop/1/acme-desk/acme-orders.csv"
 ```
 
-The run reads the new file to its end. It attests when the file was written:
+The run reads the new file to its end. It attests when the file was written, to the microsecond: the
+`touch` above gives it that time, and the coverage below shows it.
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 3b0fa78a-8d6c-41d4-8254-2ab578f4c9ce
-$ lm run get 3b0fa78a
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3b0fa78a  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-02 06:16  2026-12-02 06:16
+run scheduled: 7b77b11f-a320-459f-8068-a114dd3274fd
+$ lm run get 7b77b11f
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+7b77b11f  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-10 23:20  2026-12-10 23:20  2026-12-02 06:16
 $ lm metric get demand_over_time
 Demande par produit dans le temps
 
@@ -240,8 +248,8 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   order_value = sum(amount), by code
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
-  data as of: 2026-12-02T05:16:23.963582Z (last completed run)
-  computed 2026-12-02T05:16:28.012636Z
+  data as of: 2026-12-02T05:16:23.883777Z (oldest source)
+  computed 2026-12-10T22:20:07.005375Z
   coverage 2026-12-02T05:16:23.883777Z
 ```
 
@@ -254,11 +262,13 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
 
 ### When the connectors change
 
-The coverage remembers who attested it: each source table, each writer and each endpoint, by its id.
+The coverage belongs to the connectors and endpoints that attested it.
 
 - The same connectors and endpoints, their run history purged: the coverage never goes back.
 - These changes compute the result again from the new coverage:
-    - a writer or an endpoint added or removed;
+    - a writer added or removed;
+    - an endpoint's first run that writes a source table;
+    - an endpoint that wrote a source table removed;
     - a connector deleted and created again under the same name;
     - a source added to the entity.
 
@@ -310,7 +320,7 @@ P-1011  55           Z    3.8730  3.4375000000000000      13.3133802525879955  0
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   xyz_daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-02T06:45:05.773727Z (last completed run)
+  data as of: 2026-12-01T23:00:00Z (oldest source)
   computed 2026-12-02T06:45:09.069092Z
   coverage 2026-12-01T23:00:00Z
 ```
@@ -361,6 +371,260 @@ the proofs that decide it: `xyz_daily non classé`, `xyz_daily_negative_periods 
 would read `_period_count 3`. The class reads the same way inside an ABC class of a metric that has
 both.
 
+## Rare demand: the Syntetos–Boylan class
+
+XYZ puts every rare product in Z. Yet a product that sells one unit every month and a product that
+sells 1 or 40 at random call for two different stocks: keep one or two of the first, order the second
+when a customer asks. `preset: sb` (Syntetos–Boylan) tells them apart. It reads two numbers from the
+series:
+
+- **how often** the product sells: the adi (average demand interval), the periods of the series over
+  its active periods, those above 0. 1 is every period; 4 is one period in four;
+- **how much what it sells varies**: the cv2, `(stddev / mean)²` over the active periods only. The
+  empty periods do not count here: they are in the adi.
+
+| Class | adi | cv2 | What it calls for |
+|---|---|---|---|
+| `smooth` | under 1.32 | under 0.49 | classic replenishment |
+| `erratic` | under 1.32 | from 0.49 | a larger safety stock |
+| `intermittent` | from 1.32 | under 0.49 | rare, always about the same size: keep one or two |
+| `lumpy` | from 1.32 | from 0.49 | rare and unpredictable: order on demand |
+
+The bounds 1.32 and 0.49 are the published cut-offs (Syntetos, Boylan and Croston, 2005).
+
+```yaml
+--8<-- "docs/apps/demo/metrics/73-orders-sb.yaml"
+```
+
+- The entry's name names its columns: `sb` is the class. `sb_adi` and `sb_cv2` are the two numbers
+  it is read from. Then come the series' statistics and proofs.
+- `bounds: [1.25, 0.5]` on the entry moves the adi's bound, then the cv2's. The labels stay.
+- `horizon` is at least 8: a class needs 8 periods.
+
+Start again from [Set it up yourself](#set-it-up-yourself), with the file exported at 23:00 UTC on
+1 December, then apply the entity and the metric:
+
+```
+$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
+Applied entity "DeskOrder" → connector."v_deskorder"
+$ lm metric apply -f docs/apps/demo/metrics/73-orders-sb.yaml
+Applied metric "demand_sb" (definition version 1)
+$ lm metric get demand_sb
+Intermittence de la demande par produit
+
+CODE    ORDER_VALUE  SB            SB_ADI   SB_CV2  SB_MEAN                 SB_STDDEV            SB_NEGATIVE_PERIODS  SB_ACTIVE_PERIODS  SB_ACTIVE_MEAN         SB_ACTIVE_STDDEV  SB_PERIOD_START  SB_PERIOD_END  SB_PERIOD_COUNT  SB_COVERAGE_AS_OF              _DISPUTED
+P-1000  1890         intermittent  9.0000   0.1042  105.0000000000000000    313.904621041346     0                    2                  945.0000000000000000   305.000000000000  2026-07-27       2026-11-23     18               2026-12-01T23:00:00.000+00:00  0
+P-1001  380.5                      17.0000  0.0000  22.3823529411764706     89.5294117647058824  0                    1                  380.5000000000000000   0                 2026-08-03       2026-11-23     17               2026-12-01T23:00:00.000+00:00  0
+P-1002  2200                       17.0000  0.0000  129.4117647058823529    517.647058823529     0                    1                  2200.0000000000000000  0                 2026-08-03       2026-11-23     17               2026-12-01T23:00:00.000+00:00  0
+P-1003  90                         17.0000  0.0000  5.2941176470588235      21.1764705882352941  0                    1                  90.0000000000000000    0                 2026-08-03       2026-11-23     17               2026-12-01T23:00:00.000+00:00  0
+P-1004  77                         16.0000  0.0000  4.8125000000000000      18.6387323536231938  0                    1                  77.0000000000000000    0                 2026-08-10       2026-11-23     16               2026-12-01T23:00:00.000+00:00  0
+P-1005  15.75                      17.0000  0.0000  0.92647058823529411765  3.7058823529411765   0                    1                  15.7500000000000000    0                 2026-08-03       2026-11-23     17               2026-12-01T23:00:00.000+00:00  0
+P-1006  3000                       16.0000  0.0000  187.5000000000000000    726.184377413891     0                    1                  3000.0000000000000000  0                 2026-08-10       2026-11-23     16               2026-12-01T23:00:00.000+00:00  0
+P-1008  4100                       17.0000  0.0000  241.1764705882352941    964.705882352941     0                    1                  4100.0000000000000000  0                 2026-08-03       2026-11-23     17               2026-12-01T23:00:00.000+00:00  0
+P-1009  999.99                     16.0000  0.0000  62.4993750000000000     242.059038523372     0                    1                  999.9900000000000000   0                 2026-08-10       2026-11-23     16               2026-12-01T23:00:00.000+00:00  0
+P-1010  120                        16.0000  0.0000  7.5000000000000000      29.0473750965556266  0                    1                  120.0000000000000000   0                 2026-08-10       2026-11-23     16               2026-12-01T23:00:00.000+00:00  0
+P-1011  55                         16.0000  0.0000  3.4375000000000000      13.3133802525879955  0                    1                  55.0000000000000000    0                 2026-08-10       2026-11-23     16               2026-12-01T23:00:00.000+00:00  0
+
+  order_value: EUR
+  sb_mean: EUR
+  sb_stddev: EUR
+  sb_active_mean: EUR
+  sb_active_stddev: EUR
+  order_value = sum(amount), by code
+  sb = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class by its adi (periods / active periods) and the cv2 of its active periods ((stddev / mean)²), each to 4 decimals: smooth with an adi under 1.32 and a cv2 under 0.49, erratic with an adi under 1.32 and a cv2 from 0.49, intermittent with an adi from 1.32 and a cv2 under 0.49, lumpy with an adi from 1.32 and a cv2 from 0.49; no class under 8 periods, under 2 active periods, or with a negative period
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T19:59:52.067022Z
+  coverage 2026-12-01T23:00:00Z
+```
+
+P-1000 is ordered in 2 of its 18 weeks: an adi of 9. Its two orders, 1 250 and 640, spread by 305
+around their mean of 945: a cv2 of 0.1042. Rare, and of about the same size each time: `intermittent`.
+XYZ gives it Z, as it gives every other product.
+
+The other products have no class, and say why: `sb_active_periods` is 1. One order has no spread,
+so the cv2 of 0 says nothing yet. The class waits for a second order.
+
+| Column | Holds |
+|---|---|
+| `sb` | smooth, erratic, intermittent or lumpy; empty when the series allows no class |
+| `sb_adi` | the periods of the series over its active periods, to 4 decimals; empty with no active period |
+| `sb_cv2` | `(sb_active_stddev / sb_active_mean)²`, to 4 decimals: the value the class reads; empty with no active period |
+| `sb_mean`, `sb_stddev` | the series' mean and spread, every period counted, in the measure's unit |
+| `sb_negative_periods` | the periods of the series below 0 |
+| `sb_active_periods` | the periods of the series above 0 |
+| `sb_active_mean`, `sb_active_stddev` | the mean and spread of the active periods only, in the measure's unit |
+| `sb_period_start` … `sb_coverage_as_of` | the proofs of [Reading it](#reading-it) |
+
+The class stays empty when:
+
+- **the series has fewer than 8 periods**, as XYZ's;
+- **fewer than 2 periods are active.** One size has no spread;
+- **a period is negative.** A return is not a demand.
+
+The adi and the cv2 are rounded to 4 decimals before they are compared to a bound, so a class always
+matches the numbers it shows.
+
+The class reads wherever XYZ's does: `lm metric get` with its rule; over HTTP, `definition.overTime`
+with its four `labels`, and `distributions` with the count of each class, here 1 `intermittent` and 10
+unclassified. An unclassified product is shown with `sb_negative_periods`, `sb_active_periods` and
+`sb_period_count`. A [Process](processes.md#watch-a-metric) with `when: [sb=lumpy]` decides when a
+product becomes lumpy.
+
+The class describes how the demand came over the window, not that it goes on. A product that sold the
+same size for 4 weeks, then nothing for 8, reads an adi of 3: `intermittent`. The class cannot tell a
+product that stopped from one that sells rarely.
+
+The window is the last `horizon` complete periods. On a seasonal business, the class read in December
+reads the off-season, unless the entry declares its season: see [Over its season](#over-its-season).
+
+## Over its season
+
+An entry reads the last `horizon` complete periods before the coverage. On a seasonal business, the
+class read in December then reads the autumn: the summer's sales are diluted by empty weeks, and a
+product changes class with no new order. `season` keeps the months of each year the entry reads:
+
+```yaml
+--8<-- "docs/apps/demo/metrics/74-orders-season.yaml"
+```
+
+- `season: { from: 7, to: 9 }` keeps July, August and September, both months included.
+  `{ from: 11, to: 2 }` runs from November to February, across the new year.
+- A week belongs to the month of its Thursday, the month that holds most of its days. A day belongs to
+  its month, a month to itself. A year is never inside a season.
+- `horizon` counts the periods in season: here the last 9 complete weeks of July to September. Read
+  in the middle of a season, the series holds the season's first weeks, then the last weeks of the
+  season before, as far back as the group's first week: never before it.
+
+Start again from [Set it up yourself](#set-it-up-yourself), with the file exported at 23:00 UTC on
+1 October instead of 1 December:
+
+```bash
+docker compose -f docker-compose.selfhost.yml exec hub \
+  touch -d '2026-10-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
+```
+
+Run the connector, then apply the entity and the metric:
+
+```
+$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
+Applied entity "DeskOrder" → connector."v_deskorder"
+$ lm metric apply -f docs/apps/demo/metrics/74-orders-season.yaml
+Applied metric "demand_season" (definition version 1)
+$ lm metric get demand_season
+Régularité de la demande sur la saison
+
+CODE    ORDER_VALUE  XYZ  XYZ_CV  XYZ_MEAN              XYZ_STDDEV           XYZ_NEGATIVE_PERIODS  XYZ_PERIOD_START  XYZ_PERIOD_END  XYZ_PERIOD_COUNT  XYZ_COVERAGE_AS_OF             _DISPUTED
+P-1000  1890         Z    1.9922  210.0000000000000000  418.356573059660     0                     2026-07-27        2026-09-21      9                 2026-10-01T23:00:00.000+00:00  0
+P-1001  380.5        Z    2.6458  47.5625000000000000   125.838546732510     0                     2026-08-03        2026-09-21      8                 2026-10-01T23:00:00.000+00:00  0
+P-1002  2200         Z    2.6458  275.0000000000000000  727.581610542762     0                     2026-08-03        2026-09-21      8                 2026-10-01T23:00:00.000+00:00  0
+P-1003  90           Z    2.6458  11.2500000000000000   29.7647022494766441  0                     2026-08-03        2026-09-21      8                 2026-10-01T23:00:00.000+00:00  0
+P-1004  77                2.4495  11.0000000000000000   26.9443871706149591  0                     2026-08-10        2026-09-21      7                 2026-10-01T23:00:00.000+00:00  0
+P-1005  15.75        Z    2.6458  1.9687500000000000    5.2088228936584127   0                     2026-08-03        2026-09-21      8                 2026-10-01T23:00:00.000+00:00  0
+P-1006  3000              2.4495  428.5714285714285714  1049.781318335648    0                     2026-08-10        2026-09-21      7                 2026-10-01T23:00:00.000+00:00  0
+P-1008  4100         Z    2.6458  512.5000000000000000  1355.947546920603    0                     2026-08-03        2026-09-21      8                 2026-10-01T23:00:00.000+00:00  0
+P-1009  999.99            2.4495  142.8557142857142857  349.923606840821     0                     2026-08-10        2026-09-21      7                 2026-10-01T23:00:00.000+00:00  0
+P-1010  120               2.4495  17.1428571428571429   41.9912527334259103  0                     2026-08-10        2026-09-21      7                 2026-10-01T23:00:00.000+00:00  0
+P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0                     2026-08-10        2026-09-21      7                 2026-10-01T23:00:00.000+00:00  0
+
+  order_value: EUR
+  xyz_mean: EUR
+  xyz_stddev: EUR
+  order_value = sum(amount), by code
+  xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
+  data as of: 2026-10-01T23:00:00Z (oldest source)
+  computed 2026-12-10T20:31:21.056528Z
+  coverage 2026-10-01T23:00:00Z
+```
+
+- `xyz_period_start` and `xyz_period_end` are the first and the last week in season the class read.
+  `xyz_period_count` is how many.
+- P-1000 was ordered on Sunday 2 August. Its week starts on Monday 27 July, and its Thursday, 30 July,
+  is in July: in season.
+- The week of Monday 28 September has its Thursday on 1 October: it is out. So the season's last
+  week here is the week of 21 September.
+- P-1004 was first ordered on 12 August: 7 weeks in season, under the 8 the class needs. Its cv is
+  shown, its class is not.
+
+Export the same file again on 1 December and run the connector:
+
+```bash
+docker compose -f docker-compose.selfhost.yml exec hub \
+  touch -d '2026-12-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
+lm connector run acme-desk-orders-typed
+```
+
+```
+$ lm metric get demand_season
+Régularité de la demande sur la saison
+
+CODE    ORDER_VALUE  XYZ  XYZ_CV  XYZ_MEAN              XYZ_STDDEV           XYZ_NEGATIVE_PERIODS  XYZ_PERIOD_START  XYZ_PERIOD_END  XYZ_PERIOD_COUNT  XYZ_COVERAGE_AS_OF             _DISPUTED
+P-1000  1890         Z    1.9922  210.0000000000000000  418.356573059660     0                     2026-07-27        2026-09-21      9                 2026-12-01T23:00:00.000+00:00  0
+P-1001  380.5        Z    2.6458  47.5625000000000000   125.838546732510     0                     2026-08-03        2026-09-21      8                 2026-12-01T23:00:00.000+00:00  0
+P-1002  2200         Z    2.6458  275.0000000000000000  727.581610542762     0                     2026-08-03        2026-09-21      8                 2026-12-01T23:00:00.000+00:00  0
+P-1003  90           Z    2.6458  11.2500000000000000   29.7647022494766441  0                     2026-08-03        2026-09-21      8                 2026-12-01T23:00:00.000+00:00  0
+P-1004  77                2.4495  11.0000000000000000   26.9443871706149591  0                     2026-08-10        2026-09-21      7                 2026-12-01T23:00:00.000+00:00  0
+P-1005  15.75        Z    2.6458  1.9687500000000000    5.2088228936584127   0                     2026-08-03        2026-09-21      8                 2026-12-01T23:00:00.000+00:00  0
+P-1006  3000              2.4495  428.5714285714285714  1049.781318335648    0                     2026-08-10        2026-09-21      7                 2026-12-01T23:00:00.000+00:00  0
+P-1008  4100         Z    2.6458  512.5000000000000000  1355.947546920603    0                     2026-08-03        2026-09-21      8                 2026-12-01T23:00:00.000+00:00  0
+P-1009  999.99            2.4495  142.8557142857142857  349.923606840821     0                     2026-08-10        2026-09-21      7                 2026-12-01T23:00:00.000+00:00  0
+P-1010  120               2.4495  17.1428571428571429   41.9912527334259103  0                     2026-08-10        2026-09-21      7                 2026-12-01T23:00:00.000+00:00  0
+P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0                     2026-08-10        2026-09-21      7                 2026-12-01T23:00:00.000+00:00  0
+
+  order_value: EUR
+  xyz_mean: EUR
+  xyz_stddev: EUR
+  order_value = sum(amount), by code
+  xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T20:31:36.033026Z
+  coverage 2026-12-01T23:00:00Z
+```
+
+Every column reads the same, except `xyz_coverage_as_of`. Below the table, `data as of`,
+`computed` and `coverage` move. October and November are out of season: they are in no series.
+
+Off-season, each new complete week can still give a new result. Its classes, figures and bounds are
+the same; only `xyz_coverage_as_of` and the lines below the table move. A
+[Process](processes.md#watch-a-metric) watching the class decides nothing: the class it reads did not
+change.
+
+A season can cross the new year. `season: { from: 11, to: 2 }` reads November to February, here over
+the last 12 weeks in season:
+
+```
+$ lm metric apply -f winter.yaml
+Applied metric "demand_season" (definition version 1)
+$ lm metric get demand_season -o json | jq -r '.definition.overTime[0].definition'
+series of order_value by week of ordered_on (UTC): the 12 complete weeks of November to February before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
+$ lm metric get demand_season
+Régularité de la demande sur la saison
+
+CODE    ORDER_VALUE  XYZ  XYZ_CV  XYZ_MEAN  XYZ_STDDEV  XYZ_NEGATIVE_PERIODS  XYZ_PERIOD_START  XYZ_PERIOD_END  XYZ_PERIOD_COUNT  XYZ_COVERAGE_AS_OF             _DISPUTED
+P-1000  1890                      0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1001  380.5                     0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1002  2200                      0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1003  90                        0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1004  77                        0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1005  15.75                     0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1006  3000                      0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1008  4100                      0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1009  999.99                    0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1010  120                       0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+P-1011  55                        0         0           0                     2026-11-02        2026-11-23      4                 2026-12-01T23:00:00.000+00:00  0
+
+  order_value: EUR
+  xyz_mean: EUR
+  xyz_stddev: EUR
+  order_value = sum(amount), by code
+  xyz = series of order_value by week of ordered_on (UTC): the 12 complete weeks of November to February before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
+  data as of: 2026-12-01T23:00:00Z (oldest source)
+  computed 2026-12-10T22:06:45.118494Z
+  coverage 2026-12-01T23:00:00Z
+```
+
+On 1 December, the winter has begun with November's 4 weeks. The products were first sold in
+August, so the series stops there: it never reads a winter before a product's first week.
+
 ## ABC × XYZ: two letters on one row
 
 One metric carries both classes. `across` gives each product's ABC class among the others
@@ -405,7 +669,7 @@ P-1011  55           C          99.4527484019479836  5                45.4545454
   order_value = sum(amount), by code
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-02T10:34:54.814513Z (last completed run)
+  data as of: 2026-12-01T23:00:00Z (oldest source)
   computed 2026-12-02T10:35:08.026021Z
   coverage 2026-12-01T23:00:00Z
 ```
@@ -516,7 +780,7 @@ Error: API error 400: spec.over_time.xyz.horizon: preset xyz classes a series of
 
 ```
 $ lm metric apply -f preset.yaml
-Error: API error 400: spec.over_time.xyz.preset: 'abc' is not a preset of over_time (xyz)
+Error: API error 400: spec.over_time.xyz.preset: 'abc' is not a preset of over_time (xyz, sb)
 ```
 
 ### Bounds out of order
@@ -530,28 +794,93 @@ Error: API error 400: spec.over_time.xyz.bounds[1] must be greater than the one 
 
 Two bounds, X's then Y's, each between 0 and 100 with at most 4 decimals.
 
+### An sb bound the adi never reaches
+
+`bounds: [1, 0.49]` on `sb`: every adi is at least 1, so nothing would be smooth or erratic.
+
+```
+$ lm metric apply -f bounds.yaml
+Error: API error 400: spec.over_time.sb.bounds[0] is an adi, at least 1 for every series: it must lie between 1 and 100, both excluded
+```
+
+Two bounds, the adi's then the cv2's, each with at most 4 decimals: the adi's between 1 and 100, the
+cv2's between 0 and 100. They measure two things, so neither has to be above the other. A cv2 bound of
+100, then a horizon of 6:
+
+```
+$ lm metric apply -f cv2.yaml
+Error: API error 400: spec.over_time.sb.bounds[1] must lie between 0 and 100, both excluded
+$ lm metric apply -f horizon.yaml
+Error: API error 400: spec.over_time.sb.horizon: preset sb classes a series of at least 8 periods; a horizon of 6 never gives a class
+```
+
+### A season on a year
+
+The manifest of [Over its season](#over-its-season), `period: { year: ordered_on }`:
+
+```
+$ lm metric apply -f year.yaml
+Error: API error 400: spec.over_time.xyz.season: a year is never inside a season
+```
+
+### A season's months
+
+`from` and `to` are whole months, 1 to 12, both given:
+
+```
+$ lm metric apply -f zero.yaml
+Error: API error 400: spec.over_time.xyz.season.from must be a month, a whole number from 1 to 12
+$ lm metric apply -f thirteen.yaml
+Error: API error 400: spec.over_time.xyz.season.to must be a month, a whole number from 1 to 12
+$ lm metric apply -f noto.yaml
+Error: API error 400: spec.over_time.xyz.season.to is required
+$ lm metric apply -f quoted.yaml
+Error: API error 400: spec.over_time.xyz.season.from must be a month, a whole number from 1 to 12
+```
+
+`zero.yaml` declares `season: { from: 0, to: 9 }`, `thirteen.yaml` `{ from: 7, to: 13 }`, `noto.yaml`
+`{ from: 7 }` and `quoted.yaml` `{ from: "7", to: 9 }`: a month in quotes is text, not a month.
+
+### A season of twelve months
+
+`season: { from: 1, to: 12 }`: every month is in it, so it is no season. Declare none.
+
+```
+$ lm metric apply -f twelve.yaml
+Error: API error 400: spec.over_time.xyz.season covers the twelve months: that is no season, declare none
+```
+
 ## Limits
 
 - **A sum or a count.** An entry follows a measure that adds up period by period.
 - **At most 4 entries**, each with its own period and horizon.
 - **The rule, not the instant.** The definition and the chat say how the series is cut. The
   instant it was cut at is each result's: the `coverage` line, `materialization.coverageAsOf` over
-  HTTP, and `<entry>_coverage_as_of` on every row.
-- **One preset, `xyz`.** Its labels are X, Y and Z and its minimum 8 periods; only its bounds change.
+  HTTP, and `<entry>_coverage_as_of` on every row. In the chat, the `metric:` line of a series
+  column follows its rule with `; coverage <instant>`, the coverage of the generation the answer was read
+  from, before the unit `lm` appends in brackets: `metric: X — <rule>; coverage <instant> (EUR)`.
+- **Two presets, `xyz` and `sb`.** Their labels are fixed (X, Y, Z; smooth, erratic, intermittent,
+  lumpy) and their minimum is 8 periods; only their bounds change.
+- **The window is the last `horizon` periods,** or with a `season` the last `horizon` periods in season.
+  A season is declared, in whole months: the hub does not tell whether a product is seasonal, and does
+  not follow a moving date such as Easter.
 
 ## Reference
 
 | | |
 |---|---|
 | **Declares** | `spec.over_time`: 1 to 4 entries, each `{ of: <measure>, period: { <unit>: <column> }, horizon: <n> }` |
-| **`preset`** | `xyz`, with optional `bounds: [<x>, <y>]` (default `[0.5, 1]`) and a horizon of at least 8 |
+| **`preset`** | `xyz`, with optional `bounds: [<x>, <y>]` (default `[0.5, 1]`); `sb`, with optional `bounds: [<adi>, <cv2>]` (default `[1.32, 0.49]`); either with a horizon of at least 8 |
 | **`of`** | a `sum` or `count` measure of the metric |
 | **`period`** | `day`, `week`, `month` or `year` of a date or timestamp column of the entity, in the entity's zone; a week starts on Monday |
-| **`horizon`** | 1 to 104 complete periods |
+| **`horizon`** | 1 to 104 complete periods; with a `season`, periods in season |
+| **`season`** | optional `{ from: <1–12>, to: <1–12> }`, both months included, `from > to` across the new year; a week in the month of its Thursday; not on `year`, never the twelve months |
 | **Needs** | `materialize: true`, and no time grain in `by` |
 | **Adds** | `<entry>_mean`, `_stddev`, `_period_start`, `_period_end`, `_period_count`, `_coverage_as_of` |
 | **`xyz` adds** | `<entry>` (the class) and `<entry>_cv` first, `<entry>_negative_periods` after the statistics |
+| **`sb` adds** | `<entry>` (the class), `<entry>_adi` and `<entry>_cv2` first, `<entry>_negative_periods`, `_active_periods`, `_active_mean` and `_active_stddev` after the statistics |
 | **Names** | each column of an entry differs from the measures, the keys, the other entries' columns and `_disputed`, and fits in 63 bytes |
+| **`_disputed`** | also counts a group's rows whose `period` column the sources dispute: such a row may belong to another period |
 | **Commands** | those of any [metric](metrics.md#reference) |
 | **Edition** | Open. The chat (`lm ask`) needs Pro |
 

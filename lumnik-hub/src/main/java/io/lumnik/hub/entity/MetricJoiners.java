@@ -5,13 +5,18 @@ import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.Measure;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.metric.PeriodColumns;
+import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
+import io.lumnik.hub.metric.Periods;
 import io.lumnik.hub.metric.PointKey;
 import io.lumnik.hub.tenant.ManifestOwner;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,8 +45,19 @@ public final class MetricJoiners {
         Jdbc.advisoryXactLock(c, "MetricJoiners.lockGraph", "metric_join_graph");
     }
 
-    /** An Entity whose stored manifest joins the metric: its name as declared, its scopes, and that join. */
-    public record Joiner(String entity, List<String> scopes, EntityManifest.MetricJoin join) {}
+    /** An Entity whose stored manifest joins the metric: that manifest, as parsed, and that join. */
+    public record Joiner(EntityManifest manifest, EntityManifest.MetricJoin join) {
+
+        /** Its name as declared. */
+        public String entity() {
+            return manifest.name();
+        }
+
+        /** The scopes it declares. */
+        public List<String> scopes() {
+            return manifest.scopes();
+        }
+    }
 
     /**
      * The Entities that join {@code metric}, in name order: its owner's only ({@code null} the shared ones), since an
@@ -59,7 +75,7 @@ public final class MetricJoiners {
                 ManifestOwner.bind(ps, 3, owner);
             }, rs -> rs.getString(1))) {
             stored(yaml).ifPresent(m -> m.metricJoins().stream().filter(j -> j.metric().equals(metric))
-                .forEach(j -> joiners.add(new Joiner(m.name(), m.scopes(), j))));
+                .forEach(j -> joiners.add(new Joiner(m, j))));
         }
         return joiners;
     }
@@ -136,9 +152,9 @@ public final class MetricJoiners {
 
     /**
      * What makes {@code metric} unfit for {@code join} from an Entity in {@code scopes}, said of the metric ("it…"):
-     * not materialised, grouped by a period, an {@code on} that is not exactly its {@code by}, a mapped measure it does
-     * not have ({@code types}: its compute view's), scopes not exactly its own. Both applies ask it, the Entity's and
-     * the metric's.
+     * not materialised, grouped by a period, an {@code on} that is not exactly its {@code by}, a mapped column it does
+     * not have ({@code types}: its compute view's; a measure, or a column of one of its periods entries, #2304), scopes
+     * not exactly its own. Both applies ask it, the Entity's and the metric's.
      */
     public static Optional<String> mismatch(MetricManifest metric, Map<String, String> types, List<String> scopes,
                                             EntityManifest.MetricJoin join) {
@@ -146,14 +162,34 @@ public final class MetricJoiners {
         if (metric.grain() != null) return Optional.of("it is grouped by a period: an Entity joins a metric grouped by columns only");
         if (!new HashSet<>(metric.by()).equals(join.on().keySet()))
             return Optional.of("on must map exactly its by " + metric.by() + " (on: " + new ArrayList<>(join.on().keySet()) + ")");
+        // what it offers to join: its measures and its periods entries' columns
         List<String> measures = types.keySet().stream()
             .filter(col -> !metric.by().contains(col) && !col.startsWith("_")).sorted().toList();
         for (String measure : join.map().keySet())
             if (!measures.contains(measure))
-                return Optional.of("'" + measure + "' is not a measure of it (known: " + measures + ")");
+                return Optional.of(metric.periods().entries().isEmpty()
+                    ? "'" + measure + "' is not a measure of it (known: " + measures + ")"
+                    : "'" + measure + "' is neither a measure of it nor a column of its periods (known: " + measures + ")");
         if (!scopes.equals(List.of(metric.scope())))
             return Optional.of("the entity's scopes must be exactly its scope [" + metric.scope() + "] (entity: " + scopes + ")");
         return Optional.empty();
+    }
+
+    /**
+     * #2304: each column {@code join} maps that is a column of one of {@code metric}'s periods entries — a window's —
+     * by its Entity name, in the join's map order, with the periods column it reads. Their names come from the manifest
+     * as applied, which both applies already hold valid: a column's role is read here, never from its name.
+     */
+    public static Map<String, PeriodColumn> windowColumns(EntityManifest.MetricJoin join, MetricManifest metric) {
+        Map<String, PeriodColumn> periods = new HashMap<>();
+        for (Periods.Entry entry : metric.periods().entries().values())
+            for (PeriodColumn c : PeriodColumns.of(entry, Map.of(), metric.measures())) periods.put(c.column(), c);
+        Map<String, PeriodColumn> columns = new LinkedHashMap<>();
+        join.map().forEach((measure, column) -> {
+            PeriodColumn c = periods.get(measure);
+            if (c != null) columns.put(column, c);
+        });
+        return columns;
     }
 
     /** The measures a key without a point reads as 0: over no row, a count or a sum is 0, anything else unknown. */
@@ -182,11 +218,41 @@ public final class MetricJoiners {
      * there is none, or when this hub cannot read it (it then joins nothing this hub could compile).
      */
     public static Optional<EntityManifest> storedEntity(Connection c, long tenant, String name) {
+        return storedYaml(c, tenant, name).flatMap(MetricJoiners::stored);
+    }
+
+    /**
+     * {@link #storedEntity}, a stored definition this hub cannot read thrown as {@link UnreadableEntityException} rather
+     * than read as none: a door that must judge by it fails closed (#2304). Empty when none is stored.
+     */
+    public static Optional<EntityManifest> readableEntity(Connection c, long tenant, String name) {
+        return storedYaml(c, tenant, name).map(yaml -> {
+            try {
+                return PARSER.parse(yaml);
+            } catch (IllegalArgumentException unreadable) {
+                throw new UnreadableEntityException(name, unreadable);
+            }
+        });
+    }
+
+    /**
+     * Whether an Entity named {@code name} is stored that {@code tenant} does not read: another tenant's (#2050). A door
+     * judging by the Entity that finds none it reads tells it from none at all (#2304).
+     */
+    public static boolean storedForAnotherTenant(Connection c, long tenant, String name) {
+        return Jdbc.exists(c, "MetricJoiners.storedForAnotherTenant", "SELECT 1 FROM connector.entity_manifest WHERE "
+            + "name = ? AND NOT " + ManifestOwner.READS, ps -> {
+                ps.setString(1, name.toLowerCase(Locale.ROOT));
+                ps.setLong(2, tenant);
+            });
+    }
+
+    private static Optional<String> storedYaml(Connection c, long tenant, String name) {
         return Jdbc.queryOne(c, "MetricJoiners.storedEntity", "SELECT yaml_text FROM connector.entity_manifest WHERE "
             + "name = ? AND " + ManifestOwner.READS, ps -> {
                 ps.setString(1, name.toLowerCase(Locale.ROOT));
                 ps.setLong(2, tenant);
-            }, rs -> rs.getString(1)).flatMap(MetricJoiners::stored);
+            }, rs -> rs.getString(1));
     }
 
     /** A stored manifest this hub cannot read joins nothing it could compile: skipped, said in the log. */

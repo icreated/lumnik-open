@@ -192,11 +192,85 @@ class DeliveryReplayTest {
         assertThat(second.opened()).isEmpty();
     }
 
+    /** #2374: a file read to its end on a guessed encoding came. The run's doubt is about the content, not the file. */
     @Test
-    void non_completed_runs_neither_judge_nor_attest() {
+    void a_partial_run_that_read_a_file_delivers_its_deadline() {
+        Result r = replay(healthy(), fact("2026-12-01T07:10", "Partial", "2026-12-01T06:55", true));
+
+        assertThat(r.after().state()).isEqualTo(DeliveryState.HEALTHY);
+        assertThat(r.after().consumedAt()).isEqualTo(at("2026-12-01T06:55"));
+        assertThat(r.after().lastJudged()).isEqualTo(TUE_7);
+        assertThat(r.opened()).isEmpty();
+    }
+
+    /** The issue's case: a Partial run reads the file; the Completed run after the deadline finds it unchanged. */
+    @Test
+    void a_file_a_partial_run_read_is_known_to_the_completed_run_that_judges() {
+        RunFact read = fact("2026-12-01T06:58", "Partial", "2026-12-01T06:55", true);
+        RunFact unchanged = run("2026-12-01T07:10", null);
+
+        Result r = replay(healthy(), read, unchanged);
+
+        assertThat(r.after().state()).isEqualTo(DeliveryState.HEALTHY);
+        assertThat(r.after().consumedAt()).isEqualTo(at("2026-12-01T06:55"));
+        assertThat(r.after().lastJudged()).isEqualTo(TUE_7);
+        assertThat(r.opened()).isEmpty();
+    }
+
+    /** Positive proof only: a Partial run credits what it read, and its doubt never says a file did not come. */
+    @Test
+    void a_partial_run_never_concludes_a_miss() {
+        RunFact partial = fact("2026-12-02T07:10", "Partial", "2026-12-01T06:55", true);
+
+        Result r = replay(healthy(), partial);
+
+        assertThat(r.after().lastJudged()).as("Tuesday delivered; Wednesday left to a Completed run").isEqualTo(TUE_7);
+        assertThat(r.after().state()).isEqualTo(DeliveryState.HEALTHY);
+        assertThat(r.after().replayedTo()).isEqualTo(partial.ref());
+        assertThat(r.opened()).isEmpty();
+
+        RunFact wed = run("2026-12-02T07:20", null);
+        Result then = DeliveryReplay.replay(DAILY, r.after(), List.of(partial), List.of(wed));
+        assertThat(occurrences(then)).as("the Completed run judges Wednesday: no file came").containsExactly(WED_7);
+    }
+
+    @Test
+    void a_new_file_a_partial_run_read_ends_a_streak() {
+        RunFact tue = run("2026-12-01T07:10", null);
+        RunFact late = fact("2026-12-01T09:10", "Partial", "2026-12-01T09:00", true);
+
+        Result r = replay(healthy(), tue, late);
+
+        assertThat(occurrences(r)).containsExactly(TUE_7);
+        assertThat(r.after().state()).isEqualTo(DeliveryState.HEALTHY);
+        assertThat(r.after().consumedAt()).isEqualTo(at("2026-12-01T09:00"));
+    }
+
+    /**
+     * Code review: a streak is open since Tuesday; Wednesday's file comes late and a Partial run reads it. Inside an
+     * open streak a deadline with no file opens nothing, so the Partial run judges it as a Completed one would, then
+     * its file ends the streak: one decision for the outage, never a second one for Wednesday.
+     */
+    @Test
+    void a_late_file_a_partial_run_read_ends_the_open_streak_without_a_second_decision() {
+        Observation missed = new Observation(DeliveryState.MISSED, null, DAILY.fingerprint(), at("2026-11-30T06:00"),
+            TUE_7, null, null, TUE_7, MON_7, "freshness:erp:default:1");
+        RunFact late = fact("2026-12-02T08:10", "Partial", "2026-12-02T08:00", true);
+
+        Result r = replay(missed, late, run("2026-12-02T09:00", null));
+
+        assertThat(r.opened()).isEmpty();
+        assertThat(r.after().lastJudged()).isEqualTo(WED_7);
+        assertThat(r.after().state()).isEqualTo(DeliveryState.HEALTHY);
+        assertThat(r.after().consumedAt()).isEqualTo(at("2026-12-02T08:00"));
+    }
+
+    /** A Partial run that attests nothing (stopped short, or from before #2351) and a Failed one change nothing. */
+    @Test
+    void runs_that_attest_nothing_neither_judge_nor_attest() {
         RunFact failed = fact("2026-12-01T07:20", "Failed", null, true);
 
-        Result r = replay(healthy(), fact("2026-12-01T07:10", "Partial", "2026-12-01T06:55", true), failed);
+        Result r = replay(healthy(), fact("2026-12-01T07:10", "Partial", null, true), failed);
 
         assertThat(r.after().lastJudged()).isEqualTo(MON_7);
         assertThat(r.after().replayedTo()).isEqualTo(failed.ref());

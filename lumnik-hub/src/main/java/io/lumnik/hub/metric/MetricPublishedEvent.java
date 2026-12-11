@@ -46,8 +46,8 @@ public final class MetricPublishedEvent {
         return "metric-published:" + tenant + ":" + generation;
     }
 
-    /** The envelope; {@code asOf} is {@code null} when no source of the metric has landed. Stored as jsonb, its keys
-     *  come out in jsonb's order: no reader may rely on one. */
+    /** The envelope; {@code asOf} is {@code null} when a source of the metric attests nothing yet (#2343). Stored as
+     *  jsonb, its keys come out in jsonb's order: no reader may rely on one. */
     static String payload(String metric, long generation, int definitionVersion, Instant asOf, Instant computedAt) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("metric", metric);

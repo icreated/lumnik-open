@@ -7,12 +7,15 @@ import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.metric.PeriodColumns;
+import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.metric.PointKey;
 import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,16 +33,31 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  * {@code core.metric_generation} and {@code core.metric_point} — never the published view, which the metric's apply
  * drops. A row meets its point by the point's stored key ({@link PointKey}), looked up by index.
  */
-final class MetricJoinSql {
+public final class MetricJoinSql {
+
+    /** The pairs one {@code jsonb_build_object} takes: a function takes 100 arguments at most. */
+    private static final int PAIRS = 50;
 
     private MetricJoinSql() {
     }
 
     /**
-     * What a compile needs of one joined metric: its {@code by}, in order (the parts of a point's key), its measures' types
-     * ({@code format_type}), and the measures a key without a point reads as 0 (a sum, a count).
+     * What a compile needs of one joined metric: its measures' types ({@code format_type}) and its manifest, which says
+     * the rest — its {@code by}, the measures a key without a point reads as 0, the role of each column of a periods
+     * entry (#2304).
      */
-    record JoinedMetric(List<String> by, Map<String, String> types, Set<String> zeroWhenAbsent) {}
+    record JoinedMetric(Map<String, String> types, MetricManifest manifest) {
+
+        /** Its {@code by}, in order: the parts of a point's key. */
+        List<String> by() {
+            return manifest.by();
+        }
+
+        /** The measures a key without a point reads as 0 (a sum, a count). */
+        Set<String> zeroWhenAbsent() {
+            return MetricJoiners.zeroWhenAbsent(manifest);
+        }
+    }
 
     /**
      * The joined metrics of {@code m} that are materialised, by name; one that is not, or is gone, is absent — the apply's
@@ -55,8 +73,8 @@ final class MetricJoinSql {
             Jdbc.queryOne(c, "MetricJoinSql.read", "SELECT yaml_text FROM core.metric_manifest WHERE name = ? AND materialize",
                 ps -> ps.setString(1, j.metric()), rs -> rs.getString(1))
                 .map(MetricManifestParser.INSTANCE::parse)
-                .ifPresent(metric -> joined.put(j.metric(), new JoinedMetric(metric.by(),
-                    typesOf(c, metric, j, previousView, metricTypes), MetricJoiners.zeroWhenAbsent(metric))));
+                .ifPresent(metric -> joined.put(j.metric(),
+                    new JoinedMetric(typesOf(c, metric, j, previousView, metricTypes), metric)));
         }
         return joined;
     }
@@ -118,7 +136,7 @@ final class MetricJoinSql {
 
     /**
      * An Entity built on another's view maps none of that Entity's metric values: read through it, they would follow no
-     * generation the reader can name (#2288, until a reader records it).
+     * generation the reader can name (#2288, until a reader records it). Nor any of its formulas (#2300).
      */
     private static void refuseMetricValuesReadThrough(Connection c, EntityManifest m, long tenant) {
         for (int i = 0; i < m.sources().size(); i++) {
@@ -143,6 +161,10 @@ final class MetricJoinSql {
                 throw new MetricJoinRefusedException(at + " maps '" + column + "', which " + read.get().name()
                     + " joins from metric " + metric.get() + ": an Entity does not read a metric's values through another"
                     + " yet");
+            // #2300: a formula follows a joined column's limits
+            if (read.get().formulaOf(column).isPresent())
+                throw new MetricJoinRefusedException(at + " maps '" + column + "', a formula of " + read.get().name()
+                    + ", computed when its row is read: an Entity does not read another's formulas yet");
         }
     }
 
@@ -163,20 +185,43 @@ final class MetricJoinSql {
             // a group of nothing reads 0 only for a row that has its whole key: a row without one meets no group at all
             StringBuilder keyed = new StringBuilder();
             for (String column : j.on().values()) keyed.append(" AND b.").append(quoteIdent(column)).append(" IS NOT NULL");
+            String noGroup = g + ".id IS NOT NULL AND " + p + ".generation_id IS NULL" + keyed;
+            // a row that read one group, or none: never one of no result, an empty or an ambiguous key
+            String oneOrNone = p + ".measures IS NOT NULL OR " + noGroup;
+            Map<String, PeriodColumn> windows = MetricJoiners.windowColumns(j, metric.manifest());
+            Map<String, String> absent = absentRead(j, metric.manifest(), g + ".windows");
+            Set<String> zero = metric.zeroWhenAbsent();
+            // a window's bounds, days and coverage are the generation's, equal for every point of it (#2304): read
+            // once, in the generation's one row below, as the view types them, the absent case's own SQL
+            List<String> ofTheGeneration = new ArrayList<>();
             for (Map.Entry<String, String> e : j.map().entrySet()) {
                 String type = PointKey.family(typeOf(metric, e.getKey()));
-                String read = "(" + p + ".measures ->> " + quoteLiteral(e.getKey()) + ")::" + type;
-                String value = metric.zeroWhenAbsent().contains(e.getKey())
-                    ? "CASE WHEN " + g + ".id IS NOT NULL AND " + p + ".generation_id IS NULL" + keyed + " THEN 0::" + type
-                        + " ELSE " + read + " END"
-                    : read;
+                PeriodColumn window = windows.get(e.getValue());
+                String value;
+                if (window != null && window.role().ofTheGeneration()) {
+                    String column = "w" + ofTheGeneration.size();
+                    ofTheGeneration.add(", (" + absentRead(window, zero, "windows") + ")::" + type + " AS " + column);
+                    value = "CASE WHEN " + oneOrNone + " THEN " + g + "." + column + " END";
+                } else {
+                    String read = "(" + p + ".measures ->> " + quoteLiteral(e.getKey()) + ")::" + type;
+                    String whenAbsent = absent.containsKey(e.getValue()) ? "(" + absent.get(e.getValue()) + ")::" + type
+                        : zero.contains(e.getKey()) ? "0::" + type : null;
+                    value = whenAbsent == null ? read : "CASE WHEN " + noGroup + " THEN " + whenAbsent + " ELSE " + read
+                        + " END";
+                }
                 select.append(", ").append(value).append(" AS ").append(quoteIdent(e.getValue()));
             }
             EntityManifest.MetricJoin.METADATA.forEach((suffix, column) -> select.append(", ").append(g).append('.')
                 .append(column).append(" AS ").append(quoteIdent("_" + j.metric() + "_" + suffix)));
+            boolean windowed = !absent.isEmpty();   // the generation's windows ride along, hidden, for a joined window
+            if (windowed)
+                select.append(", CASE WHEN ").append(oneOrNone).append(" THEN ").append(g).append(".windows END AS ")
+                    .append(quoteIdent(EntityManifest.MetricJoin.windowsColumn(j.metric())));
             // the reader's own tenant, said once more beside RLS: a reader without one (the admin pool) joins nothing; a
             // generation built before its points carried a key reads as none (V122)
             from.append("\nLEFT JOIN (SELECT ").append(String.join(", ", EntityManifest.MetricJoin.METADATA.values()))
+                .append(windowed ? ", windows" : "")
+                .append(String.join("", ofTheGeneration))
                 .append(" FROM core.metric_generation WHERE metric = ").append(quoteLiteral(j.metric()))
                 .append(" AND current AND joinable AND tenant_id = NULLIF(current_setting('app.current_tenant', true), "
                     + "'')::bigint) ").append(g).append(" ON true");
@@ -193,6 +238,55 @@ final class MetricJoinSql {
                 .append(" ON true");
         }
         return select.append(from).toString();
+    }
+
+    /**
+     * What a row with no group reads, per window column {@code join} maps (its Entity name, in the join's map order),
+     * over {@code windows}, the SQL naming a generation's {@code windows}: the one place this is written, the view's
+     * absent case and what a stored generation is judged by alike (#2304). A side reads 0 when the entry has complete
+     * days and its measure is a count or a sum, unknown otherwise; a bound, {@code days} and the coverage read the
+     * window; an entry's formula is unknown. Empty when the join maps no window column.
+     */
+    static Map<String, String> absentRead(EntityManifest.MetricJoin join, MetricManifest metric, String windows) {
+        Set<String> zero = MetricJoiners.zeroWhenAbsent(metric);
+        Map<String, String> read = new LinkedHashMap<>();
+        MetricJoiners.windowColumns(join, metric)
+            .forEach((column, c) -> read.put(column, absentRead(c, zero, windows)));
+        return read;
+    }
+
+    /** One window column's {@link #absentRead}; {@code zero}: the measures a key without a point reads as 0. */
+    private static String absentRead(PeriodColumn c, Set<String> zero, String windows) {
+        String entry = "(" + windows + " -> " + quoteLiteral(c.entry()) + ")";
+        return switch (c.role()) {
+            case CURRENT, PREVIOUS -> zero.contains(c.of())
+                ? "CASE WHEN (" + entry + " ->> 'days')::int > 0 THEN 0 END" : "NULL";
+            case FORMULA -> "NULL";
+            // the generation's own, the window's field it holds, as the view types it
+            case BOUND, DAYS, COVERAGE -> "(" + entry + " ->> " + quoteLiteral(c.field()) + ")::" + c.sqlType();
+        };
+    }
+
+    /**
+     * {@link #absentRead} as one {@code jsonb} object by column, what a join's memory keeps to compare (#2304): the same
+     * SQL as the view's absent case, never another; the coverage as an instant in UTC, whatever the session's zone, so
+     * two reads compare alike. {@code NULL} when the join maps no window column, or {@code metric} is not read (null).
+     */
+    public static String absentObject(EntityManifest.MetricJoin join, MetricManifest metric, String windows) {
+        if (metric == null) return "NULL::jsonb";
+        Set<String> zero = MetricJoiners.zeroWhenAbsent(metric);
+        List<String> pairs = new ArrayList<>();
+        MetricJoiners.windowColumns(join, metric).forEach((column, c) -> {
+            String sql = absentRead(c, zero, windows);
+            boolean instant = c.role() == PeriodColumns.Role.COVERAGE;
+            pairs.add(quoteLiteral(column) + ", " + (instant ? "(" + sql + ") AT TIME ZONE 'UTC'" : sql));
+        });
+        if (pairs.isEmpty()) return "NULL::jsonb";
+        List<String> objects = new ArrayList<>();
+        for (int i = 0; i < pairs.size(); i += PAIRS)
+            objects.add("jsonb_build_object(" + String.join(", ", pairs.subList(i, Math.min(i + PAIRS, pairs.size())))
+                + ")");
+        return String.join(" || ", objects);
     }
 
     private static String typeOf(JoinedMetric metric, String column) {

@@ -14,24 +14,28 @@ import io.lumnik.hub.tenant.ManifestOwner;
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.SortedSet;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
 
 /**
  * What a generation was computed from (#2156): each table the metric's entity reads ({@link #reads}, through another
- * entity's view included) mapped to the newest landed run of this tenant that writes it, the rule
- * {@code ScopeFreshness} dates an answer with, per table instead of their maximum. A table no landed run wrote maps to
- * {@code null}, so a deleted writer and a forgotten source read differently. Read on the build's connection, in its
- * snapshot: a run that ends during the build is not in it.
+ * entity's view included) mapped to the newest landed run of this tenant that writes it. A table no landed run wrote
+ * maps to {@code null}, so a deleted writer and a forgotten source read differently. Each metric those entities join
+ * (#2349) maps to the result their views read. With them, the data's date: the oldest of what the sources attest over
+ * the same tables ({@link MetricCoverage#asOf}, #2343), never when a run ended, and of each joined result's. Read on
+ * the build's connection, in its snapshot: a run that ends, or a result published, during the build is not in it.
  */
 public final class MetricWatermark {
 
@@ -39,8 +43,8 @@ public final class MetricWatermark {
 
     /**
      * Per table: the newest Completed or Partial run with an end time, of a live connector of this tenant registered as
-     * a writer of the table in {@code connector.dynamic_table}. The tenant is filtered by hand in every join, as
-     * {@code ScopeFreshness} does, though the build's connection is RLS-bound to it as well.
+     * a writer of the table in {@code connector.dynamic_table}. The tenant is filtered by hand in every join, though
+     * the build's connection is RLS-bound to it as well.
      */
     static final String SQL = "SELECT q.t, newest.id, newest.ended_at FROM unnest(?::text[]) q(t) "
         + "LEFT JOIN LATERAL (SELECT r.id, r.ended_at FROM connector.dynamic_table dt "
@@ -55,10 +59,25 @@ public final class MetricWatermark {
     /** The run that last landed data in a table, and when it ended. */
     public record Landed(UUID run, Instant endedAt) {}
 
-    /** Each source table, in name order, to its {@link Landed} run or {@code null}; {@code asOf} the newest end, or null. */
-    public record Watermark(SortedMap<String, Landed> sources, Instant asOf) {
+    /** #2349: the result of a joined metric an Entity's view reads, the tenant's current joinable generation. */
+    public record Joined(long generation, Instant asOf) {}
 
-        /** {@code {"connector.t_a": {"run": "<uuid>", "endedAt": "<instant>"}, "connector.t_b": null}}, tables sorted. */
+    /** The key of the joined results in {@link Watermark#json} and {@code MetricMutations.Digest#json}: never a table's. */
+    static final String JOINED = "joined";
+
+    /**
+     * Each source table, in name order, to its {@link Landed} run or {@code null}; each metric an Entity read joins, in
+     * name order, to its {@link Joined} result or {@code null} (#2349); {@code asOf} the data's date — the oldest of
+     * the tables' ({@link MetricCoverage#asOf}) and each joined result's — or null when one of them has none.
+     */
+    public record Watermark(SortedMap<String, Landed> sources, SortedMap<String, Joined> joined, Instant asOf) {
+
+        /**
+         * {@code {"connector.t_a": {"run": "<uuid>", "endedAt": "<instant>"}, "connector.t_b": null}}, tables sorted;
+         * {@code "joined": {"<metric>": "<its result's as of>"}} beside them when an Entity read joins a metric, never
+         * otherwise: a generation of a metric without one keeps its watermark. The result's generation is the digest's
+         * ({@code MetricMutations.Digest}): a new one owes a build, its date moving alone advances this one.
+         */
         public String json() {
             ObjectNode root = JSON.createObjectNode();
             sources.forEach((table, landed) -> {
@@ -68,6 +87,10 @@ public final class MetricWatermark {
                     root.putObject(table).put("run", landed.run().toString()).put("endedAt", landed.endedAt().toString());
                 }
             });
+            if (!joined.isEmpty()) {
+                ObjectNode results = root.putObject(JOINED);
+                joined.forEach((metric, j) -> results.put(metric, j == null || j.asOf() == null ? null : j.asOf().toString()));
+            }
             return root.toString();
         }
     }
@@ -85,9 +108,10 @@ public final class MetricWatermark {
 
     /**
      * What an entity reads all the way down: {@code entities}, itself then each entity whose view it reaches, lower-case,
-     * once each; {@code tables}, the tables beneath them all, schema-qualified, in their own case, once each.
+     * once each; {@code tables}, the tables beneath them all, schema-qualified, in their own case, once each;
+     * {@code joined}, the metrics they join (#2288), in name order.
      */
-    public record Reads(Set<String> entities, List<String> tables) {}
+    public record Reads(Set<String> entities, List<String> tables, SortedSet<String> joined) {}
 
     private static final EntityManifestParser PARSER = new EntityManifestParser();
 
@@ -103,10 +127,12 @@ public final class MetricWatermark {
     public static Optional<Reads> reads(Connection c, long tenant, String entity) {
         Set<String> entities = new LinkedHashSet<>();
         Set<String> tables = new LinkedHashSet<>();
-        if (!collect(c, tenant, entity.toLowerCase(Locale.ROOT), MetricWatermark::tables, entities, tables)) {
+        SortedSet<String> joined = new TreeSet<>();
+        if (!collect(c, tenant, entity.toLowerCase(Locale.ROOT), MetricWatermark::tables, entities, tables, joined)) {
             return Optional.empty();
         }
-        return Optional.of(new Reads(Collections.unmodifiableSet(entities), List.copyOf(tables)));
+        return Optional.of(new Reads(Collections.unmodifiableSet(entities), List.copyOf(tables),
+            Collections.unmodifiableSortedSet(joined)));
     }
 
     /**
@@ -116,16 +142,16 @@ public final class MetricWatermark {
     static List<String> sourceTables(Connection c, long tenant, String entity) {
         Set<String> tables = new LinkedHashSet<>();
         collect(c, tenant, entity.toLowerCase(Locale.ROOT), m -> m.sources().stream().map(EntityManifest.Source::fqn)
-            .toList(), new LinkedHashSet<>(), tables);
+            .toList(), new LinkedHashSet<>(), tables, new TreeSet<>());
         return List.copyOf(tables);
     }
 
     /**
-     * Adds {@code entity} and the tables {@code read} names of it and of each entity whose view they are; false,
-     * adding nothing, when the tenant reads no such entity.
+     * Adds {@code entity} and the tables {@code read} names of it and of each entity whose view they are, and the
+     * metrics each of those entities joins; false, adding nothing, when the tenant reads no such entity.
      */
     private static boolean collect(Connection c, long tenant, String entity, Function<EntityManifest, List<String>> read,
-                                   Set<String> entities, Set<String> tables) {
+                                   Set<String> entities, Set<String> tables, Set<String> joined) {
         if (entities.contains(entity)) return true;
         Optional<String> yaml = Jdbc.queryOne(c, "MetricWatermark.reads", "SELECT yaml_text FROM "
             + "connector.entity_manifest WHERE name = ? AND " + ManifestOwner.READS, ps -> {
@@ -134,21 +160,26 @@ public final class MetricWatermark {
             }, rs -> rs.getString(1));
         if (yaml.isEmpty()) return false;
         entities.add(entity);
-        for (String table : read.apply(PARSER.parse(yaml.get()))) {
+        EntityManifest m = PARSER.parse(yaml.get());
+        m.metricJoins().forEach(j -> joined.add(j.metric()));
+        for (String table : read.apply(m)) {
             String inner = EntityViewCompiler.entityNameFromView(table);
-            if (inner == null || !collect(c, tenant, inner.toLowerCase(Locale.ROOT), read, entities, tables)) {
+            if (inner == null || !collect(c, tenant, inner.toLowerCase(Locale.ROOT), read, entities, tables, joined)) {
                 tables.add(table);
             }
         }
         return true;
     }
 
-    /** The watermark of {@code sourceTables} ({@code schema.name}) for {@code tenant}, in {@code c}'s snapshot. */
-    public static Watermark read(Connection c, long tenant, List<String> sourceTables) {
+    /**
+     * The watermark of {@code tables} ({@code schema.name}) and of the result of each of {@code joined}, the metrics an
+     * Entity read joins ({@link Reads#joined}, #2349), for {@code tenant}, in {@code c}'s snapshot.
+     */
+    public static Watermark read(Connection c, long tenant, List<String> tables, Collection<String> joined) {
         record Source(String table, Landed landed) {}
         TreeMap<String, Landed> sources = new TreeMap<>();
         Jdbc.query(c, "MetricWatermark.read", SQL, ps -> {
-            ps.setArray(1, ps.getConnection().createArrayOf("text", sourceTables.toArray()));
+            ps.setArray(1, ps.getConnection().createArrayOf("text", tables.toArray()));
             ps.setLong(2, tenant);   // the connectors
             ps.setLong(3, tenant);   // the runs
             ps.setLong(4, tenant);   // the writers
@@ -156,8 +187,41 @@ public final class MetricWatermark {
             UUID run = rs.getObject(2, UUID.class);
             return new Source(rs.getString(1), run == null ? null : new Landed(run, Jdbc.instant(rs, 3)));
         }).forEach(s -> sources.put(s.table(), s.landed()));
-        Instant asOf = sources.values().stream().filter(Objects::nonNull).map(Landed::endedAt).max(Instant::compareTo)
-            .orElse(null);
-        return new Watermark(Collections.unmodifiableSortedMap(sources), asOf);
+        SortedMap<String, Joined> results = joined(c, tenant, joined);
+        return new Watermark(Collections.unmodifiableSortedMap(sources), results,
+            oldest(MetricCoverage.asOf(c, tenant, tables).orElse(null), results));
+    }
+
+    /**
+     * The data's date (#2343, #2349) over {@code tables} ({@code schema.name}) and the results of {@code joined}, for
+     * {@code tenant}, in {@code c}'s snapshot: the oldest of what the tables' sources attest
+     * ({@link MetricCoverage#asOf}) and each result's {@code as_of}; empty when one of them has none. What every
+     * « data as of » over relations shows; a build dates its generation the same way ({@link #read}).
+     */
+    public static Optional<Instant> dateOf(Connection c, long tenant, List<String> tables, Collection<String> joined) {
+        return Optional.ofNullable(oldest(MetricCoverage.asOf(c, tenant, tables).orElse(null), joined(c, tenant, joined)));
+    }
+
+    /**
+     * Each of {@code metrics} to the tenant's result an Entity's view joins ({@link MetricReader#joinedResult}), or
+     * {@code null}, in name order; in {@code c}'s snapshot.
+     */
+    private static SortedMap<String, Joined> joined(Connection c, long tenant, Collection<String> metrics) {
+        TreeMap<String, Joined> joined = new TreeMap<>();
+        for (String metric : metrics) joined.put(metric, MetricReader.joinedResult(c, tenant, metric).orElse(null));
+        return Collections.unmodifiableSortedMap(joined);
+    }
+
+    /**
+     * #2349: the oldest of {@code tables} (their date) and each joined result's {@code asOf}; null when one of them has
+     * none — a joined metric with no result, as a stream that attests nothing: never a fake date.
+     */
+    static Instant oldest(Instant tables, Map<String, Joined> joined) {
+        Instant oldest = tables;
+        for (Joined j : joined.values()) {
+            if (oldest == null || j == null || j.asOf() == null) return null;
+            if (j.asOf().isBefore(oldest)) oldest = j.asOf();
+        }
+        return oldest;
     }
 }

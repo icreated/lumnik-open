@@ -28,6 +28,7 @@ func DecisionDetail(d client.InboxDetail) string {
 	}
 	line("DECISION", fmt.Sprintf("%d · %s · %s · %s", d.ID, Cell(d.Process), HumanTimeStr(d.OccurredAt), status))
 	line("MESSAGE", Cell(d.Message))
+	bandLines(d.Band, line)
 	var evidence map[string]json.RawMessage // nil when the evidence is absent or not an object: every section skipped
 	_ = json.Unmarshal(d.Evidence, &evidence)
 	if m, ok := metricLine(evidence["metric"]); ok {
@@ -78,9 +79,116 @@ func DecisionDetail(d client.InboxDetail) string {
 		line("DISPUTED", n)
 	}
 	joinedLines(evidence["metrics"], line)
+	composedLines(evidence["formulas"], line)
 	freshnessLines(evidence, line)
 	workflowLines(evidence, line)
 	return b.String()
+}
+
+// bandLines says where a band-table Process moved the subject (#2301): the band reached with its move and the lines
+// that put it there, the band left with its lines on a descent, and each band's membership on a descent into no band.
+// Nothing for a band of an unexpected shape, as every section is.
+func bandLines(raw json.RawMessage, line func(label, value string)) {
+	var b struct {
+		Name       string          `json:"name"`
+		From       string          `json:"from"`
+		Move       string          `json:"move"`
+		Lines      json.RawMessage `json:"lines"`
+		Left       json.RawMessage `json:"left"`
+		Membership json.RawMessage `json:"membership"`
+	}
+	if json.Unmarshal(raw, &b) != nil || b.Name == "" || b.From == "" || (b.Move != "rise" && b.Move != "descent") {
+		return
+	}
+	reached, ok := bandReads(b.Lines)
+	if !ok {
+		return
+	}
+	line("BAND", Cell(b.Name)+" · "+b.Move+" from "+Cell(b.From))
+	for _, l := range reached {
+		line("", l)
+	}
+	if left, ok := bandReads(b.Left); ok && b.Move == "descent" {
+		line("LEFT", Cell(b.From))
+		for _, l := range left {
+			line("", l)
+		}
+	}
+	if parts := bandStates(b.Membership); len(parts) > 0 {
+		line("BANDS", strings.Join(parts, " · "))
+	}
+}
+
+// bandStates is each band's membership as `palier-2 out`, in the order received: the table's. Nothing when the
+// membership is not a list of bands, each with its name and its state.
+func bandStates(raw json.RawMessage) []string {
+	var items []struct {
+		Band  string `json:"band"`
+		State string `json:"state"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		if it.Band == "" || it.State == "" {
+			return nil
+		}
+		parts[i] = Cell(it.Band) + " " + membership(it.State)
+	}
+	return parts
+}
+
+// bandReads is each line of a band as `ca>=120000: holds (ca 130000)`: the line as written, holds, fails or unknown,
+// then its values, a list in the line's order, each as the hub wrote it. False when the lines are not a list of lines,
+// each naming its line: JSON null decodes into an empty slice without error, so it is refused by hand.
+func bandReads(raw json.RawMessage) ([]string, bool) {
+	var items []struct {
+		Line   string          `json:"line"`
+		Holds  *bool           `json:"holds"`
+		Values json.RawMessage `json:"values"`
+	}
+	if json.Unmarshal(raw, &items) != nil || items == nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.Line == "" {
+			return nil, false
+		}
+		verdict := "unknown"
+		if it.Holds != nil && *it.Holds {
+			verdict = "holds"
+		} else if it.Holds != nil {
+			verdict = "fails"
+		}
+		text := Cell(it.Line) + ": " + verdict
+		if shown := lineValues(it.Values); len(shown) > 0 {
+			text += " (" + strings.Join(shown, ", ") + ")"
+		}
+		out = append(out, text)
+	}
+	return out, true
+}
+
+// lineValues is a line's values as `ca 130000`, in the list's order: the line's column, then its {column} operand — a
+// list, as jsonb would re-sort an object's keys. Nothing when they are not a list of columns, each with its name.
+func lineValues(raw json.RawMessage) []string {
+	var items []struct {
+		Column string          `json:"column"`
+		Value  json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	shown := make([]string, len(items))
+	for i, it := range items {
+		if it.Column == "" {
+			return nil
+		}
+		shown[i] = Cell(it.Column) + " " + rawText(it.Value)
+	}
+	return shown
 }
 
 // joinedLines says what a decision on a row of an Entity joining a metric read of it (#2288): per metric, the result it
@@ -110,21 +218,47 @@ func joinedLines(raw json.RawMessage, line func(label, value string)) {
 		}
 		line("JOINED", head)
 		var read struct {
-			Values []struct {
-				Column     string          `json:"column"`
-				Value      json.RawMessage `json:"value"`
-				Unit       *string         `json:"unit"`
-				Definition *string         `json:"definition"`
-			} `json:"values"`
+			Values []valueRead `json:"values"`
 		}
 		_ = json.Unmarshal(m, &read)
 		for _, v := range read.Values {
-			text := Cell(v.Column) + ": " + withUnit(readable(v.Value, v.Unit), v.Unit)
-			if v.Definition != nil && strings.TrimSpace(*v.Definition) != "" {
-				text += "  (" + Cell(*v.Definition) + ")"
-			}
-			line("", text)
+			line("", v.text())
 		}
+	}
+}
+
+// valueRead is one value a decision read: a joined measure's or a composed figure's.
+type valueRead struct {
+	Column     string          `json:"column"`
+	Value      json.RawMessage `json:"value"`
+	Unit       *string         `json:"unit"`
+	Definition *string         `json:"definition"`
+}
+
+// text says the value with its unit, then its definition when it has one.
+func (v valueRead) text() string {
+	text := Cell(v.Column) + ": " + withUnit(readable(v.Value, v.Unit), v.Unit)
+	if v.Definition != nil && strings.TrimSpace(*v.Definition) != "" {
+		text += "  (" + Cell(*v.Definition) + ")"
+	}
+	return text
+}
+
+// composedLines says the figures a decision read composed on its Entity (#2300): each value with its unit, then the
+// formula that produced it. Nothing when the evidence has no formulas, or holds something else.
+func composedLines(raw json.RawMessage, line func(label, value string)) {
+	var formulas []json.RawMessage
+	if json.Unmarshal(raw, &formulas) != nil {
+		return
+	}
+	label := "COMPOSED"
+	for _, f := range formulas {
+		var v valueRead
+		if json.Unmarshal(f, &v) != nil || v.Column == "" {
+			continue
+		}
+		line(label, v.text())
+		label = ""
 	}
 }
 
@@ -234,6 +368,11 @@ var sourceVerdicts = map[string]string{
 	"healthy": "delivered as expected", "undeclared": "no delivery declared", "unavailable": "could not be checked",
 }
 
+// UncheckedMeaning says what an UNCHECKED expected delivery is (#2284, #2359): a deadline has passed, and the run that
+// judges it, the first completed one that starts after it, has not ended yet. A decision's sources and `lm connector
+// get` say it in the same words.
+const UncheckedMeaning = "no completed run has judged it yet"
+
 // sourceLines says the verdict on the sources feeding the decision's table, as frozen when it was decided (#2284):
 // one line per source not delivered — a missed one since its first missed deadline, an unchecked one since the first
 // deadline no completed run has judged yet, in its expectation's zone; a paused one with why — or the verdict in words. Nothing for a decision of an earlier hub, nor an unknown status.
@@ -269,7 +408,7 @@ func sourceLines(raw json.RawMessage, line func(label, value string)) {
 			text += " since " + since
 		}
 		if s.State == "UNCHECKED" {
-			text += " (no completed run has judged it yet)"
+			text += " (" + UncheckedMeaning + ")"
 		}
 		if s.Reason != "" {
 			text += " (" + Cell(s.Reason) + ")"
@@ -304,6 +443,7 @@ func metricLine(raw json.RawMessage) (string, bool) {
 		Title      *string         `json:"title"`
 		Generation json.RawMessage `json:"generation"`
 		AsOf       *string         `json:"as_of"`
+		Coverage   json.RawMessage `json:"coverage_as_of"`
 	}
 	if json.Unmarshal(raw, &m) != nil || !isNumber(m.Generation) {
 		return "", false
@@ -316,7 +456,14 @@ func metricLine(raw json.RawMessage) (string, bool) {
 	if m.AsOf != nil {
 		asOf = *m.AsOf
 	}
-	return ResultRead(name, string(m.Generation), asOf), true
+	text := ResultRead(name, string(m.Generation), asOf)
+	// #2330: the coverage a cited duration counts its open lines to; a value that is no string is left out, never
+	// the whole head
+	var coverage string
+	if json.Unmarshal(m.Coverage, &coverage) == nil && coverage != "" {
+		text += ", covered to " + Cell(HumanTimeStr(coverage))
+	}
+	return text, true
 }
 
 // ResultRead is a metric's result as a reader names what it read (#2213, #2288): the metric, the result's number and
@@ -388,15 +535,44 @@ func marginOf(raw json.RawMessage) (margin, bool) {
 	return m, json.Unmarshal(raw, &m) == nil && isNumber(m.DistanceInside)
 }
 
-// sinceLine says the condition was not met there, never "outside": the group may have been absent.
+// sinceLine says the condition was not met there, never "outside": the group may have been absent. A decision
+// entered at the first result of a new period (roll: rearm, #2304) says the period instead: each entry that rolled,
+// from its new start, in the order received; an entry that is not a date leaves the line out.
 func sinceLine(raw json.RawMessage) (string, bool) {
 	var s struct {
-		Last json.RawMessage `json:"last_outside_generation"`
+		Last    json.RawMessage `json:"last_outside_generation"`
+		Started json.RawMessage `json:"period_started"`
 	}
-	if json.Unmarshal(raw, &s) != nil || !isNumber(s.Last) {
+	if json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	if s.Started != nil {
+		return periodStarted(s.Started)
+	}
+	if !isNumber(s.Last) {
 		return "", false
 	}
 	return "not met at result " + string(s.Last), true
+}
+
+// periodStarted is `a new period: trimestre from 2026-10-01, mois from 2026-11-01`: the array's entries in their
+// order, each start an ISO date.
+func periodStarted(raw json.RawMessage) (string, bool) {
+	var started []struct {
+		Entry string `json:"entry"` // a JSON string only: a number fails, a null or an absence stays empty
+		Start string `json:"start"`
+	}
+	if json.Unmarshal(raw, &started) != nil || len(started) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(started))
+	for _, s := range started {
+		if s.Entry == "" || !isoDate.MatchString(s.Start) {
+			return "", false
+		}
+		parts = append(parts, Cell(s.Entry)+" from "+s.Start)
+	}
+	return "a new period: " + strings.Join(parts, ", "), true
 }
 
 func numberText(raw json.RawMessage) (string, bool) {
@@ -536,6 +712,7 @@ func holds(operator string, v, operand *big.Rat) bool {
 // refusedWords says why the hub's check refused the model's sentence (#2223); an unknown reason is printed as the hub sent it.
 var refusedWords = map[string]string{
 	"figure":     "a figure the evidence does not hold",
+	"condition":  "a threshold, which the detail states",
 	"identifier": "a name the evidence does not hold",
 	"code":       "a code the evidence does not hold",
 	"class":      "a class the evidence does not hold",
@@ -543,6 +720,12 @@ var refusedWords = map[string]string{
 	"length":     "too long",
 	"empty":      "empty",
 	"evidence":   "not a decision its evidence can explain",
+}
+
+// DecisionNotExplainable is what `lm inbox get --explain` prints when the hub says a decision cannot be explained
+// (#2327): the model is not asked.
+func DecisionNotExplainable() string {
+	return fmt.Sprintf("%-11snot asked (%s): the detail above stands alone\n", "EXPLAINED", refusedWords["evidence"])
 }
 
 // DecisionExplanation is the model's sentence as `lm inbox get --explain` prints it below the detail (#2223): one line,

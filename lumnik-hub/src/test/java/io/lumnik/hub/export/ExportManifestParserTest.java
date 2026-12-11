@@ -2,6 +2,8 @@ package io.lumnik.hub.export;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -143,7 +145,30 @@ class ExportManifestParserTest {
     void unsupportedEncodingIsRefused() {
         assertThatThrownBy(() -> parser.parse(VALID.replace("encoding: UTF-8", "encoding: ISO-8859-1")))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("spec.format.encoding must be 'UTF-8'");
+            .hasMessageContaining("spec.format.encoding must be 'UTF-8' or 'UTF-8-BOM'");
+    }
+
+    /** #2379: a file Excel on Windows opens right on a double-click. */
+    @Test
+    void utf8WithABomIsAccepted() {
+        ExportManifest.Format format = parser.parse(VALID.replace("encoding: UTF-8", "encoding: UTF-8-BOM")).format();
+        assertThat(format.encoding()).isEqualTo("UTF-8-BOM");
+        assertThat(format.bom()).isTrue();
+        assertThat(parser.parse(VALID).format().bom()).isFalse();
+    }
+
+    /** The two values are literals: never a charset name looked up, never trimmed nor folded. */
+    @ParameterizedTest
+    @ValueSource(strings = {"utf-8-bom", " UTF-8-BOM", "UTF-8-BOM ", "UTF-8 BOM", "UTF8-BOM", "\"\"", "\"   \""})
+    void anyOtherSpellingOfTheBomIsRefused(String encoding) {
+        assertThatThrownBy(() -> parser.parse(VALID.replace("encoding: UTF-8", "encoding: " + quoted(encoding))))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("spec.format.encoding");
+    }
+
+    /** A value with a space at either end, quoted so YAML keeps it; one already quoted as is. */
+    private static String quoted(String encoding) {
+        return encoding.startsWith("\"") ? encoding : "\"" + encoding + "\"";
     }
 
     @Test
@@ -565,9 +590,9 @@ class ExportManifestParserTest {
     @Test
     void bothSourcesAreRefused() {
         assertThatThrownBy(() -> parser.parse(METRIC.replace("metric: coverage", "metric: coverage\n    entity: X")))
-            .hasMessageContaining("spec.source takes exactly one of entity or metric");
+            .hasMessageContaining("spec.source takes exactly one of entity, metric or decisions");
         assertThatThrownBy(() -> parser.parse(METRIC.replace("source:\n    metric: coverage", "source: {}")))
-            .hasMessageContaining("spec.source takes exactly one of entity or metric");
+            .hasMessageContaining("spec.source takes exactly one of entity, metric or decisions");
     }
 
     @Test
@@ -678,5 +703,169 @@ class ExportManifestParserTest {
     void aMetricStillNeedsAnOrder() {
         assertThatThrownBy(() -> parser.parse(METRIC.replace("order: [article]", "order: []")))
             .hasMessageContaining("spec.order must declare at least one column");
+    }
+
+    // ── #2294: an Export of a scope's open decisions ────────────────────────────────────────────────────────────────
+
+    private static final String DECISIONS = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Export
+        metadata:
+          name: portfolio-decisions
+        spec:
+          scope: sales
+          source:
+            decisions:
+              processes: [revenue-vip, revenue-dormant]
+          format:
+            kind: csv
+          destination:
+            kind: sftp
+            host: exchange.example.com
+            user: lumnik
+            path: /out/decisions-${timestamp}.csv
+            key_env: DECISIONS_SFTP_KEY
+            host_key_fingerprint: "SHA256:AAAA"
+          mode: snapshot
+          schedule: "0 6 * * *"
+        """;
+
+    private static String decisionsWith(String processes) {
+        return DECISIONS.replace("processes: [revenue-vip, revenue-dormant]", processes);
+    }
+
+    private static String decisionsWithSpec(String line) {
+        return DECISIONS.replace("  mode: snapshot", line + "\n  mode: snapshot");
+    }
+
+    @Test
+    void aDecisionsSourceParses() {
+        ExportManifest m = parser.parse(DECISIONS);
+        assertThat(m.source()).isEqualTo(new ExportManifest.Source.Decisions(List.of("revenue-vip", "revenue-dormant")));
+        assertThat(m.decisions()).containsExactly("revenue-vip", "revenue-dormant");
+        assertThat(m.entity()).isNull();
+        assertThat(m.metric()).isNull();
+        assertThat(m.columns()).isEqualTo(DecisionColumns.ALL);
+        assertThat(m.columns()).containsExactly("decision_id", "occurred_at", "process", "band", "subject", "message",
+            "evidence");
+        assertThat(m.output()).allSatisfy(c -> {
+            assertThat(c.header()).isEqualTo(c.name());
+            assertThat(c.format()).isEmpty();
+        });
+        assertThat(m.order()).isEmpty();
+        assertThat(m.filter()).isEmpty();
+        assertThat(m.schedule()).isEqualTo("0 6 * * *");
+        assertThat(m.on()).isNull();
+        assertThat(m.onMetric()).isNull();
+        assertThat(parser.unknownKeys(parser.readTree(DECISIONS))).isEmpty();
+
+        ExportManifest chosen = parser.parse(decisionsWithSpec("  columns: [subject, band, decision_id]"));
+        assertThat(chosen.columns()).containsExactly("subject", "band", "decision_id");
+        ExportManifest named = parser.parse(decisionsWithSpec("  columns: [{name: subject}, message]"));
+        assertThat(named.columns()).containsExactly("subject", "message");
+
+        assertThat(parser.parse(DECISIONS.replace("  schedule: \"0 6 * * *\"\n", "")).schedule()).isNull();
+        assertThat(parser.unknownKeys(parser.readTree(decisionsWith("processes: [a]\n      bogus: 1"))))
+            .containsExactly("spec.source.decisions.bogus");
+    }
+
+    @Test
+    void aDecisionsSourceNeedsProcesses() {
+        assertThatThrownBy(() -> parser.parse(decisionsWith("processes: []")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source.decisions.processes must list at least one process");
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions:\n      processes: [revenue-vip, revenue-dormant]",
+                "decisions: {}")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source.decisions.processes must list at least one process");
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions:\n      processes: [revenue-vip, revenue-dormant]",
+                "decisions: revenue-vip")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source.decisions must be a mapping {processes}");
+        assertThatThrownBy(() -> parser.parse(decisionsWith("processes: revenue-vip")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source.decisions.processes must be a list");
+        assertThatThrownBy(() -> parser.parse(decisionsWith("processes: [revenue-vip, revenue-vip]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source.decisions.processes: duplicate process 'revenue-vip'");
+        for (String bad : List.of("", "   ", " revenue-vip ", "Revenue"))
+            assertThatThrownBy(() -> parser.parse(decisionsWith("processes: [\"" + bad + "\"]")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("spec.source.decisions.processes: '" + bad + "' is not a process name");
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions:", "entity: X\n    decisions:")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.source takes exactly one of entity, metric or decisions");
+    }
+
+    @Test
+    void aDecisionsColumnMustBeOneOfTheSeven() {
+        for (String bad : List.of("amount", "", "   ", " subject "))
+            assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [subject, \"" + bad + "\"]")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("spec.columns: '" + bad + "' is not a decisions column — one of decision_id, occurred_at, "
+                    + "process, band, subject, message, evidence");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [subject, subject]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.columns: duplicate column 'subject'");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: []")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.columns must declare at least one column");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [{name: subject, as: Client}]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.columns[0].as: not accepted with spec.source.decisions");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [band, {name: subject, format: [{upper: {}}]}]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.columns[1].format: not accepted with spec.source.decisions");
+    }
+
+    @Test
+    void orderAndFilterAreRefusedWithDecisions() {
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  order: [occurred_at]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.order: not accepted with spec.source.decisions — the order is fixed: occurred_at, "
+                + "then decision_id");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  order: []")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageStartingWith("spec.order: not accepted with spec.source.decisions");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  filter: [{column: band, equals: vip}]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.filter: not accepted with spec.source.decisions");
+    }
+
+    @Test
+    void onIsRefusedWithDecisions() {
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("  schedule: \"0 6 * * *\"\n",
+                "  on: {event: metric.published, metric: coverage}\n")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.on: not accepted with spec.source.decisions — an Export of decisions runs by hand or on "
+                + "spec.schedule");
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("  schedule: \"0 6 * * *\"\n",
+                "  on: {event: workflow.entered, workflow: loading, entry: ready}\n")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageStartingWith("spec.on: not accepted with spec.source.decisions");
+    }
+
+    @Test
+    void aDecisionsDestinationNeedsTimestamp() {
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions-${timestamp}.csv", "decisions-${date}.csv")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.destination: an Export of decisions must carry ${timestamp} in its artifact name "
+                + "— one name per run");
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions-${timestamp}.csv", "decisions.csv")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("must carry ${timestamp}");
+    }
+
+    @Test
+    void generationAndSubjectTokensAreRefusedWithDecisions() {
+        assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions-${timestamp}.csv",
+                "decisions-${timestamp}-${generation}.csv")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.destination.path: ${generation} is accepted only on an Export of a metric");
+        for (String token : List.of("doc_key", "entry_seq"))
+            assertThatThrownBy(() -> parser.parse(DECISIONS.replace("decisions-${timestamp}.csv",
+                    "decisions-${timestamp}-${" + token + "}.csv")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("spec.destination.path: ${" + token + "} is accepted only on an Export with spec.on");
     }
 }

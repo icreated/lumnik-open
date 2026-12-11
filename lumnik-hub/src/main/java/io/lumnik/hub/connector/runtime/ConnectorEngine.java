@@ -1164,10 +1164,12 @@ public class ConnectorEngine {
                             // repair, and the run row carries them as its message.
                             // The reader's own notes (a guessed encoding, #1885) say the same thing from the
                             // other side: everything was read, and not everything is known to be read right.
+                            // Either way it read its source to the end, so it attests what it read (#2351).
                             List<String> said = said(start, scope);
+                            Instant attested = sourceCoverage(type, scope, run);
                             return said.isEmpty()
-                                    ? completeRun(c, endpoint, runId, run, sourceCoverage(type, scope, run))
-                                    : partialRun(c, endpoint, runId, run, String.join("; ", said));
+                                    ? completeRun(c, endpoint, runId, run, attested)
+                                    : partialRun(c, endpoint, runId, run, String.join("; ", said), attested);
                         }
                         processed = s.processed();
                     }
@@ -1182,9 +1184,10 @@ public class ConnectorEngine {
                         // offsets AND stop on its chunk budget, and the pages tell the operator to
                         // read `error:` to learn WHICH cause fired — so keeping only the last one
                         // answers a question with half an answer.
+                        // It stopped short of its source's end: it attests nothing of it (#2351).
                         return partialRun(c, endpoint, runId, run,
                                 Stream.concat(said(start, scope).stream(), Stream.of(st.detail()))
-                                        .collect(Collectors.joining("; ")));
+                                        .collect(Collectors.joining("; ")), null);
                     }
                     case ChunkResult.Cancelled cancelled -> {
                         return cancelRun(runId);
@@ -1250,8 +1253,9 @@ public class ConnectorEngine {
     }
 
     /**
-     * What a run that completed attests of its source (#2248): its type's word, never after the run's start — a run
-     * started on Sunday at 23:59 has not observed Monday, whenever it ends. Null when the type saw nothing new.
+     * What a run that read its source to the end attests of it (#2248), Completed or Partial (#2351): its type's
+     * word, never after the run's start — a run started on Sunday at 23:59 has not observed Monday, whenever it ends.
+     * Null when the type saw nothing new.
      */
     private static Instant sourceCoverage(ConnectorType type, RunScope scope, ConnectorRun run) {
         Instant start = run.getStartedAt();
@@ -1278,8 +1282,9 @@ public class ConnectorEngine {
      * questions would end up lying to one of them. The detail says which of the three it was.
      */
     private RunStatus partialRun(Connector c, ConnectorEndpoint endpoint, UUID runId,
-                                 ConnectorRun run, String detail) {
-        ConnectorRun ended = finishRun(c, endpoint, runId, run, PARTIAL, detail, "connector.run.partial", null);
+                                 ConnectorRun run, String detail, Instant sourceCoverage) {
+        ConnectorRun ended = finishRun(c, endpoint, runId, run, PARTIAL, detail, "connector.run.partial",
+                sourceCoverage);
         return ended != null ? toRunStatus(ended, detail)
                 : new RunStatus.Partial(Instant.now(), run.getRecordsOut(), run.getRecordsSkipped());
     }
@@ -1330,7 +1335,8 @@ public class ConnectorEngine {
      * <p>Returns the row as committed (null when it is gone), so the caller reports the status that
      * actually stuck: its own when it won, the winner's when another ending committed first.
      *
-     * <p>{@code sourceCoverage}: what a Completed run attests of its source (#2248), null for Partial.
+     * <p>{@code sourceCoverage}: what a run that read its source to the end attests of it (#2248, #2351), null for one
+     * that stopped short.
      */
     private ConnectorRun finishRun(Connector c, ConnectorEndpoint endpoint, UUID runId, ConnectorRun run,
                             ConnectorRunStatus status, String detail, String topic, Instant sourceCoverage) {

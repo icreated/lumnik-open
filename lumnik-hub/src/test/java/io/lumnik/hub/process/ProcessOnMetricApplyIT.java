@@ -83,6 +83,23 @@ class ProcessOnMetricApplyIT {
             + "'")).as("nothing stored").isZero();
     }
 
+    /** #2304: a Process that reads a periods column declares its roll, and is refused without one, nothing stored. */
+    @Test
+    void aMetricProcessWithoutRollOnAPeriodIsRefused() {
+        f.applyEntity("{ code: code, stock: stock, qty: qty, seen: seen }");
+        f.applyMetric(MetricWatchFixture.metric(MetricWatchFixture.STOCK).replace("  measures:",
+            "  periods:\n    trimestre: { on: seen, period: quarter, compare: to_date, measures: [stock] }\n  measures:"));
+        String periodic = process(PROCESS, "trimestre_days > 0");
+        post(periodic).statusCode(400).body("error", equalTo("spec.roll is required: the Process reads trimestre_days, "
+            + "a column of the periods entry trimestre; declare roll: rearm (a new period starts every subject outside) "
+            + "or roll: continue (the state crosses the period)"));
+        assertThat(f.scalar("SELECT count(*) FROM core.process_manifest WHERE tenant_id = 1 AND name = '" + PROCESS
+            + "'")).as("nothing stored").isZero();
+        post(periodic.replace("  when:", "  roll: continue\n  when:")).statusCode(200);
+        post(process(PROCESS, "stock < 15").replace("  when:", "  roll: rearm\n  when:")).statusCode(400)
+            .body("error", equalTo(MetricProcessFit.ROLL_DOES_NOTHING));
+    }
+
     @Test
     void an_identical_re_apply_keeps_the_watch() {
         long g1 = f.publish(1, "A=18");

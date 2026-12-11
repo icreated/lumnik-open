@@ -218,8 +218,13 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         if (holdsTheSourceState) {
             // #2270: a snapshot is the one file it names, asked by name — an empty export is listed by no listing
             FileDescriptor one = source.statExact(String.valueOf(transport.get("path"))).orElse(null);
-            return one == null || one.lastModified().isBefore(fpc.watermark()) || fpc.alreadyProcessed(one)
-                ? null : one;
+            if (one == null || one.lastModified().isBefore(fpc.watermark())) return null;
+            if (fpc.alreadyProcessed(one)) {
+                // #2360: the version last read, still there — the run says so, as a local run does, not "no file"
+                CsvFileConnectorType.Unchanged.of(scope).files++;
+                return null;
+            }
+            return one;
         }
         Listing listing = scope.resource(LISTING_KEY, Listing::new);
         while (listing.served < REFRESH_EVERY) {

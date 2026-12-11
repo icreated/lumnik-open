@@ -1,6 +1,7 @@
 package io.lumnik.hub.testsupport;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventOutboxRow;
 import jakarta.transaction.UserTransaction;
@@ -10,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.locks.LockSupport;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -149,6 +151,35 @@ public final class EventItSupport {
     public static void awaitDecided(AgroalDataSource adminDs) {
         await().atMost(60, SECONDS).pollInterval(25, MILLISECONDS).until(() -> scalar(adminDs,
             "SELECT count(*) FROM core.event_outbox WHERE NOT (" + EventOutboxRow.DECIDED + ")") == 0);
+    }
+
+    /**
+     * Ticks {@code consumer} by hand until its cursor is past event {@code id}, in the cursor's own (xact_id, id) order
+     * (#1570): never a wait for its 5 s schedule. It reads decided events only, so a tick while another consumer's sweep
+     * holds the xmin back reads none of the facts just written (#2234), and a tick stops at its budget, so a long replay
+     * takes several (#2388). The scheduled tick may run alongside: the two take the cursor's row lock batch by batch.
+     */
+    public static void tickPast(AgroalDataSource adminDs, String consumer, Runnable tick, long id) {
+        long deadline = System.nanoTime() + SECONDS.toNanos(25);
+        do {
+            tick.run();
+            if (Jdbc.exists(adminDs, "read past", "SELECT 1 FROM core.event_consumer c, core.event_outbox e "
+                    + "WHERE c.consumer_name = ? AND e.id = ? AND (c.last_xact_id, c.last_event_id) >= (e.xact_id, e.id)",
+                    ps -> {
+                        ps.setString(1, consumer);
+                        ps.setLong(2, id);
+                    }))
+                return;
+            LockSupport.parkNanos(MILLISECONDS.toNanos(25));   // as awaitDecided polls: a tick is a transaction each
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("the " + consumer + " consumer never read past event " + id);
+    }
+
+    /** {@code consumer} has read every event written so far: {@link #tickPast} the last one in the cursor's order. */
+    public static void sweptByHand(AgroalDataSource adminDs, String consumer, Runnable tick) {
+        Jdbc.queryOne(adminDs, "last event", "SELECT id FROM core.event_outbox ORDER BY xact_id DESC, id DESC LIMIT 1",
+                ps -> { }, rs -> rs.getLong(1))
+            .ifPresent(last -> tickPast(adminDs, consumer, tick, last));
     }
 
     public static long scalar(AgroalDataSource adminDs, String sql) {

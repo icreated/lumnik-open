@@ -10,6 +10,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 import org.hibernate.Session;
 
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -54,11 +55,12 @@ public class ExportManifestStore {
      * {@code id} survives re-applies (the upsert keeps the row), so it keys RunLock and export_run. {@code onWorkflow},
      * {@code onEntry} and {@code onXact} are its {@code spec.on} (#2233), null for a cron or a hand-run Export:
      * {@code onXact} is the apply's transaction id, the position from which the subscription's facts are owed.
+     * {@code sourceDecisions} are the Processes of an Export of decisions (#2294), null for any other source.
      */
     public record Row(UUID id, long tenantId, String name, String scope, String entityName,
                        String destinationKind, String schedule, String yaml,
                        Instant createdAt, String onWorkflow, String onEntry, Long onXact, String sourceMetric,
-                       String onMetric) {
+                       String onMetric, List<String> sourceDecisions) {
 
         /** The subscription, null when the Export has none. */
         public ExportManifest.On on() {
@@ -68,7 +70,7 @@ public class ExportManifestStore {
 
     public record Summary(String name, String scope, String entityName, String destinationKind,
                            String schedule, String onWorkflow, String onEntry, String sourceMetric,
-                           String onMetric) {
+                           String onMetric, List<String> sourceDecisions) {
 
         public ExportManifest.On on() {
             return onWorkflow == null ? null : new ExportManifest.On(onWorkflow, onEntry);
@@ -76,12 +78,18 @@ public class ExportManifestStore {
     }
 
     private static final String ROW_COLUMNS = "id, tenant_id, name, scope, entity_name, destination_kind, schedule, "
-        + "yaml_text, created_at, on_workflow, on_entry, on_xact, source_metric, on_metric";
+        + "yaml_text, created_at, on_workflow, on_entry, on_xact, source_metric, on_metric, source_decisions";
 
     private static Row row(ResultSet rs) throws SQLException {
         return new Row(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5),
             rs.getString(6), rs.getString(7), rs.getString(8), Jdbc.instant(rs, 9), rs.getString(10),
-            rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14));
+            rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14), processes(rs, 15));
+    }
+
+    /** {@code source_decisions} at {@code col}: null for an Export of another source, never an empty list. */
+    private static List<String> processes(ResultSet rs, int col) throws SQLException {
+        Array array = rs.getArray(col);
+        return array == null ? null : List.of((String[]) array.getArray());
     }
 
     @Inject EntityManager em;
@@ -109,7 +117,8 @@ public class ExportManifestStore {
     public ScopeGuardedUpsert upsert(long tenantId, String name, String scope, String entityName,
                                       String destinationKind, String schedule, String yaml,
                                       Set<String> callerScopes) {
-        return upsert(tenantId, name, scope, entityName, null, destinationKind, schedule, null, null, yaml, callerScopes);
+        return upsert(tenantId, name, scope, entityName, null, null, destinationKind, schedule, null, null, yaml,
+            callerScopes);
     }
 
     /**
@@ -117,10 +126,12 @@ public class ExportManifestStore {
      * Workflow entry (#2233) or its metric's publication, {@code onMetric} (#2243). {@code on_xact} is this
      * transaction's id when the subscription is new or changed, and is kept by an identical re-apply: a fact or a
      * publication is owed when its event comes after it in the order consumers read, never by a clock.
+     * {@code sourceDecisions} are the Processes of an Export of decisions (#2294), null for any other source.
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public ScopeGuardedUpsert upsert(long tenantId, String name, String scope, String entityName,
-                                      String sourceMetric, String destinationKind, String schedule,
+                                      String sourceMetric, List<String> sourceDecisions,
+                                      String destinationKind, String schedule,
                                       ExportManifest.On on, String onMetric, String yaml,
                                       Set<String> callerScopes) {
         String key = name.toLowerCase(Locale.ROOT);
@@ -128,8 +139,8 @@ public class ExportManifestStore {
                 "ExportManifestStore.upsert",
                 "INSERT INTO connector.export_manifest "
               + "(tenant_id, name, scope, entity_name, destination_kind, schedule, yaml_text, on_workflow, on_entry, "
-              + "on_xact, source_metric, on_metric) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
-              + "CASE WHEN ?::text IS NULL THEN NULL ELSE pg_current_xact_id()::text::bigint END, ?, ?) "
+              + "on_xact, source_metric, on_metric, source_decisions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+              + "CASE WHEN ?::text IS NULL THEN NULL ELSE pg_current_xact_id()::text::bigint END, ?, ?, ?) "
               + "ON CONFLICT (tenant_id, name) DO UPDATE SET "
               + "scope = excluded.scope, entity_name = excluded.entity_name, "
               + "destination_kind = excluded.destination_kind, schedule = excluded.schedule, "
@@ -138,7 +149,8 @@ public class ExportManifestStore {
               + "AND connector.export_manifest.on_entry IS NOT DISTINCT FROM excluded.on_entry "
               + "AND connector.export_manifest.on_metric IS NOT DISTINCT FROM excluded.on_metric "
               + "THEN connector.export_manifest.on_xact ELSE excluded.on_xact END, "
-              + "source_metric = excluded.source_metric, on_metric = excluded.on_metric, updated_at = now() "
+              + "source_metric = excluded.source_metric, on_metric = excluded.on_metric, "
+              + "source_decisions = excluded.source_decisions, updated_at = now() "
               + "WHERE (?::text[] IS NULL OR connector.export_manifest.scope = ANY (?::text[]))",
                 ps -> {
                     ps.setLong(1, tenantId);
@@ -153,7 +165,9 @@ public class ExportManifestStore {
                     ps.setString(10, on != null ? on.workflow() : onMetric);
                     ps.setString(11, sourceMetric);
                     ps.setString(12, onMetric);
-                    ScopeGuardedUpsert.bindGrants(ps, 13, callerScopes);
+                    if (sourceDecisions == null) ps.setNull(13, Types.ARRAY);
+                    else Jdbc.textArray(ps, 13, sourceDecisions);
+                    ScopeGuardedUpsert.bindGrants(ps, 14, callerScopes);
                 })));
     }
 
@@ -246,7 +260,7 @@ public class ExportManifestStore {
         if (scopes != null && scopes.isEmpty()) return List.of();
         return session().doReturningWork(conn -> {
             String sql = "SELECT name, scope, entity_name, destination_kind, schedule, on_workflow, on_entry, source_metric, "
-                + "on_metric "
+                + "on_metric, source_decisions "
                 + "FROM connector.export_manifest WHERE tenant_id = ?"
                 + (scopes == null ? "" : " AND scope = ANY (?)")
                 + " ORDER BY name";
@@ -256,7 +270,8 @@ public class ExportManifestStore {
                     if (scopes != null) ps.setArray(2, conn.createArrayOf("text", scopes.toArray()));
                 },
                 rs -> new Summary(rs.getString(1), rs.getString(2), rs.getString(3),
-                    rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9)));
+                    rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
+                    processes(rs, 10)));
         });
     }
 }

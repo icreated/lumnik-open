@@ -161,8 +161,14 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 	for _, o := range res.Definition.OverTime {
 		printUnits(out, o.Columns)
 	}
+	for _, p := range res.Definition.Periods {
+		printUnits(out, p.Columns)
+	}
 	for _, m := range res.Definition.Measures {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(m.Column), output.Cell(m.Definition))
+	}
+	for _, d := range res.Definition.Durations {
+		fmt.Fprintf(out, "  %s = %s\n", output.Cell(d.Name), output.Cell(d.Definition))
 	}
 	for _, a := range res.Definition.Across {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(a.Entry), output.Cell(a.Definition))
@@ -170,15 +176,41 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 	for _, o := range res.Definition.OverTime {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(o.Entry), output.Cell(o.Definition))
 	}
-	basis := asOfLastRun
+	for _, p := range res.Definition.Periods {
+		fmt.Fprintf(out, "  %s = %s\n", output.Cell(p.Entry), output.Cell(p.Definition))
+		printPeriodsWindow(out, res, p.Entry)
+	}
+	basis := asOfSources
 	if res.Materialization != nil && res.Materialization.State == "refreshing" {
-		basis = asOfReflected
+		basis = asOfServed
 	}
 	printDataAsOf(out, output.Cell(res.DataAsOf), basis)
 	printMaterialization(out, res.Materialization)
 	if res.Truncated {
 		fmt.Fprintf(out, "  truncated: first %d rows shown; more exist\n", len(res.Rows))
 	}
+}
+
+// printPeriodsWindow states a periods entry's two windows, read from the first row (#2304): every row of a result
+// holds the same bounds, and each is an interval [start, end). No row, or a bound that is null (no coverage yet),
+// states none.
+func printPeriodsWindow(out io.Writer, res *client.MetricResult, entry string) {
+	if len(res.Rows) == 0 {
+		return
+	}
+	var b [5]string
+	for i, suffix := range []string{"current_start", "current_end", "previous_start", "previous_end", "days"} {
+		b[i] = res.Cell(0, entry+"_"+suffix)
+		if b[i] == "" {
+			return
+		}
+	}
+	days := fmt.Sprintf("%s complete days", output.Cell(b[4]))
+	if b[4] == "1" {
+		days = "1 complete day"
+	}
+	fmt.Fprintf(out, "  %s: current [%s, %s), previous [%s, %s), %s\n", output.Cell(entry),
+		output.Cell(b[0]), output.Cell(b[1]), output.Cell(b[2]), output.Cell(b[3]), days)
 }
 
 // printMaterialization says when a materialised metric's generation was computed, the coverage an over_time one was

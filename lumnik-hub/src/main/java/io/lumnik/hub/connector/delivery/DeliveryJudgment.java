@@ -6,6 +6,8 @@ import io.lumnik.hub.connector.csv.CsvFileConnectorType;
 import io.lumnik.hub.connector.delivery.DeliveryReplay.Opened;
 import io.lumnik.hub.connector.delivery.DeliveryReplay.Result;
 import io.lumnik.hub.connector.mapping.Zones;
+import io.lumnik.hub.event.DecisionOutbox;
+import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -23,20 +25,15 @@ import java.util.UUID;
  * Brings one connector's expected deliveries up to date (#2274, #2284): reconciles its observations, then judges each
  * endpoint in its own admin transaction under the observation's row lock — replays the runs since the last one
  * replayed, publishes a {@code decision.freshness} per streak that started, saves the observation — and says where each
- * endpoint stands from that same snapshot. The delivery sweep calls it for every connector; a Workflow sweep for the
- * writers of the table it judges. Whoever judges first, a streak publishes one decision: a run already replayed is not
- * judged twice, and the outbox dedup key holds the rest.
+ * endpoint stands from that same snapshot. The end of a run calls it for its connector (#2359); the delivery sweep for
+ * every connector; a Workflow sweep for the writers of the table it judges. Whoever judges first, a streak publishes
+ * one decision: a run already replayed is not judged twice, and the outbox dedup key holds the rest.
  */
 @ApplicationScoped
 public class DeliveryJudgment {
 
     private static final Logger LOG = Logger.getLogger(DeliveryJudgment.class);
     private static final String LABEL = "DeliveryJudgment";
-
-    private static final String EMIT_SQL = "INSERT INTO core.event_outbox "
-        + "(tenant_id, event_type, source, entity, entity_key, payload, dedup_key, occurred_at, created_at) "
-        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, NOW(), NOW()) "
-        + "ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject DeliveryObservations observations;
@@ -109,7 +106,7 @@ public class DeliveryJudgment {
 
     /** The connector's and the endpoint's facts an observation was reconciled with, read under their row lock. */
     private record Facts(String connectorName, String type, boolean enabled, String expects, long connectorEpoch,
-                         String endpointName, boolean endpointEnabled, long endpointEpoch) {}
+                         String endpointName, boolean endpointEnabled, long endpointEpoch, List<String> tags) {}
 
     /**
      * One endpoint: replay, publish, save — returns the decisions published. The connector's and the endpoint's rows are
@@ -126,7 +123,7 @@ public class DeliveryJudgment {
     /** As above; {@code now}, when given, tells a deadline no completed run has judged yet from a delivery. */
     Judgment judge(Connection c, long tenant, UUID connector, UUID endpoint, Instant now) {
         Optional<Facts> facts = Jdbc.queryOne(c, LABEL, "SELECT c.name, c.type_id, c.enabled, c.config->'expects', "
-                + "c.delivery_epoch, e.name, e.enabled, e.delivery_epoch FROM connector.connector c "
+                + "c.delivery_epoch, e.name, e.enabled, e.delivery_epoch, c.tags FROM connector.connector c "
                 + "JOIN connector.connector_endpoint e ON e.connector_id = c.id "
                 + "WHERE c.id = ? AND c.tenant_id = ? AND e.id = ? AND e.deleted_at IS NULL FOR SHARE OF c, e",
             ps -> {
@@ -135,7 +132,7 @@ public class DeliveryJudgment {
                 ps.setObject(3, endpoint);
             },
             rs -> new Facts(rs.getString(1), rs.getString(2), rs.getBoolean(3), rs.getString(4), rs.getLong(5),
-                rs.getString(6), rs.getBoolean(7), rs.getLong(8)));
+                rs.getString(6), rs.getBoolean(7), rs.getLong(8), Jdbc.textArray(rs, 9)));
         if (facts.isEmpty()) return Judgment.NOTHING;   // the endpoint is gone: it expects nothing
         Facts f = facts.get();
         Optional<Expects> declared = CsvFileConnectorType.TYPE_ID.equals(f.type()) ? Expects.stored(f.expects())
@@ -161,15 +158,10 @@ public class DeliveryJudgment {
         for (Opened opened : r.opened()) {
             String key = FreshnessDecision.dedupKey(connectorName, endpointName, opened.occurrence());
             Instant lastFile = DeliveryObservationStore.lastFile(c, endpoint, opened.proof().ref(), opened.occurrence());
-            Jdbc.update(c, LABEL, EMIT_SQL, ps -> {
-                ps.setLong(1, tenant);
-                ps.setString(2, FreshnessDecision.eventType(connectorName));
-                ps.setString(3, "connector:" + connectorName);
-                ps.setString(4, connectorName);
-                ps.setString(5, OutboxKey.bounded(endpointName));
-                ps.setString(6, FreshnessDecision.payload(e, connectorName, endpointName, opened, lastFile));
-                ps.setString(7, OutboxKey.bounded(key));
-            });
+            DecisionOutbox.emit(c, LABEL, new Decision(tenant, FreshnessDecision.eventType(connectorName),
+                "connector:" + connectorName, connectorName, OutboxKey.bounded(endpointName),
+                FreshnessDecision.payload(e, connectorName, endpointName, opened, lastFile), OutboxKey.bounded(key),
+                f.tags()));   // born under its connector's tags (#2294)
             // only the open streak's key stays: a streak this replay opened and also closed leaves none behind
             if (after.state() == DeliveryState.MISSED && opened.occurrence().equals(after.streakSince())) {
                 after = after.withDecisionKey(OutboxKey.bounded(key));
@@ -187,22 +179,17 @@ public class DeliveryJudgment {
     }
 
     /**
-     * An observation as a decision cites it: the state, and for a missed one its streak and its zone. A healthy one
-     * whose last judged deadline is older than the last one passed at {@code now} is {@code UNCHECKED} (#2284 review):
-     * a deadline is judged by the first Completed run that starts after it, and none has yet (a run still open, failed or
-     * partial judges nothing) — never « delivered » for a deadline no completed run has judged.
+     * An observation as a decision cites it: the state, and for a missed one its streak and its zone; a healthy one
+     * with a deadline passed that no completed run has judged is {@code UNCHECKED} since that deadline
+     * ({@link DeliveryObservations#uncheckedSince}).
      */
     private static SourceDelivery said(String endpoint, Observation o, Expects e, Instant now) {
         if (o.state() == DeliveryState.MISSED) {
             return new SourceDelivery(endpoint, o.state().name(), o.reason(), o.streakSince(), Zones.name(e.zone()));
         }
-        if (o.state() == DeliveryState.HEALTHY && now != null) {
-            Instant judged = o.lastJudged() != null ? o.lastJudged() : o.baselineAt();
-            Instant passed = e.lastDeadlineAtOrBefore(now);
-            if (judged != null && passed != null && passed.isAfter(judged)) {
-                return new SourceDelivery(endpoint, SourceDelivery.UNCHECKED, null, e.firstDeadlineAfter(judged),
-                    Zones.name(e.zone()));
-            }
+        Instant unchecked = DeliveryObservations.uncheckedSince(o.state(), o.lastJudged(), o.baselineAt(), e, now);
+        if (unchecked != null) {
+            return new SourceDelivery(endpoint, SourceDelivery.UNCHECKED, null, unchecked, Zones.name(e.zone()));
         }
         return new SourceDelivery(endpoint, o.state().name(), o.reason(), null, null);
     }

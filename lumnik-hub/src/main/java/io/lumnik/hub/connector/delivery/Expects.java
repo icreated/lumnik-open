@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.mapping.Zones;
+import io.lumnik.hub.json.JsonNodes;
+import io.lumnik.hub.process.MessageTemplate;
 
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -18,12 +20,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * When a file connector's delivery is expected (#2274): every listed day at {@code by}, in {@code zone}. A deadline is
  * the local time on that day — a skipped local time moves forward, a repeated one is the first.
+ *
+ * <p>{@code message} is what a missed one says (#2361), without its padding; null for the English sentence. It is not
+ * when a file is expected: outside the fingerprint, so rewording keeps an open streak, and outside {@link #whyNot}, so
+ * words the apply door would refuse (a config written past it) say the English sentence and never stop the judgment.
  */
-public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on) {
+public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on, String message) {
 
     private static final Pattern HH_MM = Pattern.compile("([01]\\d|2[0-3]):[0-5]\\d");
     private static final Map<String, DayOfWeek> DAYS = Map.of(
@@ -33,27 +40,35 @@ public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on) {
     private static final String BY = "by: a time of day as HH:MM, for example \"07:00\"";
     private static final String ZONE = "zone: a time zone, for example Europe/Paris — leave it out for UTC";
     private static final String ON = "on: one or more days, each once, among mon, tue, wed, thu, fri, sat, sun";
+    private static final String MESSAGE = "message: a sentence, not blank — leave it out for the English one";
+    /** The names a declared {@code message} may use, as a manifest writes them: {@code {by}, {zone}, …}. */
+    public static final String MESSAGE_NAMES =
+        FreshnessDecision.PLACEHOLDERS.stream().map(p -> "{" + p + "}").collect(Collectors.joining(", "));
 
     /** The declared expectation; {@link IllegalArgumentException} with {@link #whyNot}'s words when it is not one. */
     public static Expects of(JsonNode expects) {
         List<String> why = whyNot(expects);
         if (!why.isEmpty()) throw new IllegalArgumentException(String.join("; ", why));
         EnumSet<DayOfWeek> on = EnumSet.allOf(DayOfWeek.class);
-        if (expects.has("on")) {
+        if (!JsonNodes.absent(expects.get("on"))) {
             on = EnumSet.noneOf(DayOfWeek.class);
             for (JsonNode d : expects.get("on")) on.add(DAYS.get(d.asText()));
         }
+        JsonNode message = expects.path("message");
         return new Expects(LocalTime.parse(expects.get("by").asText()), Zones.orUtc(expects.path("zone").asText(null)),
-            on);
+            on, whyNotMessage(message).isEmpty() ? message.asText().strip() : null);
     }
 
-    /** What is wrong with each declared key, in words; empty when the expectation is well formed. */
+    /**
+     * What is wrong with each declared key, in words; empty when the expectation is well formed. A {@code zone} or
+     * {@code on} with no value is left out, as the apply door reads it ({@link JsonNodes#absent}): UTC, every day.
+     */
     public static List<String> whyNot(JsonNode expects) {
         List<String> why = new ArrayList<>();
         whyNotEvery(expects.path("every")).ifPresent(why::add);
         whyNotBy(expects.path("by")).ifPresent(why::add);
-        if (expects.has("zone")) whyNotZone(expects.get("zone")).ifPresent(why::add);
-        if (expects.has("on")) whyNotOn(expects.get("on")).ifPresent(why::add);
+        if (!JsonNodes.absent(expects.get("zone"))) whyNotZone(expects.get("zone")).ifPresent(why::add);
+        if (!JsonNodes.absent(expects.get("on"))) whyNotOn(expects.get("on")).ifPresent(why::add);
         return why;
     }
 
@@ -77,6 +92,14 @@ public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on) {
             if (day == null || !seen.add(day)) return Optional.of(ON);
         }
         return Optional.empty();
+    }
+
+    /** A sentence that says something, over the names the judgment knows only — the first other one named. */
+    public static Optional<String> whyNotMessage(JsonNode message) {
+        if (!JsonNodes.nonBlank(message)) return Optional.of(MESSAGE);
+        return MessageTemplate.placeholders(message.asText()).stream()
+            .filter(p -> !FreshnessDecision.PLACEHOLDERS.contains(p)).findFirst()
+            .map(p -> "message: {" + p + "} is not one of " + MESSAGE_NAMES);
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();

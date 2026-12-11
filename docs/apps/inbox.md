@@ -14,6 +14,8 @@ lm inbox get 42 --explain --lang fr   # and the model's sentence about it (Pro, 
 lm inbox ack 42          # dispose of decision 42
 ```
 
+A scope's open decisions can also leave as a CSV file: see [Exports](exports.md#the-open-decisions-of-a-scope).
+
 On the [demo desk](demo-desk.md) after **day 3** (see [Processes](processes.md#watch-a-second-condition-on-the-same-orders)),
 two processes fired on the same order; a human disposes of one:
 
@@ -51,6 +53,15 @@ values with their units — [What a decision cites](processes.md#what-a-decision
 `lm inbox get <id>` reads it for you: why, since when, and what would end it —
 [The detail of one decision](processes.md#the-detail-of-one-decision). `--explain` adds the
 model's sentence, checked against the evidence — [The model's explanation](processes.md#the-models-explanation).
+A decision of a [table of bands](processes.md#a-table-of-bands) carries its band. `lm inbox get <id>`
+shows it first, under the message: `BAND`, the band reached and where it came from, with each line
+and its values. A descent adds `LEFT`, the band left with its lines read again. A descent into no
+band adds `BANDS`: each band, in the table's order, with the subject out of it. The business app shows the same first in
+the decision's detail, under « Palier » — [The decision](processes.md#the-decision). A table on a
+metric: a rise is explained as an entry, and so is a descent, which `--explain` states by what it
+left and reached: [A descent's explanation](processes.md#a-descents-explanation). A table on rows has no
+model explanation, as any decision of a process on rows. The detail says whether a decision can be
+explained: `explainable`, which `lm` and the app read.
 For a workflow alert, `lm inbox get <id>` shows the state, the deadline that passed or since when the
 document has not moved, and the columns it carries — [Reading one decision](workflows.md#reading-one-decision).
 
@@ -88,8 +99,21 @@ Error: API error 404: no decision 24 in your inbox
 ```
 
 !!! note "Retention"
-    Decisions age out with the event log (`lumnik.events.retention-days`, default 30). The inbox
-    is a work surface, not an archive.
+    An open decision stays until someone acks it, however old it is. An acked decision is deleted
+    one retention after the ack (`lumnik.events.retention-days`, default 30), not after the
+    decision. The inbox is a work surface, not an archive.
+
+    A decision keeps the scope it was born with. Removing, re-scoping or re-tagging its source
+    (a process, a workflow, a connector) moves no decision already open: the same people still see
+    it, and `lm inbox ack` still works for them. The source's next decisions are born under the
+    new scope. A bound user sees a decision when it holds every scope the decision was born with.
+    A decision whose source was already gone at upgrade is visible to unscoped users only, outside
+    an app.
+
+    A hook can raise a decision too (`ctx.event("decision.<name>", …)`). It is born without a
+    scope: a hook runs around a hub action or a callout, and knows no connector, process or
+    workflow to take one from. The decision is kept until acked, and visible to unscoped users
+    only, outside an app. An unscoped user acks it (`lm inbox ack`).
 
 ## Decision sources
 

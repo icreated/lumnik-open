@@ -1,0 +1,91 @@
+{
+  "id": 35111,
+  "message": "Roulements : trimestre à date -27 % — 1970 € contre 2700 €",
+  "evidence": {
+    "scope": "desk",
+    "metric": {
+      "by": [
+        "famille"
+      ],
+      "name": "family_quarter",
+      "as_of": "2026-12-08T00:40:55.428060Z",
+      "title": "Trimestre à date par famille",
+      "generation": 2,
+      "computed_at": "2026-12-08T00:41:00.006364Z",
+      "definition_version": 1
+    },
+    "values": [
+      {
+        "unit": "EUR",
+        "value": 1970,
+        "column": "trimestre_ca_current",
+        "window": {
+          "days": 41,
+          "entry": "trimestre",
+          "current_end": "2026-08-11",
+          "previous_end": "2026-05-12",
+          "current_start": "2026-07-01",
+          "coverage_as_of": "2026-08-11T18:00:00Z",
+          "previous_start": "2026-04-01"
+        },
+        "definition": "sum(greatest(montant_ht, 0)), by famille; over date_piece, the quarter to date (Europe/Paris): ca over the current window; current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days, coverage 2026-08-11T18:00:00Z"
+      },
+      {
+        "unit": "EUR",
+        "value": 2700,
+        "column": "trimestre_ca_previous",
+        "window": {
+          "days": 41,
+          "entry": "trimestre",
+          "current_end": "2026-08-11",
+          "previous_end": "2026-05-12",
+          "current_start": "2026-07-01",
+          "coverage_as_of": "2026-08-11T18:00:00Z",
+          "previous_start": "2026-04-01"
+        },
+        "definition": "sum(greatest(montant_ht, 0)), by famille; over date_piece, the previous quarter to the same day (Europe/Paris): ca over the previous window; current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days, coverage 2026-08-11T18:00:00Z"
+      },
+      {
+        "unit": "days",
+        "value": 41,
+        "column": "trimestre_days",
+        "window": {
+          "days": 41,
+          "entry": "trimestre",
+          "current_end": "2026-08-11",
+          "previous_end": "2026-05-12",
+          "current_start": "2026-07-01",
+          "coverage_as_of": "2026-08-11T18:00:00Z",
+          "previous_start": "2026-04-01"
+        },
+        "definition": "over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris): the complete days in the current window; current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days, coverage 2026-08-11T18:00:00Z"
+      },
+      {
+        "unit": "%",
+        "value": -27.0,
+        "column": "trimestre_croissance_ca",
+        "window": {
+          "days": 41,
+          "entry": "trimestre",
+          "current_end": "2026-08-11",
+          "previous_end": "2026-05-12",
+          "current_start": "2026-07-01",
+          "coverage_as_of": "2026-08-11T18:00:00Z",
+          "previous_start": "2026-04-01"
+        },
+        "definition": "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days, coverage 2026-08-11T18:00:00Z"
+      }
+    ],
+    "subject": {
+      "famille": "Roulements"
+    },
+    "disputed": 0,
+    "condition": [
+      "trimestre_croissance_ca<-10",
+      "trimestre_days>=20"
+    ],
+    "entered_since": {
+      "last_outside_generation": 1
+    }
+  }
+}

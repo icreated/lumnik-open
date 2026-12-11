@@ -1,6 +1,7 @@
 package io.lumnik.hub.period;
 
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.hub.process.BandTable;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -17,8 +18,8 @@ public record CloseSnapshot(String name, String scope, Source source, List<Tier>
                             Instant closedAt, Long closedBy, String replaces, String replacedBy, int subjectCount,
                             List<Subject> subjects) {
 
-    /** A close's name and a tier's: the database's check, so no record holds one it would refuse. */
-    static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9_-]{0,62}");
+    /** A close's name and a tier's: the database's check, so no record holds one it would refuse. A band's rule. */
+    static final Pattern NAME = BandTable.NAME;
 
     /** What the tiers watch: an Entity's view ({@code entity}) or a metric ({@code metric}), by name. */
     public record Source(String kind, String name) {
@@ -77,7 +78,7 @@ public record CloseSnapshot(String name, String scope, Source source, List<Tier>
     /** A name as the database checks it: lower-case letters, digits, {@code -} and {@code _}, at most 63, never padded. */
     static String requireName(String name, String what) {
         if (name == null || !NAME.matcher(name).matches())
-            throw new IllegalArgumentException(what + "'s name is lower-case letters, digits, - and _ (at most 63)");
+            throw new IllegalArgumentException(what + "'s name is " + BandTable.NAME_RULE);
         return name;
     }
 }

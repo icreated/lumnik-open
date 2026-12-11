@@ -121,18 +121,42 @@ public class DeliveryObservations {
             : o.state() == DeliveryState.SUSPENDED;
     }
 
-    /** Where each endpoint's expected delivery stands; null when the connector expects none ({@code stored}). */
+    /**
+     * The first deadline no completed run has judged yet, when a {@code HEALTHY} observation has one passed at
+     * {@code now} (#2284 review, #2359): a deadline is judged by the first Completed run that starts after it, and none
+     * has yet (a run still open, failed or cancelled judges nothing; a Partial one credits only the files it read,
+     * #2374) — never « delivered » for it. Null otherwise. The one rule a decision's sources and
+     * {@code lm connector get} both say {@link SourceDelivery#UNCHECKED} by.
+     */
+    static Instant uncheckedSince(DeliveryState state, Instant lastJudged, Instant baselineAt, Expects e, Instant now) {
+        if (state != DeliveryState.HEALTHY || now == null) return null;
+        Instant judged = lastJudged != null ? lastJudged : baselineAt;
+        Instant passed = e.lastDeadlineAtOrBefore(now);
+        return judged != null && passed != null && passed.isAfter(judged) ? e.firstDeadlineAfter(judged) : null;
+    }
+
+    /**
+     * Where each endpoint's expected delivery stands; null when the connector expects none ({@code stored}). A deadline
+     * passed that no completed run has judged is said {@code UNCHECKED} since that deadline, with no next deadline.
+     */
     public List<EndpointDelivery> of(long tenant, UUID connectorId, Object stored) {
         Optional<Expects> expects = Expects.stored(stored);
         if (expects.isEmpty()) return null;
+        Instant now = Instant.now();
         List<EndpointDelivery> out = Jdbc.query(adminDs, "DeliveryObservations.of", "SELECT e.name, o.state, o.reason, "
-                + DeliveryObservationStore.LAST_FILE_OF_ENDPOINT + ", o.last_judged, o.streak_since "
+                + DeliveryObservationStore.LAST_FILE_OF_ENDPOINT + ", o.last_judged, o.streak_since, o.baseline_at "
                 + "FROM connector.delivery_observation o JOIN connector.connector_endpoint e ON e.id = o.endpoint_id "
                 + "WHERE o.connector_id = ? AND o.tenant_id = ? ORDER BY e.name", ps -> {
                     ps.setObject(1, connectorId);
                     ps.setLong(2, tenant);
                 }, rs -> {
                     Instant judged = Jdbc.instant(rs, 5);
+                    Instant unchecked = uncheckedSince(DeliveryState.valueOf(rs.getString(2)), judged,
+                        Jdbc.instant(rs, 7), expects.get(), now);
+                    if (unchecked != null) {
+                        return new EndpointDelivery(rs.getString(1), SourceDelivery.UNCHECKED, null, Jdbc.instant(rs, 4),
+                            null, unchecked);
+                    }
                     return new EndpointDelivery(rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4),
                         judged == null ? null : expects.get().firstDeadlineAfter(judged), Jdbc.instant(rs, 6));
                 });

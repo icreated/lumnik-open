@@ -312,6 +312,8 @@ parser:
   names the file and the encoding chosen. Declare the right encoding (`encoding: IBM850`), or the
   guessed one if it is right: the next runs stop being `Partial`. Then run
   `lm endpoint reset-cursor <connector>/<endpoint>`, so the next run reads the file again.
+  Meanwhile the `Partial` run still shows in `COVERAGE` when the file was written, and `data as of`
+  dates the data by it.
 - **A byte the encoding cannot read stops the file there.** The rows before it land. Its line
   goes to the dead letters (`MalformedSource`): `windows-1252 has no character for the byte 0x90
   at line 3`. The rows after it are not read. Declare the real encoding, then
@@ -618,7 +620,8 @@ refresh:
 
 - Each new version of the file is read from its first row, and the run is judged and published
   whole, with the same guards. A row the new version no longer holds leaves the table.
-- A version already read is not read again: nothing is published, nothing removed.
+- A version already read is not read again: nothing is published, nothing removed. As for a local file, `lm run get`
+  says `• 1 file(s) unchanged since they were last read — not read again`.
 - Without `snapshot: true`, the same remote file only ever adds rows.
 - A snapshot is read over **sftp** only. An s3 source reads every object under its prefix, never one key: `lm
   validate` refuses `refresh.snapshot` there.
@@ -659,14 +662,26 @@ spec:
 - `zone: Europe/Paris` reads `by` in that zone, summer and winter time included. UTC by default.
 - `on: [mon, tue, wed, thu, fri]` expects a file on those days only. Every day by default. Friday's deadline is then
   followed by Monday's.
+- `zone:` or `on:` with no value takes its default, as if left out.
+- `message` is the decision's sentence, in your business's language. English by default:
+  [the decision's sentence](#the-decisions-sentence).
 
 **What counts as a delivery.** A file the run read to its end, whose modification time is after the previous
 deadline and at or before this one. A file written at 06:55 meets a 07:00 deadline, even if lumnik reads it at
 07:10. The row count does not matter: a file with no rows is a delivery.
 
-**When a deadline is judged.** At the end of the first run that starts after it. Lumnik says a file did not come
-only once it looked after the deadline. Schedule the connector after the deadline: `schedule: "15 7 * * 1-5"` for
-`by: "07:00"` on weekdays (UTC).
+**When a deadline is judged.** At the end of the first `Completed` run that starts after it. Lumnik says a file did
+not come only once it looked after the deadline. Schedule the connector after the deadline: `schedule: "15 7 * * 1-5"`
+for `by: "07:00"` on weekdays (UTC).
+
+- Between the deadline and the end of that run, `lm connector get` says `UNCHECKED` since the deadline.
+- No file came: when that run ends, the decision is in the inbox and `lm connector get` says `MISSED`.
+- A failed or cancelled run judges nothing. The next `Completed` run does.
+- A `Partial` run that guessed the file's encoding still read the file to its end. That file counts: it meets
+  the deadlines it was written before. Such a run never says a file did not come; the next `Completed` run judges
+  that. Declare `parser.encoding` all the same, so the runs stop being `Partial`.
+- If the hub cannot judge at the end of the run, the next sweep judges again: every 15 minutes by default,
+  `LUMNIK_DELIVERY_SWEEP_EVERY` to change it ([Scheduled background work](../operations/observability.md#scheduled-background-work)).
 
 Each run shows the time of the newest file it read to its end, in `COVERAGE`. `lm run list` and `lm connector get`
 print times in your terminal's time zone: the 17:57 UTC deadline reads 18:57 in Paris. A decision speaks in the
@@ -695,7 +710,18 @@ LAST FILE  2026-12-01 17:54 UTC
 LOOKED     run a56d340a started 2026-12-03 17:57 UTC · 0 file(s) unchanged
 ```
 
-`lm connector get` says where each endpoint stands, on stderr, under the YAML:
+`LOOKED` is the run that judged the deadline. `1 file(s) unchanged` there means that run found the file it had
+already read, not rewritten since: the source wrote no new version. It counts a local file and an sftp snapshot, not
+the files of a remote drop folder.
+
+`lm connector get` says where each endpoint stands, on stderr, under the YAML. After the deadline, until that run
+ended:
+
+```text
+• delivery default: UNCHECKED since 2026-12-03 18:57 (no completed run has judged it yet) · last file 2026-12-01 18:54
+```
+
+Once it ended:
 
 ```text
 • delivery default: MISSED since 2026-12-03 18:57 · last file 2026-12-01 18:54 · next deadline 2026-12-04 18:57
@@ -730,6 +756,77 @@ $ lm connector get erp-open-items
 The decision is `decision.freshness.<connector>`. Its `entity_key` is the endpoint. It is in the inbox of a user who
 holds every scope of the connector. In the app, the Décisions tab shows what was expected, the deadline, the last
 file and the run that looked.
+
+### The decision's sentence
+
+The sentence is English unless the expectation declares its own. `message` writes it in the words of the people who
+read the inbox. It can use four names, each in the expectation's zone:
+
+| Name | What it says |
+|---|---|
+| `{by}` | the deadline, as `by` declares it: `07:00` |
+| `{zone}` | the zone of `by`: `Europe/Paris`, or `UTC` when none is declared |
+| `{day}` | the day of the missed deadline: `2026-12-03` |
+| `{last_file}` | the newest file read at or before the deadline: `2026-12-02 06:58`. Empty when none was read |
+
+```yaml
+  expects:
+    every: day
+    by: "07:00"
+    zone: Europe/Paris
+    on: [mon, tue, wed, thu, fri]
+    message: "Export des encours attendu à {by} le {day} : non reçu. Dernier fichier lu : {last_file}"
+```
+
+The inbox, `lm inbox` and the app's Décisions tab then show the sentence. Played here with
+`by: "23:43"`, a few minutes after the apply, on a file written the day before at 06:58:
+
+```text
+$ lm connector run erp-open-items
+run scheduled: 7b868dd2-7853-4bbe-a425-b1051dcaf0a7
+$ lm inbox --process connector:erp-open-items
+ID  WHEN      PROCESS                   MESSAGE                                                                                             ENTITY_KEY
+22  just now  connector:erp-open-items  Export des encours attendu à 23:43 le 2026-12-10 : non reçu. Dernier fichier lu : 2026-12-09 06:58  default
+$ lm inbox get 22
+DECISION   22 · connector:erp-open-items · 2026-12-10 23:44 · open
+MESSAGE    Export des encours attendu à 23:43 le 2026-12-10 : non reçu. Dernier fichier lu : 2026-12-09 06:58
+KEY        default
+EXPECTED   by 23:43 (Europe/Paris) · every day
+DEADLINE   2026-12-10 23:43 Europe/Paris
+LAST FILE  2026-12-09 06:58 Europe/Paris
+LOOKED     run 7b868dd2 started 2026-12-10 23:44 Europe/Paris · 1 file(s) unchanged
+```
+
+`EXPECTED`, `DEADLINE`, `LAST FILE` and `LOOKED` speak in the expectation's zone, as the sentence does.
+
+- The default is `the file expected by {by} ({zone}) on {day} did not come; last file: {last_file}`, where
+  `{last_file}` reads `none read` when no file was read.
+- Any other name is refused at apply, and so is a blank `message`: leave the key out for the English sentence.
+  Spaces around the sentence are dropped. `{montant}` in the sentence, then `message: "   "`:
+
+  ```text
+  $ lm apply -f unknown.yaml
+  ✗ unknown.yaml — 1 error(s), 0 warning(s)
+
+    ERROR    spec.expects.message
+            message: {montant} is not one of {by}, {zone}, {day}, {last_file}
+
+  Fix errors above before running 'lm apply -f unknown.yaml'.
+  Error: validation failed: 1 error(s)
+  $ lm apply -f blank.yaml
+  ✗ blank.yaml — 1 error(s), 0 warning(s)
+
+    ERROR    spec.expects.message
+            message: a sentence, not blank — leave it out for the English one
+
+  Fix errors above before running 'lm apply -f blank.yaml'.
+  Error: validation failed: 1 error(s)
+  ```
+
+- The grammar is a [Process message](../apps/processes.md#message-templating)'s: a brace that does not frame a name
+  stays as written.
+- Rewording the message does not start the expectation again: an open streak stays open. The next decision says the
+  new sentence. A decision already in the inbox keeps its words.
 
 ## Scheduling & lifecycle
 

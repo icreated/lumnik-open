@@ -22,6 +22,8 @@ just entered a condition, or that a group of a metric just did, in the data's ow
 - **[Decides when a row enters.](#decided-on-entry)** An order that comes into dispute decides
   once. One that stays in dispute, or is read again, decides nothing. The orders already in dispute
   when you apply it are the starting point.
+- **[Decides once for the band entered.](#a-table-of-bands)** A table of bands, highest first: a
+  salesperson who jumps from no band to the top one decides once, as the top one.
 - **[Decides when a group enters, on a metric.](#watch-a-metric)** A product that enters class A
   decides once, with the numbers that made it true. One already there decides nothing.
 - **[Conditions in the view grammar.](#the-manifest)** `status=EN LITIGE`, `amount>1000`,
@@ -149,9 +151,10 @@ automation needs and the reader does not:
 | `spec.on.event` | yes | `data.row.changed` for rows, or `metric.published` for a metric's results ([Watch a metric](#watch-a-metric)) |
 | `spec.on.table` | with `data.row.changed` | the table the connector fills (`connector.t_<name>`) — see [Watch the table the connector fills](#watch-the-table-the-connector-fills) |
 | `spec.on.metric` | with `metric.published` | the [materialised metric](metrics.md#be-told-when-a-new-result-is-published) whose results the process watches |
-| `spec.when[]` | yes (≥ 1) | conditions in the [view filter grammar](views.md#filter-grammar), ANDed. The right-hand side may name another column of the row: [`{column}`](#compare-two-columns-of-the-same-row) |
+| `spec.when[]` | yes (≥ 1), unless `spec.bands` | conditions in the [view filter grammar](views.md#filter-grammar), ANDed. The right-hand side may name another column of the row: [`{column}`](#compare-two-columns-of-the-same-row) |
+| `spec.bands[]`, `spec.default`, `spec.descent` | in place of `spec.when`, on rows | a [table of bands](#a-table-of-bands): one decision for the band entered |
 | `spec.emit.type` | yes | **must start with `decision.`** |
-| `spec.emit.message` | yes | the human sentence, `{col}`-templated |
+| `spec.emit.message` | yes, unless `spec.bands` | the human sentence, `{col}`-templated. With `spec.bands`, each band carries its own |
 | `spec.emit.fields` | no | columns the payload's `fields` carries besides those the message names — what an automation needs but a reader should not see; each must be a column of `on.table` |
 | `spec.emit.key` | no | the column whose value is the decision's `ENTITY_KEY` (`key: sample`): the document a reader recognises; a column of `on.table`. Absent, or empty on the row: the row hash — [below](#key-the-decision-by-the-document). Refused on a metric: there the key is the metric's group |
 
@@ -214,11 +217,14 @@ The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
 - **Match keys it can serve:** text, whole numbers, and timestamps with a time zone. A decimal key,
   or a date matched with a timestamp, is refused. The refusal comes at the process apply, and at an
   Entity re-apply while a process listens on it. Make the key a text or a whole number in the Entity.
-  A process applied on such a key by an older hub keeps running, slowly: change the key, then apply the process again.
 - **A change in a lookup:** see [below](#a-change-in-a-lookup).
 - **An Entity that joins a metric:** a new result of the metric re-evaluates the rows of the groups
   whose figures changed. See
-  [Entities — join a metric](../entities-metric-joins.md#watch-its-rows-with-a-process).
+  [Entities — join a metric](../entities-metric-joins.md#watch-its-rows-with-a-process). A process
+  may read a formula of the Entity too: its decision cites it under `COMPOSED`, with each metric it
+  read ([Compose a figure](../entities-metric-joins.md#compose-a-figure-from-several-metrics)). A
+  column joined from a `periods` window needs `roll`
+  ([Join a period's window](../entities-metric-joins.md#join-a-periods-window)).
 - **The rows already there when the process is applied** are its starting point, read once, silently
   ([Decided on entry](#decided-on-entry)).
 - **Not covered:** an Entity re-applied with another match key. The process does not read its rows
@@ -455,6 +461,280 @@ ID     WHEN      PROCESS                        MESSAGE                         
 23570  just now  scenario-senaite-over-limit-c  analysisrequest-24 (Fleming group): 2400 CFU/plate, a clean plate holds at most 100 — state to_be_verified  analysisrequest-24
 ```
 
+## A table of bands
+
+A bonus has levels. A salesperson below every level can jump straight to the top one. Two
+processes, one per level, would then decide twice. A **table of bands** decides once, for the band
+entered, and says where the subject came from.
+
+Over the desk's salespeople (each one's quarter: turnover `ca`, then the margin, credit-note and
+collected rates in percent):
+
+```yaml
+--8<-- "docs/apps/demo/processes/35-bonus-bands.yaml"
+```
+
+
+| Field | Required | Meaning |
+|---|---|---|
+| `spec.bands[]` | in place of `spec.when` | the bands, **highest first**. `bands` and `when` are exclusive |
+| `spec.bands[].name` | yes | lower-case letters, digits, `-` and `_`, at most 63: a [period close](periods.md)'s tier rule. Unique in the table. A name made of digits only is quoted: `name: "2024"` |
+| `spec.bands[].when` | yes (≥ 1) | the band's lines, ANDed, in the [same grammar](views.md#filter-grammar) as `spec.when`, [`{column}`](#compare-two-columns-of-the-same-row) included |
+| `spec.bands[].message` | yes | the band's sentence, `{col}`-templated |
+| `spec.bands[].fields` | no | what the payload's `fields` carries besides the message's columns, as `spec.emit.fields` |
+| `spec.default.name` | yes | the band of a subject in no band. None of the bands may carry it |
+| `spec.default.message`, `spec.default.fields` | no; `message` is required with `descent: decide` | the sentence and the fields of a descent into no band |
+| `spec.descent` | no | `silent` (the default) or `decide`: [A descent](#a-descent) |
+| `spec.emit.type`, `spec.emit.key` | as for one condition | shared by the whole table. `spec.emit.message` and `spec.emit.fields` are refused: each band carries its own |
+
+`roll` works for the whole table, as for one condition. A table also works on a metric:
+[A table on a metric](#a-table-on-a-metric).
+
+### Which band a row is in
+
+A line can hold, fail, or say nothing: its value is empty, or cannot be compared. So a band is:
+
+| Shown | Means |
+|---|---|
+| `in` | every line holds |
+| `out` | a line fails |
+| `?` | no line fails, one says nothing |
+
+The bands are read in the order written. The row is in the first band that is `in`, **unless a `?`
+came before it**:
+
+```text
+palier-3 ?   palier-2 in   palier-1 in   → unknown, not palier-2
+```
+
+Nothing proves that the row is out of `palier-3`. So its band is unknown: a missing figure never
+becomes a band. A row is in no band only when every band is `out`.
+
+### What decides
+
+No band counts as the lowest.
+
+| Before | Now | Effect |
+|---|---|---|
+| anything | unknown | nothing; the row keeps its band |
+| never known | a band, or no band | silent: this is where the row starts |
+| a band, or no band | a higher band | **decides**: the band reached, from the one before |
+| a band | the same band | nothing |
+| a band | a lower band, or no band | the row takes the lower band. It decides only under `descent: decide` |
+
+- **A jump decides once.** From `hors-palier` straight to `palier-2`: one decision, as `palier-2`.
+- **A silent descent re-arms a rise.** `palier-2`, then `palier-1`, then `palier-2` again: the
+  second `palier-2` decides again.
+- **The starting point is silent.** At an apply, or at `lm process enable`, every row is read once,
+  as for [one condition](#decided-on-entry).
+
+#### A descent
+
+`descent: silent`, the default, keeps a descent quiet: the row takes its lower band, and nothing
+lands in the inbox. `descent: decide` decides on a descent too. The decision speaks with the band
+reached's message, or with `default.message` on a descent into no band. So `default.message` is
+then required.
+
+### A re-apply
+
+- **A change to the bands' lines, their order or their names** is a new, silent starting point.
+- **A change to a message, `fields`, `type`, `key`, the default or `descent`** keeps what was seen.
+
+### A row deleted
+
+A row removed from the source is forgotten silently, after at most ten minutes, **whatever
+`descent` says**. No value is left to prove a descent. If the row comes back into a band, that is a
+rise from the default: it decides.
+
+### The decision
+
+The decision's message and fields are the band reached's, or the default's on a descent into no
+band. The decision carries its band, and `lm inbox get` shows it.
+
+Land the salespeople and their Entity, then apply the table. The export of the first evening puts
+V-01 under both bands, V-02 in `palier-1`, V-03 in `palier-2`, and leaves V-04's turnover empty:
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-salespeople.csv \
+  hub:/tmp/drop/1/acme-desk/acme-salespeople.csv
+```
+
+```console
+$ lm apply -f docs/apps/demo/sources/92-salespeople.yaml
+Applied connector "acme-desk-salespeople" — 1 endpoint
+$ lm connector run acme-desk-salespeople
+run scheduled: a4d36a07-4d82-4ef3-ad6b-4b2d1f63ce00
+$ lm entity apply -f docs/apps/demo/entities/96-salesperson.yaml
+Applied entity "DeskSalesperson" → connector."v_desksalesperson"
+$ lm process apply -f docs/apps/demo/processes/35-bonus-bands.yaml
+Applied process "bonus-commercial" → table connector.v_desksalesperson, emits decision.bonus-commercial
+warning: managed index on connector.t_acme_desk_salespeople is pending; Entity Process reads may be slower until it is ready
+$ lm inbox --process bonus-commercial
+ID  WHEN  PROCESS  MESSAGE  ENTITY_KEY
+```
+
+The apply is the starting point: nothing decides. The index warning clears by itself once the index
+is ready ([Watch an Entity](#watch-an-entity)). The next evening, V-01 reaches `palier-2` and V-03
+slips to `palier-1`. Copy `acme-salespeople-day2.csv` over the same file and run the connector:
+
+```console
+$ lm connector run acme-desk-salespeople
+run scheduled: 4a6da8cc-6c95-4f99-950d-5d96efbcf816
+$ lm inbox --process bonus-commercial
+ID  WHEN      PROCESS           MESSAGE                                                    ENTITY_KEY
+7   just now  bonus-commercial  V-01 entre au palier 2 (2 %) — CA 130000 €, encaissé 95 %  V-01
+$ lm inbox get 7
+DECISION   7 · bonus-commercial · 2026-12-10 22:50 · open
+MESSAGE    V-01 entre au palier 2 (2 %) — CA 130000 €, encaissé 95 %
+BAND       palier-2 · rise from hors-palier
+           ca>=120000: holds (ca 130000)
+           taux_marge>=25: holds (taux_marge 30)
+           taux_avoirs<=3: holds (taux_avoirs 2)
+           taux_encaisse>=90: holds (taux_encaisse 95)
+KEY        V-01
+```
+
+V-01 jumped from `hors-palier` straight to `palier-2`: one decision, as `palier-2`. V-03's descent is
+silent under `descent: silent`.
+
+`BAND` is the band reached, the move (`rise` or `descent`), and the band it came from. Under it,
+each line of the band reached, with the values it read. A descent also shows the band left, its
+lines read again: `LEFT`.
+
+Apply the table again with `descent: decide` (a change to `descent` keeps what was seen), then
+copy the third evening's export, `acme-salespeople-day3.csv`, and the fourth, `acme-salespeople-day4.csv`,
+running the connector after each. V-01 slips to `palier-1`, then out of both bands:
+
+```yaml
+--8<-- "docs/apps/demo/processes/36-bonus-bands-descent.yaml"
+```
+
+```console
+$ lm process apply -f docs/apps/demo/processes/36-bonus-bands-descent.yaml
+Applied process "bonus-commercial" → table connector.v_desksalesperson, emits decision.bonus-commercial
+$ lm inbox --process bonus-commercial
+ID  WHEN      PROCESS           MESSAGE                                                    ENTITY_KEY
+15  just now  bonus-commercial  V-01 sort des paliers                                      V-01
+11  just now  bonus-commercial  V-01 entre au palier 1 (1 %) — CA 90000 €, encaissé 75 %   V-01
+7   just now  bonus-commercial  V-01 entre au palier 2 (2 %) — CA 130000 €, encaissé 95 %  V-01
+$ lm inbox get 11
+DECISION   11 · bonus-commercial · 2026-12-10 22:50 · open
+MESSAGE    V-01 entre au palier 1 (1 %) — CA 90000 €, encaissé 75 %
+BAND       palier-1 · descent from palier-2
+           ca>=80000: holds (ca 90000)
+           taux_marge>=22: holds (taux_marge 23)
+           taux_avoirs<=5: holds (taux_avoirs 4)
+           taux_encaisse>=70: holds (taux_encaisse 75)
+LEFT       palier-2
+           ca>=120000: fails (ca 90000)
+           taux_marge>=25: fails (taux_marge 23)
+           taux_avoirs<=3: fails (taux_avoirs 4)
+           taux_encaisse>=90: fails (taux_encaisse 75)
+KEY        V-01
+```
+
+A descent into no band has no line of its own. It speaks with the default's message. `BANDS` lists
+each band, in the table's order: the salesperson is known in no band, so it is `out` of each:
+
+```console
+$ lm inbox get 15
+DECISION   15 · bonus-commercial · 2026-12-10 22:51 · open
+MESSAGE    V-01 sort des paliers
+BAND       hors-palier · descent from palier-1
+LEFT       palier-1
+           ca>=80000: fails (ca 50000)
+           taux_marge>=22: fails (taux_marge 10)
+           taux_avoirs<=5: fails (taux_avoirs 10)
+           taux_encaisse>=70: fails (taux_encaisse 10)
+BANDS      palier-2 out · palier-1 out
+KEY        V-01
+```
+
+The payload carries the same, under `band`: [What a decision cites](#what-a-decision-cites). The
+business app shows it first in the decision's detail, under « Palier ». A period closes on the
+table's bands with [`lm period close --process`](periods.md#close-by-a-table-of-bands).
+
+### A table on a metric
+
+A process on a metric can declare `bands`, `default` and `descent` in place of `spec.when`. The
+metric's group is the subject, so there is no `emit.key`: it is refused here. Every band's lines,
+message and fields name columns of the metric. A column it lacks is refused under its own path,
+for example `spec.bands[0].when`.
+
+The table works as on rows. Each new result of the metric puts each group in a band, and the
+decision names the band reached under `band`. A group missing from a result is forgotten at once,
+silently (a row goes after ten minutes).
+
+One thing differs: the **« since »**. When a group rises from no band, the evidence says since
+which result its lines did not hold, as for one condition. A move between two bands, and any
+descent, cite none: the hub cannot prove it, so it says nothing. `band.from` names where the group
+came from.
+
+Over [the products' ordered value](#watch-a-metric), with `descent: decide`:
+
+```yaml
+--8<-- "docs/apps/demo/processes/52-product-value-bands.yaml"
+```
+
+Applied on the orders of [day 2](#decided-on-entry), every product starts where it is, silently.
+The export of day 3 brings P-1003's order of 5 000 €, a rise from `petit` straight to `gros`; the
+export of day 2 again, without it, a descent:
+
+```
+$ lm process apply -f docs/apps/demo/processes/52-product-value-bands.yaml
+Applied process "product-value-bands" → metric product_value, emits decision.product-value-bands
+$ lm inbox --process product-value-bands
+ID  WHEN  PROCESS  MESSAGE  ENTITY_KEY
+$ lm connector run acme-desk-orders-typed
+run scheduled: e5c1953c-ff84-4734-98c6-4ba6aa286de2
+$ lm inbox --process product-value-bands
+ID  WHEN      PROCESS              MESSAGE                                                  ENTITY_KEY
+29  just now  product-value-bands  P-1003 passe parmi les gros produits — 5090 € commandés  {"code":"P-1003"}
+$ lm inbox get 29
+DECISION   29 · product-value-bands · 2026-12-11 00:07 · open
+MESSAGE    P-1003 passe parmi les gros produits — 5090 € commandés
+BAND       gros · rise from petit
+           order_value>=3000: holds (order_value 5090)
+METRIC     Valeur commandée par produit (suivie) · result 8 · as of 2026-12-11 00:07
+SUBJECT    code P-1003
+WHY        order_value >= 3000: 5090 EUR, 2090 inside  (sum(amount), by code)
+SINCE      not met at result 7
+ENDS WHEN  order_value < 3000
+DISPUTED   0
+$ lm connector run acme-desk-orders-typed
+run scheduled: 742a032c-aaa8-4cf3-b454-96ce218cdd75
+$ lm inbox --process product-value-bands
+ID  WHEN      PROCESS              MESSAGE                                                      ENTITY_KEY
+33  just now  product-value-bands  P-1003 redescend parmi les petits produits — 90 € commandés  {"code":"P-1003"}
+29  just now  product-value-bands  P-1003 passe parmi les gros produits — 5090 € commandés      {"code":"P-1003"}
+$ lm inbox get 33
+DECISION   33 · product-value-bands · 2026-12-11 00:07 · open
+MESSAGE    P-1003 redescend parmi les petits produits — 90 € commandés
+BAND       petit · descent from gros
+LEFT       gros
+           order_value>=3000: fails (order_value 90)
+BANDS      gros out · moyen out
+METRIC     Valeur commandée par produit (suivie) · result 9 · as of 2026-12-11 00:07
+SUBJECT    code P-1003
+DISPUTED   0
+```
+
+The rise cites since when its line did not hold (`SINCE not met at result 7`). The descent cites
+none, and shows the band left and every band, as on rows.
+
+With [`roll: rearm`](metrics-periods.md#rearm-or-continue), a new period starts every group in no
+band. A group in a band at the period's first result rises from the default: `band.from` is the
+default, and its « since » is the period that started. No descent is decided at the roll, even
+under `descent: decide`.
+
+A descent keeps its whole proof: the payload's `band` and the evidence's `values`. `lm inbox get`
+and the app show it, and the model can explain it: [A descent's explanation](#a-descents-explanation).
+A rise is explained as an entry.
+
+Rename a band or the default, reorder the bands, or change a band's lines, and the watch starts
+again from the next result, silently: no decision for the change. A change to a message, `fields`
+or `descent` keeps what was seen.
+
 ## Watch a metric
 
 **Be told when a product enters class A.** A process can watch a materialised metric instead of a
@@ -580,10 +860,10 @@ $ lm inbox --process product-over-4500 -o json
 
 | Field | Says |
 |---|---|
-| `metric` | the result read: its `generation`, `as_of` (when its data last landed, `null` if none had), `computed_at`, the metric's `definition_version`, and its `by`: the group's keys in their declared order |
+| `metric` | the result read: its `generation`, `as_of` (how recent its data is: what its oldest source attests, `null` if a source attests nothing yet — [the rule](metrics.md#what-data-as-of-tells-you)), `computed_at`, the metric's `definition_version`, and its `by`: the group's keys in their declared order. `coverage_as_of` is present when a cited value reads an `open: coverage` [duration](metrics-durations.md): the instant its open lines were counted to |
 | `subject` | the group, every key. Its keys come in no fixed order: `metric.by` gives the metric's, which `lm inbox get` and the app follow |
 | `condition` | `when:` as you wrote it |
-| `values` | each column the decision shows, once: the condition's, then the message's, then `emit.fields`'. Each with its unit and its definition, both from the metric. A key the message or `emit.fields` names is in `subject`, and `_disputed` in `disputed`, not here. A formula's definition names every measure it reads, so the decision explains its figure on its own: `formula(round(taux, 1)); taux = formula((en_litige / commandes) * 100); en_litige = count(rows) filter (status~litige); commandes = count(rows); over: by client`. `over:` is the rows every measure is taken over: the metric's `where` and `by` |
+| `values` | each column the decision shows, once: the condition's, then the message's, then `emit.fields`'. Each with its unit and its definition, both from the metric. A key the message or `emit.fields` names is in `subject`, and `_disputed` in `disputed`, not here. A formula's definition names every measure it reads, so the decision explains its figure on its own: `formula(round(taux, 1)); taux = formula((en_litige / commandes) * 100); en_litige = count(rows) filter (status~litige); commandes = count(rows); over: by client`. `over:` is the rows every measure is taken over: the metric's `where` and `by`. Such a value also has `parts`: the same definition as a list, one entry per part, in its order (`"formula(round(taux, 1))"`, `"taux = formula((en_litige / commandes) * 100)"`, …, `"over: by client"`). Joined with `; `, they give `definition`. Any other value has no `parts` |
 | `margin` | how far inside: only for one comparison with a number. `product-enters-a` has none: a class has no distance. It reads the condition only, as `condition` does |
 | `entered_since` | the last result where the group did not meet the condition: outside it, or without a row. Here 2, the result the processes started from |
 | `disputed` | the `_disputed` count behind the group's value: the group's own rows, or its whole partition's for a metric with `across`. It never stops a decision |
@@ -619,6 +899,85 @@ prints it (`evidence` shortened here: it is the one above):
   "entity_key": "{\"code\":\"P-1003\"}"
 }
 ```
+
+**A table of bands' decision carries `band`.** A decision of a [table of bands](#a-table-of-bands)
+has one more key, `band`, in `lm inbox -o json` and in the webhook's payload. A process with `when:`
+has none. The rise of V-01 above:
+
+```console
+$ lm inbox get 7 -o json
+{
+  "id": 7,
+  "occurredAt": "2026-12-10T21:50:43.072576Z",
+  "type": "decision.bonus-commercial",
+  "process": "bonus-commercial",
+  "message": "V-01 entre au palier 2 (2 %) — CA 130000 €, encaissé 95 %",
+  "entity": "connector.v_desksalesperson",
+  "entityKey": "V-01",
+  "acked": false,
+  "band": {
+    "from": "hors-palier",
+    "move": "rise",
+    "name": "palier-2",
+    "lines": [
+      {
+        "line": "ca>=120000",
+        "holds": true,
+        "values": [
+          {
+            "value": 130000,
+            "column": "ca"
+          }
+        ]
+      },
+      {
+        "line": "taux_marge>=25",
+        "holds": true,
+        "values": [
+          {
+            "value": 30,
+            "column": "taux_marge"
+          }
+        ]
+      },
+      {
+        "line": "taux_avoirs<=3",
+        "holds": true,
+        "values": [
+          {
+            "value": 2,
+            "column": "taux_avoirs"
+          }
+        ]
+      },
+      {
+        "line": "taux_encaisse>=90",
+        "holds": true,
+        "values": [
+          {
+            "value": 95,
+            "column": "taux_encaisse"
+          }
+        ]
+      }
+    ]
+  },
+  "explainable": false
+}
+```
+
+| Key of `band` | Says |
+|---|---|
+| `name` | the band reached; the default's name on a descent into no band |
+| `from` | the band the row was last known in; the default's name when it came from no band |
+| `move` | `rise` or `descent` |
+| `lines` | each line of the band reached, in the order written: the line as written, `holds` (`true`, `false`, or `null` when it says nothing), and the `values` it read. `values` is a list of `{"column": <name>, "value": <value>}`, in the line's order: its column, then its `{column}` operand. A list, so the values keep the line's order. `[]` on a descent into no band |
+| `left` | on a descent only: the band left's lines, read again, in the same shape |
+| `membership` | on a descent into no band only: a list, in the table's order, of `{"band": <name>, "state": "OUTSIDE"}`. The row is known in no band, so each state is `OUTSIDE` |
+
+On an Entity that joins metrics, the decision's `evidence` cites the metric columns read by the
+lines shown in `lines` and `left`, by the message and by the fields. On a descent into no band it
+cites the columns of every band's lines: they prove that each band is `OUTSIDE`.
 
 ### The detail of one decision
 
@@ -689,21 +1048,26 @@ $ lm inbox get 11 -o json
 | Field | Says |
 |---|---|
 | `match`, `endsWhen` | `all`: every condition holds. `any`: the group leaves when one of them stops holding |
-| `value`, `unit`, `definition` | the value that met the condition, from the metric |
+| `value`, `unit`, `definition` | the value that met the condition, from the metric. `parts` too, when the evidence holds them: the app's « Pourquoi » shows each part once |
 | `operand` | what it is compared with. `kind` is `numeric` or `temporal` (after `<` `<=` `>` `>=`), `text` (after `=` and `~`, a class too), or `column`, with that column's value |
 | `endOperator` | what ends the condition: `<=`, `<`, `>=`, `>`, `not_equal`, `not_contains` |
-| `cited` | beside `conditions`: each other value the evidence cites, what the message and `emit.fields` show, with its `value`, `unit` and `definition`. Absent when there is none. `CITED` and the app print each one |
+| `cited` | beside `conditions`: each other value the evidence cites, what the message and `emit.fields` show, with its `value`, `unit` and `definition`, and its `parts` when the evidence holds them. Absent when there is none. `CITED` and the app print each one |
 
 The observed value comes from the metric and keeps its type. The operand comes from the condition the
 decision recorded and keeps its writing: `1e3` stays `1e3`, `0042` stays `0042`. A decision about a
 row has no `reading`, nor one whose evidence the hub cannot read: `lm inbox get` then shows what it
-carries. The same detail opens in the business app when you [tap a decision](pwa.md#inbox-decisions).
+carries. The detail also says `explainable`: whether the model can be asked about the decision
+([the explanation](#the-models-explanation)). The same detail opens in the business app when you
+[tap a decision](pwa.md#inbox-decisions).
 
 ### The model's explanation
 
 On request, the model puts a decision into a sentence or two. It reads the decision's evidence and
-its message, nothing else: no row, no other decision. It tells the condition apart from the figures
-the message only shows. It decides nothing.
+its message, nothing else: no row, no other decision. It says what the evidence shows: the group,
+the values that met the condition, and the figures the message shows. It states no threshold and
+no end: the detail does, in `WHY` and `ENDS WHEN`, from the decision's condition. The model is not
+given the condition's thresholds, operators or end, nor a message that writes a threshold: decision
+11's message, « dépasse 4 500 € », is withheld. It decides nothing.
 Its sentence comes after the detail, never in its place, and says it is the model's.
 
 ```
@@ -716,21 +1080,32 @@ WHY        order_value > 4500: 5090 EUR, 590 inside  (sum(amount), by code)
 SINCE      not met at result 2
 ENDS WHEN  order_value <= 4500
 DISPUTED   0
-EXPLAINED  The decision was opened because the order value for product P-1003 exceeded 4,500 €, as evidenced by the reading of 5,090 €. The decision will end when the order value is 4,500 € or less.
+EXPLAINED  The decision is about the product value. The evidence shows that the product value for code P-1003 is 5090 EUR.
            (written by the model, from this decision's evidence only)
 ```
 
 `--lang fr` asks for it in French. In the business app, **Expliquer** in the decision's sheet asks
-the same, in French. The button shows on a decision of a process on a metric, when the hub has a
-model:
-
-![A decision's detail, then the model's sentence, marked as written by the model from the evidence only](img/pwa-10-decision-explained.png){ width="260" }
+the same, in French. The button shows when the hub has a
+model and says the decision is explainable (`explainable` in its detail): a decision of a process on a
+metric. The sheet shows why and what would end it (« Pourquoi », « Prendrait fin », as `WHY` and
+`ENDS WHEN`); the model's sentence below names the group and its values.
 
 The hub checks every sentence before you see it. The sentence may use the figures, codes and class
-of the evidence and of the message (`5090`, `4 500`, `P-1003`; `A` for decision 10). It is refused
+of the evidence and of the message (`5090`, `P-1003`; `A` for decision 10). It is refused
 when it holds:
 
-- a figure that neither the evidence nor the message holds, a threshold included;
+- a threshold of the condition: `4500` or `4 500` for decision 11. A number the condition compares
+  with is refused when nothing else holds it: no value of the evidence, not the disputed count, no
+  figure of the message the model was given (decision 11's is not). Each is compared exactly as
+  written: a value of 14.6 does not let « 15 » pass, a threshold of 2.5 does not refuse « 3 ». A
+  decline's size is refused when its negative is the threshold ("une baisse de 10 %" for `< -10`),
+  and so is the day of a date the condition compares with, unless a value falls on that day. A
+  value equal to its threshold is the value: it passes;
+- a figure that neither the evidence nor the message holds. A decline may be
+  said by its size: when the evidence holds -27.0, "une baisse de 27 %", "down 27%" and "27 % de
+  moins" pass. The word of the decline must come right before the figure, or "de moins" / "lower"
+  right after it. "Une hausse de 27 %", "27 %" alone, "baisse jusqu'à 27 %", "fell to 27%" and
+  "n'est pas en baisse de 27 %" are refused;
 - a date or a time: the detail shows them, in your time;
 - another class than the group's (`B` when the evidence holds `A`);
 - a column name or a code that neither holds (`stock_min`, `P-1004`);
@@ -750,8 +1125,9 @@ foi. » Nothing is stored: each request asks the model again. A user may ask ten
 (`lumnik.ratelimit.decision-explanation.rpm`, [Rate limits](../operations/rate-limits.md)); the
 eleventh answers `Error: rate limited (429): rate limit exceeded, retry in <n>s`. A model that fails
 or does not answer gives `Error: API error 503: model unavailable`, and the app says « Explication
-indisponible pour le moment. ». Only a decision of a process on a metric has an explanation; any
-other answers `refused (not a decision its evidence can explain)`. `-o json` adds `explanation`: the
+indisponible pour le moment. ». Only a decision of a process on a metric has an explanation, a [descent of a table on a
+metric](#a-descents-explanation) included; the detail's `explainable` says which, and any other is
+`not asked (not a decision its evidence can explain)`. `-o json` adds `explanation`: the
 hub's answer, `text` and `lang`, or `refused`.
 
 With the AI switched off (`LUMNIK_AI_ENABLED=false`), or in the Open edition, there is no model. The
@@ -772,12 +1148,56 @@ Error: API error 503: no model
 
 The decision and its detail are the same with or without the AI.
 
+#### A descent's explanation
+
+A [descent](#a-descent) of a table on a metric is explained too, from its `band` and its evidence's
+`values`. The hub states the facts; the model only names the subject and gives the values. In
+`lm inbox get` the facts are `BAND` (the band reached, or the default on a descent into no band),
+`LEFT` (the band left, each of its lines read again: `fails` is the line that put the subject out)
+and `BANDS` (each band, the subject out of it). The app shows the same under « Palier ». They stand
+where `WHY` and `ENDS WHEN` stand for an entry. A descent has no end to state: it is a move, not a
+state that lasts.
+
+P-1003's descent above, explained by the model:
+
+```
+$ lm inbox get 33 --explain
+DECISION   33 · product-value-bands · 2026-12-11 00:07 · open
+MESSAGE    P-1003 redescend parmi les petits produits — 90 € commandés
+BAND       petit · descent from gros
+LEFT       gros
+           order_value>=3000: fails (order_value 90)
+BANDS      gros out · moyen out
+METRIC     Valeur commandée par produit (suivie) · result 9 · as of 2026-12-11 00:07
+SUBJECT    code P-1003
+DISPUTED   0
+EXPLAINED  P-1003 moved down from gros to petit, with an order value of 90 EUR.
+           (written by the model, from this decision's evidence only)
+```
+
+The model is given the subject, the values, and the move, in one short sentence the hub writes in
+the answer's language: "moved down from palier-2 to palier-1", or « est descendu de palier-2 hors de
+toute bande ». It is not given the bands' lines or thresholds. It is told to say that the subject
+moved down, and to give the values.
+
+An explanation that writes a threshold of the band left or reached is refused: `a threshold, which
+the detail states`. On a descent into no band, the thresholds of the other bands are not checked:
+the decision does not carry them.
+
+A decision's detail says whether it can be explained: `explainable`, true or false. A decision that is
+not explainable (a row's decision, a workflow's, evidence without a reading) is not offered: the app
+shows no **Expliquer**, and `lm inbox get --explain` prints the detail then
+`not asked (not a decision its evidence can explain)` without asking the model. `-o json --explain` then
+adds `"explanation": {"refused": "evidence"}` to the hub's detail.
+
 What the check does not see:
 
 - a number written in words ("deux semaines");
+- a direction or an end in words, without a threshold ("the decision ends when the margin falls"),
+  or a value given as a limit ("ends below 5090"): the model is told to write neither, nothing more;
 - a cause or advice in plain words: the model is told not to give one, nothing more;
-- a column or a thing named by an ordinary word. In the app above, the model calls the product
-  P-1003 « la commande »: the words around the figures are the model's;
+- a column or a thing named by an ordinary word. Above, the model calls the order value « the
+  product value »: the words around the figures are the model's;
 - a class label that is also a word (`A` of an ABC class) can refuse an honest sentence;
 - with disputed rows, a negation in the same clause for another reason ("lots non conformes
   contestés") refuses the sentence.
@@ -797,6 +1217,8 @@ What the check does not see:
 - `when`, the message's `{col}` and `fields` name columns of the metric's row: its keys, its
   measures, its `across` columns, `_disputed`. A class label must be one the metric declares, and
   `<`, `<=`, `>` or `>=` on a key or a class is refused.
+- A column of a [`periods` entry](metrics-periods.md#watch-it-with-a-process) needs `roll: rearm` or
+  `roll: continue`: what a new period does to the process.
 - No `emit.key`: the decision's key is the group.
 
 A value the metric could not compute (`null`) is neither inside nor outside: the group keeps what it
@@ -868,6 +1290,25 @@ Error: API error 400: filter value 'EN LITIGE' is quoted; a value here is a bare
 
 The last one is the [view grammar](views.md#filter-grammar): a value is a **bare literal**.
 
+A [table of bands](#a-table-of-bands) is refused at apply, with a `400`, when:
+
+| The hub answers | Fix |
+|---|---|
+| `spec.when and spec.bands are exclusive: a table declares its lines in each band` | keep one of the two |
+| `spec.bands must list at least one band` | declare a band |
+| `spec.bands[0].when must declare at least one condition` | give the band its lines |
+| `spec.bands[0].message is required` | give the band its sentence |
+| `spec.bands[0].name: lower-case letters, digits, - and _ (at most 63)` | rename it. A name of digits only, such as `name: 2024`, is read as a number: quote it, `name: "2024"` |
+| `spec.bands[1].name: band palier-2 is named twice` | give each band its own name |
+| `spec.default is required with spec.bands: it names the subjects in no band` | add `default: { name: … }` |
+| `spec.default.name: palier-1 is also a band; the default is the band of none` | give the default a name of its own |
+| `spec.default.message is required with descent: decide — a descent into no band needs words` | add `default.message`, or keep `descent: silent` |
+| `spec.descent must be silent or decide` | one of the two |
+| `spec.emit.message is for spec.when: with spec.bands each band carries its message` | move the message into each band |
+| `spec.emit.fields is for spec.when: with spec.bands each band carries its fields` | move the fields into each band |
+| `spec.default is for spec.bands`, `spec.descent is for spec.bands` | remove it, or declare `bands` |
+| `band palier-2: when: column 'ghost' is not in connector.v_desksalesperson — fix the column name or rediscover the scope` | a band's own refusals begin with its name; fix that band |
+
 | Who | What they can do |
 |---|---|
 | `lm_admin`, no `scope:` role | declare, list, disable, enable and remove processes for the whole tenant |
@@ -918,6 +1359,22 @@ is, `amount>1000` still compares it as a number: a process compares numbers and 
 [view filter](views.md#filter-grammar). A CSV amount must then be a plain decimal (`5000.00`); a
 date is read as UTC.
 
+### Decide once when a salesperson enters a bonus band
+
+Declare the bands, highest first, in one process: the
+[manifest above](#a-table-of-bands). Then:
+
+```bash
+lm process apply -f docs/apps/demo/processes/35-bonus-bands.yaml
+lm inbox --process bonus-commercial
+lm inbox get <id>
+```
+
+**Result:** a salesperson who enters a higher band lands as one decision, keyed by `commercial`. A
+jump from `hors-palier` to `palier-2` decides once, as `palier-2`. `lm inbox get` shows the band,
+where it came from, and each line with its values. At the end of the quarter, close it on the same
+bands: `lm period close <name> --process bonus-commercial` ([Periods](periods.md#close-by-a-table-of-bands)).
+
 ### Turn a process off
 
 ```
@@ -945,6 +1402,10 @@ it for good, with no prompt. In the TUI's `:processes`, the same gestures are `^
 the row under the cursor. There is no `lm process get`: `e` in the TUI re-opens the stored
 manifest.
 
+A decision already open keeps the scope it was born with. `rm`, `disable` or a new `scope` moves
+none of them: the same people still see them and can ack them. The next decisions are born under
+the new scope.
+
 Each gesture is recorded in the [audit trail](../security/index.md#the-audit-trail).
 
 ## Troubleshooting
@@ -960,7 +1421,7 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | a lookup change decided nothing yet | the work runs in the background, and waits for its index | wait; the decisions arrive in `lm inbox`. A process turned off waits too |
 | apply refused `409`: `Entity … was applied while this process was: apply the process again` | the Entity changed between the check and the write | apply the process again |
 | an Entity's metric got a new result and nothing decided | it was its first result, or a new definition: a starting point, read silently | expected — the next result decides for the rows that enter |
-| apply refused: `spec.on.table '…' is the view of an Entity whose stored definition cannot be read` | the Entity was applied by another hub version | apply the Entity again, then the process |
+| apply refused: `spec.on.table '…' is the view of an Entity whose stored definition cannot be read — its owner applies it again first, …` | the Entity was applied by another hub version | its owner applies the Entity again (the hub's administrator, for a shared Entity), then apply the process |
 | apply refused: `spec.on.table '…' fuses connector.t_…, which cannot fire` | no connector fills one of the Entity's source tables | run the connector that fills it, then apply again |
 | apply refused: `spec.on.table '…' cannot fire …` | the table is in the card but no connector writes rows into it | declare the process on a `connector.t_*` or an `ext.*` table |
 | a process on an `ext.*` table never fired on the rows already there | it was applied after those rows landed | expected: see the limit above. Only new rows and source changes fire |

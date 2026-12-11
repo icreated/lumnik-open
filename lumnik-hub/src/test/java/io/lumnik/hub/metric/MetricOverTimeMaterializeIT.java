@@ -3,19 +3,15 @@ package io.lumnik.hub.metric;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
-import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -39,8 +35,6 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
     static final String OUTPUTS = "round(demande_mean, 2)::text, round(demande_stddev, 2)::text, "
         + "demande_period_end::text, demande_period_count::text";
 
-    @Inject MetricMaterializer materializer;
-    @Inject MetricRefreshStore refreshes;
 
     UUID writer;
 
@@ -75,7 +69,7 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         assertThat(published()).containsExactly("10.00", "0.00", "2026-11-16", "4");
         run(writer, null, "Completed", NEXT_WEDNESDAY);
         assertThat(judge()).isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         // the weeks of 11-02 to 11-23: 10, 10, 10, 0 — mean 7.5, stddev_pop sqrt((3 * 2.5² + 7.5²) / 4) = 4.33
         assertThat(published()).containsExactly("7.50", "4.33", "2026-11-23", "4");
     }
@@ -101,7 +95,7 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         built(WEEKLY);
         sql("DELETE FROM connector.connector_run WHERE connector_id = '" + writer + "'");
         rows("'S5', 'STEADY', '2026-11-18', 5");
-        rebuilt();
+        build();
         assertThat(coverageUsed()).isEqualTo(WEDNESDAY.toString());
         // the week of 11-16 now 15: 10, 10, 10, 15 — mean 11.25, stddev_pop sqrt((3 * 1.25² + 3.75²) / 4) = 2.17
         assertThat(published()).containsExactly("11.25", "2.17", "2026-11-16", "4");
@@ -113,12 +107,12 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         sql("DELETE FROM connector.connector WHERE id = '" + writer + "'");
         UUID again = writer("c2248_m", TABLE);
         assertThat(judge()).as("another participant").isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         assertThat(coverageUsed()).isNull();
         assertThat(published()).containsOnlyNulls();
         run(again, null, "Completed", WEDNESDAY);
         assertThat(judge()).as("a coverage where there was none").isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         assertThat(published()).containsExactly("10.00", "0.00", "2026-11-16", "4");
     }
 
@@ -139,7 +133,7 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
                 map: { line_no: line_no, article: article, ordered_on: ordered_on, quantite: quantite }
             """);
         if (!pending()) assertThat(judge()).isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         switch (second) {
             case "equal" -> assertThat(coverageUsed()).isEqualTo(WEDNESDAY.toString());
             // Friday 11-20: the week of 11-16 holds it, 11-09 is the last complete one — never the old 11-16
@@ -184,18 +178,6 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         assertThat(materializer.materialize(due())).isEqualTo(PUBLISHED);
     }
 
-    /** An obligation (unless one is pending), then the build that answers it. */
-    void rebuilt() {
-        if (!pending()) {
-            try (Connection c = adminDs.getConnection()) {
-                refreshes.request(c, TENANT, METRIC, version(), "run", null);
-            } catch (SQLException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-        assertThat(materializer.materialize(due())).isEqualTo(PUBLISHED);
-    }
-
     Verdict judge() {
         MetricFreshness.Live live = Jdbc.transaction(adminDs, "MetricOverTimeMaterializeIT.live",
             (Jdbc.TxFunction<MetricFreshness.Live>) c -> MetricFreshness.live(c, TENANT, ENTITY).orElseThrow());
@@ -222,23 +204,6 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         return row.getFirst();
     }
 
-    boolean pending() {
-        return !admin("SELECT 1 FROM core.metric_refresh WHERE tenant_id = " + TENANT + " AND metric = '" + METRIC
-            + "'").isEmpty();
-    }
-
-    int version() {
-        return Integer.parseInt(admin("SELECT definition_version FROM core.metric_manifest WHERE name = '" + METRIC
-            + "'").getFirst().getFirst());
-    }
-
-    Due due() {
-        return Jdbc.queryOne(adminDs, "MetricOverTimeMaterializeIT.due", "SELECT tenant_id, metric, request_seq, "
-            + "definition_version, attempts FROM core.metric_refresh WHERE tenant_id = ? AND metric = ?", ps -> {
-                ps.setLong(1, TENANT);
-                ps.setString(2, METRIC);
-            }, rs -> new Due(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5))).orElseThrow();
-    }
 
     /**
      * A week entry and a month entry in one metric (Review Focus 4): each its own window, and a build owed when either
@@ -252,10 +217,10 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
             "2026-10-01"));
         run(writer, null, "Completed", Instant.parse("2026-11-30T08:00:00Z"));
         assertThat(judge()).as("a new week, the same month").isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         run(writer, null, "Completed", Instant.parse("2026-12-01T08:00:00Z"));
         assertThat(judge()).as("the same week, a new month").isEqualTo(Verdict.OWED);
-        rebuilt();
+        build();
         assertThat(admin("SELECT demande_period_end::text, mensuel_period_end::text FROM "
             + MetricCompiler.viewName(METRIC) + " WHERE article = 'STEADY'")).containsExactly(List.of("2026-11-23",
             "2026-11-01"));

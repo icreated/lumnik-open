@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -318,27 +319,27 @@ class MetricCompilerTest {
             measures("n", filtered(new Measure.CountRows(), "segment=1) where segment=2")));
         Validated inTwo = validated(entity(Set.of(), null), List.of("segment=2"), List.of(), null,
             measures("n", filtered(new Measure.CountRows(), "segment=1")));
-        assertThat(MetricCompiler.measureDefinition(inTwo, inTwo.m().measures().get("n")))
+        assertThat(MetricCompiler.measureDefinition(inTwo, "n"))
             .isEqualTo("count(rows) filter (segment=1) where segment=2");
-        assertThat(MetricCompiler.measureDefinition(inOneFilter, inOneFilter.m().measures().get("n")))
+        assertThat(MetricCompiler.measureDefinition(inOneFilter, "n"))
             .isEqualTo("count(rows) filter (segment='1) where segment=2')");
         Validated bracketInTheWhere = validated(entity(Set.of(), null), List.of("segment=2)"), List.of(), null,
             measures("n", filtered(new Measure.CountRows(), "segment=1")));
-        assertThat(MetricCompiler.measureDefinition(bracketInTheWhere, bracketInTheWhere.m().measures().get("n")))
+        assertThat(MetricCompiler.measureDefinition(bracketInTheWhere, "n"))
             .isEqualTo("count(rows) filter (segment=1) where segment='2)'");
 
         Validated andInAValue = validated(entity(Set.of(), null), List.of("segment=a and status=A"), List.of(), null,
             measures("n", new Measure.CountRows()));
         Validated twoFilters = validated(entity(Set.of(), null), List.of("segment=a", "status=A"), List.of(), null,
             measures("n", new Measure.CountRows()));
-        assertThat(MetricCompiler.measureDefinition(andInAValue, new Measure.CountRows()))
+        assertThat(MetricCompiler.measureDefinition(andInAValue, "n"))
             .isEqualTo("count(rows) where segment='a and status=A'");
-        assertThat(MetricCompiler.measureDefinition(twoFilters, new Measure.CountRows()))
+        assertThat(MetricCompiler.measureDefinition(twoFilters, "n"))
             .isEqualTo("count(rows) where segment=a and status=A");
 
         Validated quoted = validated(entity(Set.of(), null), List.of("segment=O'Brien, Paris", "segment~En cours"),
             List.of("segment"), null, measures("n", new Measure.CountRows()));
-        assertThat(MetricCompiler.measureDefinition(quoted, new Measure.CountRows()))
+        assertThat(MetricCompiler.measureDefinition(quoted, "n"))
             .isEqualTo("count(rows) where segment='O''Brien, Paris' and segment~En cours, by segment");
     }
 
@@ -912,6 +913,8 @@ class MetricCompilerTest {
         assertThat(arguments).containsExactly(2 * (MetricManifestParser.MAX_BY_COLUMNS + 1),
             2 * MetricCompiler.valueColumns(v).size());
         assertThat(arguments).allSatisfy(n -> assertThat(n).isLessThanOrEqualTo(100));
+        assertThat(MetricCompiler.pointsInsert(v, Map.of("warehouse", "text", "article", "text", "type", "text")))
+            .as("50 pairs or fewer: one call, as before").doesNotContain("||");
     }
 
     /** The argument count of each {@code jsonb_build_object(…)} call in {@code sql}, in order. */
@@ -1056,6 +1059,12 @@ class MetricCompilerTest {
             "r._k = f._k AND r._p = s._p::date");
     }
 
+    /** A row whose date the sources dispute may belong to another period: its group counts it disputed (#2318). */
+    @Test
+    void anOverTimeEntryDisputesItsDateColumn() {
+        assertThat(MetricCompiler.sql(weekly())).contains("ARRAY['amount', 'segment', 'due']) AS \"_disputed\"");
+    }
+
     @Test
     void theComputeViewReadsTheSettingWithMissingOk() {
         assertThat(MetricCompiler.sql(weekly()))
@@ -1109,6 +1118,24 @@ class MetricCompilerTest {
             "AS \"xyz_negative_periods\"");
     }
 
+    /** #2333: a season names its months, and for a week the rule that places it; without one, the rule is as before. */
+    @Test
+    void aSeasonsRuleNamesItsMonths() {
+        OverTime.Entry week = new OverTime.Entry("e", "total", new Grain("week", "due"), 26, null,
+            new OverTime.Season(3, 8));
+        assertThat(MetricCompiler.overTimeDefinition(week, "UTC")).isEqualTo("series of total by week of due (UTC): the "
+            + "26 complete weeks of March to August before the sources' coverage (a week in the month of its Thursday), "
+            + "from the group's first week, a week with no row counting 0");
+        OverTime.Entry day = new OverTime.Entry("e", "total", new Grain("day", "due"), 10, null,
+            new OverTime.Season(7, 7));
+        assertThat(MetricCompiler.overTimeDefinition(day, "UTC")).isEqualTo("series of total by day of due (UTC): the "
+            + "10 complete days of July before the sources' coverage, from the group's first day, a day with no row "
+            + "counting 0");
+        assertThat(String.join(", ", OverTimeSql.ctes(MetricCompiler.select(weeklyXyz()),
+            weeklyXyz().m().overTime().entries().get("xyz"), 0, List.of(), weeklyXyz().e())))
+            .as("an entry without a season reads every period").doesNotContain("extract(month");
+    }
+
     @Test
     void anXyzEntrysRuleNamesItsBounds() {
         OverTime.Entry e = weeklyXyz().m().overTime().entries().get("xyz");
@@ -1136,5 +1163,527 @@ class MetricCompilerTest {
         // the preset says which columns explain an empty class; a reader shows those, never knowing their names
         assertThat(e.path("columns")).filteredOn(c -> c.path("explainsUnclassified").asBoolean())
             .extracting(c -> c.path("column").asText()).containsExactly("xyz_negative_periods", "xyz_period_count");
+    }
+
+    // ── spec.periods (#2304) ─────────────────────────────────────────────────────────────────────
+
+    /** A quarter to date of {@code due} over a sum and a count, with {@code formulas} ({@code name, text, unit}). */
+    private static Validated quarterly(OverTime overTime, String... formulas) {
+        LinkedHashMap<String, Periods.Formula> declared = new LinkedHashMap<>();
+        for (int i = 0; i < formulas.length; i += 3)
+            declared.put(formulas[i], new Periods.Formula(formulas[i + 1], formulas[i + 2]));
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        entries.put("trimestre", new Periods.Entry("trimestre", "due", "quarter", Periods.Compare.TO_DATE, 1,
+            List.of("total", "n"), declared));
+        return MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder", List.of(),
+            List.of("segment"), null, measures("total", agg("sum", "amount", "EUR"), "n", new Measure.CountRows()), true,
+            Across.NONE, overTime, new Periods(entries)), entity(Set.of(), "Europe/Paris"));
+    }
+
+    private static Validated quarterly() {
+        return quarterly(OverTime.NONE, "croissance", "round((total_current - total_previous) / total_previous * 100, 1)",
+            "%");
+    }
+
+    /** The base chain is g, go, gp, then gf: an entry's windows read the series' row, its formulas read its sides. */
+    @Test
+    void periodsComeAfterOverTime() {
+        LinkedHashMap<String, OverTime.Entry> series = new LinkedHashMap<>();
+        series.put("demande", new OverTime.Entry("demande", "total", new Grain("week", "due"), 12));
+        String sql = MetricCompiler.sql(quarterly(new OverTime(series), "ecart", "total_current - total_previous",
+            "EUR"));
+        List<Integer> order = List.of(sql.indexOf("WITH g AS ("), sql.indexOf(", go AS (SELECT g.*, "),
+            sql.indexOf(", pe0_bounds AS ("), sql.indexOf(", pe0_v AS ("), sql.indexOf(", gp AS (SELECT go.*, "),
+            sql.indexOf(", gf AS (SELECT gp.*, "));
+        assertThat(order).doesNotContain(-1).isSorted();
+        assertThat(sql).contains(" FROM go LEFT JOIN pe0_v pv0 ON pv0._k = jsonb_build_array(go.\"segment\") "
+            + "CROSS JOIN pe0_bounds pb0)").endsWith(", \"_disputed\" FROM gf");
+    }
+
+    /** An entry without formulas ends its chain at gp. */
+    @Test
+    void anEntryWithoutFormulasEndsAtGp() {
+        String sql = MetricCompiler.sql(quarterly(OverTime.NONE));
+        assertThat(sql).contains(", gp AS (SELECT g.*, ").doesNotContain("gf AS (").endsWith(" FROM gp");
+    }
+
+    /** A row whose {@code on} date the sources dispute may sit in the other window, or in none: it is disputed (#2318). */
+    @Test
+    void aPeriodsEntryDisputesItsOnColumn() {
+        assertThat(MetricCompiler.sql(quarterly())).contains("ARRAY['amount', 'segment', 'due']) AS \"_disputed\"");
+    }
+
+    /** PostgreSQL has no quarter interval unit. */
+    @Test
+    void aQuarterStepsByThreeMonths() {
+        assertThat(MetricCompiler.sql(quarterly())).contains("interval '3 months'").doesNotContain("'1 quarter'");
+    }
+
+    @Test
+    void periodsReadTheSettingWithMissingOk() {
+        assertThat(MetricCompiler.sql(quarterly()))
+            .contains("NULLIF(current_setting('lumnik.metric_coverage_as_of', true), '')::timestamptz");
+    }
+
+    /** A formula reading an earlier one reads it whole: (a - b) * 2, never a - b * 2; null without a day to read. */
+    @Test
+    void anEarlierFormulaIsInlinedInParentheses() {
+        String sql = MetricCompiler.sql(quarterly(OverTime.NONE, "ecart", "total_current - total_previous", "EUR",
+            "double", "ecart * 2", "EUR"));
+        assertThat(sql).contains("(CASE WHEN \"trimestre_days\" > 0 THEN (\"trimestre_total_current\" - "
+            + "\"trimestre_total_previous\") * 2 END)::numeric AS \"trimestre_double\"");
+    }
+
+    /** Every column of an entry is stored with the point, in the view's order. */
+    @Test
+    void thePublishedViewCarriesThePeriodsColumns() {
+        assertThat(MetricCompiler.valueColumns(quarterly())).containsExactly("total", "n", "trimestre_total_current",
+            "trimestre_total_previous", "trimestre_n_current", "trimestre_n_previous", "trimestre_croissance",
+            "trimestre_current_start", "trimestre_current_end", "trimestre_previous_start", "trimestre_previous_end",
+            "trimestre_days", "trimestre_coverage_as_of");
+    }
+
+    /**
+     * PostgreSQL passes at most 100 arguments to a function: one entry over sixteen measures stores 54 values, so a point
+     * joins its values from calls of at most 50 pairs each, in view order, with {@code ||}.
+     */
+    @Test
+    void aWidePeriodsMetricStoresItsValuesInCallsOfFiftyPairs() {
+        LinkedHashMap<String, Measure> ms = new LinkedHashMap<>();
+        for (int i = 0; i < MetricManifestParser.MAX_MEASURES; i++) ms.put("m" + i, agg("sum", "amount", "EUR"));
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        entries.put("trimestre", new Periods.Entry("trimestre", "due", "quarter", Periods.Compare.TO_DATE, 1,
+            List.copyOf(ms.keySet()), new LinkedHashMap<>()));
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            List.of(), List.of("segment"), null, ms, true, Across.NONE, OverTime.NONE, new Periods(entries)),
+            entity(Set.of(), "Europe/Paris"));
+        List<String> pairs = MetricCompiler.valueColumns(v).stream().map(c -> "'" + c + "', to_jsonb(\"" + c + "\")")
+            .toList();
+        assertThat(pairs).hasSize(54);
+
+        String sql = MetricCompiler.pointsInsert(v, Map.of("segment", "text"));
+
+        assertThat(jsonbBuildObjectArguments(sql)).containsExactly(2, 100, 8);
+        assertThat(sql).contains(", jsonb_build_object(" + String.join(", ", pairs.subList(0, 50)) + ") || "
+            + "jsonb_build_object(" + String.join(", ", pairs.subList(50, 54)) + "), \"_disputed\", ");
+    }
+
+    /** Each formula reading the one before it eight times: the fifth passes 64 KiB, and is named. */
+    @Test
+    void anEntryFormulaThatExpandsPast64KiBIsRefused() {
+        Validated v = quarterly(OverTime.NONE, "f1", "total_current + total_previous", "EUR",
+            "f2", "f1 + f1 + f1 + f1 + f1 + f1 + f1 + f1", "EUR", "f3", "f2 + f2 + f2 + f2 + f2 + f2 + f2 + f2", "EUR",
+            "f4", "f3 + f3 + f3 + f3 + f3 + f3 + f3 + f3", "EUR", "f5", "f4 + f4 + f4 + f4 + f4 + f4 + f4 + f4", "EUR");
+        assertThatThrownBy(() -> MetricCompiler.sql(v)).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.periods.trimestre.formulas.f5: the formula expands past 64 KiB of SQL; reference fewer "
+                + "formulas");
+    }
+
+    /** {@link #nearTheLimitOverTime}'s measures with four periods entries over {@code f0}, beside the others asked. */
+    private static Validated nearTheLimitPeriods(int k, boolean all) {
+        LinkedHashMap<String, Measure> ms = measures("f0", agg("sum", "quantity" + " + quantity".repeat(15), "EUR"),
+            "f1", formula(String.join(" + ", Collections.nCopies(k, "f0")), "EUR"),
+            "f2", formula(String.join(" + ", Collections.nCopies(8, "f1")), "EUR"));
+        LinkedHashMap<String, AcrossMeasure> cuts = new LinkedHashMap<>();
+        LinkedHashMap<String, OverTime.Entry> series = new LinkedHashMap<>();
+        if (all) {
+            cuts.put("cut0", cut("f0", List.of("50"), "A", "B"));
+            series.put("series0", new OverTime.Entry("series0", "f0", new Grain("week", "moved_at"), 12));
+        }
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        for (int i = 0; i < 4; i++)
+            entries.put("window" + i, new Periods.Entry("window" + i, "moved_at", "month", Periods.Compare.TO_DATE, 1,
+                List.of("f0"), new LinkedHashMap<>()));
+        return MetricValidator.validate(new MetricManifest("stock_consumption", "stock", "T", null, "stock_movement",
+            List.of(), List.of("warehouse", "article"), null, ms, true, new Across(List.of(), cuts),
+            new OverTime(series), new Periods(entries)), STOCK);
+    }
+
+    /** #2304: the periods entries count in the statement's limit; its refusal names them, and the others beside them. */
+    @Test
+    void theSqlLimitNamesThePeriodsEntries() {
+        assertThat(firstPeriodsRefusal(false)).isEqualTo("spec.periods: the metric and its periods entries expand past "
+            + "64 KiB of SQL; declare fewer entries or reference fewer measures");
+        assertThat(firstPeriodsRefusal(true)).isEqualTo("spec.across, spec.over_time and spec.periods: the metric and "
+            + "its across, over_time and periods entries expand past 64 KiB of SQL; declare fewer entries or reference "
+            + "fewer measures");
+    }
+
+    // ── spec.durations (#2330) ───────────────────────────────────────────────────────────────────
+
+    private static EntityColumns lines(Set<String> match) {
+        return new EntityColumns("AcmeLines", Set.of("desk"), Map.of("line_no", "text", "fournisseur", "text",
+            "commande_le", "date", "promis_le", "date", "recu_le", "timestamp with time zone",
+            "recu_local", "timestamp without time zone"), Map.of(), match, "Europe/Paris");
+    }
+
+    private static Validated lines(String spec, Set<String> match) {
+        return MetricValidator.validate(MetricManifestParser.INSTANCE.parse("""
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: late_lines
+            spec:
+              scope: desk
+              title: T
+              source: { entity: AcmeLines }
+            """ + spec.indent(2)), lines(match));
+    }
+
+    private static final String LATE_LINES = """
+        materialize: true
+        by: [fournisseur]
+        measures:
+          n: { count: retard }
+          late: { count: rows, where: [retard>7] }
+        durations:
+          retard: { from: promis_le, to: recu_le, open: coverage }
+          delai_promis: { from: commande_le, to: promis_le, open: empty }""";
+
+    private static final String PROMIS_DAY = "\"promis_le\"";
+    private static final String RECU_DAY = "(date_trunc('day', \"recu_le\" AT TIME ZONE 'Europe/Paris'))::date";
+    private static final String COMMANDE_DAY = "\"commande_le\"";
+
+    /** A metric without durations reads the entity view itself, byte for byte as before. */
+    @Test
+    void noDurationKeepsTheView() {
+        Validated v = lines("""
+            by: [fournisseur]
+            measures:
+              n: { count: rows }""", Set.of());
+        assertThat(MetricCompiler.sql(v)).isEqualTo("SELECT \"fournisseur\", count(*) AS \"n\", count(*) FILTER "
+            + "(WHERE \"_conflicts\" ?| ARRAY['fournisseur']) AS \"_disputed\" FROM connector.\"v_acmelines\" "
+            + "GROUP BY \"fournisseur\"");
+    }
+
+    /** Every duration in one subselect over the entity view, each its two days subtracted; never the clock. */
+    @Test
+    void durationsReadThroughOneSubselect() {
+        String sql = MetricCompiler.sql(lines(LATE_LINES, Set.of()));
+        assertThat(sql).contains(" FROM (SELECT *, coalesce(" + RECU_DAY + ", (SELECT (NULLIF(current_setting("
+            + "'lumnik.metric_coverage_as_of', true), '')::timestamptz AT TIME ZONE 'Europe/Paris')::date)) - "
+            + PROMIS_DAY + " AS \"retard\", " + PROMIS_DAY + " - " + COMMANDE_DAY + " AS \"delai_promis\" "
+            + "FROM connector.\"v_acmelines\") r GROUP BY \"fournisseur\"");
+        assertThat(sql.split("\\(SELECT \\*", -1)).as("one subselect").hasSize(2);
+        assertThat(sql.toLowerCase(Locale.ROOT)).doesNotContain("now()").doesNotContain("current_date");
+    }
+
+    /** A local timestamp is read as UTC, then as its day in the entity's zone, as a grain reads it. */
+    @Test
+    void aLocalTimestampIsReadAsUtc() {
+        assertThat(MetricCompiler.durationSql(new Durations.Duration("retard", "promis_le", "recu_local",
+            Durations.Open.EMPTY), lines(Set.of()))).isEqualTo("(date_trunc('day', (\"recu_local\" AT TIME ZONE 'UTC') "
+            + "AT TIME ZONE 'Europe/Paris'))::date - " + PROMIS_DAY);
+    }
+
+    /** A periods entry reads its rows from the same subselect, so its windows see the durations. */
+    @Test
+    void aPeriodsWindowReadsTheDuration() {
+        String sql = MetricCompiler.sql(lines(LATE_LINES + """
+
+            periods:
+              mois: { on: commande_le, period: month, compare: complete, measures: [late] }""", Set.of()));
+        assertThat(sql).contains(" AS _day FROM (SELECT *, coalesce(")
+            .contains(" AS \"delai_promis\" FROM connector.\"v_acmelines\") r) t CROSS JOIN pe0_bounds pb0");
+    }
+
+    /**
+     * A duration is no column of the entity, so {@code _conflicts} never names it: a dispute on either of its dates
+     * disputes the row. A match column among them stays out.
+     */
+    @Test
+    void disputedReadsADurationsDates() {
+        String spec = """
+            materialize: true
+            where: [delai_promis>=1]
+            measures:
+              n: { count: retard }
+            durations:
+              retard: { from: promis_le, to: recu_le, open: coverage }
+              delai_promis: { from: commande_le, to: promis_le, open: empty }""";
+        assertThat(MetricCompiler.sql(lines(spec, Set.of())))
+            .contains("count(*) FILTER (WHERE \"_conflicts\" ?| ARRAY['promis_le', 'recu_le', 'commande_le']) "
+                + "AS \"_disputed\"");
+        assertThat(MetricCompiler.sql(lines(spec, Set.of("commande_le"))))
+            .contains("count(*) FILTER (WHERE \"_conflicts\" ?| ARRAY['promis_le', 'recu_le']) AS \"_disputed\"");
+    }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** The spec's metric (#2330): the plausible promises of the season, the late lines, their rate, the mean delay. */
+    private static final String SEASON = """
+        materialize: true
+        by: [fournisseur]
+        where: [commande_le>=2026-03-01, commande_le<=2026-04-30, delai_promis>=1, delai_promis<=30]
+        durations:
+          delai_promis: { from: commande_le, to: promis_le, open: empty }
+          retard: { from: promis_le, to: recu_le, open: coverage }
+        measures:
+          lignes: { count: retard }
+          en_retard: { count: rows, where: [retard>7] }
+          taux_retard: { formula: "round((en_retard / lignes) * 100, 1)", unit: "%" }
+          retard_moyen: { avg: retard, unit: days }""";
+
+    private static final String SEASON_OVER = " where commande_le>=2026-03-01 and commande_le<=2026-04-30 and "
+        + "delai_promis>=1 and delai_promis<=30, by fournisseur";
+    private static final String DELAI_PROMIS = "days from commande_le to promis_le (Europe/Paris), an open line left "
+        + "empty";
+    private static final String RETARD = "days from promis_le to recu_le (Europe/Paris), an open line counted to the "
+        + "sources' coverage";
+
+    /**
+     * A measure that reads a duration carries its rule, unfolded, after the rows it is taken over: one clause per
+     * duration it reads, in declared order. The metric's {@code where} reads {@code delai_promis} for every measure.
+     */
+    @Test
+    void measureDefinitionUnfoldsItsDurations() {
+        Validated v = lines(SEASON, Set.of());
+        String clauses = "; delai_promis = " + DELAI_PROMIS + "; retard = " + RETARD;
+        assertThat(MetricCompiler.measureDefinition(v, "en_retard")).isEqualTo("count(rows) filter (retard>7) where "
+            + "commande_le>=2026-03-01 and commande_le<=2026-04-30 and delai_promis>=1 and delai_promis<=30, by "
+            + "fournisseur; delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; "
+            + "retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage");
+        assertThat(MetricCompiler.measureDefinition(v, "taux_retard"))
+            .isEqualTo("formula(round((en_retard / lignes) * 100, 1))" + SEASON_OVER + clauses);
+        assertThat(MetricCompiler.measureDefinition(v, "retard_moyen")).isEqualTo("avg(retard)" + SEASON_OVER + clauses);
+    }
+
+    /**
+     * What a measure reads, in declared order: its own column and filters, the metric's {@code where}, and, for a
+     * formula, transitively, the measures it reads. A measure that reads none keeps its definition.
+     */
+    @Test
+    void durationsReadFollowsWhatAMeasureReads() {
+        Validated v = lines("""
+            materialize: true
+            measures:
+              n: { count: retard }
+              plain: { count: rows }
+              mixed: { avg: retard, where: [delai_promis>=1], unit: days }
+              promised: { count: rows, where: [delai_promis>=1] }
+              rate: { formula: "plain / n", unit: "%" }
+              rate_of_rate: { formula: "rate * 100", unit: "%" }
+            durations:
+              retard: { from: promis_le, to: recu_le, open: coverage }
+              delai_promis: { from: commande_le, to: promis_le, open: empty }""", Set.of());
+        assertThat(MetricCompiler.durationsRead(v, List.of("n"))).containsExactly("retard");
+        assertThat(MetricCompiler.durationsRead(v, List.of("plain"))).isEmpty();
+        assertThat(MetricCompiler.durationsRead(v, List.of("mixed"))).as("declared order").containsExactly("retard", "delai_promis");
+        assertThat(MetricCompiler.durationsRead(v, List.of("promised"))).containsExactly("delai_promis");
+        assertThat(MetricCompiler.durationsRead(v, List.of("rate"))).containsExactly("retard");
+        assertThat(MetricCompiler.durationsRead(v, List.of("rate_of_rate"))).as("transitively").containsExactly("retard");
+        assertThat(MetricCompiler.measureDefinition(v, "plain")).isEqualTo("count(rows)");
+        assertThat(MetricCompiler.measureDefinition(v, "promised"))
+            .isEqualTo("count(rows) filter (delai_promis>=1); delai_promis = " + DELAI_PROMIS);
+        assertThat(MetricCompiler.durationsRead(lines(SEASON, Set.of()), List.of("lignes"))).as("the where, for every measure")
+            .containsExactly("delai_promis", "retard");
+    }
+
+    /** {@code ;} now separates a duration's clause: a value holding it is quoted, so definitions stay apart. */
+    @Test
+    void aSemicolonValueIsQuoted() {
+        Validated v = validated(entity(Set.of(), null), List.of("segment=a;b"), List.of(), null,
+            measures("n", filtered(new Measure.CountRows(), "segment=x; y")));
+        assertThat(MetricCompiler.measureDefinition(v, "n")).isEqualTo("count(rows) filter (segment='x; y') where "
+            + "segment='a;b'");
+    }
+
+    /** A metric that declares no duration writes every definition byte for byte as before, and cites none. */
+    @Test
+    void noDurationLeavesDefinitionsUnchanged() {
+        Validated v = validated(entity(Set.of(), null), List.of("status=A"), List.of("segment"), null,
+            measures("n", filtered(new Measure.CountRows(), "quantity>10"), "total", agg("sum", "amount", "EUR"),
+                "rate", formula("n / total", "%")));
+        assertThat(v.m().measures().keySet().stream().map(name -> MetricCompiler.measureDefinition(v, name)).toList())
+            .containsExactly("count(rows) filter (quantity>10) where status=A, by segment",
+                "sum(amount) where status=A, by segment", "formula(n / total) where status=A, by segment");
+        Map<String, Object> citation = MetricCompiler.citation(v);
+        assertThat(citation).doesNotContainKey("durations");
+        JsonNode cited = JSON.valueToTree(citation).path("measures");
+        assertThat(cited.findValuesAsText("definition")).containsExactly(
+            "count(rows) filter (quantity>10) where status=A, by segment", "sum(amount) where status=A, by segment",
+            "formula(n / total) where status=A, by segment");
+        assertThat(cited.findValues("durations")).isEmpty();
+    }
+
+    /**
+     * The citation lists each duration as written, in the entity's zone, with its rule; each measure names the ones
+     * it reads. Read back, the card words end with the same clauses.
+     */
+    @Test
+    void citationListsDurations() {
+        Validated v = lines(SEASON, Set.of());
+        JsonNode citation = JSON.valueToTree(MetricCompiler.citation(v));
+        assertThat(citation.path("durations").toString()).isEqualTo("[{\"name\":\"delai_promis\","
+            + "\"from\":\"commande_le\",\"to\":\"promis_le\",\"open\":\"empty\",\"zone\":\"Europe/Paris\","
+            + "\"definition\":\"" + DELAI_PROMIS + "\"},{\"name\":\"retard\",\"from\":\"promis_le\",\"to\":\"recu_le\","
+            + "\"open\":\"coverage\",\"zone\":\"Europe/Paris\",\"definition\":\"" + RETARD + "\"}]");
+        assertThat(citation.path("measures").get(1).path("durations").toString())
+            .isEqualTo("[\"delai_promis\",\"retard\"]");
+        assertThat(citation.path("measures").get(1).path("definition").asText())
+            .isEqualTo(MetricCompiler.measureDefinition(v, "en_retard"));
+
+        StoredCitation stored = StoredCitation.of(v);
+        assertThat(stored.durations()).extracting(StoredCitation.CitedDuration::name, StoredCitation.CitedDuration::open,
+            StoredCitation.CitedDuration::definition).containsExactly(
+            tuple("delai_promis", Durations.Open.EMPTY, DELAI_PROMIS), tuple("retard", Durations.Open.COVERAGE, RETARD));
+        assertThat(stored.measures().get(1).durations()).containsExactly("delai_promis", "retard");
+        assertThat(stored.durationClauses(stored.measures().get(1).durations()))
+            .isEqualTo("; delai_promis = " + DELAI_PROMIS + "; retard = " + RETARD);
+        assertThat(stored.measures().get(1).cited().definition())
+            .isEqualTo(MetricCompiler.measureDefinition(v, "en_retard"));
+    }
+
+    /** A citation written before #2330 holds no durations: it still reads, with none. */
+    @Test
+    void anOldCitationReadsWithNoDurations() {
+        StoredCitation old = StoredCitation.parse("m", """
+            {"title":"T","measures":[{"column":"n","unit":null,"expression":"count(rows)","definition":"count(rows)"}]}""");
+        assertThat(old.durations()).isEmpty();
+        assertThat(old.measures().getFirst().durations()).isEmpty();
+        assertThat(old.durationClauses(old.measures().getFirst().durations())).isEmpty();
+    }
+
+    /**
+     * A measure that reads a duration states the rows it is taken over apart from its clauses; one that reads none
+     * states nothing more than before #2330, and a citation without the field reads its rows from the definition's tail
+     * after the expression, which is the whole of them when no clause follows.
+     */
+    @Test
+    void theRowsAreStatedBesideTheClausesOnly() {
+        JsonNode measures = JSON.valueToTree(MetricCompiler.citation(lines(SEASON, Set.of()))).path("measures");
+        assertThat(measures.get(0).path("over").asText()).isEqualTo(SEASON_OVER.substring(1));
+        assertThat(lines("""
+            by: [fournisseur]
+            measures:
+              n: { count: rows }""", Set.of())).satisfies(v -> assertThat(JSON.valueToTree(MetricCompiler.citation(v))
+            .path("measures").get(0).has("over")).isFalse());
+
+        StoredCitation old = StoredCitation.parse("m", """
+            {"title":"T","measures":[
+              {"column":"late","unit":null,"expression":"count(rows) filter (s=x)",
+               "definition":"count(rows) filter (s=x), by f"},
+              {"column":"n","unit":null,"expression":"count(rows)","definition":"count(rows), by f"},
+              {"column":"rate","unit":"%","expression":"formula(late / n)","definition":"formula(late / n), by f",
+               "reads":["late","n"]}]}""");
+        assertThat(old.measures()).extracting(StoredCitation.Measure::over).containsOnly("by f");
+        assertThat(old.unfolded("rate"))
+            .isEqualTo("formula(late / n); late = count(rows) filter (s=x); n = count(rows); over: by f");
+    }
+
+    /**
+     * A decision unfolds a formula over its measures, each by its expression, then the rows once, then the rules of
+     * the durations they read, once, in declared order: never inside {@code over:}, and with no empty {@code over:}
+     * when the metric is one group over every row.
+     */
+    @Test
+    void aFormulaUnfoldsItsDurationsOnceAfterTheRows() {
+        String measures = """
+            materialize: true
+            durations:
+              delai_promis: { from: commande_le, to: promis_le, open: empty }
+              retard: { from: promis_le, to: recu_le, open: coverage }
+            measures:
+              late: { count: rows, where: [retard>7] }
+              n: { count: rows }
+              rate: { formula: "late / n", unit: "%" }""";
+        assertThat(StoredCitation.of(lines(measures, Set.of())).unfolded("rate")).isEqualTo("formula(late / n); "
+            + "late = count(rows) filter (retard>7); n = count(rows); retard = " + RETARD);
+        assertThat(StoredCitation.of(lines(measures.replace("durations:", "by: [fournisseur]\ndurations:"), Set.of()))
+            .unfolded("rate")).isEqualTo("formula(late / n); late = count(rows) filter (retard>7); n = count(rows); "
+            + "over: by fournisseur; retard = " + RETARD);
+        assertThat(StoredCitation.of(lines(SEASON, Set.of())).unfolded("taux_retard")).isEqualTo(
+            "formula(round((en_retard / lignes) * 100, 1)); en_retard = count(rows) filter (retard>7); "
+            + "lignes = count(retard); over:" + SEASON_OVER + "; delai_promis = " + DELAI_PROMIS + "; retard = " + RETARD);
+        // #2362: each duration's rule is a part of its own, after the rows
+        assertThat(StoredCitation.of(lines(SEASON, Set.of())).unfolding("taux_retard").parts()).endsWith(
+            "over:" + SEASON_OVER, "delai_promis = " + DELAI_PROMIS, "retard = " + RETARD);
+    }
+
+    private static final String MONTH_RULE = "over commande_le, the last complete month against the complete month "
+        + "before (Europe/Paris)";
+
+    /** The season's late lines and every line, by month, and the share late: a periods formula over two sides. */
+    private static Validated monthlyRate(String where) {
+        return lines("""
+            materialize: true
+            by: [fournisseur]
+            WHERE_durations:
+              delai_promis: { from: commande_le, to: promis_le, open: empty }
+              retard: { from: promis_le, to: recu_le, open: coverage }
+            measures:
+              en_retard: { count: rows, where: [retard>7] }
+              lignes: { count: rows }
+            periods:
+              mois:
+                on: commande_le
+                period: month
+                compare: complete
+                measures: [en_retard, lignes]
+                formulas:
+                  taux: { formula: "en_retard_current / lignes_current", unit: "%" }
+                  taux2: { formula: "taux * 100", unit: "%" }""".replace("WHERE_", where), Set.of());
+    }
+
+    /**
+     * A periods formula's own definition carries the rules of the durations its sides' measures read (an earlier
+     * formula's too) and the metric's {@code where}, once, before the entry's rule; unfolded, the same rules follow the
+     * rows once, whichever measure was reached last.
+     */
+    @Test
+    void aPeriodsFormulaCarriesTheDurationsItsSidesRead() {
+        Validated v = monthlyRate("");
+        Periods.Entry mois = v.m().periods().entries().get("mois");
+        String retard = "; retard = " + RETARD;
+        assertThat(MetricCompiler.periodsDefinition(v, mois, periodsColumn(v, "mois_taux"))).isEqualTo(
+            "formula(mois_en_retard_current / mois_lignes_current), by fournisseur" + retard + "; " + MONTH_RULE);
+        assertThat(MetricCompiler.periodsDefinition(v, mois, periodsColumn(v, "mois_taux2"))).isEqualTo(
+            "formula(mois_taux * 100), by fournisseur" + retard + "; " + MONTH_RULE);
+        assertThat(StoredCitation.of(v).unfolded("mois_taux")).startsWith("formula(mois_en_retard_current / "
+            + "mois_lignes_current); ").endsWith("; en_retard = count(rows) filter (retard>7); lignes = count(rows); "
+            + "over: by fournisseur" + retard + "; " + MONTH_RULE);
+
+        Validated where = monthlyRate("where: [delai_promis>=1]\n");
+        assertThat(MetricCompiler.periodsDefinition(where, mois, periodsColumn(where, "mois_taux"))).isEqualTo(
+            "formula(mois_en_retard_current / mois_lignes_current) where delai_promis>=1, by fournisseur; "
+            + "delai_promis = " + DELAI_PROMIS + retard + "; " + MONTH_RULE);
+        assertThat(StoredCitation.of(where).unfolded("mois_taux")).endsWith("; over: where delai_promis>=1, by "
+            + "fournisseur; delai_promis = " + DELAI_PROMIS + retard + "; " + MONTH_RULE);
+        // #2362: the durations' rules, then the entry's, each a part of its own
+        assertThat(StoredCitation.of(where).unfolding("mois_taux").parts()).endsWith(
+            "over: where delai_promis>=1, by fournisseur", "delai_promis = " + DELAI_PROMIS, "retard = " + RETARD,
+            MONTH_RULE);
+    }
+
+    private static PeriodColumns.PeriodColumn periodsColumn(Validated v, String column) {
+        return v.periods().stream().filter(c -> c.column().equals(column)).findFirst().orElseThrow();
+    }
+
+    /** A periods side is its measure's definition, its durations included, then its window. */
+    @Test
+    void aPeriodsSideCarriesItsMeasuresDurations() {
+        Validated v = lines(SEASON + """
+
+            periods:
+              mois: { on: commande_le, period: month, compare: complete, measures: [en_retard] }""", Set.of());
+        PeriodColumns.PeriodColumn current = v.periods().stream()
+            .filter(c -> c.role() == PeriodColumns.Role.CURRENT).findFirst().orElseThrow();
+        assertThat(MetricCompiler.periodsDefinition(v, v.m().periods().entries().get("mois"), current))
+            .isEqualTo(MetricCompiler.measureDefinition(v, "en_retard")
+                + "; over commande_le, the last complete month (Europe/Paris)");
+    }
+
+    private static String firstPeriodsRefusal(boolean all) {
+        for (int k = 1; k < 40; k++) {
+            Validated v = nearTheLimitPeriods(k, all);
+            assertThat(MetricCompiler.select(v).toSql().length()).as("the entries never passed the limit")
+                .isLessThanOrEqualTo(MetricCompiler.MAX_SQL);
+            try {
+                MetricCompiler.sql(v);
+            } catch (IllegalArgumentException e) {
+                return e.getMessage();
+            }
+        }
+        throw new AssertionError("never refused");
     }
 }

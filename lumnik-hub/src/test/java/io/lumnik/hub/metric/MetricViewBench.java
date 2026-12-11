@@ -25,6 +25,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -260,7 +261,7 @@ class MetricViewBench {
             digest = Jdbc.transaction(defaultDs, "MetricViewBench.mutations", c -> {
                 TenantRlsScope.applyToOwnTransaction(c, 1L);
                 long t0 = System.nanoTime();
-                Digest d = MetricMutations.read(c, 1L, tables);
+                Digest d = MetricMutations.read(c, 1L, tables, Collections.emptySortedMap());
                 elapsed[0] = (System.nanoTime() - t0) / 1_000;
                 return d;
             });

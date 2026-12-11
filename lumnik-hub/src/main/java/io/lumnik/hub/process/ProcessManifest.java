@@ -7,8 +7,25 @@ import java.util.List;
  * {@code emitFields} are the columns the payload carries besides those the message names (#1365),
  * never null. {@code emitKey} is the column whose value keys the decision, {@code null} for the row hash (#1823).
  * Exactly one of {@code onTable} (a {@code data.row.changed} Process) and {@code onMetric} (a {@code metric.published}
- * one, #2212) is set.
+ * one, #2212) is set. {@code roll} (#2304) is what a Process on a periods column does when its period rolls, null when
+ * the manifest declares none. {@code bands} (#2301) is the table a Process on rows declares in place of a {@code when}:
+ * then {@code when} and {@code emitMessage} are null and {@code emitFields} is empty; null for a {@code when} Process.
  */
 public record ProcessManifest(String name, String scope, String onEvent, String onTable,
                               List<String> when, String emitType, String emitMessage, List<String> emitFields,
-                              String emitKey, String onMetric) {}
+                              String emitKey, String onMetric, Roll roll, BandTable bands) {
+
+    /** A Process with no table of bands (#2301): a {@code when}. */
+    public ProcessManifest(String name, String scope, String onEvent, String onTable,
+                           List<String> when, String emitType, String emitMessage, List<String> emitFields,
+                           String emitKey, String onMetric, Roll roll) {
+        this(name, scope, onEvent, onTable, when, emitType, emitMessage, emitFields, emitKey, onMetric, roll, null);
+    }
+
+    /** A Process with no roll (#2304): every manifest that reads no period. */
+    public ProcessManifest(String name, String scope, String onEvent, String onTable,
+                           List<String> when, String emitType, String emitMessage, List<String> emitFields,
+                           String emitKey, String onMetric) {
+        this(name, scope, onEvent, onTable, when, emitType, emitMessage, emitFields, emitKey, onMetric, null, null);
+    }
+}

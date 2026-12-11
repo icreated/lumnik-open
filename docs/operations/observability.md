@@ -118,36 +118,74 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
 
 ## Scheduled background work
 
-Each hub runs these jobs. A job still busy at its next turn skips that turn.
+Each hub runs these jobs. A job still busy at its next turn skips that turn. A job with a property in the third column
+runs at the cadence that property sets; the others are fixed.
 
-| Job | Cadence | What it does |
-|---|---|---|
-| Connector scheduler | every 1 min | starts each connector whose `spec.schedule` is due; marks runs left `Running` by a dead process as `Failed` |
-| Export scheduler | every 1 min | starts each export whose schedule is due |
-| Connector run queue | every 5 s² | starts queued manual connector runs ([run queue](upgrade.md#turning-on-the-run-queue)) |
-| Export run queue | every 5 s² | starts queued on-demand export runs |
-| Workflow dormancy sweep | every 15 min¹ | flags documents sitting unmoved past their [dormancy threshold](../apps/workflows.md#dormancy-the-memory-of-the-breathing) |
-| Workflow due-date sweep | every 15 min¹ | flags documents whose [due date](../apps/workflows.md#due-date-a-deadline-the-data-carries) has passed in a due state |
-| Webhook delivery | every 5 s | delivers new events to the tenant's integrations (`lm integration`) |
-| Webhook retry | every 30 s | re-attempts each failed delivery once per turn, three attempts in all — the failure journal (`lm outputs`) |
-| Process evaluation | every 5 s | evaluates new events against each [`kind: Process`](../apps/processes.md) and writes its decisions |
-| Email delivery | every 5 s | mails events matching notification rules (`lm notify`); mocked until the SMTP settings are set |
-| Email retry | every 30 s | sends a failed mail again, three attempts in all, then gives it up (`lm notify deliveries`) |
-| Search projection | every 1 min | brings search indexes up to date (Search provider builds only) |
-| Event retention purge | daily 04:30 | trims the event outbox — never past what the slowest consumer has seen |
-| Audit retention purge | daily 04:45 | trims the audit trail past its window (default 365 d; `0` disables) |
-| Webhook journal purge | daily 05:00 | trims the webhook delivery journal (default 90 d) |
+| Job | Cadence | Property | What it does |
+|---|---|---|---|
+| Connector scheduler | every 1 min | | starts each connector whose `spec.schedule` is due; marks runs left `Running` by a dead process as `Failed` |
+| Connector run queue | every 5 s | `lumnik.run-queue.poll-interval` | starts queued manual connector runs ([run queue](upgrade.md#turning-on-the-run-queue)) |
+| Expected deliveries | every 15 min | `lumnik.delivery.sweep.every` | judges each [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery): opens the decision of a file that did not come. The end of a run judges its own connector at once; this catches the rest |
+| Metric builds | every 5 s | `lumnik.metric.materialize.drain-every` | computes the [materialised metrics](../apps/metrics.md) a run or an apply made due, one at a time |
+| Metric sweep | every 1 min | `lumnik.metric.materialize.sweep-every` | checks each materialised metric of each tenant against what it reads: a build when a run changed it, a newer `data as of` when runs only landed. It catches what a run's own trigger missed |
+| Process evaluation | every 5 s | | evaluates new events against each [`kind: Process`](../apps/processes.md) and writes its decisions |
+| Processes on a metric | every 5 s | `lumnik.process.metric.every` | evaluates the Processes on a metric when it publishes |
+| Process rechecks | every 30 s | `lumnik.process.metric.recheck-every` | finishes the rechecks of a Process on a metric that an apply left undone: a hub stopped right after it, a recheck that failed |
+| Process baselines | every 2 s | `lumnik.process.baseline.every` | reads every row once for a new Process on rows, silently, a page at a time, before its changes count |
+| Process row sweep | every 10 min | `lumnik.process.subject-sweep.every` | forgets what a Process on rows holds of a row that is gone, so the row, back, enters again |
+| Lookup fan-out | every 2 s | `lumnik.process.fanout.every` | evaluates again each row that a change in a lookup table reaches, a page at a time |
+| Process indexes | every 1 min | | keeps built the indexes a Process on an Entity reads |
+| Workflow dormancy sweep | every 15 min | `lumnik.workflow.sweep.every` | flags documents sitting unmoved past their [dormancy threshold](../apps/workflows.md#dormancy-the-memory-of-the-breathing) |
+| Workflow due-date sweep | every 15 min | `lumnik.workflow.sweep.every` | flags documents whose [due date](../apps/workflows.md#due-date-a-deadline-the-data-carries) has passed in a due state |
+| Workflow entries | every 5 s | `lumnik.workflow.entries.every` | evaluates each changed row against the entries of each Workflow on its table |
+| Workflow entry baselines | every 10 s | `lumnik.workflow.entries.baseline-every` | starts an entry: records where each document stands, silently, before its changes count |
+| Export scheduler | every 1 min | | starts each export whose schedule is due |
+| Export run queue | every 5 s | `lumnik.run-queue.poll-interval` | starts queued on-demand export runs |
+| Exports on an entry | every 5 s | `lumnik.export.entries.every` | reserves one delivery for each Export subscribed to a Workflow entry |
+| Exports on a metric | every 5 s | `lumnik.export.metrics.every` | reserves one delivery of a metric's newest result for each subscribed Export, unless one already waits |
+| Export deliveries | every 5 s | `lumnik.export.entries.drain-every` | delivers what the two above reserve, one at a time per Export, in order. A reservation and the end of a run also start it at once |
+| Webhook delivery | every 5 s | | delivers new events to the tenant's integrations (`lm integration`) |
+| Webhook retry | every 30 s | | re-attempts each failed delivery once per turn, three attempts in all — the failure journal (`lm outputs`) |
+| Email delivery | every 5 s | | mails events matching notification rules (`lm notify`); mocked until the SMTP settings are set |
+| Email retry | every 30 s | | sends a failed mail again, three attempts in all, then gives it up (`lm notify deliveries`) |
+| Held events | every 1 min | | logs a warning when events have waited more than 2 minutes for an older database transaction ([a transaction left open](../outputs.md#the-three-roads-out)) |
+| Search projection | every 1 min | | brings search indexes up to date (Search provider builds only) |
+| Search marks | every 1 min | | marks for the search projection the rows a run's own trigger missed (Search provider builds only) |
+| Audit trail | every 2 s | | moves new audit entries into the audit trail |
+| Event retention purge | daily 04:30 | | trims the event outbox — never past what the slowest consumer has seen |
+| Audit retention purge | daily 04:45 | | trims the audit trail past its window (default 365 d; `0` disables) |
+| Webhook journal purge | daily 05:00 | | trims the webhook delivery journal (default 90 d) |
+
+Left out: the jobs that only tidy the hub's own memory. They close idle source connection pools, drop the cached
+tokens and session cookies of REST sources, and refresh the hub's copy of the Entities.
 
 The retention windows are in [sizing](sizing.md#storage-the-sizing-question-this-page-does-not-answer).
 
-¹ `lumnik.workflow.sweep.every` (env `LUMNIK_WORKFLOW_SWEEP_EVERY`). A shorter interval notices an
-overdue document sooner; the threshold itself is `spec.dormancy.after`, per workflow.
+**Changing a cadence.** A property's environment variable is its name in capitals, with `_` for `.` and `-`:
+`lumnik.delivery.sweep.every` is `LUMNIK_DELIVERY_SWEEP_EVERY`. A shorter cadence acts sooner and reads the database
+more often.
 
-² `LUMNIK_RUN_QUEUE_POLL_INTERVAL`, passed through by both the selfhost compose file and the Helm
-chart (`runQueue.pollInterval`).
+- Self-host: `docker-compose.selfhost.yml` passes `LUMNIK_WORKFLOW_SWEEP_EVERY` and `LUMNIK_RUN_QUEUE_POLL_INTERVAL`
+  from the root `.env`; recreate the hub after setting them. A line in `.env` does not reach the hub for
+  any other one: put it in a small override file next to the compose file, for example every 5 minutes for
+  expected deliveries:
 
-To change it: self-host, set it in the root `.env` and recreate the hub; Helm (cloud edition),
-pass it through `hub.extraEnv`. Both gestures are in [rate limits](rate-limits.md#tuning).
+  ```yaml
+  # cadence.yml
+  services:
+    hub:
+      environment:
+        LUMNIK_DELIVERY_SWEEP_EVERY: 5m
+  ```
+
+  ```bash
+  docker compose -f docker-compose.selfhost.yml -f cadence.yml up -d hub
+  ```
+
+  Also name every overlay file you started with (`-f docker-compose.tls.yml`), as in
+  [Turning up the volume](../recipes/logs.md#turning-up-the-volume).
+- Helm (cloud edition): `runQueue.pollInterval` for the run queues; any other one through `hub.extraEnv`, as in
+  [rate limits](rate-limits.md#tuning).
 
 ## Traces to a collector
 

@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,7 +36,32 @@ public class ProcessManifestStore {
      */
     public record StoredProcess(String name, String scope, String onTable, List<String> when,
                                 String emitType, String emitMessage, List<String> emitFields, String emitKey,
-                                boolean enabled, String onMetric, long revision) {}
+                                boolean enabled, String onMetric, long revision, Roll roll,
+                                BandTable bands) {
+
+        /** A Process with no table of bands (#2301). */
+        public StoredProcess(String name, String scope, String onTable, List<String> when,
+                             String emitType, String emitMessage, List<String> emitFields, String emitKey,
+                             boolean enabled, String onMetric, long revision, Roll roll) {
+            this(name, scope, onTable, when, emitType, emitMessage, emitFields, emitKey, enabled, onMetric, revision,
+                roll, null);
+        }
+
+        /** A Process with no roll (#2304). */
+        public StoredProcess(String name, String scope, String onTable, List<String> when,
+                             String emitType, String emitMessage, List<String> emitFields, String emitKey,
+                             boolean enabled, String onMetric, long revision) {
+            this(name, scope, onTable, when, emitType, emitMessage, emitFields, emitKey, enabled, onMetric, revision,
+                null, null);
+        }
+
+        /** The declared table, or a {@code when} as the one-band case of its own message and fields. */
+        public BandTable table() {
+            return bands != null ? bands
+                : new BandTable(List.of(new BandTable.Band(null, when, emitMessage, emitFields)), null,
+                    BandTable.Descent.SILENT);
+        }
+    }
 
     /** A stored Process with its id: what a metric watch is keyed by (V108). */
     public record Watching(UUID id, StoredProcess process) {}
@@ -189,6 +215,22 @@ public class ProcessManifestStore {
         Jdbc.update(c, "ProcessManifestStore.setEnabled", SET_ENABLED_SQL, setEnabledBinder(tenantId, name, enabled));
     }
 
+    /**
+     * A Process an Entity's apply judged unfit, disabled on the caller's connection (#2304) — only as it was judged, at
+     * {@code revision}: every apply, enable, disable and re-create takes a new one from a sequence, so the revision alone
+     * says it is still enabled on the view judged. Its id; empty when it changed since (applied again, moved, disabled,
+     * deleted): another Process now, nothing is written.
+     */
+    static Optional<UUID> disableAsJudged(Connection c, long tenantId, String name, long revision) {
+        return Jdbc.queryOne(c, "ProcessManifestStore.disableAsJudged", "UPDATE core.process_manifest SET enabled = false, "
+            + "updated_at = NOW(), revision = nextval('core.process_manifest_revision_seq') WHERE tenant_id = ? "
+            + "AND name = ? AND revision = ? RETURNING id", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+                ps.setLong(3, revision);
+            }, rs -> rs.getObject(1, UUID.class));
+    }
+
     private static final String SET_ENABLED_SQL = "UPDATE core.process_manifest SET enabled = ?, updated_at = NOW(), "
         + "revision = nextval('core.process_manifest_revision_seq') WHERE tenant_id = ? AND name = ?";
 
@@ -282,18 +324,41 @@ public class ProcessManifestStore {
                 "SELECT 1 FROM core.process_manifest WHERE enabled AND on_table = ?", ps -> ps.setString(1, view));
     }
 
+    /** A stored Process with its tenant. */
+    record OfTenant(long tenant, StoredProcess process) {}
+
+    /**
+     * #2304: the enabled Processes on {@code view} of each tenant that reads its Entity — {@code owner}'s, every tenant's
+     * for a shared one (null) — on {@code c}, by tenant, then name's bytes, the order a reset of the view's watches
+     * takes them in. One that cannot be read is left out and said.
+     */
+    static List<OfTenant> enabledOn(Connection c, String view, Long owner) {
+        return Jdbc.query(c, "ProcessManifestStore.enabledOn", "SELECT tenant_id, yaml_text, revision FROM "
+            + "core.process_manifest WHERE enabled AND on_table = ? AND (?::bigint IS NULL OR tenant_id = ?) "
+            + "ORDER BY tenant_id, name COLLATE \"C\"", ps -> {
+                ps.setString(1, view);
+                ManifestOwner.bind(ps, 2, owner);
+                ManifestOwner.bind(ps, 3, owner);
+            }, leniently(rs -> new OfTenant(rs.getLong(1), stored(rs.getString(2), true, rs.getLong(3)))))
+            .stream().flatMap(Optional::stream).toList();
+    }
+
     private List<StoredProcess> query(String sql, Jdbc.Binder binder) {
         return readable("ProcessManifestStore.query", sql, binder,
             rs -> stored(rs.getString(1), rs.getBoolean(2), rs.getLong(3)));
     }
 
-    /**
-     * Each row the mapper reads. A stored manifest that cannot be read (written by another version) is left out and
-     * said: one broken process must not take the others of its table with it, and the sweeper moves on whatever a
-     * consumer throws.
-     */
+    /** Each row the mapper reads, one that cannot be read left out ({@link #leniently}). */
     private <T> List<T> readable(String label, String sql, Jdbc.Binder binder, Jdbc.RowMapper<T> mapper) {
-        return Jdbc.query(adminDs, label, sql, binder, rs -> {
+        return Jdbc.query(adminDs, label, sql, binder, leniently(mapper)).stream().flatMap(Optional::stream).toList();
+    }
+
+    /**
+     * {@code mapper}, a stored manifest it cannot read (written by another version) left out and said: one broken
+     * process must not take the others of its table with it, and the sweeper moves on whatever a consumer throws.
+     */
+    private static <T> Jdbc.RowMapper<Optional<T>> leniently(Jdbc.RowMapper<T> mapper) {
+        return rs -> {
             try {
                 return Optional.of(mapper.map(rs));
             } catch (RuntimeException e) {
@@ -302,7 +367,7 @@ public class ProcessManifestStore {
                 LOG.debug("stored process read failure", e);
                 return Optional.<T>empty();
             }
-        }).stream().flatMap(Optional::stream).toList();
+        };
     }
 
     /** A stored manifest's yaml, read as the process it declares. */
@@ -317,6 +382,7 @@ public class ProcessManifestStore {
 
     static StoredProcess stored(ProcessManifest m, boolean enabled, long revision) {
         return new StoredProcess(m.name(), m.scope(), m.onTable(), m.when(),
-                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric(), revision);
+                m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric(), revision, m.roll(),
+                m.bands());
     }
 }

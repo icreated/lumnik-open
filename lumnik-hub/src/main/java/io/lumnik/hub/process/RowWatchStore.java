@@ -1,6 +1,7 @@
 package io.lumnik.hub.process;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.State;
 
 import java.sql.Connection;
@@ -10,10 +11,13 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * What a Process on rows keeps (V121, #2287), on the caller's connection and in its transaction: its watch (the phase,
@@ -25,19 +29,30 @@ public final class RowWatchStore {
 
     public enum Phase { BASELINING, OBSERVING }
 
-    /** A watch; {@code fingerprint} is null for one V121 seeded, which the next apply replaces. */
-    public record Watch(Phase phase, String fingerprint, String cause, UUID token) {}
+    /**
+     * A watch; {@code fingerprint} is null for one V121 seeded, which the next apply replaces. {@code anchors} are the
+     * windows its Process reads at their last known anchors, in its order (#2304); {@code runEvent} is the event whose
+     * publication started a deciding run (null: a silent baseline), {@code replayEvent} the first one that asked for a
+     * replay while a run was in progress (null: none owed).
+     */
+    public record Watch(Phase phase, String fingerprint, String cause, UUID token, List<RowAnchor> anchors,
+                        Long runEvent, Long replayEvent) {}
 
     /** A watch with the id of its Process and the Process's revision now, found by the Process's name. */
     public record Shared(UUID process, Watch watch, long revision) {}
 
-    /** A row watch's phase, and why its baseline last failed (null: it has not). */
+    /**
+     * A row watch's phase, and its reason: why its baseline last failed, or why an Entity's apply disabled its Process
+     * (#2304); null: neither.
+     */
     public record Phased(Phase phase, String reason) {}
 
     /** A subject parked during a baseline, with the first event that touched it (a replay's dedup key). */
     public record Parked(long id, RowSubject subject, long eventId) {}
 
     private static final String WATCH = "phase, fingerprint, baseline_cause, baseline_token";
+    /** What {@link #watch} reads: the columns a reset writes, then the period's (#2304). */
+    private static final String READ = WATCH + ", anchors::text, run_event, replay_event";
     private static final String MINE = " WHERE tenant_id = ? AND process_id = ?";
 
     private RowWatchStore() {}
@@ -53,12 +68,13 @@ public final class RowWatchStore {
      */
     public static Optional<Shared> shareByName(Connection c, long tenant, String name) {
         return Jdbc.queryOne(c, "RowWatchStore.shareByName", "SELECT w.phase, w.fingerprint, w.baseline_cause, "
-                + "w.baseline_token, w.process_id, p.revision FROM core.process_row_watch w JOIN core.process_manifest p "
+                + "w.baseline_token, w.anchors::text, w.run_event, w.replay_event, w.process_id, p.revision "
+                + "FROM core.process_row_watch w JOIN core.process_manifest p "
                 + "ON p.id = w.process_id AND p.tenant_id = w.tenant_id WHERE w.tenant_id = ? AND p.name = ? FOR KEY SHARE OF w",
             ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, name);
-            }, rs -> new Shared(rs.getObject(5, UUID.class), watch(rs), rs.getLong(6)));
+            }, rs -> new Shared(rs.getObject(8, UUID.class), watch(rs), rs.getLong(9)));
     }
 
     /** The Process's stored revision, a probe on its primary key: whether a held rule is still the one stored. */
@@ -69,9 +85,19 @@ public final class RowWatchStore {
 
     /**
      * Whether a watch's Process is on: a baseline is claimed and renewed for one that is only (#2291), its next enable
-     * taking a new one.
+     * taking a new one. The Process is the watch's own, by id and by tenant (#2323): both columns are named with the
+     * watch's table, for an unqualified {@code tenant_id} here is the manifest's, which would make the test always true.
+     * For a statement on {@code core.process_row_watch} without an alias.
      */
-    static final String ENABLED = "EXISTS (SELECT 1 FROM core.process_manifest m WHERE m.id = process_id AND m.enabled)";
+    static final String ENABLED = "EXISTS (SELECT 1 FROM core.process_manifest m WHERE m.id = core.process_row_watch.process_id "
+        + "AND m.tenant_id = core.process_row_watch.tenant_id AND m.enabled)";
+
+    /**
+     * Whether a watch's Process reads a table (#2323): a metric's has no table name. For the same statements as
+     * {@link #ENABLED}, which it is kept apart from: a watch of a metric Process is still a watch.
+     */
+    static final String ON_A_TABLE = "EXISTS (SELECT 1 FROM core.process_manifest t WHERE t.id = core.process_row_watch.process_id "
+        + "AND t.tenant_id = core.process_row_watch.tenant_id AND t.on_table IS NOT NULL)";
 
     /** The Process as stored now, enabled or not: what an evaluation holding an older revision decides with. */
     public static Optional<ProcessManifestStore.StoredProcess> storedProcess(Connection c, long tenant, UUID process) {
@@ -82,8 +108,21 @@ public final class RowWatchStore {
 
     /** The id of the tenant's row Process of that name; empty when there is none (or it watches a metric). */
     public static Optional<UUID> rowProcessId(Connection c, long tenant, String name) {
+        return rowProcessId(c, tenant, name, "");
+    }
+
+    /**
+     * {@link #rowProcessId}, the Process's row held key share for this transaction (#2304): a caller that then locks its
+     * watch holds them in the order every door takes them, the row before the watch — a delete holds the row, then its
+     * cascade the watch. Empty when there is none.
+     */
+    public static Optional<UUID> keySharedRowProcessId(Connection c, long tenant, String name) {
+        return rowProcessId(c, tenant, name, " FOR KEY SHARE");
+    }
+
+    private static Optional<UUID> rowProcessId(Connection c, long tenant, String name, String lock) {
         return Jdbc.queryOne(c, "RowWatchStore.rowProcessId", "SELECT id FROM core.process_manifest WHERE tenant_id = ? "
-                + "AND name = ? AND on_metric IS NULL", ps -> {
+                + "AND name = ? AND on_metric IS NULL" + lock, ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, name);
             }, rs -> rs.getObject(1, UUID.class));
@@ -95,53 +134,159 @@ public final class RowWatchStore {
     }
 
     private static Optional<Watch> read(Connection c, String label, long tenant, UUID process, String lock) {
-        return Jdbc.queryOne(c, label, "SELECT " + WATCH + " FROM core.process_row_watch" + MINE + lock,
+        return Jdbc.queryOne(c, label, "SELECT " + READ + " FROM core.process_row_watch" + MINE + lock,
             ps -> bind(ps, tenant, process), RowWatchStore::watch);
     }
 
     private static Watch watch(ResultSet rs) throws SQLException {
-        return new Watch(Phase.valueOf(rs.getString(1)), rs.getString(2), rs.getString(3), rs.getObject(4, UUID.class));
+        return new Watch(Phase.valueOf(rs.getString(1)), rs.getString(2), rs.getString(3), rs.getObject(4, UUID.class),
+            RowAnchor.parse(rs.getString(5)), rs.getObject(6, Long.class), rs.getObject(7, Long.class));
     }
 
     /**
      * A new baseline for every row Process watching {@code view}, of {@code tenant} or of every tenant when null (#2288):
      * what the view returns changed under them (an Entity's metric join, a joined metric's definition), so what was
      * inside is judged again, silently. Each keeps its fingerprint: its own rule did not change.
+     *
+     * <p>A disabled Process's watch is left as it is (#2304): nothing reads it, its enable starts it again, and its
+     * reason — why an Entity's apply disabled it — stands until then. Which Processes are enabled on the view is read once every
+     * watch is held, in a statement of its own: read with the locking statement, from its snapshot, an enable whose
+     * transaction held the watch meanwhile — its row written first, as the enable door writes it — would be taken for
+     * disabled, waited on for nothing, and its watch left un-reset.
+     *
+     * <p>The view's Processes' rows are key-shared first, in a statement of their own and in the order the watches are
+     * locked, before any watch (ruling 29): the doors' order, a row before its watch — a delete holds the row, then its
+     * cascade the watch. A second write of a watch in this transaction, whose foreign key reads the row, then never
+     * takes the row after the watch. Key share: an apply or an enable writing the row (no key) never waits for it.
      */
     public static void resetAllOn(Connection c, Long tenant, String view, String cause) {
-        record Watching(long tenant, UUID process, String fingerprint) {}
+        resetAllOn(c, tenant, view, cause, held -> null);
+    }
+
+    /** A watch a reset of the view's watches holds: its tenant, its Process and the Process's name, its anchors. */
+    public record HeldWatch(long tenant, UUID process, String name, List<RowAnchor> anchors) {}
+
+    /**
+     * {@link #resetAllOn(Connection, Long, String, String)}, each watch reset given the anchors {@code anchorsOf} works
+     * out from it, held (null: its anchors kept), in the reset's own statement: each watch is written once in this
+     * transaction. A second write of a row the transaction wrote fires its foreign key's check, which takes the
+     * Process's row after the watch — the order opposite to a delete's, which holds the row and waits for the watch
+     * (ruling 28).
+     */
+    public static void resetAllOn(Connection c, Long tenant, String view, String cause,
+                                  Function<HeldWatch, List<RowAnchor>> anchorsOf) {
+        record Watching(long tenant, UUID process, String fingerprint, List<RowAnchor> anchors, String name) {}
+        // the rows first, alone: within one statement, the order its locks are taken in is not guaranteed
+        Jdbc.query(c, "RowWatchStore.rowsOfView", "SELECT id FROM core.process_manifest WHERE on_table = ? "
+                + "AND (?::bigint IS NULL OR tenant_id = ?::bigint) ORDER BY tenant_id, name COLLATE \"C\" FOR KEY SHARE",
+            ps -> {
+                ps.setString(1, view);
+                ps.setObject(2, tenant);
+                ps.setObject(3, tenant);
+            }, rs -> rs.getObject(1, UUID.class));
         List<Watching> watching = Jdbc.query(c, "RowWatchStore.watchingView", "SELECT w.tenant_id, w.process_id, "
-                + "w.fingerprint FROM core.process_row_watch w JOIN core.process_manifest m ON m.id = w.process_id "
-                + "AND m.tenant_id = w.tenant_id WHERE m.on_table = ? AND (?::bigint IS NULL OR w.tenant_id = ?::bigint) "
+                + "w.fingerprint, w.anchors::text, m.name FROM core.process_row_watch w JOIN core.process_manifest m ON m.id = "
+                + "w.process_id AND m.tenant_id = w.tenant_id WHERE m.on_table = ? "
+                + "AND (?::bigint IS NULL OR w.tenant_id = ?::bigint) "
                 // the names' bytes, as a batch shares them (RowEntryWriter.evaluate): a collation would order 'ree-z'
                 // after 'reea', Java before
                 + "ORDER BY w.tenant_id, m.name COLLATE \"C\" FOR UPDATE OF w", ps -> {
                 ps.setString(1, view);
                 ps.setObject(2, tenant);
                 ps.setObject(3, tenant);
-            }, rs -> new Watching(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3)));
-        for (Watching w : watching) reset(c, w.tenant(), w.process(), w.fingerprint(), cause);
+            }, rs -> new Watching(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3),
+                RowAnchor.parse(rs.getString(4)), rs.getString(5)));
+        if (watching.isEmpty()) return;
+        // still on the view too: one an apply moved off it meanwhile is not reset under the view's cause
+        Set<UUID> enabled = new HashSet<>(Jdbc.query(c, "RowWatchStore.enabledOfView", "SELECT id FROM "
+                + "core.process_manifest WHERE id = ANY (?) AND on_table = ? AND enabled", ps -> {
+                ps.setArray(1, c.createArrayOf("uuid", watching.stream().map(Watching::process).toArray()));
+                ps.setString(2, view);
+            }, rs -> rs.getObject(1, UUID.class)));
+        for (Watching w : watching) {
+            if (!enabled.contains(w.process())) continue;
+            start(c, w.tenant(), w.process(), w.fingerprint(), cause, null,
+                anchorsOf.apply(new HeldWatch(w.tenant(), w.process(), w.name(), w.anchors())));
+            restart(c, w.tenant(), w.process());
+        }
     }
 
     /**
-     * Starts a new baseline: a new token, {@code BASELINING}, no lease; the subjects and the parked rows forgotten —
-     * every write before the reset is in the new baseline's read. Returns the token.
+     * Starts a new baseline: a new token, {@code BASELINING}, no lease, silent (no run event, no replay owed); the
+     * subjects and the parked rows forgotten — every write before the reset is in the new baseline's read. Returns the
+     * token.
      */
     public static UUID reset(Connection c, long tenant, UUID process, String fingerprint, String cause) {
+        UUID token = start(c, tenant, process, fingerprint, cause, null, null);
+        restart(c, tenant, process);
+        return token;
+    }
+
+    /**
+     * A new period under {@code roll: rearm} (#2304): a run from the first row that decides, keyed on {@code event}, the
+     * subjects and the parked rows forgotten as a reset forgets them — whatever ran before, a baseline or a run.
+     */
+    public static void rearm(Connection c, long tenant, UUID process, String fingerprint, String cause, long event) {
+        start(c, tenant, process, fingerprint, cause, event, null);
+        restart(c, tenant, process);
+    }
+
+    /**
+     * What a row with no group reads changed for the condition, the watch observing (#2304): a run from the first row
+     * that decides, keyed on {@code event}; nothing forgotten.
+     */
+    public static void replay(Connection c, long tenant, UUID process, String fingerprint, String cause, long event) {
+        start(c, tenant, process, fingerprint, cause, event, null);
+    }
+
+    /**
+     * {@link #replay} asked for while a run is in progress (#2304): owed to its end, the first event that asked for it
+     * kept, as a parked subject keeps its first.
+     */
+    public static void oweReplay(Connection c, long tenant, UUID process, long event) {
+        Jdbc.update(c, "RowWatchStore.oweReplay", "UPDATE core.process_row_watch SET replay_event = "
+                + "COALESCE(replay_event, ?)" + MINE, ps -> {
+                ps.setLong(1, event);
+                ps.setLong(2, tenant);
+                ps.setObject(3, process);
+            });
+    }
+
+    /** The anchors of the windows the watch's Process reads, in its order (#2304). */
+    public static void anchor(Connection c, long tenant, UUID process, List<RowAnchor> anchors) {
+        Jdbc.update(c, "RowWatchStore.anchor", "UPDATE core.process_row_watch SET anchors = ?::jsonb" + MINE, ps -> {
+            ps.setString(1, RowAnchor.json(anchors));
+            ps.setLong(2, tenant);
+            ps.setObject(3, process);
+        });
+    }
+
+    /**
+     * A run from the first row under a new token, {@code BASELINING}, no lease nor failure nor read position: silent
+     * when {@code runEvent} is null, deciding under that event's key otherwise; no replay owed; the anchors
+     * {@code anchors} when not null (an empty list clears them), kept otherwise. Returns the token.
+     */
+    private static UUID start(Connection c, long tenant, UUID process, String fingerprint, String cause, Long runEvent,
+                              List<RowAnchor> anchors) {
         UUID token = UUID.randomUUID();
-        Jdbc.update(c, "RowWatchStore.reset", "INSERT INTO core.process_row_watch (process_id, tenant_id, " + WATCH
-                + ") VALUES (?, ?, 'BASELINING', ?, ?, ?) ON CONFLICT (process_id, tenant_id) DO UPDATE SET "
-                + "phase = 'BASELINING', fingerprint = EXCLUDED.fingerprint, baseline_cause = EXCLUDED.baseline_cause, "
-                + "baseline_token = EXCLUDED.baseline_token, leased_until = NULL, reason = NULL, baseline_after = NULL, "
-                + "baseline_relation = NULL, updated_at = now()",
+        Jdbc.update(c, "RowWatchStore.start", "INSERT INTO core.process_row_watch (process_id, tenant_id, " + WATCH
+                + ", run_event, anchors) VALUES (?, ?, 'BASELINING', ?, ?, ?, ?, ?::jsonb) ON CONFLICT (process_id, "
+                + "tenant_id) DO UPDATE SET phase = 'BASELINING', fingerprint = EXCLUDED.fingerprint, "
+                + "baseline_cause = EXCLUDED.baseline_cause, baseline_token = EXCLUDED.baseline_token, leased_until = NULL, "
+                + "reason = NULL, baseline_after = NULL, baseline_relation = NULL, run_event = EXCLUDED.run_event, "
+                // set (none included: an empty list is no anchor, written NULL) or kept: never read from the value
+                + "replay_event = NULL, anchors = CASE WHEN ? THEN EXCLUDED.anchors ELSE process_row_watch.anchors END, "
+                + "updated_at = now()",
             ps -> {
                 ps.setObject(1, process);
                 ps.setLong(2, tenant);
                 ps.setString(3, fingerprint);
                 ps.setString(4, cause);
                 ps.setObject(5, token);
+                ps.setObject(6, runEvent);
+                ps.setString(7, anchors == null ? null : RowAnchor.json(anchors));
+                ps.setBoolean(8, anchors != null);
             });
-        restart(c, tenant, process);
         return token;
     }
 
@@ -174,9 +319,11 @@ public final class RowWatchStore {
      * meanwhile waits for this transaction, then parks it anew — a change after the read is never lost.
      */
     public static List<Parked> unpark(Connection c, long tenant, UUID process, int limit) {
-        return Jdbc.query(c, "RowWatchStore.unpark", "DELETE FROM core.process_row_parked WHERE id IN (SELECT id FROM "
+        // the page is picked once, as a CTE: an IN (subquery) the planner reads again for each row, on the statistics of a
+        // near-empty table, takes more than the limit (#2323, as the claim's pick did, #2304)
+        return Jdbc.query(c, "RowWatchStore.unpark", "WITH pick AS MATERIALIZED (SELECT id FROM "
                 + "core.process_row_parked" + MINE + " ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED) "
-                + "RETURNING id, subject, event_id",
+                + "DELETE FROM core.process_row_parked WHERE id IN (SELECT id FROM pick) RETURNING id, subject, event_id",
             ps -> {
                 bind(ps, tenant, process);
                 ps.setInt(3, limit);
@@ -193,18 +340,36 @@ public final class RowWatchStore {
         Jdbc.advisoryXactLock(c, "RowWatchStore.lockSubject", "process_row_subject:" + process + ":" + s.digest());
     }
 
-    /** The subject's state, the subject held ({@link #lockSubject}). Empty: no row (outside, or never seen). */
-    public static Optional<State> hold(Connection c, long tenant, UUID process, RowSubject s) {
+    /**
+     * What the subject keeps, its state and band, the subject held ({@link #lockSubject}). Empty: no row (outside, or
+     * never seen).
+     */
+    public static Optional<Kept> hold(Connection c, long tenant, UUID process, RowSubject s) {
         lockSubject(c, process, s);
-        return Jdbc.queryOne(c, "RowWatchStore.state", "SELECT state FROM core.process_row_subject" + MINE
+        return Jdbc.queryOne(c, "RowWatchStore.state", "SELECT state, band FROM core.process_row_subject" + MINE
             + " AND subject_digest = ?", ps -> {
                 bind(ps, tenant, process);
                 ps.setString(3, s.digest());
-            }, rs -> State.valueOf(rs.getString(1)));
+            }, rs -> kept(rs.getString(1), rs.getString(2)));
     }
 
-    /** What {@link RowEntry#step} keeps of a subject held by {@link #hold}: a state, or none (re-armed). */
-    public static void keep(Connection c, long tenant, UUID process, RowSubject s, Optional<State> next) {
+    /**
+     * What {@code subjects} keep, by digest, in one read, none held: what a deciding page judges which of its subjects
+     * can move by (#2304). A subject with nothing kept is absent (outside, or never seen).
+     */
+    public static Map<String, Kept> states(Connection c, long tenant, UUID process, List<RowSubject> subjects) {
+        Map<String, Kept> out = new HashMap<>();
+        if (subjects.isEmpty()) return out;
+        Jdbc.query(c, "RowWatchStore.states", "SELECT subject_digest, state, band FROM core.process_row_subject" + MINE
+                + " AND subject_digest = ANY (?)", ps -> {
+                bind(ps, tenant, process);
+                ps.setArray(3, c.createArrayOf("text", subjects.stream().map(RowSubject::digest).toArray()));
+            }, rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3))));
+        return out;
+    }
+
+    /** What {@link RowEntry#step} keeps of a subject held by {@link #hold}: a state and its band, or none (re-armed). */
+    public static void keep(Connection c, long tenant, UUID process, RowSubject s, Optional<Kept> next) {
         if (next.isEmpty()) {
             Jdbc.update(c, "RowWatchStore.leave", "DELETE FROM core.process_row_subject" + MINE + " AND subject_digest = ?",
                 ps -> {
@@ -214,30 +379,32 @@ public final class RowWatchStore {
             return;
         }
         Jdbc.update(c, "RowWatchStore.keep", "INSERT INTO core.process_row_subject (process_id, tenant_id, subject_digest, "
-                + "subject, state) VALUES (?, ?, ?, ?::jsonb, ?) ON CONFLICT (process_id, subject_digest) "
-                + "DO UPDATE SET state = EXCLUDED.state",
+                + "subject, state, band) VALUES (?, ?, ?, ?::jsonb, ?, ?) ON CONFLICT (process_id, subject_digest) "
+                + "DO UPDATE SET state = EXCLUDED.state, band = EXCLUDED.band",
             ps -> {
                 bindSubject(ps, tenant, process, s);
-                ps.setString(5, next.get().name());
+                ps.setString(5, next.get().state().name());
+                ps.setString(6, next.get().band());
             });
     }
 
     /**
-     * A baseline page's writes, in one statement: each subject's state only where nothing is kept, so a baseline never
-     * overwrites a later verdict. Returns how many were written.
+     * A baseline page's writes, in one statement: each subject's state and band only where nothing is kept, so a
+     * baseline never overwrites a later verdict. Returns how many were written.
      */
-    public static int baseline(Connection c, long tenant, UUID process, Map<RowSubject, State> judged) {
+    public static int baseline(Connection c, long tenant, UUID process, Map<RowSubject, Kept> judged) {
         if (judged.isEmpty()) return 0;
         List<RowSubject> subjects = List.copyOf(judged.keySet());
         return Jdbc.update(c, "RowWatchStore.baseline", "INSERT INTO core.process_row_subject (process_id, tenant_id, "
-                + "subject_digest, subject, state) SELECT ?, ?, d, s::jsonb, st FROM unnest(?::text[], ?::text[], ?::text[]) "
-                + "AS u(d, s, st) ON CONFLICT (process_id, subject_digest) DO NOTHING",
+                + "subject_digest, subject, state, band) SELECT ?, ?, d, s::jsonb, st, b FROM unnest(?::text[], ?::text[], "
+                + "?::text[], ?::text[]) AS u(d, s, st, b) ON CONFLICT (process_id, subject_digest) DO NOTHING",
             ps -> {
                 ps.setObject(1, process);
                 ps.setLong(2, tenant);
                 ps.setArray(3, c.createArrayOf("text", subjects.stream().map(RowSubject::digest).toArray()));
                 ps.setArray(4, c.createArrayOf("text", subjects.stream().map(RowSubject::json).toArray()));
-                ps.setArray(5, c.createArrayOf("text", subjects.stream().map(x -> judged.get(x).name()).toArray()));
+                ps.setArray(5, c.createArrayOf("text", subjects.stream().map(x -> judged.get(x).state().name()).toArray()));
+                ps.setArray(6, c.createArrayOf("text", subjects.stream().map(x -> judged.get(x).band()).toArray()));
             });
     }
 
@@ -255,19 +422,56 @@ public final class RowWatchStore {
      * A batch's lease, renewed — and its token checked in the same statement: true while {@code token} is still the
      * watch's baseline, false once a reset or a resumed claim has minted another (the run is stale: it stops). A page
      * writes where its read stopped, {@code after}, with it (#2292): a claim resumes there; null keeps it (a drain).
-     * Touches no key column, so it takes FOR NO KEY UPDATE, which a parker's FOR KEY SHARE never waits for.
+     * {@code anchors}, when not null, are set by the same statement — an empty list clears them; null keeps them: a
+     * silent run's first page records there the anchors
+     * it begins from (#2304), so the watch is written once in the page's transaction — a second write's foreign key would
+     * take the Process's row after its watch, against a delete that holds the row and waits for the watch (ruling 28).
+     * Touches no key column, so it takes FOR NO KEY UPDATE, which a parker's FOR KEY SHARE never waits for. Returns the
+     * watch's anchors, read in the same statement (#2304): what the batch judges its rows' windows against, which no step
+     * moves before it commits — a step locks the watch FOR UPDATE. Empty when the run is stale.
      */
-    public static boolean renew(Connection c, long tenant, UUID process, UUID token, Duration lease, List<String> after) {
+    public static Optional<List<RowAnchor>> renew(Connection c, long tenant, UUID process, UUID token, Duration lease,
+                                          List<String> after, List<RowAnchor> anchors) {
         return Jdbc.queryOne(c, "RowWatchStore.renew", "UPDATE core.process_row_watch SET leased_until = now() + "
-                + "make_interval(secs => ?), baseline_after = COALESCE(?::text[], baseline_after), updated_at = now()" + MINE
-                + " AND baseline_token = ? AND phase = 'BASELINING' AND " + ENABLED + " RETURNING 1",
+                + "make_interval(secs => ?), baseline_after = COALESCE(?::text[], baseline_after), "
+                // set (none included: an empty list is no anchor, written NULL) or kept: never read from the value
+                + "anchors = CASE WHEN ? THEN ?::jsonb ELSE anchors END, updated_at = now()" + MINE
+                + " AND baseline_token = ? AND phase = 'BASELINING' AND " + ENABLED + " RETURNING anchors::text",
             ps -> {
                 ps.setLong(1, lease.toSeconds());
                 ps.setArray(2, after == null ? null : c.createArrayOf("text", after.toArray()));
-                ps.setLong(3, tenant);
-                ps.setObject(4, process);
-                ps.setObject(5, token);
-            }, rs -> true).isPresent();
+                ps.setBoolean(3, anchors != null);
+                ps.setString(4, anchors == null ? null : RowAnchor.json(anchors));
+                ps.setLong(5, tenant);
+                ps.setObject(6, process);
+                ps.setObject(7, token);
+            }, rs -> RowAnchor.parse(rs.getString(1)));
+    }
+
+    /**
+     * The Process's row, key-shared for this transaction (ruling 29): taken before its watch, the doors' order, by a
+     * page that holds the watch and writes it.
+     */
+    public static void keyShareProcess(Connection c, long tenant, UUID process) {
+        Jdbc.query(c, "RowWatchStore.keyShareProcess", "SELECT id FROM core.process_manifest WHERE tenant_id = ? AND id = ? "
+            + "FOR KEY SHARE", ps -> bind(ps, tenant, process), rs -> rs.getObject(1, UUID.class));
+    }
+
+    /**
+     * The watch's anchors when the page about to renew it is the first of a read from the first row — its baseline
+     * {@code token}'s, no read position kept yet — the watch held FOR NO KEY UPDATE (as the renewal holds it, so no
+     * parker waits) until the page commits: what the anchors it begins from are worked out from is what it writes over,
+     * no step (FOR UPDATE) in between. Empty for any other page, a stale run, or a disabled Process (as the renewal
+     * finds it: nothing is worked out for one, nor can a failure there be said on its watch). Writes nothing.
+     */
+    public static Optional<List<RowAnchor>> firstPageAnchors(Connection c, long tenant, UUID process, UUID token) {
+        return Jdbc.queryOne(c, "RowWatchStore.firstPageAnchors", "SELECT anchors::text FROM core.process_row_watch" + MINE
+                + " AND baseline_token = ? AND phase = 'BASELINING' AND baseline_after IS NULL AND " + ENABLED
+                + " FOR NO KEY UPDATE",
+            ps -> {
+                bind(ps, tenant, process);
+                ps.setObject(3, token);
+            }, rs -> RowAnchor.parse(rs.getString(1)));
     }
 
     /** A claim given back: the worker may claim the watch at once (a door's baseline that did not fit). */
@@ -280,8 +484,9 @@ public final class RowWatchStore {
     }
 
     /**
-     * Why the baseline failed, kept on the watch until a reset or the flip: what {@code lm process list} says. Written
-     * only while {@code token} is still the watch's baseline — a worker that outlived its lease says nothing about the
+     * Why the baseline failed — or why an Entity's apply disabled its Process, written on the baseline the apply
+     * started ({@code RowRollFit#disable}, #2304) — kept on the watch until a reset or the flip: what
+     * {@code lm process list} says. Written only while {@code token} is still the watch's baseline — a worker that outlived its lease says nothing about the
      * baseline that resumed it, nor about a Process that observes since.
      */
     public static boolean failed(Connection c, long tenant, UUID process, UUID token, String reason) {
@@ -296,11 +501,31 @@ public final class RowWatchStore {
             }) > 0;
     }
 
-    /** The baseline ends: the watch observes. False when {@code token} is no longer its baseline's. */
+    /**
+     * The baseline ends: the watch observes, its run's event cleared (#2304). False when {@code token} is no longer its
+     * baseline's.
+     */
     public static boolean observe(Connection c, long tenant, UUID process, UUID token) {
         return Jdbc.queryOne(c, "RowWatchStore.observe", "UPDATE core.process_row_watch SET phase = 'OBSERVING', "
-                + "leased_until = NULL, reason = NULL, baseline_after = NULL, baseline_relation = NULL, updated_at = now()"
-                + MINE + " AND baseline_token = ? AND phase = 'BASELINING' RETURNING 1",
+                + "leased_until = NULL, reason = NULL, baseline_after = NULL, baseline_relation = NULL, run_event = NULL, "
+                + "updated_at = now()" + MINE + " AND baseline_token = ? AND phase = 'BASELINING' RETURNING 1",
+            ps -> {
+                bind(ps, tenant, process);
+                ps.setObject(3, token);
+            }, rs -> true).isPresent();
+    }
+
+    /**
+     * A run's end with a replay owed (#2304): it reads again from the first row, deciding under the event that asked
+     * for the replay, nothing forgotten — under a new token, its claim given back, no replay owed any more. False when
+     * {@code token} is no longer its baseline's, or no replay is owed. The cause the watch says stays the first run's:
+     * an owed replay keeps its event only, the key its decisions need, not why it was asked for.
+     */
+    public static boolean reread(Connection c, long tenant, UUID process, UUID token) {
+        return Jdbc.queryOne(c, "RowWatchStore.reread", "UPDATE core.process_row_watch SET run_event = replay_event, "
+                + "replay_event = NULL, baseline_token = gen_random_uuid(), leased_until = NULL, reason = NULL, "
+                + "baseline_after = NULL, baseline_relation = NULL, updated_at = now()" + MINE
+                + " AND baseline_token = ? AND phase = 'BASELINING' AND replay_event IS NOT NULL RETURNING 1",
             ps -> {
                 bind(ps, tenant, process);
                 ps.setObject(3, token);
@@ -312,7 +537,10 @@ public final class RowWatchStore {
         Jdbc.update(c, "RowWatchStore.drop", "DELETE FROM core.process_row_watch" + MINE, ps -> bind(ps, tenant, process));
     }
 
-    /** Every row watch's phase of the tenant, and why its baseline failed, by Process: what {@code lm process list} shows. */
+    /**
+     * Every row watch's phase of the tenant, and its reason (why its baseline failed, or why an Entity's apply disabled
+     * its Process), by Process: what {@code lm process list} shows.
+     */
     public static Map<UUID, Phased> phases(Connection c, long tenant) {
         Map<UUID, Phased> out = new HashMap<>();
         Jdbc.query(c, "RowWatchStore.phases", "SELECT process_id, phase, reason FROM core.process_row_watch WHERE tenant_id = ?",
@@ -333,11 +561,15 @@ public final class RowWatchStore {
     }
 
     /** Every subject kept, by digest: what a test or a list reads. */
-    public static Map<String, State> subjects(Connection c, long tenant, UUID process) {
-        Map<String, State> out = new HashMap<>();
-        Jdbc.query(c, "RowWatchStore.subjects", "SELECT subject_digest, state FROM core.process_row_subject" + MINE,
-            ps -> bind(ps, tenant, process), rs -> out.put(rs.getString(1), State.valueOf(rs.getString(2))));
+    public static Map<String, Kept> subjects(Connection c, long tenant, UUID process) {
+        Map<String, Kept> out = new HashMap<>();
+        Jdbc.query(c, "RowWatchStore.subjects", "SELECT subject_digest, state, band FROM core.process_row_subject" + MINE,
+            ps -> bind(ps, tenant, process), rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3))));
         return out;
+    }
+
+    private static Kept kept(String state, String band) {
+        return new Kept(State.valueOf(state), band);
     }
 
     private static void bind(PreparedStatement ps, long tenant, UUID process) throws SQLException {

@@ -14,6 +14,7 @@ import io.lumnik.hub.export.format.ColumnFormatterRegistry;
 import io.lumnik.hub.export.run.ExportEntryDrainer;
 import io.lumnik.hub.export.run.ExportObligations;
 import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.process.ProcessManifestStore;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowRegistry;
@@ -54,6 +55,7 @@ public class ExportApplyResource {
     @Inject WorkflowRegistry workflows;
     @Inject ExportEntryDrainer drainer;
     @Inject MetricStore metrics;
+    @Inject ProcessManifestStore processes;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     private final ExportManifestParser parser = new ExportManifestParser();
@@ -102,6 +104,7 @@ public class ExportApplyResource {
         // audit record below and any future side effect this one cannot roll back (#509).
         ApplyScopeBoundary.refuseUnlessCallerHoldsScope(store.findScope(tenant, name));
         if (manifest.metric() != null) return appliedMetric(tenant, name, manifest, body);
+        if (manifest.decisions() != null) return appliedDecisions(tenant, name, manifest, body);
 
         EntityManifest entity = entities.findReloadingIfMissing(tenant, manifest.entity());
         if (ExportDefinitionCheck.resolve(manifest, entity, formatters)
@@ -122,7 +125,7 @@ public class ExportApplyResource {
         // storing the raw spelling would let `AcmeCustomer` and `acmecustomer` sit in two rows
         // naming one entity — a later ticket querying entity_name would see two.
         ApplyScopeBoundary.refuseUnlessApplied(store.upsert(tenant, name, manifest.scope(),
-            entity.name(), null, manifest.destination().kind(), manifest.schedule(), manifest.on(), null, body,
+            entity.name(), null, null, manifest.destination().kind(), manifest.schedule(), manifest.on(), null, body,
             ScopeGrants.granted().orElse(null)));
 
         // entity.name(), not manifest.entity(), here too — same reason as the store call above:
@@ -159,7 +162,7 @@ public class ExportApplyResource {
                 instanceof ExportDefinitionCheck.Problem problem)
             return ApiErrors.badRequest(problem.sentence());
         String metricName = metric.orElseThrow().name();
-        ApplyScopeBoundary.refuseUnlessApplied(store.upsert(tenant, name, manifest.scope(), null, metricName,
+        ApplyScopeBoundary.refuseUnlessApplied(store.upsert(tenant, name, manifest.scope(), null, metricName, null,
             manifest.destination().kind(), null, null, manifest.onMetric() == null ? null : metricName, body,
             ScopeGrants.granted().orElse(null)));
         audit.record("Export", name, "APPLY", Map.of(
@@ -168,6 +171,36 @@ public class ExportApplyResource {
             "manifest_sha256", AuditRecorder.sha256(body)));
         Map<String, Object> answer = new LinkedHashMap<>(Map.of("name", name, "scope", manifest.scope(),
             "metric", metricName));
+        store.release(tenant, name).ifPresent(r -> answer.put("resumed", r.state()));
+        return Response.ok(answer).build();
+    }
+
+    /**
+     * An Export of the open decisions of the listed Processes in its scope (#2294): each Process exists in the tenant
+     * and is of the Export's scope, asked in declared order. A run never reads them again: a decision keeps the scope
+     * it was born in. Sent by hand or on its cron.
+     */
+    private Response appliedDecisions(long tenant, String name, ExportManifest manifest, String body) {
+        for (String process : manifest.decisions()) {
+            Optional<String> scope = processes.findScope(tenant, process);
+            if (scope.isEmpty())
+                return ApiErrors.badRequest("spec.source.decisions.processes: no process named '" + process + "'");
+            if (!scope.get().equals(manifest.scope()))
+                return ApiErrors.badRequest("spec.scope '" + manifest.scope() + "' is not the scope of process '"
+                    + process + "'");
+        }
+        ApplyScopeBoundary.refuseUnlessApplied(store.upsert(tenant, name, manifest.scope(), null, null,
+            manifest.decisions(), manifest.destination().kind(), manifest.schedule(), null, null, body,
+            ScopeGrants.granted().orElse(null)));
+        audit.record("Export", name, "APPLY", Map.of(
+            "scope", manifest.scope(),
+            "processes", manifest.decisions(),
+            "manifest_sha256", AuditRecorder.sha256(body)));
+        Map<String, Object> answer = new LinkedHashMap<>(Map.of("name", name, "scope", manifest.scope(),
+            "processes", manifest.decisions()));
+        // a delivery an earlier entry or metric definition left waiting fails at its turn: counted, as the entity path does
+        ExportObligations.Waiting waiting = store.waiting(tenant, name, null, null, manifest.scope());
+        if (waiting.failing() > 0) answer.put("failing", waiting.failing());
         store.release(tenant, name).ifPresent(r -> answer.put("resumed", r.state()));
         return Response.ok(answer).build();
     }

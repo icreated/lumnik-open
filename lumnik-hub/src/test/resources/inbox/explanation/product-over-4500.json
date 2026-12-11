@@ -1,0 +1,43 @@
+{
+  "id": 11,
+  "message": "P-1003 dépasse 4 500 € commandés — 5090 €",
+  "evidence": {
+    "scope": "desk",
+    "margin": {
+      "value": 5090,
+      "column": "order_value",
+      "operator": ">",
+      "threshold": 4500,
+      "distance_inside": 590
+    },
+    "metric": {
+      "by": [
+        "code"
+      ],
+      "name": "product_value",
+      "as_of": "2026-11-29T22:15:16.614971Z",
+      "title": "Valeur commandée par produit (suivie)",
+      "generation": 3,
+      "computed_at": "2026-11-29T22:15:21.016495Z",
+      "definition_version": 1
+    },
+    "values": [
+      {
+        "unit": "EUR",
+        "value": 5090,
+        "column": "order_value",
+        "definition": "sum(amount), by code"
+      }
+    ],
+    "subject": {
+      "code": "P-1003"
+    },
+    "disputed": 0,
+    "condition": [
+      "order_value > 4500"
+    ],
+    "entered_since": {
+      "last_outside_generation": 2
+    }
+  }
+}

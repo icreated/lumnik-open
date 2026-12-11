@@ -1,13 +1,14 @@
-# kind: Export — deliver an entity as CSV
+# kind: Export — deliver data as CSV
 
-> A `kind: Export` delivers **one entity as one CSV file, to one destination** (SFTP or S3), on
-> demand or on a schedule. You pick the columns, and can rename and format them for the partner.
+> A `kind: Export` delivers **one source as one CSV file, to one destination** (SFTP or S3), on
+> demand or on a schedule. The source is an entity, a metric's newest result, or a scope's open
+> decisions. You pick the columns, and can rename and format them for the partner.
 > Each run leaves a receipt. A delivered file is **never overwritten**.
 
 | | |
 |---|---|
 | **Kind** | `Export` (`apiVersion: apps.lumnik.io/v1`, strictly checked) |
-| **Source** | one [entity](../entities.md), or the newest result of one materialised [metric](metrics.md) ([below](#deliver-a-metrics-newest-result)) |
+| **Source** | one [entity](../entities.md), the newest result of one materialised [metric](metrics.md) ([below](#deliver-a-metrics-newest-result)), or the open decisions of a scope ([below](#the-open-decisions-of-a-scope)) |
 | **Format** | CSV, UTF-8 |
 | **Shaping** | header names, per-column formatters, a row filter ([below](#shape-the-file-for-a-partner)) |
 | **Destinations** | `sftp`, `s3` |
@@ -60,14 +61,15 @@ Location      /inbound/customers-2026-09-24.csv
 |---|---|---|
 | `metadata.name` | yes | the export's name, a slug, stored lower-cased (`Customers-Daily` becomes `customers-daily`), one per tenant. Re-applying the same name updates it |
 | `spec.scope` | yes | one of the entity's declared `scopes`, and one you hold ([below](#scope-and-tenant)) |
-| `spec.source.entity` | one of the two | an existing [entity](../entities.md), case-insensitive |
-| `spec.source.metric` | one of the two | a materialised [metric](metrics.md) of the Export's scope ([below](#deliver-a-metrics-newest-result)) |
-| `spec.columns` | yes | canonical columns of the entity — a column it [joins from a metric](../entities-metric-joins.md#export-it) too, its run then recording the result it read —, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
+| `spec.source.entity` | one of the three | an existing [entity](../entities.md), case-insensitive |
+| `spec.source.metric` | one of the three | a materialised [metric](metrics.md) of the Export's scope ([below](#deliver-a-metrics-newest-result)) |
+| `spec.source.decisions.processes` | one of the three | the [Processes](processes.md) of the Export's scope whose open decisions it sends ([below](#the-open-decisions-of-a-scope)) |
+| `spec.columns` | yes | canonical columns of the entity — a column it [joins from a metric](../entities-metric-joins.md#export-it) or a [formula](../entities-metric-joins.md#send-it-in-an-export) of it too, its run then recording the result of each metric it read —, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
 | `spec.filter` | no | the rows to keep: `column` plus `equals` or `in` ([below](#keep-only-some-rows)) |
 | `spec.order` | yes | the sort, columns taken from `spec.columns` ([ordering](#ordering-and-the-receipt)) |
 | `spec.format.kind` | yes | `csv`, the only format |
 | `spec.format.delimiter` | no | one character, default `,`. Not `"`, a line break or NUL |
-| `spec.format.encoding` | no | `UTF-8`, the only value accepted |
+| `spec.format.encoding` | no | `UTF-8` (default) or `UTF-8-BOM`: the same, after a BOM, for [Excel on Windows](#open-it-in-excel) |
 | `spec.format.header` | no | `true` (default) or `false` |
 | `spec.destination` | yes | `kind: sftp` or `kind: s3`, [below](#destinations) |
 | `spec.mode` | yes | `snapshot`, the only mode |
@@ -158,14 +160,14 @@ An Export that delivers when a document enters a state also takes `${doc_key}` a
 
 | | |
 |---|---|
-| Encoding | UTF-8, **no BOM** |
+| Encoding | UTF-8, **no BOM**; with `encoding: UTF-8-BOM`, the file starts with the 3 bytes `EF BB BF`, counted in its bytes and its SHA-256 |
 | Line ending | `CRLF` (`\r\n`), after every record including the last |
 | Delimiter | `spec.format.delimiter`, default `,` |
 | Quoting | **every non-null value is quoted**, header included. `"` inside a value is doubled |
 | NULL | an empty, **unquoted** field |
 | Empty string | `""` (quoted), so it stays distinct from NULL |
 | Header | the `spec.columns` names in order, when `header: true` |
-| No rows | a file with only the header, or a 0-byte file with `header: false`. It is still published |
+| No rows | a file with only the header, or a 0-byte file with `header: false` (the 3 bytes of the BOM alone with `UTF-8-BOM`). It is still published |
 
 The desk's customers, as `lm entity export` writes them with the same rules (each line ends in
 `\r\n`; P-1001 has no email):
@@ -178,6 +180,22 @@ The desk's customers, as `lm entity export` writes them with the same rules (eac
 
 Values are the canonical text in the entity view, as-is, unless the column declares
 [`format` steps](#shape-the-file-for-a-partner).
+
+### Open it in Excel
+
+Excel on Windows reads a double-clicked `.csv` in the computer's own encoding, unless the file starts
+with a BOM: without one, `Étanchéité` reads `Ã‰tanchÃ©itÃ©`. A French Excel needs the `;` delimiter, the
+BOM and the decimal comma:
+
+```yaml
+format:
+  kind: csv
+  delimiter: ";"
+  encoding: UTF-8-BOM
+```
+
+and [`format-number: { decimal-separator: "," }`](#format-number-decimal-comma-fixed-decimals) on each
+decimal column. `lm entity export` writes the default, with no BOM: only an Export declares it.
 
 ## Shape the file for a partner
 
@@ -1117,6 +1135,185 @@ the current result again, and refuses while a delivery waits or a run is in flig
   remains. That result leaves: when nothing remains, a file with its header only.
 - Not every result: a result that is replaced before it leaves never leaves.
 
+## The open decisions of a scope
+
+An Export can send the [decisions](inbox.md) a scope has open, as one file: the list a manager
+reads in the inbox, for a partner or a spreadsheet. By hand with `lm export run`, or on a cron.
+
+```yaml
+--8<-- "docs/apps/exports/70-open-decisions.yaml"
+```
+
+- `spec.source.decisions.processes` lists the [Processes](processes.md) to read. Each must exist and
+  belong to `spec.scope`.
+- `spec.columns` is optional. It keeps some of the seven columns below, in the order you list them.
+- The file name carries `${timestamp}`, the time of the run to the second: one name per run.
+  `${date}` may be added beside it.
+- `spec.order`, `spec.filter`, `spec.on`, and a column's `as` or `format` are refused: the order is
+  fixed, and the file leaves by hand or on `spec.schedule`.
+
+The desk has three open decisions: two disputed orders, and one large order. Store the partner's
+password, scope it, then apply and run. Here a local SFTP server stands in for the partner's: the
+same manifest, with its own host, port and fingerprint.
+
+```bash
+lm secret set PARTNER_SFTP_PASSWORD - < partner-password
+lm secret scope PARTNER_SFTP_PASSWORD desk
+```
+
+```
+$ lm export apply -f docs/apps/exports/70-open-decisions.yaml
+Applied export "desk-open-decisions" → decisions: litige-ouvert, grosse-commande, scope desk
+$ lm export list
+NAME                 SOURCE                                     SCOPE  DESTINATION  ON         STATE
+desk-open-decisions  decisions: litige-ouvert, grosse-commande  desk   sftp         0 6 * * *  
+$ lm export run desk-open-decisions --wait
+• export run 9f2daf22-188e-4d5a-97b1-04520bdf880e accepted — waiting for the hub to record its outcome
+Run           9f2daf22-188e-4d5a-97b1-04520bdf880e
+Export        desk-open-decisions
+Source        open decisions
+Scope         desk
+Destination   sftp
+Status        Completed
+Trigger       manual
+Attempt       1
+Started       2026-12-10 23:01:00
+Ended         2026-12-10 23:01:02
+Rows          3
+Bytes         425
+SHA-256       95295333c30bc69efc182ab42f37cf998c236d82d2b729446d829f04b2a8a96d
+Location      /inbound/open-decisions-20261210T220100Z.csv
+```
+
+The file on the partner's server:
+
+```
+"decision_id","occurred_at","process","subject","message"
+"27","2026-12-10T22:00:38.055223Z","litige-ouvert","SO-000013","Commande SO-000013 du client P-1007 en litige — 860 €"
+"32","2026-12-10T22:00:43.052402Z","litige-ouvert","SO-000014","Commande SO-000014 du client P-1003 en litige — 5000 €"
+"33","2026-12-10T22:00:43.052402Z","grosse-commande","SO-000014","Grosse commande SO-000014 : 5000 € pour P-1003"
+```
+
+Ack SO-000013's dispute, then run again, twice:
+
+```
+$ lm inbox ack 27
+acked.
+$ lm export run desk-open-decisions --wait
+• export run 2df647f4-0647-4722-8abb-3dd723399fb8 accepted — waiting for the hub to record its outcome
+Run           2df647f4-0647-4722-8abb-3dd723399fb8
+Export        desk-open-decisions
+Source        open decisions
+Scope         desk
+Destination   sftp
+Status        Completed
+Trigger       manual
+Attempt       1
+Started       2026-12-10 23:01:09
+Ended         2026-12-10 23:01:10
+Rows          2
+Bytes         301
+SHA-256       e40d5a31deb6e1f5c8c05bca1cb48225a2347c08ded3327c535bea611f9ca598
+Location      /inbound/open-decisions-20261210T220109Z.csv
+$ lm export run desk-open-decisions --wait
+• export run 75c209ec-4401-4dcd-88c0-e673b69118d6 accepted — waiting for the hub to record its outcome
+Run           75c209ec-4401-4dcd-88c0-e673b69118d6
+Export        desk-open-decisions
+Source        open decisions
+Scope         desk
+Destination   sftp
+Status        Unchanged
+Trigger       manual
+Attempt       1
+Started       2026-12-10 23:01:12
+Ended         2026-12-10 23:01:12
+Rows          2
+Bytes         301
+SHA-256       e40d5a31deb6e1f5c8c05bca1cb48225a2347c08ded3327c535bea611f9ca598
+Same as       /inbound/open-decisions-20261210T220109Z.csv
+```
+
+The first run writes a new file, without SO-000013's line. The second ends `Unchanged`: nothing
+moved, so no file leaves ([The same bytes are not sent again](#the-same-bytes-are-not-sent-again_1)).
+The second file, `open-decisions-20261210T220109Z.csv`:
+
+```
+"decision_id","occurred_at","process","subject","message"
+"32","2026-12-10T22:00:43.052402Z","litige-ouvert","SO-000014","Commande SO-000014 du client P-1003 en litige — 5000 €"
+"33","2026-12-10T22:00:43.052402Z","grosse-commande","SO-000014","Grosse commande SO-000014 : 5000 € pour P-1003"
+```
+
+The refusals at apply, each a `400`:
+
+```
+$ lm export apply -f process.yaml
+Error: API error 400: spec.source.decisions.processes: no process named 'inconnu'
+$ lm export apply -f name.yaml
+Error: API error 400: spec.destination: an Export of decisions must carry ${timestamp} in its artifact name — one name per run
+$ lm export apply -f order.yaml
+Error: API error 400: spec.order: not accepted with spec.source.decisions — the order is fixed: occurred_at, then decision_id
+$ lm export apply -f column.yaml
+Error: API error 400: spec.columns: 'montant' is not a decisions column — one of decision_id, occurred_at, process, band, subject, message, evidence
+$ lm export apply -f generation.yaml
+Error: API error 400: spec.destination.path: ${generation} is accepted only on an Export of a metric
+```
+
+### What the file holds
+
+One row per decision that is still open (not acked), of the listed Processes, born in the Export's
+scope. The rows are in order of `occurred_at`, then `decision_id`.
+
+| Column | Value |
+|---|---|
+| `decision_id` | the id `lm inbox` shows |
+| `occurred_at` | when the decision was taken, UTC, ISO-8601 with `Z` |
+| `process` | the Process name |
+| `band` | the band of the table that fired, empty for a Process without a table |
+| `subject` | the key of the document or row; a key longer than 200 characters shows as a `sha256:` digest, as in the inbox |
+| `message` | the decision's message |
+| `evidence` | the evidence stored with the decision, as JSON on one line, keys sorted; a value the hub cannot parse is written as stored |
+
+- The evidence is what was true when the decision was taken, never the current values.
+- A decision without evidence has an empty `evidence` field.
+- Very deeply nested evidence is written as it is stored. The same evidence still gives the same
+  bytes.
+- No open decision writes a file with the header only. An empty portfolio is a fact, not a failure.
+- The CSV rules are those of [every Export](#the-csv-bytes). A file with one column and an empty
+  value writes an empty line, which some CSV readers skip.
+
+### The same bytes are not sent again
+
+The run renders the whole file first. When it has the same bytes as the last file this Export
+delivered to the same address, nothing is written, no connection is opened, and the run ends
+`Unchanged`, with the file it matches. A hand run follows the same rule: it is never refused for it.
+
+- The address is the destination as you declared it, `${timestamp}` unresolved. Two runs write two
+  names, and still one address.
+- A header-only file after a header-only file ends `Unchanged`.
+- An address the Export never delivered to has nothing to compare with: its first file leaves.
+
+### When something changes under the file
+
+- **A decision is acked:** it leaves the file at the next run. The next file differs, so it is sent.
+- **A Process is removed or moved to another scope:** its open decisions stay in the file until they
+  are acked. A decision keeps the scope it was born in.
+- **A Process is re-applied in another scope:** its new decisions are born there, and never join
+  this file.
+- **A retry of a failed run** keeps the name of that run, and reads the list of Processes as it now
+  stands. It is refused with a `409` only when the Export no longer reads decisions, or the run did
+  not.
+
+### Sizing
+
+The file is built in memory, up to 64 MiB. A larger one fails the run with `GENERATION`. Open
+decisions are kept until they are acked, so the file grows while nobody acks. One Process alone can
+pass 64 MiB. The read has `lumnik.export.snapshot.timeout-seconds` in all, not per fetch: past it,
+the run fails with `GENERATION`. Ways out:
+
+- Leave out `evidence` with `spec.columns`. It is usually the widest column.
+- Ack the decisions that are done.
+- Split the Processes over several Exports.
+
 ## Recovering from a crash
 
 A run whose hub died is closed as `Failed / interrupted` within a minute (at startup, and on every
@@ -1164,6 +1361,11 @@ left on the remote side:
     - the newest result, never every result in order
     - no resend of bytes an address already holds
     - no file per group of the result: one Export per partner, each with its `spec.filter`
+- **Of a scope's open decisions:**
+    - by hand or on a cron, never on an event
+    - the order and the columns are fixed: no `spec.order`, no `spec.filter`, no formatter
+    - no resend of bytes an address already holds
+    - no spill to disk: the file is held in memory
 
 ## See also
 

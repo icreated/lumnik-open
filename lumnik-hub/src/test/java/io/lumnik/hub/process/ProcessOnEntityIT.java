@@ -1,9 +1,8 @@
 package io.lumnik.hub.process;
 
+import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static io.restassured.RestAssured.given;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +41,7 @@ class ProcessOnEntityIT {
     private static final String TYPE = "decision.poe-gold";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject ProcessConsumer consumer;
 
     private static final String ENTITY = """
         kind: Entity
@@ -117,17 +117,7 @@ class ProcessOnEntityIT {
 
     /** The consumer's cursor has swept every event inserted so far. */
     private void awaitSwept() {
-        long max = scalar("SELECT COALESCE(MAX(id), 0) FROM core.event_outbox");
-        await().atMost(25, SECONDS).untilAsserted(() ->
-            assertThat(scalar("SELECT COALESCE(MAX(last_event_id), 0) FROM core.event_consumer WHERE consumer_name = 'process'"))
-                .isGreaterThanOrEqualTo(max));
-    }
-
-    private long scalar(String sql) {
-        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
-            rs.next();
-            return rs.getLong(1);
-        } catch (Exception e) { throw new RuntimeException(e); }
+        sweptByHand(adminDs, "process", consumer::tick);
     }
 
     private record Decision(String entity, String entityKey, String message) {}

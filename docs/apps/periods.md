@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **What it closes** | every subject of one source: the rows of an [Entity](../entities-metric-joins.md)'s view, or the groups of a [materialised metric](metrics.md) |
-| **Tiers** | named, in priority order, each one a [Process](processes.md)'s condition; a default tier for a subject in none |
+| **Tiers** | named, in priority order, each one a [Process](processes.md)'s condition; a default tier for a subject in none. Or the bands of one [table of bands](processes.md#a-table-of-bands) |
 | **Commands** | `lm period close` (`lm_integrator`) · `lm period get` · `lm period list` (`lm_user`, scope-bound) |
 | **HTTP** | `POST /api/periods` · `GET /api/periods` · `GET /api/periods/{name}` |
 | **Edition** | Open |
@@ -14,6 +14,9 @@
 A bonus quarter, a supplier review, a month-end: a person validates a fact on a given day. A Process says *when* a
 subject entered a condition. A period says *where it stood* on the day you closed it. Both are true, and they can
 differ.
+
+Not to be confused with a metric's [`periods:` entries](metrics-periods.md): a moving window of a metric, computed again
+as the calendar moves.
 
 ## Features
 
@@ -96,6 +99,49 @@ figure never becomes a tier. The default tier goes only to a subject that is `ou
 A Process remembers who entered its condition. A close does not read that memory. A customer the 1 500 € Process still
 holds, whose figure is now empty, closes `?` in that tier, not `in`.
 
+## Close by a table of bands
+
+A Process that declares a [table of bands](processes.md#a-table-of-bands) already holds the tiers:
+its bands, highest first, and its default. Name it with `--process`, in place of `--tier` and
+`--default`:
+
+```text
+lm period close bonus-t4-2026 --process bonus-commercial
+```
+
+- The bands become the tiers, in their order. The table's `default` becomes the default tier.
+- The close reads each band as a tier: on the row at the cut, never the Process's remembered
+  band. A `?` before the first `in` leaves the subject `unresolved`, as above.
+- The close keeps the table's exact revision, once per tier.
+- `--process` is exclusive with `--tier` and `--default`. `--replaces` works as usual.
+- A table on a metric closes the same way: each group is read in its band at the cut. The close
+  cites every column the bands, their messages and the default read.
+
+The salespeople of [A table of bands](processes.md#a-table-of-bands), closed after their fourth
+evening. V-04's turnover is empty: `?` in `palier-1`, so `unresolved`. It is `out` of `palier-2`,
+whose margin line fails:
+
+```console
+$ lm period close bonus-t4-2026 --process bonus-commercial
+Closed period bonus-t4-2026: 4 subjects — palier-2 0 · palier-1 2 · hors-palier 1 · unresolved 1
+$ lm period get bonus-t4-2026
+PERIOD     bonus-t4-2026
+SCOPE      desk
+SOURCE     entity desksalesperson
+CLOSED     2026-12-10 22:51 by 1
+TIERS      palier-2=bonus-commercial > palier-1=bonus-commercial > hors-palier
+SOURCES    connector.t_acme_desk_salespeople: last run ended 2026-12-10 22:51, covered to 2026-12-10 22:51
+
+SUBJECT  TIER         PALIER-2  PALIER-1  CA     TAUX_MARGE  TAUX_AVOIRS  TAUX_ENCAISSE
+V-01     hors-palier  out       out       50000  10          10           10
+V-02     palier-1     out       in        90000  23          4            75
+V-03     palier-1     out       in        95000  24          4            80
+V-04     unresolved   out       ?         —      24          3            80
+```
+
+Over HTTP, `POST /api/periods` takes `{"name", "process", "replaces"?}` in place of `tiers` and
+`default`.
+
 ## What a close keeps
 
 `lm period get NAME -o json` prints the whole close. For each subject:
@@ -135,8 +181,10 @@ names each one in the SUBJECT column.
 
 - **The figures** are those the tiers' Processes read or show: their conditions, their messages, their
   `emit.fields`. Each keeps its exact value and unit. A metric figure keeps its definition, written out, as a
-  [decision](inbox.md) cites it.
-- **Each metric read** keeps its result number (`generation`), its definition version, `as_of` and `computed_at`.
+  [decision](inbox.md) cites it. A [formula](../entities-metric-joins.md#compose-a-figure-from-several-metrics) of
+  the Entity keeps its definition unfolded to each metric it reads, with `metric` empty.
+- **Each metric read**, a formula's included, keeps its result number (`generation`), its definition version, `as_of`
+  and `computed_at`.
 - **The close** keeps its name, its scope, its source, its tiers with each Process's revision, its default, when it
   was closed and by whom.
 
@@ -203,6 +251,9 @@ A refused close writes nothing.
 |---|---|
 | `400` | a request malformed: a tier without `NAME=PROCESS`, a tier named twice, one Process for two tiers, the default named as a tier (`lm` refuses the first two before sending) |
 | `400` | the tiers watch different sources or different scopes; a Process watches a plain table, not an Entity's view or a metric |
+| `400` | `process X declares bands: close it with process`: a `--tier` names a table of bands |
+| `400` | `process X declares when, not bands: name its tiers`: `--process` names a Process with `when:` |
+| `400` | `process: the tiers and the default come from its bands; leave tiers and default out`: a request with `process` and `tiers` or `default` (`lm` refuses it before sending) |
 | `404` | `no process X`: absent, or of a scope you do not hold |
 | `404` | `no period X`: the close to replace is absent, or of a scope you do not hold |
 | `409` | the name is taken (names are unique per tenant); the close to replace was already replaced |
@@ -217,6 +268,7 @@ A figure that is empty is not a refusal: it reads `?` in the tiers that read it.
 
 ```text
 lm period close NAME --tier NAME=PROCESS [--tier NAME=PROCESS]... --default NAME [--replaces NAME]
+lm period close NAME --process NAME [--replaces NAME]
 lm period get NAME
 lm period list
 ```
@@ -225,6 +277,7 @@ lm period list
 |---|---|
 | `--tier NAME=PROCESS` | a tier and the Process whose condition defines it; repeated, in priority order; at least one |
 | `--default NAME` | the tier of a subject that is `out` of every tier |
+| `--process NAME` | a [table of bands](processes.md#a-table-of-bands): its bands are the tiers, its default the default tier. Exclusive with `--tier` and `--default` |
 | `--replaces NAME` | the close this one corrects; it stays readable |
 | `-o json\|yaml` | the hub's body, as written |
 

@@ -208,9 +208,11 @@ class ProjectionEntityScopeIT {
     runInTxAsSystem(utx, () -> writer.write(spec, rows, sys, 1L, HR));
   }
 
-  private void run(UUID connector, String endedAt) {
-    sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at) "
-        + "VALUES (1, '" + connector + "', 'Completed', 'Incremental', 'test', '" + endedAt + "', '" + endedAt + "')");
+  /** A completed run that read a file written at {@code at}, ended a minute later: it attests {@code at} (#2343). */
+  private void run(UUID connector, String at) {
+    sql("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at, "
+        + "source_coverage_at) VALUES (1, '" + connector + "', 'Completed', 'Incremental', 'test', '" + at + "', '" + at
+        + "'::timestamptz + interval '1 minute', '" + at + "')");
   }
 
   private void sql(String s) {

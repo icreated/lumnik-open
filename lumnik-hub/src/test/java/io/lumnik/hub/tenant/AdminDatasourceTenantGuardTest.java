@@ -81,12 +81,14 @@ class AdminDatasourceTenantGuardTest {
           + "statement after the claim names the row's tenant"),
       e("LookupFanOut:delete:core.process_fanout",
           "the purge of finished fan-out rows is by age, across tenants; a finished row is read by no one"),
-      e("RowBaseline:update:core.process_row_watch",
+      e("RowBaseline:select:core.process_row_watch",
           "the row Process baseline worker (#2287) claims the oldest BASELINING watch of ANY tenant (FOR NO KEY UPDATE "
-          + "SKIP LOCKED) with a new token; every statement after the claim names the watch's tenant"),
-      e("RowBaseline:update:core.process_manifest",
-          "the same claim (#2292) reads the claimed watch's own Process — joined on the watch's process id and tenant "
-          + "— for the relation its table names now, to keep a read position only on the relation it was read from"),
+          + "SKIP LOCKED) with a new token, in one statement: the pick is its first piece (the guard reads the statement "
+          + "in the pieces its literals leave, and this one is a select), and the manifest it reads next is the picked "
+          + "watch's own Process, by id and tenant (#2292, #2323); every statement after the claim names the watch's tenant"),
+      e("RowBaseline:update:core.process_manifest,core.process_row_watch",
+          "the same claim's second and third pieces: the manifest read for the picked watch's Process, by its id and "
+          + "tenant, and the update of that watch, joined on its process id and tenant (#2292, #2323)"),
       e("RowSubjectSweep:select:core.process_row_watch",
           "the row Process absence sweep (#2287) lists the observing watches of ANY tenant; every statement after it "
           + "names the watch's tenant"),
@@ -102,7 +104,7 @@ class AdminDatasourceTenantGuardTest {
       e("ConnectorRunDispatcher:select:connector.connector_run",
           "the queue dispatcher (#952): the oldest queued run of ANY tenant, FOR UPDATE SKIP LOCKED; every write it "
           + "makes afterwards is scoped by that run's own tenant_id"),
-      e("ConnectorRunDispatcher:update:connector.connector_endpoint,connector.connector_run",
+      e("ConnectorRunDispatcher:select:connector.connector_endpoint,connector.connector_run",
           "the expiry sweep (#952): ends every run queued past lumnik.run-queue.max-age, all tenants, by status "
           + "and age alone, in one statement; the endpoint stamp joins on the ended run's own tenant_id"),
       e("ExportEntryDrainer:select:connector.export_obligation,connector.export_queue_hold,connector.export_run",
@@ -127,14 +129,11 @@ class AdminDatasourceTenantGuardTest {
           "cardsListingAnyOrIn (#1538): an Entity is deployment-global, so its re-apply or delete changes the "
           + "cards of every tenant that lists its view; it reads addresses only (tenant_id, scope), and "
           + "each rebuild that follows runs as that card's own tenant and writes by its own tenant_id"),
-      e("SearchIndexStore:delete:core.audit_outbox,core.search_index,core.search_index_purge",
-          "purgeAllForEntity (#701): an Entity is deployment-global, so deleting it purges every "
-          + "tenant's SearchIndex over it, keyed by entity name not tenant_id; each purged row still "
-          + "carries its own tenant_id into the appended core.search_index_purge obligation and into "
-          + "its core.audit_outbox row (#1193)"),
       e("SearchIndexStore:select:core.search_index",
-          "the same purgeAllForEntity statement — its WITH gone AS (DELETE ... RETURNING ...) INSERT "
-          + "... SELECT ... FROM gone shape is one statement, textually matched twice by this guard"),
+          "GUARD, the piece of the conditional upserts and deletes that reads the entity a stored row names "
+          + "(connector.entity_manifest, deployment-global) inside the statement that carries its own tenant_id predicate; "
+          + "the guard reads it alone because a non-literal splits the statement. purgeAllForEntity (#701), a WITH ... "
+          + "DELETE ... INSERT, is read as the insert it ends in, which stamps tenant_id"),
       e("SearchProjectionMarkStore:select:core.search_index",
           "tenantsWithValidIndex (#701): SearchProjectionReconciler's cross-tenant fan-out point — it "
           + "must discover EVERY tenant with an active SearchIndex, by definition before any single "
@@ -225,10 +224,7 @@ class AdminDatasourceTenantGuardTest {
       e("EntityIdentityRepository:select:core.entity_identity",
           "assertedPartnerRows' set-aside sub-select (#920), a literal of its own because a ternary builds it: it "
           + "correlates me.tenant_id = a.tenant_id, and the outer statement scopes a.tenant_id = ? — the "
-          + "correlation, not a missing caller scope. Every other statement in the class carries its own predicate"),
-      e("InboxResource:select:core.event_outbox",
-          "the ack-match sub-select correlates a.tenant_id = d.tenant_id; its outer query scopes "
-          + "d.tenant_id = ?, so the join is the correlation, not a missing caller scope"));
+          + "correlation, not a missing caller scope. Every other statement in the class carries its own predicate"));
 
   private static Map.Entry<String, String> e(String k, String v) { return Map.entry(k, v); }
 
@@ -257,6 +253,24 @@ class AdminDatasourceTenantGuardTest {
       Pattern.compile("insert\\s+into\\s+\\S+\\s*\\(([^)]*)\\)");
   /** {@code tenant_id} as a whole column name inside an INSERT's column list. */
   private static final Pattern TENANT_COLUMN = Pattern.compile("(?<![\\w.])tenant_id(?![\\w])");
+
+  /**
+   * The verb of the statement itself: the first one outside every parenthesis once a leading {@code WITH} has opened its
+   * CTEs, so {@code WITH pick AS (SELECT …) DELETE …} is a delete and {@code WITH gone AS (DELETE …) INSERT …} an insert.
+   * A piece of a statement built from non-literals (its parentheses do not balance) has no such verb: its first is taken.
+   */
+  private static String outerVerb(String sql) {
+    Matcher v = SQL_VERB.matcher(sql);
+    if (!v.find()) return "?";
+    String first = v.group(1);
+    if (!sql.stripLeading().startsWith("with")) return first;
+    do {
+      int depth = 0;
+      for (int i = 0; i < v.start(); i++) depth += sql.charAt(i) == '(' ? 1 : sql.charAt(i) == ')' ? -1 : 0;
+      if (depth == 0) return v.group(1);
+    } while (v.find());
+    return first;
+  }
 
   @Test
   void every_admin_datasource_statement_naming_a_tenanted_table_names_the_tenant() throws IOException {
@@ -289,8 +303,7 @@ class AdminDatasourceTenantGuardTest {
           // INSERT isolates by STAMPING tenant_id as a column; the other verbs isolate by a
           // predicate. contains("tenant_id") accepted "SELECT tenant_id, name FROM t WHERE x" as
           // scoped when it is not — so require the predicate unless the statement is an INSERT.
-          Matcher v = SQL_VERB.matcher(sql);
-          String verb = v.find() ? v.group(1) : "?";
+          String verb = outerVerb(sql);
           boolean insert = verb.equals("insert");
           boolean scoped;
           if (insert) {

@@ -10,6 +10,7 @@ import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.export.MetricExportFixture;
 import io.lumnik.hub.export.destination.FileDestinationRegistry;
 import io.lumnik.hub.scheduler.TenantScope;
+import io.lumnik.hub.testsupport.EventItSupport;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -206,24 +207,9 @@ abstract class ExportMetricITSupport {
             ps -> ps.setLong(1, id), rs -> EventOutboxRow.restored(rs.getString(1))).orElseThrow();
     }
 
-    /**
-     * Ticks {@code export-metrics} until it has read past event {@code id}: it reads decided events only, so one tick
-     * may see none while another consumer's sweep holds the xmin back (as {@code ExportEntryITSupport.tickPast}).
-     */
+    /** {@link EventItSupport#tickPast} for the export-metrics consumer. */
     void consumePast(long id) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        do {
-            consumer.tick();
-            if (Jdbc.exists(adminDs, "read past", "SELECT 1 FROM core.event_consumer c, core.event_outbox e "
-                    + "WHERE c.consumer_name = ? AND e.id = ? AND (c.last_xact_id, c.last_event_id) >= (e.xact_id, e.id)",
-                    ps -> {
-                        ps.setString(1, ExportMetricConsumer.CONSUMER_NAME);
-                        ps.setLong(2, id);
-                    }))
-                return;
-            Thread.onSpinWait();
-        } while (System.nanoTime() < deadline);
-        throw new AssertionError("the export-metrics consumer never read past event " + id);
+        EventItSupport.tickPast(adminDs, ExportMetricConsumer.CONSUMER_NAME, consumer::tick, id);
     }
 
     /** The deliveries of {@code export}, oldest first, each {@code "status event_id run_id"} ({@code -} for null). */

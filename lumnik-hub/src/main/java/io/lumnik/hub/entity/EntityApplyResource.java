@@ -15,6 +15,9 @@ import io.lumnik.hub.process.MatchIndexes;
 import io.lumnik.hub.search.SearchIndexRevalidator;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.hub.workflow.WorkflowChunks;
+import io.lumnik.hub.workflow.WorkflowColumnFit;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -44,6 +47,7 @@ public class EntityApplyResource {
   @Inject MatchIndexes matchIndexes;
   @Inject AuditRecorder audit;
   @Inject MetricStore metrics;
+  @Inject WorkflowChunks workflowChunks;
 
   /** {@code metricsInvalidated}: the metrics over the entity this apply left invalid that the caller reads (#2150). */
   public record ApplyResult(String name, String view,
@@ -130,15 +134,23 @@ public class EntityApplyResource {
     } catch (SourceNotReadableException e) {
       LOG.infof("entity %s not applied: %s", m.name(), e.getMessage());   // the door answers the uniform 403 only
       throw new WebApplicationException(ApiErrors.scopeNotGranted());
-    } catch (MissingSourceTableException | SourceEntityNotAppliedException e) {
-      // Predictable fresh-install state — an honest refusal, not an anonymous 500.
+    } catch (MissingSourceTableException | SourceEntityNotAppliedException | ProcessRollUnfitException
+             | WorkflowWatchUnfitException e) {
+      // Predictable state (a fresh install, a Process to apply again first) — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
     } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException
              | SourceNotIngestedException | SourceEntityScopesException | RunProvenanceMappedException
-             | MetricJoinRefusedException e) {
+             | MetricJoinRefusedException | FormulaRefusedException e) {
       throw new WebApplicationException(ApiErrors.badRequest(e.getMessage()));
     }
     registry.put(m, ManifestOwner.of(tenant));
+    // #2316: committed, and outside every transaction, as a workflow's own disable clears it: the chat no longer reads a
+    // lifecycle the hub stopped watching. Recorded in that workflow's tenant's trail as a disable by hand is, with why.
+    for (WorkflowColumnFit.Elsewhere w : report.workflowsDisabled()) {
+      workflowChunks.clear(w.tenant(), w.workflow());
+      audit.record(w.tenant(), TenantContextFilter.currentUser(), "WorkflowManifest", w.workflow(), "UPDATE",
+          Map.of("scope", w.scope(), "enabled", false, "reason", w.reason()));
+    }
     audit.record("Entity", m.name(), "APPLY", Map.of(
         "scopes", m.scopes(), "manifest_sha256", AuditRecorder.sha256(body)));
     // #669: a column this re-apply dropped turns every tenant's SearchIndex that used it invalid.

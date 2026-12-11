@@ -2,27 +2,32 @@ package io.lumnik.hub.period;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityFormulaCitation;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.JoinedWindows;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.StoredCitation;
+import io.lumnik.hub.metric.StoredCitation.Unfolded;
 import io.lumnik.hub.period.CloseSnapshot.Subject;
 import io.lumnik.hub.period.CloseSnapshotStore.Refused;
 import io.lumnik.hub.period.TierResolution.Membership;
+import io.lumnik.hub.process.BandTable;
 import io.lumnik.hub.process.MessageTemplate;
 import io.lumnik.hub.process.MetricDecisionEvidence;
+import io.lumnik.hub.process.MetricDecisionEvidence.Citation;
 import io.lumnik.hub.process.MetricJoinEvidence;
 import io.lumnik.hub.process.MetricProcessFit;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
+import io.lumnik.hub.process.ProcessConsumer.Rule;
 import io.lumnik.hub.process.ProcessManifestStore;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
 import io.lumnik.hub.process.ProcessRuleEvaluator;
 import io.lumnik.hub.process.SourceRows;
 import io.lumnik.hub.process.watch.PublishedPoints;
-import io.lumnik.hub.process.watch.WatchFingerprint;
 import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.view.ViewFilter;
@@ -95,11 +100,11 @@ public class PeriodCapture {
                 Instant cut = Jdbc.queryOne(c, "PeriodCapture.cut", "SELECT now()", ps -> { },
                     rs -> Jdbc.instant(rs, 1)).orElseThrow();
                 PeriodTiers.Resolved tiers = PeriodTiers.resolve(c, tenant, request, processes, mayClose);
-                Judge judge = Judge.of(tiers, request.defaultTier());
+                Judge judge = Judge.of(tiers);
                 Captured captured = "entity".equals(tiers.source().kind())
                     ? entity(c, tenant, tiers, judge) : metric(c, tenant, tiers, judge);
                 CloseSnapshot close = new CloseSnapshot(request.name(), tiers.scope(), tiers.source(), tiers.tiers(),
-                    request.defaultTier(), captured.metrics(), captured.freshness(), cut, closedBy,
+                    tiers.defaultTier(), captured.metrics(), captured.freshness(), cut, closedBy,
                     request.replaces(), null, captured.subjects().size(), captured.subjects());
                 store.insert(c, tenant, close);
                 return close;
@@ -109,12 +114,12 @@ public class PeriodCapture {
         }
     }
 
-    /** The tiers in priority order, each with its Process's conditions parsed once, and the default. */
+    /** The tiers in priority order, each with its condition parsed once, and the default. */
     private record Judge(List<String> names, List<List<ViewFilter>> conditions, String defaultTier) {
 
-        static Judge of(PeriodTiers.Resolved tiers, String defaultTier) {
-            return new Judge(tiers.tiers().stream().map(CloseSnapshot.Tier::name).toList(),
-                tiers.processes().stream().map(PeriodCapture::conditions).toList(), defaultTier);
+        static Judge of(PeriodTiers.Resolved tiers) {
+            return new Judge(tiers.tiers().stream().map(CloseSnapshot.Tier::name).toList(), tiers.conditions(),
+                tiers.defaultTier());
         }
 
         /** Each tier's condition on the captured row, then the tier; the row itself is not kept. */
@@ -130,11 +135,6 @@ public class PeriodCapture {
         }
     }
 
-    /** A Process's {@code when}, parsed as the Process parses it. */
-    private static List<ViewFilter> conditions(StoredProcess p) {
-        return p.when().stream().map(ViewFilter::parseProcessCondition).toList();
-    }
-
     // ── An Entity's view ─────────────────────────────────────────────────────────────────────────
 
     private Captured entity(Connection c, long tenant, PeriodTiers.Resolved tiers, Judge judge)
@@ -147,13 +147,13 @@ public class PeriodCapture {
         if (!Jdbc.exists(c, "PeriodCapture.view", "SELECT 1 WHERE to_regclass(?) IS NOT NULL", ps -> ps.setString(1, view)))
             throw notReady("the view of entity " + tiers.source().name() + " cannot be read");
 
-        // what the tiers' Processes read and show: their conditions, their messages, their fields (the #2305 rule)
-        Set<String> read = new LinkedHashSet<>();
-        for (StoredProcess p : tiers.processes()) {
-            read.addAll(WatchFingerprint.columnsRead(conditions(p)));
-            read.addAll(MessageTemplate.placeholders(p.emitMessage()));
-            if (p.emitFields() != null) read.addAll(p.emitFields());
-        }
+        // what the tiers' Processes read and show: their conditions, their messages, their fields (the #2305 rule);
+        // a band table's every band and its default
+        Set<String> asked = new LinkedHashSet<>();
+        for (StoredProcess p : tiers.processes()) asked.addAll(Rule.of(p).columnsRead());
+        // a formula is read through its operands: the metrics they come from are read, cited and awaited like any other.
+        // The match key and the `_` columns are left out of the expanded set: a formula over one must not bring it back.
+        Set<String> read = new LinkedHashSet<>(entity.withFormulaOperands(asked));
         read.removeAll(entity.match());
         read.removeIf(column -> column.startsWith("_"));
 
@@ -165,8 +165,7 @@ public class PeriodCapture {
         for (EntityManifest.MetricJoin j : joins) {
             MetricReader.JoinedGeneration g = MetricReader.joinedGeneration(c, tenant, j.metric())
                 .orElseThrow(() -> notReady("metric " + j.metric() + " has no result yet"));
-            StoredCitation citation = MetricStore.definition(c, tenant, j.metric(), g.definitionVersion())
-                .map(json -> StoredCitation.parse(j.metric(), json))
+            StoredCitation citation = MetricStore.citationAt(c, tenant, j.metric(), g.definitionVersion())
                 .orElseThrow(() -> notReady("the definition of metric " + j.metric() + " (version "
                     + g.definitionVersion() + ") cannot be found"));
             metrics.add(MetricDecisionEvidence.head(j.metric(), citation.title(), g.definitionVersion(), g.id(),
@@ -174,6 +173,9 @@ public class PeriodCapture {
             citations.put(j.metric(), citation);
         }
 
+        // a formula's definition is the same on every subject: unfolded once per close; each windows text read once too
+        Map<String, Unfolded> definitions = EntityFormulaCitation.unfoldings(entity, read, citations);
+        JoinedWindows.Memo windows = new JoinedWindows.Memo();
         List<Subject> subjects = new ArrayList<>();
         String order = String.join(", ", entity.match().stream().map(m -> quoteIdent(m)).toList());
         try (PreparedStatement ps = c.prepareStatement("SELECT * FROM " + quoteTable(view) + " ORDER BY " + order
@@ -186,7 +188,8 @@ public class PeriodCapture {
                     Map<String, Object> content = SourceRows.toMap(rs);
                     Map<String, Object> subject = new LinkedHashMap<>();
                     for (String m : entity.match()) subject.put(m, content.get(m));
-                    subjects.add(judge.judged(subject, entityValues(entity, joins, citations, read, content), content));
+                    subjects.add(judge.judged(subject,
+                        entityValues(entity, joins, citations, read, definitions, windows, content), content));
                 }
             }
         }
@@ -196,17 +199,29 @@ public class PeriodCapture {
     /**
      * Each figure read, in the read order: a joined one as a decision cites it; an Entity's own one as a decision writes
      * it ({@code TemporalText.wire}: an instant to the microsecond, in UTC), its column's description as definition.
+     * {@code windows}: the close's, each windows text read once.
      */
     private static List<Map<String, Object>> entityValues(EntityManifest entity, List<EntityManifest.MetricJoin> joins,
                                                           Map<String, StoredCitation> citations, Set<String> read,
+                                                          Map<String, Unfolded> definitions, JoinedWindows.Memo windows,
                                                           Map<String, Object> content) {
         Map<String, Map<String, Object>> byColumn = new LinkedHashMap<>();
         for (EntityManifest.MetricJoin j : joins)
-            for (Map<String, Object> v : MetricJoinEvidence.values(citations.get(j.metric()), j, read, content)) {
+            for (Map<String, Object> v : MetricJoinEvidence.values(citations.get(j.metric()), j, read, content,
+                windows)) {
                 Map<String, Object> cited = new LinkedHashMap<>(v);
+                cited.remove(MetricDecisionEvidence.PARTS);   // #2369: a decision's, as the metric's values' (#2362)
                 cited.put("metric", j.metric());
                 byColumn.put((String) v.get("column"), cited);
             }
+        // a formula has several metrics: none is its own, its definition names them
+        for (Map<String, Object> v : EntityFormulaCitation.valuesOf(entity, read, content, definitions, citations,
+            windows)) {
+            Map<String, Object> cited = new LinkedHashMap<>(v);
+            cited.remove(MetricDecisionEvidence.PARTS);
+            cited.put("metric", null);
+            byColumn.put((String) v.get("column"), cited);
+        }
         List<Map<String, Object>> values = new ArrayList<>();
         for (String column : read) {
             Map<String, Object> cited = byColumn.get(column);
@@ -240,11 +255,10 @@ public class PeriodCapture {
         Set<String> read = new LinkedHashSet<>();
         for (int i = 0; i < fits.size(); i++) {
             StoredProcess p = tiers.processes().get(i);
-            read.addAll(MetricDecisionEvidence.cited(fits.get(i).v(), fits.get(i).when(), p));
+            read.addAll(MetricDecisionEvidence.cited(fits.get(i).v(), fits.get(i).rule()));
             // a decision keeps the disputed count in its own field and leaves it out of its values; a close has no such
             // field, so a count its message or fields show is cited like any figure
-            if (MessageTemplate.placeholders(p.emitMessage()).contains(MetricCompiler.DISPUTED_COLUMN)
-                || p.emitFields() != null && p.emitFields().contains(MetricCompiler.DISPUTED_COLUMN))
+            if (showsDisputed(p))
                 read.add(MetricCompiler.DISPUTED_COLUMN);
         }
         read.removeAll(keys);
@@ -253,17 +267,22 @@ public class PeriodCapture {
         try (PublishedPoints points = PublishedPoints.open(c, tenant, first.metric().name(),
             first.metric().definitionVersion())) {
             if (points.generation() == null) throw notReady("metric " + first.metric().name() + " has no result yet");
+            Citation citation = MetricDecisionEvidence.citation(first.v());   // one for every point
             Map<String, Object> head = MetricDecisionEvidence.head(first.metric().name(), first.v().m().title(),
                 first.metric().definitionVersion(), points.generation().id(), text(points.asOf()),
                 text(points.computedAt()));
+            MetricDecisionEvidence.withCoverage(head, citation, read, points.coverageAsOf());
             while (points.hasNext()) {
                 if (subjects.size() == maxSubjects) throw tooMany(tiers);
                 Map<String, Object> point = points.next();
                 Map<String, Object> subject = new LinkedHashMap<>();
                 for (String k : keys) subject.put(k, point.get(k));
                 List<Map<String, Object>> values = new ArrayList<>();
-                for (Map<String, Object> v : MetricDecisionEvidence.values(first.v(), read, point)) {
+                for (Map<String, Object> v : MetricDecisionEvidence.values(first.v(), citation, read, point)) {
                     Map<String, Object> cited = new LinkedHashMap<>(v);
+                    // #2362: a decision's parts serve the app's « Pourquoi »; nothing reads them in a close, which
+                    // would store each formula's text twice on each of up to MAX_SUBJECTS subjects
+                    cited.remove(MetricDecisionEvidence.PARTS);
                     cited.put("metric", first.metric().name());
                     values.add(cited);
                 }
@@ -275,6 +294,17 @@ public class PeriodCapture {
             subjects.sort(Comparator.comparing(order::get));
             return new Captured(List.of(head), List.of(), subjects);
         }
+    }
+
+    /** Whether a message or a field of the Process, every band's and the default's for a table, shows the count. */
+    private static boolean showsDisputed(StoredProcess p) {
+        for (BandTable.Band b : p.table().worded()) if (shows(b.message(), b.fields())) return true;
+        return false;
+    }
+
+    private static boolean shows(String message, List<String> fields) {
+        return MessageTemplate.placeholders(message).contains(MetricCompiler.DISPUTED_COLUMN)
+            || fields != null && fields.contains(MetricCompiler.DISPUTED_COLUMN);
     }
 
     /** An instant as a decision's evidence writes it; null stays null. */

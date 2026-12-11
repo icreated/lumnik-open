@@ -9,7 +9,9 @@ import io.lumnik.extraction.spi.ask.MetricCitation;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.hub.metric.StoredCitation.AcrossEntry;
 import io.lumnik.hub.metric.StoredCitation.CitedColumn;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -67,7 +69,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "a", 2)).thenReturn(Optional.of(ACROSS_WORDS));
 
         assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a",
-            Set.of("abc_class_count", "consumption_value"), 2, false)))).singleElement().satisfies(c ->
+            Set.of("abc_class_count", "consumption_value"), 2, false)), Map.of())).singleElement().satisfies(c ->
             assertThat(c.measures()).containsExactly(new CitedMeasure("consumption_value", "EUR", "sum(q)"),
                 new CitedMeasure("abc_class_count", null, ABC + ": groups in this class")));
     }
@@ -77,7 +79,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "a", 2)).thenReturn(Optional.of(ACROSS_WORDS));
 
         assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a", Set.of("abc_class"), 2,
-            false)))).singleElement().satisfies(c -> assertThat(c.measures()).containsExactly(
+            false)), Map.of())).singleElement().satisfies(c -> assertThat(c.measures()).containsExactly(
             new CitedMeasure("abc_class", null, ABC + ": this group's class")));
     }
 
@@ -115,7 +117,7 @@ class MetricCitationsTest {
     void theMeasuresReadOfTheVersionObserved() {
         when(store.definition(1L, "a", 2)).thenReturn(Optional.of(WORDS));
 
-        assertThat(citations.of(1L, List.of(seen("a", 2, false)))).containsExactly(
+        assertThat(citations.of(1L, List.of(seen("a", 2, false)), Map.of())).containsExactly(
             new MetricCitation("a", "Open orders", 2, false, List.of(new CitedMeasure("total", "EUR", "sum(amount)"))));
     }
 
@@ -124,7 +126,7 @@ class MetricCitationsTest {
     void aViewReadForNoneOfItsMeasuresIsNotCited() {
         when(store.definition(1L, "a", 2)).thenReturn(Optional.of(WORDS));
 
-        assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a", Set.of("segment"), 2, false))))
+        assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a", Set.of("segment"), 2, false)), Map.of()))
             .isEmpty();
     }
 
@@ -132,7 +134,7 @@ class MetricCitationsTest {
     void anUnknownVersionCitesTheNewestAsDisputed() {
         when(store.latestDefinition(1L, "a")).thenReturn(Optional.of(new MetricStore.Definition(3, WORDS)));
 
-        assertThat(citations.of(1L, List.of(seen("a", null, true)))).singleElement().satisfies(c -> {
+        assertThat(citations.of(1L, List.of(seen("a", null, true)), Map.of())).singleElement().satisfies(c -> {
             assertThat(c.definitionVersion()).isEqualTo(3);
             assertThat(c.disputed()).isTrue();
         });
@@ -146,7 +148,7 @@ class MetricCitationsTest {
         when(store.held("a")).thenReturn(true);
         when(store.held("b")).thenReturn(true);
 
-        assertThat(citations.of(1L, List.of(seen("a", 2, false), seen("b", null, true)))).isEmpty();
+        assertThat(citations.of(1L, List.of(seen("a", 2, false), seen("b", null, true)), Map.of())).isEmpty();
     }
 
     /**
@@ -158,7 +160,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "gone", 2)).thenReturn(Optional.empty());
         when(store.latestDefinition(1L, "lost")).thenReturn(Optional.empty());
 
-        assertThat(citations.of(1L, List.of(seen("gone", 2, false), seen("lost", null, true)))).containsExactly(
+        assertThat(citations.of(1L, List.of(seen("gone", 2, false), seen("lost", null, true)), Map.of())).containsExactly(
             new MetricCitation("gone", "gone", 2, true, List.of()),
             new MetricCitation("lost", "lost", 0, true, List.of()));
     }
@@ -171,7 +173,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "fine", 1)).thenReturn(Optional.of(WORDS));
 
         assertThat(citations.of(1L, List.of(seen("broken", 2, false), seen("down", 4, false), seen("unknown", null, true),
-            seen("fine", 1, false)))).containsExactly(
+            seen("fine", 1, false)), Map.of())).containsExactly(
             new MetricCitation("broken", "broken", 2, true, List.of()),
             new MetricCitation("down", "down", 4, true, List.of()),
             new MetricCitation("unknown", "unknown", 0, true, List.of()),
@@ -184,7 +186,7 @@ class MetricCitationsTest {
      */
     @Test
     void aProbeThatCouldNotTellNamesTheMetricAsDisputed() {
-        assertThat(citations.of(1L, List.of(MetricObservation.unknown("connector.metric_failed")))).containsExactly(
+        assertThat(citations.of(1L, List.of(MetricObservation.unknown("connector.metric_failed")), Map.of())).containsExactly(
             new MetricCitation("failed", "failed", 0, true, List.of()));
     }
 
@@ -202,7 +204,7 @@ class MetricCitationsTest {
 
         assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_theirs", Set.of(), 2, true),
             MetricObservation.unknown("connector.metric_theirs"),
-            new MetricObservation("connector.metric_mine", Set.of(), 2, true)))).containsExactly(
+            new MetricObservation("connector.metric_mine", Set.of(), 2, true)), Map.of())).containsExactly(
             new MetricCitation("mine", "mine", 2, true, List.of()));
     }
 
@@ -217,7 +219,7 @@ class MetricCitationsTest {
 
         assertThat(citations.of(1L, List.of(seen("fine", 1, false),
             new MetricObservation("connector.metric_stale", Set.of("segment"), 2, false),
-            MetricObservation.unknown("connector.metric_failed")))).containsExactly(
+            MetricObservation.unknown("connector.metric_failed")), Map.of())).containsExactly(
             new MetricCitation("failed", "failed", 0, true, List.of()));
     }
 
@@ -233,7 +235,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "stale", 2)).thenReturn(Optional.of(WORDS));
 
         assertThat(citations.of(1L, List.of(seen("disputed", 1, true), seen("unknown", null, false),
-            seen("clean", 1, false), new MetricObservation("connector.metric_stale", Set.of("segment"), 2, false))))
+            seen("clean", 1, false), new MetricObservation("connector.metric_stale", Set.of("segment"), 2, false)), Map.of()))
             .containsExactly(new MetricCitation("disputed", "disputed", 1, true, List.of()),
                 new MetricCitation("unknown", "unknown", 0, true, List.of()));
     }
@@ -248,7 +250,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "stale", 2)).thenReturn(Optional.of(WORDS));
 
         assertThat(citations.of(1L, List.of(seen("unreadable", 1, false),
-            new MetricObservation("connector.metric_stale", Set.of("segment"), 2, false)))).containsExactly(
+            new MetricObservation("connector.metric_stale", Set.of("segment"), 2, false)), Map.of())).containsExactly(
             new MetricCitation("unreadable", "unreadable", 1, true, List.of()));
     }
 
@@ -259,7 +261,7 @@ class MetricCitationsTest {
         when(store.definition(1L, "theirs", 2)).thenReturn(Optional.empty());
         when(store.held("theirs")).thenReturn(true);
 
-        assertThat(citations.of(1L, List.of(seen("fine", 1, false), seen("theirs", 2, false)))).isEmpty();
+        assertThat(citations.of(1L, List.of(seen("fine", 1, false), seen("theirs", 2, false)), Map.of())).isEmpty();
     }
 
     @Test
@@ -276,7 +278,8 @@ class MetricCitationsTest {
             + "\"expression\":\"count(rows)\",\"definition\":\"count(rows), by s\"}]}")).satisfies(g -> {
                 assertThat(g.grouped()).isTrue();
                 assertThat(g.measures()).containsExactly(
-                    new StoredCitation.Measure("n", null, "count(rows)", "count(rows), by s"));
+                    new StoredCitation.Measure("n", null, "count(rows)", "count(rows), by s", List.of(), List.of(),
+                        null));
             });
         assertThat(StoredCitation.parse("a", WORDS).measures()).as("before the expression, the definition stands for it")
             .extracting(StoredCitation.Measure::expression).containsExactly("sum(amount)", "count(rows)");
@@ -294,7 +297,49 @@ class MetricCitationsTest {
             + "{\"column\":\"demande_mean\",\"unit\":\"u\",\"role\":\"statistic\",\"meaning\":\"the mean\"}]}]}"));
 
         assertThat(citations.of(1L, List.of(new MetricObservation("connector.metric_a", Set.of("demande_mean"), 2,
-            false)))).singleElement().satisfies(c -> assertThat(c.measures()).containsExactly(
+            false)), Map.of())).singleElement().satisfies(c -> assertThat(c.measures()).containsExactly(
                 new CitedMeasure("demande_mean", "u", "series of q: the mean")));
+    }
+
+    private static final String PERIODIC_WORDS = "{\"title\":\"T\",\"measures\":["
+        + "{\"column\":\"total\",\"unit\":\"EUR\",\"definition\":\"sum(amount)\"}],"
+        + "\"periods\":[{\"entry\":\"tri\",\"definition\":\"quarter to date\",\"columns\":["
+        + "{\"column\":\"tri_current\",\"unit\":\"EUR\",\"role\":\"current\",\"of\":\"total\"}]}]}";
+
+    private static final String WINDOWS = "{\"tri\":{\"current_start\":\"2026-10-01\",\"current_end\":\"2026-11-25\","
+        + "\"previous_start\":\"2026-07-01\",\"previous_end\":\"2026-08-25\",\"days\":55,"
+        + "\"coverage_as_of\":\"2026-11-25T10:00:00Z\"}}";
+
+    private static Availability at(String windows) {
+        return Availability.current(null, null, Instant.parse("2026-11-25T10:00:00Z"), windows);
+    }
+
+    /** #2319: a windows text that does not read is no window; it never disputes a figure nor drops its rule. */
+    @Test
+    void aWindowsTextThatDoesNotReadCitesTheRuleAlone() {
+        when(store.definition(1L, "a", 2)).thenReturn(Optional.of(PERIODIC_WORDS));
+        MetricObservation o = new MetricObservation("connector.metric_a", Set.of("total", "tri_current"), 2, false);
+
+        assertThat(citations.of(1L, List.of(o), Map.of(o.view(), at("{not json")))).singleElement().satisfies(c -> {
+            assertThat(c.disputed()).isFalse();
+            assertThat(c.measures()).containsExactly(new CitedMeasure("total", "EUR", "sum(amount)"),
+                new CitedMeasure("tri_current", "EUR", "quarter to date"));
+        });
+    }
+
+    /** #2319: a window with no rule to follow is still said, as its words alone. */
+    @Test
+    void aWindowIsSaidEvenWhenItsColumnHasNoRule() {
+        String json = "{\"title\":\"T\",\"measures\":[],\"periods\":[{\"entry\":\"tri\",\"columns\":["
+            + "{\"column\":\"tri_current\",\"unit\":\"EUR\"}]}],\"overTime\":[{\"entry\":\"w\",\"of\":\"x\","
+            + "\"columns\":[{\"column\":\"w_mean\",\"unit\":null}]}]}";
+        when(store.definition(1L, "a", 2)).thenReturn(Optional.of(json));
+        MetricObservation o = new MetricObservation("connector.metric_a", Set.of("tri_current", "w_mean"), 2, false);
+
+        assertThat(citations.of(1L, List.of(o), Map.of(o.view(), at(WINDOWS)))).singleElement().satisfies(c ->
+            assertThat(c.measures()).containsExactly(
+                new CitedMeasure("w_mean", null, "coverage 2026-11-25T10:00:00Z"),
+                new CitedMeasure("tri_current", "EUR", "current [2026-10-01, 2026-11-25), previous [2026-07-01, "
+                    + "2026-08-25), 55 complete days, coverage 2026-11-25T10:00:00Z")));
     }
 }

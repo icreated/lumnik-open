@@ -8,7 +8,10 @@ import java.util.List;
 /**
  * The spec's rules (#2274), with no I/O: a chronological replay of what lumnik saw. Each {@code Completed} run, in the
  * order {@code (started_at, id)}, first judges every deadline it started after, oldest first, then its own coverage
- * re-arms a missed streak.
+ * re-arms a missed streak. A {@code Partial} run that read its source to the end brings its file the same way, but
+ * proves only what came (#2374): it credits the deadlines its files deliver, and stops at the first they do not while
+ * none is missed — a run unsure of what it read never opens a miss. Inside an open streak such a deadline opens
+ * nothing, so it judges it as a Completed run would, and its file may end the streak. Any other run judges nothing.
  *
  * <ul>
  *   <li>Judging looks back: a deadline {@code D} is delivered by any coverage of the runs at or before the proof run
@@ -29,21 +32,22 @@ final class DeliveryReplay {
     record Result(Observation after, List<Opened> opened) {}
 
     /**
-     * @param earlier   {@code Completed} runs at or before {@code o.replayedTo()} whose coverage may still deliver a
-     *                  deadline not judged yet
+     * @param earlier   runs that attest ({@link RunFact#attests}) at or before {@code o.replayedTo()} whose coverage
+     *                  may still deliver a deadline not judged yet
      * @param toReplay  the runs after {@code o.replayedTo()}, any status, in any order
      */
     static Result replay(Expects e, Observation o, List<RunFact> earlier, List<RunFact> toReplay) {
         if (o.state() == DeliveryState.SUSPENDED) return new Result(o, List.of());
         List<Instant> known = new ArrayList<>();
-        for (RunFact r : earlier) if (r.completed() && r.coverage() != null) known.add(r.coverage());
+        for (RunFact r : earlier) if (r.attests()) known.add(r.coverage());
         List<Opened> opened = new ArrayList<>();
         Observation now = o;
         for (RunFact r : toReplay.stream().sorted(Comparator.comparing(RunFact::ref)).toList()) {
             if (r.endedAt() == null) break;
             now = now.replayed(r.ref());
-            if (!r.completed()) continue;
-            if (r.coverage() != null) known.add(r.coverage());
+            if (!r.completed() && !r.attests()) continue;
+            if (r.attests()) known.add(r.coverage());
+            boolean judgedAll = true;
             for (Instant d = e.firstDeadlineAfter(now.lastJudged()); d.isBefore(r.ref().startedAt());
                  d = e.firstDeadlineAfter(d)) {
                 Instant floor = latest(e.previousDeadline(d), now.consumedAt());
@@ -51,12 +55,18 @@ final class DeliveryReplay {
                 if (delivered != null) {
                     now = now.healthy(delivered);
                 } else if (now.state() != DeliveryState.MISSED) {
+                    if (!r.completed()) {
+                        judgedAll = false;   // positive proof only: a Partial run never opens a miss
+                        break;
+                    }
                     opened.add(new Opened(d, floor, r));
                     now = now.missedSince(d, floor);
                 }
                 now = now.judged(d);
             }
-            if (now.state() == DeliveryState.MISSED && r.coverage() != null && r.coverage().isAfter(now.streakFloor())) {
+            // a streak ends only once its deadlines before the run are judged: never one a later run would open again
+            if (judgedAll && now.state() == DeliveryState.MISSED && r.attests()
+                && r.coverage().isAfter(now.streakFloor())) {
                 now = now.healthy(r.coverage());
             }
         }

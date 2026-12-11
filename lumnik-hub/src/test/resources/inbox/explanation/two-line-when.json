@@ -1,0 +1,43 @@
+{
+  "id": 3,
+  "message": "CLT-1042 : CA 2480 EUR, marge 34 %",
+  "evidence": {
+    "scope": "supply",
+    "metric": {
+      "by": [
+        "code"
+      ],
+      "name": "watch2212",
+      "as_of": null,
+      "title": "CA par client",
+      "generation": 2,
+      "computed_at": "2026-12-09T08:57:35.120965Z",
+      "definition_version": 2
+    },
+    "values": [
+      {
+        "unit": "EUR",
+        "value": 2480,
+        "column": "ca",
+        "definition": "sum(montant_ht), by code"
+      },
+      {
+        "unit": "%",
+        "value": 34.0000000000000000,
+        "column": "taux_marge",
+        "definition": "avg((montant_ht - cout_achat_ht) / montant_ht * 100), by code"
+      }
+    ],
+    "subject": {
+      "code": "CLT-1042"
+    },
+    "disputed": 0,
+    "condition": [
+      "ca>=1000",
+      "taux_marge>=30"
+    ],
+    "entered_since": {
+      "last_outside_generation": 1
+    }
+  }
+}

@@ -101,18 +101,22 @@ public class MetricSchemaBuilder {
     }
 
     /**
-     * A measure's words on a card: its expression, then its unit — what {@link TotalForRowsGuard} reads, on a metric's
-     * entry and on an Entity's column joined from it (#2288).
+     * A measure's words on a card: its expression, then its unit, then {@code ; <name> = <rule>} for each duration it
+     * reads (#2330), as {@code citation} states it — what {@link TotalForRowsGuard} reads, on a metric's entry and on
+     * an Entity's column joined from it (#2288).
      */
-    static String words(StoredCitation.Measure measure) {
-        return Text.present(measure.unit()) ? measure.expression() + " (" + measure.unit() + ")" : measure.expression();
+    static String words(StoredCitation citation, StoredCitation.Measure measure) {
+        String words = Text.present(measure.unit()) ? measure.expression() + " (" + measure.unit() + ")"
+            : measure.expression();
+        return words + citation.durationClauses(measure.durations());
     }
 
     /**
      * One entry. {@code viewTypes} is the compiled view's columns in order (dimensions, grain, measures,
      * {@code _disputed}); the measures are those the citation names, listed first, then every across column (#2161)
-     * in citation order, kept apart from the measures (#2187), then every over_time column (#2248), listed with them:
-     * a value per group of the metric's own, read as it is; every other column a dimension.
+     * in citation order, kept apart from the measures (#2187), then every over_time column (#2248) and every periods
+     * column (#2304), listed with them: a value per group of the metric's own, read as it is; every other column a
+     * dimension. An entry's formula is also {@link SchemaCard.Table#composed}: never added nor averaged over rows.
      */
     static SchemaCard.Table entry(String name, String title, Map<String, String> viewTypes, String citationJson,
                                   EntityManifest entity) {
@@ -120,9 +124,10 @@ public class MetricSchemaBuilder {
         StoredCitation.Grain grain = citation.grain();
         Set<String> measureNames = new LinkedHashSet<>();
         for (StoredCitation.Measure measure : citation.measures()) measureNames.add(measure.column());
-        // An across or over_time column is listed after the measures: none is a dimension.
+        // An across, over_time or periods column is listed after the measures: none is a dimension.
         Set<String> acrossNames = new LinkedHashSet<>(citation.acrossColumns());
         acrossNames.addAll(citation.overTimeColumns());
+        acrossNames.addAll(citation.periodsColumns());
 
         List<SchemaCard.Column> dimensions = new ArrayList<>();
         viewTypes.forEach((column, type) -> {
@@ -140,12 +145,15 @@ public class MetricSchemaBuilder {
         List<SchemaCard.Column> columns = new ArrayList<>(dimensions);
         for (StoredCitation.Measure measure : citation.measures()) {
             String column = measure.column();
-            columns.add(new SchemaCard.Column(column, viewTypes.getOrDefault(column, "numeric"), column, words(measure),
-                null, List.of()));
+            columns.add(new SchemaCard.Column(column, viewTypes.getOrDefault(column, "numeric"), column,
+                words(citation, measure), null, List.of()));
         }
         List<SchemaCard.Distribution> distributions = new ArrayList<>();
         for (StoredCitation.AcrossEntry across : citation.across()) acrossColumns(across, viewTypes, columns, distributions);
         for (StoredCitation.OverTimeEntry series : citation.overTime()) overTimeColumns(series, viewTypes, columns);
+        List<SchemaCard.Composed> composed = new ArrayList<>();
+        for (StoredCitation.PeriodsEntry entry : citation.periods())
+            periodsColumns(name, entry, viewTypes, columns, composed);
         StringBuilder text = new StringBuilder();
         if (Text.present(citation.description())) text.append(citation.description());
         text.append(" — declared metric, already aggregated, one row");
@@ -153,7 +161,31 @@ public class MetricSchemaBuilder {
             text.append(" per ").append(String.join(", ", dimensions.stream().map(SchemaCard.Column::name).toList()));
         return new SchemaCard.Table(cardTableName(name), Text.present(title) ? title : name, columns,
             text.toString().strip(), List.of(), Boolean.FALSE.equals(citation.grouped()), List.copyOf(measureNames),
-            distributions, List.copyOf(acrossNames));
+            distributions, List.copyOf(acrossNames), List.of(), composed);
+    }
+
+    /**
+     * One periods entry's columns (#2304), appended to {@code columns}, as over_time's are: the first reads the entry's
+     * rule then its meaning, the others their meaning, a unit last. A formula reads its own definition, said computed
+     * for each group and never added nor averaged over groups ({@link AskSentences#GROUP_FORMULA}); it is
+     * {@code composed} from this metric ({@link JoinedSumGuard} refuses a sum of it). The rule, never a bound: the
+     * bounds are each row's.
+     */
+    private static void periodsColumns(String metric, StoredCitation.PeriodsEntry entry, Map<String, String> viewTypes,
+                                       List<SchemaCard.Column> columns, List<SchemaCard.Composed> composed) {
+        for (int i = 0; i < entry.columns().size(); i++) {
+            StoredCitation.PeriodsColumn c = entry.columns().get(i);
+            StoredCitation.PeriodsFormula formula = entry.formula(c.column());
+            String words = formula != null ? formula.definition()
+                : StoredCitation.CitedColumn.words(i == 0 ? entry.definition() : null, c.meaning());
+            if (words != null && Text.present(c.unit())) words += " (" + c.unit() + ")";
+            if (formula != null) {
+                composed.add(new SchemaCard.Composed(c.column(), words, List.of(metric), null));
+                words += AskSentences.GROUP_FORMULA;
+            }
+            columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(), "numeric"), c.column(),
+                words, null, List.of()));
+        }
     }
 
     /**

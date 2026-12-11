@@ -125,6 +125,23 @@ class ProcessConsumerIT {
         assertThat(countDecisions("decision.gold-e2e")).isEqualTo(1L);
     }
 
+    /** #2294: a decision is born with the scope that makes it visible, its Process's. */
+    @Test
+    void aProcessDecisionIsBornInItsScope() {
+        insertRowChanged("connector.t_proc_e2e", "hash-gold");
+
+        await().atMost(20, SECONDS).untilAsserted(() ->
+            assertThat(countDecisions("decision.gold-e2e")).isEqualTo(1L));
+        try (Connection c = adminDs.getConnection(); PreparedStatement ps = c.prepareStatement(
+                 "SELECT visible_scopes::text FROM core.event_outbox WHERE tenant_id = 4300 AND event_type = ?")) {
+            ps.setString(1, "decision.gold-e2e");
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertThat(rs.getString(1)).isEqualTo("{e2e}");
+            }
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
     @Test
     void disabledProcessEmitsNothing() {
         exec("UPDATE core.process_manifest SET enabled = FALSE WHERE tenant_id = 4300");

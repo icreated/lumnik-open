@@ -38,8 +38,11 @@ public final class ArtifactName {
   /** The result's id, accepted only on an Export of a metric (#2242), and required there: one name per result. */
   public static final String GENERATION = "generation";
 
-  /** What an Export's artifact name may say: a plain Export, one on a Workflow entry, one of a metric's result. */
-  public enum Kind { PLAIN, ENTRY, METRIC }
+  /**
+   * What an Export's artifact name may say: a plain Export, one on a Workflow entry, one of a metric's result, one of
+   * a scope's open decisions (#2294), which takes the plain tokens only.
+   */
+  public enum Kind { PLAIN, ENTRY, METRIC, DECISIONS }
 
   /** {@code ${doc_key}} as a template or a filter value writes it. */
   public static final String DOC_KEY_TOKEN = "${" + DOC_KEY + "}";
@@ -75,7 +78,7 @@ public final class ArtifactName {
   public static Optional<String> problem(String template, Kind kind) {
     boolean entry = kind == Kind.ENTRY;
     String supported = switch (kind) {
-      case PLAIN -> SUPPORTED;
+      case PLAIN, DECISIONS -> SUPPORTED;
       case ENTRY -> SUPPORTED_ON_ENTRY;
       case METRIC -> SUPPORTED + " and ${" + GENERATION + "}";
     };
@@ -113,6 +116,15 @@ public final class ArtifactName {
   public static Optional<String> generationMissing(List<String> templates) {
     if (String.join("", templates).contains("${" + GENERATION + "}")) return Optional.empty();
     return Optional.of("an Export of a metric must carry ${" + GENERATION + "} in its artifact name — one name per result");
+  }
+
+  /**
+   * Why the templated fields of an Export of decisions do not name one file per run (#2294); empty when they carry
+   * {@code ${timestamp}}, the run's artifact time, which a retry keeps.
+   */
+  public static Optional<String> timestampMissing(List<String> templates) {
+    if (String.join("", templates).contains("${" + TIMESTAMP + "}")) return Optional.empty();
+    return Optional.of("an Export of decisions must carry ${" + TIMESTAMP + "} in its artifact name — one name per run");
   }
 
   /**

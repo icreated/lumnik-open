@@ -147,6 +147,32 @@ class SchemaCardStoreIT {
         assertThat(store.load(tenant, "before-joins").orElseThrow().tables().getFirst().joined()).isEmpty();
     }
 
+    /**
+     * #2300: an Entity's formulas are stored with the metrics each is composed from, only when it has some; a card
+     * stored before them reads with none.
+     */
+    @Test
+    void theFormulasAreStoredWithTheirMetrics() {
+        long tenant = 4248L;
+        List<SchemaCard.Column> columns = List.of(new SchemaCard.Column("commercial", "text", "commercial"),
+            new SchemaCard.Column("taux_encaisse", "numeric", "taux_encaisse"));
+        SchemaCard.Composed composed = new SchemaCard.Composed("taux_encaisse",
+            "formula(encaisse / ca) (%); encaisse ← ef_encaisse: sum(montant), by commercial",
+            List.of("ef_encaisse", "ef_ventes"), "encaisse / ca");
+        store.save(tenant, "legacy-erp", new SchemaCard("formulas", List.of(
+            new SchemaCard.Table("connector.v_efcommercial", "EfCommercial", columns, null, List.of(), false, List.of(),
+                List.of(), List.of(), List.of(), List.of(composed)),
+            new SchemaCard.Table("connector.v_plain", "Plain", columns))));
+
+        assertThat(store.load(tenant, "formulas").orElseThrow().tables()).extracting(SchemaCard.Table::composed)
+            .containsExactly(List.of(composed), List.of());
+        assertThat(rawTables(tenant, "formulas").get(1)).doesNotContain("composed");
+
+        insertRawCard(tenant, "before-formulas", "{\"scope\":\"before-formulas\",\"tables\":[{\"name\":\"connector.v_x\","
+            + "\"label\":\"X\",\"columns\":[{\"name\":\"code\",\"pgType\":\"text\",\"label\":\"code\"}]}]}");
+        assertThat(store.load(tenant, "before-formulas").orElseThrow().tables().getFirst().composed()).isEmpty();
+    }
+
     /** The stored tables as PostgreSQL prints each jsonb object. */
     private List<String> rawTables(long tenant, String scope) {
         return Jdbc.query(adminDs, "SchemaCardStoreIT.rawTables", "SELECT t::text FROM connector.schema_card, "

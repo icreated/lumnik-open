@@ -32,6 +32,9 @@ class CanonicalColumnsConsumersInventoryTest {
   private static final Set<String> RECORDS_THE_RESULT = Set.of(
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java");
 
+  /** #2330: what refuses a duration named like any column of the view, a formula's or a joined metric's included. */
+  private static final Set<String> NAMES_THE_VIEW = Set.of("metric/MetricValidator.java");
+
   private static final Path ROOT =
       Path.of(System.getProperty("basedir", ".")).toAbsolutePath().resolve("src/main/java/io/lumnik/hub");
 
@@ -54,6 +57,7 @@ class CanonicalColumnsConsumersInventoryTest {
     }
     Set<String> reviewed = new TreeSet<>(SHOWS_METRIC_VALUES);
     reviewed.addAll(RECORDS_THE_RESULT);
+    reviewed.addAll(NAMES_THE_VIEW);
     assertThat(found).isSubsetOf(reviewed);
   }
 

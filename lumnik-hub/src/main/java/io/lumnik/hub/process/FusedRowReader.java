@@ -24,6 +24,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.IntFunction;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -89,12 +92,18 @@ class FusedRowReader {
      * The value is bound as text and cast to the column's type, so the column itself stays uncast.
      */
     static String readSql(FusedView v) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM ").append(quoteTable(v.view())).append(" WHERE ");
-        for (int i = 0; i < v.matchColumns().size(); i++) {
-            if (i > 0) sql.append(" AND ");
-            sql.append(quoteIdent(v.matchColumns().get(i))).append(" = ?::").append(v.matchTypes().get(i));
-        }
-        return sql.toString();
+        return "SELECT * FROM " + quoteTable(v.view()) + " WHERE " + keyPredicate(v, "", i -> "?::" + v.matchTypes().get(i));
+    }
+
+    /**
+     * The view's match columns bound to a value each: {@code qualifier.column = <rhs(i)>}, all of them. The one way a read
+     * puts keys into the view, whether a single key ({@link #readSql}) or a page's ({@link #pageSql}): a plain column
+     * compared, which PostgreSQL pushes below the view's {@code GROUP BY} into each source.
+     */
+    private static String keyPredicate(FusedView v, String qualifier, IntFunction<String> rhs) {
+        return IntStream.range(0, v.matchColumns().size())
+            .mapToObj(i -> qualifier + quoteIdent(v.matchColumns().get(i)) + " = " + rhs.apply(i))
+            .collect(Collectors.joining(" AND "));
     }
 
     /**
@@ -143,30 +152,17 @@ class FusedRowReader {
      * a row Process's baseline (#2287). Each row's match values are the view's columns as text, in UTC, as
      * {@link #key} derives them, so a subject the baseline writes is the one an event evaluates.
      */
-    List<Fused> page(FusedView v, FusedKey after, int size, long tenantId) {
-        StringBuilder sql = new StringBuilder("SELECT *");
-        for (int i = 0; i < v.matchColumns().size(); i++)
-            sql.append(", ").append(quoteIdent(v.matchColumns().get(i))).append("::text AS ").append(quoteIdent(PAGE_KEY + i));
-        sql.append(" FROM ").append(quoteTable(v.view()));
-        if (after != null) {
-            sql.append(" WHERE (").append(String.join(", ", v.matchColumns().stream().map(SqlIdentifiers::quoteIdent).toList()))
-                .append(") > (");
-            for (int i = 0; i < v.matchColumns().size(); i++) sql.append(i == 0 ? "" : ", ").append("?::").append(v.matchTypes().get(i));
-            sql.append(")");
-        }
-        sql.append(" ORDER BY ").append(String.join(", ", v.matchColumns().stream().map(SqlIdentifiers::quoteIdent).toList()))
-            .append(" LIMIT ?");
+    List<Fused> page(FusedView v, EntityViewCompiler.KeysPage keys, FusedKey after, int size, long tenantId) {
+        String sql = pageSql(v, keys, after != null);
         return QuarkusTransaction.requiringNew().call(() -> {
             List<Fused> out = new ArrayList<>();
             try (Connection c = readonlyDs.getConnection()) {
                 TenantRlsScope.applyTo(c, tenantId);
                 TemporalText.utcSession(c);
-                try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
                     // never a server-named statement, as readAll (#966): a baseline reads the same SQL page after page
                     ps.unwrap(PGStatement.class).setPrepareThreshold(0);
-                    int next = 1;
-                    if (after != null) for (String value : after.values()) ps.setString(next++, value);
-                    ps.setInt(next, size);
+                    keys.bind(ps, tenantId, after == null ? null : after.values(), size);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             Map<String, Object> row = SourceRows.toMap(rs);
@@ -181,6 +177,29 @@ class FusedRowReader {
             }
             return out;
         });
+    }
+
+    /**
+     * The page's SQL (#2323), bound by {@code keys.bind}: its keys first, from the sources alone
+     * ({@link EntityViewCompiler#keysPage}); then the view read for those keys only. The keys are bound into the view
+     * as {@code column = ANY(keys)}, which PostgreSQL pushes below the view's {@code GROUP BY} into each source's
+     * index, the way a single-key read is ({@link #readSql}) — never as a join above the view, which would read the
+     * whole view and join it to the page. A tuple key is held exact by the semi-join on the page. One statement, so the
+     * keys and the rows are one snapshot: every key has its row.
+     */
+    static String pageSql(FusedView v, EntityViewCompiler.KeysPage keys, boolean after) {
+        List<String> cols = v.matchColumns().stream().map(SqlIdentifiers::quoteIdent).toList();
+        StringBuilder sql = new StringBuilder("WITH page AS MATERIALIZED (").append(keys.sql(after)).append("),\narr AS MATERIALIZED (SELECT ");
+        for (int i = 0; i < cols.size(); i++) sql.append(i == 0 ? "" : ", ").append("array_agg(").append(cols.get(i)).append(") AS a").append(i);
+        sql.append(" FROM page)\nSELECT v.*");
+        for (int i = 0; i < cols.size(); i++)
+            sql.append(", v.").append(cols.get(i)).append("::text AS ").append(quoteIdent(PAGE_KEY + i));
+        sql.append("\nFROM ").append(quoteTable(v.view())).append(" v WHERE ")
+            .append(keyPredicate(v, "v.", i -> "ANY((SELECT a" + i + " FROM arr)::" + v.matchTypes().get(i) + "[])"))
+            .append(" AND (").append(cols.stream().map(c -> "v." + c).collect(Collectors.joining(", "))).append(") IN (SELECT ")
+            .append(String.join(", ", cols)).append(" FROM page)\nORDER BY ")
+            .append(cols.stream().map(c -> "v." + c).collect(Collectors.joining(", ")));
+        return sql.toString();
     }
 
     /** The alias of a page's i-th match value, as text: a name no Entity column takes (a leading underscore). */

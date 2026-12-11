@@ -50,10 +50,11 @@ public interface ConnectorType {
   }
 
   /**
-   * The instant up to which a run that completed observed its source (#2248): what a metric's {@code over_time}
-   * series counts as observed, from {@code scope}, the run's own. Empty when the run saw nothing new. The engine never
-   * stores one after {@code runStart}. By default the start itself: a source the run queries answers with what it
-   * held when it was asked, whatever it returned. csv-file answers with its files ({@code FilesRead}).
+   * The instant up to which a run that read its source to the end observed it (#2248), Completed or Partial (#2351):
+   * what a metric's {@code over_time} series counts as observed, from {@code scope}, the run's own. Empty when the run
+   * saw nothing new. The engine never stores one after {@code runStart}. By default the start itself: a source the run
+   * queries answers with what it held when it was asked, whatever it returned. csv-file answers with its files
+   * ({@code FilesRead}).
    */
   default Optional<Instant> sourceCoverage(RunScope scope, Instant runStart) {
     return Optional.of(runStart);

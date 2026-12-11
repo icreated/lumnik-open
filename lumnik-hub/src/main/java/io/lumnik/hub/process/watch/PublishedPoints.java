@@ -14,10 +14,14 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.SequencedMap;
 
 /**
  * The available generation of one tenant's metric (current, at the manifest's version, spec §3) and its points, read
@@ -40,7 +44,7 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
 
     private static final String SQL = "SELECT g.id, g.request_seq, p.group_key::text, p.measures::text, p.disputed, "
-        + "g.as_of, g.computed_at "
+        + "g.as_of, g.computed_at, g.coverage_as_of "
         + "FROM core.metric_generation g "
         + "LEFT JOIN core.metric_point p ON p.generation_id = g.id AND p.tenant_id = g.tenant_id "
         + "WHERE g.tenant_id = ? AND g.metric = ? AND g.current AND g.definition_version = ?";
@@ -50,6 +54,8 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
     private final Generation generation;
     private final Instant asOf;
     private final Instant computedAt;
+    private final Instant coverageAsOf;
+    private final String firstMeasures;   // the first point's, as this statement read it: null when there is none
     private boolean onPoint;   // the cursor stands on a point not read yet
     private boolean streaming;   // the points are being read: the driver fetches FETCH rows at a time
 
@@ -60,7 +66,9 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         generation = row ? new Generation(rs.getLong(1), rs.getLong(2)) : null;
         asOf = row ? Jdbc.instant(rs, 6) : null;
         computedAt = row ? Jdbc.instant(rs, 7) : null;
+        coverageAsOf = row ? Jdbc.instant(rs, 8) : null;
         onPoint = row && rs.getString(3) != null;   // a generation with no point is one row, its point null
+        firstMeasures = onPoint ? rs.getString(4) : null;
     }
 
     public static PublishedPoints open(Connection c, long tenant, String metric, int version) {
@@ -84,7 +92,10 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         return generation;
     }
 
-    /** When the data the generation was computed from had last landed; null when none had, or no generation is available. */
+    /**
+     * How recent the data the generation was computed from is: what its oldest source attests (#2343); null when a
+     * source attests nothing, or no generation is available.
+     */
     public Instant asOf() {
         return asOf;
     }
@@ -92,6 +103,38 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
     /** When the generation was computed; null when no generation is available. */
     public Instant computedAt() {
         return computedAt;
+    }
+
+    /**
+     * The coverage the generation was cut at (#2330): the instant its open lines were counted to; null when the
+     * sources have none, or no generation is available.
+     */
+    public Instant coverageAsOf() {
+        return coverageAsOf;
+    }
+
+    /**
+     * Each of {@code entries} (periods entries, #2304), in order, to its anchor in the generation — its
+     * {@code <entry>_current_start}, the current window's first day — or null when unknown: no point, or no coverage.
+     * Every point of a generation is cut at one coverage, so the first point says it for all, and it was read by this
+     * statement, in the snapshot of the points the watch evaluates. Read by another statement, a publish deleting the
+     * generation in between would leave the anchors unknown while its points are compared: a new period compared as
+     * the old one (under {@code rearm}, a subject that entered decides again at the next generation), a coverage reset
+     * compared instead of baselined (a decision on a period that went back).
+     */
+    public SequencedMap<String, LocalDate> anchors(List<String> entries) {
+        SequencedMap<String, LocalDate> anchors = new LinkedHashMap<>();
+        JsonNode measures;
+        try {
+            measures = firstMeasures == null || entries.isEmpty() ? null : JSON.readTree(firstMeasures);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("a published point is not JSON", e);   // the build writes jsonb
+        }
+        for (String entry : entries) {
+            JsonNode start = measures == null ? null : measures.get(entry + "_current_start");
+            anchors.put(entry, start == null || start.isNull() ? null : LocalDate.parse(start.asText()));
+        }
+        return anchors;
     }
 
     @Override

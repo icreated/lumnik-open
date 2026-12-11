@@ -88,11 +88,15 @@ public class RlsEnforcedPgResource implements QuarkusTestResourceLifecycleManage
 
   /** One statement as the database superuser, from a test running on this harness (re-grant, signal a backend…). */
   public static void asSuperuser(String sql) throws SQLException {
-    String url = ConfigProvider.getConfig().getValue("quarkus.datasource.\"admin\".jdbc.url", String.class);
-    try (Connection c = DriverManager.getConnection(url, SUPERUSER, SUPERUSER_PASSWORD);
-         Statement st = c.createStatement()) {
+    try (Connection c = superuser(); Statement st = c.createStatement()) {
       st.execute(sql);
     }
+  }
+
+  /** A connection as the database superuser, for a test that must hold a catalog write open; the caller closes it. */
+  public static Connection superuser() throws SQLException {
+    String url = ConfigProvider.getConfig().getValue("quarkus.datasource.\"admin\".jdbc.url", String.class);
+    return DriverManager.getConnection(url, SUPERUSER, SUPERUSER_PASSWORD);
   }
 
   @Override

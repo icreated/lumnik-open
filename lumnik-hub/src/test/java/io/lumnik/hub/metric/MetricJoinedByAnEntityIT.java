@@ -6,10 +6,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.ask.SchemaCardStore;
+import io.lumnik.hub.entity.EntityFormulaCitation;
+import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
@@ -20,7 +26,10 @@ import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +52,11 @@ class MetricJoinedByAnEntityIT {
     @Inject MetricViewCompiler metrics;
     @Inject MetricRefreshStore refreshes;
     @Inject MetricMaterializer materializer;
+    @Inject EntityRegistry registry;
+    @Inject SchemaCardStore cards;
+
+    /** #2300's commercial and its metrics, when a test seeds them ({@link #commercialWithNet}). */
+    private EntityFormulaFixture formulas;
 
     private static final String INVOICES = """
         kind: Entity
@@ -109,6 +123,8 @@ class MetricJoinedByAnEntityIT {
 
     @AfterEach
     void clean() {
+        if (formulas != null) formulas.drop();
+        execSql(adminDs, "DELETE FROM connector.connector WHERE name = 'mjbe_w'");   // cascades to its runs
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_mjbecommande, connector.v_mjbelecture");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name IN ('mjbecommande', 'mjbelecture')");
         MetricBuilds.drop(adminDs, METRIC);
@@ -308,6 +324,96 @@ class MetricJoinedByAnEntityIT {
         assertThat(echuOf("v_mjbecommande", "commande", "O-1")).isEqualByComparingTo("100");
     }
 
+    /**
+     * #2300: a re-apply that leaves a formula of a joining Entity over two units is refused naming the Entity, as a broken
+     * join is: the Entity's apply checked its units against the metric as it was. The metric keeps its definition.
+     */
+    @Test
+    void aReapplyThatBreaksAFormulasUnitIsRefused() throws Exception {
+        commercialWithNet();
+        String yaml = salesYaml();
+        int version = salesVersion();
+        String kiloEuros = EntityFormulaFixture.SALES_METRIC.replace("least(montant_ht, 0)\", unit: EUR",
+            "least(montant_ht, 0)\", unit: kEUR");
+        assertThat(kiloEuros).as("avoirs alone in kEUR").contains("unit: kEUR").contains("unit: EUR");
+
+        applySales(kiloEuros).statusCode(409)
+            .body("error", Matchers.equalTo("metric 'ef_ventes' is joined by entity EfCommercial: formulas.net.formula: "
+                + "'-' needs one unit on every side, not ca (EUR) and avoirs (kEUR) — change the entity's formula or the "
+                + "metric's unit first"));
+        assertThat(salesYaml()).as("the stored definition is unchanged").isEqualTo(yaml);
+        assertThat(salesVersion()).isEqualTo(version);
+    }
+
+    /** #2300: a re-apply that keeps the units a formula reads is a new definition version, as one under a bare join. */
+    @Test
+    void aReapplyThatKeepsAFormulasUnitsIsApplied() throws Exception {
+        commercialWithNet();
+        int version = salesVersion();
+        String filtered = EntityFormulaFixture.SALES_METRIC.replace("  by: [commercial]\n",
+            "  where: [montant_ht<=1000000]\n  by: [commercial]\n");
+        assertThat(filtered).contains("where:");
+
+        applySales(filtered).statusCode(200);
+        assertThat(salesVersion()).isEqualTo(version + 1);
+    }
+
+    /** #2300: a joiner whose formulas read only the other metric is not asked for its units: the re-apply passes. */
+    @Test
+    void aReapplyIsNotHeldByAFormulaThatReadsOnlyTheOtherMetric() throws Exception {
+        formulas = new EntityFormulaFixture(adminDs, entities, registry, metrics, cards);
+        formulas.drop();
+        formulas.seed(List.of(T));
+        formulas.apply(EntityFormulaFixture.commercial("  double_encaisse: { formula: \"encaisse * 2\", unit: EUR }\n"));
+        int version = salesVersion();
+        String kiloEuros = EntityFormulaFixture.SALES_METRIC.replace("least(montant_ht, 0)\", unit: EUR",
+            "least(montant_ht, 0)\", unit: kEUR");
+
+        applySales(kiloEuros).statusCode(200);
+        assertThat(salesVersion()).isEqualTo(version + 1);
+    }
+
+    /** #2300: nor does the metric compiled again by its entity's re-apply turn invalid under a formula that reads it. */
+    @Test
+    void aRecompileUnderAFormulaKeepsTheMetricValid() throws Exception {
+        commercialWithNet();
+        int version = salesVersion();
+
+        formulas.apply(EntityFormulaFixture.SALES_LINES);
+        assertThat(Jdbc.queryOne(adminDs, "MetricJoinedByAnEntityIT.salesStatus", "SELECT status FROM "
+            + "core.metric_manifest WHERE name = ?", ps -> ps.setString(1, EntityFormulaFixture.SALES),
+            rs -> rs.getString(1))).contains("valid");
+        assertThat(salesVersion()).as("compiled again").isEqualTo(version + 1);
+    }
+
+    /**
+     * #2300's commercial over tenant {@link #T}, joining both metrics with {@code net: ca - avoirs}; dropped by
+     * {@link #clean}.
+     */
+    private void commercialWithNet() throws Exception {
+        formulas = new EntityFormulaFixture(adminDs, entities, registry, metrics, cards);
+        formulas.drop();
+        formulas.seed(List.of(T));
+        formulas.apply(EntityFormulaFixture.commercial("  net: { formula: \"ca - avoirs\", unit: EUR }\n"));
+    }
+
+    /** {@code ef_ventes} through the door, as the hub's own tenant: the metric is shared. */
+    private ValidatableResponse applySales(String yaml) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(yaml).post("/api/metrics/apply").then();
+    }
+
+    private String salesYaml() {
+        return Jdbc.queryOne(adminDs, "MetricJoinedByAnEntityIT.salesYaml", "SELECT yaml_text FROM core.metric_manifest "
+            + "WHERE name = ?", ps -> ps.setString(1, EntityFormulaFixture.SALES), rs -> rs.getString(1)).orElseThrow();
+    }
+
+    private int salesVersion() {
+        return Jdbc.queryOne(adminDs, "MetricJoinedByAnEntityIT.salesVersion", "SELECT max(version) FROM "
+            + "core.metric_definition WHERE name = ?", ps -> ps.setString(1, EntityFormulaFixture.SALES),
+            rs -> rs.getInt(1)).orElseThrow();
+    }
+
     @Test
     void anEntityJoiningAnEscapedNameStillHoldsItsMetric() {
         String escaped = ORDERS.replace("- metric: mjbe_echu", "- metric: \"mjbe_\\u0065chu\"");
@@ -337,6 +443,239 @@ class MetricJoinedByAnEntityIT {
                 + "WHERE commande = 'O-1'", ps -> {}, rs -> rs.getBigDecimal(1)).orElseThrow();
         });
         assertThat(echu).isEqualByComparingTo("100");
+    }
+
+    private static final String PERIODS = """
+          periods:
+            trimestre:
+              on: echeance
+              period: quarter
+              compare: to_date
+              measures: [echu]
+              formulas:
+                croissance: { formula: "round((echu_current - echu_previous) / echu_previous * 100, 1)", unit: "%" }
+        """;
+
+    private static final String LECTURE = """
+        kind: Entity
+        name: MjbeLecture
+        scopes: [credit]
+        match: [commande]
+        sources:
+          - table: t_mjbe_commandes
+            map: { commande: commande, client: client, montant: montant }
+        joins:
+          - metric: mjbe_echu
+            on: { client: client }
+            map: { echu: echu, trimestre_echu_current: echu_trim, trimestre_echu_previous: echu_trim_prec,
+                   trimestre_croissance: croissance_trim, trimestre_current_start: debut_trim,
+                   trimestre_days: jours_trim }
+        """;
+
+    private static final String WINDOW_COLUMNS = "echu::text, echu_trim::text, echu_trim_prec::text, "
+        + "croissance_trim::text, debut_trim::text, jours_trim::text";
+
+    /** A periods metric, the Entity joining its window, and a quarter to date with one client's invoices in each side. */
+    private void aLecture(String coverage) {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body(LECTURE).post("/api/entities/apply").then().statusCode(200);
+        execSql(adminDs, "INSERT INTO connector.t_mjbe_factures (tenant_id, facture, client, solde, statut, echeance) VALUES "
+            + "(2, 'F-1', 'C-1', 100, 'ouverte', '2026-10-05'), (2, 'F-2', 'C-1', 50, 'ouverte', '2026-08-10')");
+        execSql(adminDs, "INSERT INTO connector.t_mjbe_commandes (tenant_id, commande, client) VALUES "
+            + "(2, 'O-1', 'C-1'), (2, 'O-2', 'C-2')");
+        if (coverage != null) attested(coverage);
+    }
+
+    /** A writer of the invoices whose run attests the source at {@code at}: the coverage of the metric. */
+    private void attested(String at) {
+        UUID id = UUID.randomUUID();
+        execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, "
+            + "sync_mode, skip_policy) VALUES ('" + id + "', 2, 'mjbe_w', 'jdbc-generic', '{}'::jsonb, true, "
+            + "ARRAY['credit'], 'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        execSql(adminDs, "INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred, connector_id) VALUES (2, 'w-mjbe:" + id + "', 'connector', 't_mjbe_factures', '{}', '"
+            + id + "')");
+        execSql(adminDs, "INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, "
+            + "triggered_by, started_at, ended_at, source_coverage_at) VALUES (2, '" + id + "', 'Completed', "
+            + "'Incremental', 'test', '" + at + "', '" + at + "', '" + at + "')");
+    }
+
+    /** What {@code columns} read on the order {@code commande} of the Entity's view, as text. */
+    private List<String> readLecture(String columns, String commande) {
+        return Jdbc.transaction(defaultDs, "MetricJoinedByAnEntityIT.readLecture", c -> {
+            TenantRlsScope.applyToOwnTransaction(c, T);
+            return Jdbc.queryOne(c, "MetricJoinedByAnEntityIT.lecture", "SELECT " + columns + " FROM connector.v_mjbelecture "
+                + "WHERE commande = ?", ps -> ps.setString(1, commande), rs -> {
+                    List<String> row = new ArrayList<>();
+                    for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) row.add(rs.getString(i));
+                    return row;
+                }).orElseThrow();
+        });
+    }
+
+    private String storedWindows() {
+        return Jdbc.queryOne(adminDs, "MetricJoinedByAnEntityIT.windows", "SELECT windows::text FROM core.metric_generation "
+            + "WHERE metric = ? AND current", ps -> ps.setString(1, METRIC), rs -> rs.getString(1)).orElseThrow();
+    }
+
+    /** #2304: a window's columns are joined: a present group reads its point, the generation's windows ride along. */
+    @Test
+    void aWindowIsJoined() {
+        aLecture("2026-11-25T10:00:00Z");
+        build();
+        assertThat(readLecture(WINDOW_COLUMNS, "O-1")).containsExactly("150", "100", "50", "100.0", "2026-10-01", "55");
+        assertThat(readLecture("_mjbe_echu_windows::text", "O-1")).containsExactly(storedWindows());
+    }
+
+    @Test
+    void anAbsentGroupReadsZeroWithTheWindow() {
+        aLecture("2026-11-25T10:00:00Z");
+        build();
+        assertThat(readLecture(WINDOW_COLUMNS, "O-2")).containsExactly("0", "0", "0", null, "2026-10-01", "55");
+        assertThat(readLecture("_mjbe_echu_windows::text", "O-2")).containsExactly(storedWindows());
+    }
+
+    /** No complete day yet: the window's sides are unknown rather than 0 (the plain measure still reads 0), the bounds are still the window's. */
+    @Test
+    void anAbsentGroupReadsNothingOnTheFirstDay() {
+        aLecture("2026-10-01T10:00:00Z");
+        build();
+        assertThat(readLecture(WINDOW_COLUMNS, "O-2")).containsExactly("0", null, null, null, "2026-10-01", "0");
+    }
+
+    @Test
+    void noResultNoWindow() {
+        aLecture("2026-11-25T10:00:00Z");
+        assertThat(readLecture(WINDOW_COLUMNS + ", _mjbe_echu_windows::text", "O-1"))
+            .containsExactly(null, null, null, null, null, null, null);
+    }
+
+    @Test
+    void anAmbiguousKeyReadsNoWindow() {
+        aLecture("2026-11-25T10:00:00Z");
+        execSql(adminDs, "INSERT INTO connector.t_mjbe_factures (tenant_id, facture, client, solde, statut, echeance) VALUES "
+            + "(2, 'F-3', '1', 10, 'ouverte', '2026-10-06'), (2, 'F-4', '1.0', 20, 'ouverte', '2026-10-07')");
+        execSql(adminDs, "INSERT INTO connector.t_mjbe_commandes (tenant_id, commande, client) VALUES (2, 'O-3', '1')");
+        build();
+        assertThat(readLecture(WINDOW_COLUMNS + ", _mjbe_echu_windows::text", "O-3"))
+            .containsExactly(null, null, null, null, null, null, null);
+    }
+
+    /** A row without a join key meets no group: no value and no window, though a result is published. */
+    @Test
+    void anEmptyKeyReadsNoWindow() {
+        aLecture("2026-11-25T10:00:00Z");
+        execSql(adminDs, "INSERT INTO connector.t_mjbe_commandes (tenant_id, commande) VALUES (2, 'O-4')");
+        build();
+        assertThat(readLecture(WINDOW_COLUMNS + ", _mjbe_echu_windows::text", "O-4"))
+            .containsExactly(null, null, null, null, null, null, null);
+    }
+
+    @Test
+    void aJoinWithoutAWindowKeepsItsColumns() {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        build();
+        assertThat(Jdbc.query(defaultDs, "MetricJoinedByAnEntityIT.columns", "SELECT column_name FROM "
+            + "information_schema.columns WHERE table_schema = 'connector' AND table_name = 'v_mjbecommande' AND "
+            + "column_name LIKE '\\_mjbe\\_echu\\_%'", ps -> {}, rs -> rs.getString(1)))
+            .containsExactlyInAnyOrder("_mjbe_echu_generation", "_mjbe_echu_definition_version", "_mjbe_echu_as_of",
+                "_mjbe_echu_computed_at");
+    }
+
+    @Test
+    void aRemovedEntryIsRefusedWhileJoined() {
+        aLecture(null);
+        applyMetric(holding()).statusCode(409).body("error", Matchers.containsString("MjbeLecture"));
+    }
+
+    /** {@link #LECTURE} mapping only the plain measure and {@code trimestre_days}. */
+    private static final String DAYS_LECTURE = LECTURE.replace("""
+            map: { echu: echu, trimestre_echu_current: echu_trim, trimestre_echu_previous: echu_trim_prec,
+                   trimestre_croissance: croissance_trim, trimestre_current_start: debut_trim,
+                   trimestre_days: jours_trim }
+        """, """
+            map: { echu: echu, trimestre_days: jours_trim }
+        """);
+
+    /** {@link #holding()} with a measure that takes the name of the entry's days, and no periods. */
+    private static String daysAsAMeasure() {
+        return metric("credit", "true", "[client]", ECHU + "\n    trimestre_days: { avg: solde, unit: EUR }", "");
+    }
+
+    private void applyDaysLecture() {
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body(DAYS_LECTURE).post("/api/entities/apply").then().statusCode(200);
+    }
+
+    /**
+     * #2304: a mapped column's nature is what the Entity's rows read as a window, and what a row Process's roll is judged
+     * by: a re-apply that turns the entry's days into a measure of the same name is refused, naming the Entity.
+     */
+    @Test
+    void aMetricReappliedTurningAMappedWindowIntoAMeasureIsRefused() {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        applyDaysLecture();
+        applyMetric(daysAsAMeasure()).statusCode(409).body("error", Matchers.is("metric 'mjbe_echu' is joined by entity "
+            + "MjbeLecture: 'trimestre_days' would change from the days of the periods entry trimestre to a measure — "
+            + "change the entity's join first"));
+    }
+
+    @Test
+    void aMetricReappliedTurningAMappedMeasureIntoAWindowIsRefused() {
+        applyMetric(daysAsAMeasure()).statusCode(200);
+        applyDaysLecture();
+        applyMetric(holding() + PERIODS).statusCode(409).body("error", Matchers.is("metric 'mjbe_echu' is joined by "
+            + "entity MjbeLecture: 'trimestre_days' would change from a measure to the days of the periods entry "
+            + "trimestre — change the entity's join first"));
+    }
+
+    /** A re-apply that keeps the nature of every column the Entity maps — sides, a formula, a bound, the days — is applied. */
+    @Test
+    void aMetricReappliedKeepingEveryMappedColumnsNatureIsApplied() {
+        aLecture(null);
+        applyMetric(metric("credit", "true", "[client]", ECHU + "\n    solde_total: { sum: solde, unit: EUR }", "")
+            + PERIODS).statusCode(200);
+    }
+
+    /** #2304: what a metric with a periods entry offers to join is its measures, then the entry's columns. */
+    @Test
+    void theKnownColumnsOfAPeriodsMetricAreItsMeasuresAndItsEntries() {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body(LECTURE.replace("trimestre_echu_previous", "echoue")).post("/api/entities/apply").then().statusCode(400)
+            .body("error", Matchers.startsWith("joins: metric 'mjbe_echu': 'echoue' is neither a measure of it nor a "
+                + "column of its periods (known: "
+                + "[echu, trimestre_coverage_as_of, trimestre_croissance, trimestre_current_end, "));
+    }
+
+    private ValidatableResponse applyLecture(String formulas) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body(LECTURE + "formulas:\n" + formulas).post("/api/entities/apply").then();
+    }
+
+    /** #2304: a formula reads one window at most: a window beside a metric's plain figure is refused at the apply. */
+    @Test
+    void aFormulaOverAWindowAndAPlainFigureIsRefused() {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        applyLecture("  x: { formula: \"echu_trim / echu\", unit: \"%\" }\n").statusCode(400)
+            .body("error", Matchers.containsString("formulas.x.formula: it reads the window trimestre of mjbe_echu and "
+                + "'echu', a figure of a metric that is no window"));
+    }
+
+    /** #2304: a formula over a window cites the window's static rule, never « (no definition) ». */
+    @Test
+    void aFormulaOverAWindowIsCitedByTheWindowsRule() {
+        applyMetric(holding() + PERIODS).statusCode(200);
+        applyLecture("  x: { formula: \"echu_trim * 2\", unit: EUR }\n").statusCode(200);
+        String definition = Jdbc.transaction(adminDs, "MetricJoinedByAnEntityIT.citation", c -> {
+            EntityManifest m = new EntityManifestParser().parse(LECTURE + "formulas:\n"
+                + "  x: { formula: \"echu_trim * 2\", unit: EUR }\n");
+            return EntityFormulaCitation.definitionWithUnit(m, "x",
+                Map.of(METRIC, MetricStore.latestCitation(c, T, METRIC).orElseThrow()));
+        });
+        assertThat(definition).contains("echu_trim ← mjbe_echu: ").doesNotContain("(no definition)")
+            .contains("over echeance, the quarter to date (");
     }
 
     private void build() {

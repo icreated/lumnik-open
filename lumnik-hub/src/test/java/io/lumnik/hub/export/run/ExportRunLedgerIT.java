@@ -18,12 +18,15 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,6 +81,56 @@ class ExportRunLedgerIT {
             List.of(read)), ARTIFACT, null, null));
         assertThat(inTenant(TENANT, () -> ledger.find(TENANT, "ledger-read", run)).orElseThrow().metricsRead())
             .containsExactly(read);
+    }
+
+    /**
+     * #2396: a run starts when it is claimed, not when its claim's transaction began. The entry drainer opens that
+     * transaction, then waits on the Export's row and its run lock: a start taken from the transaction preceded the end
+     * of the run it waited for.
+     */
+    @Test
+    void aRunClaimedLateInItsTransactionStartsAtItsClaim() throws Exception {
+        Instant[] span = writtenLateInItsTransaction(c -> claimed(ExportRunLedger.claim(c, manual(TENANT,
+            "ledger-late-claim"), false)));
+        assertThat(span[1]).as("running: not ended").isNull();
+    }
+
+    /** The same for a delivery that fails before it starts, written in the drainer's claim transaction: a zero span. */
+    @Test
+    void aRunFailedLateInItsTransactionSpansItsInsert() throws Exception {
+        Instant[] span = writtenLateInItsTransaction(c -> ExportRunLedger.insertFailed(c, manual(TENANT,
+            "ledger-late-failed"), ExportFailureCode.DEFINITION, "its subscription no longer holds"));
+        assertThat(span[1]).as("a zero span").isEqualTo(span[0]);
+    }
+
+    /**
+     * {@code write} run 200 ms into its transaction, as the drainer writes after waiting on the Export's row and run lock;
+     * its run's start must be the write's instant. Returns the run's start and end; the transaction is rolled back.
+     */
+    private Instant[] writtenLateInItsTransaction(Function<Connection, UUID> write) throws Exception {
+        try (Connection c = adminDs.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                Instant began = Jdbc.queryOne(c, "begin", "SELECT now()", ps -> { },
+                    rs -> rs.getObject(1, OffsetDateTime.class).toInstant()).orElseThrow();
+                Thread.sleep(200);
+                Instant beforeWrite = Instant.now().truncatedTo(ChronoUnit.MICROS);
+                assertThat(began).as("the transaction began well before the write, or this proves nothing")
+                    .isBefore(beforeWrite.minusMillis(100));
+                UUID run = write.apply(c);
+                Instant[] span = Jdbc.queryOne(c, "span", "SELECT started_at, ended_at FROM connector.export_run WHERE id = ?",
+                    ps -> ps.setObject(1, run), rs -> new Instant[] {instant(rs.getObject(1, OffsetDateTime.class)),
+                        instant(rs.getObject(2, OffsetDateTime.class))}).orElseThrow();
+                assertThat(span[0]).as("the write's instant, not its transaction's").isAfterOrEqualTo(beforeWrite);
+                return span;
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    private static Instant instant(OffsetDateTime t) {
+        return t == null ? null : t.toInstant();
     }
 
     @Test

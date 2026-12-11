@@ -86,35 +86,33 @@ public class ManagedIndex {
 
     /** One pass: builds the index, or drops an invalid one (the next pass builds it). Quiet when the table is not there yet. */
     public void ensure(Spec spec) throws SQLException {
-        String name = spec.name();
-        String lockKey = spec.buildLockKey();
         if (state(spec) == State.VALID) return;   // the steady state: nothing to lock for
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(true);
-            if (!IndexBuilds.tryLock(c, lockKey)) return; // another node is on it
-            try {
-                if (!Jdbc.exists(c, "ManagedIndex.tableExists", TABLE_EXISTS, ps -> ps.setString(1, spec.qualifiedTable()))) return;
-                Optional<Existing> existing = existing(c, spec);
-                if (existing.isEmpty()) {
-                    Jdbc.update(c, "ManagedIndex.ensure create", "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
-                        + quoteIdent(name) + " ON " + spec.qualifiedTable() + " (" + spec.keyList() + ")", ps -> {});
-                    // an expression has no statistics until the table is analysed again: without them the planner
-                    // guesses its selectivity and may keep the sequential scan the index is there to replace
-                    Jdbc.update(c, "ManagedIndex.ensure analyze", "ANALYZE " + spec.qualifiedTable(), ps -> {});
-                } else if (!ours(spec, existing.get())) {
-                    // Index names are unique per schema: an object under our name that is not our index (valid or not
-                    // — it may be someone's own build in progress) would otherwise be taken for it forever.
-                    LOG.warnf("%s.%s exists but is not the index managed for %s — leaving it", spec.schema(), name,
-                        spec.qualifiedTable());
-                } else if (!existing.get().valid()) {
-                    LOG.warnf("%s.%s is invalid (an interrupted build?) — dropping it; the next pass rebuilds it",
-                        spec.schema(), name);
-                    Jdbc.update(c, "ManagedIndex.ensure drop invalid",
-                        "DROP INDEX CONCURRENTLY IF EXISTS " + spec.schema() + "." + quoteIdent(name), ps -> {});
-                }
-            } finally {
-                IndexBuilds.unlock(c, lockKey);
-            }
+            IndexBuilds.guarded(c, spec.schema(), spec.table(), spec.buildLockKey(), () -> pass(c, spec));
+        }
+    }
+
+    private void pass(Connection c, Spec spec) {
+        String name = spec.name();
+        if (!Jdbc.exists(c, "ManagedIndex.tableExists", TABLE_EXISTS, ps -> ps.setString(1, spec.qualifiedTable()))) return;
+        Optional<Existing> existing = existing(c, spec);
+        if (existing.isEmpty()) {
+            Jdbc.update(c, "ManagedIndex.ensure create", "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+                + quoteIdent(name) + " ON " + spec.qualifiedTable() + " (" + spec.keyList() + ")", ps -> {});
+            // an expression has no statistics until the table is analysed again: without them the planner
+            // guesses its selectivity and may keep the sequential scan the index is there to replace
+            Jdbc.update(c, "ManagedIndex.ensure analyze", "ANALYZE " + spec.qualifiedTable(), ps -> {});
+        } else if (!ours(spec, existing.get())) {
+            // Index names are unique per schema: an object under our name that is not our index (valid or not
+            // — it may be someone's own build in progress) would otherwise be taken for it forever.
+            LOG.warnf("%s.%s exists but is not the index managed for %s — leaving it", spec.schema(), name,
+                spec.qualifiedTable());
+        } else if (!existing.get().valid()) {
+            LOG.warnf("%s.%s is invalid (an interrupted build?) — dropping it; the next pass rebuilds it",
+                spec.schema(), name);
+            Jdbc.update(c, "ManagedIndex.ensure drop invalid",
+                "DROP INDEX CONCURRENTLY IF EXISTS " + spec.schema() + "." + quoteIdent(name), ps -> {});
         }
     }
 

@@ -5,6 +5,7 @@ import static io.lumnik.hub.connector.domain.ConnectorRunStatus.RUNNING;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.metric.MetricWatermark.Joined;
 
 import java.sql.Connection;
 import java.util.Collections;
@@ -39,19 +40,34 @@ public final class MetricMutations {
 
     private MetricMutations() {}
 
-    /** Each table, in name order, to its count of ended mutating runs; a table none mutated counts 0. */
-    public record Digest(SortedMap<String, Long> counts) {
+    /**
+     * Each table, in name order, to its count of ended mutating runs; a table none mutated counts 0. Each metric an
+     * Entity read joins (#2349), in name order, to its result read, {@code null} for none: a new result changes what
+     * the metric reads, as a mutating run does, and owes a build.
+     */
+    public record Digest(SortedMap<String, Long> counts, SortedMap<String, Joined> joined) {
 
-        /** {@code {"connector.t_a":12,"connector.t_b":0}}, tables sorted; compared as {@code jsonb} in SQL. */
+        /**
+         * {@code {"connector.t_a":12,"connector.t_b":0}}, tables sorted, and {@code "joined": {"<metric>": <its result's
+         * generation>}} beside them when an Entity read joins a metric, never otherwise: a generation of a metric
+         * without one keeps its digest. Compared as {@code jsonb} in SQL.
+         */
         public String json() {
             ObjectNode root = JSON.createObjectNode();
             counts.forEach(root::put);
+            if (!joined.isEmpty()) {
+                ObjectNode generations = root.putObject(MetricWatermark.JOINED);
+                joined.forEach((metric, j) -> generations.put(metric, j == null ? null : j.generation()));
+            }
             return root.toString();
         }
     }
 
-    /** The digest of {@code tables} ({@code schema.name}) for {@code tenant}, in {@code c}'s snapshot. */
-    public static Digest read(Connection c, long tenant, List<String> tables) {
+    /**
+     * The digest of {@code tables} ({@code schema.name}) for {@code tenant}, in {@code c}'s snapshot, with
+     * {@code joined}, each joined metric's result read beside them ({@code MetricWatermark.Watermark#joined}).
+     */
+    public static Digest read(Connection c, long tenant, List<String> tables, SortedMap<String, Joined> joined) {
         record Count(String table, long n) {}
         TreeMap<String, Long> counts = new TreeMap<>();
         Jdbc.query(c, "MetricMutations.read", SQL, ps -> {
@@ -59,6 +75,6 @@ public final class MetricMutations {
             ps.setLong(2, tenant);   // the table's rows
             ps.setLong(3, tenant);   // the Running runs
         }, rs -> new Count(rs.getString(1), rs.getLong(2))).forEach(n -> counts.put(n.table(), n.n()));
-        return new Digest(Collections.unmodifiableSortedMap(counts));
+        return new Digest(Collections.unmodifiableSortedMap(counts), Collections.unmodifiableSortedMap(joined));
     }
 }

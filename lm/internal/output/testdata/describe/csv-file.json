@@ -338,6 +338,12 @@
         "importance" : "MEDIUM",
         "required" : false,
         "doc" : "The days a file is expected, among mon..sun (every day by default)"
+      }, {
+        "name" : "message",
+        "type" : "STRING",
+        "importance" : "MEDIUM",
+        "required" : false,
+        "doc" : "The sentence a missed delivery says, with {by}, {zone}, {day}, {last_file} (English by default)"
       } ]
     }
   }, {

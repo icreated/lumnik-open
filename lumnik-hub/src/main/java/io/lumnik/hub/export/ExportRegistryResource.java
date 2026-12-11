@@ -67,10 +67,13 @@ public class ExportRegistryResource {
     /**
      * One Export as {@code lm export list} shows it. {@code on} is its subscription ({@code loading/ready-to-ship}) and
      * {@code waiting} why it cannot fire, computed at read (#2233): a delivery never stops leaving without a word.
-     * Both are null for a cron or a hand-run Export.
+     * Both are null for a cron or a hand-run Export. {@code processes} are an Export of decisions' (#2294), absent for any
+     * other source.
      */
     public record Listed(String name, String scope, String entityName,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String metric, String destinationKind, String schedule,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String metric,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) List<String> processes,
+                         String destinationKind, String schedule,
                          String on, String waiting,
                          @JsonInclude(JsonInclude.Include.NON_NULL) ExportQueueHold.Hold queue) {}
 
@@ -99,12 +102,12 @@ public class ExportRegistryResource {
                           Map<String, Integer> pending, Map<String, Boolean> writing,
                           Map<String, MetricNow> metricsNow) {
         if (e.onMetric() != null)
-            return new Listed(e.name(), e.scope(), null, e.sourceMetric(), e.destinationKind(), null,
+            return new Listed(e.name(), e.scope(), null, e.sourceMetric(), null, e.destinationKind(), null,
                 "newest result of " + e.onMetric(), metricWaiting(tenant, e, metricsNow).orElse(null), holds.get(e.name()));
         ExportManifest.On on = e.on();
         if (on == null)
-            return new Listed(e.name(), e.scope(), e.entityName(), e.sourceMetric(), e.destinationKind(), e.schedule(),
-                null, null, holds.get(e.name()));
+            return new Listed(e.name(), e.scope(), e.entityName(), e.sourceMetric(), e.sourceDecisions(),
+                e.destinationKind(), e.schedule(), null, null, holds.get(e.name()));
         EntityManifest entity = entities.findReloadingIfMissing(tenant, e.entityName());
         String waiting = ExportSubscription.waiting(on, e.scope(),
                 graphs.computeIfAbsent(on.workflow(), name -> ExportSubscription.workflow(workflows, tenant, name)),
@@ -116,8 +119,8 @@ public class ExportRegistryResource {
         if (waiting == null && held == null && entity != null && pending.getOrDefault(e.name(), 0) > 0
                 && writing.computeIfAbsent(entity.name(), name -> writers.writing(tenant, entity)))
             waiting = "a run is writing a table of entity " + entity.name();
-        return new Listed(e.name(), e.scope(), e.entityName(), null, e.destinationKind(), e.schedule(), on.label(), waiting,
-            held);
+        return new Listed(e.name(), e.scope(), e.entityName(), null, null, e.destinationKind(), e.schedule(), on.label(),
+            waiting, held);
     }
 
     /** A metric as the list reads it once per request: as stored, its view's columns, and whether a result is current. */

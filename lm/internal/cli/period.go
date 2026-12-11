@@ -19,20 +19,36 @@ func newPeriodCmd() *cobra.Command {
 	}
 
 	var tiers []string
-	var defaultTier, replaces string
+	var defaultTier, replaces, process string
 	closeCmd := &cobra.Command{
-		Use:   "close NAME --tier NAME=PROCESS... --default NAME",
+		Use:   "close NAME (--tier NAME=PROCESS... --default NAME | --process NAME)",
 		Short: "Close a period: every subject of the tiers' source, each tier's condition evaluated at the cut",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			asked, err := tierRequests(tiers)
-			if err != nil {
-				return err
+			var req client.PeriodCloseRequest
+			if cmd.Flags().Changed("process") {
+				switch {
+				case len(tiers) > 0:
+					return fmt.Errorf("--process and --tier are exclusive")
+				case cmd.Flags().Changed("default"):
+					return fmt.Errorf("--process and --default are exclusive")
+				case strings.TrimSpace(process) == "":
+					return fmt.Errorf("--process names the band-table Process whose bands are the tiers")
+				}
+				req = client.PeriodCloseRequest{Name: args[0], Process: process}
+			} else {
+				if len(tiers) == 0 {
+					return fmt.Errorf("one of --tier or --process is required")
+				}
+				asked, err := tierRequests(tiers)
+				if err != nil {
+					return err
+				}
+				if strings.TrimSpace(defaultTier) == "" {
+					return fmt.Errorf("--default names the tier of a subject in no tier")
+				}
+				req = client.PeriodCloseRequest{Name: args[0], Tiers: asked, Default: defaultTier}
 			}
-			if strings.TrimSpace(defaultTier) == "" {
-				return fmt.Errorf("--default names the tier of a subject in no tier")
-			}
-			req := client.PeriodCloseRequest{Name: args[0], Tiers: asked, Default: defaultTier}
 			if cmd.Flags().Changed("replaces") {
 				// a blank one is refused, never dropped: an unset variable would close a period linked to nothing,
 				// which nothing can remove; a padded one is sent as given, for the hub's name rule
@@ -62,6 +78,7 @@ func newPeriodCmd() *cobra.Command {
 	}
 	closeCmd.Flags().StringArrayVar(&tiers, "tier", nil, "A tier as NAME=PROCESS, repeated in priority order: the first whose condition holds wins")
 	closeCmd.Flags().StringVar(&defaultTier, "default", "", "The tier of a subject every tier leaves out")
+	closeCmd.Flags().StringVar(&process, "process", "", "A band-table Process: its bands, highest first, are the tiers and its default the default tier (exclusive with --tier, --default)")
 	closeCmd.Flags().StringVar(&replaces, "replaces", "", "The closed period this one corrects (it stays readable)")
 
 	list := &cobra.Command{

@@ -165,6 +165,16 @@ public class MetricStore {
             rs -> new Definition(rs.getInt(1), rs.getString(2)));
     }
 
+    /** The citation of {@link #latestDefinition(Connection, long, String)}, read; empty when there is none. */
+    public static Optional<StoredCitation> latestCitation(Connection c, long tenant, String name) {
+        return latestDefinition(c, tenant, name).map(d -> StoredCitation.parse(name, d.citation()));
+    }
+
+    /** The citation of {@link #definition(Connection, long, String, int)}, read; empty when there is none. */
+    public static Optional<StoredCitation> citationAt(Connection c, long tenant, String name, int version) {
+        return definition(c, tenant, name, version).map(json -> StoredCitation.parse(name, json));
+    }
+
     private static void bindLatest(PreparedStatement ps, long tenant, String name) throws SQLException {
         ps.setString(1, name);
         ps.setLong(2, tenant);

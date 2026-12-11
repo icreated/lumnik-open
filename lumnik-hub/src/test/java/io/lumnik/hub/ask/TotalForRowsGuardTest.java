@@ -2,12 +2,20 @@ package io.lumnik.hub.ask;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
+import io.lumnik.hub.metric.EntityColumns;
+import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.metric.MetricValidator;
+import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.metric.PeriodColumns;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -212,11 +220,210 @@ class TotalForRowsGuardTest {
             "Quelle est la valeur commandée par produit ?", true)).isEmpty();
     }
 
+    /**
+     * #2304: the demo's metric with a periods entry, the quarter to date over its order value and its order count, and
+     * a growth; its card the builder's, from the compiled citation.
+     */
+    private static SchemaCard periods() throws Exception {
+        return periods("""
+            order_value: { sum: amount, unit: EUR }
+            orders: { count: rows }""", """
+            trimestre:
+              on: ordered_on
+              period: quarter
+              compare: to_date
+              measures: [order_value, orders]
+              formulas:
+                growth: { formula: "round((order_value_current - order_value_previous) / order_value_previous * 100, 1)", unit: "%" }""");
+    }
+
+    /**
+     * A metric of products by code over the orders ({@code code, amount, discount, ordered_on}) with {@code measures}
+     * and {@code periods} (each as its block of YAML), beside the order rows; its card the builder's, from the
+     * compiled citation.
+     */
+    private static SchemaCard periods(String measures, String periods) throws Exception {
+        String yaml = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: products
+            spec:
+              scope: desk
+              title: Products
+              source: { entity: deskorder }
+              materialize: true
+              by: [code]
+              measures:
+            %s  periods:
+            %s""".formatted(measures.indent(4), periods.indent(4));
+        Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), new EntityColumns("deskorder",
+            Set.of("desk"), Map.of("code", "text", "amount", "numeric", "discount", "numeric", "ordered_on", "date"),
+            Map.of(), Set.of(), "Europe/Paris"));
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put("code", "text");
+        for (String measure : v.m().measures().keySet()) types.put(measure, "numeric");
+        for (PeriodColumns.PeriodColumn c : v.periods()) types.put(c.column(), c.sqlType());
+        types.put("_disputed", "bigint");
+        SchemaCard.Table rows = new SchemaCard.Table("connector.v_deskorder", "DeskOrder", List.of(
+            new SchemaCard.Column("order_no", "text", "order_no"), new SchemaCard.Column("code", "text", "code"),
+            new SchemaCard.Column("amount", "numeric", "amount"), new SchemaCard.Column("discount", "numeric", "discount")));
+        return new SchemaCard("desk", List.of(rows, MetricSchemaBuilder.entry("products",
+            "Valeur commandée par produit", types, new ObjectMapper().writeValueAsString(MetricCompiler.citation(v)),
+            null)));
+    }
+
+    /**
+     * #2330: a metric of products by code whose rows are the plausible promises ({@code where} reads a duration, so every
+     * measure's words end with its clause), beside the order rows, which carry the two dates and never the duration.
+     */
+    private static SchemaCard delays() throws Exception {
+        String yaml = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata:
+              name: products
+            spec:
+              scope: desk
+              title: Products
+              source: { entity: deskorder }
+              materialize: true
+              by: [code]
+              where: [retard>=0]
+              durations:
+                retard: { from: promised_on, to: received_on, open: coverage }
+              measures:
+                total_delay: { sum: retard, unit: days }
+                late_value: { sum: amount, where: [retard>7], unit: EUR }
+                order_value: { sum: amount, unit: EUR }
+            """;
+        Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), new EntityColumns("deskorder",
+            Set.of("desk"), Map.of("code", "text", "amount", "numeric", "promised_on", "date", "received_on", "date"),
+            Map.of(), Set.of(), "Europe/Paris"));
+        Map<String, String> types = new LinkedHashMap<>();
+        types.put("code", "text");
+        for (String measure : v.m().measures().keySet()) types.put(measure, "numeric");
+        types.put("_disputed", "bigint");
+        SchemaCard.Table rows = new SchemaCard.Table("connector.v_deskorder", "DeskOrder", List.of(
+            new SchemaCard.Column("order_no", "text", "order_no"), new SchemaCard.Column("code", "text", "code"),
+            new SchemaCard.Column("amount", "numeric", "amount"), new SchemaCard.Column("promised_on", "date",
+                "promised_on"), new SchemaCard.Column("received_on", "date", "received_on")));
+        return new SchemaCard("desk", List.of(rows, MetricSchemaBuilder.entry("products",
+            "Valeur commandée par produit", types, new ObjectMapper().writeValueAsString(MetricCompiler.citation(v)),
+            null)));
+    }
+
+    /**
+     * #2330: a sum of a duration is no total of a column any row carries, never refused; a sum of the rows' amount is
+     * still refused when its words end with a duration's clause, filtered by it or not.
+     */
+    @Test
+    void aSumOfADurationIsNoRowTotal() throws Exception {
+        SchemaCard card = delays();
+        assertThat(card.tables().getLast().columns().stream().filter(c -> c.name().equals("total_delay")).findFirst()
+            .orElseThrow().description()).startsWith("sum(retard) (days); retard = days from promised_on");
+        assertThat(guarded(card, "total_delay > 10")).isEmpty();
+        assertThat(guarded(card, "late_value > 1500")).contains(new TotalForRowsGuard.Refusal(
+            "Valeur commandée par produit", "late_value", "amount", "DeskOrder"));
+        assertThat(guarded(card, "order_value > 1500")).contains(new TotalForRowsGuard.Refusal(
+            "Valeur commandée par produit", "order_value", "amount", "DeskOrder"));
+    }
+
+    /** The guard on {@code condition} over the metric of {@code card}, for a question about rows. */
+    private static Optional<TotalForRowsGuard.Refusal> guarded(SchemaCard card, String condition) {
+        String sql = "SELECT code FROM connector.metric_products WHERE " + condition;
+        return TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, MetricReads.viewsRead(sql, card), ROWS_QUESTION);
+    }
+
+    /**
+     * A side is the measure its own card words name, never one its name ends like: a count's side named like a sum's
+     * ({@code nb_remise} beside {@code remise}) is a count, never refused; a sum's side is refused naming the column
+     * its own measure sums.
+     */
+    @Test
+    void aSideIsTheMeasureItsOwnWordsName() throws Exception {
+        SchemaCard remises = periods("""
+            remise: { sum: discount, unit: EUR }
+            nb_remise: { count: rows }""", """
+            trimestre: { on: ordered_on, period: quarter, compare: to_date, measures: [remise, nb_remise] }""");
+        assertThat(guarded(remises, "trimestre_nb_remise_current > 3")).isEmpty();
+        assertThat(guarded(remises, "trimestre_nb_remise_previous > 3")).isEmpty();
+        assertThat(guarded(remises, "trimestre_remise_current > 1500")).contains(new TotalForRowsGuard.Refusal(
+            "Valeur commandée par produit", "trimestre_remise_current", "discount", "DeskOrder"));
+    }
+
+    /** The same with an underscored entry: {@code t_q} over the count {@code ca}, beside the sum {@code q_ca}. */
+    @Test
+    void anUnderscoredEntryIsReadByItsWordsToo() throws Exception {
+        SchemaCard underscored = periods("""
+            ca: { count: rows }
+            q_ca: { sum: amount, unit: EUR }""", """
+            t_q: { on: ordered_on, period: quarter, compare: to_date, measures: [ca] }""");
+        assertThat(guarded(underscored, "t_q_ca_current > 3")).isEmpty();
+        assertThat(guarded(underscored, "q_ca > 1500")).as("the sum itself still is").contains(
+            new TotalForRowsGuard.Refusal("Valeur commandée par produit", "q_ca", "amount", "DeskOrder"));
+    }
+
+    /**
+     * #2304: a side of a periods entry is its measure's total over a window, never a row's: "les commandes de plus de
+     * 1500 EUR ce trimestre" read as the codes whose quarter to date is over 1500 is #2186's wrong answer. Refused as
+     * its measure is, named by its own column.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"trimestre_order_value_current", "trimestre_order_value_previous"})
+    void aSideOfAPeriodsEntryIsItsMeasuresTotal(String side) throws Exception {
+        SchemaCard card = periods();
+        String sql = "SELECT code FROM connector.metric_products WHERE " + side + " > 1500";
+
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, MetricReads.viewsRead(sql, card),
+            "Les codes des commandes de plus de 1500 EUR ce trimestre")).contains(
+            new TotalForRowsGuard.Refusal("Valeur commandée par produit", side, "amount", "DeskOrder"));
+    }
+
+    /** A count's side, a formula, a bound and the days are no sum of the rows' column: never refused. */
+    @ParameterizedTest
+    @ValueSource(strings = {"trimestre_orders_current > 3", "trimestre_growth > 10", "trimestre_days > 20",
+        "trimestre_current_start > '2026-10-01'"})
+    void anyOtherColumnOfTheEntryIsRead(String condition) throws Exception {
+        SchemaCard card = periods();
+        String sql = "SELECT code FROM connector.metric_products WHERE " + condition;
+
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, MetricReads.viewsRead(sql, card),
+            ROWS_QUESTION)).as(condition).isEmpty();
+    }
+
     @Test
     void theSentenceNamesBothReadingsInEachLanguage() {
         assertThat(AskSentences.totalForRows("fr", "Valeur commandée par produit", "order_value", "amount", "DeskOrder"))
             .contains("« order_value »", "« Valeur commandée par produit »", "amount", "DeskOrder", "au total");
         assertThat(AskSentences.totalForRows("en", "Products", "order_value", "amount", "DeskOrder"))
             .contains("'order_value'", "'Products'", "amount", "DeskOrder", "in total");
+    }
+
+    /**
+     * #2304: a joined side of a window — read by its measure's words, as the Entity's card writes them — is the measure's
+     * total over a window, never a row's: "les commandes de plus de 1500 EUR ce trimestre" read as the families whose
+     * quarter to date is over 1500 is #2186's wrong answer. Refused as a joined measure is, named by its own column;
+     * the days of the window are no sum.
+     */
+    @Test
+    void aJoinedSideOfAWindowIsItsMeasuresTotal() {
+        SchemaCard.Table rows = new SchemaCard.Table("connector.v_deskorder", "DeskOrder", List.of(
+            new SchemaCard.Column("order_no", "text", "order_no"), new SchemaCard.Column("code", "text", "code"),
+            new SchemaCard.Column("amount", "numeric", "amount")));
+        SchemaCard.Table products = new SchemaCard.Table("connector.v_produit", "Produit", List.of(
+            new SchemaCard.Column("code", "text", "code"), new SchemaCard.Column("t_now", "numeric", "t_now"),
+            new SchemaCard.Column("t_days", "numeric", "t_days")), null, List.of(), false, List.of(), List.of(),
+            List.of(), List.of(
+                new SchemaCard.Joined("t_now", "products", "Products", List.of("code"), List.of("code"),
+                    "sum(amount) (EUR)", true),
+                new SchemaCard.Joined("t_days", "products", "Products", List.of("code"), List.of("code"),
+                    "the complete days in the current window", true)), List.of());
+        SchemaCard card = new SchemaCard("desk", List.of(rows, products));
+        String sql = "SELECT code FROM connector.v_produit WHERE t_now > 1500";
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(sql), card, Set.of(), ROWS_QUESTION)).contains(
+            new TotalForRowsGuard.Refusal("Products", "t_now", "amount", "DeskOrder"));
+        String days = "SELECT code FROM connector.v_produit WHERE t_days > 20";
+        assertThat(TotalForRowsGuard.check(SqlLexer.tokenize(days), card, Set.of(), ROWS_QUESTION)).isEmpty();
     }
 }

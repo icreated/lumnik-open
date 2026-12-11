@@ -71,7 +71,7 @@ public class MetricWatchFixture {
     /** The table, the Entity over it (shared from the hub), and the metric {@code stock} by {@code code}. */
     void setUp() throws Exception {
         clean();
-        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "code", "stock numeric", "qty numeric");
+        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "code", "stock numeric", "qty numeric", "seen date");
         RegisteredTables.register(adminDs, 2L, TABLE);
         applyEntity("{ code: code, stock: stock, qty: qty }");
         applyMetric(metric(STOCK));

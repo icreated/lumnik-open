@@ -6,6 +6,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.event.OutboxKey;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.process.MetricDecisionEvidence.Citation;
 import io.lumnik.hub.process.MetricProcessFit.Fit;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
 import io.lumnik.hub.process.MetricProcessFit.Unfit;
@@ -24,7 +25,10 @@ import jakarta.inject.Inject;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -120,20 +124,28 @@ public class MetricWatchEvaluator {
      */
     private Action run(Connection c, long tenant, Watching p, Fit f, Watch w, int chunk) {
         Next next = switch (f) {
-            case Unfit u -> WatchTransition.step(w, u.reason(), null, w.fingerprint());
+            case Unfit u -> WatchTransition.step(w, u.reason(), null, w.fingerprint(), new LinkedHashMap<>(), null);
             case Fits fits -> {
                 List<String> keys = MetricColumns.keys(fits.v());
                 try (PublishedPoints points = PublishedPoints.open(c, tenant, fits.metric().name(),
                     fits.metric().definitionVersion())) {
-                    Next step = WatchTransition.step(w, null, points.generation(), fits.fingerprint());
-                    Changes changes = new Changes(c, tenant, p, fits, points, chunk);
+                    Next step = WatchTransition.step(w, null, points.generation(), fits.fingerprint(),
+                        fits.anchors(points), p.process().roll());
+                    Changes changes = new Changes(c, tenant, p, fits, points, step.watch(), chunk);
                     switch (step.action()) {
                         case BASELINE -> {
                             ProcessWatchStore.clear(c, tenant, p.id());
-                            WatchTransition.baseline(keys, fits.when(), points, changes);
+                            WatchTransition.baseline(keys, fits.rule(), points, changes);
                         }
                         case COMPARE -> WatchTransition.compare(ProcessWatchStore.rows(c, tenant, p.id()),
-                            w.lastGeneration(), keys, fits.when(), points, changes);
+                            w.lastGeneration(), keys, fits.rule(), points, changes);
+                        case REARM -> {
+                            // a new period: no row, every subject outside since the last generation, so each one
+                            // inside now enters here, and one unknown now is bridged from it
+                            ProcessWatchStore.clear(c, tenant, p.id());
+                            WatchTransition.compare(new HashMap<>(), w.lastGeneration(), keys, fits.rule(), points,
+                                changes);
+                        }
                         case NONE -> { }
                     }
                     changes.flush();
@@ -146,8 +158,12 @@ public class MetricWatchEvaluator {
     }
 
     /**
-     * What a generation changes, written as it comes: each entry's decision at once (today's Process decision, about
-     * the metric's published view, keyed by its group and generation, citing its evidence), the rows a chunk at a time.
+     * What a generation changes, written as it comes: each decision at once (an entry, or a table's rise or decided
+     * descent, #2301: about the metric's published view, keyed by its group and generation, citing its evidence), the
+     * rows a chunk at a time.
+     * {@code next} is the watch the step leads to: the period an entry is cited in (#2304) is the one this generation
+     * stands in, a roll's included. The metric's citation is this evaluation's: built at its first decision that
+     * unfolds a formula, then kept for the others.
      */
     private final class Changes implements Consumer<Change> {
         private final Connection c;
@@ -155,30 +171,40 @@ public class MetricWatchEvaluator {
         private final Watching p;
         private final Fits fits;
         private final PublishedPoints points;
+        private final Watch next;
+        private final Citation citation;
         private final String entity;
         private final int chunk;
         private final List<Change> pending = new ArrayList<>();
 
-        Changes(Connection c, long tenant, Watching p, Fits fits, PublishedPoints points, int chunk) {
+        Changes(Connection c, long tenant, Watching p, Fits fits, PublishedPoints points, Watch next, int chunk) {
             this.c = c;
             this.tenant = tenant;
             this.p = p;
             this.fits = fits;
             this.points = points;
+            this.next = next;
+            this.citation = MetricDecisionEvidence.citation(fits.v());
             this.entity = MetricCompiler.VIEW_PREFIX + fits.metric().name();
             this.chunk = chunk;
         }
 
         @Override
         public void accept(Change change) {
-            if (change instanceof Change.Enter e) {
-                long generation = points.generation().id();   // an entry comes from a comparison: one is available
+            if (change instanceof Change.Decide e) {
+                long generation = points.generation().id();   // a decision comes from a comparison: one is available
                 String dedup = ProcessConsumer.TARGET_PREFIX + p.process().name() + ":metric-gen:" + generation + ":"
                     + e.subject().digest();
+                // a table speaks with the band it decides on (#2301); a when Process, its one band, as it always did
+                BandTable table = fits.rule().table();
+                BandTable.Band shown = BandDecision.shown(table, e.now());
+                Map<String, Object> band = table.declared()
+                    ? BandDecision.of(table, fits.rule().lines(), e.before(), e.now(), e.point()) : null;
                 // the payload keeps the subject whole; the outbox's key columns hold it bounded
-                ProcessConsumer.emit(json, c, tenant, p.process(), e.point(), entity,
-                    e.subject().canonical(), OutboxKey.bounded(dedup),
-                    MetricDecisionEvidence.of(fits, p.process(), generation, points.asOf(), points.computedAt(), e));
+                ProcessConsumer.emit(json, c, tenant, p.process(), shown.message(), shown.fields(), band, e.point(),
+                    entity, e.subject().canonical(), OutboxKey.bounded(dedup),
+                    MetricDecisionEvidence.of(fits, citation, p.process(), generation, points.asOf(),
+                        points.computedAt(), points.coverageAsOf(), e, next.periodGeneration(), next.periodStarted()));
             }
             pending.add(change);
             if (pending.size() >= chunk) flush();

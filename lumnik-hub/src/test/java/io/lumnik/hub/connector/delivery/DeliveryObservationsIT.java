@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 /**
@@ -119,6 +120,20 @@ class DeliveryObservationsIT {
         return id;
     }
 
+    /** #2374: the last file {@code lm connector get} says counts a file a Partial run read to its end. */
+    @Test
+    void a_file_a_partial_run_read_is_the_last_file() {
+        missed();
+        UUID read = run(Instant.parse("2026-12-01T06:00:00Z"));
+        exec("UPDATE connector.connector_run SET status = 'Partial', source_coverage_at = '2026-12-01T05:30Z' "
+            + "WHERE id = '" + read + "'");
+
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].lastFile", startsWith("2026-12-01T05:30"));
+    }
+
     @Test
     void the_connector_says_where_each_expected_delivery_stands() {
         missed();
@@ -143,6 +158,30 @@ class DeliveryObservationsIT {
             .when().get("/api/platform/connectors/" + connector)
             .then().statusCode(200)
             .body("$", not(hasKey("delivery")));
+    }
+
+    /**
+     * #2359: a deadline passed that no Completed run has judged yet reads UNCHECKED since that deadline — never HEALTHY
+     * with a next deadline in the past. Just applied, the last deadline passed is the one the baseline took: HEALTHY.
+     */
+    @Test
+    void a_passed_deadline_no_run_has_judged_reads_unchecked() {
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].state", equalTo("HEALTHY"))
+            .body("delivery[0].streakSince", nullValue());
+
+        // observed since Monday morning: Monday judged; Tuesday's 07:00 has passed, and no run has looked since
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET baseline_at = '2026-11-30T06:00Z', "
+            + "last_judged = '2026-11-30T07:00Z' WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint));
+
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].state", equalTo("UNCHECKED"))
+            .body("delivery[0].streakSince", startsWith("2026-12-01T07:00"))
+            .body("delivery[0].nextDeadline", nullValue());
     }
 
     /** A run still running at the baseline is not passed by the cursor: it is replayed once it ends (#2274 review). */
@@ -283,8 +322,8 @@ class DeliveryObservationsIT {
     void a_deleted_connector_takes_its_rows_and_leaves_its_decisions() {
         String key = "freshness:" + name + ":default:1";
         Jdbc.update(admin, "it", "INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, "
-            + "payload, dedup_key, occurred_at, created_at) VALUES (1, ?, ?, 'default', 'default', "
-            + "'{\"message\":\"m\"}'::jsonb, ?, now(), now())", ps -> {
+            + "payload, dedup_key, visible_scopes, occurred_at, created_at) VALUES (1, ?, ?, 'default', 'default', "
+            + "'{\"message\":\"m\"}'::jsonb, ?, '{}', now(), now())", ps -> {
                 ps.setString(1, "decision.freshness." + name);
                 ps.setString(2, "connector:" + name);
                 ps.setString(3, key);

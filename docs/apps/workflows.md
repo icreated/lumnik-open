@@ -341,13 +341,13 @@ does:
 ```
 $ lm ask --scope desk "Dans quel statut est la commande SO-000004 ?"
 La commande SO-000004 est en statut "BROUILLON".
-  data as of: 2026-10-16T08:43:46.474408Z (last completed run)
+  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
 
   STATUS
   BROUILLON
   1 row returned
 
-  SQL: SELECT status FROM "connector"."t_acme_desk_orders" WHERE order_no = 'SO-000004'
+  SQL: SELECT status FROM (SELECT "order_no", "code", "status", "amount", "ordered_on" FROM connector."t_acme_desk_orders") AS "t_acme_desk_orders" WHERE order_no = 'SO-000004'
 LIMIT 500
 ```
 
@@ -841,7 +841,7 @@ the rows of `spec.on.table` (through every entity view between them), taken when
 |---|---|---|
 | `delivered as expected` | `healthy` | a writer declares an [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery), and every one delivered |
 | `no delivery declared` | `undeclared` | no writer declares one: the hub cannot say |
-| one line per source | `unhealthy` | a source missed its file (`MISSED`, since its first missed deadline, in its zone), no completed run has judged a deadline yet (`UNCHECKED`, since that deadline: a deadline is judged by the first `Completed` run that starts after it; a run still open, failed or partial judges nothing), or it is paused (`SUSPENDED`, and why) |
+| one line per source | `unhealthy` | a source missed its file (`MISSED`, since its first missed deadline, in its zone), no completed run has judged a deadline yet (`UNCHECKED`, since that deadline: a deadline is judged by the first `Completed` run that starts after it; a run still open, failed or cancelled judges nothing, and a `Partial` one only credits a file it read), or it is paused (`SUSPENDED`, and why) |
 | `could not be checked` | `unavailable` | the writers or their deliveries could not be read; the hub log says why |
 
 The deliveries connector above, declaring a file by 02:30 Paris time, read at 02:30 with no new file:
@@ -893,6 +893,13 @@ Error: API error 404: unknown workflow: acme-order-lifecycle
 
 - `disable` stops the sweep (no new alerts) and removes the lifecycle from chat. It keeps the
   manifest and the tape. `enable` restores both.
+- On an entity's view, `enable` is refused, `409`, when the entity now joins a column the workflow
+  watches from a metric, or declares it as a formula: apply the workflow again on a column the rows
+  hold. An entity apply that would do this to an enabled workflow is refused; on a shared entity it
+  disables another tenant's workflow instead, and `lm workflow list` gives the `REASON`
+  ([Entities — metric joins](../entities-metric-joins.md#not-yet)). Applying the workflow again
+  clears the reason. It stays disabled until you enable it. An entity whose stored definition the hub
+  cannot read refuses the apply (`400`) and the enable (`409`): its owner applies it again first.
 - `rm` removes it for good, with no prompt. Its tape goes too: `lm observations stats` no longer
   lists it.
 - Each gesture, and every apply, is recorded in the [audit trail](../security/index.md#the-audit-trail).

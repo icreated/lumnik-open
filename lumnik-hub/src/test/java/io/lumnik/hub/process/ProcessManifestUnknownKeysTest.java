@@ -86,6 +86,51 @@ class ProcessManifestUnknownKeysTest {
         }
     }
 
+    /** #2301: a band and the default are closed blocks too. */
+    private static final String TABLE = """
+        kind: Process
+        metadata:
+          name: bonus
+        spec:
+          scope: compta
+          on:
+            event: data.row.changed
+            table: connector.t_invoice
+          bands:
+            - name: haut
+              when: ["amount > 1000"]
+              message: "Haut"
+              fields: [amount]
+            - name: bas
+              when: ["amount > 100"]
+              message: "Bas"
+          default: { name: aucun, message: "Aucun", fields: [amount] }
+          descent: decide
+          emit:
+            type: decision.bonus
+        """;
+
+    @Test
+    void a_band_table_declares_nothing_unknown() {
+        assertEquals(List.of(), parser.unknownKeys(TABLE));
+    }
+
+    @Test
+    void a_band_and_the_default_are_closed() {
+        String yaml = TABLE.replace("message: \"Bas\"", "message: \"Bas\"\n      colour: red")
+            .replace("default: { name: aucun,", "default: { colour: grey, name: aucun,");
+        assertEquals(List.of("spec.bands[1].colour", "spec.default.colour"), parser.unknownKeys(yaml),
+            "each band and the default are closed, reported in document order");
+    }
+
+    @Test
+    void the_honored_surface_names_the_band_table() {
+        String surface = ProcessManifestParser.honoredSurface();
+        for (String group : List.of("bands", "default", "descent", "spec.bands[] {fields, message, name, when}",
+                                    "spec.default {fields, message, name}"))
+            assertTrue(surface.contains(group), group + " must appear in: " + surface);
+    }
+
     @Test
     void a_manifest_that_does_not_parse_reports_nothing_rather_than_guessing() {
         assertEquals(List.of(), parser.unknownKeys(":\n  not yaml at all\n:::"),

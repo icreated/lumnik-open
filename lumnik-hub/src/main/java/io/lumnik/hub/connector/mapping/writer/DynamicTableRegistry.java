@@ -6,6 +6,8 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ExtractionSink;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.sql.TableLock;
+import io.lumnik.hub.sql.TableLock.Ref;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -17,6 +19,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -326,6 +329,8 @@ public class DynamicTableRegistry {
     // One transaction: any failure rolls back, an Error included (#1649). Left open, the pool's reset would COMMIT
     // the registry delete without the drops, every table left behind with no row naming it.
     List<Dropped> dropped = Jdbc.transaction(adminDs, "DynamicTableRegistry.purgeForConnector", c -> {
+      // First, by polling: no index build is running on any table of the connector, and none starts until this ends (#2337).
+      TableLock.pollBuildsOver(c, polled -> tablesOf(polled, connectorId), buildWait);
       List<String[]> tables = new ArrayList<>();
       try (PreparedStatement del = c.prepareStatement(
           "DELETE FROM connector.dynamic_table WHERE connector_id = ? "
@@ -376,6 +381,27 @@ public class DynamicTableRegistry {
     }
   }
 
+  /** How long {@link #purgeForConnector} waits for an index build to end: below the delete door's 300 s transaction timeout. */
+  private Duration buildWait = Duration.ofSeconds(60);
+
+  /** A test's shorter wait. */
+  void buildWait(Duration wait) {
+    this.buildWait = wait;
+  }
+
+  /** The tables a connector's registry rows name: what {@link #purgeForConnector} locks before it deletes them. */
+  private static List<Ref> tablesOf(Connection c, UUID connectorId) throws SQLException {
+    List<Ref> tables = new ArrayList<>();
+    try (PreparedStatement ps = c.prepareStatement("SELECT table_schema, table_name FROM connector.dynamic_table "
+        + "WHERE connector_id = ? ORDER BY table_schema, table_name")) {
+      ps.setObject(1, connectorId);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) tables.add(new Ref(rs.getString(1), rs.getString(2)));
+      }
+    }
+    return tables;
+  }
+
   /** A table {@link #purgeForConnector} dropped, and whether the hybrid writer had made it. */
   private record Dropped(String schema, String table, long tenantId, boolean hybrid) {}
 
@@ -386,16 +412,9 @@ public class DynamicTableRegistry {
   public Map<String, Long> rowsGoingWith(UUID connectorId) {
     return Jdbc.transaction(adminDs, "DynamicTableRegistry.rowsGoingWith", c -> {
       Map<String, Long> rows = new LinkedHashMap<>();
-      try (PreparedStatement ps = c.prepareStatement("SELECT table_schema, table_name FROM connector.dynamic_table "
-          + "WHERE connector_id = ? ORDER BY table_schema, table_name")) {
-        ps.setObject(1, connectorId);
-        try (ResultSet rs = ps.executeQuery()) {
-          while (rs.next()) {
-            String schema = rs.getString(1);
-            String table = rs.getString(2);
-            if (isHubDynamicTable(schema, table) || ownsHybridTable(c, schema, table)) rows.put(schema + "." + table, rowsGoing(c, connectorId, schema, table));
-          }
-        }
+      for (Ref t : tablesOf(c, connectorId)) {
+        if (isHubDynamicTable(t.schema(), t.table()) || ownsHybridTable(c, t.schema(), t.table()))
+          rows.put(t.schema() + "." + t.table(), rowsGoing(c, connectorId, t.schema(), t.table()));
       }
       return rows;
     });
@@ -426,9 +445,12 @@ public class DynamicTableRegistry {
    * names it, as before.
    *
    * <p>Runs under {@link DynamicTableWriter}'s first-write lock on {@code schema.table}, taken
-   * exclusively: a {@code t_*} table's first write holds it too, and a hybrid write holds it shared
+   * exclusively, the blocking way: a {@code t_*} table's first write holds it too, and a hybrid write holds it shared
    * for the whole write ({@link DynamicTableWriter#writeLock}), so no other connector registers or
-   * writes the table between the check and the drop.
+   * writes the table between the check and the drop. An index build never holds that key, so the wait has no cycle
+   * with one. The purge has already waited, polling, for the builds on every table of the connector to end and holds
+   * their build keys ({@link TableLock#pollBuildsOver}), so no build is mid-way when the table goes (#2337). The
+   * {@code connector_refresh} stage table is outside that set: no builder builds on that schema.
    *
    * @return whether the table was dropped
    */

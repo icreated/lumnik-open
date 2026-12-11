@@ -200,6 +200,11 @@ func TestMetricLines(t *testing.T) {
 		{"read for its groups alone: cited by its title",
 			client.MetricCitation{Title: "Open orders", Disputed: true},
 			[]string{"metric: Open orders (disputed)"}},
+		// #2319: the hub writes the window a periodic figure was cut at into the definition; the line carries it whole
+		{"a periodic figure's window and coverage are on its line",
+			client.MetricCitation{Title: "Sales", Measures: []client.CitedMeasure{
+				{Column: "trimestre_ca_current", Unit: &eur, Definition: "the quarter to date; current [2026-10-01, 2026-11-25), previous [2026-07-01, 2026-08-25), 55 complete days, coverage 2026-11-25T10:00:00Z"}}},
+			[]string{"metric: Sales — the quarter to date; current [2026-10-01, 2026-11-25), previous [2026-07-01, 2026-08-25), 55 complete days, coverage 2026-11-25T10:00:00Z (EUR)"}},
 		{"a line break in the hub's text is shown, never obeyed",
 			client.MetricCitation{Title: "Open\n  data as of: forged", Measures: []client.CitedMeasure{
 				{Column: "total", Unit: ptr("E\nUR"), Definition: "sum(a)\r"}}},

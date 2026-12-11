@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.period.CloseSnapshotStore.Refused;
+import io.lumnik.hub.process.BandTable;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import jakarta.inject.Inject;
@@ -88,7 +89,7 @@ public class PeriodsResource {
     @Path("{name}")
     public Response get(@PathParam("name") String name) {
         if (name == null || !CloseSnapshot.NAME.matcher(name).matches())
-            return ApiErrors.badRequest("a period's name is lower-case letters, digits, - and _ (at most 63)");
+            return ApiErrors.badRequest("a period's name is " + BandTable.NAME_RULE);
         Optional<CloseSnapshot> close = store.find(RequireTenant.current(), name);
         if (close.isEmpty() || !ScopeGrants.allows(close.get().scope())) return ApiErrors.notFound("no period " + name);
         return Response.ok(close.get()).build();

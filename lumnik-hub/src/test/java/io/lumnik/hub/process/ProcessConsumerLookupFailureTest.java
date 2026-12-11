@@ -42,9 +42,8 @@ class ProcessConsumerLookupFailureTest {
     }
 
     private static ProcessConsumer.Rule rule(String name) {
-        return new ProcessConsumer.Rule(
-            new ProcessManifestStore.StoredProcess(name, null, "connector.t_l", List.of(), "decision." + name, "m", List.of(), null, true, null, 0),
-            List.of());
+        return ProcessConsumer.Rule.of(
+            new ProcessManifestStore.StoredProcess(name, null, "connector.t_l", List.of(), "decision." + name, "m", List.of(), null, true, null, 0));
     }
 
     private ProcessConsumer.LookupListening listening() {

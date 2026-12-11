@@ -37,10 +37,12 @@ public class WebhookDeliveryRetentionPurger {
     private static final Logger LOG = Logger.getLogger(WebhookDeliveryRetentionPurger.class);
     private static final int BATCH = 5_000;
 
-    /** Parameters: the window in days, then the batch size. Oldest first, through idx_webhook_delivery_attempted_at. */
+    /** Parameters: the window in days, then the batch size. Oldest first, through idx_webhook_delivery_attempted_at.
+     * The batch is picked once, as a CTE: an {@code IN (subquery)} the planner reads again for each row, on the statistics of
+     * a near-empty table, deleted more than the batch (#2323).
+     */
     static final String PURGE_BATCH_SQL = """
-        DELETE FROM core.webhook_delivery
-         WHERE id IN (
+        WITH pick AS MATERIALIZED (
              SELECT id FROM core.webhook_delivery
               WHERE attempted_at < NOW() - make_interval(days => ?)
                 AND (succeeded OR attempts >= 3)
@@ -48,6 +50,7 @@ public class WebhookDeliveryRetentionPurger {
               ORDER BY attempted_at
               LIMIT ?
               FOR UPDATE SKIP LOCKED)
+        DELETE FROM core.webhook_delivery WHERE id IN (SELECT id FROM pick)
         """;
 
     @Inject

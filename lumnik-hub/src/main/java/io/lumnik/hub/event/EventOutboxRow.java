@@ -11,6 +11,7 @@ import org.hibernate.type.SqlTypes;
 import javax.sql.DataSource;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -116,6 +117,15 @@ public class EventOutboxRow {
     @Column(name = "carried", insertable = false, updatable = false, columnDefinition = "jsonb")
     private Map<String, String> carried;
 
+    /**
+     * The scopes a decision is visible in (V132, #2294). A {@code decision.*} row written through this entity, a hook's
+     * {@code ctx.event}, has no Process, Workflow or connector to take them from: it is scopeless, {@code {}}. Every
+     * other event leaves it null.
+     */
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "visible_scopes", updatable = false, columnDefinition = "text[]")
+    private List<String> visibleScopes;
+
     protected EventOutboxRow() {}
 
     /** Internal hub event: source "system", no entity identity, no dedup semantics. */
@@ -147,6 +157,7 @@ public class EventOutboxRow {
         r.dedupKey = dedupKey;
         r.occurredAt = Objects.requireNonNull(occurredAt, "occurredAt");
         r.createdAt = Instant.now();
+        r.visibleScopes = eventType.startsWith(DecisionOutbox.DECISION_PREFIX) ? List.of() : null;
         return r;
     }
 
@@ -175,6 +186,8 @@ public class EventOutboxRow {
         // a replayed letter keeps its whole position and its carried values: a Workflow entry orders by both (#2232)
         if (envelope.get("xact_id") instanceof Number x) r.xactId = x.longValue();
         r.carried = (Map<String, String>) envelope.get("carried");
+        // and a decision the scopes it was born with (#2294); a letter from before V132 keeps ofFull's default
+        if (envelope.get("visible_scopes") instanceof List<?> scopes) r.visibleScopes = (List<String>) scopes;
         return r;
     }
 
@@ -191,4 +204,5 @@ public class EventOutboxRow {
     public Instant getCreatedAt() { return createdAt; }
     public Long getXactId()       { return xactId; }
     public Map<String, String> getCarried() { return carried; }
+    public List<String> getVisibleScopes() { return visibleScopes; }
 }

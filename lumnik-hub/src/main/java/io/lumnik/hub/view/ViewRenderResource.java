@@ -84,8 +84,8 @@ public class ViewRenderResource {
             return ViewFilter.resolveAll(filters, rv, table);
         });
 
-        // #2146: dated by what wrote the view's table.
-        String dataAsOf = freshness.lastLandedRun(tenant, List.of(LeakGuard.withSchema(rv.table())))
+        // #2146, #2343: dated by what the writers of the view's table attest.
+        String dataAsOf = freshness.asOf(tenant, List.of(LeakGuard.withSchema(rv.table())))
             .map(Instant::toString).orElse(null);
         boolean paged = pageSize != null || Text.present(cursor);
         if (!paged) {

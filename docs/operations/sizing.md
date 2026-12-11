@@ -22,6 +22,10 @@ The load tests below measure throughput and latency, not disk. What grows, and w
 | Audit trail | yes | daily 04:45 | 365 days (`0` disables) | `LUMNIK_AUDIT_RETENTION_DAYS` |
 | Webhook delivery journal (payloads and receiver responses) | yes | daily 05:00 | 90 days | `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` |
 
+An open decision is never purged. A tenant that never acks keeps all its decisions, so the
+outbox grows with them: ack what is done (`lm inbox ack`). An acked decision is deleted together
+with its ack, one retention after the ack.
+
 No disk metric ships ([observability](observability.md)): supervise the PostgreSQL disk yourself.
 Check the database size from the repo root:
 

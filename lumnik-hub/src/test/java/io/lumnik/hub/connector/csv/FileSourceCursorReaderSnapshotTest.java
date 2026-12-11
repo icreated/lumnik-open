@@ -109,6 +109,23 @@ class FileSourceCursorReaderSnapshotTest {
     }
 
     @Test
+    void the_version_last_read_found_again_is_counted_unchanged() {
+        // #2360: the server still holds the version the last run read — the run says it found it, not "no file"
+        source.listed = new FileDescriptor(PATH, 12, T1, null);
+        source.content = "id,name\n1,a\n";
+        OwnedRunScope first = run();
+        ConnectorCursor read = next(reader("none").read(500, ConnectorCursor.empty(), ReaderTestContexts.of(first)));
+        OwnedRunScope again = run();
+
+        ReadResult<Map<String, Object>> r = reader("none").read(500, read, ReaderTestContexts.of(again));
+
+        assertThat(r).isInstanceOf(ReadResult.EndOfStream.class);
+        // the run that read it counts nothing: endOfStream skips the sweep of an unchanged run, never of a reading one
+        assertThat(CsvFileConnectorType.Unchanged.of(first).files).isZero();
+        assertThat(CsvFileConnectorType.Unchanged.of(again).files).isEqualTo(1);
+    }
+
+    @Test
     void a_snapshot_overwritten_with_zero_bytes_is_read_not_taken_for_no_file() {
         // #2275 review: an sftp listing skips an empty file; a snapshot is asked by its name, so an empty export is a
         // delivered (and refused) snapshot, never "no file came".

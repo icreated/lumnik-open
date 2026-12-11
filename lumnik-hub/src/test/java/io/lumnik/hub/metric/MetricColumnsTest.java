@@ -157,4 +157,107 @@ class MetricColumnsTest {
             .containsExactly(Kind.NUMBER, null);
         assertThat(MetricColumns.column(series, "xyz_mean").unit()).isEqualTo("u");
     }
+
+    // ── spec.periods (#2304) ─────────────────────────────────────────────────────────────────────
+
+    static final EntityColumns LIGNE = new EntityColumns("ligne", Set.of("ventes"),
+        Map.of("famille", "text", "montant_ht", "numeric", "date_piece", "date"), Map.of(), Set.of(), "Europe/Paris");
+
+    /** A family's sales and lines, the quarter to date against the previous one, with three formulas over them. */
+    static final String GROWTH = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: croissance
+        spec:
+          scope: ventes
+          title: Croissance par famille
+          source: { entity: ligne }
+          materialize: true
+          by: [famille]
+          measures:
+            ca:     { sum: "greatest(montant_ht, 0)", unit: EUR }
+            lignes: { count: rows }
+          periods:
+            trimestre:
+              on: date_piece
+              period: quarter
+              compare: to_date
+              measures: [ca, lignes]
+              formulas:
+                croissance_ca: { formula: "round((ca_current - ca_previous) / ca_previous * 100, 1)", unit: "%" }
+                ecart:         { formula: "ca_current - ca_previous", unit: EUR }
+                ecart_x2:      { formula: "ecart * 2", unit: EUR }
+        """;
+
+    static Validated growth(String yaml) {
+        return MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), LIGNE);
+    }
+
+    private static final String CA = "sum(greatest(montant_ht, 0)), by famille";
+    private static final String TO_DATE = "over date_piece, the quarter to date against the previous quarter to the "
+        + "same day (Europe/Paris)";
+
+    /** A side is its measure's definition, then the window it reads; it brings that measure, in its unit. */
+    @Test
+    void aPeriodsSideIsItsMeasureOverItsWindow() {
+        Validated v = growth(GROWTH);
+        assertThat(MetricColumns.closure(v, List.of("trimestre_ca_current", "trimestre_ca_previous"))).containsExactly(
+            Map.entry("trimestre_ca_current", new Column(Kind.NUMBER,
+                CA + "; over date_piece, the quarter to date (Europe/Paris)", List.of(), "EUR",
+                "ca over the current window")),
+            Map.entry("trimestre_ca_previous", new Column(Kind.NUMBER,
+                CA + "; over date_piece, the previous quarter to the same day (Europe/Paris)", List.of(), "EUR",
+                "ca over the previous window")),
+            Map.entry("ca", new Column(Kind.NUMBER, CA, List.of(), "EUR", null)));
+        assertThat(MetricColumns.column(v, "trimestre_lignes_current")).extracting(Column::kind, Column::unit,
+            Column::definition).containsExactly(Kind.NUMBER, null,
+            "count(rows), by famille; over date_piece, the quarter to date (Europe/Paris)");
+    }
+
+    /** A formula reads the entry's columns by their names, and brings them: an earlier formula, then its sides. */
+    @Test
+    void aPeriodsFormulaBringsTheColumnsItReads() {
+        Validated v = growth(GROWTH);
+        var closure = MetricColumns.closure(v, List.of("trimestre_ecart_x2"));
+        assertThat(closure.keySet()).containsExactly("trimestre_ecart_x2", "trimestre_ecart", "trimestre_ca_current",
+            "trimestre_ca_previous", "ca");
+        assertThat(closure.get("trimestre_ecart_x2")).isEqualTo(new Column(Kind.NUMBER,
+            "formula(trimestre_ecart * 2), by famille; " + TO_DATE, List.of(), "EUR", "the entry's formula ecart * 2"));
+        assertThat(MetricColumns.column(v, "trimestre_croissance_ca")).extracting(Column::unit, Column::definition)
+            .containsExactly("%", "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous)"
+                + " * 100, 1)), by famille; " + TO_DATE);
+    }
+
+    /** A bound, the days and the coverage are the entry's rule alone: no unit but the days' own, no measure, never a date of their own. */
+    @Test
+    void aPeriodsProofIsTheEntrysRuleAndDependsOnNothing() {
+        Validated v = growth(GROWTH);
+        assertThat(MetricColumns.closure(v, List.of("trimestre_current_start", "trimestre_previous_end",
+            "trimestre_days", "trimestre_coverage_as_of"))).containsExactly(
+            Map.entry("trimestre_current_start", new Column(Kind.DATE, TO_DATE, List.of(), null,
+                "the first day of the current window")),
+            Map.entry("trimestre_previous_end", new Column(Kind.DATE, TO_DATE, List.of(), null,
+                "the day the previous window ends on, exclusive")),
+            Map.entry("trimestre_days", new Column(Kind.NUMBER, TO_DATE, List.of(), "days",
+                "the complete days in the current window")),
+            Map.entry("trimestre_coverage_as_of", new Column(Kind.DATE, TO_DATE, List.of(), null,
+                "the end of the sources' coverage the windows were cut at")));
+    }
+
+    /** Whole periods: the last N against the N before, a single one said in the singular. */
+    @Test
+    void completePeriodsAreSaidByTheirSpan() {
+        Validated months = growth(GROWTH.replace("period: quarter", "period: month")
+            .replace("compare: to_date", "compare: complete\n      span: 12"));
+        assertThat(MetricColumns.column(months, "trimestre_ca_current").definition())
+            .isEqualTo(CA + "; over date_piece, the last 12 complete months (Europe/Paris)");
+        assertThat(MetricColumns.column(months, "trimestre_ca_previous").definition())
+            .isEqualTo(CA + "; over date_piece, the 12 complete months before (Europe/Paris)");
+        Validated quarter = growth(GROWTH.replace("compare: to_date", "compare: complete"));
+        assertThat(MetricColumns.column(quarter, "trimestre_ca_current").definition())
+            .isEqualTo(CA + "; over date_piece, the last complete quarter (Europe/Paris)");
+        assertThat(MetricColumns.column(quarter, "trimestre_days").definition())
+            .isEqualTo("over date_piece, the last complete quarter against the complete quarter before (Europe/Paris)");
+    }
 }

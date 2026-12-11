@@ -1,17 +1,22 @@
 package io.lumnik.hub.search.mark;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.sql.TableLock;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static io.lumnik.hub.search.mark.SearchProjectionMarkItSupport.createMatchSourceTable;
 import static io.lumnik.hub.search.mark.SearchProjectionMarkItSupport.entityManifest;
@@ -156,6 +161,32 @@ class SearchProjectionIngestedAtIndexIT {
         ingestedAtIndex.ensure(table); // must not throw
 
         assertThat(indexValidity(table)).isNull();
+    }
+
+    /** #2337: a drop holds the table's build key exclusively, and the build leaves the table to it, holding nothing. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aTableADropHoldsIsLeftAloneAndTheNextPassBuildsIt() throws Exception {
+        String table = observedTable(945_004, "D");
+        try (Connection drop = adminDs.getConnection()) {
+            drop.setAutoCommit(false);
+            try {
+                TableLock.pollBuildsOver(drop, polled -> List.of(new TableLock.Ref("connector", table)), Duration.ofSeconds(5));
+                // bounded: a build that waits on the drop's transaction fails here, it does not hang the run
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        ingestedAtIndex.ensure(table);
+                    } catch (SQLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }).get(15, TimeUnit.SECONDS);
+                assertThat(indexValidity(table)).as("no index while a drop holds the table").isNull();
+            } finally {
+                drop.rollback();
+            }
+        }
+        ingestedAtIndex.ensure(table);
+        assertThat(indexValidity(table)).as("the next pass builds it").isTrue();
     }
 
     @Test

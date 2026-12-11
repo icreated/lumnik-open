@@ -173,29 +173,35 @@ func membership(m string) string {
 // C-001`) — the stored subject is jsonb, whose keys come sorted by length, not in the match key's or the by's order, so
 // bare values would not say which is which.
 func subjectText(raw json.RawMessage) string {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+	keys, values, ok := orderedRaw(raw)
+	if !ok {
 		return Cell(rawText(raw))
 	}
-	var keys, values []string
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			break
-		}
-		var v json.RawMessage
-		if err := dec.Decode(&v); err != nil {
-			break
-		}
-		keys = append(keys, fmt.Sprint(key))
-		values = append(values, Cell(rawText(v)))
-	}
 	if len(keys) == 1 {
-		return values[0]
+		return Cell(rawText(values[0]))
 	}
 	parts := make([]string, len(keys))
 	for i := range keys {
-		parts[i] = Cell(keys[i]) + " " + values[i]
+		parts[i] = Cell(keys[i]) + " " + Cell(rawText(values[i]))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// orderedRaw is an object's keys in the order written, with each value raw; on a member it cannot decode, the keys
+// read so far. False when raw is not an object.
+func orderedRaw(raw json.RawMessage) (keys []string, values []json.RawMessage, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, nil, false
+	}
+	for dec.More() {
+		k, err := dec.Token()
+		name, isString := k.(string)
+		var v json.RawMessage
+		if err != nil || !isString || dec.Decode(&v) != nil {
+			break
+		}
+		keys, values = append(keys, name), append(values, v)
+	}
+	return keys, values, true
 }

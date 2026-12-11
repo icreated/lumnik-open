@@ -42,11 +42,13 @@ public record SchemaCard(String scope, List<Table> tables) {
      * series' proofs), which an answer cites when it reads one as it is, never for a value computed under a name of its
      * own; empty on every other table, and on a card stored before the field existed. {@code joined} (#2288): an
      * Entity's columns joined from a metric, each its group's figure, never the row's own; empty on every other table,
-     * and on a card stored before the field existed.
+     * and on a card stored before the field existed. {@code composed} (#2300): an Entity's formulas, each computed on each
+     * row from the columns it names, never added nor averaged over rows; empty on every other table, and on a card stored
+     * before the field existed.
      */
     public record Table(String name, String label, List<Column> columns, String description, List<Point> points,
                         boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
-                        List<Joined> joined) {
+                        List<Joined> joined, List<Composed> composed) {
         public Table {
             requireName(name, "table name");
             points = points == null ? List.of() : List.copyOf(points);
@@ -54,6 +56,13 @@ public record SchemaCard(String scope, List<Table> tables) {
             distributions = distributions == null ? List.of() : List.copyOf(distributions);
             across = across == null ? List.of() : List.copyOf(across);
             joined = joined == null ? List.of() : List.copyOf(joined);
+            composed = composed == null ? List.of() : List.copyOf(composed);
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
+                     List<Joined> joined) {
+            this(name, label, columns, description, points, oneRow, measures, distributions, across, joined, List.of());
         }
 
         public Table(String name, String label, List<Column> columns, String description, List<Point> points,
@@ -112,6 +121,21 @@ public record SchemaCard(String scope, List<Table> tables) {
         public Joined {
             keys = keys == null ? List.of() : List.copyOf(keys);
             on = on == null ? List.of() : List.copyOf(on);
+        }
+    }
+
+    /**
+     * An Entity's formula (#2300): the column, its words — the formula as written, its unit right after it, then each
+     * column it reads unfolded down to the metrics — and the metrics its operands read, transitively ({@code metrics}),
+     * whose results it is composed from. Computed on each row from the columns it names, which may be the row's group's
+     * figures; never added nor averaged over rows: a sum of rates is no rate.
+     *
+     * <p>{@code formula} is the expression as the manifest wrote it (#2315), for the guards that read it as data; null
+     * for a metric's own periods, and for a card stored before it.
+     */
+    public record Composed(String column, String words, List<String> metrics, String formula) {
+        public Composed {
+            metrics = metrics == null ? List.of() : List.copyOf(metrics);
         }
     }
 

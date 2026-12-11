@@ -166,6 +166,21 @@ class WorkflowDueSweepIT {
         assertThat(overdue(1)).isEmpty();
     }
 
+    /** #2294: an overdue decision is born with the scope that makes it visible, its Workflow's. */
+    @Test
+    void anOverdueDecisionIsBornInItsWorkflowsScope() throws Exception {
+        sweep.sweepAt(NOW);
+        try (Connection c = adminDs.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT visible_scopes::text FROM core.event_outbox WHERE tenant_id = 1 AND event_type = ?")) {
+            ps.setString(1, "decision.overdue." + WF);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<String> scopes = new ArrayList<>();
+                while (rs.next()) scopes.add(rs.getString(1));
+                assertThat(scopes).containsExactly("{dueit}", "{dueit}");
+            }
+        }
+    }
+
     @Test
     void the_alert_says_the_line_its_date_and_its_state() throws Exception {
         sweep.sweepAt(NOW);

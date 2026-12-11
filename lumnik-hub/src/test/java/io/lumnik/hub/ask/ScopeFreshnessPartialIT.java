@@ -18,17 +18,17 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Which run statuses date the rows a connector wrote.
+ * Which runs date the rows a connector wrote, and with what (#2343).
  *
- * <p>{@code lm ask} prints "data as of …" from {@code MAX(ended_at)} over the runs of the connectors that wrote the rows read. The
- * predicate used to read {@code status = 'Completed'} alone, which was complete until {@code
- * Partial} existed: such a run WROTE everything it read and simply did not read everything there
- * was. On a topic whose retention keeps overtaking the cursor — the very condition Partial exists
- * to report — every run ends Partial, so the dial would have shown a stale timestamp, or nothing,
+ * <p>{@code lm ask} prints "data as of …" from what the runs of the connectors that wrote the rows read attest: a
+ * {@code Completed} run its {@code source_coverage_at} (a queried source's is its start), a {@code Partial} run its own
+ * when it read its source to the end (#2351), its start otherwise. Partial must count: such a run WROTE everything it
+ * read and simply did not read everything there was. On a topic whose retention keeps overtaking the cursor — the very
+ * condition Partial exists to report — every run ends Partial, so the dial would show a stale timestamp, or nothing,
  * while fresh rows landed on every run.
  *
- * <p>Both directions, because the predicate has to keep refusing as well: a {@code Failed} run
- * wrote nothing it can vouch for and must not date anything.
+ * <p>Both directions, because the rule has to keep refusing as well: a {@code Failed} run wrote nothing it can vouch
+ * for, and a {@code Completed} run that saw nothing new attests nothing: neither dates anything.
  */
 @QuarkusTest
 class ScopeFreshnessPartialIT {
@@ -72,51 +72,66 @@ class ScopeFreshnessPartialIT {
         execSql("DROP TABLE IF EXISTS connector." + TABLE);
     }
 
-    private void seedRun(String status, String endedAt) {
+    /** A run started at {@code startedAt}, ended five minutes later, attesting {@code attested}. */
+    private void seedRun(String status, String startedAt, String attested) {
         execSql("INSERT INTO connector.connector_run "
-              + "(id, tenant_id, connector_id, status, sync_mode, started_at, ended_at, triggered_by) "
+              + "(id, tenant_id, connector_id, status, sync_mode, started_at, ended_at, source_coverage_at, triggered_by) "
               + "VALUES ('" + UUID.randomUUID() + "', " + TENANT + ", '" + connectorId + "', '"
-              + status + "', 'Incremental', now(), "
-              + (endedAt == null ? "NULL" : "'" + endedAt + "'::timestamptz") + ", 'MANUAL')");
+              + status + "', 'Incremental', '" + startedAt + "'::timestamptz, "
+              + "'" + startedAt + "'::timestamptz + interval '5 minutes', "
+              + (attested == null ? "NULL" : "'" + attested + "'::timestamptz") + ", 'MANUAL')");
+    }
+
+    /** A completed run of a queried source: it attests its start. */
+    private void completed(String startedAt) {
+        seedRun("Completed", startedAt, startedAt);
     }
 
     @Test
-    void a_partial_run_dates_the_rows_because_it_landed_them() {
-        seedRun("Partial", "2026-09-12 10:00:00+00");
+    void a_partial_run_dates_the_rows_with_its_start_because_it_landed_them() {
+        seedRun("Partial", "2026-09-12 10:00:00+00", null);
 
-        assertThat(freshness.lastLandedRun(TENANT, READ))
-            .as("a partial run wrote everything it read — the data IS as of then")
-            .isPresent();
+        assertThat(freshness.asOf(TENANT, READ).orElseThrow().toString())
+            .as("a partial run that attests nothing wrote everything it read: it read from its start")
+            .startsWith("2026-09-12T10:00");
     }
 
     @Test
     void the_newest_landing_wins_whichever_of_the_two_it_was() {
-        seedRun("Completed", "2026-09-11 10:00:00+00");
-        seedRun("Partial", "2026-09-12 10:00:00+00");
+        completed("2026-09-11 10:00:00+00");
+        seedRun("Partial", "2026-09-12 10:00:00+00", null);
 
-        assertThat(freshness.lastLandedRun(TENANT, READ).orElseThrow().toString())
+        assertThat(freshness.asOf(TENANT, READ).orElseThrow().toString())
             .as("the partial run is the more recent landing, so it is the answer")
             .startsWith("2026-09-12T10:00");
     }
 
     @Test
-    void a_landed_run_with_no_end_time_does_not_hide_an_older_dated_one() {
-        // finalizeRun always stamps ended_at, but the schema does not demand it, and a newest-first
-        // walk meets a NULL first (#907).
-        seedRun("Completed", "2026-09-11 10:00:00+00");
-        seedRun("Completed", null);
+    void a_completed_run_is_dated_by_what_it_attests_not_by_its_end() {
+        completed("2026-09-11 10:00:00+00");
 
-        assertThat(freshness.lastLandedRun(TENANT, READ).orElseThrow().toString())
-            .as("a run with no end time dates nothing, and does not shadow one that has it")
+        assertThat(freshness.asOf(TENANT, READ).orElseThrow().toString())
+            .as("a queried source attests when it was asked")
+            .startsWith("2026-09-11T10:00");
+    }
+
+    /** A newest-first walk meets a NULL first (#907): the run that attests nothing must not shadow an older one. */
+    @Test
+    void a_completed_run_that_saw_nothing_new_moves_no_date() {
+        completed("2026-09-11 10:00:00+00");
+        seedRun("Completed", "2026-09-12 10:00:00+00", null);
+
+        assertThat(freshness.asOf(TENANT, READ).orElseThrow().toString())
+            .as("a run that read nothing new attests nothing")
             .startsWith("2026-09-11T10:00");
     }
 
     @Test
     void a_failed_run_dates_nothing() {
-        seedRun("Failed", "2026-09-12 10:00:00+00");
+        seedRun("Failed", "2026-09-12 10:00:00+00", "2026-09-12 10:00:00+00");
 
-        assertThat(freshness.lastLandedRun(TENANT, READ))
-            .as("a failed run cannot vouch for what landed — the predicate must still refuse")
+        assertThat(freshness.asOf(TENANT, READ))
+            .as("a failed run cannot vouch for what landed — the rule must still refuse")
             .isEmpty();
     }
 }

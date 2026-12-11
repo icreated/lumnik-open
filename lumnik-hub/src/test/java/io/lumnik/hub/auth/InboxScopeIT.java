@@ -18,6 +18,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -45,16 +46,18 @@ class InboxScopeIT {
           + "VALUES (1, 'p-ventes-" + n + "', '-', 'ventes', 'connector.t_x', 'decision.order-on-hold')");
       st.execute("INSERT INTO core.workflow_manifest (tenant_id, name, yaml_text, scope, on_table, on_column) "
           + "VALUES (1, 'w-achats-" + n + "', '-', 'achats', 'connector.t_po_" + n + "', 'status')");
-      ventes = decision(st, "decision.order-on-hold", "process:p-ventes-" + n);
-      achats = decision(st, "decision.dormant.w-achats-" + n, "workflow:w-achats-" + n);
-      orphan = decision(st, "decision.order-on-hold", "process:gone-" + n);
+      ventes = decision(st, "decision.order-on-hold", "process:p-ventes-" + n, "{ventes}");
+      achats = decision(st, "decision.dormant.w-achats-" + n, "workflow:w-achats-" + n, "{achats}");
+      orphan = decision(st, "decision.order-on-hold", "process:gone-" + n, "{}");
     }
   }
 
-  private static long decision(Statement st, String type, String source) throws Exception {
+  /** A decision as its emitter writes it, born with {@code scopes} (#2294). */
+  private static long decision(Statement st, String type, String source, String scopes) throws Exception {
     try (ResultSet rs = st.executeQuery("INSERT INTO core.event_outbox "
-        + "(tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) VALUES "
-        + "(1, '" + type + "', '" + source + "', 'connector.t_x', 'K-1', '{\"message\":\"m\"}'::jsonb, NOW(), NOW()) "
+        + "(tenant_id, event_type, source, entity, entity_key, payload, visible_scopes, occurred_at, created_at) VALUES "
+        + "(1, '" + type + "', '" + source + "', 'connector.t_x', 'K-1', '{\"message\":\"m\"}'::jsonb, '" + scopes
+        + "', NOW(), NOW()) "
         + "RETURNING id")) {
       rs.next();
       return rs.getLong(1);
@@ -84,7 +87,7 @@ class InboxScopeIT {
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       st.execute("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_metric, emit_type) "
           + "VALUES (1, 'p-metric-" + n + "', '-', 'ventes', 'm_" + n + "', 'decision.metric-watch')");
-      watched = decision(st, "decision.metric-watch", "process:p-metric-" + n);
+      watched = decision(st, "decision.metric-watch", "process:p-metric-" + n, "{ventes}");
     }
     assertThat(inbox(as("lm_user", "scope:ventes"))).contains(watched);
     assertThat(inbox(as("lm_user", "scope:achats"))).doesNotContain(watched);
@@ -96,7 +99,7 @@ class InboxScopeIT {
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       st.execute("INSERT INTO connector.connector (tenant_id, name, type_id, tags) VALUES (1, '" + name
           + "', 'csv-file', '{" + tags + "}')");
-      return decision(st, "decision.freshness." + name, "connector:" + name);
+      return decision(st, "decision.freshness." + name, "connector:" + name, "{" + tags + "}");
     }
   }
 
@@ -237,5 +240,90 @@ class InboxScopeIT {
   void another_metiers_decision_cannot_be_acknowledged() {
     as("lm_user", "scope:ventes").post("/api/inbox/" + achats + "/ack").then().statusCode(404);
     as("lm_user", "scope:ventes").post("/api/inbox/" + ventes + "/ack").then().statusCode(200);
+  }
+
+  /** A ventes Process's decision, born in ventes before anything happens to its Process (#2294). */
+  private long bornInVentes(String process) throws Exception {
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) "
+          + "VALUES (1, '" + process + "', '-', 'ventes', 'connector.t_x', 'decision.order-on-hold')");
+      return decision(st, "decision.order-on-hold", "process:" + process, "{ventes}");
+    }
+  }
+
+  /** #2294: a decision stays in the scope it was born in. The Process moving to achats takes none of it along. */
+  @Test
+  void aReScopedProcessLeavesItsOpenDecisionWhereItWasBorn() throws Exception {
+    String process = "p-moved-" + n;
+    long born = bornInVentes(process);
+    execSql(adminDs, "UPDATE core.process_manifest SET scope = 'achats' WHERE tenant_id = 1 AND name = '" + process + "'");
+
+    assertThat(inbox(as("lm_user", "scope:achats"))).doesNotContain(born);
+    as("lm_user", "scope:achats").get("/api/inbox/" + born).then().statusCode(404);
+    as("lm_user", "scope:achats").post("/api/inbox/" + born + "/ack").then().statusCode(404);
+
+    assertThat(inbox(as("lm_user", "scope:ventes"))).contains(born);
+    as("lm_user", "scope:ventes").get("/api/inbox/" + born).then().statusCode(200);
+    as("lm_user", "scope:ventes").post("/api/inbox/" + born + "/ack").then().statusCode(200);
+  }
+
+  /** #2294: a deleted Process's open decision is still its scope's: listed there, and acked there. */
+  @Test
+  void aDeletedProcessesOpenDecisionStaysInItsScope() throws Exception {
+    String process = "p-deleted-" + n;
+    long born = bornInVentes(process);
+    execSql(adminDs, "DELETE FROM core.process_manifest WHERE tenant_id = 1 AND name = '" + process + "'");
+
+    RequestSpecification ventesUser = as("lm_user", "scope:ventes");
+    assertThat(ventesUser.get("/api/inbox?limit=200").then().statusCode(200)
+        .extract().jsonPath().getList("id", Long.class)).contains(born);
+    as("lm_user", "scope:ventes").post("/api/inbox/" + born + "/ack").then().statusCode(200);
+    as("lm_user", "scope:ventes").get("/api/inbox/" + born).then().statusCode(200).body("acked", equalTo(true));
+    assertThat(inbox(as("lm_user", "scope:achats"))).doesNotContain(born);
+  }
+
+  /** #2294: a missed delivery stays under the tags its connector had; retagging the connector moves nothing. */
+  @Test
+  void aConnectorsRetaggingMovesNoOpenDecision() throws Exception {
+    long finance = connectorDecision("finance");
+    execSql(adminDs, "UPDATE connector.connector SET tags = '{ventes}' WHERE tenant_id = 1 AND name = "
+        + "(SELECT substring(source FROM 'connector:(.*)') FROM core.event_outbox WHERE id = " + finance + ")");
+
+    assertThat(inbox(as("lm_user", "scope:finance"))).contains(finance);
+    assertThat(inbox(as("lm_user", "scope:ventes"))).doesNotContain(finance);
+    as("lm_user", "scope:ventes").get("/api/inbox/" + finance).then().statusCode(404);
+  }
+
+  /**
+   * #2294: a decision stored before V132 whose source was gone when V133 ran gets {}. It is scopeless: an unbound
+   * caller sees it, a bound one or an app does not — as before the column existed.
+   */
+  @Test
+  void aBackfilledDecisionWhoseSourceIsGoneIsSeenUnscopedOnly() throws Exception {
+    long stored;
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      // what V133 writes for a decision it cannot place
+      stored = decision(st, "decision.order-on-hold", "process:gone-before-" + n, "{}");
+    }
+
+    assertThat(inbox(as("lm_user"))).contains(stored);
+    as("lm_user").get("/api/inbox/" + stored).then().statusCode(200);
+    assertThat(inbox(as("lm_user", "scope:ventes"))).doesNotContain(stored);
+    as("lm_user", "scope:ventes").get("/api/inbox/" + stored).then().statusCode(404);
+    as("lm_user", "scope:ventes").post("/api/inbox/" + stored + "/ack").then().statusCode(404);
+    assertThat(inbox(as("lm_user").queryParam("scope", "ventes"))).doesNotContain(stored);
+  }
+
+  /** #2294: an app's pile is the decisions born in its scope, wherever their Process has gone since. */
+  @Test
+  void theAppScopeKeepsTheDecisionsBornInIt() throws Exception {
+    String process = "p-app-" + n;
+    long born = bornInVentes(process);
+    execSql(adminDs, "UPDATE core.process_manifest SET scope = 'achats' WHERE tenant_id = 1 AND name = '" + process + "'");
+
+    assertThat(inbox(as("lm_user").queryParam("scope", "ventes"))).contains(born);
+    as("lm_user").queryParam("scope", "ventes").get("/api/inbox/" + born).then().statusCode(200);
+    assertThat(inbox(as("lm_user").queryParam("scope", "achats"))).doesNotContain(born);
+    as("lm_user").queryParam("scope", "achats").get("/api/inbox/" + born).then().statusCode(404);
   }
 }

@@ -48,12 +48,14 @@ type MetricMeasure struct {
 	Definition string `json:"definition" yaml:"definition"`
 }
 
-// MetricColumn is one output column of an across or over_time entry: its unit (empty for none; an over_time statistic
-// carries its measure's), its role and what it means.
+// MetricColumn is one output column of an across, over_time or periods entry: its unit (empty for none; an over_time
+// statistic carries its measure's), its role, the measure a periods side reads (Of, empty for any other column) and
+// what it means.
 type MetricColumn struct {
 	Column  string `json:"column" yaml:"column"`
 	Unit    string `json:"unit,omitempty" yaml:"unit,omitempty"`
 	Role    string `json:"role,omitempty" yaml:"role,omitempty"`
+	Of      string `json:"of,omitempty" yaml:"of,omitempty"`
 	Meaning string `json:"meaning,omitempty" yaml:"meaning,omitempty"`
 	// ExplainsUnclassified marks an over_time column its preset shows beside an empty class (#2249).
 	ExplainsUnclassified bool `json:"explainsUnclassified,omitempty" yaml:"explainsUnclassified,omitempty"`
@@ -76,24 +78,69 @@ type MetricOverTimePeriod struct {
 	Zone   string `json:"zone,omitempty" yaml:"zone,omitempty"`
 }
 
-// MetricOverTime is one over_time entry (#2248): the measure it is a series of, its period and horizon, its rule in
-// words, a preset's class labels (#2249; absent without one), and its columns.
-type MetricOverTime struct {
-	Entry      string               `json:"entry" yaml:"entry"`
-	Of         string               `json:"of" yaml:"of"`
-	Labels     []string             `json:"labels,omitempty" yaml:"labels,omitempty"`
-	Period     MetricOverTimePeriod `json:"period" yaml:"period"`
-	Horizon    int                  `json:"horizon" yaml:"horizon"`
-	Definition string               `json:"definition" yaml:"definition"`
-	Columns    []MetricColumn       `json:"columns" yaml:"columns"`
+// MetricOverTimeSeason is the months of each year an over_time entry reads (#2333), from and to, both included.
+type MetricOverTimeSeason struct {
+	From int `json:"from" yaml:"from"`
+	To   int `json:"to" yaml:"to"`
 }
 
-// MetricDefinition is the definition of the compilation the rows were read from; Across and OverTime are absent for
-// a metric that declares none.
+// MetricOverTime is one over_time entry (#2248): the measure it is a series of, its period and horizon, its season
+// (#2333; absent without one), its rule in words, a preset's class labels (#2249; absent without one), and its columns.
+type MetricOverTime struct {
+	Entry      string                `json:"entry" yaml:"entry"`
+	Of         string                `json:"of" yaml:"of"`
+	Labels     []string              `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Period     MetricOverTimePeriod  `json:"period" yaml:"period"`
+	Horizon    int                   `json:"horizon" yaml:"horizon"`
+	Season     *MetricOverTimeSeason `json:"season,omitempty" yaml:"season,omitempty"`
+	Definition string                `json:"definition" yaml:"definition"`
+	Columns    []MetricColumn        `json:"columns" yaml:"columns"`
+}
+
+// MetricPeriodsFormula is one formula of a periods entry: its column, its unit, its expression over the entry's
+// columns, its definition and the columns it reads, in order.
+type MetricPeriodsFormula struct {
+	Column     string   `json:"column" yaml:"column"`
+	Unit       string   `json:"unit,omitempty" yaml:"unit,omitempty"`
+	Expression string   `json:"expression" yaml:"expression"`
+	Definition string   `json:"definition" yaml:"definition"`
+	Reads      []string `json:"reads,omitempty" yaml:"reads,omitempty"`
+}
+
+// MetricPeriods is one periods entry (#2304) as written — its on column, period, comparison and span, in the
+// entity's zone — its rule in words (never a date; the windows are each row's own), its formulas and its columns.
+type MetricPeriods struct {
+	Entry      string                 `json:"entry" yaml:"entry"`
+	On         string                 `json:"on" yaml:"on"`
+	Period     string                 `json:"period" yaml:"period"`
+	Compare    string                 `json:"compare" yaml:"compare"`
+	Span       int                    `json:"span" yaml:"span"`
+	Zone       string                 `json:"zone,omitempty" yaml:"zone,omitempty"`
+	Definition string                 `json:"definition" yaml:"definition"`
+	Formulas   []MetricPeriodsFormula `json:"formulas,omitempty" yaml:"formulas,omitempty"`
+	Columns    []MetricColumn         `json:"columns,omitempty" yaml:"columns,omitempty"`
+}
+
+// MetricDuration is one spec.durations entry (#2330): the two dates it counts the days between, what an open line
+// is counted to, the entity's zone and its rule in words.
+type MetricDuration struct {
+	Name       string `json:"name" yaml:"name"`
+	From       string `json:"from" yaml:"from"`
+	To         string `json:"to" yaml:"to"`
+	Open       string `json:"open" yaml:"open"`
+	Zone       string `json:"zone,omitempty" yaml:"zone,omitempty"`
+	Definition string `json:"definition" yaml:"definition"`
+}
+
+// MetricDefinition is the definition of the compilation the rows were read from; Across, OverTime, Periods and
+// Durations are absent for a metric that declares none.
 type MetricDefinition struct {
 	Measures []MetricMeasure  `json:"measures" yaml:"measures"`
 	Across   []MetricAcross   `json:"across,omitempty" yaml:"across,omitempty"`
 	OverTime []MetricOverTime `json:"overTime,omitempty" yaml:"overTime,omitempty"`
+	Periods  []MetricPeriods  `json:"periods,omitempty" yaml:"periods,omitempty"`
+	// Durations are the days a metric counts between two dates (#2330), in declared order.
+	Durations []MetricDuration `json:"durations,omitempty" yaml:"durations,omitempty"`
 }
 
 // MetricResult is GET /api/metrics/{name}: the numbers, the definition they came from and the data's age.

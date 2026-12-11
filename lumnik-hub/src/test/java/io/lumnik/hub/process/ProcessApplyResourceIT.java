@@ -2,21 +2,45 @@ package io.lumnik.hub.process;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.extraction.spi.ask.SchemaCard;
+import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityManifestParser;
+import io.lumnik.hub.entity.ProcessRollUnfitException;
+import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.MetricViewCompiler;
+import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.ask.SchemaCardStore;
+import io.lumnik.hub.testsupport.EntityFormulaFixture;
+import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -26,6 +50,11 @@ class ProcessApplyResourceIT {
 
     @Inject SchemaCardStore store;
     @Inject EntityRegistry entities;
+    @Inject EntityViewCompiler entityViews;
+    @Inject MetricViewCompiler metrics;
+    @Inject MatchIndexes matchIndexes;
+    @Inject RowBaseline baseline;
+    @Inject MetricStore metricStore;
 
     @Inject
     @DataSource("admin")
@@ -115,6 +144,822 @@ class ProcessApplyResourceIT {
             rs.next();
             Assertions.assertEquals(0, rs.getLong(1));
         }
+    }
+
+    /** #2304: a row Process that reads no window refuses a declared roll, and nothing is stored. */
+    @Test
+    void aRowProcessReadingNoWindowRefusesRoll() {
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")
+            .body(MANIFEST.replace("  when:", "  roll: rearm\n  when:")).when().post("/api/processes/apply")
+            .then().statusCode(400)
+            .body("error", is(MetricProcessFit.ROLL_DOES_NOTHING));
+        given().header("X-Tenant-Id", "1").when().get("/api/processes").then().statusCode(200)
+            .body("name", not(hasItem("gold-arrive")));
+    }
+
+    private static final String RAW_INVOICES = """
+        kind: Entity
+        name: PraFacture
+        scopes: [credit]
+        match: [facture]
+        sources:
+          - table: t_pra_factures
+            map: { facture: facture, client: client, solde: solde, echeance: echeance }
+        """;
+
+    private static final String RAW_METRIC = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: pra_echu
+        spec:
+          scope: credit
+          title: Echu
+          source:
+            entity: PraFacture
+          materialize: true
+          by: [client]
+          measures:
+            echu: { sum: solde, unit: EUR }
+          periods:
+            trimestre:
+              on: echeance
+              period: quarter
+              compare: to_date
+              measures: [echu]
+        """;
+
+    private static final String RAW_ORDERS = """
+        kind: Entity
+        name: PraLecture
+        scopes: [credit]
+        match: [commande]
+        sources:
+          - table: t_pra_commandes
+            map: { commande: commande, client: client, montant: montant }
+        joins:
+          - metric: pra_echu
+            on: { client: client }
+            map: { echu: echu, trimestre_echu_current: echu_trim, trimestre_echu_previous: echu_trim_prec,
+                   trimestre_days: jours_trim }
+        formulas:
+          croissance_ca: { formula: "round((echu_trim - echu_trim_prec) / echu_trim_prec * 100, 1)", unit: "%" }
+        """;
+
+    private static final String WINDOW_PROCESS = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Process
+        metadata: { name: pra-window }
+        spec:
+          scope: credit
+          on: { event: data.row.changed, table: connector.v_pralecture }
+          when: [ "echu > 100" ]
+          emit: { type: decision.pra-window, message: "{commande}", key: commande }
+        """;
+
+    /** A periods metric, the Entity joining its window and an Entity formula over it, both applied as tenant 1. */
+    private void aWindowedEntity() throws Exception {
+        aWindowedEntity(1L);
+    }
+
+    /**
+     * {@link #aWindowedEntity()} applied as {@code tenant} — from the hub's own, every manifest is shared — with the card
+     * of tenant 1 and of {@code tenant}.
+     */
+    private void aWindowedEntity(long tenant) throws Exception {
+        cleanWindowed();
+        EntitySourceTableFixture.create(adminDs, tenant, "t_pra_factures", "v_prafacture", "facture", "client",
+            "solde numeric", "echeance date");
+        EntitySourceTableFixture.create(adminDs, tenant, "t_pra_commandes", "v_pralecture", "commande", "client",
+            "montant numeric");
+        RegisteredTables.register(adminDs, tenant, "t_pra_factures");
+        RegisteredTables.register(adminDs, tenant, "t_pra_commandes");
+        entityViews.apply(new EntityManifestParser().parse(RAW_INVOICES), RAW_INVOICES, null, tenant);
+        Assertions.assertInstanceOf(MetricApplyResult.Applied.class,
+            metrics.apply(MetricManifestParser.INSTANCE.parse(RAW_METRIC), RAW_METRIC, null, tenant));
+        entityViews.apply(new EntityManifestParser().parse(RAW_ORDERS), RAW_ORDERS, null, tenant);
+        // every index a door would build, built now: no build in the background outlives the test's DROP
+        matchIndexes.ensureAll(matchIndexes.storedEntity(tenant, "connector.v_pralecture").orElseThrow());
+        List<SchemaCard.Column> columns = new ArrayList<>(List.of(new SchemaCard.Column("commande", "text", "Order"),
+            new SchemaCard.Column("client", "text", "Customer")));
+        for (String number : List.of("montant", "echu", "echu_trim", "echu_trim_prec", "jours_trim", "croissance_ca"))
+            columns.add(new SchemaCard.Column(number, "numeric", number));
+        for (long reader : new TreeSet<>(List.of(1L, tenant)))
+            store.save(reader, "registry", new SchemaCard("credit",
+                List.of(new SchemaCard.Table("connector.v_pralecture", "PraLecture", columns))));
+    }
+
+    @AfterEach
+    void cleanWindowed() {
+        long hub = DeploymentTenancy.HUBADMIN_TENANT;
+        exec("DELETE FROM core.process_manifest WHERE tenant_id = " + hub + " AND name = 'pra-hub'");
+        exec("DELETE FROM core.process_manifest WHERE tenant_id = 2 AND name = 'pra-other'");
+        exec("DROP VIEW IF EXISTS connector.v_pralecture");
+        exec("DELETE FROM connector.entity_manifest WHERE name = 'pralecture'");
+        entities.remove("pralecture");   // a door's apply put it in this node's registry
+        MetricBuilds.drop(adminDs, "pra_echu");
+        store.delete(1L, "credit");
+        store.delete(hub, "credit");
+        exec("DROP VIEW IF EXISTS connector.v_prafacture");
+        exec("DELETE FROM connector.entity_manifest WHERE name = 'prafacture'");
+        exec("DROP TABLE IF EXISTS connector.t_pra_factures, connector.t_pra_commandes");
+        exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_pra_factures', 't_pra_commandes')");
+        exec("DELETE FROM connector.connector WHERE id = '" + CREDIT_WRITER + "'");
+        store.delete(1L, "audit");
+    }
+
+    private static String rowWindowRequired(String column) {
+        return "spec.roll is required: the Process reads " + column + ", joined from the periods entry trimestre of "
+            + "pra_echu; declare roll: rearm (a new period starts every subject outside) or roll: continue (the state "
+            + "crosses the period)";
+    }
+
+    private ValidatableResponse applyWindow(String yaml) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(yaml)
+            .when().post("/api/processes/apply").then();
+    }
+
+    private long storedWindowProcesses() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.stored", "SELECT count(*) FROM core.process_manifest "
+            + "WHERE tenant_id = 1 AND name = 'pra-window'", ps -> {}, rs -> rs.getLong(1)).orElseThrow();
+    }
+
+    @Test
+    void aWindowInTheConditionRequiresRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100")).statusCode(400)
+            .body("error", is(rowWindowRequired("echu_trim")));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void aWindowInTheMessageRequiresRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("{commande}", "{commande} {jours_trim}")).statusCode(400)
+            .body("error", is(rowWindowRequired("jours_trim")));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void aWindowInTheFieldsRequiresRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("key: commande }", "key: commande, fields: [echu_trim_prec] }"))
+            .statusCode(400).body("error", is(rowWindowRequired("echu_trim_prec")));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void aFormulaOverAWindowIsAPeriodicRead() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "croissance_ca < -20")).statusCode(400)
+            .body("error", is(rowWindowRequired("echu_trim")));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void aPlainJoinedFigureNeedsNoRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        applyWindow(WINDOW_PROCESS.replace("  when:", "  roll: continue\n  when:")).statusCode(400)
+            .body("error", is(MetricProcessFit.ROLL_DOES_NOTHING));
+    }
+
+    @Test
+    void aRowProcessWithRollIsStored() throws Exception {
+        aWindowedEntity();
+        String periodic = WINDOW_PROCESS.replace("echu > 100", "croissance_ca < -20");
+        applyWindow(periodic.replace("  when:", "  roll: rearm\n  when:")).statusCode(200);
+        String fingerprint = watchFingerprint();
+        Assertions.assertNotNull(fingerprint);
+        Assertions.assertTrue(Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.yaml", "SELECT yaml_text FROM "
+            + "core.process_manifest WHERE tenant_id = 1 AND name = 'pra-window'", ps -> {}, rs -> rs.getString(1))
+            .orElseThrow().contains("roll: rearm"), "the roll is stored with the manifest");
+        applyWindow(periodic.replace("  when:", "  roll: continue\n  when:")).statusCode(200);
+        Assertions.assertEquals(fingerprint, watchFingerprint(), "roll is never part of the fingerprint");
+    }
+
+    private static String unreadableJoin(String path, String column) {
+        return path + " reads " + column + ", joined from the metric pra_echu, whose definition this tenant cannot read: "
+            + "whether it is a period's window is unknown; apply the metric first";
+    }
+
+    @Test
+    void aJoinedMetricWithoutADefinitionIsRefused() throws Exception {
+        aWindowedEntity();
+        exec("DELETE FROM core.metric_manifest WHERE name = 'pra_echu'");
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100")).statusCode(400)
+            .body("error", is(unreadableJoin("spec.when", "echu_trim")));
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "montant > 100").replace("{commande}", "{commande} {jours_trim}"))
+            .statusCode(400).body("error", is(unreadableJoin("spec.emit.message", "jours_trim")));
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "montant > 100")
+            .replace("key: commande }", "key: commande, fields: [echu_trim_prec] }"))
+            .statusCode(400).body("error", is(unreadableJoin("spec.emit.fields", "echu_trim_prec")));
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "croissance_ca < -20")).statusCode(400)
+            .body("error", is(unreadableJoin("spec.when", "echu_trim")));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void anUnreadableJoinNotReadIsIgnored() throws Exception {
+        aWindowedEntity();
+        exec("DELETE FROM core.metric_manifest WHERE name = 'pra_echu'");
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "montant > 100")).statusCode(200);
+    }
+
+    // ── #2301: a table of bands on rows ─
+
+    private static final String BAND_TABLE = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Process
+        metadata: { name: pra-window }
+        spec:
+          scope: credit
+          on: { event: data.row.changed, table: connector.v_pralecture }
+          bands:
+            - name: palier-2
+              when: [ "montant >= 1000", "echu > 100" ]
+              message: "{commande} au palier 2"
+            - name: palier-1
+              when: [ "montant >= 500" ]
+              message: "{commande} au palier 1"
+              fields: [client]
+          default: { name: hors-palier }
+          emit: { type: decision.pra-window, key: commande }
+        """;
+
+    /** The watch of {@code pra-window}: its phase, its baseline's token and cause. */
+    private record WatchRow(String phase, UUID token, String cause) {}
+
+    private WatchRow bandWatch() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.bandWatch", "SELECT w.phase, w.baseline_token, "
+            + "w.baseline_cause FROM core.process_row_watch w JOIN core.process_manifest m ON m.id = w.process_id "
+            + "WHERE m.tenant_id = 1 AND m.name = 'pra-window'", ps -> {},
+            rs -> new WatchRow(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3))).orElseThrow();
+    }
+
+    @Test
+    void appliesABandTableOnATable() throws Exception {
+        aWindowedEntity();
+        applyWindow(BAND_TABLE).statusCode(200).body("table", is("connector.v_pralecture"))
+            .body("emit", is("decision.pra-window"));
+        Assertions.assertEquals(1, storedWindowProcesses());
+        Assertions.assertEquals("{\"table\":\"connector.v_pralecture\",\"bands\":["
+            + "{\"name\":\"palier-2\",\"condition\":[\"echu > 100\",\"montant >= 1000\"]},"
+            + "{\"name\":\"palier-1\",\"condition\":[\"montant >= 500\"]}],\"default\":\"hors-palier\"}", watchFingerprint());
+    }
+
+    @Test
+    void refusesABandLineOnAMissingColumn() throws Exception {
+        aWindowedEntity();
+        applyWindow(BAND_TABLE.replace("\"echu > 100\"", "\"ghost > 100\"")).statusCode(400)
+            .body("error", is("band palier-2: when: column 'ghost' is not in connector.v_pralecture — fix the column "
+                + "name or rediscover the scope"));
+        applyWindow(BAND_TABLE.replace("fields: [client]", "fields: [ghost]")).statusCode(400)
+            .body("error", is("band palier-1: spec.bands[1].fields names ghost — not a column of connector.v_pralecture"));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void refusesADefaultMessageNamingAMissingColumn() throws Exception {
+        aWindowedEntity();
+        applyWindow(BAND_TABLE.replace("{ name: hors-palier }", "{ name: hors-palier, message: \"{ghost} sort\" }"))
+            .statusCode(400)
+            .body("error", is("band hors-palier: message references {ghost} — not a column of connector.v_pralecture"));
+        applyWindow(BAND_TABLE.replace("{ name: hors-palier }", "{ name: hors-palier, fields: [ghost] }"))
+            .statusCode(400)
+            .body("error", is("band hors-palier: spec.default.fields names ghost — not a column of connector.v_pralecture"));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    @Test
+    void reapplyingWithOnlyAMessageChangedKeepsTheWatch() throws Exception {
+        aWindowedEntity();
+        applyWindow(BAND_TABLE).statusCode(200);
+        WatchRow before = bandWatch();   // %test takes no baseline, at the door or behind it: the token stays put
+        applyWindow(BAND_TABLE.replace("au palier 2", "monte au palier 2").replace("fields: [client]", "fields: [montant]")
+            .replace("{ name: hors-palier }", "{ name: hors-palier, message: \"{commande} sort\" }")
+            .replace("  emit:", "  descent: decide\n  emit:")).statusCode(200);
+        Assertions.assertEquals(before, bandWatch(), "the messages, the fields, the default and descent keep what was seen");
+    }
+
+    @Test
+    void reapplyingWithTheBandsReorderedTakesABaseline() throws Exception {
+        aWindowedEntity();
+        applyWindow(BAND_TABLE).statusCode(200);
+        WatchRow before = bandWatch();
+        String palier2 = """
+                - name: palier-2
+                  when: [ "montant >= 1000", "echu > 100" ]
+                  message: "{commande} au palier 2"
+            """;
+        String reordered = BAND_TABLE.replace(palier2, "").replace("  default:", palier2 + "  default:");
+        Assertions.assertTrue(reordered.indexOf("name: palier-1") < reordered.indexOf("name: palier-2"), reordered);
+        applyWindow(reordered).statusCode(200);
+        WatchRow after = bandWatch();
+        Assertions.assertNotEquals(before.token(), after.token());
+        Assertions.assertEquals("the process's table or condition changed", after.cause());
+    }
+
+    private String watchFingerprint() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.fingerprint", "SELECT w.fingerprint FROM "
+            + "core.process_row_watch w JOIN core.process_manifest m ON m.id = w.process_id WHERE m.tenant_id = 1 "
+            + "AND m.name = 'pra-window'", ps -> {}, rs -> rs.getString(1)).orElse(null);
+    }
+
+    // ── #2304: an Entity's apply never leaves a row Process's roll unfit ─
+
+    /** {@link #RAW_ORDERS} with {@code echu} the current trimestre window, its formula over it. */
+    private static final String ORDERS_ECHU_WINDOW = RAW_ORDERS
+        .replace("echu: echu, trimestre_echu_current: echu_trim", "trimestre_echu_current: echu")
+        .replace("(echu_trim - echu_trim_prec)", "(echu - echu_trim_prec)");
+
+    /** {@link #RAW_ORDERS} with {@code echu_trim} a plain figure: no window joined, no formula. */
+    private static final String ORDERS_NO_WINDOW = """
+        kind: Entity
+        name: PraLecture
+        scopes: [credit]
+        match: [commande]
+        sources:
+          - table: t_pra_commandes
+            map: { commande: commande, client: client, montant: montant }
+        joins:
+          - metric: pra_echu
+            on: { client: client }
+            map: { echu: echu_trim }
+        """;
+
+    private static String withDouble(String operand) {
+        return RAW_ORDERS + "  echu_x2: { formula: \"" + operand + " * 2\", unit: EUR }\n";
+    }
+
+    private static String rollUnfit(String why) {
+        return "entity PraLecture would leave the roll of a row process unfit: " + why + " — disable it, apply the "
+            + "entity, apply it again with roll (or without it where it reads no column of a periods entry), then "
+            + "enable it";
+    }
+
+    private static String readsWithoutRoll(String process, String column) {
+        return "process " + process + " reads " + column + ", joined from the periods entry trimestre of pra_echu, "
+            + "without a roll";
+    }
+
+    private ValidatableResponse applyEntity(long tenant, String yaml) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(tenant))
+            .contentType("application/yaml").body(yaml).when().post("/api/entities/apply").then();
+    }
+
+    private ValidatableResponse enable(String process, boolean enabled) {
+        return given().header("X-Tenant-Id", "1").contentType("application/json")
+            .body("{\"enabled\": " + enabled + "}").when().put("/api/processes/" + process + "/enabled").then();
+    }
+
+    private String storedOrders() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.orders", "SELECT yaml_text FROM connector.entity_manifest "
+            + "WHERE name = 'pralecture'", ps -> {}, rs -> rs.getString(1)).orElseThrow();
+    }
+
+    private Map<String, String> ordersView() {
+        return Jdbc.transaction(adminDs, "ProcessApplyResourceIT.ordersView", c -> {
+            return EntityViewCompiler.viewColumnTypes(c, "pralecture");
+        });
+    }
+
+    @Test
+    void anEntityRemappingAColumnToAWindowIsRefusedWhileAProcessReadsItWithoutRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        var view = ordersView();
+        applyEntity(1L, ORDERS_ECHU_WINDOW).statusCode(409)
+            .body("error", is(rollUnfit(readsWithoutRoll("pra-window", "echu"))));
+        Assertions.assertEquals(RAW_ORDERS, storedOrders(), "the stored Entity is as it was");
+        Assertions.assertEquals(view, ordersView(), "the view is as it was");
+    }
+
+    @Test
+    void anEntityFormulaRewrittenOverAWindowIsRefusedWhileAProcessReadsItWithoutRoll() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, withDouble("echu")).statusCode(200);
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_x2 > 100")).statusCode(200);
+        var view = ordersView();
+        applyEntity(1L, withDouble("echu_trim")).statusCode(409)
+            .body("error", is(rollUnfit(readsWithoutRoll("pra-window", "echu_trim"))));
+        Assertions.assertEquals(withDouble("echu"), storedOrders(), "the stored Entity is as it was");
+        Assertions.assertEquals(view, ordersView(), "the view is as it was");
+    }
+
+    @Test
+    void anEntityDroppingTheLastWindowIsRefusedWhileAProcessDeclaresRoll() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100").replace("  when:", "  roll: rearm\n  when:"))
+            .statusCode(200);
+        var view = ordersView();
+        applyEntity(1L, ORDERS_NO_WINDOW).statusCode(409)
+            .body("error", is(rollUnfit("process pra-window declares a roll and would read no column of a periods "
+                + "entry")));
+        Assertions.assertEquals(RAW_ORDERS, storedOrders(), "the stored Entity is as it was");
+        Assertions.assertEquals(view, ordersView(), "the view is as it was");
+    }
+
+    @Test
+    void aDisabledProcessDoesNotBlockTheEntityButCannotBeEnabledUntilItFits() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        applyEntity(1L, ORDERS_ECHU_WINDOW).statusCode(200);
+        enable("pra-window", true).statusCode(409)
+            .body("error", is("process pra-window cannot be enabled until it is applied again: "
+                + rowWindowRequired("echu")));
+        given().header("X-Tenant-Id", "1").when().get("/api/processes").then()
+            .body("find { it.name == 'pra-window' }.enabled", is(false));
+        applyWindow(WINDOW_PROCESS.replace("  when:", "  roll: continue\n  when:")).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+    }
+
+    @Test
+    void anEntityReappliedUnchangedIsNotRefused() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "croissance_ca < -20").replace("  when:", "  roll: rearm\n  when:"))
+            .statusCode(200);
+        applyEntity(1L, RAW_ORDERS).statusCode(200);
+    }
+
+    /**
+     * The windowed Entity shared — applied from the hub's own tenant, read by every tenant — with tenant 1's
+     * {@code pra-window} on it, reading {@code echu} without a roll.
+     */
+    private long aSharedEntityWatchedByTenant1() throws Exception {
+        long hub = DeploymentTenancy.HUBADMIN_TENANT;
+        aWindowedEntity(hub);
+        RegisteredTables.register(adminDs, 1L, "t_pra_factures");
+        RegisteredTables.register(adminDs, 1L, "t_pra_commandes");
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        return hub;
+    }
+
+    /** Tenant 1's {@code pra-window} as {@code lm process list} shows it to tenant 1. */
+    private ValidatableResponse listedPraWindow() {
+        return given().header("X-Tenant-Id", "1").when().get("/api/processes").then().statusCode(200);
+    }
+
+    /**
+     * On a shared Entity, only the caller's own Process refuses the apply, named; another tenant's is neither named
+     * nor touched: nothing is applied.
+     */
+    @Test
+    void aSharedEntityIsRefusedForTheHubsOwnProcessAndNamesNoOtherTenant() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(hub)).contentType("application/yaml")
+            .body(WINDOW_PROCESS.replace("pra-window", "pra-hub")).when().post("/api/processes/apply").then()
+            .statusCode(200);
+        applyEntity(hub, ORDERS_ECHU_WINDOW).statusCode(409)
+            .body("error", is(rollUnfit(readsWithoutRoll("pra-hub", "echu"))))
+            .body("error", not(containsString("pra-window")));
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true))
+            .body("find { it.name == 'pra-window' }.reason", nullValue());
+    }
+
+    /**
+     * Ruling 22: another tenant's Process never vetoes a shared Entity. One the definition leaves unfit is disabled in
+     * the apply, with why, where its tenant reads it; the hub's answer counts it and names nothing of it. Applied again
+     * with a roll, it is enabled and runs.
+     */
+    @Test
+    void aSharedEntityAppliedByTheHubDisablesAnotherTenantsUnfitProcess() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        String answer = applyEntity(hub, ORDERS_ECHU_WINDOW).statusCode(200).extract().asString();
+        // ruling 24: never mentioned, not even counted
+        for (String said : List.of("pra-window", "another tenant", "disabled"))
+            Assertions.assertFalse(answer.contains(said), answer);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is("an apply of entity PraLecture disabled it: "
+                + rowWindowRequired("echu") + " — apply it again with roll, then enable it"));
+        enable("pra-window", true).statusCode(409);
+        applyWindow(WINDOW_PROCESS.replace("  when:", "  roll: continue\n  when:")).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+        // %test takes no baseline at the door: the worker's pass, driven here
+        baseline.runFor(praWindowId());
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true))
+            .body("find { it.name == 'pra-window' }.state", is("observing"))
+            .body("find { it.name == 'pra-window' }.reason", nullValue());
+    }
+
+    /**
+     * Ruling 24: the reason a disabled Process reads stays until its enable. A later apply of the Entity changing its
+     * formulas resets the view's watches: never a disabled Process's, whose enable starts it again anyway.
+     */
+    @Test
+    void aDisabledProcessKeepsItsReasonThroughALaterEntityApply() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        applyEntity(hub, ORDERS_ECHU_WINDOW).statusCode(200);
+        String reason = "an apply of entity PraLecture disabled it: " + rowWindowRequired("echu")
+            + " — apply it again with roll, then enable it";
+        listedPraWindow().body("find { it.name == 'pra-window' }.reason", is(reason));
+        applyEntity(hub, ORDERS_ECHU_WINDOW + "  echu_x2: { formula: \"echu * 2\", unit: EUR }\n").statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is(reason));
+    }
+
+    private static final UUID CREDIT_WRITER = UUID.fromString("23040000-0000-0000-0000-000000000024");
+
+    /** What a caller is told of the unfit Processes it does not see in its own tenant: nothing it may not read. */
+    private static final String UNSEEN = "it must be applied by an integrator who holds every scope of its processes";
+
+    /**
+     * Ruling 25: an unfit Process in a scope the caller does not hold refuses its apply, and the 409 neither names nor
+     * counts it: nothing is disabled across scopes. A Process the caller sees is still named, the uniform sentence added
+     * once. The compiler is asked as the door asks it, with the caller's grants: a bound caller on the wire needs an
+     * OIDC profile of its own. The door answers its refusal's message as the 409's error, word for word.
+     */
+    @Test
+    void aBoundCallerIsRefusedWhenAnUnfitProcessSitsInAScopeItDoesNotHold() throws Exception {
+        aWindowedEntity();
+        // #2048: a bound caller publishes only a table whose writers carry its scopes
+        exec("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
+            + "VALUES ('" + CREDIT_WRITER + "', 1, 'pra-writer', 'jdbc-generic', '{}'::jsonb, true, ARRAY['credit'], "
+            + "'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":100}'::jsonb)");
+        exec("UPDATE connector.dynamic_table SET connector_id = '" + CREDIT_WRITER + "' WHERE tenant_id = 1 "
+            + "AND table_name = 't_pra_commandes'");
+        store.save(1L, "registry", new SchemaCard("audit", List.of(new SchemaCard.Table("connector.v_pralecture",
+            "PraLecture", List.of(new SchemaCard.Column("commande", "text", "Order"),
+                new SchemaCard.Column("echu", "numeric", "echu"))))));
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        applyWindow(WINDOW_PROCESS.replace("pra-window", "pra-audit").replace("scope: credit", "scope: audit"))
+            .statusCode(200);
+        EntityManifest next = new EntityManifestParser().parse(ORDERS_ECHU_WINDOW);
+        Set<String> credit = Set.of("credit");
+        var view = ordersView();
+
+        ProcessRollUnfitException both = Assertions.assertThrows(ProcessRollUnfitException.class,
+            () -> entityViews.applyReporting(next, ORDERS_ECHU_WINDOW, credit, 1L));
+        Assertions.assertEquals(rollUnfit(readsWithoutRoll("pra-window", "echu")) + "; the entity must be applied by "
+            + "an integrator who holds every scope of its processes", both.getMessage());
+
+        enable("pra-window", false).statusCode(200);
+        ProcessRollUnfitException unseen = Assertions.assertThrows(ProcessRollUnfitException.class,
+            () -> entityViews.applyReporting(next, ORDERS_ECHU_WINDOW, credit, 1L));
+        Assertions.assertEquals("entity PraLecture would leave the roll of a row process unfit; " + UNSEEN,
+            unseen.getMessage(), "neither named nor counted");
+        for (ProcessRollUnfitException refused : List.of(both, unseen))
+            Assertions.assertFalse(refused.getMessage().contains("pra-audit") || refused.getMessage().matches(".*\\d.*"),
+                refused.getMessage());
+        listedPraWindow().body("find { it.name == 'pra-audit' }.enabled", is(true))
+            .body("find { it.name == 'pra-audit' }.reason", nullValue());
+        Assertions.assertEquals(RAW_ORDERS, storedOrders(), "the stored Entity is as it was");
+        Assertions.assertEquals(view, ordersView(), "the view is as it was");
+    }
+
+    /** {@code pra-window} with {@code roll: rearm} reading the window {@code echu_trim}, then its roll removed by hand. */
+    private void anUnfitProcessNoDoorLetsIn() {
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100").replace("  when:", "  roll: rearm\n  when:"))
+            .statusCode(200);
+        exec("UPDATE core.process_manifest SET yaml_text = replace(yaml_text, '  roll: rearm' || chr(10), '') "
+            + "WHERE tenant_id = 1 AND name = 'pra-window'");
+    }
+
+    /**
+     * Ruling 24: an Entity's apply judges the roll only when what makes a column a window may change — its metric joins,
+     * its formulas (a metric's re-apply never changes a joined column's nature, #2304) — or when no Entity is stored. A
+     * re-apply changing a source alone judges nothing: a Process left unfit by hand does not refuse it; a formula's change
+     * does.
+     */
+    @Test
+    void anEntityReappliedWithoutAJoinOrFormulaChangeJudgesNoProcess() throws Exception {
+        aWindowedEntity();
+        anUnfitProcessNoDoorLetsIn();
+        String sourceOnly = RAW_ORDERS.replace("montant: montant", "montant: total");
+        applyEntity(1L, sourceOnly).statusCode(200);
+        applyEntity(1L, sourceOnly + "  echu_x2: { formula: \"echu * 2\", unit: EUR }\n").statusCode(409)
+            .body("error", is(rollUnfit(readsWithoutRoll("pra-window", "echu_trim"))));
+    }
+
+    /** An Entity's delete leaves the Processes on its view: applied again, with no join nor formula, it judges them. */
+    @Test
+    void anEntityAppliedAgainAfterItsDeleteJudgesTheProcessesThatOutlivedIt() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100").replace("  when:", "  roll: rearm\n  when:"))
+            .statusCode(200);
+        given().header("X-Tenant-Id", "1").when().delete("/api/entities/PraLecture").then().statusCode(204);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+        applyEntity(1L, ORDERS_NO_WINDOW.replace("""
+            joins:
+              - metric: pra_echu
+                on: { client: client }
+                map: { echu: echu_trim }
+            """, "")).statusCode(409)
+            .body("error", is(rollUnfit("process pra-window declares a roll and would read no column of a periods "
+                + "entry")));
+    }
+
+    /** Tenant 1's {@code pra-window}'s id. */
+    private UUID praWindowId() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.praWindow", "SELECT id FROM core.process_manifest "
+            + "WHERE tenant_id = 1 AND name = 'pra-window'", ps -> {}, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    }
+
+    /** The backend id of the transaction {@code c} holds open. */
+    private static long pid(Connection c) throws Exception {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT pg_backend_pid()")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    /** Until another backend waits on {@code holder}'s locks, or {@code work} is done without waiting; 20 s at most. */
+    private void awaitBlockedBy(long holder, Future<?> work) throws Exception {
+        for (int i = 0; i < 400 && !work.isDone(); i++) {
+            boolean waits = Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.blocked", "SELECT count(*) > 0 FROM "
+                + "pg_stat_activity WHERE ? = ANY (pg_blocking_pids(pid))", ps -> ps.setLong(1, holder),
+                rs -> rs.getBoolean(1)).orElseThrow();
+            if (waits) return;
+            Thread.sleep(50);
+        }
+    }
+
+    /**
+     * Ruling 26: a door holding a Process's row — an apply moving it, a delete — then takes its watch. A shared apply
+     * disabling that Process takes them in the same order, before any reset of the view's watches: it waits on the row,
+     * holding no watch, and the door takes the watch unwaited. Neither is aborted.
+     */
+    @Test
+    void aDoorHoldingAProcessWhileASharedApplyDisablesItDeadlocksNothing() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        UUID id = praWindowId();
+        EntityManifest next = new EntityManifestParser().parse(ORDERS_ECHU_WINDOW);
+        CompletableFuture<EntityViewCompiler.ApplyReport> apply;
+        try (Connection door = adminDs.getConnection()) {
+            door.setAutoCommit(false);
+            try (Statement st = door.createStatement()) {
+                st.execute("SET LOCAL lock_timeout = '20s'");
+                st.executeUpdate("UPDATE core.process_manifest SET updated_at = now() WHERE tenant_id = 1 "
+                    + "AND name = 'pra-window'");
+            }
+            apply = CompletableFuture.supplyAsync(() -> entityViews.applyReporting(next, ORDERS_ECHU_WINDOW, null, hub));
+            awaitBlockedBy(pid(door), apply);
+            try (Statement st = door.createStatement()) {
+                st.executeQuery("SELECT 1 FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = '" + id
+                    + "' FOR UPDATE").close();
+            }
+            door.commit();
+        }
+        Assertions.assertInstanceOf(ScopeGuardedUpsert.Applied.class, apply.get(60, TimeUnit.SECONDS).outcome());
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false));
+    }
+
+    /**
+     * Ruling 26: a reset of the view's watches locks each of them first, then reads which Processes are enabled. An
+     * enable in flight — its row written, its watch held, as the enable door does — is waited for, and its watch reset
+     * with the others: read before the locks, it was taken for disabled and left un-reset.
+     */
+    @Test
+    void aResetOfTheViewsWatchesWaitsForAnEnableInFlight() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        UUID id = praWindowId();
+        String cause = "a joined metric's definition changed (in the test)";
+        CompletableFuture<Void> reset;
+        try (Connection enabling = adminDs.getConnection()) {
+            enabling.setAutoCommit(false);
+            try (Statement st = enabling.createStatement()) {
+                st.executeUpdate("UPDATE core.process_manifest SET enabled = true WHERE tenant_id = 1 AND name = 'pra-window'");
+                st.executeQuery("SELECT 1 FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = '" + id
+                    + "' FOR UPDATE").close();
+            }
+            reset = CompletableFuture.runAsync(() -> Jdbc.transaction(adminDs, "ProcessApplyResourceIT.reset", c -> {
+                RowWatchStore.resetAllOn(c, null, "connector.v_pralecture", cause);
+            }));
+            awaitBlockedBy(pid(enabling), reset);
+            enabling.commit();
+        }
+        reset.get(60, TimeUnit.SECONDS);
+        Assertions.assertEquals(cause, Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.cause", "SELECT baseline_cause "
+            + "FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = ?", ps -> ps.setObject(1, id),
+            rs -> rs.getString(1)).orElseThrow(), "the enabled Process's watch is reset");
+    }
+
+    /**
+     * Ruling 26: an enable fails closed when its Entity's stored definition cannot be read: nothing is enabled unjudged,
+     * for the Entity's next apply may judge nothing (it judges only a change to what makes a window).
+     */
+    @Test
+    void anEnableIsRefusedWhileItsEntitysStoredDefinitionCannotBeRead() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        exec("UPDATE connector.entity_manifest SET yaml_text = 'kind: Entity' || chr(10) || 'name: PraLecture' || chr(10) "
+            + "|| 'match: [commande' || chr(10) WHERE name = 'pralecture'");
+        enable("pra-window", true).statusCode(409).body("error", is("process pra-window cannot be enabled: the stored "
+            + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator for a "
+            + "shared Entity"));
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false));
+    }
+
+    /**
+     * Ruling 27: what a reset of the view's watches reads once it holds them is which Processes are still enabled ON THE
+     * VIEW. One moved off it meanwhile — its row written, its watch held, as an apply moving it does — is not reset
+     * under the view's cause.
+     */
+    @Test
+    void aResetOfTheViewsWatchesLeavesAProcessMovedOffItMeanwhile() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        UUID id = praWindowId();
+        String cause = "a joined metric's definition changed (in the test)";
+        CompletableFuture<Void> reset;
+        try (Connection moving = adminDs.getConnection()) {
+            moving.setAutoCommit(false);
+            try (Statement st = moving.createStatement()) {
+                st.executeUpdate("UPDATE core.process_manifest SET on_table = 'connector.t_pra_commandes' "
+                    + "WHERE tenant_id = 1 AND name = 'pra-window'");
+                st.executeQuery("SELECT 1 FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = '" + id
+                    + "' FOR UPDATE").close();
+            }
+            reset = CompletableFuture.runAsync(() -> Jdbc.transaction(adminDs, "ProcessApplyResourceIT.reset", c -> {
+                RowWatchStore.resetAllOn(c, null, "connector.v_pralecture", cause);
+            }));
+            awaitBlockedBy(pid(moving), reset);
+            moving.commit();
+        }
+        reset.get(60, TimeUnit.SECONDS);
+        Assertions.assertNotEquals(cause, Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.cause", "SELECT baseline_cause "
+            + "FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = ?", ps -> ps.setObject(1, id),
+            rs -> rs.getString(1)).orElseThrow(), "the Process moved off the view is not reset under its cause");
+    }
+
+    /**
+     * Ruling 27: an enable fails closed when the Entity under its Process's view exists but its tenant does not read it —
+     * another tenant's: that Entity's applies judge only its owner's Processes. The refusal names no owner. (No door
+     * lets such a Process be declared; one left from before owners is written here by hand.)
+     */
+    @Test
+    void anEnableIsRefusedWhenItsViewsEntityIsAnotherTenants() throws Exception {
+        aWindowedEntity();   // PraLecture is tenant 1's
+        exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type, enabled) VALUES "
+            + "(2, 'pra-other', $y$" + WINDOW_PROCESS.replace("pra-window", "pra-other") + "$y$, 'credit', "
+            + "'connector.v_pralecture', 'decision.pra-other', false)");
+        given().header("X-Tenant-Id", "2").contentType("application/json").body("{\"enabled\": true}")
+            .when().put("/api/processes/pra-other/enabled").then().statusCode(409)
+            .body("error", is("process pra-other cannot be enabled: the Entity under its view is not one this tenant "
+                + "reads"));
+        Assertions.assertFalse(Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.otherEnabled", "SELECT enabled FROM "
+            + "core.process_manifest WHERE tenant_id = 2 AND name = 'pra-other'", ps -> {}, rs -> rs.getBoolean(1))
+            .orElseThrow());
+    }
+
+    /** {@code pra-window} on the Entity's source table instead, reading a column of it. */
+    private static final String ON_THE_TABLE = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Process
+        metadata: { name: pra-window }
+        spec:
+          scope: credit
+          on: { event: data.row.changed, table: connector.t_pra_commandes }
+          when: [ "montant > 100" ]
+          emit: { type: decision.pra-window, message: "{commande}" }
+        """;
+
+    /** What the shared Entity's apply judges of the roll of the Processes on its view, as the definition it writes. */
+    private RowRollFit.Judged judged(long hub, String yaml) {
+        EntityManifest next = new EntityManifestParser().parse(yaml);
+        return Jdbc.transaction(adminDs, "ProcessApplyResourceIT.judge", c -> {
+            return RowRollFit.judge(c, metricStore, next, hub, null);
+        });
+    }
+
+    private void disable(RowRollFit.Judged judged) {
+        Jdbc.transaction(adminDs, "ProcessApplyResourceIT.disable", c -> {
+            RowRollFit.disable(c, judged.elsewhere());
+        });
+    }
+
+    /**
+     * Ruling 24: the apply disables the Process it judged, and only that one. Moved onto a table between the judgment
+     * and the disable — a door that takes no lock on this Entity — it is another Process: it stays enabled, no reason.
+     */
+    @Test
+    void aProcessMovedBetweenTheJudgmentAndTheDisableStaysEnabled() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        RowRollFit.Judged judged = judged(hub, ORDERS_ECHU_WINDOW);
+        Assertions.assertEquals(1, judged.elsewhere().size(), "tenant 1's pra-window is judged unfit");
+        store.save(1L, "registry", new SchemaCard("credit", List.of(new SchemaCard.Table("connector.t_pra_commandes",
+            "Commandes", List.of(new SchemaCard.Column("commande", "text", "Order"),
+                new SchemaCard.Column("montant", "numeric", "Amount"))))));
+        applyWindow(ON_THE_TABLE).statusCode(200);
+        disable(judged);
+        listedPraWindow().body("find { it.name == 'pra-window' }.table", is("connector.t_pra_commandes"))
+            .body("find { it.name == 'pra-window' }.enabled", is(true))
+            .body("find { it.name == 'pra-window' }.reason", nullValue());
+    }
+
+    /** Ruling 24: a Process deleted between the judgment and the disable is skipped: the apply never fails on it. */
+    @Test
+    void aProcessDeletedBetweenTheJudgmentAndTheDisableIsSkipped() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        RowRollFit.Judged judged = judged(hub, ORDERS_ECHU_WINDOW);
+        Assertions.assertEquals(1, judged.elsewhere().size(), "tenant 1's pra-window is judged unfit");
+        given().header("X-Tenant-Id", "1").when().delete("/api/processes/pra-window").then().statusCode(204);
+        Assertions.assertDoesNotThrow(() -> disable(judged));
+        listedPraWindow().body("name", not(hasItem("pra-window")));
     }
 
     @Test
@@ -324,6 +1169,44 @@ class ProcessApplyResourceIT {
         .then().statusCode(200).body("name", hasItem("gold-arrive"));
     }
 
+    /**
+     * #2300: a row Process on an Entity's view reads its formulas as it reads a mapped column — in {@code when}, in the
+     * message and in {@code emit.fields} — and a name the view does not carry is refused as any other.
+     */
+    @Test
+    void aProcessReadsAnEntitysFormula() throws Exception {
+        EntityFormulaFixture fixture = new EntityFormulaFixture(adminDs, entityViews, entities, metrics, store);
+        try {
+            fixture.seed(List.of(1L));
+            fixture.apply(EntityFormulaFixture.commercial(EntityFormulaFixture.TAUX));
+            store.save(1L, "registry", new SchemaCard("ventes", List.of(new SchemaCard.Table("connector.v_efcommercial",
+                "EfCommercial", List.of(new SchemaCard.Column("matricule", "text", "Matricule"))))));
+
+            given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")
+                .body(formulaProcess("{taux_encaisse}")).when().post("/api/processes/apply").then().statusCode(200);
+            given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")
+                .body(formulaProcess("{taux_encais}")).when().post("/api/processes/apply").then().statusCode(400)
+                .body("error", containsString("message references {taux_encais} \u2014 not a column of "
+                    + "connector.v_efcommercial"));
+        } finally {
+            exec("DELETE FROM core.process_manifest WHERE tenant_id = 1");
+            fixture.drop();
+        }
+    }
+
+    private static String formulaProcess(String message) {
+        return """
+            apiVersion: apps.lumnik.io/v1
+            kind: Process
+            metadata: { name: ef-taux-bas }
+            spec:
+              scope: ventes
+              on: { event: data.row.changed, table: connector.v_efcommercial }
+              when: [ "taux_encaisse>=90" ]
+              emit: { type: decision.ef-taux, message: "Taux %s", fields: [ taux_encaisse ] }
+            """.formatted(message);
+    }
+
     private static final String ENTITY_WITH_JOINS = """
         kind: Entity
         name: ProcFused
@@ -405,7 +1288,10 @@ class ProcessApplyResourceIT {
         registerCrm();
         storeEntity("kind: Entity\nname: ProcFused\nmatch: [code\n");
 
-        applyOnFusedView().statusCode(400).body("error", containsString("procfused"));
+        // who may apply it again, never a name: a tenant cannot apply a shared Entity (ruling 28)
+        applyOnFusedView().statusCode(400).body("error", is("spec.on.table 'connector.v_procfused' is the view of an "
+            + "Entity whose stored definition cannot be read — its owner applies it again first, the hub's administrator "
+            + "for a shared Entity"));
     }
 
     @Test

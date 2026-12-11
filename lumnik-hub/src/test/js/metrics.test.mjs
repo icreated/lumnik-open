@@ -179,6 +179,19 @@ test('windowSentence: each entry\'s window, the coverage read in its zone', () =
   assert.deepEqual(windowSentence({ measures: [] }, '2026-11-22T23:30:00Z'), []);
 });
 
+// #2333: a season names its months in French, « d’ » before a vowel, one month alone
+test('windowSentence: a season reads its months', () => {
+  const entry = (season, horizon) => ({ overTime: [{ ...SERIES.overTime[0], entry: 'sb', horizon, season }] });
+  assert.deepEqual(windowSentence(entry({ from: 3, to: 8 }, 26), '2026-12-01T10:00:00Z'),
+    ['sb : 26 semaines complètes de mars à août avant la couverture du 01/12/2026']);
+  assert.deepEqual(windowSentence(entry({ from: 4, to: 8 }, 20), '2026-12-01T10:00:00Z'),
+    ['sb : 20 semaines complètes d\u2019avril à août avant la couverture du 01/12/2026']);
+  assert.deepEqual(windowSentence(entry({ from: 7, to: 7 }, 4), null),
+    ['sb : 4 semaines complètes de juillet avant la couverture, aucune encore']);
+  assert.deepEqual(windowSentence(entry({ from: 10, to: 1 }, 1), null),
+    ['sb : la semaine complète d\u2019octobre à janvier avant la couverture, aucune encore']);
+});
+
 // #2249: the xyz class reads with its numbers: the letter, its cv, then the statistics; a proof is never shown
 const XYZ = {
   measures: [{ column: 'quantite', unit: 'u' }],
@@ -231,4 +244,44 @@ test('groupLine: a marked statistic, or a class marked by mistake, shows once, b
   const row = { k: 'A', q: 3, sb: null, sb_mean: 2, sb_rate: 0.5, sb_period_count: 12 };
   assert.deepEqual(groupLine(row, Object.keys(row), series).values,
     [`q${NBSP}3`, `sb${NBSP}non${NBSP}classé`, `sb_rate${NBSP}0,5`, `sb_mean${NBSP}2${NBSP}u`]);
+});
+
+// #2304: a periods entry's columns are never a group's keys; its windows are stated from the first row
+const PERIODS_DEF = {
+  measures: [{ column: 'ca', unit: '€' }],
+  periods: [{ entry: 'trimestre', columns: [
+    { column: 'trimestre_ca_current', unit: '€', role: 'current' }, { column: 'trimestre_ca_previous', unit: '€', role: 'previous' },
+    { column: 'trimestre_growth', unit: '%', role: 'formula' }, { column: 'trimestre_current_start', role: 'bound' },
+    { column: 'trimestre_current_end', role: 'bound' }, { column: 'trimestre_previous_start', role: 'bound' },
+    { column: 'trimestre_previous_end', role: 'bound' }, { column: 'trimestre_days', role: 'days' },
+    { column: 'trimestre_coverage_as_of', role: 'coverage' }] }],
+};
+const PERIODS_ROW = { article: 'A-1', ca: 10, trimestre_ca_current: 5, trimestre_ca_previous: 4, trimestre_growth: 25,
+  trimestre_current_start: '2026-10-01', trimestre_current_end: '2026-12-08', trimestre_previous_start: '2026-07-01',
+  trimestre_previous_end: '2026-09-08', trimestre_days: 68, trimestre_coverage_as_of: '2026-12-07T10:00:00Z' };
+
+test('groupLine: never keys a periods column, whatever its role', () => {
+  const g = groupLine(PERIODS_ROW, Object.keys(PERIODS_ROW), PERIODS_DEF);
+  assert.equal(g.keys, 'A-1');
+});
+
+test('windowSentence: states both windows of each periods entry from the first row', () => {
+  assert.deepEqual(windowSentence(PERIODS_DEF, null, PERIODS_ROW),
+    ['trimestre : en cours [2026-10-01, 2026-12-08), précédente [2026-07-01, 2026-09-08), 68 jours complets']);
+  assert.deepEqual(windowSentence(PERIODS_DEF, null, { ...PERIODS_ROW, trimestre_days: 1 }),
+    ['trimestre : en cours [2026-10-01, 2026-12-08), précédente [2026-07-01, 2026-09-08), 1 jour complet']);
+});
+
+test('windowSentence: no first row, or null bounds, is no window yet', () => {
+  assert.deepEqual(windowSentence(PERIODS_DEF, null, undefined), ['trimestre : aucune fenêtre encore']);
+  assert.deepEqual(windowSentence(PERIODS_DEF, null, { ...PERIODS_ROW, trimestre_current_start: null }),
+    ['trimestre : aucune fenêtre encore']);
+});
+
+test('windowSentence: covered, yet no first row, is no group to read — never no window', () => {
+  assert.deepEqual(windowSentence(PERIODS_DEF, '2026-12-07T10:00:00Z', undefined), ['trimestre : aucun groupe à lire']);
+  assert.deepEqual(windowSentence(PERIODS_DEF, '2026-12-07T10:00:00Z', null), ['trimestre : aucun groupe à lire']);
+  // a row read with a coverage says its windows, as without one
+  assert.deepEqual(windowSentence(PERIODS_DEF, '2026-12-07T10:00:00Z', PERIODS_ROW),
+    ['trimestre : en cours [2026-10-01, 2026-12-08), précédente [2026-07-01, 2026-09-08), 68 jours complets']);
 });

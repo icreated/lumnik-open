@@ -57,10 +57,10 @@ func newWorkflowCmd() *cobra.Command {
 			}
 			format, _ := cmd.Flags().GetString("output")
 			return output.Print(cmd.OutOrStdout(), format,
-				[]string{"NAME", "TABLE", "COLUMN", "SCOPE", "ENABLED", "ENTRIES"}, ws,
+				[]string{"NAME", "TABLE", "COLUMN", "SCOPE", "ENABLED", "ENTRIES", "REASON"}, ws,
 				func(w client.WorkflowInfo) []string {
 					return []string{w.Name, w.Table, w.Column, w.Scope, fmt.Sprintf("%t", w.Enabled),
-						workflowEntries(w.Entries)}
+						workflowEntries(w.Entries), w.Reason}
 				})
 		},
 	}

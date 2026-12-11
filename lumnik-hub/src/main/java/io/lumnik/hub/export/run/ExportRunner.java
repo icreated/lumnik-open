@@ -9,6 +9,8 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.export.DecisionSnapshotReader.DecisionSnapshot;
+import io.lumnik.hub.export.DecisionSnapshotReader;
 import io.lumnik.hub.export.EntitySnapshotStreamer;
 import io.lumnik.hub.export.ExportDefinitionCheck;
 import io.lumnik.hub.export.ExportManifest;
@@ -62,6 +64,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -95,6 +98,7 @@ public class ExportRunner {
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
     @Inject MetricStore metrics;
     @Inject MetricSnapshotReader snapshots;
+    @Inject DecisionSnapshotReader decisionReader;
 
     @ConfigProperty(name = "lumnik.export.snapshot.timeout-seconds", defaultValue = "1800")
     int timeoutSeconds;
@@ -102,7 +106,10 @@ public class ExportRunner {
     private final ExportManifestParser parser = new ExportManifestParser();
     private ExecutorService vt;
 
-    /** Between a metric file written and its commit: where a publication may race a transfer (a test seam, #2243). */
+    /**
+     * Between a metric's or a decisions file written and its commit: where a publication may race a transfer (a test
+     * seam, #2243).
+     */
     private volatile Runnable beforeCommit = () -> {};
 
     /** Test seam. A method on purpose: this bean is application-scoped, so a field set from outside lands on its proxy. */
@@ -230,11 +237,14 @@ public class ExportRunner {
             throw new IllegalArgumentException("export run request does not match its authorized row");
     }
 
-    /** What a run freezes at claim time, the same for a started run and a queued one. */
+    /**
+     * What a run freezes at claim time, the same for a started run and a queued one. A decisions run (#2294) learns its
+     * address when it reads its definition, as a metric run does: a definition that no longer reads fails the run.
+     */
     private static NewRun newRun(ExportRunRequest request, Row row, Instant artifactTime) {
         return new NewRun(request.tenantId(), row.id(), row.name(), row.scope(), row.entityName(),
             row.destinationKind(), AuditRecorder.sha256(row.yaml()), request.cause(), request.actorId(),
-            artifactTime, request.attempt(), request.retryOf(), null);
+            artifactTime, request.attempt(), request.retryOf(), null, row.sourceDecisions() != null);
     }
 
     /** A claim the ledger refused: nothing was written, so the lock is released at once. */
@@ -278,19 +288,24 @@ public class ExportRunner {
     /** How the delivery ended: a receipt, or a failure already classified and aborted. */
     private sealed interface Outcome {}
 
-    /** A file written; for a metric run (#2242) also the result it holds, else both null. */
-    private record Delivered(SnapshotStats stats, PublishedArtifact artifact, Long generation, Instant computedAt)
-        implements Outcome {
+    /**
+     * A file written; for a metric run (#2242) also the result it holds, else both null; for a decisions run (#2294)
+     * the address it was written to, which its claim did not know, else null.
+     */
+    private record Delivered(SnapshotStats stats, PublishedArtifact artifact, Long generation, Instant computedAt,
+                             String address) implements Outcome {
         Delivered(SnapshotStats stats, PublishedArtifact artifact) {
-            this(stats, artifact, null, null);
+            this(stats, artifact, null, null, null);
         }
     }
 
     /**
-     * A metric's file with the same bytes as the last one delivered to the same address (#2242): nothing written, and
-     * its bytes not kept — only the result they render.
+     * A metric's or a decisions file (#2242, #2294) with the same bytes as the last one delivered to the same address:
+     * nothing written, and its bytes not kept — only what they render. A decisions file has no generation, its time is
+     * the run's artifact time, and it carries its address; a metric's address is its claim's ({@code address} null).
      */
-    private record Same(long generation, Instant computedAt, SnapshotStats stats, UUID sameAs) implements Outcome {}
+    private record Same(Long generation, Instant computedAt, SnapshotStats stats, UUID sameAs, String address)
+        implements Outcome {}
 
     private record Failed(ExportFailureCode code, Throwable cause) implements Outcome {}
 
@@ -302,6 +317,8 @@ public class ExportRunner {
     private Outcome deliver(UUID runId, ExportRunRequest request, Row row, Instant artifactTime) {
         if (request.cause() instanceof RunCause.Published published)
             return deliverMetric(runId, request, row, published);
+        if (row.sourceDecisions() != null)
+            return deliverDecisions(runId, request, row, artifactTime);
         long tenantId = request.tenantId();
         Definition definition;
         try {
@@ -392,17 +409,76 @@ public class ExportRunner {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             return new Failed(classify(e, ExportFailureCode.DEFINITION), e);
         }
-        // the read and the comparison: what fails here without a sentence of its own is the generation's, as in the
-        // entity path — a definition fault would blame a manifest that holds
+        // the read: what fails here without a sentence of its own is the generation's, as in the entity path — a
+        // definition fault would blame a manifest that holds
         MetricSnapshot snapshot;
         try {
             snapshot = snapshots.read(tenantId, metric.name(), shape, manifest.order(), keys, manifest.format())
                 .orElseThrow(() -> new ExportRunFailure(ExportFailureCode.DEFINITION,
                     "metric " + metric.name() + " has no result: it was withdrawn"));
-            Optional<ExportRunLedger.LastFile> last = inTenant(tenantId, () -> ledger.lastDelivered(tenantId,
-                row.name(), address));
-            if (last.isPresent() && last.get().sha256().equals(snapshot.stats().sha256Hex()))
-                return new Same(snapshot.generation(), snapshot.computedAt(), snapshot.stats(), last.get().runId());
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
+            return new Failed(classify(e, ExportFailureCode.GENERATION), e);
+        }
+        return publish(runId, tenantId, row, manifest.scope(), root, snapshot.bytes(), snapshot.stats(),
+            () -> ledger.lastMetricFile(tenantId, row.name(), address),
+            t -> ArtifactName.resolve(t, snapshot.computedAt(), snapshot.generation()),
+            sameAs -> new Same(snapshot.generation(), snapshot.computedAt(), snapshot.stats(), sameAs, null),
+            artifact -> new Delivered(snapshot.stats(), artifact, snapshot.generation(), snapshot.computedAt(), null));
+    }
+
+    /**
+     * The open decisions of the Export's Processes in its scope (#2294), by hand or on its cron: the definition
+     * re-read, the file rendered whole from one statement, then compared with the last decisions file delivered to the
+     * same address — the same bytes write nothing and connect to nothing; other bytes are written under the run's
+     * artifact time, which a retry keeps. The Processes are never asked: a decision keeps the scope it was born in.
+     * Never throws: every failure comes back as a Failed.
+     */
+    private Outcome deliverDecisions(UUID runId, ExportRunRequest request, Row row, Instant artifactTime) {
+        long tenantId = request.tenantId();
+        JsonNode root;
+        ExportManifest manifest;
+        String address;
+        try {
+            root = parser.readTree(row.yaml());
+            manifest = parser.parse(root);
+            address = destinations.addressSha256(destinationTemplate(root));
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
+            // the parser's refusals are sentences of ours, kept as written
+            Throwable failure = e instanceof IllegalArgumentException
+                ? new ExportRunFailure(ExportFailureCode.DEFINITION, e.getMessage(), e) : e;
+            return new Failed(classify(failure, ExportFailureCode.DEFINITION), failure);
+        }
+        DecisionSnapshot snapshot;
+        try {
+            snapshot = decisionReader.read(tenantId, manifest.scope(), manifest.decisions(), manifest.columns(),
+                manifest.format(), timeoutSeconds);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
+            return new Failed(classify(e, ExportFailureCode.GENERATION), e);
+        }
+        return publish(runId, tenantId, row, manifest.scope(), root, snapshot.bytes(), snapshot.stats(),
+            () -> ledger.lastDecisionsFile(tenantId, row.name(), address),
+            t -> ArtifactName.resolve(t, artifactTime),
+            sameAs -> new Same(null, artifactTime, snapshot.stats(), sameAs, address),
+            artifact -> new Delivered(snapshot.stats(), artifact, null, null, address));
+    }
+
+    /**
+     * The tail of a metric's file and of a decisions file (#2242, #2294), held whole in {@code bytes}: compared with
+     * {@code last}, the last file delivered to the same address — the same bytes write nothing and connect to nothing,
+     * and end as {@code same} of that run — then written under {@code name}'s resolution of the destination, ending as
+     * {@code delivered}. A failure of the comparison is the generation's, then the transport's. Never throws.
+     */
+    private Outcome publish(UUID runId, long tenantId, Row row, String scope, JsonNode root, byte[] bytes,
+                            SnapshotStats stats, Supplier<Optional<ExportRunLedger.LastFile>> last,
+                            UnaryOperator<String> name, Function<UUID, Same> same,
+                            Function<PublishedArtifact, Delivered> delivered) {
+        try {
+            Optional<ExportRunLedger.LastFile> previous = inTenant(tenantId, last);
+            if (previous.isPresent() && previous.get().sha256().equals(stats.sha256Hex()))
+                return same.apply(previous.get().runId());
         } catch (RuntimeException e) {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             return new Failed(classify(e, ExportFailureCode.GENERATION), e);
@@ -410,17 +486,16 @@ public class ExportRunner {
 
         FileDestination destination = null;
         try {
-            Map<String, Object> cfg = destinationConfig(root,
-                t -> ArtifactName.resolve(t, snapshot.computedAt(), snapshot.generation()));
+            Map<String, Object> cfg = destinationConfig(root, name);
             ArtifactName.requireFits(cfg);
             FileDestination built = TenantScope.get(tenantId, () -> SecretAudience.get(
-                List.of(manifest.scope()), () -> destinations.build(cfg)));
+                List.of(scope), () -> destinations.build(cfg)));
             destination = built;
             try (OutputStream out = built.open()) {
-                out.write(snapshot.bytes());
+                out.write(bytes);
             }
             beforeCommit.run();
-            return new Delivered(snapshot.stats(), built.commit(), snapshot.generation(), snapshot.computedAt());
+            return delivered.apply(built.commit());
         } catch (Exception e) {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             abortQuietly(destination, runId);
@@ -545,8 +620,8 @@ public class ExportRunner {
                 try {
                     recorded = inTenant(tenantId, () -> {
                         boolean took = ledger.unchanged(runId, endedAt, same.generation(), same.computedAt(),
-                            same.stats(), same.sameAs());
-                        if (took) store.release(tenantId, row.name());   // the queue goes on
+                            same.stats(), same.sameAs(), same.address());
+                        if (took && delivery != null) store.release(tenantId, row.name());   // the queue goes on
                         return took;
                     });
                 } catch (RuntimeException e) {
@@ -570,7 +645,7 @@ public class ExportRunner {
         try {
             completed = inTenant(tenantId, () -> {
                 boolean took = ledger.complete(runId, endedAt, delivered.stats(), delivered.artifact(),
-                    delivered.generation(), delivered.computedAt());
+                    delivered.generation(), delivered.computedAt(), delivered.address());
                 if (took && delivery != null) store.release(tenantId, row.name());   // the destination answered
                 return took;
             });
@@ -597,6 +672,7 @@ public class ExportRunner {
         changes.put("run_id", runId.toString());
         if (row.entityName() != null) changes.put("entity", row.entityName());
         if (row.sourceMetric() != null) changes.put("metric", row.sourceMetric());
+        if (row.sourceDecisions() != null) changes.put("processes", row.sourceDecisions());
         if (delivered.generation() != null) changes.put("generation", delivered.generation());
         changes.put("scope", row.scope());
         changes.put("row_count", delivered.stats().rowCount());

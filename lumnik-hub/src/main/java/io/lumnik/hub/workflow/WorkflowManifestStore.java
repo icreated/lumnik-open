@@ -3,10 +3,12 @@ package io.lumnik.hub.workflow;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.workflow.entry.EntryStore;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.util.List;
@@ -17,12 +19,23 @@ import java.util.Set;
 @ApplicationScoped
 public class WorkflowManifestStore {
 
+    private static final Logger LOG = Logger.getLogger(WorkflowManifestStore.class);
+
     @Inject
     @DataSource("admin")
     AgroalDataSource adminDs;
 
+    /** {@code disabledReason}: why the hub disabled it (#2316), null when it did not. */
     public record StoredWorkflow(String name, String scope, String table, String column,
-                                 boolean enabled, String yaml) {}
+                                 boolean enabled, String yaml, String disabledReason) {
+
+        public StoredWorkflow(String name, String scope, String table, String column, boolean enabled, String yaml) {
+            this(name, scope, table, column, enabled, yaml, null);
+        }
+    }
+
+    /** An enabled Workflow of {@code tenant}, as stored ({@code yaml}) and read ({@code manifest}). */
+    public record OfTenant(long tenant, String yaml, WorkflowManifest manifest) {}
 
     /**
      * Upsert this workflow, refusing to overwrite a name the caller's grants do not reach.
@@ -52,7 +65,8 @@ public class WorkflowManifestStore {
             + "(tenant_id, name, yaml_text, scope, on_table, on_column, entries_key) VALUES (?, ?, ?, ?, ?, ?, ?) "
             + "ON CONFLICT (tenant_id, name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
             + "scope = EXCLUDED.scope, on_table = EXCLUDED.on_table, on_column = EXCLUDED.on_column, "
-            + "entries_key = EXCLUDED.entries_key, updated_at = NOW() "
+            // #2316: applied again, it no longer carries what the hub said when it disabled it; it stays off
+            + "entries_key = EXCLUDED.entries_key, disabled_reason = NULL, updated_at = NOW() "
             + "WHERE (?::text[] IS NULL OR core.workflow_manifest.scope = ANY (?::text[]))";
         return ScopeGuardedUpsert.of(Jdbc.update(c, "WorkflowManifestStore.upsert", sql, ps -> {
             ps.setLong(1, tenantId);
@@ -223,7 +237,8 @@ public class WorkflowManifestStore {
                 ps.setLong(1, tenantId);
                 ps.setString(2, name);
             }, rs -> rs.getBoolean(1));
-        String sql = "UPDATE core.workflow_manifest SET enabled = ?, updated_at = NOW() "
+        // a switch by hand replaces whatever the hub said when it disabled it (#2316)
+        String sql = "UPDATE core.workflow_manifest SET enabled = ?, disabled_reason = NULL, updated_at = NOW() "
             + "WHERE tenant_id = ? AND name = ?";
         Jdbc.update(c, "WorkflowManifestStore.setEnabled", sql, ps -> {
             ps.setBoolean(1, enabled);
@@ -239,11 +254,51 @@ public class WorkflowManifestStore {
     }
 
     public List<StoredWorkflow> listByTenant(long tenantId) {
-        String sql = "SELECT name, scope, on_table, on_column, enabled, yaml_text "
+        String sql = "SELECT name, scope, on_table, on_column, enabled, yaml_text, disabled_reason "
                    + "FROM core.workflow_manifest WHERE tenant_id = ? ORDER BY name";
         return Jdbc.query(adminDs, "WorkflowManifestStore.listByTenant", sql,
             ps -> ps.setLong(1, tenantId),
             rs -> new StoredWorkflow(rs.getString(1), rs.getString(2), rs.getString(3),
-                    rs.getString(4), rs.getBoolean(5), rs.getString(6)));
+                    rs.getString(4), rs.getBoolean(5), rs.getString(6), rs.getString(7)));
+    }
+
+    /**
+     * #2316: the enabled Workflows on {@code view}, of {@code owner} alone, or of every tenant when null (a shared
+     * Entity's view), on the caller's transaction. One whose manifest this hub cannot read is left out and said: it
+     * cannot be judged, as {@code ProcessManifestStore.enabledOn} leaves one out.
+     */
+    static List<OfTenant> enabledOn(Connection c, String view, Long owner) {
+        WorkflowManifestParser parser = new WorkflowManifestParser();
+        return Jdbc.query(c, "WorkflowManifestStore.enabledOn", "SELECT tenant_id, yaml_text, name "
+            + "FROM core.workflow_manifest "
+            + "WHERE enabled AND on_table = ? AND (?::bigint IS NULL OR tenant_id = ?) ORDER BY tenant_id, name", ps -> {
+                ps.setString(1, view);
+                ManifestOwner.bind(ps, 2, owner);
+                ManifestOwner.bind(ps, 3, owner);
+            }, rs -> {
+                try {
+                    return Optional.of(new OfTenant(rs.getLong(1), rs.getString(2), parser.parse(rs.getString(2))));
+                } catch (IllegalArgumentException unreadable) {
+                    // named, so the one to repair is found among several on the same view
+                    LOG.warnf("workflow %s of tenant %d on %s cannot be read; it is not judged", rs.getString(3),
+                        rs.getLong(1), view);
+                    return Optional.<OfTenant>empty();
+                }
+            }).stream().flatMap(Optional::stream).toList();
+    }
+
+    /**
+     * #2316: disables one Workflow as judged — still enabled, its manifest still {@code yaml} — keeping {@code reason}
+     * where its tenant lists it. Whether it did.
+     */
+    static boolean disableAsJudged(Connection c, long tenantId, String name, String yaml, String reason) {
+        return Jdbc.update(c, "WorkflowManifestStore.disableAsJudged", "UPDATE core.workflow_manifest SET enabled = false, "
+            + "disabled_reason = ?, updated_at = NOW() WHERE tenant_id = ? AND name = ? AND enabled AND yaml_text = ?",
+            ps -> {
+                ps.setString(1, reason);
+                ps.setLong(2, tenantId);
+                ps.setString(3, name);
+                ps.setString(4, yaml);
+            }) > 0;
     }
 }

@@ -1,8 +1,7 @@
 package io.lumnik.hub.process;
 
-import static java.util.concurrent.TimeUnit.SECONDS;
+import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 import static io.restassured.RestAssured.given;
 
@@ -34,6 +33,7 @@ class ProcessConsumerIsolationIT {
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject EntityRegistry entities;
+    @Inject ProcessConsumer consumer;
 
     private void exec(String sql) {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
@@ -74,10 +74,7 @@ class ProcessConsumerIsolationIT {
     private void changeAndSweep() {
         exec("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
            + "VALUES (4301, 'data.row.changed', 'it-iso', 'connector.t_iso', 'h1', '{\"op\":\"insert\"}'::jsonb, NOW(), NOW())");
-        long max = scalar("SELECT MAX(id) FROM core.event_outbox");
-        await().atMost(25, SECONDS).untilAsserted(() ->
-            assertThat(scalar("SELECT COALESCE(MAX(last_event_id), 0) FROM core.event_consumer WHERE consumer_name = 'process'"))
-                .isGreaterThanOrEqualTo(max));
+        sweptByHand(adminDs, "process", consumer::tick);
     }
 
     private long decisions() {

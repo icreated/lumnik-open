@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.connector.delivery.DeliveryReplay.Opened;
 import io.lumnik.hub.connector.mapping.Zones;
+import io.lumnik.hub.process.MessageTemplate;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -13,10 +14,15 @@ import java.util.Map;
 
 /**
  * What a missed delivery says (#2274): a sentence in the expectation's own zone, and a bounded evidence — the proof run
- * only, never the runs after it, so a source dead for months does not grow its decision.
+ * only, never the runs after it, so a source dead for months does not grow its decision. The sentence is English unless
+ * the expectation declares its own (#2361), with the same {@code {placeholder}} grammar as a Process message.
  */
 final class FreshnessDecision {
 
+    private static final String DEFAULT =
+        "the file expected by {by} ({zone}) on {day} did not come; last file: {last_file}";
+    /** The names a declared sentence may use: the English one's. */
+    static final List<String> PLACEHOLDERS = MessageTemplate.placeholders(DEFAULT);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -31,11 +37,17 @@ final class FreshnessDecision {
         return "freshness:" + connector + ":" + endpoint + ":" + streakSince.toEpochMilli();
     }
 
-    /** {@code lastFile}: the newest file a run read to its end at or before the deadline, null when none (#2281). */
+    /**
+     * {@code lastFile}: the newest file a run read to its end at or before the deadline, null when none (#2281). « none
+     * read » is the English sentence's own words: in a declared one, {@code {last_file}} renders empty, as a Process's
+     * empty value does.
+     */
     static String message(Expects e, Opened o, Instant lastFile) {
-        String last = lastFile == null ? "none read" : MINUTE.format(lastFile.atZone(e.zone()));
-        return "the file expected by " + e.by() + " (" + Zones.name(e.zone()) + ") on "
-            + DAY.format(o.occurrence().atZone(e.zone())) + " did not come; last file: " + last;
+        String template = e.message() != null ? e.message() : DEFAULT;
+        String last = lastFile != null ? MINUTE.format(lastFile.atZone(e.zone()))
+            : e.message() == null ? "none read" : "";
+        return MessageTemplate.render(template, Map.of("by", e.by().toString(), "zone", Zones.name(e.zone()),
+            "day", DAY.format(o.occurrence().atZone(e.zone())), "last_file", last));
     }
 
     static String payload(Expects e, String connector, String endpoint, Opened o, Instant lastFile) {

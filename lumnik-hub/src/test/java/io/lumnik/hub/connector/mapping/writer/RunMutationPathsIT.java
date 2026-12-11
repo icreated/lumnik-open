@@ -280,6 +280,26 @@ class RunMutationPathsIT {
         assertThat(ledger(third)).containsExactly("connector." + table + " 0/1");
     }
 
+    /**
+     * #2350: a write names its run's endpoint a writer of the table, in the write's transaction, even when it changed
+     * nothing: the endpoint attests that table.
+     */
+    @Test
+    void an_unchanged_rewrite_still_names_its_endpoint_a_writer_of_the_table() {
+        seedEndpoint();
+        MappingTarget.Table spec = keyed(newTable());
+        HybridJsonbSpec hybridSpec = hybridSpec();
+        write(spec, TENANT, run(TENANT), row("A", 1));
+        writeHybrid(hybridSpec, TENANT, CONNECTOR, run(TENANT), item("A", 10));
+
+        UUID again = run(TENANT, ENDPOINT);
+        write(spec, TENANT, again, row("A", 1));
+        writeHybrid(hybridSpec, TENANT, CONNECTOR, again, item("A", 10));
+
+        assertThat(ledger(again)).as("nothing changed").isEmpty();
+        assertThat(writes(ENDPOINT)).containsExactlyInAnyOrder(at(spec), hybridSpec.table());
+    }
+
     @ParameterizedTest(name = "emitting={0}")
     @ValueSource(booleans = {false, true})
     void a_hybrid_write_records_changed_rows_only(boolean emitting) {
@@ -463,11 +483,29 @@ class RunMutationPathsIT {
     }
 
     private UUID run(long tenant) {
+        return run(tenant, null);
+    }
+
+    /** A run of {@code endpoint} ({@code null}: of the connector alone). */
+    private UUID run(long tenant, UUID endpoint) {
         UUID run = UUID.randomUUID();
-        execSql(adminDs, "INSERT INTO connector.connector_run (id, tenant_id, connector_id, status, sync_mode, "
-            + "triggered_by) VALUES ('" + run + "', " + tenant + ", '"
-            + (tenant == SENTINEL ? SENTINEL_CONNECTOR : CONNECTOR) + "', 'Completed', 'Full', 'test')");
+        execSql(adminDs, "INSERT INTO connector.connector_run (id, tenant_id, connector_id, endpoint_id, status, "
+            + "sync_mode, triggered_by) VALUES ('" + run + "', " + tenant + ", '"
+            + (tenant == SENTINEL ? SENTINEL_CONNECTOR : CONNECTOR) + "', "
+            + (endpoint == null ? "NULL" : "'" + endpoint + "'") + ", 'Completed', 'Full', 'test')");
         return run;
+    }
+
+    /** {@link #ENDPOINT}, the hybrid rows' lineage, as an endpoint of {@link #CONNECTOR}. */
+    private void seedEndpoint() {
+        execSql(adminDs, "INSERT INTO connector.connector_endpoint (id, connector_id, tenant_id, name, path, config) "
+            + "VALUES ('" + ENDPOINT + "', '" + CONNECTOR + "', " + TENANT + ", 'mut2350', '/mut2350', '{}'::jsonb)");
+    }
+
+    /** The tables {@code endpoint} is recorded a writer of: {@code schema.table}. */
+    private List<String> writes(UUID endpoint) {
+        return Jdbc.query(adminDs, "writers", "SELECT table_schema || '.' || table_name FROM connector.endpoint_table "
+            + "WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint), rs -> rs.getString(1));
     }
 
     private void seedConnector(long tenant, UUID connector) {

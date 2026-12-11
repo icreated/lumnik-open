@@ -3,7 +3,10 @@ package io.lumnik.hub.api.connector.handler;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -227,6 +230,24 @@ class CsvFileConnectorApplyHandlerIT {
         configHasNoKey(applyCsvNamed(name, ""), "expects");
     }
 
+    /** #2361: a sentence naming what the judgment does not know is refused at apply, the name in the refusal. */
+    @Test void expects_messageWithAnUnknownPlaceholder_isRefusedNamingIt() {
+        posted("csv-expects-message-%d".formatted(System.nanoTime()),
+                "  expects: { every: day, by: '07:00', message: 'Non reçu le {jour}' }\n")
+            .statusCode(400)
+            .body("errors.find { it.path == 'spec.expects.message' }.message", containsString("{jour}"));
+    }
+
+    /** Empty or blank says nothing: refused, where leaving the key out is the English sentence. */
+    @ParameterizedTest
+    @ValueSource(strings = {"''", "'   '"})
+    void expects_blankMessage_isRefused(String message) {
+        posted("csv-expects-message-%d".formatted(System.nanoTime()),
+                "  expects: { every: day, by: '07:00', message: %s }\n".formatted(message))
+            .statusCode(400)
+            .body("errors.path", hasItem("spec.expects.message"));
+    }
+
     /** The read-back every case here ends on: what `lm connector get` would show. */
     private void configHasNoKey(String connectorId, String key) {
         given()
@@ -243,6 +264,12 @@ class CsvFileConnectorApplyHandlerIT {
 
     /** One local-transport csv manifest, varying only the spec block under test. */
     private String applyCsvNamed(String name, String specBlock) {
+        return posted(name, specBlock)
+            .statusCode(200)
+            .extract().path("connectorId");
+    }
+
+    private ValidatableResponse posted(String name, String specBlock) {
         String yaml = """
             apiVersion: connectors.lumnik.io/v1
             kind: Connector
@@ -263,8 +290,6 @@ class CsvFileConnectorApplyHandlerIT {
             .contentType("application/yaml")
             .body(yaml)
         .when().post("/api/platform/connectors/apply")
-        .then()
-            .statusCode(200)
-            .extract().path("connectorId");
+        .then();
     }
 }

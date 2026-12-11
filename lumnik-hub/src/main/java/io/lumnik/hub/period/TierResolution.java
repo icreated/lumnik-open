@@ -1,5 +1,6 @@
 package io.lumnik.hub.period;
 
+import io.lumnik.hub.process.BandTable;
 import io.lumnik.hub.process.ProcessRuleEvaluator.Verdict;
 import java.util.List;
 import java.util.Map;
@@ -32,13 +33,16 @@ public final class TierResolution {
     public static String resolve(List<String> tiers, Map<String, Membership> membership, String defaultTier) {
         for (String tier : tiers)
             if (membership.get(tier) == null) throw new IllegalArgumentException("no membership for tier " + tier);
-        for (String tier : tiers) {
-            switch (membership.get(tier)) {
-                case INSIDE -> { return tier; }
-                case UNKNOWN -> { return null; }
-                case OUTSIDE -> { }
-            }
-        }
-        return defaultTier;
+        Integer rank = BandTable.rank(tiers.stream().map(t -> verdict(membership.get(t))).toList());
+        if (rank == null) return null;
+        return rank == tiers.size() ? defaultTier : tiers.get(rank);
+    }
+
+    private static Verdict verdict(Membership membership) {
+        return switch (membership) {
+            case INSIDE -> Verdict.TRUE;
+            case OUTSIDE -> Verdict.FALSE;
+            case UNKNOWN -> Verdict.UNKNOWN;
+        };
     }
 }

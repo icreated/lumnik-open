@@ -13,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -21,6 +20,7 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -41,9 +41,11 @@ class InboxResourceIT {
     }
 
     private void insertEvent(long tenant, String type, String source, String payloadJson) {
-        exec("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, occurred_at, created_at) "
+        exec("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, entity_key, payload, visible_scopes, "
+           + "occurred_at, created_at) "
            + "VALUES (" + tenant + ", '" + type + "', '" + source + "', 'connector.t_inbox_demo', 'hash-" + type + "', "
-           + "'" + payloadJson.replace("'", "''") + "'::jsonb, NOW(), NOW())");
+           + "'" + payloadJson.replace("'", "''") + "'::jsonb, " + (type.startsWith("decision.") ? "'{}'" : "NULL")
+           + ", NOW(), NOW())");
     }
 
     @BeforeEach
@@ -151,6 +153,45 @@ class InboxResourceIT {
             .extract().asString();
         Assertions.assertThat(raw).as("a number as the decision wrote it, never re-read as a double")
             .contains("590.00").doesNotContain("590.0,").doesNotContain("590.0}");
+    }
+
+    /** #2301: a band-table decision carries the band it entered, in the list and in the detail. */
+    @Test
+    void aBandDecisionCarriesItsBand() {
+        insertEvent(5100, "decision.banded", "process:banded", "{\"message\": \"m\", \"band\": {\"name\": \"gold\", "
+            + "\"from\": \"silver\", \"move\": \"rise\", \"lines\": [{\"line\": \"spend >= 1000\", \"holds\": true, "
+            + "\"values\": [{\"column\": \"spend\", \"value\": 1200.50}]}]}}");
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0].type", is("decision.banded"))
+            .body("[0].band.name", is("gold"))
+            .body("[0].band.from", is("silver"))
+            .body("[0].band.lines[0].line", is("spend >= 1000"));
+        long id = newestDecisionId();
+        String raw = given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox/" + id)
+        .then().statusCode(200)
+            .body("band.name", is("gold"))
+            .body("band.from", is("silver"))
+            .body("band.lines[0].holds", is(true))
+            .extract().asString();
+        Assertions.assertThat(raw).as("a number as the decision wrote it").contains("1200.50");
+    }
+
+    /** #2301: a decision with no band key, or a band that is no object, shows no band. */
+    @Test
+    void aWhenDecisionHasNoBandKey() {
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0]", not(hasKey("band")));
+        insertEvent(5100, "decision.oddband", "process:oddband", "{\"message\": \"m\", \"band\": \"x\"}");
+        given().header("X-Tenant-Id", "5100")
+        .when().get("/api/inbox?limit=1")
+        .then().statusCode(200)
+            .body("[0].type", is("decision.oddband"))
+            .body("[0]", not(hasKey("band")));
     }
 
     /** #2213: a decision about a row has no evidence, and its entry shows none — not even a null. */
@@ -425,11 +466,16 @@ class InboxResourceIT {
     @ParameterizedTest(name = "all={0}, bound={1}")
     @CsvSource({"false,false", "true,false", "false,true", "true,true"})
     void theInboxReadIsTwoIndexPaths(boolean all, boolean bound) throws Exception {
-        // bound: a caller held to their scopes' sources (#1209) walks the same index, one array test a row
+        // bound: a caller held to their scopes (#1209) walks the same index, one test of the scopes each
+        // decision was born with a row (#2294)
         List<JsonNode> plan = plan(all, bound);
-        // Only the walk's predicate implies the partial index's (a bitmap scan names it on an alias-less node).
+        // Only the walk's predicate implies the partial indexes' (a bitmap scan names them on an alias-less node). An
+        // unbound walk reads its tenant's decisions; a bound one may instead read its scopes' (#2294, V132).
+        Set<String> decisionsOnly = bound
+            ? Set.of("idx_event_outbox_decisions", "idx_event_outbox_decision_scopes")
+            : Set.of("idx_event_outbox_decisions");
         Assertions.assertThat(plan).as("the walk reads no row event: %s", plan.get(0))
-            .anyMatch(n -> "idx_event_outbox_decisions".equals(n.path("Index Name").asText()));
+            .anyMatch(n -> decisionsOnly.contains(n.path("Index Name").asText()));
         // a bitmap index node carries no alias: the probe is the lookup whose condition is the key ack() writes
         Assertions.assertThat(plan).as("the acked probe is one uq_event_outbox_dedup lookup: %s", plan.get(0))
             .anyMatch(n -> "uq_event_outbox_dedup".equals(n.path("Index Name").asText())
@@ -441,16 +487,19 @@ class InboxResourceIT {
      * a seeded history that is rolled back with the plan's transaction.
      */
     private List<JsonNode> plan(boolean all, boolean bound) throws Exception {
+        InboxResource.Visibility seen = new InboxResource.Visibility(bound ? Set.of("ventes", "achats") : null, null);
         try (Connection c = adminDs.getConnection()) {
             c.setAutoCommit(false);
             try (Statement st = c.createStatement();
-                 PreparedStatement ps = c.prepareStatement("EXPLAIN (FORMAT JSON) " + InboxResource.listSql(all))) {
-                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, occurred_at, created_at) "
+                 PreparedStatement ps = c.prepareStatement("EXPLAIN (FORMAT JSON) " + InboxResource.listSql(all, seen))) {
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, visible_scopes, "
+                    + "occurred_at, created_at) "
                     + "SELECT 5100, CASE WHEN g % 10 = 0 THEN 'decision.history' ELSE 'data.row.changed' END, "
-                    // half the decisions come from a source the bound reader holds, so its plan
-                    // is planned over rows its filter keeps, not over none (#1211 review)
                     + "CASE WHEN g % 20 = 0 THEN 'process:p-1' ELSE 'ingest' END, "
-                    + "'{}'::jsonb, NOW(), NOW() FROM generate_series(1, 20000) g");
+                    // half the decisions are born in a scope the bound reader holds, so its plan
+                    // is planned over rows its filter keeps, not over none (#1211 review, #2294)
+                    + "'{}'::jsonb, CASE WHEN g % 20 = 0 THEN '{ventes}'::text[] WHEN g % 10 = 0 THEN '{}'::text[] END, "
+                    + "NOW(), NOW() FROM generate_series(1, 20000) g");
                 st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, dedup_key, occurred_at, created_at) "
                     + "SELECT 5100, 'annotation.decision.acked', 'user:7', jsonb_build_object('decision_id', id), "
                     + "'ack:' || id, NOW(), NOW() FROM core.event_outbox WHERE tenant_id = 5100 AND event_type = 'decision.history'");
@@ -465,26 +514,108 @@ class InboxResourceIT {
                 st.execute("SET LOCAL hash_mem_multiplier = 1");
                 st.execute("SET LOCAL enable_indexscan = off");   // no ordered walk of the primary key
                 st.execute("SET LOCAL enable_indexonlyscan = off");
-                ps.setLong(1, 5100);
-                if (bound) {
-                    Array sources = c.createArrayOf("text", new String[] {"process:p-1", "workflow:w-1"});
-                    ps.setArray(2, sources);
-                    ps.setArray(3, sources);
-                } else {
-                    ps.setNull(2, Types.ARRAY);   // an unbound caller: every source
-                    ps.setNull(3, Types.ARRAY);
-                }
-                for (int i = 4; i <= 7; i++) ps.setNull(i, Types.VARCHAR);   // no process, no type filter
-                ps.setInt(8, 50);
-                try (ResultSet rs = ps.executeQuery()) {
+                bind(ps, seen);
+                return explain(ps);
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    /**
+     * #2294: an open decision stays until acked, so a large scope's decisions only grow. A caller bound to a small
+     * scope, and an app open on it, find that scope's few decisions through idx_event_outbox_decision_scopes: they
+     * never walk the large scope's. Planned as the planner chooses, over a seeded history rolled back with it. The
+     * history is kept as small as the other plan test's: rows rolled back still leave dead entries in
+     * idx_event_outbox_decisions, and a bloated index costs more to the planner of the next plan test.
+     */
+    @ParameterizedTest(name = "all={0}, app={1}")
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void aSmallScopeIsReadWithoutWalkingALargeOne(boolean all, boolean app) throws Exception {
+        // bound to the small scope, or unbound in an app open on it
+        InboxResource.Visibility seen = new InboxResource.Visibility(app ? null : Set.of("ventes"), app ? "ventes" : null);
+        try (Connection c = adminDs.getConnection()) {
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement();
+                 PreparedStatement ps = c.prepareStatement("EXPLAIN (FORMAT JSON) " + InboxResource.listSql(all, seen))) {
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, visible_scopes, "
+                    + "occurred_at, created_at) "
+                    + "SELECT 5100, 'decision.history', 'process:p-1', '{}'::jsonb, "
+                    + "CASE WHEN g <= 5 THEN '{ventes}'::text[] ELSE '{achats}'::text[] END, "
+                    + "NOW(), NOW() FROM generate_series(1, 2005) g");
+                st.execute("ANALYZE core.event_outbox");   // samples this transaction's own rows
+                bind(ps, seen);
+                List<JsonNode> plan = explain(ps);
+                Assertions.assertThat(plan).as("the small scope is found by its scopes: %s", plan.get(0))
+                    .anyMatch(n -> "idx_event_outbox_decision_scopes".equals(n.path("Index Name").asText()));
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    /**
+     * #2294 review: a generic plan, which a statement prepared again and again ends up with, still finds a bound
+     * caller's few decisions through idx_event_outbox_decision_scopes. A text that served the unbound caller too
+     * ({@code ? IS NULL OR …}) could not: planned once for every value, it keeps the scan that holds for NULL. Planned
+     * with {@code plan_cache_mode = force_generic_plan}, over a seeded history rolled back with it.
+     */
+    @ParameterizedTest(name = "all={0}")
+    @ValueSource(booleans = {false, true})
+    void aBoundReadKeepsTheScopeIndexUnderAGenericPlan(boolean all) throws Exception {
+        try (Connection c = adminDs.getConnection()) {
+            c.setAutoCommit(false);
+            try (Statement st = c.createStatement()) {
+                st.execute("INSERT INTO core.event_outbox (tenant_id, event_type, source, payload, visible_scopes, "
+                    + "occurred_at, created_at) "
+                    + "SELECT 5100, 'decision.history', 'process:p-1', '{}'::jsonb, "
+                    + "CASE WHEN g <= 5 THEN '{ventes}'::text[] ELSE '{achats}'::text[] END, "
+                    + "NOW(), NOW() FROM generate_series(1, 2005) g");
+                st.execute("ANALYZE core.event_outbox");   // samples this transaction's own rows
+                st.execute("SET LOCAL plan_cache_mode = force_generic_plan");
+                // a prepared statement outlives the transaction: deallocated before the connection goes back
+                st.execute("PREPARE inbox_generic AS "
+                    + numbered(InboxResource.listSql(all, new InboxResource.Visibility(Set.of("ventes"), null))));
+                // tenant, the grants twice, no process, no type, the limit
+                try (ResultSet rs = st.executeQuery("EXPLAIN (FORMAT JSON) EXECUTE inbox_generic("
+                        + "5100, '{ventes}', '{ventes}', NULL, NULL, NULL, NULL, 50)")) {
                     rs.next();
-                    List<JsonNode> nodes = new ArrayList<>();
-                    collect(MAPPER.readTree(rs.getString(1)).get(0).path("Plan"), nodes);
-                    return nodes;
+                    List<JsonNode> plan = new ArrayList<>();
+                    collect(MAPPER.readTree(rs.getString(1)).get(0).path("Plan"), plan);
+                    Assertions.assertThat(plan).as("the generic plan finds the scope by its index: %s", plan.get(0))
+                        .anyMatch(n -> "idx_event_outbox_decision_scopes".equals(n.path("Index Name").asText()));
+                } finally {
+                    st.execute("DEALLOCATE inbox_generic");
                 }
             } finally {
                 c.rollback();
             }
+        }
+    }
+
+    /** {@code sql} with its {@code ?} numbered {@code $1}, {@code $2}…, as {@code PREPARE} takes them. */
+    private static String numbered(String sql) {
+        StringBuilder out = new StringBuilder();
+        int n = 0;
+        for (char ch : sql.toCharArray()) out.append(ch == '?' ? "$" + ++n : String.valueOf(ch));
+        return out.toString();
+    }
+
+    /** Binds the inbox read for tenant 5100, as {@code seen} sees it. */
+    private static void bind(PreparedStatement ps, InboxResource.Visibility seen) throws Exception {
+        ps.setLong(1, 5100);
+        int at = seen.bind(ps, 2);
+        for (int i = at; i < at + 4; i++) ps.setNull(i, Types.VARCHAR);   // no process, no type filter
+        ps.setInt(at + 4, 50);
+    }
+
+    /** Every node of the plan {@code ps}, an {@code EXPLAIN (FORMAT JSON)}, answers. */
+    private static List<JsonNode> explain(PreparedStatement ps) throws Exception {
+        try (ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            List<JsonNode> nodes = new ArrayList<>();
+            collect(MAPPER.readTree(rs.getString(1)).get(0).path("Plan"), nodes);
+            return nodes;
         }
     }
 
