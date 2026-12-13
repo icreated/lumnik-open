@@ -23,12 +23,15 @@ import io.lumnik.hub.workflow.WorkflowManifestStore;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.metric.AcrossColumns;
 import io.lumnik.hub.metric.Availability;
 import io.lumnik.hub.metric.MetricCitations;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricObservation;
 import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.metric.MetricRefreshStore;
+import io.lumnik.hub.metric.MetricWatermark;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.sql.SqlFailureText;
 import io.lumnik.hub.sql.TemporalText;
@@ -53,7 +56,6 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -63,6 +65,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -303,8 +308,8 @@ public class AskToSqlAgent implements AskPort {
         // #2315: a figure an Entity declares as a formula is read from its column, never built again from its operands
         var declaredFormula = DeclaredFormulaGuard.check(tokens, card);
         if (declaredFormula.isPresent()) {
-            LOG.infof("DeclaredFormulaGuard refused a declared Entity formula worked out again from its operands (scope %s)",
-                scope);
+            LOG.infof("DeclaredFormulaGuard refused a declared Entity %s worked out again (scope %s)",
+                declaredFormula.get().duration() ? "duration" : "formula", scope);
             return new AskResult(declaredFormula.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
         // #2288: the metrics whose columns an Entity joins and the SQL reads: whether each has a result, in the rows'
@@ -398,8 +403,8 @@ public class AskToSqlAgent implements AskPort {
         if (rows.isEmpty() || ZeroRowGuard.foundNothing(safeSql, rows)) {
             String caveat = rows.isEmpty() ? AskSentences.zeroRows(lang) : AskSentences.nothingCounted(lang);
             var abstention = abstentionGuard.signpost(caveat, lang, lifecycleDoorIsRelevant, conflictsDoorIsRelevant);
-            return new AskResult(abstention.answer(), safeSql, rows, rows.size(),
-                dataAsOf(tenantId, safeSql, card, materialised, joined), abstention.otherDoors())
+            return dated(new AskResult(abstention.answer(), safeSql, rows, rows.size(), null, abstention.otherDoors()),
+                tenantId, safeSql, card, materialised, joined)
                 .withDisputed(disputed.disputed(), disputed.truncated()).withAbstained();
         }
 
@@ -417,8 +422,8 @@ public class AskToSqlAgent implements AskPort {
             // runtime error, output limit) is said so, once — the analytic client makes a single attempt
             // (AnalyticSingleAttempt), and this agent does not replay it.
             LOG.warn("AskToSqlAgent phrasing failed for scope " + scope + " (" + rows.size() + " rows)", e);
-            return new AskResult(AskSentences.phrasingFailed(lang), safeSql, rows, rows.size(),
-                dataAsOf(tenantId, safeSql, card, materialised, joined))
+            return dated(new AskResult(AskSentences.phrasingFailed(lang), safeSql, rows, rows.size()),
+                tenantId, safeSql, card, materialised, joined)
                 .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised))
                 .withAbstained();
         }
@@ -446,8 +451,8 @@ public class AskToSqlAgent implements AskPort {
         // P5: successful asks leave a trace too — counts and timing only, never the
         // question or the SQL (both can carry user values; same posture as chat logging).
         LOG.infof("ask answered: scope=%s rows=%d", scope, rows.size());
-        AskResult result = new AskResult(answer, safeSql, rows, rows.size(),
-            dataAsOf(tenantId, safeSql, card, materialised, joined))
+        AskResult result = dated(new AskResult(answer, safeSql, rows, rows.size()),
+            tenantId, safeSql, card, materialised, joined)
             .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised));
         return withheld ? result.withAbstained() : result;
     }
@@ -544,6 +549,10 @@ public class AskToSqlAgent implements AskPort {
      * another table are not the metric's, even with a join on "that table", it still did: only an example naming a
      * table of the card, one that holds every key, made it count the orders. The line breaks are measured too: with the
      * first line wrapped after "own", the 7B abstained on "how many products per class?".
+     *
+     * <p>A cut over a measure that does not add up has no value share (#2392). When no distribution asked carries one,
+     * the rule never offers it, and each such distribution's line says to answer NO_ANSWER for it. Measured on
+     * 2026-12-11: with the line alone, the rule's offer kept the 7B reading the count share as the value's.
      */
     private static final String DISTRIBUTION_RULE = """
         - A class distribution is already on every row of its metric. When the question asks how many of a metric's own rows (one per key, below) are in each
@@ -552,6 +561,18 @@ public class AskToSqlAgent implements AskPort {
           never rename them with AS.
           A class the question names is a WHERE on its class column:
         """;
+
+    /** What the distribution rule says of a value share, left out when no distribution asked carries one (#2392). */
+    private static final String VALUE_SHARE_CLAUSE = ", or what share of the value a class carries,";
+
+    /** Whether a distribution asked carries a class's share of the value: a cut over a measure that adds up (#2392). */
+    private static boolean carriesValueShare(DistributionIntent.Asked a) {
+        return a.distribution().columns().contains(AcrossColumns.classShareColumn(a.distribution().label()));
+    }
+
+    /** A distribution's line when it has no value share: its measure does not add up (#2392). */
+    private static final String NO_VALUE_SHARE = "  It holds no share of the value: its measure does not add up. When the "
+        + "question asks what share of the value a class carries, even beside how many, output NO_ANSWER.\n";
 
     /**
      * The class-filter line, the second degree of {@link DistributionIntent}: a class named without a quantity word asks
@@ -568,7 +589,11 @@ public class AskToSqlAgent implements AskPort {
         if (distributions.getFirst().degree() == DistributionIntent.Degree.CLASS_FILTER)
             return CLASS_FILTER_RULE + distributions.stream().map(AskToSqlAgent::classFilter)
                 .collect(Collectors.joining("; ")) + "\n";
-        StringBuilder rule = new StringBuilder(DISTRIBUTION_RULE);
+        // #2392: a distribution without a value share is never offered as one; told so on its line only, the 7B still
+        // read the count share as the share of the value
+        boolean valueShared = distributions.stream().anyMatch(AskToSqlAgent::carriesValueShare);
+        StringBuilder rule = new StringBuilder(valueShared ? DISTRIBUTION_RULE
+            : DISTRIBUTION_RULE.replace(VALUE_SHARE_CLAUSE, ","));
         for (DistributionIntent.Asked a : distributions) {
             String table = SqlIdentifiers.quoteTable(a.table().name());
             String read = SqlIdentifiers.quoteIdents(a.distribution().readColumns());
@@ -578,6 +603,9 @@ public class AskToSqlAgent implements AskPort {
             rule.append("  ").append(table).append(", one row per ").append(keyList).append(": ").append(read)
                 .append('\n').append("  e.g. one class: SELECT DISTINCT ").append(read).append(" FROM ").append(table)
                 .append(" WHERE ").append(label).append(" = '<class>'\n");
+            // #2392: a cut over a measure that does not add up has no value share; told nothing, the 7B read the count
+            // share as one
+            if (!carriesValueShare(a)) rule.append(NO_VALUE_SHARE);
             rowsHoldingTheKeys(card, keys).ifPresent(rows -> rule
                 .append("  The rows of another table, counted by the class of their ").append(keyList)
                 .append(", are a COUNT(*) of that table joined on ").append(keyList).append(":\n")
@@ -812,17 +840,41 @@ public class AskToSqlAgent implements AskPort {
      * of a materialised metric's view (#2156), and of each joined metric whose columns it read, the {@code as_of} of
      * the generation read, in the rows' snapshot: a result published since cannot date them newer than their figures.
      * The oldest of them: an answer is as recent as its oldest source, and one source without a date leaves the answer
-     * without one.
+     * without one. #2400: with the source holding it, by the one rule ({@link ScopeFreshness#shown}): the tables'
+     * source, then each metric read by name — a materialised one's generation by the source its build stored, as
+     * {@code GET /api/metrics/{name}} names it; a joined one as the metric, which holds the date — named to the caller
+     * only when it may open it.
      */
-    private String dataAsOf(long tenantId, String safeSql, SchemaCard card, Map<String, Availability> materialised,
-                            Map<String, Availability> joined) {
+    private AskResult dated(AskResult result, long tenantId, String safeSql, SchemaCard card,
+                            Map<String, Availability> materialised, Map<String, Availability> joined) {
         List<String> walked = LeakGuard.declaredReads(safeSql, card).stream()
             .filter(r -> !materialised.containsKey(r)).toList();
-        List<Instant> dates = new ArrayList<>();
-        if (!walked.isEmpty()) dates.add(freshness.asOf(tenantId, walked).orElse(null));
-        materialised.values().forEach(a -> dates.add(a.asOf()));
-        joined.values().forEach(a -> dates.add(a.asOf()));
-        return dates.isEmpty() || dates.contains(null) ? null : Collections.min(dates).toString();
+        return freshness.shown(tenantId, walked, metricsRead(materialised, joined))
+            .map(d -> result.withDataAsOf(d.at().toString(), d.heldBy())).orElse(result);
+    }
+
+    /**
+     * The metric results an answer read, by metric name, each dated with its holder: a materialised one's generation
+     * by its {@code as_of} and the source its build stored (null for a generation from before: the date, no name); a
+     * joined one by its {@code as_of}, held by the metric itself, by its id. Null when one has no date. A metric read
+     * both ways keeps its older date, the materialised one on a tie, and none when either has none. Sorted by name
+     * whatever order they were read in: the one tie rule ({@link MetricWatermark#oldest}).
+     */
+    static SortedMap<String, Dated> metricsRead(Map<String, Availability> materialised,
+                                                 Map<String, Availability> joined) {
+        SortedMap<String, Dated> read = new TreeMap<>();
+        BiConsumer<String, Dated> add = (metric, dated) -> {
+            if (!read.containsKey(metric)) {
+                read.put(metric, dated);
+                return;
+            }
+            Dated was = read.get(metric);
+            read.put(metric, was == null || dated == null ? null : dated.at().isBefore(was.at()) ? dated : was);
+        };
+        materialised.forEach((view, a) -> add.accept(MetricCompiler.metricNameFromView(view),
+            a.asOf() == null ? null : new Dated(a.asOf(), a.heldBy())));
+        joined.forEach((metric, a) -> add.accept(metric, a.asOf() == null ? null : new Dated(a.asOf(), a.heldBy())));
+        return read;
     }
 
     /**

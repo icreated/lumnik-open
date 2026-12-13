@@ -179,10 +179,10 @@ lm connector apply -f c.yaml
 
 | Command | What it does |
 |---|---|
-| `lm run list` / `lm run get ID` | connector runs, **one row per endpoint** (records in/out/skipped); `list` is newest first, `--connector NAME`, `--limit N`. An `EVALUATED` column appears once the tenant has an enabled [Process](../apps/processes.md): whether it has evaluated the rows the run wrote. `get --wait-evaluated [--timeout D] [--interval D]` waits for it, and exits 1 when the hub cannot say (no enabled Process, processes changed since the run started, or a run from before the hub recorded it) |
+| `lm run list` / `lm run get ID` | connector runs, **one row per endpoint** (records in/out/skipped); `list` is newest first, `--connector NAME`, `--limit N`. An `EVALUATED` column appears once an enabled [Process](../apps/processes.md) reads a listed run's table: whether it has evaluated the rows the run wrote. `get --wait-evaluated [--timeout D] [--interval D]` waits for it, and exits 1 when the hub cannot say (no enabled Process reads the run's table, a Process that reads it was changed after the run started, or the hub kept no evaluation record for the run) |
 | `lm run cancel ID` | stop a run. A `Running` run stops at its next chunk; a `Queued` one ends at once. Refusals: [Stopping a run](tui.md#stopping-a-run) |
-| `lm dlq list` / `lm dlq get ID` | dead-letter entries (reason + offending row); `--run RUN`, `--connector NAME`, `list --limit N` |
-| `lm dlq replayed ID --new-run-id RUN` / `lm dlq discard ID` | close an entry: carried again by that run, or dropped — [the rules](../recipes/diagnose-a-run.md) |
+| `lm dlq list` / `lm dlq get ID` | dead-letter entries (reason + offending row); `--run RUN`, `--connector NAME`, `--endpoint NAME` (with `--connector`), `list --limit N` |
+| `lm dlq replayed ID --new-run-id RUN` / `lm dlq discard ID` | close an entry: carried again by that run, or dropped; without `ID`, every pending entry of `--run`, or of `--connector` (`--endpoint`) — [the rules](../recipes/diagnose-a-run.md) |
 | `lm conflicts list` | fused-entity rows with a source conflict or a lookup ambiguity (`--limit N`, `--entity NAME`) |
 | `lm observations list` | the workflow tape: watched documents, stillest first (`--limit N`); `--workflow NAME` narrows the hub's read to one workflow |
 | `lm observations transitions` | the journal: each observed move, newest first, with the seconds spent in the state it left (`IN_FROM_S`, counted from the first observation for a document's first move); `--workflow NAME`, `--doc KEY`, `--limit N` |
@@ -246,7 +246,7 @@ b4176d39  orders     884f487d  MalformedSource  1         /tmp/exports/orders.cs
 
 | Command | What it does |
 |---|---|
-| `lm ask [--scope S] [--lang XX] [--previous "question"] "question"` | analytic text-to-SQL over the fused hub: the answer, a `data as of` line, any [disputed rows](../transparency/ask-rules.md#disputed-rows-a-disclosure-not-a-veto), the rows the query returned and **the SQL that ran** ([the guards](../transparency/ask-honesty.md)). `--lang` sets the answer language (default: from `LC_ALL`, `LC_MESSAGES` or `LANG`). Without `--scope`, asks your default scope. `--previous` names the question this one continues: "Et SUP-004 ?" is answered as the full question, shown on an `understood as` line. `-o json\|yaml` for a script |
+| `lm ask [--scope S] [--lang XX] [--previous "question"] "question"` | analytic text-to-SQL over the fused hub: the answer, a `data as of` line, any [disputed rows](../transparency/ask-rules.md#disputed-rows-a-disclosure-not-a-veto), the rows the query returned and **the SQL that ran** ([the guards](../transparency/ask-honesty.md)). `--lang` sets the answer language (default: from `LC_ALL`, `LC_MESSAGES` or `LANG`; with none of them, the question's own language). Without `--scope`, asks your default scope. `--previous` names the question this one continues: "Et SUP-004 ?" is answered as the full question, shown on an `understood as` line. `-o json\|yaml` for a script |
 | `lm chat` | interactive REPL chat — in-REPL commands: `:corpus NAME` (or `all`), `:scope TAG` (or `default`), `:topK N` (default 10; the hub takes 1 to 50), `:clear`, `:help`, `:exit` |
 | `lm scopes` / `lm scope` / `lm scope set TAG` | list scopes (a scope-bound user sees only granted ones); show/set your default; `lm scope set ""` clears it (`404 no user record on this hub…`: see [Tenants, users & scopes](../security/identity-admin.md)) |
 | `lm rag search/status/reindex` | semantic search (`--top-k N`, 1 to 50, default 5); corpus status; re-index of the platform corpus (manifests, API, hooks) |
@@ -259,11 +259,11 @@ SQL. When the hub withholds a phrased answer, these rows are the answer. Played 
 
 ```
 $ lm ask --scope desk "Quels clients GOLD sont à Lyon ? Donne leur code et leur nom."
-Il y a 2 clients GOLD à Lyon. Voici leur code et leur nom :
+There are 2 GOLD clients in Lyon. Their codes and names are:
 
-1. Code : P-1000, Nom : Hydraulique Lyon 1000
-2. Code : P-1008, Nom : Filtration Lyon 1008
-  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
+1. P-1000, Hydraulique Lyon 1000
+2. P-1008, Filtration Lyon 1008
+  data as of: 2026-12-11T17:47:35.535303Z (held by acme-desk-crm/default)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
@@ -273,9 +273,9 @@ Il y a 2 clients GOLD à Lyon. Voici leur code et leur nom :
   P-1008  Filtration Lyon 1008
   2 rows returned
 
-  SQL: SELECT v.code, v.name
-FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v"
-WHERE v.segment = 'GOLD' AND v.city = 'Lyon'
+  SQL: SELECT "code", "name"
+FROM (SELECT "code", "name", "city", "segment", "credit_limit", "email" FROM connector."v_acmecustomer") AS "v_acmecustomer"
+WHERE "segment" = 'GOLD' AND "city" = 'Lyon'
 LIMIT 500
 
   try: lm conflicts list  — where this scope has source conflicts or lookup ambiguities, row by row
@@ -298,6 +298,7 @@ P-1008  Filtration Lyon 1008
 | `abstained` | `true` for a refusal. Test this, never the wording of `answer` |
 | `sql`, `columns`, `rows`, `rowCount` | the query and what it returned; numbers stay numbers |
 | `dataAsOf` | what the oldest source of the rows read attests (the newest file a run read, or a run's start for a database) ([the rule](../apps/metrics.md#what-data-as-of-tells-you)) |
+| `dataAsOfHeldBy` | the oldest source, `{"connector":"acme-desk-crm","endpoint":"default"}` or `{"metric":…}`; absent when you may not open it ([which source](../apps/metrics.md#which-source-holds-the-date)) |
 | `understoodAs` | the full question, when `--previous` was used |
 | `disputed`, `disputedTruncated` | the disputed rows, and whether the list was cut |
 | `otherDoors` | the `try:` suggestions printed under the answer |
@@ -320,6 +321,7 @@ P-1008  Filtration Lyon 1008
 | `lm export run NAME [--wait]` | start a managed run. Without `--wait` it returns once the run is **accepted**; `--wait` follows it to `Completed` (prints the receipt) or `Failed` (exit 1). `--timeout` (default 30m) and an interrupt stop the waiting, never the run. On a metric, it reserves a delivery of the current result: it ends `Unchanged` when the file is the one last delivered. On a scope's open decisions, it renders the file and ends `Unchanged` the same way. Refused on an export on a Workflow entry: it has no document to run by hand |
 | `lm export retry NAME RUN_ID [--wait]` | a new attempt of a `Failed` run, regenerated from byte 0. On a metric, it reserves the current result. Refused while the export's queue is paused or suspended: use `lm export resume` instead |
 | `lm export runs NAME [--limit N]` / `lm export status NAME [RUN_ID]` | the export's run ledger, newest first; one run in full (latest by default), with its export's queue when it is paused or suspended |
+| `lm export rm NAME` | [remove an export](../apps/exports.md#remove-an-export) for good (no prompt): its manifest, its schedule or trigger and its waiting deliveries go; its runs stay in the database, shown by no command. Refused (`409`) while a run is in flight |
 | `lm export resume NAME` | an export whose queue is [paused or suspended](../apps/exports.md#when-the-destination-fails), on a Workflow entry or on a metric: its oldest waiting delivery leaves now. Refused when the queue is not held |
 | `lm inbox [--limit N] [--all] [--process NAME] [--type TYPE]` | recent `decision.*` events — [what needs you](../apps/inbox.md); `--process`/`--type` narrow the hub's read |
 | `lm inbox get ID [--explain [--lang LANG]]` | one decision: why, since when, what would end it — [the detail](../apps/processes.md#the-detail-of-one-decision); `-o json` adds `reading` and `explainable`. A [table of bands](../apps/processes.md#the-decision)' decision shows `BAND` (the band reached, from where), `LEFT` on a descent (the band left, its lines read again) and `BANDS` on a descent into no band (each band in order, the subject out of it). `--explain` adds the model's sentence, checked against the evidence, in `LANG` `en` (the default) or `fr`, when the detail says the decision is `explainable`; else it prints `not asked` and asks no model — [the explanation](../apps/processes.md#the-models-explanation) |

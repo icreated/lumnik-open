@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.hub.entity.EntityManifestParser;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 import io.lumnik.hub.metric.MetricWatermark.Joined;
 import io.lumnik.hub.metric.MetricWatermark.Landed;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
@@ -9,6 +10,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -51,10 +55,10 @@ class MetricWatermarkTest {
         TreeMap<String, Landed> sources = new TreeMap<>();
         sources.put("connector.t_b", null);
         sources.put("connector.t_a", new Landed(run, Instant.parse("2026-11-23T10:00:00.123456Z")));
-        Watermark w = new Watermark(sources, new TreeMap<>(), Instant.parse("2026-11-23T10:00:00.123456Z"));
+        Watermark w = new Watermark(sources, new TreeMap<>(), Instant.parse("2026-11-23T10:00:00.123456Z"), null);
         assertThat(w.json()).isEqualTo("{\"connector.t_a\":{\"run\":\"" + run + "\",\"endedAt\":"
             + "\"2026-11-23T10:00:00.123456Z\"},\"connector.t_b\":null}");
-        assertThat(new Watermark(new TreeMap<>(), new TreeMap<>(), null).json()).isEqualTo("{}");
+        assertThat(new Watermark(new TreeMap<>(), new TreeMap<>(), null, null).json()).isEqualTo("{}");
     }
 
     /**
@@ -66,9 +70,9 @@ class MetricWatermarkTest {
         TreeMap<String, Landed> sources = new TreeMap<>();
         sources.put("connector.t_a", null);
         TreeMap<String, Joined> joined = new TreeMap<>();
-        joined.put("echu", new Joined(42, Instant.parse("2026-12-07T06:00:00Z")));
+        joined.put("echu", new Joined(42, Instant.parse("2026-12-07T06:00:00Z"), id("echu")));
         joined.put("absent", null);
-        Watermark w = new Watermark(sources, joined, null);
+        Watermark w = new Watermark(sources, joined, null, null);
 
         assertThat(w.json())
             .isEqualTo("{\"connector.t_a\":null,\"joined\":{\"absent\":null,\"echu\":\"2026-12-07T06:00:00Z\"}}");
@@ -84,14 +88,73 @@ class MetricWatermarkTest {
         Instant tables = Instant.parse("2026-12-09T06:00:00Z");
         Instant older = Instant.parse("2026-12-07T06:00:00Z");
 
-        assertThat(MetricWatermark.oldest(tables, Map.of())).isEqualTo(tables);
-        assertThat(MetricWatermark.oldest(tables, Map.of("a", new Joined(1, older)))).isEqualTo(older);
-        assertThat(MetricWatermark.oldest(older, Map.of("a", new Joined(1, tables)))).isEqualTo(older);
-        assertThat(MetricWatermark.oldest(tables, Map.of("a", new Joined(1, null)))).isNull();
+        assertThat(at(MetricWatermark.oldest(dated(tables), Map.of()))).isEqualTo(tables);
+        assertThat(at(MetricWatermark.oldest(dated(tables), Map.of("a", new Joined(1, older, id("a"))))))
+            .isEqualTo(older);
+        assertThat(at(MetricWatermark.oldest(dated(older), Map.of("a", new Joined(1, tables, id("a"))))))
+            .isEqualTo(older);
+        assertThat(at(MetricWatermark.oldest(dated(tables), Map.of("a", new Joined(1, null, id("a")))))).isNull();
         Map<String, Joined> none = new TreeMap<>();
         none.put("a", null);
-        assertThat(MetricWatermark.oldest(tables, none)).isNull();
-        assertThat(MetricWatermark.oldest(null, Map.of("a", new Joined(1, older)))).isNull();
+        assertThat(at(MetricWatermark.oldest(dated(tables), none))).isNull();
+        assertThat(at(MetricWatermark.oldest(null, Map.of("a", new Joined(1, older, id("a")))))).isNull();
+    }
+
+    /**
+     * #2400: the source holding the date is decided with it: the tables' stream, or a joined result named as its
+     * metric. On a tie, the tables' stream, then the first metric in name order.
+     */
+    @Test
+    void the_source_that_holds_the_date_is_decided_with_it() {
+        Instant tables = Instant.parse("2026-12-09T06:00:00Z");
+        Instant older = Instant.parse("2026-12-07T06:00:00Z");
+        HeldBy stream = new HeldBy.Stream(UUID.fromString("00000000-0000-0000-0000-000000002400"),
+            UUID.fromString("00000000-0000-0000-0000-0000000024e1"));
+        TreeMap<String, Joined> joined = new TreeMap<>();
+        joined.put("b_late", new Joined(2, tables, id("b_late")));
+        joined.put("a_old", new Joined(1, older, id("a_old")));
+        joined.put("c_old", new Joined(3, older, id("c_old")));
+
+        assertThat(MetricWatermark.oldest(new Dated(tables, stream), Map.of()).heldBy()).isEqualTo(stream);
+        assertThat(MetricWatermark.oldest(new Dated(tables, stream), joined))
+            .isEqualTo(new Dated(older, new HeldBy.Metric(id("a_old"))));
+        assertThat(MetricWatermark.oldest(new Dated(older, stream), joined).heldBy())
+            .as("a tie keeps the tables' source").isEqualTo(stream);
+    }
+
+    /**
+     * #2400, the one rule: the first candidate in the canonical order wins a tie — the tables' source, then the metrics
+     * by name, as every caller hands them; any candidate without a date leaves none.
+     */
+    @Test
+    void one_rule_decides_the_holder_the_first_wins_a_tie() {
+        Instant at = Instant.parse("2026-02-27T07:00:00Z");
+        Dated alpha = new Dated(at, new HeldBy.Metric(id("alpha")));
+        Dated zeta = new Dated(at, new HeldBy.Metric(id("zeta")));
+        assertThat(MetricWatermark.oldest(List.of(alpha, zeta))).isSameAs(alpha);
+        HeldBy x = new HeldBy.Metric(id("x"));
+        assertThat(MetricWatermark.oldest(List.of(zeta, new Dated(at.minusSeconds(1), x))).heldBy()).isEqualTo(x);
+        assertThat(MetricWatermark.oldest(List.of())).isNull();
+        assertThat(MetricWatermark.oldest(Arrays.asList(alpha, null))).isNull();
+        // the joined results are taken in name order, whatever order the map holds them in
+        Map<String, Joined> joined = new LinkedHashMap<>();
+        joined.put("zeta", new Joined(2, at, id("zeta")));
+        joined.put("alpha", new Joined(1, at, id("alpha")));
+        assertThat(MetricWatermark.oldest(new Dated(at.plusSeconds(60), null), joined).heldBy())
+            .isEqualTo(new HeldBy.Metric(id("alpha")));
+    }
+
+    /** A metric's id (V141), the same for the same name in these tests. */
+    private static UUID id(String metric) {
+        return UUID.nameUUIDFromBytes(metric.getBytes());
+    }
+
+    private static Dated dated(Instant at) {
+        return new Dated(at, null);
+    }
+
+    private static Instant at(Dated dated) {
+        return dated == null ? null : dated.at();
     }
 
     /**

@@ -74,10 +74,10 @@ Then run the connector and apply the entity and the metric:
 $ lm apply -f docs/apps/demo/sources/99-purchase-lines.yaml
 Applied connector "acme-buy-purchase-lines" — 1 endpoint
 $ lm connector run acme-buy-purchase-lines
-run scheduled: 2c3e4e6c-7e7f-411a-96a5-1e32cf6d3fe2
-$ lm run get 2c3e4e6c
+run scheduled: d842eb07-b168-4c3d-aade-db5114538c7e
+$ lm run get d842eb07
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-2c3e4e6c  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:15  2026-12-10 23:15  2026-04-28 09:00
+d842eb07  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:49  2026-12-11 18:49  2026-04-28 09:00
 $ lm entity apply -f docs/apps/demo/entities/94-purchase-line.yaml
 Applied entity "BuyPurchaseLine" → connector."v_buypurchaseline"
 $ lm metric apply -f docs/apps/demo/metrics/83-supplier-promises.yaml
@@ -113,8 +113,8 @@ Fournisseur C  3       1          33.3         4.6666666666666667      0
   retard_moyen = avg(retard) where commande_le>=2026-03-01 and commande_le<=2026-04-30 and delai_promis>=1 and delai_promis<=30, by fournisseur; delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
   delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty
   retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
-  data as of: 2026-04-28T07:00:00Z (oldest source)
-  computed 2026-12-10T22:16:03.065527Z
+  data as of: 2026-04-28T07:00:00Z (held by acme-buy-purchase-lines/default)
+  computed 2026-12-11T17:50:08.148488Z
   coverage 2026-04-28T07:00:00Z
 ```
 
@@ -186,10 +186,10 @@ docker compose -f docker-compose.selfhost.yml exec hub \
 
 ```
 $ lm connector run acme-buy-purchase-lines
-run scheduled: eef9ea3d-19e2-4676-a8da-6037a8f16a52
-$ lm run get eef9ea3d
+run scheduled: c811028f-56e0-4bdd-be87-2cad6af91b61
+$ lm run get c811028f
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-eef9ea3d  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:16  2026-12-10 23:16  2026-04-28 18:00
+c811028f  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:50  2026-12-11 18:50  2026-04-28 18:00
 $ lm metric get supplier_promises
 Promesses fournisseurs, saison
 
@@ -206,8 +206,8 @@ Fournisseur C  3       1          33.3         4.6666666666666667      0
   retard_moyen = avg(retard) where commande_le>=2026-03-01 and commande_le<=2026-04-30 and delai_promis>=1 and delai_promis<=30, by fournisseur; delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
   delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty
   retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
-  data as of: 2026-04-28T16:00:00Z (oldest source)
-  computed 2026-12-10T22:16:03.065527Z
+  data as of: 2026-04-28T16:00:00Z (held by acme-buy-purchase-lines/default)
+  computed 2026-12-11T17:50:08.148488Z
   coverage 2026-04-28T07:00:00Z
 ```
 
@@ -225,10 +225,10 @@ docker compose -f docker-compose.selfhost.yml exec hub \
 
 ```
 $ lm connector run acme-buy-purchase-lines
-run scheduled: 64ef5d94-b08a-41e8-ba88-9a6508e4c53e
-$ lm run get 64ef5d94
+run scheduled: 964e04ba-86bc-41d7-9273-15a4750ceb03
+$ lm run get 964e04ba
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-64ef5d94  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:16  2026-12-10 23:16  2026-04-29 18:00
+964e04ba  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:50  2026-12-11 18:50  2026-04-29 18:00
 $ lm metric get supplier_promises
 Promesses fournisseurs, saison
 
@@ -245,8 +245,8 @@ Fournisseur C  3       1          33.3         4.6666666666666667      0
   retard_moyen = avg(retard) where commande_le>=2026-03-01 and commande_le<=2026-04-30 and delai_promis>=1 and delai_promis<=30, by fournisseur; delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
   delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty
   retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage
-  data as of: 2026-04-29T16:00:00Z (oldest source)
-  computed 2026-12-10T22:16:33.011560Z
+  data as of: 2026-04-29T16:00:00Z (held by acme-buy-purchase-lines/default)
+  computed 2026-12-11T17:50:34.005927Z
   coverage 2026-04-29T16:00:00Z
 ```
 
@@ -285,15 +285,15 @@ Fournisseur B is at 50.0 %: not more than 50. On 29 April, after the run above:
 
 ```
 $ lm inbox --process supplier-late
-ID  WHEN      PROCESS        MESSAGE                                                        ENTITY_KEY
-12  just now  supplier-late  Fournisseur B : 66.7 % des lignes à plus de 7 jours de retard  {"fournisseur":"Fournisseur B"}
-$ lm inbox get 12
-DECISION   12 · supplier-late · 2026-12-10 23:16 · open
+ID   WHEN      PROCESS        MESSAGE                                                        ENTITY_KEY
+137  just now  supplier-late  Fournisseur B : 66.7 % des lignes à plus de 7 jours de retard  {"fournisseur":"Fournisseur B"}
+$ lm inbox get 137
+DECISION   137 · supplier-late · 2026-12-11 18:50 · open
 MESSAGE    Fournisseur B : 66.7 % des lignes à plus de 7 jours de retard
-METRIC     Promesses fournisseurs, saison · result 3 · as of 2026-04-29 18:00, covered to 2026-04-29 18:00
+METRIC     Promesses fournisseurs, saison · result 5 · as of 2026-04-29 18:00 (held by acme-buy-purchase-lines/default), covered to 2026-04-29 18:00
 SUBJECT    fournisseur Fournisseur B
 WHY        taux_retard > 50: 66.7 %, 16.7 inside  (formula(round((en_retard / lignes) * 100, 1)); en_retard = count(rows) filter (retard>7); lignes = count(retard); over: where commande_le>=2026-03-01 and commande_le<=2026-04-30 and delai_promis>=1 and delai_promis<=30, by fournisseur; delai_promis = days from commande_le to promis_le (Europe/Paris), an open line left empty; retard = days from promis_le to recu_le (Europe/Paris), an open line counted to the sources' coverage)
-SINCE      not met at result 2
+SINCE      not met at result 4
 ENDS WHEN  taux_retard <= 50
 DISPUTED   0
 ```
@@ -305,7 +305,7 @@ DISPUTED   0
   `couverture du …`.
 - `WHY` unfolds the formula into its measures, then states each duration they read, with how an
   open line was counted.
-- `result 3`: a result's number is the hub's, counted over every metric. `result 2` is the one of
+- `result 5`: a result's number is the hub's, counted over every metric. `result 4` is the one of
   28 April; the run on the same day computed nothing new.
 
 ### What a decision cites
@@ -314,7 +314,7 @@ DISPUTED   0
 evidence's `metric`, then its first value without its `parts`:
 
 ```
-$ lm inbox get 12 -o json | jq '.evidence.metric'
+$ lm inbox get 137 -o json | jq '.evidence.metric'
 {
   "by": [
     "fournisseur"
@@ -322,12 +322,16 @@ $ lm inbox get 12 -o json | jq '.evidence.metric'
   "name": "supplier_promises",
   "as_of": "2026-04-29T16:00:00Z",
   "title": "Promesses fournisseurs, saison",
-  "generation": 3,
-  "computed_at": "2026-12-10T22:16:33.011560Z",
+  "generation": 5,
+  "computed_at": "2026-12-11T17:50:34.005927Z",
+  "as_of_held_by": {
+    "endpoint": "2092c937-392c-40e4-8bc8-a080ab6808a3",
+    "connector": "c13bd595-17d4-417c-8c5f-b2d047adcbd8"
+  },
   "coverage_as_of": "2026-04-29T16:00:00Z",
   "definition_version": 1
 }
-$ lm inbox get 12 -o json | jq '.evidence.values[0] | del(.parts)'
+$ lm inbox get 137 -o json | jq '.evidence.values[0] | del(.parts)'
 {
   "unit": "%",
   "value": 66.7,
@@ -341,6 +345,9 @@ $ lm inbox get 12 -o json | jq '.evidence.values[0] | del(.parts)'
   Each `<name> = <rule>` is one of them.
 - `coverage_as_of` is there when a cited value reads a duration under `open: coverage`. With it,
   the reader can count B-03's 33 days again: 27 March to 29 April.
+- `as_of_held_by` is the source that held `as_of` when the decision was raised, by id, never by
+  name. `lm inbox get` names it after `as of`, to a reader who may open that source
+  ([Which source holds the date](metrics.md#which-source-holds-the-date)).
 
 A decision cites measures, never a line's delay. The rest of the evidence reads as for any
 [process on a metric](processes.md#what-a-decision-cites).
@@ -426,3 +433,5 @@ Each names its path, as other metric refusals do:
   coverage.
 - [kind: Process — react](processes.md#watch-a-metric) — a process on a metric.
 - [Entities](../entities.md) — the `zone:` a date is read in.
+- [A delay in days on an entity](../entities.md#a-delay-in-days-durations) — the same days as a column of
+  the row, which the chat reads.

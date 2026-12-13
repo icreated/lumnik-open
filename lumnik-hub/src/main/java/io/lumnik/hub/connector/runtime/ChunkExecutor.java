@@ -157,7 +157,8 @@ public class ChunkExecutor {
             // dead-letter queue, and persistCursor below would advance the cursor past them —
             // contradicting this method's own javadoc.
             if (outcome instanceof WriteOutcome.AllFailed f) yield allFailed(c, f);
-            account(r, c, reader, writer, hm.records().size(), outcome);
+            account(r, reader, writer, hm.records().size(), outcome);
+            markGuessed(r, ctx, outcome);
             // After the accounting: a chunk whose accounting throws is a failure, and the transaction
             // still commits what preceded the throw — the position must not be among it, or the next
             // run resumes past rows this one never counted. Left alone, the replay is absorbed by the
@@ -170,7 +171,8 @@ public class ChunkExecutor {
             // See the HasMore branch. There is no cursor to hold back here — the stream is done —
             // but the counters must not move either.
             if (outcome instanceof WriteOutcome.AllFailed f) yield allFailed(c, f);
-            account(r, c, reader, writer, eos.records().size(), outcome);
+            account(r, reader, writer, eos.records().size(), outcome);
+            markGuessed(r, ctx, outcome);
             // A final cursor is the reader saying where the finished stream ended; like the
             // EmptyButOpen position, only a real one is stored. After the accounting: a chunk whose
             // accounting throws is a failure, and the transaction still commits what preceded the
@@ -190,7 +192,10 @@ public class ChunkExecutor {
               yield failure(c, e);
             }
             switch (end) {
-              case StreamEnd.Removed removed -> r.setRecordsRemoved(r.getRecordsRemoved() + removed.rows());
+              case StreamEnd.Removed removed -> {
+                r.setRecordsRemoved(r.getRecordsRemoved() + removed.rows());
+                if (removed.declared()) r.setContentEncoding(ConnectorRun.CONTENT_DECLARED);
+              }
               case StreamEnd.Unchanged unchanged -> r.setFilesUnchanged(r.getFilesUnchanged() + unchanged.files());
               case StreamEnd.NotArchived left -> r.setFilesNotArchived(r.getFilesNotArchived() + left.files());
               case StreamEnd.Refused refused -> {
@@ -205,7 +210,7 @@ public class ChunkExecutor {
             // "Nothing usable this pass, the stream is still open" does not mean nothing was READ:
             // a window whose every line is unparsable yields no record and still buffers malformed
             // ones. Draining here is what keeps them out of the void.
-            int malformed = captureMalformed(reader, c.getId(), r.getId());
+            int malformed = captureMalformed(reader, r);
             r.setRecordsIn(r.getRecordsIn() + malformed);
             r.setRecordsSkipped(r.getRecordsSkipped() + malformed);
             // A chunk ran. This branch bypasses account(), which is the only place the counter
@@ -315,13 +320,12 @@ public class ChunkExecutor {
    * empties on read, so a second call this chunk would return 0 and silently LOSE the count.
    */
   @SuppressWarnings({"rawtypes", "unchecked"})
-  private void account(ConnectorRun r, Connector c, ItemReader reader, ItemWriter writer,
-                       int recordsRead, WriteOutcome outcome) {
-    int malformed = captureMalformed(reader, c.getId(), r.getId());
+  private void account(ConnectorRun r, ItemReader reader, ItemWriter writer, int recordsRead, WriteOutcome outcome) {
+    int malformed = captureMalformed(reader, r);
     r.setRecordsIn(r.getRecordsIn() + recordsRead + malformed);
     r.setRecordsOut(r.getRecordsOut() + outcomeWritten(outcome));
     r.setRecordsSkipped(r.getRecordsSkipped()
-        + outcomeSkipped(outcome, deadLetter, c.getId(), r.getId(), mapper)
+        + outcomeSkipped(outcome, deadLetter, r, mapper)
         + malformed);
     if (writer != null) {
       r.setCellErrors(r.getCellErrors() + writer.drainCellErrors());
@@ -476,6 +480,17 @@ public class ChunkExecutor {
     if (fresh) cursors.persist(ent);
   }
 
+  /**
+   * #2442: a chunk that wrote rows read under a guessed encoding leaves the run's content guessed, in the chunk's
+   * transaction: they may hold wrong letters until the source is read again whole under a declared encoding. A full
+   * refresh writes them to its stage, and keeps the mark when a guard refuses to publish it (conservative).
+   */
+  private static void markGuessed(ConnectorRun r, ConnectorContext ctx, WriteOutcome outcome) {
+    if (outcomeWritten(outcome) > 0 && RunNotes.of(ctx.scope()).doubtsContent()) {
+      r.setContentEncoding(ConnectorRun.CONTENT_GUESSED);
+    }
+  }
+
   private static int outcomeWritten(WriteOutcome o) {
     return switch (o) {
       case WriteOutcome.AllWritten a   -> a.count();
@@ -484,15 +499,14 @@ public class ChunkExecutor {
     };
   }
 
-  private static int outcomeSkipped(WriteOutcome o, DeadLetterCapture dlq, UUID connectorId, UUID runId,
-                                    ObjectMapper mapper) {
+  private static int outcomeSkipped(WriteOutcome o, DeadLetterCapture dlq, ConnectorRun r, ObjectMapper mapper) {
     if (o instanceof WriteOutcome.PartialWrite p) {
       for (var s : p.skipped()) {
         // A declared skip is not a loss, so it is not dead-lettered. The rule lives on the type
         // (SkipReason.BENIGN_NAMES) — string-keyed in the repository's query, type-keyed here and
         // in DeadLetterCapture, one source for all three.
         if (!s.reason().benign()) {
-          dlq.capture(connectorId, runId, mapper.valueToTree(s.payload()), s.reason());
+          dlq.capture(r.getConnectorId(), r.getEndpointId(), r.getId(), mapper.valueToTree(s.payload()), s.reason());
         }
       }
       return p.skipped().size();
@@ -508,7 +522,7 @@ public class ChunkExecutor {
    * <p>{@code drainMalformed()} does not depend on the reader's element type, so {@code ItemReader<?>}
    * yields a properly typed {@code List<MalformedRecord>} — no raw type, no cast.
    */
-  private int captureMalformed(ItemReader<?> reader, UUID connectorId, UUID runId) {
+  private int captureMalformed(ItemReader<?> reader, ConnectorRun r) {
     List<MalformedRecord> malformed = reader.drainMalformed();
     int declared = 0;
     for (MalformedRecord m : malformed) {
@@ -520,12 +534,12 @@ public class ChunkExecutor {
       payload.put("file", m.file());
       payload.put("line", m.line());
       payload.put("raw", m.rawValues());
-      deadLetter.capture(connectorId, runId, mapper.valueToTree(payload),
+      deadLetter.capture(r.getConnectorId(), r.getEndpointId(), r.getId(), mapper.valueToTree(payload),
           new SkipReason.MalformedSource(m.file(), m.line(), m.message()));
     }
     if (declared > 0) {
       Logger.getLogger(ChunkExecutor.class).infof("%d leading short row(s) skipped, run %s (parser.short_rows: skip-leading)",
-          declared, runId);
+          declared, r.getId());
     }
     return malformed.size();
   }

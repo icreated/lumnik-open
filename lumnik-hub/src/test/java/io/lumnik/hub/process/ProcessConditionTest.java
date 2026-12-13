@@ -50,6 +50,14 @@ class ProcessConditionTest {
     }
 
     @Test
+    void namesAnOperatorTheGrammarDoesNotHave() {
+        assertThatThrownBy(() -> ProcessConditionResolver.resolve(List.of("segment!=GOLD"), table))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("'!=' is not an operator — use col=value (exact), "
+                    + "col~text (contains), or col>value col<value col>=value col<=value (ordered)");
+    }
+
+    @Test
     void refusesAnOutOfDomainEqualityValue_withTheAllowedList() {
         assertThatThrownBy(() -> ProcessConditionResolver.resolve(List.of("segment=PLATINUM"), table))
                 .isInstanceOf(IllegalArgumentException.class)

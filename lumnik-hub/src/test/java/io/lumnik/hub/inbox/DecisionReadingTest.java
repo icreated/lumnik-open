@@ -69,6 +69,18 @@ class DecisionReadingTest {
         assertThat(c.get("operand").get("value").asText()).isEqualTo(value);
     }
 
+    /** #2409: the clock is served as written, one way; its duration column is cited with its value. */
+    @Test
+    void a_clock_operand() {
+        ObjectNode r = DecisionReading.of("""
+            {"condition":["observed_at < now - {valid_hours} h"],
+             "values":[{"column":"observed_at","value":"2026-12-08T01:10:00Z"},{"column":"valid_hours","value":12}]}""");
+        assertThat(r.get("conditions").get(0).get("operand").toString())
+            .isEqualTo("{\"kind\":\"clock\",\"value\":\"now-{valid_hours}h\"}");
+        assertThat(r.get("cited").findValuesAsText("column")).as("the subject's validity, with its value")
+            .containsExactly("valid_hours");
+    }
+
     @Test
     void a_temporal_operand() {
         JsonNode c = only("{\"condition\":[\"due_on < 2026-12-01\"],\"values\":[{\"column\":\"due_on\",\"value\":\"2026-11-20\"}]}");
@@ -115,7 +127,9 @@ class DecisionReadingTest {
     @NullAndEmptySource
     @ValueSource(strings = {"   ", "[1]", "\"x\"", "{}", "{\"condition\":\"x>1\"}", "{\"condition\":[1]}",
         "{\"condition\":[\"no operator\"],\"values\":[]}", "{\"condition\":[\"x > 1\"],\"values\":[]}",
-        "{\"condition\":[\"x > {y}\"],\"values\":[{\"column\":\"x\",\"value\":2}]}", "{not json"})
+        "{\"condition\":[\"x > {y}\"],\"values\":[{\"column\":\"x\",\"value\":2}]}",
+        "{\"condition\":[\"x < now-{y}h\"],\"values\":[{\"column\":\"x\",\"value\":\"2026-12-01T00:00:00Z\"}]}",
+        "{not json"})
     void omitted_when(String evidence) {
         assertThat(DecisionReading.of(evidence)).isNull();
     }

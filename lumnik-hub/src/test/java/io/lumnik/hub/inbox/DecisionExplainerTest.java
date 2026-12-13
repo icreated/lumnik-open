@@ -90,6 +90,18 @@ class DecisionExplainerTest {
         assertThat(DecisionReading.of(evidence).has("cited")).as("the stored evidence keeps it").isTrue();
     }
 
+    /** #2400: the ids of the source holding the result's date say nothing to the model: it never reads them. */
+    @Test
+    void theModelNeverReadsTheIdsOfTheSourceHoldingTheDate() {
+        String evidence = """
+            {"condition":["abc_class=A"],"values":[
+              {"column":"abc_class","value":"A","unit":null,"definition":"pareto(order_value)"}],
+             "metric":{"name":"m","generation":4,"as_of":"2026-02-27T07:00:00Z",
+               "as_of_held_by":{"connector":"24000000-0000-0000-0000-0000000000c1"}},
+             "subject":{"code":"P-1003"},"disputed":0}""";
+        assertThat(evidenceGiven(evidence)).contains("\"metric\"").doesNotContain("as_of_held_by", "24000000");
+    }
+
     /**
      * Codex's review: the figures the message shows still reach the model, typed — in the reading's {@code cited}, read
      * from the whole evidence, which the rules say are no condition — never in the flat {@code values} list.

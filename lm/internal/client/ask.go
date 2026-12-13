@@ -47,6 +47,8 @@ type AskResult struct {
 	Columns  []string   // ordered column names (taken from the first row)
 	Rows     [][]string // each row aligned to Columns, values stringified
 	DataAsOf string     // ISO date of the data read: what its oldest source attests; "" when unknown
+	// DataAsOfHeldBy is the source holding DataAsOf (#2400), when the hub names it to this caller; nil otherwise.
+	DataAsOfHeldBy *HeldBy
 	// OtherDoors names, as hub tokens ("lifecycle", "conflicts"), the doors that CAN answer when
 	// this one abstains; usually empty. Rendering a token is each surface's own job — see the
 	// hub's AskResult for why the wire carries tokens and not commands.
@@ -74,6 +76,7 @@ type analyticWire struct {
 	RowCount          int              `json:"rowCount"`
 	Rows              []EntityRow      `json:"rows"`
 	DataAsOf          string           `json:"dataAsOf"`
+	DataAsOfHeldBy    *HeldBy          `json:"dataAsOfHeldBy"`
 	OtherDoors        []string         `json:"otherDoors"`
 	Disputed          []Disputed       `json:"disputed"`
 	DisputedTruncated bool             `json:"disputedTruncated"`
@@ -92,6 +95,7 @@ type askDocument struct {
 	Columns           []string         `json:"columns" yaml:"columns"`
 	Rows              []EntityRow      `json:"rows" yaml:"rows"`
 	DataAsOf          *string          `json:"dataAsOf" yaml:"dataAsOf"` // null when unknown, as the hub sends it
+	DataAsOfHeldBy    *HeldBy          `json:"dataAsOfHeldBy,omitempty" yaml:"dataAsOfHeldBy,omitempty"` // absent as the hub sends it
 	OtherDoors        []string         `json:"otherDoors" yaml:"otherDoors"`
 	Disputed          []Disputed       `json:"disputed" yaml:"disputed"`
 	DisputedTruncated bool             `json:"disputedTruncated" yaml:"disputedTruncated"`
@@ -103,7 +107,7 @@ type askDocument struct {
 func (r AskResult) document() askDocument {
 	return askDocument{
 		Answer: r.Answer, SQL: r.SQL, RowCount: r.RowCount,
-		Columns: orEmpty(r.Columns), Rows: orEmpty(r.records), DataAsOf: orNil(r.DataAsOf),
+		Columns: orEmpty(r.Columns), Rows: orEmpty(r.records), DataAsOf: orNil(r.DataAsOf), DataAsOfHeldBy: r.DataAsOfHeldBy,
 		OtherDoors: orEmpty(r.OtherDoors), Disputed: orEmpty(r.Disputed),
 		DisputedTruncated: r.DisputedTruncated, Abstained: r.Abstained, UnderstoodAs: orNil(r.UnderstoodAs),
 		Metrics: orEmpty(r.Metrics),
@@ -158,6 +162,7 @@ func (c *Client) RagAsk(question, scope, lang, previous string) (*AskResult, err
 		Columns:           cols,
 		Rows:              rows,
 		DataAsOf:          wire.DataAsOf,
+		DataAsOfHeldBy:    wire.DataAsOfHeldBy,
 		OtherDoors:        wire.OtherDoors,
 		Disputed:          wire.Disputed,
 		DisputedTruncated: wire.DisputedTruncated,

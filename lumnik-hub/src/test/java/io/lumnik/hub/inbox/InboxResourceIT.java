@@ -194,9 +194,12 @@ class InboxResourceIT {
             .body("[0]", not(hasKey("band")));
     }
 
-    /** #2213: a decision about a row has no evidence, and its entry shows none — not even a null. */
+    /**
+     * #2213: a decision recorded with no evidence — a row's, from a hub before #2411 — lists without it, not even a
+     * null. A row decision now carries its own (RowEvidenceIT).
+     */
     @Test
-    void aRowDecisionHasNoEvidence() {
+    void aDecisionRecordedWithoutEvidenceListsWithoutIt() {
         given().header("X-Tenant-Id", "5100")
         .when().get("/api/inbox?limit=1")
         .then().statusCode(200)
@@ -302,6 +305,7 @@ class InboxResourceIT {
             .containsPattern("\"subject\":\\s*\\{\"article\"");
     }
 
+    /** A decision recorded with no evidence (a row's, from a hub before #2411): no reading, no evidence key. */
     @Test
     void aDecisionWithoutEvidenceHasNoReading() {
         given().header("X-Tenant-Id", "5100")

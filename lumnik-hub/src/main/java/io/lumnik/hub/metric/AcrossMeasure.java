@@ -2,6 +2,7 @@ package io.lumnik.hub.metric;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What one {@code spec.across} entry computes: a group's position among its peers, read from one measure of the
@@ -28,14 +29,33 @@ public sealed interface AcrossMeasure {
 
     /**
      * {@code pareto: m} (WEIGHT) or {@code quantile: m} (HEADCOUNT), each with {@code bounds, labels}: a label by the
-     * prior mass on {@code axis}; bounds in percentage points.
+     * prior mass on {@code axis}; bounds in percentage points. {@code preset} is the preset it was written as
+     * ({@code abc}), null for the explicit form: only a refusal reads it, to name what the integrator wrote (#2392). It
+     * is no part of the cut's meaning, so a preset still equals its explicit form.
      */
-    record Cut(String of, Axis axis, List<BigDecimal> bounds, List<String> labels) implements AcrossMeasure {
+    record Cut(String of, Axis axis, List<BigDecimal> bounds, List<String> labels, String preset)
+        implements AcrossMeasure {
         public Cut {
             if (axis == null) throw new IllegalArgumentException("spec.across.axis is required");
             MetricManifestParser.measureRef(of, "spec.across." + axis.key());
             bounds = MetricManifestParser.bounds(bounds, "spec.across.bounds");
             labels = MetricManifestParser.labels(labels, bounds.size(), "spec.across.labels");
+        }
+
+        /** The explicit form. */
+        public Cut(String of, Axis axis, List<BigDecimal> bounds, List<String> labels) {
+            this(of, axis, bounds, labels, null);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Cut c && of.equals(c.of) && axis == c.axis && bounds.equals(c.bounds)
+                && labels.equals(c.labels);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(of, axis, bounds, labels);
         }
     }
 

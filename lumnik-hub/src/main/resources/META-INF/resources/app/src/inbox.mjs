@@ -1,7 +1,7 @@
 // The Décisions tab's reads: the open app's decisions (#2220), for its list and its badge alike, and one decision's
 // detail (#2222). The hub narrows to the scope; this client never widens.
 import { amount, measure } from './metrics.mjs';
-import { cell } from './format.mjs';
+import { cell, withHeldBy } from './format.mjs';
 import { WORDS } from './filters.mjs';
 
 export function listInbox(api, scope) {
@@ -82,7 +82,12 @@ export function decisionSections(d) {
     // #2284: the sources feeding its table, as they stood when it was decided — never their state now
     ['Sources', () => workflow && sources(ev.source_health)],
     ['Pourquoi', () => reading && because(reading, ev.margin)],
-    ['Résultat', () => result(ev.metric)],
+    ['Résultat', () => result(ev.metric, d.dataAsOfHeldBy)],
+    // #2411: a decision on a row — each value it read, its unit and when it was measured; then its data's date
+    ['Valeurs lues', () => isObject(ev.row) && rowValues(ev.row.values)],
+    ['Données', () => isObject(ev.row) && [asOfLine(ev.row.as_of, d.dataAsOfHeldBy)].filter(Boolean)],
+    // #2426: the members of the group that put it there — how many held its lines, then each listed one, its fields
+    ['Membres', () => members(ev.members)],
     // #2288: a row of an Entity joining a metric — the result it read, each value with its unit and definition
     ['Métriques jointes', () => joined(ev.metrics)],
     // #2300: the figures composed on the Entity's own columns — each value with its unit and its formula
@@ -223,20 +228,52 @@ function heldByANumber(literal) {
   return Number.isFinite(Number(literal)) && digits.length <= 15;
 }
 
+// A value that is not a number keeps its unit too, as lm writes it (#2411: a column landed as text, "0.3" mg/L).
 function observed(value, unit) {
-  return typeof value === 'number' ? measure(value, unit) : cell(value);
+  if (typeof value === 'number') return measure(value, unit);
+  return typeof unit === 'string' && unit.trim() !== '' ? `${cell(value)} ${unit}` : cell(value);
 }
 
-function result(metric) {
+// heldBy: the source holding the result's date, as the door names it beside the evidence (#2400); a joined result has
+// none of its own here
+function result(metric, heldBy) {
   if (!isObject(metric) || !Number.isFinite(metric.generation)) return null;
   const lines = [`${metric.title || metric.name} · n° ${metric.generation}`];
   // the result's date, as lm prints it — never an age that drifts while the decision waits
-  const asOf = when(metric.as_of);
-  if (asOf) lines.push(`données du ${asOf}`);
+  const asOf = asOfLine(metric.as_of, heldBy);
+  if (asOf) lines.push(asOf);
   // #2330: the coverage a cited duration counts its open lines to, as lm says it; an instant written as text only
   const coverage = typeof metric.coverage_as_of === 'string' ? when(metric.coverage_as_of) : null;
   if (coverage) lines.push(`couverture du ${coverage}`);
   return lines;
+}
+
+// The data's date, with the source holding it as the door names it (#2400); a source that attests nothing gives no
+// date: null, never a guess. A metric's result and a row (#2411) say it alike.
+function asOfLine(asOf, heldBy) {
+  const at = typeof asOf === 'string' ? when(asOf) : null;
+  return at ? withHeldBy(`données du ${at}`, heldBy) : null;
+}
+
+// The shape lm's rowLines reads: a list of values, each naming its column; the instant in the reader's time, as `when`.
+function rowValues(values) {
+  if (!Array.isArray(values)) return null;
+  return values.filter((v) => isObject(v) && filled(v.column)).map((v) => {
+    const at = typeof v.observed_at === 'string' ? when(v.observed_at) : null;
+    return `${valueText(v)}${at ? ` · mesuré le ${at}` : ''}`;
+  });
+}
+
+// The shape lm's memberLines reads: the members' Entity, how many held the lines of those read, each listed one's values.
+function members(m) {
+  if (!isObject(m) || !filled(m.entity)) return null;
+  if (filled(m.unread)) return [`${m.entity} : non lus — ${m.unread}`];
+  if (!Array.isArray(m.listed)) return null;
+  const read = m.capped ? `les ${m.read} premiers lus` : `${m.read} lus`;
+  const unknown = m.unknown > 0 ? `, ${m.unknown} inconnu${m.unknown > 1 ? 's' : ''}` : '';
+  const shown = m.listed.length < m.matched ? `, les ${m.listed.length} premiers listés` : '';
+  return [`${m.entity} : ${m.matched} sur ${read}${unknown}${shown}`, ...m.listed.filter(Array.isArray).map((member) =>
+    member.filter((v) => isObject(v) && filled(v.column)).map(valueText).join(' · '))];
 }
 
 function joined(metrics) {
@@ -264,8 +301,12 @@ function composed(formulas) {
 // One value a decision read, a field's, a joined measure's or a composed figure's: its value with its unit, then its
 // definition when that is text with something in it.
 function valueLines(v) {
-  const line = `${v.column} : ${observed(v.value, v.unit)}`;
+  const line = valueText(v);
   return typeof v.definition === 'string' && v.definition.trim() !== '' ? [line, v.definition] : [line];
+}
+
+function valueText(v) {
+  return `${v.column} : ${observed(v.value, v.unit)}`;
 }
 
 // The group, its keys in the metric's by order (#2225): the stored subject is jsonb, whose keys come sorted by length.

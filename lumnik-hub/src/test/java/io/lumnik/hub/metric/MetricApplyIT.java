@@ -15,6 +15,7 @@ import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -952,7 +953,8 @@ class MetricApplyIT {
             .containsExactly(List.of("0"));
 
         long generation = Jdbc.queryOne(adminDs, "generation", "INSERT INTO core.metric_generation (tenant_id, metric, "
-            + "definition_version, request_seq, watermark, computed_at, points, current) VALUES (1, 'metric2156_mat', 1, "
+            + "metric_id, definition_version, request_seq, watermark, computed_at, points, current) VALUES (1, "
+            + "'metric2156_mat', " + MetricBuilds.idOf("metric2156_mat") + ", 1, "
             + "nextval('core.metric_request_seq'), '{}', now(), 0, true) RETURNING id", ps -> {}, rs -> rs.getLong(1))
             .orElseThrow();
         String points = MetricCompiler.pointsInsert(MetricValidator.validate(
@@ -1111,8 +1113,9 @@ class MetricApplyIT {
         // the apply already owes its universe a build: start from none, so the seeded rows are the whole count
         sql("DELETE FROM core.metric_refresh WHERE metric = '" + metric + "'");
         for (long tenant : List.of(1L, 2L)) {
-            sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, "
-                + "watermark, computed_at, points, current) VALUES (" + tenant + ", '" + metric + "', 1, 1, '{}', now(), "
+            sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, "
+                + "request_seq, watermark, computed_at, points, current) VALUES (" + tenant + ", '" + metric + "', "
+                + MetricBuilds.idOf(metric) + ", 1, 1, '{}', now(), "
                 + "1, true) RETURNING id) INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, "
                 + "disputed) SELECT id, " + tenant + ", '{}', '{}', 0 FROM g");
             sql("INSERT INTO core.metric_refresh (tenant_id, metric, request_seq, definition_version, reason, "

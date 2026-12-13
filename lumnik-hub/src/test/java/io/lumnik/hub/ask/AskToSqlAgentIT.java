@@ -1,10 +1,12 @@
 package io.lumnik.hub.ask;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.lumnik.extraction.spi.ask.AskResult;
 import io.lumnik.extraction.spi.ask.AskUnavailableException;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlGuard;
 import io.lumnik.hub.sql.TenantRlsScope;
@@ -29,6 +31,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -514,6 +517,47 @@ class AskToSqlAgentIT {
         } finally {
             agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name IN ('t_demo_order', 't_demo_other')");
             agent.seedDdl("DROP TABLE IF EXISTS connector.t_demo_other");
+        }
+    }
+
+    /**
+     * #2400: the answer names the connector holding its date to a caller who may read that connector — its doors open
+     * (dev-bypass), or bound to its tag — and to no other: a caller bound elsewhere reads the same date with no name.
+     * A plain user's refusal is the doors' role, pinned where the doors are real (MetricsResourceIT, InboxScopeIT).
+     */
+    @Test
+    void answeredAskNamesTheSourceHoldingItsDateToWhoMayReadIt() {
+        agent.seedDdl("DELETE FROM connector.connector_run WHERE tenant_id = 7");
+        agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name = 't_demo_order'");
+        agent.seedDdl("DELETE FROM connector.connector WHERE tenant_id = 7");
+        agent.seedDdl("INSERT INTO connector.connector (id, tenant_id, name, type_id, config, enabled, tags, sync_mode, skip_policy) "
+            + "VALUES ('00000000-0000-0000-0000-00000000a5f4', 7, 'src-held', 'csv-file', '{}'::jsonb, "
+            + "true, ARRAY['demo'],'Incremental', '{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        agent.seedDdl("INSERT INTO connector.connector_run (tenant_id, connector_id, status, sync_mode, triggered_by, started_at, ended_at, "
+            + "source_coverage_at) VALUES (7, '00000000-0000-0000-0000-00000000a5f4', 'Completed', 'Incremental', 'test', "
+            + "'2026-08-20T06:00:00Z', '2026-08-20T06:05:00Z', '2026-08-20T05:30:00Z')");
+        agent.seedDdl("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, connector_id) "
+            + "VALUES (7, 't_demo_order', 'connector', 't_demo_order', '{}'::jsonb, '00000000-0000-0000-0000-00000000a5f4') ON CONFLICT DO NOTHING");
+        Mockito.when(chatPort.chat(Mockito.anyString()))
+            .thenReturn("SELECT documentno FROM connector.t_demo_order").thenReturn("Two orders.")
+            .thenReturn("SELECT documentno FROM connector.t_demo_order").thenReturn("Two orders.")
+            .thenReturn("SELECT documentno FROM connector.t_demo_order").thenReturn("Two orders.");
+
+        try {
+            // %test is dev-bypass: every door is open, the connector's too
+            assertThat(agent.ask(7L, "demo", "list them").dataAsOfHeldBy())
+                .isEqualTo(DataAsOfHeldBy.stream("src-held", null));
+            CurrentRolesHolder.set(Set.of("lm_integrator", "lm_user", "scope:demo"));
+            assertThat(agent.ask(7L, "demo", "list them").dataAsOfHeldBy())
+                .isEqualTo(DataAsOfHeldBy.stream("src-held", null));
+
+            CurrentRolesHolder.set(Set.of("lm_user", "scope:elsewhere"));
+            AskResult bound = agent.ask(7L, "demo", "list them");
+            assertThat(bound.dataAsOf()).startsWith("2026-08-20T05:30");
+            assertThat(bound.dataAsOfHeldBy()).isNull();
+        } finally {
+            CurrentRolesHolder.clear();
+            agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name = 't_demo_order'");
         }
     }
 

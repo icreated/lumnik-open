@@ -5,8 +5,11 @@ import io.lumnik.hub.process.BandTable.Descent;
 import io.lumnik.hub.process.ProcessRuleEvaluator.Verdict;
 import io.lumnik.hub.view.ViewFilter;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
+import io.lumnik.hub.process.RowEntry.Kept;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -78,6 +81,22 @@ class BandTableTest {
             .isTrue();
     }
 
+    /** #2401: a band with from decides from the bands it names, the default's name for no band; no band always may. */
+    @Test
+    void decidesFromReadsTheBandReachedsFromAgainstTheBandLeft() {
+        BandTable t = new BandTable(List.of(
+            new Band("palier-2", List.of("ca>=100"), "m2", List.of(), List.of("palier-1")),
+            new Band("palier-1", List.of("ca>=50"), "m1", List.of(), List.of("hors-palier"))),
+            new Band("hors-palier", List.of(), "d", List.of()), Descent.DECIDE);
+        assertThat(t.decidesFrom(1, 0)).as("palier-1 → palier-2").isTrue();
+        assertThat(t.decidesFrom(2, 0)).as("no band → palier-2").isFalse();
+        assertThat(t.decidesFrom(2, 1)).as("no band → palier-1").isTrue();
+        assertThat(t.decidesFrom(0, 1)).as("palier-2 → palier-1").isFalse();
+        assertThat(t.decidesFrom(0, 2)).as("into no band: the default takes no from").isTrue();
+        BandTable when = new BandTable(List.of(new Band(null, List.of("ca>=1"), "m", List.of())), null, Descent.SILENT);
+        assertThat(when.decidesFrom(1, 0)).as("a when Process").isTrue();
+    }
+
     private static StoredProcess table() {
         BandTable t = new BandTable(List.of(
             new Band("palier-2", List.of("ca>=100"), "{vendeur}", List.of("ca")),
@@ -112,5 +131,37 @@ class BandTableTest {
         assertThat(p.table().declared()).isFalse();
         assertThat(ProcessConsumer.Rule.of(p).readSources()).isEqualTo(
             MetricJoinEvidence.readSources(ProcessConsumer.Rule.of(p).conds(), "m {a}", List.of("b")));
+    }
+
+    /** #2435: {held_since} is the Process's own word, never a column it reads; a duration in a column is one. */
+    @Test
+    void aHeldProcessReadsItsDurationColumnAndNotHeldSince() {
+        StoredProcess p = new StoredProcess("p", "s", "t", List.of("co2_ppm>{co2_max}"), "decision.x",
+            "{room} since {held_since}", List.of(), "room", true, null, 1, null, null, "{hold_minutes}m");
+        assertThat(ProcessConsumer.Rule.of(p).readSources().get("spec.emit.message")).containsExactly("room");
+        assertThat(ProcessConsumer.Rule.of(p).readSources().get("spec.hold")).containsExactly("hold_minutes");
+        assertThat(ProcessConsumer.Rule.of(p).columnsRead()).containsExactlyInAnyOrder("co2_ppm", "co2_max", "room",
+            "hold_minutes");
+        assertThat(ProcessConsumer.Rule.of(p).readsClock()).as("time passing can make it hold long enough").isTrue();
+    }
+
+    /**
+     * The review of #2445: a duration of zero or less in its column cannot be counted, as {@code spec.hold: 0m} is
+     * refused — it breaks the hold as an empty column does, and the next valid reading starts it again.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aDurationOfZeroOrLessInItsColumnBreaksTheHold(int minutes) {
+        ProcessConsumer.Rule rule = ProcessConsumer.Rule.of(new StoredProcess("p", "s", "t", List.of("co2_ppm>{co2_max}"),
+            "decision.x", "{room}", List.of(), "room", true, null, 1, null, null, "{hold_minutes}m"));
+        Instant at = Instant.parse("2026-12-09T09:45:00Z");
+        Optional<Kept> since0910 = Optional.of(Kept.holding(Instant.parse("2026-12-09T09:10:00Z")));
+        RowEntry.Observed inside = new RowEntry.Observed(0, List.of(TRUE));
+
+        RowEntry.Step step = rule.step(since0910, inside, Map.of("hold_minutes", minutes), at);
+        assertThat(step.decide()).isFalse();
+        assertThat(step.next()).as("broken, not decided").isEmpty();
+        assertThat(rule.step(since0910, inside, Map.of("hold_minutes", 30), at).decide()).as("35 minutes of 30: held")
+            .isTrue();
     }
 }

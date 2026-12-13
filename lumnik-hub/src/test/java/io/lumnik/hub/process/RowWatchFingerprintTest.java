@@ -111,4 +111,13 @@ class RowWatchFingerprintTest {
         assertThat(table(List.of("haut", "palier-1"), List.of(PALIER_2, PALIER_1))).isNotEqualTo(base);
         assertThat(table(List.of("palier-2", "palier-1"), List.of(PALIER_2.reversed(), PALIER_1))).isEqualTo(base);
     }
+
+    /** #2435: adding or removing a hold reads the subjects anew; no hold is the fingerprint it always was. */
+    @Test
+    void aHoldChangesTheFingerprintItsAbsenceDoesNot() {
+        List<ViewFilter> when = List.of(ViewFilter.parseProcessCondition("total_echu>15000"));
+        String plain = RowWatchFingerprint.of("connector.v_commande", when, ORDERS);
+        assertThat(RowWatchFingerprint.of("connector.v_commande", when, ORDERS, false)).isEqualTo(plain);
+        assertThat(RowWatchFingerprint.of("connector.v_commande", when, ORDERS, true)).isNotEqualTo(plain);
+    }
 }

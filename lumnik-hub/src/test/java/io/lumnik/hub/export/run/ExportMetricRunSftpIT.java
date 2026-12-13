@@ -265,12 +265,13 @@ class ExportMetricRunSftpIT extends ExportMetricITSupport {
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
             "\"article\",\"warehouse\",\"stock\"\r\n\"A-1\",\"LYON\",\"10\"\r\n".getBytes(StandardCharsets.UTF_8)));
         String address = address();
-        // this very result, delivered meanwhile at this address: the run finds the same bytes, and its Unchanged row
-        // breaks the handled-once index
+        // this very result, delivered meanwhile at this address by this Export: the run finds the same bytes, and its
+        // Unchanged row breaks the handled-once index
         ClientProxy.unwrap(reader).beforeRead(c -> Jdbc.update(adminDs, "delivered", "INSERT INTO connector.export_run "
             + "(tenant_id, export_id, export_name, scope, destination_kind, manifest_sha256, trigger, metric, "
             + "destination_sha256, artifact_time, attempt, status, started_at, ended_at, generation, row_count, "
-            + "byte_count, sha256, location) VALUES (?, gen_random_uuid(), ?, 'purchasing', 'sftp', 'x', 'metric', ?, ?, "
+            + "byte_count, sha256, location) VALUES (?, (SELECT m.id FROM connector.export_manifest m WHERE m.tenant_id = "
+            + TENANT + " AND m.name = '" + EXPORT + "'), ?, 'purchasing', 'sftp', 'x', 'metric', ?, ?, "
             + "now(), 1, 'Completed', now(), now(), ?, 1, 1, ?, '/out/x.csv')", ps -> {
                 ps.setLong(1, TENANT);
                 ps.setString(2, EXPORT);

@@ -1,6 +1,8 @@
 package io.lumnik.hub.process;
 
 import io.lumnik.hub.metric.Durations;
+import io.lumnik.hub.metric.HeldBy;
+import io.lumnik.hub.metric.HeldByNames;
 import io.lumnik.hub.metric.Durations.Duration;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
@@ -124,6 +126,24 @@ public final class MetricDecisionEvidence {
         if (coverageAsOf != null && shown.stream().anyMatch(c -> citation.durations(c).coverage()))
             head.put("coverage_as_of", coverageAsOf.toString());
     }
+
+    /**
+     * {@code metric.as_of_held_by} (#2400): the source holding the result's date, frozen with the decision as opaque ids
+     * ({@link HeldByNames#ids}) — never a name, which a reader of another scope, a webhook or an Export would see. The
+     * inbox names it at read time to a caller who may read that source. Nothing when the generation stored none.
+     * Returns {@code evidence}.
+     */
+    public static Map<String, Object> withHeldBy(Map<String, Object> evidence, HeldBy heldBy) {
+        Map<String, String> ids = HeldByNames.ids(heldBy);
+        if (ids != null && evidence.get("metric") instanceof Map<?, ?> head) {
+            @SuppressWarnings("unchecked") Map<String, Object> metric = (Map<String, Object>) head;
+            metric.put(HELD_BY, ids);
+        }
+        return evidence;
+    }
+
+    /** The key {@link #withHeldBy} writes under the evidence's {@code metric}. */
+    public static final String HELD_BY = "as_of_held_by";
 
     /** {@code v}'s evaluation-held {@link Citation}: its citation built from {@code v} at the first ask. */
     public static Citation citation(Validated v) {

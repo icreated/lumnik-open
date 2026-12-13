@@ -22,19 +22,27 @@ import java.util.regex.Pattern;
  * ordering operators are exempt from the domain check: a search / a threshold is not a
  * membership assertion. The comparable shapes below are shared verbatim by the SQL world
  * (PG {@code ~} guard) and the in-memory evaluator, so the two can never disagree on a row.
- * {@code operandColumn} is the column the value names ({@code \{column\}}), set by
- * {@link #parseProcessCondition} only; null for a literal and for every view filter.
- * Pure: no DB, no HTTP.
+ * {@code operandColumn} is the column the value names ({@code \{column\}}), and {@code clock} the clock it reads
+ * ({@code now-12h}, #2409), each set by {@link #parseProcessCondition} only; null for a literal and for every view
+ * filter. Pure: no DB, no HTTP.
  */
-public record ViewFilter(String column, String op, String value, String operandColumn) {
+public record ViewFilter(String column, String op, String value, String operandColumn, ClockOperand clock) {
 
     /** A literal filter: the value is the operand. */
     public ViewFilter(String column, String op, String value) {
-        this(column, op, value, null);
+        this(column, op, value, null, null);
+    }
+
+    /** A literal filter, or one whose value names {@code operandColumn}. */
+    public ViewFilter(String column, String op, String value, String operandColumn) {
+        this(column, op, value, operandColumn, null);
     }
 
     /** Two-char operators FIRST — a naive scan would split "montant>=10" on the '='. */
     private static final String[] OPS = {">=", "<=", ">", "<", "=", "~"};
+    /** The grammar's operators, as both refusals name them. */
+    private static final String THE_OPERATORS =
+            "col=value (exact), col~text (contains), or col>value col<value col>=value col<=value (ordered)";
     private static final Set<String> OP_SET = Set.of(OPS);
     private static final Set<String> ORDERING = Set.of(">", "<", ">=", "<=");
 
@@ -77,6 +85,8 @@ public record ViewFilter(String column, String op, String value, String operandC
      * names another column of the same row — {@code measured_at<\{calib_valid_from\}}. The braces are the
      * marker, so a bare {@code operator=reviewer} keeps comparing with the literal text, whatever the
      * table's columns are called. {@code =} and the ordering operators take one; {@code ~} does not.
+     * An ordering operator also takes the clock, {@code observed_at<now-12h} ({@link ClockOperand}, #2409); {@code =}
+     * and {@code ~} keep reading {@code now} as a text, as before.
      * Views keep the literal-only {@link #parse}: their filters become SQL with a bound operand.
      */
     public static ViewFilter parseProcessCondition(String raw) {
@@ -87,6 +97,7 @@ public record ViewFilter(String column, String op, String value, String operandC
         // Scan left-to-right and build from the first match in the same scope — so the operator
         // is never a nullable sentinel.
         for (int i = 0; i < raw.length(); i++) {
+            refuseMissingOperatorAt(raw, i);
             String op = opAt(raw, i);
             if (op != null) {
                 String column = raw.substring(0, i).strip();
@@ -102,14 +113,33 @@ public record ViewFilter(String column, String op, String value, String operandC
                             + "needs = or an ordering operator (> < >= <=), ~ takes a text");
                     return new ViewFilter(column, op, value, operand);
                 }
+                if (columnOperand && ORDERING.contains(op) && ClockOperand.means(value))
+                    return new ViewFilter(column, op, value, null, ClockOperand.parse(value));
                 ViewFilter f = new ViewFilter(column, op, value);
                 f.requireLiteral();
                 return f;
             }
         }
         throw new IllegalArgumentException(
-            "filter '" + raw + "' has no operator — use col=value (exact), col~text (contains), "
-            + "or col>value col<value col>=value col<=value (ordered)");
+            "filter '" + raw + "' has no operator — use " + THE_OPERATORS);
+    }
+
+    /**
+     * The grammar has no negation (#2393): {@code type!=X} split at the {@code =} would blame a column {@code type!},
+     * and {@code type<>X} a value {@code >X}. An operator the grammar lacks — a {@code !} before one it has (spaces allowed between), or
+     * SQL's {@code <>} — is named instead, with the ones it has. Called before the first operator only, so a
+     * {@code !} in a value, or inside a name, stays text.
+     */
+    private static void refuseMissingOperatorAt(String raw, int i) {
+        String glued = raw.charAt(i) == '!' ? opAt(raw, afterSpaces(raw, i + 1)) : null;
+        String missing = glued != null ? "!" + glued : raw.startsWith("<>", i) ? "<>" : null;
+        if (missing != null)
+            throw new IllegalArgumentException("'" + missing + "' is not an operator — use " + THE_OPERATORS);
+    }
+
+    private static int afterSpaces(String raw, int i) {
+        while (i < raw.length() && Character.isWhitespace(raw.charAt(i))) i++;
+        return i;
     }
 
     /**
@@ -291,6 +321,8 @@ public record ViewFilter(String column, String op, String value, String operandC
         if (f.operandColumn() != null)
             throw new IllegalArgumentException("the filter's operandColumn must be null: column operands are not "
                 + "accepted here");
+        if (f.clock() != null)
+            throw new IllegalArgumentException("the filter's clock must be null: now is not accepted here");
         f.requireLiteral();
     }
 

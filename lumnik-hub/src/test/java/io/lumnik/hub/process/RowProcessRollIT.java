@@ -28,6 +28,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1308,7 +1309,7 @@ class RowProcessRollIT {
     private void evaluated(String process, String client, long event) {
         RowBaseline.Reading reading = worker.reading(T, id(process));
         Jdbc.transaction(adminDs, "RowProcessRollIT.evaluated", c -> {
-            RowEntryWriter.evaluate(c, json, T, List.of(RowEntryWriter.Evaluation.onFused(reading.rule(),
+            RowEntryWriter.evaluate(c, json, Instant::now, T, List.of(RowEntryWriter.Evaluation.onFused(reading.rule(),
                 new FusedRowReader.FusedKey(List.of(client)), event, reading.table())), worker.rows(reading));
         });
     }

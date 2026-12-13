@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
@@ -89,6 +90,38 @@ class MetricWatchEvaluatorIT {
         f.publish(1, "A=7", "B=8");
         f.evaluate(1, PROCESS);
         assertThat(f.decisions(1, PROCESS)).as("a new entry").hasSize(2);
+    }
+
+    /**
+     * #2400: the decision freezes the ids of the source holding its result's date, as its generation stored them —
+     * never a name; the inbox names them when it is read. A generation that stored none freezes nothing.
+     */
+    @Test
+    void a_decision_freezes_the_ids_of_the_source_holding_its_date() {
+        f.publish(1, "A=18", "B=18");
+        f.apply(1, PROCESS, "stock < 15", null);
+        long g2 = f.publish(1, "A=8", "B=18");
+        f.sql("UPDATE core.metric_generation SET as_of = '2026-11-28T09:00:00Z', as_of_held_by = "
+            + "'{\"connector\": \"24000000-0000-0000-0000-0000000000d1\", "
+            + "\"endpoint\": \"24000000-0000-0000-0000-0000000000d2\"}' WHERE id = " + g2);
+        f.evaluate(1, PROCESS);
+        long g3 = f.publish(1, "A=8", "B=8");
+        f.sql("UPDATE core.metric_generation SET as_of = '2026-11-29T09:00:00Z' WHERE id = " + g3);
+        f.evaluate(1, PROCESS);
+
+        assertThat(f.decisions(1, PROCESS)).hasSize(2).anySatisfy(d -> {
+            JsonNode head = d.payload().path("evidence").path("metric");
+            assertThat(head.path("generation").asLong()).isEqualTo(g2);
+            // the outbox's jsonb keeps no key order: each id by its key
+            JsonNode held = head.path("as_of_held_by");
+            assertThat(held.size()).isEqualTo(2);
+            assertThat(held.path("connector").asText()).isEqualTo("24000000-0000-0000-0000-0000000000d1");
+            assertThat(held.path("endpoint").asText()).isEqualTo("24000000-0000-0000-0000-0000000000d2");
+        }).anySatisfy(d -> {
+            JsonNode head = d.payload().path("evidence").path("metric");
+            assertThat(head.path("generation").asLong()).isEqualTo(g3);
+            assertThat(head.has("as_of_held_by")).as("its generation stored none").isFalse();
+        });
     }
 
     @Test

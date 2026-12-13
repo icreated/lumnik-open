@@ -38,11 +38,11 @@ func resolveIDPrefix(kind, listCmd string, ids []string, arg string) (string, er
 // The filters matter: an operator copies from `lm dlq list --run X`, so resolution has to run
 // against the list they actually saw. Against the unfiltered set the same 8 characters could be
 // ambiguous — or worse, unique but a DIFFERENT entry.
-func resolveDlqID(c *client.Client, connectorID, runID, arg string) (string, error) {
+func resolveDlqID(c *client.Client, sel client.DlqSelection, arg string) (string, error) {
 	if len(arg) == uuidLen {
 		return arg, nil
 	}
-	items, err := c.DlqList(connectorID, runID, client.DlqPageCap)
+	items, err := c.DlqList(sel, client.DlqPageCap)
 	if err != nil {
 		return "", err
 	}

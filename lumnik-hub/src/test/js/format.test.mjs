@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { since, cell, dataAsOfLabel, doorGesture, ledgerValue, disputedBlock, analyticAsk } from '../../main/resources/META-INF/resources/app/src/format.mjs';
+import { since, cell, dataAsOfLabel, dataAsOfLine, heldByText, doorGesture, ledgerValue, disputedBlock, analyticAsk } from '../../main/resources/META-INF/resources/app/src/format.mjs';
 
 test('since(): 30s → "il y a 1 min" (Math.max(1,...) floors sub-minute to 1)', () => {
   const now = Date.parse('2026-07-12T10:00:30Z');
@@ -52,6 +52,27 @@ test('dataAsOfLabel: names the freshness in business words, absent stays absent'
   assert.equal(dataAsOfLabel(null, now), null);
   assert.equal(dataAsOfLabel(undefined, now), null);
   assert.equal(dataAsOfLabel('', now), null);
+});
+
+// #2400: the source holding the date, as the hub names it to this caller, follows the label; none named, the label
+// stays as it was. The hub sends only text it means as a name: anything else names nothing.
+test('dataAsOfLine: names the source holding the date when the hub names it', () => {
+  const now = Date.parse('2026-04-27T07:00:00Z');
+  const asOf = '2026-02-27T07:00:00Z';
+  assert.equal(dataAsOfLine({ dataAsOf: asOf, dataAsOfHeldBy: { connector: 'product_reference', endpoint: 'list' } }, now),
+    'données : il y a 59 j (source la plus ancienne : product_reference/list)');
+  assert.equal(dataAsOfLine({ dataAsOf: asOf, dataAsOfHeldBy: { connector: 'product_reference' } }, now),
+    'données : il y a 59 j (source la plus ancienne : product_reference)');
+  assert.equal(dataAsOfLine({ dataAsOf: asOf, dataAsOfHeldBy: { metric: 'overdue' } }, now),
+    'données : il y a 59 j (source la plus ancienne : métrique overdue)');
+  assert.equal(dataAsOfLine({ dataAsOf: asOf }, now), 'données : il y a 59 j');
+  // no date, no line — whatever the source
+  assert.equal(dataAsOfLine({ dataAsOf: null, dataAsOfHeldBy: { connector: 'c' } }, now), null);
+  assert.equal(dataAsOfLine(null, now), null);
+  for (const odd of [null, undefined, '', 'c', [], { connector: '' }, { connector: 3 }, { endpoint: 'e' }]) {
+    assert.equal(heldByText(odd), null, JSON.stringify(odd));
+  }
+  assert.equal(heldByText({ connector: 'c', endpoint: '' }), 'c');
 });
 
 test('doorGesture renders only the doors this surface actually has', () => {

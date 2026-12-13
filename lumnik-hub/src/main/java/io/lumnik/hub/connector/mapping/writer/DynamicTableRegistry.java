@@ -105,6 +105,8 @@ public class DynamicTableRegistry {
 
   @Inject HybridJsonbWriter hybridWriter;
 
+  @Inject RefreshStage stage;
+
   /**
    * Does a row written into this table emit {@code data.row.changed}? The positive form of the
    * question on purpose: both row writers stage the event, so the answer is "a registry row exists
@@ -360,14 +362,13 @@ public class DynamicTableRegistry {
     // so it is already durable here: this post-drop cleanup is not part of the caller's
     // transaction and cannot un-drop anything (the delete's atomicity is partial by design).
     //
-    // Hybrid tables (the ones the hub recorded) carry two things that must
-    // not outlive the table: HybridJsonbWriter's in-memory schema cache — or a re-ingest under the same name skips CREATE TABLE and fails
-    // with "relation … does not exist" — and the one-shot corpus descriptor keyed
-    // oneshot:<schema.table> (no connector_id on the sink seam, so no fk cascade reaches it).
-    // forget() runs FIRST, before the corpus clear's try/catch, so a corpus-clear failure can
-    // never skip the cache invalidation. connector.t_* tables need neither (DynamicTableWriter
-    // keeps no in-memory cache).
+    // A dropped table's in-memory schema caches must not outlive it, or a re-ingest under the same name skips its
+    // CREATE TABLE and fails with "relation … does not exist": RefreshStage's for a connector.t_* table's stage
+    // (#2413; forgetting a table that had no stage does nothing), HybridJsonbWriter's for a hybrid one. A hybrid table also carries the one-shot corpus descriptor keyed
+    // oneshot:<schema.table> (no connector_id on the sink seam, so no fk cascade reaches it). The caches are
+    // forgotten FIRST, before the corpus clear's try/catch, so a corpus-clear failure can never skip them.
     for (Dropped t : dropped) {
+      stage.forget(t.schema(), t.table());
       if (!t.hybrid()) continue;
       hybridWriter.forget(t.schema() + "." + t.table());
       for (ExtractionSink sink : sinks) {

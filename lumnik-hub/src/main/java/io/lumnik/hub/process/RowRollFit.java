@@ -4,6 +4,7 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.JoinedWindows;
 import io.lumnik.hub.entity.JoinedWindows.WindowRead;
+import io.lumnik.hub.entity.WatcherRefusal;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.ProcessManifestStore.OfTenant;
@@ -114,12 +115,12 @@ public final class RowRollFit {
 
     /**
      * A Process of another tenant — on a shared Entity, the hub's — that an Entity's apply leaves unfit: its tenant, its
-     * name, the revision it was judged at, and why it is disabled.
+     * name, its scope, the revision it was judged at, and why it is disabled.
      */
-    public record Elsewhere(long tenant, String process, long revision, String reason) {}
+    public record Elsewhere(long tenant, String process, String scope, long revision, String reason) {}
 
     /** What a caller is told of its tenant's unfit Processes in scopes it does not hold: who may apply, nothing of them. */
-    private static final String UNSEEN = "must be applied by an integrator who holds every scope of its processes";
+    static final String UNSEEN = "must be applied by an integrator who holds every scope of its processes";
 
     /**
      * The roll of each enabled row Process on {@code entity}'s view, judged against {@code entity}, the definition the
@@ -151,19 +152,15 @@ public final class RowRollFit {
             Optional<Misfit> misfit = of(p.process(), entity, joined).misfit();
             if (misfit.isEmpty()) continue;
             if (p.tenant() != caller)
-                elsewhere.add(new Elsewhere(p.tenant(), p.process().name(), p.process().revision(),
+                elsewhere.add(new Elsewhere(p.tenant(), p.process().name(), p.process().scope(), p.process().revision(),
                     disabledBecause(entity, misfit.get())));
             else if (callerScopes == null || callerScopes.contains(p.process().scope()))
                 named.add(clause(p.process().name(), misfit.get()));
             else unseen = true;
         }
-        String head = "entity " + entity.name() + " would leave the roll of a row process unfit";
-        if (named.isEmpty())
-            return new Judged(unseen ? Optional.of(head + "; it " + UNSEEN) : Optional.empty(), elsewhere);
-        String it = named.size() == 1 ? "it" : "each";
-        return new Judged(Optional.of(head + ": " + String.join("; ", named) + " — disable " + it + ", apply the entity, "
-            + "apply " + it + " again with roll (or without it where it reads no column of a periods entry), then enable "
-            + "it" + (unseen ? "; the entity " + UNSEEN : "")), elsewhere);
+        return new Judged(WatcherRefusal.of(UNSEEN, new WatcherRefusal.Kind("entity " + entity.name() + " would leave the "
+            + "roll of a row process unfit", named, unseen, it -> " — disable " + it + ", apply the entity, apply " + it
+            + " again with roll (or without it where it reads no column of a periods entry), then enable it")), elsewhere);
     }
 
     /**
@@ -179,15 +176,26 @@ public final class RowRollFit {
      * a delete, an apply moving the Process to another relation — may have committed since. One no longer at the
      * revision judged is another Process now, or none: skipped, nothing written.
      */
-    public static void disable(Connection c, List<Elsewhere> elsewhere) {
+    public static List<Elsewhere> disable(Connection c, List<Elsewhere> elsewhere) {
+        return disable(c, elsewhere, DISABLED);
+    }
+
+    /**
+     * {@link #disable(Connection, List)}, the reset of each saying {@code cause} caused it. The ones it disabled, which
+     * the door records in each one's tenant's trail once the apply commits.
+     */
+    static List<Elsewhere> disable(Connection c, List<Elsewhere> elsewhere, String cause) {
+        List<Elsewhere> disabled = new ArrayList<>();
         for (Elsewhere e : elsewhere) {
             Optional<UUID> id = ProcessManifestStore.disableAsJudged(c, e.tenant(), e.process(), e.revision());
             if (id.isEmpty()) continue;
+            disabled.add(e);
             String fingerprint = RowWatchStore.lock(c, e.tenant(), id.get()).map(RowWatchStore.Watch::fingerprint)
                 .orElse(null);
             RowWatchStore.failed(c, e.tenant(), id.get(),
-                RowWatchStore.reset(c, e.tenant(), id.get(), fingerprint, DISABLED), e.reason());
+                RowWatchStore.reset(c, e.tenant(), id.get(), fingerprint, cause), e.reason());
         }
+        return disabled;
     }
 
     /** What the reset of a Process an Entity's apply disables says caused it. */

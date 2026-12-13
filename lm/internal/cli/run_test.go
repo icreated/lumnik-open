@@ -623,9 +623,9 @@ func TestRunGet_waitEvaluatedPollsUntilTrue(t *testing.T) {
 	}
 }
 
-// null is the hub saying it cannot answer (no enabled Process, processes changed since the run
-// started, a run from before the hub recorded it): waiting would never end, and exit 0 would read
-// as "evaluated" to a script.
+// null is the hub saying it cannot answer (no enabled Process reads the run's table, one that does
+// changed since the run started, a run from before the hub recorded it): waiting would never end,
+// and exit 0 would read as "evaluated" to a script.
 func TestRunGet_waitEvaluatedRefusesANullAnswer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

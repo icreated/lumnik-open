@@ -29,8 +29,8 @@ class ExportSchedulerOldestSlotFirstTest {
             @Override
             List<ScheduledExport> scheduled() {
                 return List.of(
-                    new ScheduledExport(1L, "every-minute", "* * * * *", CREATED),  // owes 02:03
-                    new ScheduledExport(1L, "nightly", "0 2 * * *", CREATED));       // owes 02:00
+                    new ScheduledExport(1L, "every-minute", "* * * * *", CREATED, UUID.randomUUID()),  // owes 02:03
+                    new ScheduledExport(1L, "nightly", "0 2 * * *", CREATED, UUID.randomUUID()));     // owes 02:00
             }
 
             @Override

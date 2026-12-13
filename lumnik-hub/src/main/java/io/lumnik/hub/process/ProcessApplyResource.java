@@ -165,16 +165,31 @@ public class ProcessApplyResource {
         Optional<String> unindexable = matchIndexes.refusal(wantedIndexes)
             .or(() -> matchIndexes.reverseRefusal(entity == null ? List.of() : matchIndexes.reverse(entity)));
         if (unindexable.isPresent()) return ApiErrors.badRequest(unindexable.get());
+        // the members its decision names (#2426): their Entity's view, in the same scope's card
+        DecisionMembers named = m.members();
+        SchemaCard.Table memberTable = null;
+        if (named != null) {
+            SchemaCard.Table memberCard = card.get().tables().stream()
+                .filter(t -> t.name().equals(named.view())).findFirst().orElse(null);
+            if (memberCard == null)
+                return ApiErrors.badRequest("spec.emit.members.entity: " + named.entity() + " has no view in the '"
+                    + m.scope() + "' scope (" + named.view() + ") — apply it in that scope, or run discovery");
+            memberTable = withComputedColumns(memberCard, matchIndexes.storedEntity(tenant, named.view()).orElse(null));
+        }
+        SchemaCard.Table members = memberTable;
         // a when is the one-band case of a table (#2301): its band has no name, and its refusals keep their words
         StoredProcess p = ProcessManifestStore.stored(m, true);
         BandTable bands = p.table();
+        // a Process holding its condition (#2435) may name, in its message, the instant the condition began
+        SchemaCard.Table spoken = m.hold() == null ? table : heldSince(table);
         ApiErrors.checkOrBadRequest(() -> {
+            ProcessConditionResolver.validateHold(m.hold(), table);
             for (int i = 0; i < bands.bands().size(); i++) {
                 BandTable.Band band = bands.bands().get(i);
                 String fields = bands.declared() ? "spec.bands[" + i + "].fields" : "spec.emit.fields";
                 inBand(band, () -> {
                     ProcessConditionResolver.resolve(band.when(), table);
-                    ProcessConditionResolver.validateMessage(band.message(), table);
+                    ProcessConditionResolver.validateMessage(band.message(), spoken);
                     ProcessConditionResolver.validateFields(band.fields(), fields, table);
                 });
             }
@@ -183,7 +198,11 @@ public class ProcessApplyResource {
                 ProcessConditionResolver.validateFields(bands.otherwise().fields(), "spec.default.fields", table);
             });
             ProcessConditionResolver.validateKey(m.emitKey(), table);
+            ProcessConditionResolver.validateMembers(named, members, table);
+            ProcessConditionResolver.validateHeldBy(m.heldBy(), table);
         });
+        String unheld = heldByRefusal(tenant, m);
+        if (unheld != null) return ApiErrors.badRequest(unheld);
         List<List<ViewFilter>> lines = bands.bands().stream()
             .map(band -> ProcessConditionResolver.resolve(band.when(), table)).toList();
         Map<String, MetricManifest> joined = entity == null ? Map.of() : joinedMetrics(tenant, entity);
@@ -196,7 +215,7 @@ public class ProcessApplyResource {
         String fingerprint = bands.declared()
             ? RowWatchFingerprint.of(m.onTable(), bands.bands().stream().map(BandTable.Band::name).toList(), lines,
                 bands.otherwise().name(), table)
-            : RowWatchFingerprint.of(m.onTable(), lines.getFirst(), table);
+            : RowWatchFingerprint.of(m.onTable(), lines.getFirst(), table, m.hold() != null);
 
         // what the apply warns of, read before its transaction: it depends on nothing the transaction writes, and the
         // transaction holds the watch that every live evaluation of this Process waits for
@@ -207,7 +226,14 @@ public class ProcessApplyResource {
         // and now reads rows starts afresh, #2212), and the row watch — kept by an apply that changes nothing it is
         // taken under, a new silent baseline otherwise. granted().orElse(null): an empty Optional means unscoped.
         OnRows applied = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnRows", c -> {
-            if (entity != null) refuseAnEntityWrittenMeanwhile(c, tenant, entity);
+            if (entity != null) {
+                refuseAnEntityWrittenMeanwhile(c, tenant, entity);
+                // #2412: judged against the stored definition, held: the card it was checked against above is refreshed
+                // only after an Entity's apply commits, and may still list a column the view no longer returns
+                RowColumnFit.of(p, entity.viewColumnSet()).ifPresent(gone -> {
+                    throw new WebApplicationException(ApiErrors.badRequest(gone.sentence(m.onTable())));
+                });
+            }
             ApplyScopeBoundary.refuseUnlessApplied(store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
             UUID id = store.idOf(c, tenant, m.name());
             ProcessWatchStore.drop(c, tenant, id);
@@ -254,10 +280,12 @@ public class ProcessApplyResource {
         List<SchemaCard.Column> columns = new ArrayList<>(table.columns());
         for (String column : entity.computedColumns())
             if (columns.stream().noneMatch(c -> c.name().equals(column)))
-                columns.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column));
+                // a duration is whole days, as the card types it (#2399); any other computed column a number
+                columns.add(new SchemaCard.Column(column, types.getOrDefault(column,
+                    entity.durations().containsKey(column) ? "integer" : "numeric"), column));
         return new SchemaCard.Table(table.name(), table.label(), columns, table.description(), table.points(),
             table.oneRow(), table.measures(), table.distributions(), table.across(), table.joined(),
-            table.composed());
+            table.composed(), table.durations());
     }
 
     /**
@@ -271,6 +299,47 @@ public class ProcessApplyResource {
         if (!MetricJoiners.storedEntity(c, tenant, name).equals(Optional.of(read)))
             throw new WebApplicationException(ApiErrors.conflict("Entity " + read.name()
                 + " was applied while this process was: apply the process again"));
+    }
+
+    /** How deep a chain of parents is followed before it is taken for a cycle (#2425). */
+    private static final int MAX_PARENTS = 32;
+
+    /**
+     * #2425: why {@code m}'s parent cannot hold it, or null. The parent is a Process of the tenant on the rows of an
+     * Entity matched by one column — the value the child's {@code key} holds — and no chain of parents leads back to
+     * {@code m}: two Processes holding each other would both stay silent.
+     */
+    private String heldByRefusal(long tenant, ProcessManifest m) {
+        HeldBy h = m.heldBy();
+        if (h == null) return null;
+        return Jdbc.transaction(adminDs, "ProcessApplyResource.heldBy", c -> {
+            String at = "spec.held_by.process: ";
+            // a parent of another scope is none here, said as one that does not exist: nothing of it reaches the caller
+            StoredProcess parent = store.findByName(c, tenant, h.process()).filter(p -> p.scope().equals(m.scope()))
+                .orElse(null);
+            if (parent == null)
+                return at + "no Process " + h.process() + " in the '" + m.scope() + "' scope — apply the parent first";
+            if (parent.onMetric() != null)
+                return at + h.process() + " watches metric " + parent.onMetric() + " — a parent watches the rows of an Entity";
+            EntityManifest entity = EntityViewCompiler.entityNameFromView(parent.onTable()) == null ? null
+                : matchIndexes.storedEntity(tenant, parent.onTable()).orElse(null);
+            if (entity == null)
+                return at + h.process() + " watches " + parent.onTable() + ", not the rows of an Entity — a parent's row is "
+                    + "found by its match key";
+            if (entity.match() == null || entity.match().size() != 1)
+                return at + h.process() + " watches Entity " + entity.name() + ", which is not matched by one column — "
+                    + h.key() + " names one value";
+            List<String> chain = new ArrayList<>(List.of(h.process()));
+            for (StoredProcess p = parent; p != null && p.heldBy() != null && chain.size() <= MAX_PARENTS; ) {
+                String next = p.heldBy().process();
+                chain.add(next);
+                if (next.equals(m.name()))
+                    return at + "held by " + String.join(" → ", chain) + ": Processes holding one another would all stay "
+                        + "silent";
+                p = store.findByName(c, tenant, next).orElse(null);
+            }
+            return null;
+        });
     }
 
     /** {@code check} on one band, its refusal prefixed with the band's name; a {@code when}'s band has none. */
@@ -386,8 +455,9 @@ public class ProcessApplyResource {
      * #2304: the windows a row Process reads of its Entity as stored now, in the order it cites them, its roll judged to
      * fit them ({@link RowRollFit}) — one judgment, whose windows the enable's anchors start from. An Entity applied
      * while it was off may have made a column it reads a window, or taken its last one: a 409 with the apply door's
-     * sentence, applying it again fits it. The definition is held shared first, as the apply door holds it, so an Entity
-     * apply never judges the Process disabled while this enables it over the definition before.
+     * sentence, applying it again fits it. An Entity applied without a column it reads refuses it too, 409, until either
+     * side brings them together again ({@link RowColumnFit}, #2412). The definition is held shared first, as the apply
+     * door holds it, so an Entity apply never judges the Process disabled while this enables it over the definition before.
      *
      * <p>Empty for a Process on a table, which joins no window (its apply refused a roll), or on an Entity none stored
      * (deleted): nothing to judge it by, nor anchors to record — an Entity applied under that name finds none stored and
@@ -414,6 +484,11 @@ public class ProcessApplyResource {
             throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: the Entity "
                 + "under its view is not one this tenant reads"));
         return stored.map(m -> {
+            // #2412: a column it reads that the view no longer returns, first: its roll is judged on what it reads
+            RowColumnFit.of(p, m.viewColumnSet()).ifPresent(gone -> {
+                throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: "
+                    + gone.sentence(p.onTable()) + RowColumnFit.GESTURE));
+            });
             RowRollFit.Fit fit = RowRollFit.of(c, metricStore, tenant, p, m);
             fit.misfit().ifPresent(misfit -> {
                 throw new WebApplicationException(ApiErrors.conflict("process " + p.name()
@@ -467,9 +542,56 @@ public class ProcessApplyResource {
         }
         for (EntityManifest.Join join : entity.joins()) {
             String table = EntityViewCompiler.SCHEMA + "." + join.table();
+            if (EntityViewCompiler.entityNameFromView(table) != null) {
+                String why = cannotFireThrough(tenant, onTable, table, join);
+                if (why != null) return why;
+                continue;
+            }
             if (!tables.emitsRowEvents(tenant, table)) {
                 return "spec.on.table '" + onTable + "' joins " + table + ", which cannot fire: data.row.changed is born only on"
                     + " the tables a connector's row writer fills, so a change there would never re-evaluate the rows it reaches";
+            }
+        }
+        for (var span : entity.spans().entrySet()) {   // #2439: a new reading changes the rows it covers
+            String table = EntityViewCompiler.SCHEMA + "." + span.getValue().readings();
+            if (!tables.emitsRowEvents(tenant, table)) {
+                return "spec.on.table '" + onTable + "' spans " + span.getKey() + " over " + table + ", which cannot fire: "
+                    + "data.row.changed is born only on the tables a connector's row writer fills, so a new reading would "
+                    + "never re-evaluate the rows it covers";
+            }
+        }
+        return null;
+    }
+
+    /** {@code table} with the instant a held condition began (#2435), a timestamp its message may name. */
+    private static SchemaCard.Table heldSince(SchemaCard.Table table) {
+        List<SchemaCard.Column> columns = new ArrayList<>(table.columns());
+        columns.add(new SchemaCard.Column(ProcessConditionResolver.HELD_SINCE, "timestamp with time zone", "Held since"));
+        return new SchemaCard.Table(table.name(), table.label(), columns, table.description(), table.points(),
+            table.oneRow(), table.measures(), table.distributions(), table.across(), table.joined(),
+            table.composed(), table.durations());
+    }
+
+    /**
+     * #2438: a join of another Entity's view fires through that Entity's sources — when the join reads it by its match key
+     * ({@link LookupReach#notThrough}) and each of its sources is a table a row writer fills. Null when it does.
+     */
+    private String cannotFireThrough(long tenant, String onTable, String view, EntityManifest.Join join) {
+        EntityManifest other;
+        try {
+            other = matchIndexes.storedEntity(tenant, view).orElse(null);
+        } catch (UnreadableEntityException unreadable) {
+            return "spec.on.table '" + onTable + "' joins " + view + ", the view of an Entity whose stored definition cannot"
+                + " be read — its owner applies it again first, the hub's administrator for a shared Entity";
+        }
+        if (other == null) return "spec.on.table '" + onTable + "' joins " + view + " — no Entity is stored under that view";
+        Optional<String> notThrough = LookupReach.notThrough(other, join);
+        if (notThrough.isPresent()) return "spec.on.table '" + onTable + "' joins " + view + notThrough.get();
+        for (EntityManifest.Source src : other.sources()) {
+            if (!tables.emitsRowEvents(tenant, src.fqn())) {
+                return "spec.on.table '" + onTable + "' joins " + view + ", whose Entity fuses " + src.fqn() + ", which cannot"
+                    + " fire: data.row.changed is born only on the tables a connector's row writer fills, so a change there"
+                    + " would never re-evaluate the rows it reaches";
             }
         }
         return null;

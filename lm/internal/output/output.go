@@ -60,6 +60,37 @@ func MetricLines(m client.MetricCitation) []string {
 	return lines
 }
 
+// AsOfBasis is what a "data as of" date is, said in the parenthesis after it (#2343, #2400): what the oldest source
+// attests — each source's newest file read, or the last time it was queried. The hub names that source to a caller who
+// may read it, and then it is said instead of "oldest source". served: a refreshing metric's date, as the result it
+// serves holds it, which may be older than what the sources attest now.
+func AsOfBasis(held *client.HeldBy, served bool) string {
+	basis := "oldest source"
+	if h := HeldByText(held); h != "" {
+		basis = "held by " + h
+	}
+	if served {
+		basis += ", as served"
+	}
+	return basis
+}
+
+// HeldByText names the source holding a date as the hub named it: connector/endpoint, a connector alone, or
+// "metric <name>" for a joined metric; "" when it named none.
+func HeldByText(held *client.HeldBy) string {
+	switch {
+	case held == nil:
+		return ""
+	case held.Connector != "" && held.Endpoint != "":
+		return Cell(held.Connector) + "/" + Cell(held.Endpoint)
+	case held.Connector != "":
+		return Cell(held.Connector)
+	case held.Metric != "":
+		return "metric " + Cell(held.Metric)
+	}
+	return ""
+}
+
 // cellEscapes shows a tab or a line break inside a cell instead of obeying it: a raw one cuts the row
 // or moves the cell to the next column, and every column after it loses its header (#1889). Only the
 // table is concerned; json and yaml keep the value exact.

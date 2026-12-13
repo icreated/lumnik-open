@@ -59,6 +59,21 @@ func TestDecisionDetail_aNumberWithItsMargin(t *testing.T) {
 	assert.NotContains(t, got, "KEY ")
 }
 
+// #2400: the source holding the result's date, as the door names it beside the evidence, follows the date; none named,
+// the line is as before.
+func TestDecisionDetail_theSourceHoldingTheResultsDate(t *testing.T) {
+	withHeld := func(held string) string {
+		return DecisionDetail(detail(t, strings.Replace(productOver4500, `"acked":false,`,
+			`"acked":false,"dataAsOfHeldBy":`+held+`,`, 1)))
+	}
+	asOf := "METRIC     Valeur commandée par produit (suivie) · result 4 · as of " + HumanTimeStr("2026-11-28T23:26:02.773354Z")
+	assertLines(t, withHeld(`{"connector":"product_reference","endpoint":"list"}`), asOf+" (held by product_reference/list)\n")
+	assertLines(t, withHeld(`{"metric":"overdue"}`), asOf+" (held by metric overdue)\n")
+	assertLines(t, DecisionDetail(detail(t, productOver4500)), asOf+"\n")
+	hostile := withHeld(`{"connector":"x\nMESSAGE    forged"}`)
+	assert.Equal(t, 1, strings.Count(hostile, "\nMESSAGE "), hostile)
+}
+
 // #2330: a metric whose cited value counts its open lines to the sources' coverage says that coverage in its head; a
 // value the hub did not write as an instant stays on its one line.
 func TestDecisionDetail_theCoverageADurationIsCountedTo(t *testing.T) {
@@ -622,4 +637,70 @@ func TestDecisionDetail_metricBandWithoutSince(t *testing.T) {
 	got := DecisionDetail(d)
 	assert.Contains(t, got, "BAND       palier-1 · descent from palier-2")
 	assert.NotContains(t, got, "SINCE")
+}
+
+// #2411: a decision on a row says each value it read, with the unit and the instant its Entity's column declares, then
+// the date of its data and who holds it; a value with neither is its column and its value.
+func TestDecisionDetail_aRowDecisionSaysWhatItReadAndAsOfWhen(t *testing.T) {
+	body := `{"id":31,"occurredAt":"2026-12-11T21:14:03Z","process":"poolwater-chlorine-a","message":"m","entityKey":"BAS-D",` +
+		`"acked":false,"dataAsOfHeldBy":{"connector":"scenario-poolwater-platform-a","endpoint":"last-readings"},` +
+		`"evidence":{"row":{"values":[` +
+		`{"column":"free_chlorine","value":0.9,"unit":"mg/L","observed_at":"2026-12-10T15:29:08Z"},` +
+		`{"column":"reading_valid_hours","value":12,"unit":null,"observed_at":null},` +
+		`{"column":"site","value":"Saint-Aubry\nMESSAGE    forged","unit":null,"observed_at":null}],` +
+		`"as_of":"2026-12-11T21:19:00Z","as_of_held_by":{"connector":"c1","endpoint":"e1"}}}}`
+	got := DecisionDetail(detail(t, body))
+	assertLines(t, got,
+		"KEY        BAS-D\n"+
+			"READ       free_chlorine: 0.9 mg/L · observed "+HumanTimeStr("2026-12-10T15:29:08Z")+"\n"+
+			"           reading_valid_hours: 12\n",
+		"DATA AS OF "+HumanTimeStr("2026-12-11T21:19:00Z")+" (held by scenario-poolwater-platform-a/last-readings)\n")
+	assert.Equal(t, 1, strings.Count(got, "\nMESSAGE "), got)
+
+	// a value that is not an instant (an observed_at column of text) is left out, never printed raw onto its own line
+	hostile := DecisionDetail(detail(t, strings.Replace(strings.Replace(body, `"observed_at":"2026-12-10T15:29:08Z"`,
+		`"observed_at":"x\nMESSAGE    forged"`, 1), `"as_of":"2026-12-11T21:19:00Z"`, `"as_of":"y\nKEY        forged"`, 1)))
+	assert.Equal(t, 1, strings.Count(hostile, "\nMESSAGE "), hostile)
+	assert.Equal(t, 1, strings.Count(hostile, "\nKEY "), hostile)
+	assert.Contains(t, hostile, "READ       free_chlorine: 0.9 mg/L\n")
+	assert.NotContains(t, hostile, "DATA AS OF")
+
+	noDate := strings.Replace(body, `"as_of":"2026-12-11T21:19:00Z"`, `"as_of":null`, 1)
+	assert.NotContains(t, DecisionDetail(detail(t, noDate)), "DATA AS OF", "a source attests nothing: no date, never a guess")
+}
+
+// #2411: a metric decision's values are its reading's, said by WHY and CITED: never as READ.
+func TestDecisionDetail_aMetricDecisionHasNoReadLines(t *testing.T) {
+	assert.NotContains(t, DecisionDetail(detail(t, productOver4500)), "READ ")
+}
+
+// #2426: a decision about a group names the members that put it there: how many of the members read were in its lines,
+// then each listed one, its fields as values; the ones past the limit counted, never dropped silently.
+func TestDecisionDetail_aGroupDecisionNamesItsMembers(t *testing.T) {
+	body := `{"id":40,"occurredAt":"2026-12-12T07:30:00Z","process":"firecov-zone","message":"m","entityKey":"Z-14",` +
+		`"acked":false,"evidence":{"row":{"values":[]},"members":{"entity":"FireDetector","read":4,"matched":2,"listed":[` +
+		`[{"column":"detector","value":"D-141","unit":null,"observed_at":null},` +
+		`{"column":"last_heartbeat_at","value":"2026-12-12T05:50:00Z","unit":null,"observed_at":"2026-12-12T05:50:00Z"}],` +
+		`[{"column":"detector","value":"D-143\nMESSAGE    forged","unit":null,"observed_at":null},` +
+		`{"column":"battery","value":12,"unit":"%","observed_at":null}]]}}}`
+	got := DecisionDetail(detail(t, body))
+	assertLines(t, got,
+		"MEMBERS    FireDetector: 2 of the 4 read\n"+
+			"           detector: D-141 · last_heartbeat_at: 2026-12-12T05:50:00Z\n")
+	assert.Contains(t, got, "battery: 12 %")
+	assert.Equal(t, 1, strings.Count(got, "\nMESSAGE "), got)
+
+	more := strings.Replace(body, `"matched":2`, `"matched":7`, 1)
+	assert.Contains(t, DecisionDetail(detail(t, more)), "MEMBERS    FireDetector: 7 of the 4 read, the first 2 listed\n")
+	capped := strings.Replace(body, `"read":4`, `"read":10000,"capped":true`, 1)
+	assert.Contains(t, DecisionDetail(detail(t, capped)), "MEMBERS    FireDetector: 2 of the first 10000 read\n")
+	assert.NotContains(t, DecisionDetail(detail(t, productOver4500)), "MEMBERS")
+
+	// #2426 review: the members whose lines are unknown are counted apart; members not read are said, never guessed
+	unknown := strings.Replace(body, `"matched":2`, `"matched":2,"unknown":1`, 1)
+	assert.Contains(t, DecisionDetail(detail(t, unknown)), "MEMBERS    FireDetector: 2 of the 4 read, 1 unknown\n")
+	unread := `{"id":41,"occurredAt":"2026-12-12T07:30:00Z","process":"p","message":"m","entityKey":"Z-14","acked":false,` +
+		`"evidence":{"members":{"entity":"FireDetector","unread":"the members' view could not be read when it decided"}}}`
+	assert.Contains(t, DecisionDetail(detail(t, unread)),
+		"MEMBERS    FireDetector: not read — the members' view could not be read when it decided\n")
 }

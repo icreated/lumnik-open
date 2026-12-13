@@ -28,6 +28,7 @@ import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -75,6 +76,7 @@ public class MetricJoinWatch {
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject MetricStore metrics;
+    @Inject ProcessClock clock;
 
     /** The current generation a join reads, its definition version and its windows ({@code jsonb} text, null: none). */
     private record Generation(long id, int definitionVersion, String windows) {}
@@ -152,7 +154,7 @@ public class MetricJoinWatch {
             List<Changed> changed = advance(c, tenant, entity, metric, current.get().id(), points, true);
             // neither a roll nor a replay needs a changed group: each Process steps before the return below
             Set<String> started = rolling.isEmpty() ? Set.of() : roll(c, tenant, view, metric, eventId, stored.get(),
-                joined, rolling, json(memory.get().absent()), json(absent), json(current.get().windows()));
+                joined, rolling, json(memory.get().absent()), json(absent), json(current.get().windows()), clock.now());
             if (changed.isEmpty() || processes.isEmpty()) return;
             for (MetricReach reach : MetricReach.of(stored.get(), EntityViewCompiler.sources(c, stored.get()))) {
                 if (!reach.metric().equals(metric)) continue;
@@ -182,7 +184,7 @@ public class MetricJoinWatch {
     private static Set<String> roll(Connection c, long tenant, String view, String metric, long eventId,
                                     EntityManifest entity, Map<String, MetricManifest> joined,
                                     List<StoredProcess> rolling, JsonNode absentBefore, JsonNode absentNow,
-                                    JsonNode windows) {
+                                    JsonNode windows, Instant at) {
         Set<String> started = new HashSet<>();
         Map<String, StoredProcess> byName = new TreeMap<>();
         for (StoredProcess p : rolling) byName.put(p.name(), p);
@@ -203,7 +205,7 @@ public class MetricJoinWatch {
                 r.metric().equals(metric) ? RowAnchor.startIn(windows, r.entry()) : null)).toList();
             // only the condition can replay: a message or a field reading a changed column is followed by no transition
             RowRoll.Next next = RowRoll.step(held.anchors(), now, p.roll(), AbsentReplay.replayed(entity, reads.conds(),
-                metric, joined.get(metric), absentBefore, absentNow, reads.windows()));
+                metric, joined.get(metric), absentBefore, absentNow, reads.windows(), at));
             List<RowAnchor> anchors = next.anchors();
             switch (next.action()) {
                 case BACK -> {

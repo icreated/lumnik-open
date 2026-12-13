@@ -91,10 +91,10 @@ public class ExportRunResource {
     @Transactional
     public Response list(@PathParam("name") String name,
                          @QueryParam("limit") @DefaultValue("50") int limit) {
-        long tenant = RequireTenant.current();
-        if (authorize(store, tenant, name) instanceof Response refused) return refused;
+        Object authorized = authorize(store, RequireTenant.current(), name);
+        if (!(authorized instanceof ExportManifestStore.Row row)) return (Response) authorized;
         int capped = Math.min(Math.max(limit, 1), 200);
-        return Response.ok(ledger.list(tenant, name, capped)).build();
+        return Response.ok(ledger.list(row, capped)).build();
     }
 
     /**
@@ -109,7 +109,7 @@ public class ExportRunResource {
         Object authorized = authorize(store, tenant, name);
         if (authorized instanceof Response refused) return refused;
         ExportManifestStore.Row row = (ExportManifestStore.Row) authorized;
-        return Response.ok(ledger.pending(tenant, row.name(), row.scope())).build();
+        return Response.ok(ledger.pending(row)).build();
     }
 
     @GET
@@ -117,9 +117,10 @@ public class ExportRunResource {
     @Transactional
     public Response get(@PathParam("name") String name, @PathParam("id") String rawId) {
         long tenant = RequireTenant.current();
-        if (authorize(store, tenant, name) instanceof Response refused) return refused;
+        Object authorized = authorize(store, tenant, name);
+        if (!(authorized instanceof ExportManifestStore.Row row)) return (Response) authorized;
         UUID id = ApiErrors.uuidOrRefuse(rawId);
-        return ledger.find(tenant, name, id)
+        return ledger.find(row, id)
             .map(run -> Response.ok(new RunDetail(run, store.hold(tenant, name).orElse(null))).build())
             .orElseGet(() -> ApiErrors.notFound("no run " + id + " of export '" + name + "'"));
     }
@@ -130,15 +131,14 @@ public class ExportRunResource {
         long tenant = RequireTenant.current();
         Object checked = QuarkusTransaction.requiringNew().call(() -> {
             Object authorized = authorize(store, tenant, name);
-            if (authorized instanceof Response refused) return refused;
+            if (!(authorized instanceof ExportManifestStore.Row row)) return authorized;
             UUID id = ApiErrors.uuidOrRefuse(rawId);
-            Optional<RetrySeed> seed = ledger.retrySeed(tenant, name, id);
+            Optional<RetrySeed> seed = ledger.retrySeed(row, id);
             if (seed.isEmpty()) return ApiErrors.notFound("no run " + id + " of export '" + name + "'");
             if (seed.get().status() != ExportRunStatus.FAILED) {
                 return ApiErrors.conflict("run " + id + " is " + seed.get().status().sqlValue()
                     + "; only a Failed run can be retried");
             }
-            ExportManifestStore.Row row = (ExportManifestStore.Row) authorized;
             RetrySeed s = seed.get();
             if (s.trigger() == ExportTrigger.ENTRY) return redeliver(tenant, row, s);
             if (s.trigger() == ExportTrigger.METRIC) return redeliverMetric(tenant, row, id, s);
@@ -194,13 +194,22 @@ public class ExportRunResource {
      * The retry of an entry run acts on its delivery, never beside it (#2233, spec §10): the delivery goes back to
      * waiting, the oldest of its Export's by its fact, and the drainer — its one path of execution — takes it next. No
      * run is made here. Refused while it waits, while an attempt is in flight, once delivered, and when the Export no
-     * longer subscribes to that entry (a cron has no document to run it with).
+     * longer subscribes to that entry (a cron has no document to run it with). The Export is asked first, under the
+     * share lock a removal waits on (#2394): a delivery is never put back for an Export removed since it was read.
      */
     private Object redeliver(long tenant, ExportManifestStore.Row row, RetrySeed seed) {
-        Optional<ExportObligations.Obligation> found = ledger.delivery(tenant, row.name(), seed.eventId());
+        switch (store.standing(row)) {
+            case GONE -> { return ApiErrors.notFound("no export named '" + row.name() + "'"); }
+            case CHANGED -> {
+                return ApiErrors.conflict("export '" + row.name() + "' was removed and applied again: "
+                    + "this run cannot be redone");
+            }
+            case STORED -> { }
+        }
+        Optional<ExportObligations.Obligation> found = ledger.delivery(row, seed.eventId());
         if (found.isEmpty()) return ApiErrors.notFound("no delivery of export '" + row.name() + "' for this run");
         ExportObligations.Obligation o = found.get();
-        ExportRunView last = ledger.find(tenant, row.name(), o.runId()).orElseThrow();
+        ExportRunView last = ledger.find(row, o.runId()).orElseThrow();
         switch (last.status()) {
             case QUEUED, RUNNING -> {
                 return ApiErrors.conflict("the delivery of this document has an attempt in flight", "runId", last.id());
@@ -264,7 +273,7 @@ public class ExportRunResource {
         return row.get();
     }
 
-    private static Response answer(String name, StartResult result) {
+    static Response answer(String name, StartResult result) {
         return switch (result) {
             case StartResult.Started s -> Response.accepted(Map.of("runId", s.runId())).build();
             case StartResult.AlreadyRunning a -> {
@@ -273,6 +282,8 @@ public class ExportRunResource {
             }
             case StartResult.OccurrenceTaken o -> ApiErrors.conflict("already delivered");
             case StartResult.NotFound n -> ApiErrors.notFound("no export named '" + name + "'");
+            case StartResult.Changed c -> ApiErrors.conflict("export '" + name + "' changed while the run was starting: "
+                + "run it again");
         };
     }
 }

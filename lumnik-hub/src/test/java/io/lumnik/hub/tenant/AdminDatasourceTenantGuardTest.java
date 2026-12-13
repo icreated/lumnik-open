@@ -92,6 +92,10 @@ class AdminDatasourceTenantGuardTest {
       e("RowSubjectSweep:select:core.process_row_watch",
           "the row Process absence sweep (#2287) lists the observing watches of ANY tenant; every statement after it "
           + "names the watch's tenant"),
+      e("ProcessClockSweep:select:core.process_manifest,core.process_row_watch",
+          "the clock's sweep (#2409) lists the observing watches of ANY tenant whose Process writes now, or is on a "
+          + "view with spans (#2455); the manifest is the watch's own, joined on its id and tenant; every statement "
+          + "after it names the watch's tenant"),
       e("MetricProcessConsumer:select:core.process_manifest,core.process_watch",
           "the recheck sweep (#2212) takes the open obligations of ANY tenant; every statement after it names the "
           + "watch's tenant"),

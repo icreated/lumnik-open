@@ -146,7 +146,12 @@ public final class DecisionReading {
         named.add(f.column());
         if (f.operandColumn() != null) named.add(f.operandColumn());
         ObjectNode operand = JSON.createObjectNode();
-        if (f.operandColumn() != null) {
+        if (f.clock() != null) {
+            // a subject's own duration is read with it, as a column operand is: absent, nothing is read
+            if (f.clock().column() != null && values.get(f.clock().column()) == null) return null;
+            operand.put("kind", "clock");   // #2409: written one way, as the watch's fingerprint writes it
+            operand.put("value", f.clock().text());
+        } else if (f.operandColumn() != null) {
             JsonNode other = values.get(f.operandColumn());
             if (other == null) return null;
             operand.put("kind", "column");

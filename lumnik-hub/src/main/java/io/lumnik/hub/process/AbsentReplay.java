@@ -11,6 +11,7 @@ import io.lumnik.hub.metric.PointKey;
 import io.lumnik.hub.process.watch.WatchFingerprint;
 import io.lumnik.hub.view.ViewFilter;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -39,10 +40,11 @@ final class AbsentReplay {
     /**
      * The window a replay names: the first of {@code reads} (the Process's order) read by a changed column that a line of
      * {@code condition} can change its verdict on; null when no line can. {@code before} and {@code now} are what a row
-     * with no group read of {@code metric}'s join before the publication and reads after it, each null for nothing.
+     * with no group read of {@code metric}'s join before the publication and reads after it, each null for nothing;
+     * {@code at} is the instant a line reading the clock (#2409) is judged at, on both sides, so only the change moves it.
      */
     static WindowRead replayed(EntityManifest entity, List<ViewFilter> condition, String metric, MetricManifest manifest,
-                               JsonNode before, JsonNode now, List<WindowRead> reads) {
+                               JsonNode before, JsonNode now, List<WindowRead> reads, Instant at) {
         Set<String> changed = changed(before, now);
         if (changed.isEmpty() || manifest == null) return null;
         Map<String, PeriodColumn> window = window(entity, metric, manifest);
@@ -62,8 +64,8 @@ final class AbsentReplay {
                 // judged on a row with no group, a line is judged for a row with one when it reads the generation's
                 // columns alone, or none of them changed (a group's change reaches its rows)
                 && (ofGeneration.containsAll(columns) || Collections.disjoint(touched, ofGeneration));
-            if (!judged || ProcessRuleEvaluator.verdict(was.values(), List.of(line))
-                != ProcessRuleEvaluator.verdict(is.values(), List.of(line))) moving.addAll(touched);
+            if (!judged || ProcessRuleEvaluator.verdict(was.values(), List.of(line), at)
+                != ProcessRuleEvaluator.verdict(is.values(), List.of(line), at)) moving.addAll(touched);
         }
         if (moving.isEmpty()) return null;
         List<WindowRead> windows = JoinedWindows.read(entity, moving, Map.of(metric, manifest));

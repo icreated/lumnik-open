@@ -9,25 +9,47 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// resolveDlqFilters reads --connector/--run and turns a name or abbreviated id into the full id the
+// resolveDlqFilters reads --connector/--endpoint/--run and turns a name or abbreviated id into the full id the
 // hub's UUID-typed filters require, so `dlq list --run <8 chars>` and `--connector NAME` work like
 // their run/connector siblings instead of failing "invalid UUID". Empty flags stay empty (no filter).
-func resolveDlqFilters(c *client.Client, cmd *cobra.Command) (connectorID, runID string, err error) {
-	connectorID, _ = cmd.Flags().GetString("connector")
-	runID, _ = cmd.Flags().GetString("run")
+// --endpoint names an endpoint of --connector: the stream Lux names (#2441).
+func resolveDlqFilters(c *client.Client, cmd *cobra.Command) (sel client.DlqSelection, err error) {
+	connectorID, _ := cmd.Flags().GetString("connector")
+	endpoint, _ := cmd.Flags().GetString("endpoint")
+	runID, _ := cmd.Flags().GetString("run")
+	if endpoint != "" && connectorID == "" {
+		return sel, fmt.Errorf("--endpoint names an endpoint of --connector: name the connector too")
+	}
 	// A well-formed UUID passes through unchanged: it keeps a full id filtering even when it names a
 	// since-deleted connector whose dead-letters outlive it, and skips a needless connector list.
 	// Validate the SHAPE, not just the length — connector names carry no pattern constraint, so a
 	// 36-character name must still resolve rather than be mistaken for an id and forwarded raw.
-	if connectorID, err = resolveConnectorFilter(c, connectorID); err != nil {
-		return "", "", err
+	if sel.Connector, err = resolveConnectorFilter(c, connectorID); err != nil {
+		return sel, err
 	}
-	if runID != "" {
-		if runID, err = resolveRunID(c, runID); err != nil {
-			return "", "", err
+	if endpoint != "" {
+		if sel.Endpoint, err = resolveEndpointID(c, sel.Connector, endpoint); err != nil {
+			return sel, err
 		}
 	}
-	return connectorID, runID, nil
+	if runID != "" {
+		if sel.Run, err = resolveRunID(c, runID); err != nil {
+			return sel, err
+		}
+	}
+	return sel, nil
+}
+
+// requireSelection refuses a discard or replayed with no ID unless it names what to close: a run's waiting entries,
+// or a connector's (an endpoint's) — never every entry of the tenant, never a guess between the two (#2441).
+func requireSelection(sel client.DlqSelection) error {
+	if !sel.Named() {
+		return fmt.Errorf("name the entries to close: an ID, --run RUN, or --connector NAME (and --endpoint NAME)")
+	}
+	if sel.Run != "" && sel.Connector != "" {
+		return fmt.Errorf("name --run or --connector, not both: a close never guesses which you meant")
+	}
+	return nil
 }
 
 func newDlqCmd() *cobra.Command {
@@ -41,11 +63,11 @@ func newDlqCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			conn, run, err := resolveDlqFilters(c, cmd)
+			sel, err := resolveDlqFilters(c, cmd)
 			if err != nil {
 				return err
 			}
-			items, err := c.DlqList(conn, run, pageLimit(cmd))
+			items, err := c.DlqList(sel, pageLimit(cmd))
 			if err != nil {
 				return err
 			}
@@ -64,19 +86,30 @@ func newDlqCmd() *cobra.Command {
 	d.AddCommand(listCmd)
 
 	d.AddCommand(&cobra.Command{
-		Use:   "discard ID",
-		Short: "Mark a dead-letter entry handled without replaying it",
-		Args:  cobra.ExactArgs(1),
+		Use:   "discard [ID]",
+		Short: "Mark a dead-letter entry handled without replaying it; without ID, every waiting entry of --run or --connector (--endpoint)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := ClientFromCmd(cmd)
 			if err != nil {
 				return err
 			}
-			conn, run, err := resolveDlqFilters(c, cmd)
+			sel, err := resolveDlqFilters(c, cmd)
 			if err != nil {
 				return err
 			}
-			id, err := resolveDlqID(c, conn, run, args[0])
+			if len(args) == 0 {
+				if err := requireSelection(sel); err != nil {
+					return err
+				}
+				n, err := c.DlqDiscardAll(sel)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "discarded: %d dead letter(s)\n", n)
+				return nil
+			}
+			id, err := resolveDlqID(c, sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -90,19 +123,34 @@ func newDlqCmd() *cobra.Command {
 
 	var newRunID string
 	replayed := &cobra.Command{
-		Use:   "replayed ID",
-		Short: "Mark a dead-letter entry replayed by the run that carried it (--new-run-id)",
-		Args:  cobra.ExactArgs(1),
+		Use:   "replayed [ID]",
+		Short: "Mark a dead-letter entry replayed by the run that carried it (--new-run-id); without ID, every waiting entry of --run or --connector (--endpoint)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := ClientFromCmd(cmd)
 			if err != nil {
 				return err
 			}
-			conn, run, err := resolveDlqFilters(c, cmd)
+			sel, err := resolveDlqFilters(c, cmd)
 			if err != nil {
 				return err
 			}
-			id, err := resolveDlqID(c, conn, run, args[0])
+			if len(args) == 0 {
+				if err := requireSelection(sel); err != nil {
+					return err
+				}
+				replayedBy, err := resolveRunID(c, newRunID)
+				if err != nil {
+					return err
+				}
+				n, err := c.DlqReplayedAll(sel, replayedBy)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "marked replayed: %d dead letter(s)\n", n)
+				return nil
+			}
+			id, err := resolveDlqID(c, sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -131,11 +179,11 @@ func newDlqCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			conn, run, err := resolveDlqFilters(c, cmd)
+			sel, err := resolveDlqFilters(c, cmd)
 			if err != nil {
 				return err
 			}
-			id, err := resolveDlqID(c, conn, run, args[0])
+			id, err := resolveDlqID(c, sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -162,6 +210,7 @@ func newDlqCmd() *cobra.Command {
 
 	d.PersistentFlags().String("connector", "", "Filter by connector name or ID")
 	d.PersistentFlags().String("run", "", "Filter by run ID")
+	d.PersistentFlags().String("endpoint", "", "Filter by endpoint name or ID, within --connector")
 	return d
 }
 

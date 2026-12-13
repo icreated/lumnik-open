@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.CsvFullRefresh;
+import io.lumnik.hub.connector.domain.Connector;
+import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.domain.ConnectorRunStatus;
 import io.lumnik.hub.connector.domain.EffectiveConfig;
 import io.lumnik.hub.connector.jdbc.JdbcConnectorType;
@@ -78,6 +80,19 @@ public class EntryWriters {
             default -> "writes without a key";
         };
         return Optional.of(new Path(endpointId, connector, endpoint, T + name, why, jdbc));
+    }
+
+    /**
+     * The table a run of {@code endpoint} writes, spelled as the writer names it (#2391): {@link #classify}'s, verbatim —
+     * the writer quotes the name it is given, and its row events carry that spelling. Null when the config names none,
+     * or names it with something other than a text: the run's start must never throw on a config the run itself will
+     * refuse in its own words.
+     */
+    public static String tableOf(Connector c, ConnectorEndpoint endpoint) {
+        Map<String, Object> config = EffectiveConfig.merge(c.getConfig(), endpoint.getConfig());
+        if (config.get("name") != null && !(config.get("name") instanceof String)) return null;
+        return classify(endpoint.getId(), c.getName(), endpoint.getName(), c.getTypeId(), config)
+            .map(Path::table).orElse(null);
     }
 
     /** Every endpoint of the tenant that writes a table, enabled or not: the one-shot import's is dormant. */

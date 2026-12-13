@@ -70,10 +70,10 @@ Then run the connector and apply the entity and the metric:
 $ lm apply -f docs/apps/demo/sources/97-invoice-lines.yaml
 Applied connector "acme-desk-invoice-lines" — 1 endpoint
 $ lm connector run acme-desk-invoice-lines
-run scheduled: 05153148-3cd9-41a6-a841-faa3c52187d2
-$ lm run get 05153148
+run scheduled: 7d8c7a08-477a-4dda-878b-3aeba1e55d67
+$ lm run get 7d8c7a08
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-05153148  acme-desk-invoice-lines  default   Completed  8   8    0        0             2026-12-10 23:37  2026-12-10 23:37  2026-07-01 20:00
+7d8c7a08  acme-desk-invoice-lines  default   Completed  8   8    0        0             2026-12-11 18:56  2026-12-11 18:56  2026-07-01 20:00
 $ lm entity apply -f docs/apps/demo/entities/91-invoice-line.yaml
 Applied entity "DeskInvoiceLine" → connector."v_deskinvoiceline"
 $ lm metric apply -f docs/apps/demo/metrics/80-family-quarter.yaml
@@ -112,8 +112,8 @@ Roulements   2700  770                                                          
   marge = sum(montant_ht - cout_ht), by famille
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-07-01), previous [2026-04-01, 2026-04-01), 0 complete days
-  data as of: 2026-07-01T18:00:00Z (oldest source)
-  computed 2026-12-10T22:37:56.068701Z
+  data as of: 2026-07-01T18:00:00Z (held by acme-desk-invoice-lines/default)
+  computed 2026-12-11T17:56:40.060902Z
   coverage 2026-07-01T18:00:00Z
 ```
 
@@ -133,10 +133,10 @@ docker compose -f docker-compose.selfhost.yml exec hub \
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: f41d0b6e-33d4-41af-a732-99624bf9d1ee
-$ lm run get f41d0b6e
+run scheduled: e9a26307-51d6-43e9-bc32-21f1fee1ae95
+$ lm run get e9a26307
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-f41d0b6e  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-10 23:37  2026-12-10 23:37  2026-08-10 20:00
+e9a26307  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-11 18:56  2026-12-11 18:56  2026-08-10 20:00
 $ lm metric get family_quarter
 Trimestre à date par famille
 
@@ -158,8 +158,8 @@ Roulements   4670   1320   1970                  2100                   550     
   marge = sum(montant_ht - cout_ht), by famille
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-08-10), previous [2026-04-01, 2026-05-11), 40 complete days
-  data as of: 2026-08-10T18:00:00Z (oldest source)
-  computed 2026-12-10T22:38:02.010851Z
+  data as of: 2026-08-10T18:00:00Z (held by acme-desk-invoice-lines/default)
+  computed 2026-12-11T17:56:52.001061Z
   coverage 2026-08-10T18:00:00Z
 ```
 
@@ -251,8 +251,8 @@ Roulements   4670   1150             0                 2026-07-01          2026-
   mois: current [2026-07-01, 2026-08-01), previous [2026-06-01, 2026-07-01), 31 complete days
   trois_mois = over date_piece, the last 3 complete months against the 3 complete months before (Europe/Paris)
   trois_mois: current [2026-05-01, 2026-08-01), previous [2026-02-01, 2026-05-01), 92 complete days
-  data as of: 2026-08-10T18:00:00Z (oldest source)
-  computed 2026-12-10T22:38:07.028155Z
+  data as of: 2026-08-10T18:00:00Z (held by acme-desk-invoice-lines/default)
+  computed 2026-12-11T17:57:01.006277Z
   coverage 2026-08-10T18:00:00Z
 ```
 
@@ -312,10 +312,10 @@ docker compose -f docker-compose.selfhost.yml exec hub \
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: de46b505-4dd6-4aac-a4bc-a1ee5b33df56
-$ lm run get de46b505
+run scheduled: 5c829c11-007f-487b-9c19-c99782e0d6e5
+$ lm run get 5c829c11
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-de46b505  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-10 23:38  2026-12-10 23:38  2026-08-11 20:00
+5c829c11  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-11 18:57  2026-12-11 18:57  2026-08-11 20:00
 $ lm metric get family_quarter
 Trimestre à date par famille
 
@@ -337,12 +337,12 @@ Roulements   4670   1320   1970                  2700                   550     
   marge = sum(montant_ht - cout_ht), by famille
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days
-  data as of: 2026-08-11T18:00:00Z (oldest source)
-  computed 2026-12-10T22:38:12.014056Z
+  data as of: 2026-08-11T18:00:00Z (held by acme-desk-invoice-lines/default)
+  computed 2026-12-11T17:57:17.003260Z
   coverage 2026-08-11T18:00:00Z
 $ lm inbox
-ID  WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
-11  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
+ID   WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
+199  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
 ```
 
 - The file's time changed: the run reads it again and attests 11 August.
@@ -364,22 +364,22 @@ docker compose -f docker-compose.selfhost.yml exec hub \
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: 6a40cac7-cdf1-4b02-9dfe-c29392c71439
-$ lm run get 6a40cac7
+run scheduled: a4f01a9c-23b7-4f01-a7c4-bd185d509912
+$ lm run get a4f01a9c
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-6a40cac7  acme-desk-invoice-lines  default   Completed  24  24   0        0             2026-12-10 23:38  2026-12-10 23:38  2026-10-25 19:00
+a4f01a9c  acme-desk-invoice-lines  default   Completed  24  24   0        0             2026-12-11 18:57  2026-12-11 18:57  2026-10-25 19:00
 $ lm inbox
-ID  WHEN      PROCESS          MESSAGE                                                      ENTITY_KEY
-17  just now  quarter-decline  Roulements : trimestre à date -39.1 % — 700 € contre 1150 €  {"famille":"Roulements"}
-16  just now  quarter-decline  Filtration : trimestre à date -13.8 % — 690 € contre 800 €   {"famille":"Filtration"}
-11  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €   {"famille":"Roulements"}
+ID   WHEN      PROCESS          MESSAGE                                                      ENTITY_KEY
+205  just now  quarter-decline  Roulements : trimestre à date -39.1 % — 700 € contre 1150 €  {"famille":"Roulements"}
+204  just now  quarter-decline  Filtration : trimestre à date -13.8 % — 690 € contre 800 €   {"famille":"Filtration"}
+199  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €   {"famille":"Roulements"}
 ```
 
 The current window now starts on 1 October: a new quarter. With `roll: rearm`, every family starts
 again outside the rule, without a decision. This result is the quarter's first:
 
 - **Roulements** is 39.1 % behind the same 24 days of the third quarter. It decides again, for this
-  quarter. Decision 11, taken in August, stays open: a roll closes and acks nothing. The inbox is
+  quarter. Decision 199, taken in August, stays open: a roll closes and acks nothing. The inbox is
   human work.
 - **Filtration** has been behind since the process was applied, and never decided: that was its
   starting point. In the new quarter it is news: it decides.
@@ -388,10 +388,10 @@ again outside the rule, without a decision. This result is the quarter's first:
 The detail says when the period started:
 
 ```
-$ lm inbox get 17
-DECISION   17 · quarter-decline · 2026-12-10 23:38 · open
+$ lm inbox get 205
+DECISION   205 · quarter-decline · 2026-12-11 18:57 · open
 MESSAGE    Roulements : trimestre à date -39.1 % — 700 € contre 1150 €
-METRIC     Trimestre à date par famille · result 6 · as of 2026-10-25 19:00
+METRIC     Trimestre à date par famille · result 36 · as of 2026-10-25 19:00 (held by acme-desk-invoice-lines/default)
 SUBJECT    famille Roulements
 WHY        trimestre_croissance_ca < -10: -39.1 %  (formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z)
            trimestre_days >= 20: 24 days  (over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris): the complete days in the current window; current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z)
@@ -403,9 +403,9 @@ DISPUTED   0
 ```
 
 - `WHY` and `CITED`: each value with its definition, then its windows, its complete days and the
-  coverage they were cut at. Decision 11 cites `[2026-07-01, 2026-08-11)`; this one
+  coverage they were cut at. Decision 199 cites `[2026-07-01, 2026-08-11)`; this one
   `[2026-10-01, 2026-10-25)`. The two quarters never merge.
-- `SINCE`: the decision was taken at the new period's first result. Decision 16 reads the same.
+- `SINCE`: the decision was taken at the new period's first result. Decision 204 reads the same.
 
 In the app, a decision's sheet says when its period started:
 `nouvelle période : trimestre depuis le 2026-10-01`.
@@ -443,12 +443,12 @@ Roulements   5570   1580   0                     0                      0       
   marge = sum(montant_ht - cout_ht), by famille
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-10-01, 2026-10-05), previous [2026-07-01, 2026-07-05), 4 complete days
-  data as of: 2026-10-05T18:00:00Z (oldest source)
-  computed 2026-12-08T00:44:50.011091Z
+  data as of: 2026-10-05T18:00:00Z (held by acme-desk-invoice-lines/default)
+  computed 2026-12-11T17:59:07.057665Z
   coverage 2026-10-05T18:00:00Z
 $ lm inbox
-ID  WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
-7   just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
+ID   WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
+217  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
 ```
 
 - The quarter rolls here, on 5 October: every family starts again outside.
@@ -457,7 +457,7 @@ ID  WHEN      PROCESS          MESSAGE                                          
   A figure divided by 0 has no value.
 
 On 25 October, Roulements and Filtration decide as above. Their `SINCE` reads
-`not met at result 3`, the result of 5 October: the rule was false there.
+`not met at result 40`, the result of 5 October: the rule was false there.
 
 ### `rearm` or `continue`
 
@@ -498,7 +498,7 @@ a period back.
 then `entered_since`:
 
 ```
-$ lm inbox get 17 -o json | jq '.evidence.values[0] | del(.parts)'
+$ lm inbox get 205 -o json | jq '.evidence.values[0] | del(.parts)'
 {
   "unit": "%",
   "value": -39.1,
@@ -514,7 +514,7 @@ $ lm inbox get 17 -o json | jq '.evidence.values[0] | del(.parts)'
   },
   "definition": "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z"
 }
-$ lm inbox get 17 -o json | jq '.evidence.entered_since'
+$ lm inbox get 205 -o json | jq '.evidence.entered_since'
 {
   "period_started": [
     {

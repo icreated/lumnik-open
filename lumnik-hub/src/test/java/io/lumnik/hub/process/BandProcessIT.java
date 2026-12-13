@@ -30,6 +30,7 @@ import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -155,7 +156,11 @@ class BandProcessIT {
 
     /** The table Process stored as an apply stores it: a new revision, the watch kept. */
     private void manifest(String descent, String palier2Message) {
-        String yaml = process(descent, palier2Message).replace("'", "''");
+        manifest(process(descent, palier2Message));
+    }
+
+    private void manifest(String written) {
+        String yaml = written.replace("'", "''");
         exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES (1, "
            + "'bp-table', '" + yaml + "', 'bp', '" + TABLE + "', '" + TYPE + "') ON CONFLICT (tenant_id, name) DO UPDATE "
            + "SET yaml_text = EXCLUDED.yaml_text, revision = nextval('core.process_manifest_revision_seq')");
@@ -332,6 +337,26 @@ class BandProcessIT {
         assertThat(kept()).as("no band keeps nothing").isNull();
     }
 
+    /** #2401, the C1 shape: palier-2 decides from palier-1 only; a move from elsewhere is silent, but tracked. */
+    @Test
+    void aBandWithFromIsSilentFromNoBandThenDecidesFromTheBandItNames() {
+        manifest(process("silent", PALIER_2).replace("    - name: palier-2\n",
+            "    - name: palier-2\n      from: [palier-1]\n"));
+        insert(P2, "h1");
+        assertThat(decisions(TYPE)).as("no band → palier-2").isEmpty();
+        assertThat(kept()).as("the band is taken all the same").isEqualTo("INSIDE:palier-2");
+        update(P1, "h2");
+        assertThat(decisions(TYPE)).as("a silent descent").isEmpty();
+        update(P2, "h3");
+
+        List<JsonNode> decisions = decisions(TYPE);
+        assertThat(messages(decisions)).containsExactly("V-01 entre au palier 2 (2 %) — CA 130000 €, encaissé 95 %");
+        JsonNode band = decisions.get(0).path("band");
+        assertThat(band.path("name").asText()).isEqualTo("palier-2");
+        assertThat(band.path("from").asText()).isEqualTo("palier-1");
+        assertThat(band.path("move").asText()).isEqualTo("rise");
+    }
+
     @Test
     void anUnknownAboveAnInDecidesNothingThenTheValueDecides() {
         insert(NONE, "h1");   // known: in no band
@@ -407,7 +432,7 @@ class BandProcessIT {
 
         Jdbc.transaction(adminDs, "BandProcessIT.gone", (Jdbc.TxBody) c -> {
             ProcessConsumer.Rule rule = RowWatchStore.storedProcess(c, 1, bp).map(ProcessConsumer.Rule::of).orElseThrow();
-            RowEntryWriter.evaluate(c, json, 1, List.of(RowEntryWriter.Evaluation.onRow(rule, id, 4242, TABLE,
+            RowEntryWriter.evaluate(c, json, Instant::now, 1, List.of(RowEntryWriter.Evaluation.onRow(rule, id, 4242, TABLE,
                 "_row_hash")), RowEntryWriter.tableRows(TABLE, 1));
         });
         assertThat(kept()).as("forgotten").isNull();
@@ -524,6 +549,9 @@ class BandProcessIT {
         assertThat(messages(decisions)).containsExactly("V-01 au palier 2, avoirs 0");
         assertThat(cited(decisions.get(0))).as("encaisse is read by palier-1 only, which lost")
             .containsOnlyKeys(SALES).containsEntry(SALES, List.of("ca", "avoirs"));
+        // #2411: the row's own values, each joined value cited once, under its metric
+        assertThat(decisions.get(0).path("evidence").path("row").path("values").findValuesAsText("column"))
+            .contains("commercial").doesNotContain("ca", "avoirs");
     }
 
     @Test

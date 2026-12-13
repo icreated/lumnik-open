@@ -1,0 +1,145 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://lumnik.io/schemas/lux-v1.schema.json",
+  "title": "Lux v1",
+  "description": "GET /api/platform/lux: per vital, the business verdict and the trust verdict, never flattened. Codes, never sentences; times are UTC instants; no business value. A reader accepts fields and codes it does not know; removing or renaming one is lux 2.",
+  "type": "object",
+  "required": ["lux", "observedAt", "rules", "summary"],
+  "properties": {
+    "lux": { "const": "1" },
+    "observedAt": { "$ref": "#/definitions/instant" },
+    "rules": { "type": "array", "items": { "$ref": "#/definitions/rule" } },
+    "summary": { "$ref": "#/definitions/summary" }
+  },
+  "definitions": {
+    "instant": {
+      "description": "A UTC instant, RFC 3339.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "code": {
+      "description": "A stable reason code, dotted lower case. Not an enum: a reader accepts a code it does not know.",
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z-]+)+$"
+    },
+    "component": {
+      "description": "A stable component id: vital:, metric:, entity:, table:, endpoint:, connector:, then its name.",
+      "type": "string",
+      "pattern": "^[a-z]+:.+$"
+    },
+    "businessState": { "enum": ["healthy", "watch", "critical", "unknown"] },
+    "trustState": { "enum": ["attested", "unwatched", "unknown", "late", "failed"] },
+    "count": { "type": "integer", "minimum": 0 },
+    "rule": {
+      "type": "object",
+      "required": ["id", "metric", "business", "trust", "confirmed"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^vital:.+$" },
+        "metric": { "type": "string", "pattern": "^metric:.+$" },
+        "business": { "$ref": "#/definitions/business" },
+        "trust": { "$ref": "#/definitions/trust" },
+        "confirmed": {
+          "description": "Whether trust confirms the business answer: a known one, on attested data. Not a third verdict: the business word is business.state.",
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "description": "An unknown business verdict is never confirmed.",
+          "if": { "properties": { "business": { "properties": { "state": { "const": "unknown" } } } } },
+          "then": { "properties": { "confirmed": { "const": false } } }
+        },
+        {
+          "description": "Only attested trust confirms.",
+          "if": { "properties": { "confirmed": { "const": true } } },
+          "then": { "properties": { "trust": { "properties": { "state": { "const": "attested" } } } } }
+        }
+      ]
+    },
+    "business": {
+      "type": "object",
+      "required": ["state", "reason", "policy"],
+      "properties": {
+        "state": { "$ref": "#/definitions/businessState" },
+        "reason": { "$ref": "#/definitions/code" },
+        "policy": { "$ref": "#/definitions/policy" },
+        "evaluatedOn": { "$ref": "#/definitions/evaluatedOn" }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": ["name", "revision", "appliedAt"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "revision": { "type": "integer" },
+        "appliedAt": { "$ref": "#/definitions/instant" },
+        "owner": { "type": "string", "minLength": 1 }
+      }
+    },
+    "evaluatedOn": {
+      "type": "object",
+      "required": ["generation", "definitionVersion", "computedAt"],
+      "properties": {
+        "generation": { "type": "integer" },
+        "definitionVersion": { "type": "integer" },
+        "computedAt": { "$ref": "#/definitions/instant" }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "required": ["state", "attestedUntil", "reasons", "omitted"],
+      "properties": {
+        "state": { "$ref": "#/definitions/trustState" },
+        "attestedUntil": { "anyOf": [{ "$ref": "#/definitions/instant" }, { "type": "null" }] },
+        "reasons": { "type": "array", "maxItems": 10, "items": { "$ref": "#/definitions/reason" } },
+        "omitted": { "$ref": "#/definitions/count" }
+      }
+    },
+    "reason": {
+      "type": "object",
+      "required": ["code", "path"],
+      "properties": {
+        "code": { "$ref": "#/definitions/code" },
+        "component": { "$ref": "#/definitions/component" },
+        "since": { "$ref": "#/definitions/instant" },
+        "zone": { "type": "string", "minLength": 1 },
+        "judgedAt": { "$ref": "#/definitions/instant" },
+        "path": {
+          "description": "From the rule down: it starts at the vital.",
+          "type": "array",
+          "minItems": 1,
+          "items": [{ "allOf": [{ "$ref": "#/definitions/component" }, { "pattern": "^vital:" }] }],
+          "additionalItems": { "$ref": "#/definitions/component" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["business", "trust"],
+      "properties": {
+        "business": {
+          "type": "object",
+          "required": ["healthy", "watch", "critical", "unknown"],
+          "properties": {
+            "healthy": { "$ref": "#/definitions/count" },
+            "watch": { "$ref": "#/definitions/count" },
+            "critical": { "$ref": "#/definitions/count" },
+            "unknown": { "$ref": "#/definitions/count" }
+          }
+        },
+        "trust": {
+          "type": "object",
+          "required": ["attested", "unwatched", "unknown", "late", "failed"],
+          "properties": {
+            "attested": { "$ref": "#/definitions/count" },
+            "unwatched": { "$ref": "#/definitions/count" },
+            "unknown": { "$ref": "#/definitions/count" },
+            "late": { "$ref": "#/definitions/count" },
+            "failed": { "$ref": "#/definitions/count" }
+          }
+        }
+      }
+    }
+  }
+}

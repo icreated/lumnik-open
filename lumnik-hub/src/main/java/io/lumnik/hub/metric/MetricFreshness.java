@@ -3,12 +3,21 @@ package io.lumnik.hub.metric;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.metric.MetricCoverage.Coverage;
 import io.lumnik.hub.metric.MetricMutations.Digest;
+import io.lumnik.hub.metric.MetricWatermark.Joined;
+import io.lumnik.hub.metric.MetricWatermark.Reads;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
 
 import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.SortedMap;
 
 /**
  * Whether a tenant's materialised metric owes a build (#2168): the one decision of the run hook, the sweep and the
@@ -42,9 +51,43 @@ public final class MetricFreshness {
      */
     public static Optional<Live> live(Connection c, long tenant, String entity) {
         return MetricWatermark.reads(c, tenant, entity).map(r -> {
-            Watermark watermark = MetricWatermark.read(c, tenant, r.tables(), r.joined());
-            return new Live(watermark, MetricMutations.read(c, tenant, r.tables(), watermark.joined()), entity);
+            SortedMap<String, Joined> joined = joined(c, tenant, r);
+            Watermark watermark = MetricWatermark.read(c, tenant, r.tables(), joined);
+            return new Live(watermark, digest(r, joined, MetricMutations.counts(c, tenant, r.tables())), entity);
         });
+    }
+
+    /**
+     * #2336: {@link Live#mutations} of each of {@code entities}, by entity, in {@code c}'s snapshot, built where
+     * {@link #live} builds it ({@link #digest}) — the same tables ({@link MetricWatermark#reads}), the same joined
+     * results ({@link #joined}), the same counts ({@link MetricMutations}) — for a reader that compares a result's
+     * digest and dates nothing: no watermark. The counts of every table beneath them all in one statement. Empty for an
+     * entity the tenant does not read.
+     */
+    public static Map<String, Optional<Digest>> digests(Connection c, long tenant, Collection<String> entities) {
+        Map<String, Optional<Reads>> reads = new LinkedHashMap<>();
+        for (String entity : entities) reads.computeIfAbsent(entity, e -> MetricWatermark.reads(c, tenant, e));
+        Set<String> tables = new LinkedHashSet<>();
+        reads.values().forEach(r -> r.ifPresent(read -> tables.addAll(read.tables())));
+        Map<String, Long> counts = tables.isEmpty() ? Map.of() : MetricMutations.counts(c, tenant, tables);
+        Map<String, Optional<Digest>> digests = new HashMap<>();
+        reads.forEach((entity, r) -> digests.put(entity, r.map(read -> digest(read, joined(c, tenant, read), counts))));
+        return digests;
+    }
+
+    /** The results of the metrics {@code r} joins (#2349), read once: {@link #live}'s watermark names them too. */
+    private static SortedMap<String, Joined> joined(Connection c, long tenant, Reads r) {
+        return MetricWatermark.joined(c, tenant, r.joined());
+    }
+
+    /**
+     * The live digest of what {@code r} reads, the one place it is built: for {@link #live}, which the materialiser
+     * compares, and for {@link #digests}, which Lux compares. Each of its tables' count, from {@code counts} (read over
+     * them, or over more: {@link MetricMutations#counts}), and {@code joined}, its joined metrics' results
+     * ({@link #joined}).
+     */
+    private static Digest digest(Reads r, SortedMap<String, Joined> joined, Map<String, Long> counts) {
+        return MetricMutations.digest(counts, r.tables(), joined);
     }
 
     /**
@@ -54,8 +97,9 @@ public final class MetricFreshness {
      * now has other participants, or has reached the instant it completes a new period, owed; one whose watermark is
      * not {@code live}'s, advanced; otherwise nothing. The
      * digests are compared as {@code jsonb}, never as Java trees, and a generation from before the ledger, its
-     * mutations {@code NULL}, is owed. The advance moves the generation's {@code watermark} and {@code as_of} only, in
-     * one statement guarded on it still being current with the mutations read, and on its date never moving back:
+     * mutations {@code NULL}, is owed. The advance moves the generation's {@code watermark} and {@code as_of} (with the
+     * source holding it, #2400) only, in one statement guarded on it still being current with the mutations read, and
+     * on its date never moving back:
      * when a newer generation won meanwhile, or {@code live} is older than what the generation already says (read
      * before another advance, or its newest writer is no longer live), it matches no row and the answer is nothing.
      */
@@ -87,15 +131,16 @@ public final class MetricFreshness {
         }
         if (current.get().sameWatermark()) return Verdict.NOTHING;
         int advanced = Jdbc.update(c, "MetricFreshness.advance", "UPDATE core.metric_generation SET watermark = ?::jsonb, "
-            + "as_of = ? WHERE id = ? AND tenant_id = ? AND current AND mutations = ?::jsonb "
+            + "as_of = ?, as_of_held_by = ?::jsonb WHERE id = ? AND tenant_id = ? AND current AND mutations = ?::jsonb "
             + "AND (as_of IS NULL OR as_of <= ?)", ps -> {
                 Timestamp asOf = live.watermark().asOf() == null ? null : Timestamp.from(live.watermark().asOf());
                 ps.setString(1, live.watermark().json());
                 ps.setTimestamp(2, asOf);
-                ps.setLong(3, current.get().id());
-                ps.setLong(4, tenant);   // the admin pool bypasses RLS: the statement names its tenant
-                ps.setString(5, live.mutations().json());
-                ps.setTimestamp(6, asOf); // never back: a NULL one moves only a generation with no date either
+                ps.setString(3, HeldByNames.stored(live.watermark().heldBy()));   // #2400: moves with the date
+                ps.setLong(4, current.get().id());
+                ps.setLong(5, tenant);   // the admin pool bypasses RLS: the statement names its tenant
+                ps.setString(6, live.mutations().json());
+                ps.setTimestamp(7, asOf); // never back: a NULL one moves only a generation with no date either
             });
         return advanced == 1 ? Verdict.ADVANCED : Verdict.NOTHING;
     }

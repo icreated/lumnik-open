@@ -31,7 +31,7 @@ func DecisionDetail(d client.InboxDetail) string {
 	bandLines(d.Band, line)
 	var evidence map[string]json.RawMessage // nil when the evidence is absent or not an object: every section skipped
 	_ = json.Unmarshal(d.Evidence, &evidence)
-	if m, ok := metricLine(evidence["metric"]); ok {
+	if m, ok := metricLine(evidence["metric"], d.DataAsOfHeldBy); ok {
 		line("METRIC", m)
 	}
 	if s, ok := subjectLine(evidence["subject"], evidence["metric"]); ok {
@@ -39,6 +39,7 @@ func DecisionDetail(d client.InboxDetail) string {
 	} else if d.EntityKey != "" {
 		line("KEY", Cell(d.EntityKey))
 	}
+	rowLines(evidence["row"], d.DataAsOfHeldBy, line)
 	var ends []string
 	if d.Reading != nil {
 		margin, hasMargin := marginOf(evidence["margin"])
@@ -78,6 +79,7 @@ func DecisionDetail(d client.InboxDetail) string {
 	if n, ok := numberText(evidence["disputed"]); ok {
 		line("DISPUTED", n)
 	}
+	memberLines(evidence["members"], line)
 	joinedLines(evidence["metrics"], line)
 	composedLines(evidence["formulas"], line)
 	freshnessLines(evidence, line)
@@ -191,6 +193,57 @@ func lineValues(raw json.RawMessage) []string {
 	return shown
 }
 
+// rowLines says what a decision on a row read (#2411, evidence.row): each value with its unit and the instant it was
+// measured, as its Entity's column declares them; then the date of its data and, as the door named it, the source
+// holding it (#2400). No date line when a source attests nothing; nothing at all for a row of an unexpected shape.
+func rowLines(raw json.RawMessage, held *client.HeldBy, line func(label, value string)) {
+	var row struct {
+		Values []struct {
+			valueRead
+			ObservedAt *string `json:"observed_at"`
+		} `json:"values"`
+		AsOf *string `json:"as_of"`
+	}
+	if json.Unmarshal(raw, &row) != nil {
+		return
+	}
+	label := "READ"
+	for _, v := range row.Values {
+		if v.Column == "" {
+			continue
+		}
+		text := v.text()
+		if at, ok := instant(v.ObservedAt); ok {
+			text += " · observed " + at
+		}
+		line(label, text)
+		label = ""
+	}
+	if at, ok := instant(row.AsOf); ok {
+		line("DATA AS OF", heldBySuffix(at, held))
+	}
+}
+
+// instant is an RFC 3339 instant as HumanTimeStr shows it; false for none, or for a value that is not one — an
+// observed_at may name a text column, and HumanTimeStr would print such a value raw, a line break included.
+func instant(iso *string) (string, bool) {
+	if iso == nil {
+		return "", false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, *iso); err != nil {
+		return "", false
+	}
+	return HumanTimeStr(*iso), true
+}
+
+// heldBySuffix follows a date with the source holding it, as the door named it (#2400); none named, the date alone.
+func heldBySuffix(date string, held *client.HeldBy) string {
+	if h := HeldByText(held); h != "" {
+		return date + " (held by " + h + ")"
+	}
+	return date
+}
+
 // joinedLines says what a decision on a row of an Entity joining a metric read of it (#2288): per metric, the result it
 // was read from, then each value with its unit and its definition; a row that read no result says so. Nothing when the
 // evidence has no joined metric.
@@ -200,7 +253,7 @@ func joinedLines(raw json.RawMessage, line func(label, value string)) {
 		return
 	}
 	for _, m := range metrics {
-		head, ok := metricLine(m)
+		head, ok := metricLine(m, nil)
 		if !ok {
 			var named struct {
 				Name  string  `json:"name"`
@@ -242,6 +295,47 @@ func (v valueRead) text() string {
 		text += "  (" + Cell(*v.Definition) + ")"
 	}
 	return text
+}
+
+// memberLines says the members of the group a decision named (#2426): how many of those read held its lines, then each
+// listed one, its fields as values on one line. Nothing when the evidence names no members, or holds something else.
+func memberLines(raw json.RawMessage, line func(label, value string)) {
+	var members struct {
+		Entity  string        `json:"entity"`
+		Read    int           `json:"read"`
+		Capped  bool          `json:"capped"`
+		Matched int           `json:"matched"`
+		Unknown int           `json:"unknown"`
+		Unread  string        `json:"unread"`
+		Listed  [][]valueRead `json:"listed"`
+	}
+	if json.Unmarshal(raw, &members) != nil || members.Entity == "" {
+		return
+	}
+	if members.Unread != "" {
+		line("MEMBERS", Cell(members.Entity)+": not read — "+Cell(members.Unread))
+		return
+	}
+	head := fmt.Sprintf("%s: %d of the %d read", Cell(members.Entity), members.Matched, members.Read)
+	if members.Capped {
+		head = fmt.Sprintf("%s: %d of the first %d read", Cell(members.Entity), members.Matched, members.Read)
+	}
+	if members.Unknown > 0 {
+		head += fmt.Sprintf(", %d unknown", members.Unknown)
+	}
+	if len(members.Listed) < members.Matched {
+		head += fmt.Sprintf(", the first %d listed", len(members.Listed))
+	}
+	line("MEMBERS", head)
+	for _, member := range members.Listed {
+		var values []string
+		for _, v := range member {
+			if v.Column != "" {
+				values = append(values, v.text())
+			}
+		}
+		line("", strings.Join(values, " · "))
+	}
 }
 
 // composedLines says the figures a decision read composed on its Entity (#2300): each value with its unit, then the
@@ -437,7 +531,9 @@ func zoned(zone string) func(string) (string, bool) {
 	}
 }
 
-func metricLine(raw json.RawMessage) (string, bool) {
+// metricLine is a cited result's head; held, the source holding its date as the door named it (#2400), follows the
+// date, nil for none.
+func metricLine(raw json.RawMessage, held *client.HeldBy) (string, bool) {
 	var m struct {
 		Name       string          `json:"name"`
 		Title      *string         `json:"title"`
@@ -457,6 +553,9 @@ func metricLine(raw json.RawMessage) (string, bool) {
 		asOf = *m.AsOf
 	}
 	text := ResultRead(name, string(m.Generation), asOf)
+	if asOf != "" {
+		text = heldBySuffix(text, held)
+	}
 	// #2330: the coverage a cited duration counts its open lines to; a value that is no string is left out, never
 	// the whole head
 	var coverage string

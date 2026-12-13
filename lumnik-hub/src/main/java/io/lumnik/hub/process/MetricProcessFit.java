@@ -216,6 +216,10 @@ public class MetricProcessFit {
         Optional<Column> column = column(v, f.column());
         if (column.isEmpty()) return Optional.of(at + ": " + f.column() + " is not a column of " + name);
         Kind kind = column.get().kind();
+        if (f.clock() != null)
+            return Optional.of(at + ": " + f.column() + " " + f.op() + " " + f.clock().text() + " reads the clock: a "
+                + "Process on a metric decides when a result is published, not as time passes — watch the rows of an "
+                + "Entity instead");
         if (f.operandColumn() != null) {
             Optional<Column> operand = column(v, f.operandColumn());
             if (operand.isEmpty()) return Optional.of(at + ": " + f.operandColumn() + " is not a column of " + name);

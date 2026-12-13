@@ -85,7 +85,9 @@ The screens below are the desk app on a phone, against the demo desk.
 - **Tap a row:** its record opens, ending with its conflicts and ambiguities — here, the city of P-1008: *Lyon*
   in the ERP, *Villeurbanne* in the CRM.
 - The data age is the time since what the oldest source of the rows shown attests: a file's time, or
-  when a database was last asked ([the rule](metrics.md#what-data-as-of-tells-you)).
+  when a database was last asked ([the rule](metrics.md#what-data-as-of-tells-you)). An integrator
+  who holds the source's scopes also sees its name after the age:
+  `(source la plus ancienne : acme-desk-crm/default)` ([which source](metrics.md#which-source-holds-the-date)).
 - **A view declared with a map** gets a **Liste · Carte** switch: one dot per row, tap a dot to open
   its record. See [On a map](views.md#on-a-map).
 
@@ -102,6 +104,9 @@ The screens below are the desk app on a phone, against the demo desk.
   the user holds ([who sees which decision](inbox.md#who-sees-which-decision)).
 - **Tap a decision:** its detail opens. A decision of a process on a metric says why, from which
   result, since when, and what would end it ([The detail of one decision](processes.md#the-detail-of-one-decision)).
+  A decision on a row says each value it read, with its unit and when it was measured (« Valeurs
+  lues »), then how recent its data was (« Données »):
+  [What a decision on a row cites](processes.md#what-a-decision-on-a-row-cites).
   **✓ Traiter** is there too.
 - **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
   detail and marked as the model's. Shown when the hub has a model and says the decision is explainable: a

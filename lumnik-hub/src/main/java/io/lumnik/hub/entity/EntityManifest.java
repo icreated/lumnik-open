@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 import io.lumnik.common.text.Text;
@@ -10,12 +11,15 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A v1 canonical entity fused from one or more sources.
@@ -29,12 +33,16 @@ import java.util.Set;
  *                   falls on the day it has there. Null: UTC, as every entity applied before it.
  * @param points     the #1974 points: two canonical columns read as one WGS84 point, which the chat may measure.
  * @param formulas   the #2300 formulas: columns computed from the others of the row, in declared order.
+ * @param durations  the #2399 durations: whole days between two dates of the row, columns in declared order.
+ * @param spans      the #2439 spans: the time a stream of readings spent in a condition within the row's interval.
  */
 public record EntityManifest(String kind, String name, String label,
     List<String> match, List<Source> sources, List<String> scopes,
     String description, Map<String, ColumnMeta> columns, Resolution resolution,
     List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins,
-    @JsonDeserialize(as = LinkedHashMap.class) Map<String, Formula> formulas) {
+    @JsonDeserialize(as = LinkedHashMap.class) Map<String, Formula> formulas,
+    @JsonDeserialize(as = LinkedHashMap.class) Map<String, Duration> durations,
+    @JsonDeserialize(as = LinkedHashMap.class) Map<String, Span> spans) {
 
   /**
    * Null-safe collections (a manifest with no scopes is simply not discoverable; no columns = no extra grounding).
@@ -43,11 +51,57 @@ public record EntityManifest(String kind, String name, String label,
    */
   public EntityManifest {
     scopes = scopes == null ? List.of() : scopes;
-    columns = columns == null ? Map.of() : columns;
+    columns = withPrevious(columns == null ? Map.of() : columns, sources, match);
     joins = joins == null ? List.of() : joins;
     points = points == null ? List.of() : points;
     metricJoins = metricJoins == null ? List.of() : metricJoins;
     formulas = formulas == null ? new LinkedHashMap<>() : formulas;
+    durations = durations == null ? new LinkedHashMap<>() : durations;
+    spans = spans == null ? new LinkedHashMap<>() : spans;
+  }
+
+  /**
+   * #2436: {@code columns} and, for each reading a window before the latest that declares nothing of its own, what its
+   * column declares of a reading — its unit, and when it was measured: the same source's reading before. A unit or an
+   * instant read from another source's column is not the reading before's: none.
+   */
+  private static Map<String, ColumnMeta> withPrevious(Map<String, ColumnMeta> columns, List<Source> sources,
+                                                      List<String> match) {
+    if (sources == null) return columns;
+    Map<String, ColumnMeta> all = new LinkedHashMap<>(columns);
+    for (Source s : sources) {
+      if (s == null) continue;
+      Map<String, String> before = s.previousColumns(match);
+      before.forEach((column, previous) -> {
+        ColumnMeta meta = columns.get(column);
+        if (meta == null || columns.containsKey(previous)) return;
+        String unit = meta.unitColumn() == null ? meta.unit()
+            : before.containsKey(meta.unitColumn()) ? "{" + before.get(meta.unitColumn()) + "}" : null;
+        String observedAt = meta.observedAt() == null ? null : before.get(meta.observedAt());
+        if (unit != null || observedAt != null)
+          all.put(previous, new ColumnMeta(null, null, null, null, null, null, unit, observedAt, null));
+      });
+    }
+    return all.size() == columns.size() ? columns : all;
+  }
+
+  /** The pre-#2439 shape: no spans. */
+  public EntityManifest(String kind, String name, String label,
+      List<String> match, List<Source> sources, List<String> scopes,
+      String description, Map<String, ColumnMeta> columns, Resolution resolution,
+      List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins, Map<String, Formula> formulas,
+      Map<String, Duration> durations) {
+    this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, zone, points, metricJoins,
+        formulas, durations, null);
+  }
+
+  /** The pre-#2399 shape: no durations. */
+  public EntityManifest(String kind, String name, String label,
+      List<String> match, List<Source> sources, List<String> scopes,
+      String description, Map<String, ColumnMeta> columns, Resolution resolution,
+      List<Join> joins, String zone, List<Point> points, List<MetricJoin> metricJoins, Map<String, Formula> formulas) {
+    this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, zone, points, metricJoins,
+        formulas, null);
   }
 
   /** The pre-#2300 shape: no formulas. */
@@ -90,6 +144,57 @@ public record EntityManifest(String kind, String name, String label,
     }
   }
 
+  /**
+   * A duration (#2399): the whole calendar days from {@code from}'s day to {@code to}'s, two dates the row holds, in the
+   * Entity's zone — a metric's closed duration ({@code open: empty}), the same SQL. Empty when either date is.
+   */
+  public record Duration(String from, String to) {}
+
+  /**
+   * A span (#2439): how long a stream of readings in another table spent in a condition while the row's interval ran.
+   * The readings of the row are those whose {@code on} column equals the row's; each holds from its {@code at} until the
+   * next one, at most {@code at_most}; the interval runs from the row's {@code from} to its {@code to}, or, without one,
+   * to the end of the last reading. The view shows the minutes a reading in {@code when} held, the first and the last
+   * such reading, and the minutes no reading covers — a gap never counts as in the condition.
+   *
+   * @param readings the readings' table, a table a connector writes, without its schema
+   * @param on       one entry: the row's column, the readings' column it equals
+   * @param at       the readings' column holding when each was taken
+   * @param atMost   how long a reading holds at most: {@code 15m}, {@code 2h}, {@code 1d}
+   * @param from     the row's column where its interval starts
+   * @param to       the row's column where it ends; null: to the end of the last reading
+   * @param when     one condition on a reading: its column, an operator, a number or {@code {column}} of the row
+   */
+  public record Span(String readings, @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> on, String at,
+                     @JsonProperty("at_most") String atMost, String from, String to, String when) {
+
+    /** The columns a span adds, by what each holds. */
+    public static final List<String> SUFFIXES = List.of("_minutes", "_from", "_to", "_gap_minutes");
+
+    /** The row's column the readings are matched by. */
+    public String rowColumn() {
+      return on.keySet().iterator().next();
+    }
+
+    /** The readings' column that equals it. */
+    public String readingColumn() {
+      return on.values().iterator().next();
+    }
+
+    private static final Pattern WHEN =
+        Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)(>=|<=|>|<|=)(?:(-?[0-9]{1,15}(?:\\.[0-9]{1,15})?)|\\{([A-Za-z_][A-Za-z0-9_]*)})$");
+
+    /** {@code when} read: null when it is out of its grammar. */
+    public When condition() {
+      Matcher m = when == null ? null : WHEN.matcher(when);
+      if (m == null || !m.matches()) return null;
+      return new When(m.group(1), m.group(2), m.group(3), m.group(4));
+    }
+
+    /** A condition on a reading: its column, an operator, then a written number or the row's column. */
+    public record When(String column, String op, String number, String rowColumn) {}
+  }
+
   /** A point (#1974): its name, then the canonical columns of its latitude and its longitude, in that order. */
   public record Point(String name, String lat, String lon) {}
 
@@ -123,9 +228,40 @@ public record EntityManifest(String kind, String name, String label,
     this(kind, name, null, match, sources, List.of(), null, Map.of(), null, List.of());
   }
 
-  /** One source: a connector dynamic table + its sourceColumn -&gt; canonicalColumn map (ordered). */
+  /**
+   * One source: a connector dynamic table + its sourceColumn -&gt; canonicalColumn map (ordered). {@code latest_by}
+   * (#2410), a physical column the source maps: per match key, only the row with its greatest value takes part — the
+   * latest observation by event time, whatever order the rows landed in. Null: every row. {@code previous} (#2436), a
+   * duration ({@code 10m}, {@code {window_minutes}m}): beside its latest row, the source keeps the one taken that long
+   * before it or earlier, each column it maps as {@code <column>_before}. Null: none.
+   */
   public record Source(String table,
-      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map) {
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map,
+      @JsonProperty("latest_by") String latestBy,
+      String previous) {
+
+    /** The suffix of a column's reading a window before its latest (#2436). */
+    public static final String BEFORE = "_before";
+
+    /** A source whose every row takes part in the fusion. */
+    public Source(String table, Map<String, String> map) {
+      this(table, map, null, null);
+    }
+
+    /** A source keeping its latest row by {@code latestBy} (#2410), and no reading before it. */
+    public Source(String table, Map<String, String> map, String latestBy) {
+      this(table, map, latestBy, null);
+    }
+
+    /** {@code canonical} and its reading a window before the latest (#2436), each column this source maps but the match. */
+    public Map<String, String> previousColumns(List<String> match) {
+      Map<String, String> before = new LinkedHashMap<>();
+      if (previous == null || map == null) return before;
+      for (String canonical : map.values())
+        if (match == null || !match.contains(canonical)) before.put(canonical, canonical + BEFORE);
+      return before;
+    }
+
     /** The table as an event or a card names it: schema-qualified ({@code connector.t_orders}). */
     public String fqn() {
       return EntityViewCompiler.SCHEMA + "." + table;
@@ -193,12 +329,26 @@ public record EntityManifest(String kind, String name, String label,
    * fields; the other sources keep the declared order, and the {@code _conflicts} ledger keeps the same
    * entries, the preferred source's first. {@code conflicts: false} (#1449) says the column's sources progress rather
    * than disagree — a stage each flow stamps — so its value follows the same order and it is never compared: no
-   * {@code _conflicts} entry, no disputed row. Null means compared.
+   * {@code _conflicts} entry, no disputed row. Null means compared. {@code unit} and {@code observed_at} (#2411) say
+   * what a decision citing the value carries beside it: its unit — a text, or {@code {column}} read from the row — and
+   * the column holding the instant it was measured. {@code valid_for} (#2419) says how long after that instant the value
+   * stays attested ({@code 12h}, {@code {column}h}): past it, a Process line reads it as unknown. Null: none.
    */
   public record ColumnMeta(String label, String description, String example, List<String> values, String prefer,
-                           Boolean conflicts) {
+                           Boolean conflicts, String unit, @JsonProperty("observed_at") String observedAt,
+                           @JsonProperty("valid_for") String validFor) {
     public ColumnMeta {
       values = values == null ? List.of() : values;
+    }
+
+    /** #2411: a unit read from the row, written as one column in braces. */
+    private static final Pattern UNIT_COLUMN = Pattern.compile("\\{([^{}\\s]+)}");
+
+    /** The column {@code unit} is read from, when it is written {@code {column}}; null for a text, or no unit. */
+    public String unitColumn() {
+      if (unit == null) return null;
+      Matcher read = UNIT_COLUMN.matcher(unit);
+      return read.matches() ? read.group(1) : null;
     }
   }
 
@@ -278,6 +428,15 @@ public record EntityManifest(String kind, String name, String label,
     return new ArrayList<>(cols);
   }
 
+  /** What the sources keeping a previous reading add (#2436), in source then {@code map} order. */
+  public List<String> previousColumns() {
+    LinkedHashSet<String> cols = new LinkedHashSet<>();
+    if (sources != null)
+      for (Source s : sources)
+        if (s != null) cols.addAll(s.previousColumns(match).values());
+    return new ArrayList<>(cols);
+  }
+
   /** What the metric joins add, in their order then {@code map} order (#2288). */
   public List<String> metricColumns() {
     LinkedHashSet<String> cols = new LinkedHashSet<>();
@@ -290,10 +449,48 @@ public record EntityManifest(String kind, String name, String label,
     return List.copyOf(formulas.keySet());
   }
 
-  /** What the view computes beside the row's own columns: the metrics' values (#2288), then the formulas (#2300). */
+  /** What the spans add, in declared order, each its four columns (#2439). */
+  public List<String> spanColumns() {
+    List<String> cols = new ArrayList<>();
+    for (String name : spans.keySet()) for (String suffix : Span.SUFFIXES) cols.add(name + suffix);
+    return cols;
+  }
+
+  /**
+   * #2439: each span as the lookup it is for whoever follows a table's changes to the rows they reach — its readings'
+   * table, joined from the row's {@code on} column to the readings' — with no column of its own: the view never joins it.
+   */
+  public List<Join> spanJoins() {
+    List<Join> joined = new ArrayList<>();
+    for (Span s : spans.values()) joined.add(new Join(s.readings(), s.rowColumn(), s.readingColumn(), Map.of()));
+    return joined;
+  }
+
+  /**
+   * Every table whose change reaches a row: the lookups of {@code joins}, then the spans' readings ({@link #spanJoins}).
+   * What follows a table's changes to the rows (the fan-out, its indexes, a Process's apply) and what a row's data is
+   * as of read it; the view joins the first only.
+   */
+  public List<Join> watchedJoins() {
+    List<Join> watched = new ArrayList<>(joins);
+    watched.addAll(spanJoins());
+    return watched;
+  }
+
+  /** What the durations add, in declared order (#2399). */
+  public List<String> durationColumns() {
+    return List.copyOf(durations.keySet());
+  }
+
+  /**
+   * What the view computes beside the row's own columns: the metrics' values (#2288), then the formulas (#2300), then
+   * the durations (#2399), then the spans (#2439).
+   */
   public List<String> computedColumns() {
     LinkedHashSet<String> cols = new LinkedHashSet<>(metricColumns());
     cols.addAll(formulaColumns());
+    cols.addAll(durationColumns());
+    cols.addAll(spanColumns());
     return new ArrayList<>(cols);
   }
 
@@ -329,7 +526,8 @@ public record EntityManifest(String kind, String name, String label,
   }
 
   /**
-   * What the compiled view shows: {@link #canonicalColumns()}, then the metrics' values (#2288), then the formulas (#2300). Asked by the readers
+   * What the compiled view shows: {@link #canonicalColumns()}, then the metrics' values (#2288), then the formulas (#2300),
+   * then the durations (#2399). Asked by the readers
    * that show a value as it stands (the Entity's read), and by those that write one and say which result they read (an
    * Export's run records it); a reader that indexes, cites or computes from a value asks {@link #canonicalColumns()}.
    */
@@ -340,13 +538,33 @@ public record EntityManifest(String kind, String name, String label,
   }
 
   /**
-   * What a row holds: fused, then joined from tables. Every consumer (read, filters, schema card, grounding, export,
-   * search definition) asks this, so a joined column reaches them without a list of places to remember; only the
-   * compiler needs {@link #fusedColumns()}. A metric's values are not in it (#2288): {@link #viewColumns()}.
+   * Every column the compiled view returns, by name: {@link #viewColumns()}, the hidden ones each metric join adds
+   * beside its values ({@link MetricJoin#metadataColumns}, {@link MetricJoin#windowsColumn}), and the hub's own
+   * as this view's shape returns them ({@link EntityViewCompiler#keyColumns}, then the {@code _conflicts} ledger; the
+   * other reserved names stay inside its fusion). What a Process or a Workflow on the view may read (#2412); built once
+   * per judgement, asked per column.
+   */
+  public Set<String> viewColumnSet() {
+    Set<String> held = new HashSet<>(viewColumns());
+    for (MetricJoin j : metricJoins) {
+      held.addAll(MetricJoin.metadataColumns(j.metric()));
+      held.add(MetricJoin.windowsColumn(j.metric()));
+    }
+    held.addAll(EntityViewCompiler.keyColumns(this));
+    held.add(EntityViewCompiler.CONFLICTS);
+    return Collections.unmodifiableSet(held);
+  }
+
+  /**
+   * What a row holds: fused, then joined from tables, then the readings a window before the latest (#2436). Every
+   * consumer (read, filters, schema card, grounding, export, search definition) asks this, so a joined column reaches
+   * them without a list of places to remember; only the compiler needs {@link #fusedColumns()}. A metric's values are
+   * not in it (#2288): {@link #viewColumns()}.
    */
   public List<String> canonicalColumns() {
     LinkedHashSet<String> cols = new LinkedHashSet<>(fusedColumns());
     cols.addAll(joinedColumns());
+    cols.addAll(previousColumns());
     return new ArrayList<>(cols);
   }
 }

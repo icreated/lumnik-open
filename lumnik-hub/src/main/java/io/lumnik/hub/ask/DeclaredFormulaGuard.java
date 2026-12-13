@@ -70,10 +70,17 @@ final class DeclaredFormulaGuard {
 
     private DeclaredFormulaGuard() {}
 
-    /** The refusal: the formula's column, to read in place of the figure rebuilt from its operands. */
-    record Refusal(String column) {
+    /**
+     * The refusal: the formula's column, to read in place of the figure rebuilt from its operands; or a duration's
+     * ({@code duration}, #2399), to read in place of the days counted again from its two dates.
+     */
+    record Refusal(String column, boolean duration) {
+        Refusal(String column) {
+            this(column, false);
+        }
+
         String message(String lang) {
-            return AskSentences.declaredFormula(lang, column);
+            return duration ? AskSentences.declaredDuration(lang, column) : AskSentences.declaredFormula(lang, column);
         }
     }
 
@@ -92,8 +99,9 @@ final class DeclaredFormulaGuard {
 
     private static Optional<Refusal> find(List<Token> t, SchemaCard card) {
         if (t == null || card == null || t.isEmpty()) return Optional.empty();
-        // the fast path: most cards declare no formula
-        if (card.tables().stream().allMatch(table -> table.composed().isEmpty())) return Optional.empty();
+        // the fast path: most cards declare no formula and no duration
+        if (card.tables().stream().allMatch(table -> table.composed().isEmpty() && table.durations().isEmpty()))
+            return Optional.empty();
         Set<String> read = LeakGuard.declaredReads(t, card);
         Set<String> aliases = computedAliases(t);
         int[] groups = groups(t);
@@ -108,6 +116,13 @@ final class DeclaredFormulaGuard {
             for (SchemaCard.Composed composed : table.composed()) {
                 MetricExpr formula = declared(composed.formula());
                 if (formula != null && figures.has(formula)) return Optional.of(new Refusal(composed.column()));
+            }
+            // #2399: a duration is the figure to - from of its two dates; either order counts its days again
+            for (SchemaCard.Duration d : table.durations()) {
+                MetricExpr forward = declared(d.to() + " - " + d.from());
+                MetricExpr backward = declared(d.from() + " - " + d.to());
+                if (forward != null && (figures.has(forward) || figures.has(backward)))
+                    return Optional.of(new Refusal(d.column(), true));
             }
         }
         return Optional.empty();
@@ -419,7 +434,7 @@ final class DeclaredFormulaGuard {
                 case STRING -> {
                     i++;
                     height = 1;
-                    return new Literal(BigDecimal.ZERO);
+                    return UNREAD;
                 }
                 case PUNCT -> {
                     if (!"(".equals(k.text())) throw new Unreadable();
@@ -442,7 +457,7 @@ final class DeclaredFormulaGuard {
             if (isKeyword(k, "null")) {
                 i++;
                 height = 1;
-                return new Literal(BigDecimal.ZERO);
+                return UNREAD;
             }
             if (isSyntaxWord(k)) throw new Unreadable();
             if (i + 1 < t.size() && isPunct(t.get(i + 1), "(")) return call(k, word);
@@ -507,17 +522,23 @@ final class DeclaredFormulaGuard {
 
     /**
      * What does not change the figure, set aside: {@code ROUND}/{@code TRUNC}, {@code NULLIF}/{@code COALESCE} against a
-     * constant, a factor of 1 (and a divisor of 1) anywhere.
+     * constant, a factor of 1 (and a divisor of 1) anywhere, a term of 0 added or taken away anywhere (#2399).
      */
     private static MetricExpr normalised(MetricExpr e) {
         return switch (e) {
-            case Neg n -> new Neg(normalised(n.e()));
+            case Neg n -> {
+                MetricExpr inner = normalised(n.e());
+                if (zero(inner)) yield inner;
+                yield inner instanceof Neg twice ? twice.e() : new Neg(inner);
+            }
             case Call c -> normalisedCall(c);
             case Binary b -> {
                 MetricExpr l = normalised(b.l());
                 MetricExpr r = normalised(b.r());
                 if (b.op() == '*' && one(l)) yield r;
                 if ((b.op() == '*' || b.op() == '/') && one(r)) yield l;
+                if (b.op() == '+' && zero(l)) yield r;
+                if ((b.op() == '+' || b.op() == '-') && zero(r)) yield l;
                 yield new Binary(b.op(), l, r);
             }
             default -> e;
@@ -531,13 +552,29 @@ final class DeclaredFormulaGuard {
         boolean transparent = !args.isEmpty() && switch (fn) {
             case "round", "trunc" -> true;
             case "nullif", "coalesce" -> constants;
+            case "date" -> args.size() == 1;   // a cast (#2399)
             default -> false;
         };
-        return transparent ? args.get(0) : new Call(fn, args);
+        if (transparent) return args.get(0);
+        // #2399: what a day is read through, and a difference spelled as a call
+        if (fn.equals("date_trunc") && args.size() == 2 && args.get(0) instanceof Literal) return args.get(1);
+        if (fn.equals("age") && args.size() == 2) return new Binary('-', args.get(0), args.get(1));
+        return new Call(fn, args);
     }
 
     private static boolean one(MetricExpr e) {
         return e instanceof Literal n && n.value().compareTo(BigDecimal.ONE) == 0;
+    }
+
+    /**
+     * A string or NULL: a constant whose value the guard does not read. Keyed as a 0, it counts as a constant where a
+     * call is judged against one, but it is never the zero a term of 0 is: {@code x + '1'} is not {@code x}.
+     */
+    private static final Literal UNREAD = new Literal(BigDecimal.ZERO);
+
+    /** A written 0, whatever its sign or its decimals; never {@link #UNREAD}. */
+    private static boolean zero(MetricExpr e) {
+        return e instanceof Literal n && e != UNREAD && n.value().signum() == 0;
     }
 
     private static boolean hundred(MetricExpr e) {

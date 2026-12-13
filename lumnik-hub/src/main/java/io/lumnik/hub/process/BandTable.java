@@ -24,11 +24,32 @@ public record BandTable(List<Band> bands, Band otherwise, Descent descent) {
     /** {@link #NAME} in words, for a refusal. */
     public static final String NAME_RULE = "lower-case letters, digits, - and _ (at most 63)";
 
-    /** One band: its lines ({@code when}, empty for the default), its words and the columns it cites. */
-    public record Band(String name, List<String> when, String message, List<String> fields) {
+    /**
+     * One band: its lines ({@code when}, empty for the default), its words, the columns it cites, and the bands a move
+     * into it decides from ({@code from}, #2401; empty: any band — the default's is always empty).
+     */
+    public record Band(String name, List<String> when, String message, List<String> fields, List<String> from) {
         public Band {
             fields = fields == null ? List.of() : fields;
+            from = from == null ? List.of() : from;
         }
+
+        /** A band whose moves decide from any band. */
+        public Band(String name, List<String> when, String message, List<String> fields) {
+            this(name, when, message, fields, null);
+        }
+    }
+
+    /**
+     * Whether a move from rank {@code left} into rank {@code reached} may decide (#2401), ranks as {@link #rank} gives
+     * them (the bands' count: no band): the band reached has no {@code from}, or it names the band left — the default's
+     * name for no band. A {@code when} Process declares none, and the default takes none.
+     */
+    public boolean decidesFrom(int left, int reached) {
+        int none = bands.size();
+        if (!declared() || reached == none) return true;
+        List<String> from = bands.get(reached).from();
+        return from.isEmpty() || from.contains(left == none ? otherwise.name() : bands.get(left).name());
     }
 
     /** What a fall to a lower band does: nothing, or a decision. */

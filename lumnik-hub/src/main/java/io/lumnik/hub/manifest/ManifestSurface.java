@@ -56,8 +56,16 @@ public final class ManifestSurface {
      * here; the parser's own {@code kind must be} check refuses it.
      */
     public JsonNode readTree(String yaml, String kind) {
+        return readTree(MAPPER, yaml, kind);
+    }
+
+    /**
+     * {@link #readTree(String, String)} with {@code mapper}, a {@link HubYaml} mapper configured further: for a kind
+     * whose values the shared reading would change (a decimal read through a double). The same refusal.
+     */
+    public static JsonNode readTree(YAMLMapper mapper, String yaml, String kind) {
         try {
-            return readTree(yaml);
+            return mapper.readTree(yaml);
         } catch (Exception e) {
             throw new IllegalArgumentException("invalid kind:" + kind + " manifest: " + e.getMessage(), e);
         }

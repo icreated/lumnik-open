@@ -141,7 +141,60 @@ class FusedRowReader {
 
     /** The view's rows as a batch of held subjects reads them (#2292): one read for the batch. */
     RowEntryWriter.Rows rows(FusedView v, long tenantId) {
-        return (c, subjects) -> readAll(v, subjects, tenantId);
+        return withMembers((c, subjects) -> readAll(v, subjects, tenantId), tenantId);
+    }
+
+    /**
+     * {@code rows}, which also reads another view's rows by one column under {@code tenantId}'s RLS: the members a decision
+     * names (#2426), a parent's row (#2425).
+     */
+    RowEntryWriter.Rows withMembers(RowEntryWriter.Rows rows, long tenantId) {
+        return new RowEntryWriter.Rows() {
+            @Override
+            public Map<String, Map<String, Object>> read(Connection c, List<RowSubject> subjects) throws SQLException {
+                return rows.read(c, subjects);
+            }
+
+            @Override
+            public List<Map<String, Object>> rowsWhere(String view, String column, String key, int limit) {
+                return FusedRowReader.this.rowsWhere(view, column, key, tenantId, limit);
+            }
+        };
+    }
+
+    /** At most this many members of one group are read for a decision, plus one to know there were more. */
+    static final int MEMBERS_READ = 10_000;
+
+    /**
+     * The rows of {@code view} whose {@code column} equals {@code key}, at most {@code limit}: the key's text cast to that
+     * column's type — an instant compared as an instant, a number as a number, and an index on the column serves it —
+     * under {@code tenantId}'s RLS, as the tenant reads them. In a transaction of its own, as {@link #readAll}. The
+     * members a decision names (#2426), the row of a parent Process (#2425).
+     */
+    List<Map<String, Object>> rowsWhere(String view, String column, String key, long tenantId, int limit) {
+        return QuarkusTransaction.requiringNew().call(() -> {
+            List<Map<String, Object>> out = new ArrayList<>();
+            try (Connection c = readonlyDs.getConnection()) {
+                TenantRlsScope.applyTo(c, tenantId);
+                String type = Jdbc.queryOne(c, "FusedRowReader.memberType", "SELECT format_type(atttypid, atttypmod) FROM "
+                    + "pg_catalog.pg_attribute WHERE attrelid = to_regclass(?) AND attname = ? AND NOT attisdropped",
+                    ps -> {
+                        ps.setString(1, view);
+                        ps.setString(2, column);
+                    }, rs -> rs.getString(1)).orElseThrow(() -> new SQLException("no column " + column));
+                String sql = "SELECT * FROM " + quoteTable(view) + " WHERE " + quoteIdent(column) + " = CAST(? AS " + type
+                    + ") LIMIT " + limit;
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, key);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) out.add(SourceRows.toMap(rs));
+                    }
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException(Jdbc.failureText("FusedRowReader.members", e), e);
+            }
+            return out;
+        });
     }
 
     /** A fused row and its match tuple, as a page of the view gives them. */

@@ -154,6 +154,9 @@ func (r Run) EndpointLabel() string { return nameOrShortID(r.EndpointName, r.End
 // ConnectorLabel — the same rule, for the dead-letter queue.
 func (d DeadLetter) ConnectorLabel() string { return nameOrShortID(d.ConnectorName, d.ConnectorID) }
 
+// EndpointLabel — the same rule, for the endpoint a dead letter is owed to (#2446); empty when it has none.
+func (d DeadLetter) EndpointLabel() string { return nameOrShortID(d.EndpointName, d.EndpointID) }
+
 // ConnectorNameAndID is the detail-view form: "name (full id)" — the name for the
 // reader, the id for the script — or just the id when the hub sent no name.
 func (d DeadLetter) ConnectorNameAndID() string {
@@ -183,6 +186,8 @@ type DeadLetter struct {
 	ID            string     `json:"id"`
 	ConnectorID   string     `json:"connectorId"`
 	ConnectorName string     `json:"connectorName"` // absent on hubs older than the dlq-names change
+	EndpointID    string     `json:"endpointId,omitempty"`   // the stream it is owed to (#2441); absent before
+	EndpointName  string     `json:"endpointName,omitempty"` // and on a writer whose runs carry no endpoint
 	RunID         string     `json:"runId"`
 	SkipReason    string     `json:"skipReason"`
 	ErrorMessage  string     `json:"errorMessage"`

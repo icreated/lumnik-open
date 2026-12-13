@@ -1,7 +1,9 @@
 package io.lumnik.hub.export.run;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
 import io.lumnik.hub.run.RunLock;
+import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
@@ -24,7 +26,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * {@link ExportScheduler} and {@link ExportRunReaper} over the SFTP destination.
@@ -129,6 +133,33 @@ class ExportRunSchedulingIT extends ExportRunITSupport {
         assertThat(run[4]).isNull();
         assertThat(run[5]).isEqualTo("1");
         // The name resolved against the occurrence, not the wall clock.
+        assertThat(remote(prefix + "-2099-01-01.csv")).isNotNull();
+    }
+
+    /**
+     * #2394: an Export applied again after {@code lm export rm} is a new Export: nothing of the removed one counts against
+     * it. The slot the removed one delivered is delivered again — here once the partner took the first file away — and
+     * the runs door shows that run only.
+     */
+    @Test
+    void aSlotTheRemovedExportDeliveredIsDeliveredAgainByTheExportAppliedUnderItsName() throws Exception {
+        String prefix = unique("again");
+        String name = applyScheduled(prefix + "-${date}.csv", false);
+        scheduler.tick(NEW_YEAR);
+        assertThat(settledRuns(name)).singleElement()
+            .satisfies(r -> assertThat(r[0]).isEqualTo(ExportRunStatus.COMPLETED.sqlValue()));
+        given().headers(TestIdentity.tenantAndUser(TENANT)).delete("/api/exports/" + name).then().statusCode(204);
+        try (SftpTestHelper h = ExportRunSftpIT.helper()) {
+            h.remove("/out/" + prefix + "-2099-01-01.csv");
+        }
+        reapply(name, prefix + "-${date}.csv", false, "  schedule: \"" + CRON + "\"");
+
+        assertThat(scheduler.tick(NEW_YEAR)).as("the slot is owed again").isEqualTo(1);
+
+        assertThat(settledRuns(name)).hasSize(2)
+            .allSatisfy(r -> assertThat(r[0]).isEqualTo(ExportRunStatus.COMPLETED.sqlValue()));
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/exports/" + name + "/runs").then()
+            .statusCode(200).body("size()", equalTo(1)).body("[0].status", equalTo("Completed"));
         assertThat(remote(prefix + "-2099-01-01.csv")).isNotNull();
     }
 

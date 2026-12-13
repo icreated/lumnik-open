@@ -24,6 +24,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -338,7 +339,7 @@ class RowEntryIT {
             List.of(), "num", true, null, -1);
         FusedRowReader.FusedKey key = new FusedRowReader.FusedKey(List.of("O-1"));
         Jdbc.transaction(adminDs, "RowEntryIT.stale", c -> {
-            RowEntryWriter.evaluate(c, new ObjectMapper(), 1,
+            RowEntryWriter.evaluate(c, new ObjectMapper(), Instant::now, 1,
                 List.of(RowEntryWriter.Evaluation.onFused(ProcessConsumer.Rule.of(stale), key, 4242, VIEW)),
                 fused.rows(FUSED, 1));
         });
@@ -399,7 +400,7 @@ class RowEntryIT {
 
     private void evaluate(List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
         Jdbc.transaction(adminDs, "RowEntryIT.batch", c -> {
-            RowEntryWriter.evaluate(c, new ObjectMapper(), 1, es, rows);
+            RowEntryWriter.evaluate(c, new ObjectMapper(), Instant::now, 1, es, rows);
         });
     }
 

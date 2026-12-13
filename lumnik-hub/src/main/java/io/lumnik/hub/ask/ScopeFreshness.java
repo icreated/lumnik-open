@@ -1,20 +1,25 @@
 package io.lumnik.hub.ask;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.connector.mapping.writer.RelationWriters;
 import io.lumnik.hub.connector.mapping.writer.RelationWriters.Beneath;
 import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.metric.HeldByNames;
 import io.lumnik.hub.metric.MetricWatermark;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.sql.Connection;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.TreeSet;
 
 /**
@@ -41,6 +46,8 @@ public class ScopeFreshness {
     @DataSource("admin")
     AgroalDataSource adminDs;
 
+    @Inject HeldByNames heldByNames;
+
     /** Empty when what the relations hold is not dated (fresh install, one-shot-only, a stream that attests nothing
      *  yet, a table of data no live connector writes, a joined metric with no result for the tenant) — the caller
      *  surfaces absence, never a fake timestamp.
@@ -52,13 +59,48 @@ public class ScopeFreshness {
      *  exists to report — EVERY run ends Partial, and excluding them would print a stale "data as of" (or nothing)
      *  while fresh rows land on every run. */
     public Optional<Instant> asOf(long tenantId, Collection<String> relations) {
+        return dated(tenantId, relations).map(Dated::at);
+    }
+
+    /** {@link #asOf}, with the source that holds the date (#2400), decided with it. */
+    public Optional<Dated> dated(long tenantId, Collection<String> relations) {
         try (Connection c = adminDs.getConnection()) {   // one connection: what is beneath, then its date
-            Beneath beneath = RelationWriters.beneath(c, relations);
-            return MetricWatermark.dateOf(c, tenantId, beneath.tables(), joinedBy(c, tenantId, beneath.entities()));
+            return Optional.ofNullable(dated(c, tenantId, relations));
         } catch (Exception e) {
             // Freshness must never fail an answer — absent beats broken.
             return Optional.empty();
         }
+    }
+
+    /** A « data as of » as a caller is told it (#2400): the date, and the source holding it when they may know it. */
+    public record Shown(Instant at, DataAsOfHeldBy heldBy) {}
+
+    /**
+     * The date of {@code relations} ({@link #asOf}) and of the metric results read beside them, {@code metrics} by name
+     * to their date and its holder (null: no date) — the Ask's materialised and joined reads — with the source holding it,
+     * as the caller may be told it ({@link HeldByNames}). The oldest by the one rule, {@link MetricWatermark#oldest}:
+     * the relations' source first, then the metrics by name. One admin connection: the probe reads what judges a
+     * stream holding the date, so a view or an answer held by one reads nothing more; a stored holder (a materialised
+     * generation's) or a metric holding it is read on the same connection. Empty when there is no date.
+     */
+    public Optional<Shown> shown(long tenantId, Collection<String> relations, SortedMap<String, Dated> metrics) {
+        if (relations.isEmpty() && metrics.isEmpty()) return Optional.empty();
+        try (Connection c = adminDs.getConnection()) {
+            List<Dated> candidates = new ArrayList<>();
+            if (!relations.isEmpty()) candidates.add(dated(c, tenantId, relations));
+            candidates.addAll(metrics.values());
+            Dated oldest = MetricWatermark.oldest(candidates);
+            return oldest == null ? Optional.empty()
+                : Optional.of(new Shown(oldest.at(), heldByNames.shown(c, tenantId, oldest.heldBy())));
+        } catch (Exception e) {
+            return Optional.empty();   // absent beats broken
+        }
+    }
+
+    private static Dated dated(Connection c, long tenantId, Collection<String> relations) {
+        Beneath beneath = RelationWriters.beneath(c, relations);
+        return MetricWatermark.dateOf(c, tenantId, beneath.tables(), joinedBy(c, tenantId, beneath.entities()))
+            .orElse(null);
     }
 
     /**

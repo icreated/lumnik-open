@@ -6,6 +6,7 @@ import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricUnits;
 import io.lumnik.hub.metric.MetricValidator;
+import io.lumnik.hub.view.ColumnKind;
 
 import java.sql.Connection;
 import java.util.HashMap;
@@ -22,6 +23,10 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * empty operand leaves it empty. The apply refuses what the view could not compute honestly: an operand that is not a
  * number, units that do not hold ({@link MetricUnits#checkStrict}), an expansion past {@link MetricCompiler#MAX_SQL}.
  * A joined metric's re-apply asks the units again ({@link #unitsBroken(Connection, long, EntityManifest)}).
+ *
+ * <p>#2399: the Entity's durations ride the same SELECT, after the formulas: each a metric's closed duration
+ * ({@link MetricCompiler#closedDurationSql}), its two dates typed as the view types them. A formula never reads one, nor
+ * one a formula: each reads the columns the row holds.
  */
 public final class EntityFormulaSql {
 
@@ -34,7 +39,7 @@ public final class EntityFormulaSql {
      * held to {@link MetricCompiler#MAX_SQL}, and so is what they add together, the refusal naming the formula that
      * passes it.
      */
-    static String wrap(EntityManifest m, String body) {
+    static String wrap(EntityManifest m, String body, EntityViewCompiler.Sources sources) {
         Map<String, String> done = new HashMap<>();
         StringBuilder select = new StringBuilder("SELECT f.*");
         for (String name : m.formulas().keySet()) {
@@ -44,7 +49,29 @@ public final class EntityFormulaSql {
                     + ": the formulas up to this one expand past 64 KiB of SQL together; declare fewer formulas or "
                     + "reference fewer");
         }
+        m.durations().forEach((name, d) -> select.append(", ").append(durationSql(m, sources, name, d)).append(" AS ")
+            .append(quoteIdent(name)));
         return select.append("\nFROM (").append(body).append(") f").toString();
+    }
+
+    /** One duration's SQL (#2399): the metric's closed duration over its two dates, as the view types them. */
+    private static String durationSql(EntityManifest m, EntityViewCompiler.Sources sources, String name,
+                                      EntityManifest.Duration d) {
+        String path = "durations." + name;
+        return MetricCompiler.closedDurationSql(d.from(), dateType(m, sources, d.from(), path + ".from"), d.to(),
+            dateType(m, sources, d.to(), path + ".to"), m.sqlZone());
+    }
+
+    /**
+     * The type the view gives {@code column}, a duration's date: a date or a timestamp, else refused at {@code path} as a
+     * metric refuses it.
+     */
+    private static String dateType(EntityManifest m, EntityViewCompiler.Sources sources, String column, String path) {
+        String type = EntityViewCompiler.rowColumnType(m, sources, column);
+        if (!ColumnKind.ofType(type).temporal())
+            throw new FormulaRefusedException(path + ": " + column + " is a " + (type == null ? "text" : type)
+                + " column; a duration needs a date or a timestamp");
+        return type;
     }
 
     /** One formula's SQL; a formula over formulas doubles at each step, so the first one past the limit is refused. */
@@ -63,9 +90,10 @@ public final class EntityFormulaSql {
     /**
      * What the apply of {@code m} requires of its formulas, on the apply's transaction: every operand a number, as the
      * view types it ({@code sources}: what the compile reads), then no more than one window read, then units that hold, the joined measures' units read
-     * from their metrics' citations.
+     * from their metrics' citations. Before them, each duration's two dates a date or a timestamp (#2399).
      */
     static void preflight(Connection c, long tenant, EntityManifest m, EntityViewCompiler.Sources sources) {
+        m.durations().forEach((name, d) -> durationSql(m, sources, name, d));   // #2399: two dates, before any change
         for (Map.Entry<String, EntityManifest.Formula> e : m.formulas().entrySet())
             for (String operand : e.getValue().operands())
                 if (!m.formulas().containsKey(operand))
@@ -94,14 +122,11 @@ public final class EntityFormulaSql {
     }
 
     /**
-     * The type the view gives a column a formula reads: a fused column's ({@link EntityViewCompiler#fusedType}), a
-     * looked-up column's own, a joined measure's as its metric's compute view has it; null for text.
+     * The type the view gives a column a formula reads: a column the row holds as {@link EntityViewCompiler#rowColumnType}
+     * says, a joined measure's as its metric's compute view has it; null for text.
      */
-    private static String typeOf(EntityManifest m, EntityViewCompiler.Sources sources, String column) {
-        if (m.fusedColumns().contains(column)) return EntityViewCompiler.fusedType(m, sources, column);
-        for (EntityManifest.Join j : m.joins())
-            for (Map.Entry<String, String> e : j.map().entrySet())
-                if (e.getValue().equals(column)) return sources.typeOf(j.table(), e.getKey());
+    static String typeOf(EntityManifest m, EntityViewCompiler.Sources sources, String column) {
+        if (m.canonicalColumns().contains(column)) return EntityViewCompiler.rowColumnType(m, sources, column);
         return m.metricJoinOf(column)
             .map(j -> sources.metrics().get(j.metric()).types().get(j.measureOf(column))).orElse(null);
     }
@@ -127,14 +152,20 @@ public final class EntityFormulaSql {
     /**
      * The joined measures' units, by their Entity column, as each metric's newest citation this tenant reads states
      * them: {@code units} for those with one, {@code unitless} for those it states without (a count); a measure cited
-     * by none is in neither.
+     * by none is in neither. #2436: with them, the columns the row holds whose {@code unit} is a text.
      */
     record OperandUnits(Map<String, String> units, Set<String> unitless) {}
 
-    /** {@link OperandUnits} of {@code m}'s metric joins, each metric's citation read once. */
+    /** {@link OperandUnits} of {@code m}'s metric joins, each metric's citation read once, and of its row's columns. */
     static OperandUnits operandUnits(Connection c, long tenant, EntityManifest m) {
         Map<String, String> units = new HashMap<>();
         Set<String> unitless = new HashSet<>();
+        // #2436: a column the row holds carries the unit its columns.<name>.unit writes; one read per row is unknown here
+        Set<String> row = new HashSet<>(m.canonicalColumns());
+        m.columns().forEach((column, meta) -> {
+            if (meta != null && row.contains(column) && Text.present(meta.unit()) && meta.unitColumn() == null)
+                units.put(column, meta.unit());
+        });
         for (EntityManifest.MetricJoin j : m.metricJoins())
             MetricStore.latestCitation(c, tenant, j.metric()).ifPresent(citation -> citation.cited(j.map().keySet())
                 .forEach(measure -> {

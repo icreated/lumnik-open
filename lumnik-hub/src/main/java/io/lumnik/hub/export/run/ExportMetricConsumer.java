@@ -9,6 +9,7 @@ import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.BatchProcessor;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricSource;
 import io.lumnik.hub.export.run.ExportObligations.MetricSubscriber;
 import io.lumnik.hub.export.run.ExportRunLedger.NewRun;
@@ -122,14 +123,17 @@ public class ExportMetricConsumer implements DeadLetterReplayer {
 
     /**
      * Reserves {@code p}'s delivery for {@code s}, unless one already waits. A publication at or before the Export's
-     * apply is not owed. A metric gone or of another scope ends the delivery at once, as a failed run.
+     * apply is not owed. A metric gone or of another scope ends the delivery at once, as a failed run. An Export removed
+     * since the subscribers were read owes nothing and gets nothing written (#2394).
      */
     private void reserve(Publication p, MetricSubscriber s) {
         beforeReserve.accept(s);
         if (p.eventXact() <= s.onXact()) return;
         Jdbc.transaction(adminDs, "ExportMetricConsumer.reserve", (Jdbc.TxBody) c -> {
-            Optional<UUID> id = ExportObligations.reservePublished(c, p.tenant(), s.name(), s.metric(), s.scope(),
-                p.eventId(), p.eventXact());
+            // the Export read with the subscribers is still the one stored (#2394): else nothing is owed, nor written
+            if (!ExportManifestStore.lockId(c, p.tenant(), s.name()).equals(Optional.of(s.exportId()))) return;
+            Optional<UUID> id = ExportObligations.reservePublished(c, p.tenant(), s.name(), s.exportId(), s.metric(),
+                s.scope(), p.eventId(), p.eventXact());
             if (id.isEmpty()) return;
             Optional<String> problem = MetricSource.scopeProblem(s.metric(), s.scope(),
                 metrics.find(c, p.tenant(), s.metric()));

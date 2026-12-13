@@ -1,12 +1,13 @@
 package io.lumnik.hub.ask;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
-import static io.restassured.RestAssured.given;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.extraction.spi.ask.AskResult;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.extraction.spi.ask.MetricCitation;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -1249,6 +1250,25 @@ class MetricCitationIT {
 
         assertThat(r.abstained()).as(r.answer()).isFalse();
         assertThat(r.dataAsOf()).as("the generation's date, not the run landed since").isEqualTo("2026-11-20T08:00:00Z");
+    }
+
+    /**
+     * #2400 round 2: an answer over a materialised metric's view names what {@code lm metric get} names for the same
+     * generation — the source its build stored with its date — never the metric itself. The same date, the same holder,
+     * on both doors (%test is dev-bypass: every door is open, the connector's too).
+     */
+    @Test
+    void an_answer_over_a_materialised_metric_names_the_holder_its_metric_door_names() {
+        applyMaterialised();
+        built();
+
+        AskResult r = ask("SELECT segment, total FROM " + MAT_VIEW, "Retail is open.");
+        var door = given().header("X-Tenant-Id", "1").get("/api/metrics/" + MAT).then().statusCode(200)
+            .extract().jsonPath();
+
+        assertThat(r.dataAsOfHeldBy()).isEqualTo(DataAsOfHeldBy.stream("cite2150", null));
+        assertThat(door.getString("dataAsOfHeldBy.connector")).isEqualTo(r.dataAsOfHeldBy().connector());
+        assertThat(door.getString("dataAsOf")).isEqualTo(r.dataAsOf());
     }
 
     /** The probe reads the published view as it reads a live one: version, measures, dispute. */

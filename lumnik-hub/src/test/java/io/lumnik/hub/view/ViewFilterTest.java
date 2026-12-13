@@ -3,6 +3,8 @@ package io.lumnik.hub.view;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.sql.TemporalText;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -51,6 +53,41 @@ class ViewFilterTest {
                 .hasMessageContaining("col=value").hasMessageContaining("col~text");
         assertThatThrownBy(() -> ViewFilter.parse("=GOLD")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ViewFilter.parse("segment=")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** #2393: the grammar has no negation; an operator it lacks is named, never glued onto the column. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "segment!=GOLD     | !=",
+        "  segment != GOLD | !=",
+        "segment! = GOLD   | !=",
+        "segment ! = GOLD  | !=",
+        "name!~dup         | !~",
+        "credit!>10        | !>",
+        "credit!>=10       | !>=",
+        "segment<>GOLD     | <>",
+        "segment <> GOLD   | <>"})
+    void namesAnOperatorTheGrammarDoesNotHave(String raw, String op) {
+        assertThatThrownBy(() -> ViewFilter.parse(raw)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("'" + op + "' is not an operator — use col=value (exact), "
+                    + "col~text (contains), or col>value col<value col>=value col<=value (ordered)");
+    }
+
+    @Test
+    void aViewFilterNamesTheOperatorItLacks() {
+        assertThatThrownBy(() -> ViewFilter.resolveAll(List.of("segment!=GOLD"), rv, table))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("'!=' is not an operator — use col=value (exact), "
+                    + "col~text (contains), or col>value col<value col>=value col<=value (ordered)");
+    }
+
+    @Test
+    void aBangAwayFromTheOperatorIsText() {
+        // only a ! right before the first operator is a missing one; elsewhere it is part of a name or a value
+        assertThat(ViewFilter.parse("name~a!=b")).isEqualTo(new ViewFilter("name", "~", "a!=b"));
+        assertThat(ViewFilter.parse("name=hello!")).isEqualTo(new ViewFilter("name", "=", "hello!"));
+        assertThat(ViewFilter.parse("a!b=c")).isEqualTo(new ViewFilter("a!b", "=", "c"));
+        assertThat(ViewFilter.parse("credit<10")).isEqualTo(new ViewFilter("credit", "<", "10"));
     }
 
     @Test

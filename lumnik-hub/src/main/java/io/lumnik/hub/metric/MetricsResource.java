@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.ask.SchemaCardRefresher;
@@ -14,6 +15,7 @@ import io.lumnik.hub.ask.ScopeFreshness;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.metric.MetricReader.MetricRows;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.ask.ScopeFreshness.Shown;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.view.ViewDataReader;
@@ -28,13 +30,13 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
@@ -56,6 +58,7 @@ public class MetricsResource {
   @Inject MetricStore store;
   @Inject MetricReader reader;
   @Inject ScopeFreshness freshness;
+  @Inject HeldByNames heldByNames;
   @Inject MetricViewCompiler compiler;
   @Inject SchemaCardRefresher cardRefresher;
   @Inject AuditRecorder audit;
@@ -71,10 +74,13 @@ public class MetricsResource {
    * One metric's numbers: the definition and {@code definitionVersion} are those of the compilation the rows were read
    * from; {@code dataAsOf} is what the oldest source of its entity's rows attests ({@code ScopeFreshness}, #2343), null
    * when there is none, and for a materialised metric the {@code as_of} of the generation served.
-   * {@code materialization} is that metric's state ({@link Availability#said}), absent for a live metric.
+   * {@code dataAsOfHeldBy} (#2400) names the source holding it, for a caller who may read that source
+   * ({@link HeldByNames}); absent otherwise. {@code materialization} is that metric's state ({@link Availability#said}),
+   * absent for a live metric.
    */
   public record MetricResponse(String name, String title, Map<String, Object> definition, List<String> columns,
                                List<Map<String, Object>> rows, boolean truncated, String dataAsOf,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) DataAsOfHeldBy dataAsOfHeldBy,
                                int definitionVersion,
                                @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> materialization,
                                @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -139,15 +145,15 @@ public class MetricsResource {
     int version = read.definitionVersion();
     // the rows are the version expected (checked above): its definition is the one read before the read
     Optional<String> definition = expected;
-    String dataAsOf;
+    Shown dated;
     if (materialized.isPresent()) {
-      // the generation served dates its rows: read in their snapshot
-      dataAsOf = Objects.toString(materialized.get().asOf(), null);
+      // the generation served dates its rows: read in their snapshot, with the source its build stored (#2400)
+      Availability served = materialized.get();
+      dated = served.asOf() == null ? null : new Shown(served.asOf(), heldByNames.shown(tenant, served.heldBy()));
     } else {
       // The data-as-of belongs to the version served: read now, once the version and the definition hold, then checked
       // against the row again. A re-apply landing in between would date these rows with the next version's view.
-      dataAsOf = freshness.asOf(tenant, List.of(MetricCompiler.VIEW_PREFIX + name))
-          .map(Instant::toString).orElse(null);
+      dated = freshness.shown(tenant, List.of(MetricCompiler.VIEW_PREFIX + name), new TreeMap<>()).orElse(null);
       if (store.find(tenant, name).map(StoredMetric::definitionVersion).orElse(-1) != version)
         return changedMeanwhile(tenant, name);
     }
@@ -160,7 +166,8 @@ public class MetricsResource {
     if (cited.get("periods") != null) shown.put("periods", cited.get("periods"));
     if (cited.get("durations") != null) shown.put("durations", cited.get("durations"));
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
-        read.columns(), read.rows(), read.truncated(), dataAsOf, version,
+        read.columns(), read.rows(), read.truncated(), dated == null ? null : dated.at().toString(),
+        dated == null ? null : dated.heldBy(), version,
         materialized.map(Availability::said).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::partitions).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::truncated).orElse(null))).build();
@@ -200,10 +207,18 @@ public class MetricsResource {
   private static Optional<Response> refusal(Optional<StoredMetric> found, String name) {
     if (found.isEmpty()) return Optional.of(notFound(name));
     StoredMetric m = found.get();
-    if (!ScopeGrants.allows(m.scope())) return Optional.of(ApiErrors.scopeNotGranted());
+    if (!inScope(m)) return Optional.of(ApiErrors.scopeNotGranted());
     if (!"valid".equals(m.status()))
       return Optional.of(ApiErrors.conflict("metric " + name + " is invalid: " + m.invalidReason()));
     return Optional.empty();
+  }
+
+  /**
+   * The metric doors' scope rule on a metric the tenant reads ({@link MetricStore#find}): the caller holds its scope, or
+   * is unbound. Also what names a joined metric holding a « data as of » (#2400, {@link HeldByNames}).
+   */
+  static boolean inScope(StoredMetric m) {
+    return ScopeGrants.allows(m.scope());
   }
 
   /** The metric changed while it was read: the refusal its row now earns, or a 409 asking to retry. */

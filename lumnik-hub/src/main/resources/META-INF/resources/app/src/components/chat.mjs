@@ -1,6 +1,6 @@
 import { html, useEffect, useRef } from '../html.mjs';
 import { Refusal } from './refusal.mjs';
-import { dataAsOfLabel, doorGesture, disputedBlock, analyticAsk } from '../format.mjs';
+import { dataAsOfLine, doorGesture, disputedBlock, analyticAsk } from '../format.mjs';
 import { previousOf, detach, understoodLine, continuesLabel } from '../thread.mjs';
 
 // D1-D6: the Chat tab — ported from the spike's renderChat/sendQuestion/bubble (m/index.html
@@ -36,6 +36,7 @@ export function Chat({ api, scope, log, setLog, onOpenFiches }) {
       // D3: an answer that ran NO sql is an abstention — the honest refusal wears amber, not a SQL bubble
       reply = a.sql
         ? { role: 'bot', text: (a.answer || '').trim() || '(réponse vide)', sql: a.sql, rowCount: a.rowCount, dataAsOf: a.dataAsOf,
+            dataAsOfHeldBy: a.dataAsOfHeldBy,
             disputed: a.disputed || [], disputedTruncated: !!a.disputedTruncated, doors: a.otherDoors || [], ...understood }
         // #515: `otherDoors` is the abstention's own sentence as tokens, so this surface can
         // offer the door it has (format.mjs doorGesture) instead of parsing prose for it.
@@ -98,8 +99,8 @@ function Bubble({ m, onOpenFiches }) {
       <div class="bubble bot">
         <div class="answer">${m.text}</div>
         ${understood ? html`<div class="understood">${understood}</div>` : null}
-        ${dataAsOfLabel(m.dataAsOf)
-          ? html`<div class="data-asof">${dataAsOfLabel(m.dataAsOf)}</div>`
+        ${dataAsOfLine(m)
+          ? html`<div class="data-asof">${dataAsOfLine(m)}</div>`
           : null}
         ${block ? html`
           <div class="disputed">

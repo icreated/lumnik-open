@@ -186,6 +186,42 @@ class SqlPromptTest {
         assertThat(prompt).doesNotContain(OTHER_ROWS);
     }
 
+    private static final String NO_VALUE_SHARE = "  It holds no share of the value: its measure does not add up. When the "
+        + "question asks what share of the value a class carries, even beside how many, output NO_ANSWER.";
+
+    /**
+     * #2392: a quantile over an average has no value share. Its line says so, and what to answer; measured before, the
+     * 7B gave the count share as the value's ("ils portent 54,55% de la valeur totale").
+     */
+    @Test
+    void a_distribution_without_a_value_share_says_so() {
+        List<String> read = List.of("price_band", "price_band_count", "price_band_count_share");
+        SchemaCard card = new SchemaCard("desk", List.of(new SchemaCard.Table("connector.metric_products_price_band",
+            "Prix moyen par produit", List.of(new SchemaCard.Column("code", "text", "code"),
+                new SchemaCard.Column("avg_order", "numeric", "avg_order"),
+                new SchemaCard.Column("price_band", "text", "price_band", "this group's class", null,
+                    List.of("HIGH", "LOW")),
+                new SchemaCard.Column("price_band_count", "bigint", "price_band_count"),
+                new SchemaCard.Column("price_band_count_share", "numeric", "price_band_count_share")),
+            "declared metric", List.of(), false, List.of("avg_order", "price_band", "price_band_count",
+                "price_band_count_share"),
+            List.of(new SchemaCard.Distribution("price_band", List.of(), read)))));
+
+        String prompt = AskToSqlAgent.sqlPrompt(card, "Combien de produits en HIGH, et quelle part de la valeur "
+            + "portent-ils ?");
+        assertThat(prompt.lines()).containsSequence(
+            "  \"connector\".\"metric_products_price_band\", one row per \"code\": \"price_band\", \"price_band_count\", "
+                + "\"price_band_count_share\"",
+            "  e.g. one class: SELECT DISTINCT \"price_band\", \"price_band_count\", \"price_band_count_share\" FROM "
+                + "\"connector\".\"metric_products_price_band\" WHERE \"price_band\" = '<class>'",
+            NO_VALUE_SHARE);
+        // the rule offers no value share when none of the distributions asked carries one
+        assertThat(prompt.lines()).contains("  class or in one class, read the summary columns below with");
+        assertThat(prompt).doesNotContain("what share of the value a class carries, read");
+        assertThat(AskToSqlAgent.sqlPrompt(ABC, DistributionIntentTest.CANONICAL)).doesNotContain(NO_VALUE_SHARE.strip())
+            .contains("  class or in one class, or what share of the value a class carries, read the summary columns");
+    }
+
     /** Within a partition, a class's size is one per partition: the partition is read beside it, first. */
     @Test
     void the_rule_names_the_partition_columns_first() {

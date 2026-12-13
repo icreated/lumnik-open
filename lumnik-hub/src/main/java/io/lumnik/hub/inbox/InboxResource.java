@@ -10,11 +10,14 @@ import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.inbox.DecisionExplainer.Explained;
 import io.lumnik.hub.inbox.DecisionExplainer.Refused;
+import io.lumnik.hub.metric.HeldByNames;
+import io.lumnik.hub.process.MetricDecisionEvidence;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.llm.spi.ModelUnavailableException;
@@ -59,6 +62,7 @@ public class InboxResource {
     private static final Logger LOG = Logger.getLogger(InboxResource.class);
     @Inject ObjectMapper mapper;   // the Quarkus-managed one: one JSON behavior app-wide
     @Inject DecisionExplainer explainer;
+    @Inject HeldByNames heldByNames;
 
     @Inject
     @DataSource("admin")
@@ -76,11 +80,14 @@ public class InboxResource {
      * One decision (#2222): the list's entry and the {@code reading} of its evidence's condition — derived when read,
      * never stored, absent when there is none to give. {@code explainable} (#2327) is the one rule of whether the model
      * can be asked about it — an entry's condition, a descent's band — which {@code lm} and the app read rather than
-     * guess; always there, true or false.
+     * guess; always there, true or false. {@code dataAsOfHeldBy} (#2400) names the source holding the date of the metric
+     * result it cites — frozen in its evidence as ids at emission, named now — for a caller who may read that source;
+     * absent otherwise. Never a name in the payload: the decision is read by people of other scopes.
      */
     public record InboxDetail(@JsonUnwrapped InboxEntry entry,
                               @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode reading,
-                              boolean explainable) {}
+                              boolean explainable,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) DataAsOfHeldBy dataAsOfHeldBy) {}
 
     /**
      * Who sees a decision (#1209, #2294): the scopes it was born with, {@code visible_scopes}, which its emitter wrote
@@ -170,14 +177,28 @@ public class InboxResource {
     public Response detail(@PathParam("id") long id, @Context UriInfo uri) {
         long tenant = RequireTenant.current();
         return find(tenant, visibilityFor(uri.getQueryParameters()), id)
-            .map(e -> Response.ok(inDetail(e)).build())
+            .map(e -> Response.ok(inDetail(tenant, e)).build())
             .orElseGet(() -> notInTheInbox(id));
     }
 
-    /** The entry's detail: its evidence read once, for the reading and for the flag. */
-    private static InboxDetail inDetail(InboxEntry e) {
+    /** The entry's detail: its evidence read once, for the reading, the flag and the source of its date. */
+    private InboxDetail inDetail(long tenant, InboxEntry e) {
         JsonNode evidence = DecisionReading.tree(e.evidence());
-        return new InboxDetail(e, evidence == null ? null : DecisionReading.of(evidence), explainable(e, evidence));
+        return new InboxDetail(e, evidence == null ? null : DecisionReading.of(evidence), explainable(e, evidence),
+            heldBy(tenant, evidence));
+    }
+
+    /**
+     * The source holding the date of the data a decision cites, as its evidence froze it at emission (ids only): the
+     * result's on a metric decision ({@code evidence.metric.as_of_held_by}), the row's on a decision about a row
+     * ({@code evidence.row}, #2411). Named now as the caller may be told it; null for a decision citing none, one from
+     * before, or one of another shape.
+     */
+    private DataAsOfHeldBy heldBy(long tenant, JsonNode evidence) {
+        if (evidence == null) return null;
+        JsonNode dated = evidence.path("metric").isObject() ? evidence.get("metric") : evidence.path("row");
+        if (!dated.path("as_of").isTextual()) return null;
+        return heldByNames.shown(tenant, HeldByNames.parse(dated.get(MetricDecisionEvidence.HELD_BY)));
     }
 
     /** The flag never fails the detail: whatever goes wrong reading it, the decision is not offered an explanation. */

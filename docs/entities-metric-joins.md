@@ -49,8 +49,8 @@ P-1011  55           1            0
   open_amount: EUR
   open_amount = sum(amount) where status~cours, by code
   open_orders = count(rows) where status~cours, by code
-  data as of: 2026-12-10T22:57:49.401278Z (oldest source)
-  computed 2026-12-10T22:58:04.074636Z
+  data as of: 2026-12-11T18:00:00.576154Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T18:00:07.302431Z
 ```
 
 ## The join
@@ -110,8 +110,8 @@ P-1011  55           1            0
   open_amount: EUR
   open_amount = sum(amount) where status~cours, by code
   open_orders = count(rows) where status~cours, by code
-  data as of: 2026-12-10T22:58:18.692640Z (oldest source)
-  computed 2026-12-10T22:58:19.028779Z
+  data as of: 2026-12-11T18:00:18.706606Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T18:00:22.268265Z
 $ lm entity get CustomerExposure
 CODE    NAME                       CREDIT_LIMIT  OPEN_AMOUNT  OPEN_ORDERS  _CONFLICTS
 P-1000  Hydraulique Lyon 1000      500           1250         1            {}
@@ -340,7 +340,7 @@ with a number, the chat answers:
 |---|---|
 | `metric` | a metric of the same owner as the entity, with `materialize: true` |
 | `on` | `metric column: entity column`, for every column of the metric's `by` |
-| `map` | `metric measure: new column`, a measure or a column of a `periods` entry ([Join a period's window](#join-a-periods-window)); a new name must not collide with another column, nor start with `_` |
+| `map` | `metric column: new column`: a measure, a column of a `periods` entry ([Join a period's window](#join-a-periods-window)), or a column an `across` or `over_time` entry adds, such as a class and its statistics; a new name must not collide with another column, nor start with `_` |
 
 - A join names a `table` or a `metric`, never both.
 - The entity's `scopes` are exactly the metric's `scope`.
@@ -430,8 +430,8 @@ P-1011  55              0
 
   ordered_amount: EUR
   ordered_amount = sum(amount), by code
-  data as of: 2026-12-10T22:58:33.097438Z (oldest source)
-  computed 2026-12-10T22:59:04.008293Z
+  data as of: 2026-12-11T18:00:34.936695Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T18:00:42.054724Z
 ```
 
 P-1007 has no order: it is in neither metric.
@@ -490,9 +490,12 @@ P-1011  Roulements Porto 1011      2007          55           55              10
 The formula's `unit` is the unit a decision, a close and the chat cite. The apply checks it:
 
 - `+`, `-`, `coalesce`, `least` and `greatest` take operands of a known unit, all the same, or a
-  number written in the formula. A joined measure has its metric's unit. A mapped column has no
-  declared unit.
+  number written in the formula. A joined measure has its metric's unit. A column with a fixed
+  `unit` has that unit ([its unit](entities.md#a-value-its-unit-and-when-it-was-measured-unit-observed_at)).
+  A column whose unit is read from another column (`unit: "{currency}"`) has no known unit at apply.
 - `*` and `/` take any number. The unit you declare is taken as written: `%` here.
+- A formula of one column (`round(temperature, 1)`) comes out in that column's unit: declare the
+  same one.
 - A declared unit must be the one the formula comes out in: `open_amount - ordered_amount` is in
   EUR, so `unit: "%"` is refused.
 
@@ -505,8 +508,8 @@ Error: API error 400: formulas.over_limit.formula: '-' needs operands of a known
 ```
 
 `open_amount` is in EUR: its metric says so. `credit_limit` comes from the ERP's file, and nothing
-declares its unit. A division by it applies: `round(open_amount / credit_limit * 100, 1)` with
-`unit: "%"`.
+declares its unit: `columns: { credit_limit: { unit: EUR } }` would. A division by it applies as it
+is: `round(open_amount / credit_limit * 100, 1)` with `unit: "%"`.
 
 ### Watch it with a process
 
@@ -650,12 +653,11 @@ it before it runs:
 
 ```
 $ lm ask --scope desk "Quelle est la somme de part_en_cours sur tous les clients ?"
-Je n'exécuterai pas cette requête : « part_en_cours » est un chiffre que son entité calcule sur chaque ligne à partir des colonnes que nomme sa formule, comme un taux : il se lit ligne par ligne, jamais additionné ni moyenné sur les lignes. Demandez-le par ligne, ou lisez les métriques « En cours par client », « Commandé par client ».
+I won't run this: 'part_en_cours' is a figure its Entity computes on each row from the columns its formula names, such as a rate: it is read per row, never added or averaged over rows. Ask for it per row, or read the metrics 'En cours par client', 'Commandé par client'.
 
   no rows returned
 
-  SQL: SELECT SUM("part_en_cours") AS total_part_en_cours
-FROM "connector"."v_customeropenshare"
+  SQL: SELECT SUM("part_en_cours") AS total_part_en_cours FROM "connector"."v_customeropenshare"
 LIMIT 500
 ```
 
@@ -665,7 +667,7 @@ LIMIT 500
   plus de 80 % de leurs commandes encore en cours ?*, a model may write
   `WHERE (open_amount / ordered_amount) * 100 > 80`. The chat refuses a query that works a
   declared formula out again from its operands, before it runs, and names the column to read
-  (`« part_en_cours »`). The same division with brackets, a cast, `round` or a factor of 100 is
+  (`'part_en_cours'`). The same division with brackets, a cast, `round` or a factor of 100 is
   refused too. A query that reads the column, or reads an operand for another purpose
   (`open_amount > 0`, `sum(open_amount) / sum(ordered_amount)`), runs as written.
 - **Not caught yet:** a formula that only scales one joined sum, such as `open_amount / 1000`, is

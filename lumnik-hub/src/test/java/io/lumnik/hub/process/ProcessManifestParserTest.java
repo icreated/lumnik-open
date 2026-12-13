@@ -462,10 +462,245 @@ class ProcessManifestParserTest {
             "spec.default.fields must be a list of column names");
     }
 
+    // ── #2401: a band decides only from the bands its from names ─
+
+    /** {@link #SILENT_TABLE} with {@code palier-2} restricted to {@code from}, written as is. */
+    private static String palier2From(String from) {
+        return SILENT_TABLE.replace("    - name: palier-2\n", "    - name: palier-2\n      from: " + from + "\n");
+    }
+
+    @Test
+    void aBandsFromNamesBandsOrTheDefault() {
+        BandTable t = new ProcessManifestParser().parse(palier2From("[palier-1, hors-palier]")).bands();
+        assertThat(t.bands().get(0).from()).containsExactly("palier-1", "hors-palier");
+        assertThat(t.bands().get(1).from()).as("absent: any band").isEmpty();
+        assertThat(t.otherwise().from()).isEmpty();
+        assertThat(new ProcessManifestParser().unknownKeys(palier2From("[palier-1]"))).isEmpty();
+    }
+
+    @Test
+    void aBandsFromMayNameABandDeclaredAfterIt() {
+        assertThat(new ProcessManifestParser().parse(palier2From("[palier-1]")).bands().bands().get(0).from())
+            .containsExactly("palier-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"palier-1", "~", "\"\"", "{ band: palier-1 }"})
+    void aBandsFromIsAList(String from) {
+        refused(palier2From(from), "band palier-2: spec.bands[0].from must be a list of band names");
+    }
+
+    @Test
+    void aBandsFromListsAtLeastOneBand() {
+        refused(palier2From("[]"), "band palier-2: spec.bands[0].from must list at least one band");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[~]", "[\"\"]", "[\"   \"]", "[\" palier-1 \"]", "[Palier-1]", "[3]", "[[palier-1]]"})
+    void aBandsFromNamesFollowTheTierRule(String from) {
+        refused(palier2From(from),
+            "band palier-2: spec.bands[0].from[0]: lower-case letters, digits, - and _ (at most 63)");
+    }
+
+    @Test
+    void aBandsFromNamesBandsOfTheTable() {
+        refused(palier2From("[palier-1, palier-9]"),
+            "band palier-2: spec.bands[0].from names palier-9: neither a band of the table nor the default");
+    }
+
+    @Test
+    void aBandsFromNeverNamesItself() {
+        refused(palier2From("[palier-1, palier-2]"),
+            "band palier-2: spec.bands[0].from names the band itself: a row in it does not move into it");
+    }
+
+    @Test
+    void aBandsFromNamesEachBandOnce() {
+        refused(palier2From("[palier-1, palier-1]"), "band palier-2: spec.bands[0].from names palier-1 twice");
+    }
+
+    @Test
+    void theDefaultTakesNoFrom() {
+        String yaml = SILENT_TABLE.replace("default: { name: hors-palier,", "default: { from: [palier-1], name: hors-palier,");
+        refused(yaml, "spec.default.from is refused: a descent into no band decides as spec.descent says");
+        assertThat(new ProcessManifestParser().unknownKeys(yaml)).as("the refusal only, never an unknown key too")
+            .isEmpty();
+    }
+
+    /** {@link #SILENT_TABLE} with {@code palier-1}, the lower band, restricted to {@code from}. */
+    private static String palier1From(String table, String from) {
+        return table.replace("    - name: palier-1\n", "    - name: palier-1\n      from: " + from + "\n");
+    }
+
+    /** Under {@code descent: silent}, a band entered only from above is entered by a descent only: it never decides. */
+    @Test
+    void underSilentAFromNamingOnlyBandsAboveIsRefused() {
+        refused(palier1From(SILENT_TABLE, "[palier-2]"), "band palier-1: spec.bands[1].from names only bands above it: "
+            + "a move from them is a descent, and a descent decides only under descent: decide");
+    }
+
+    @Test
+    void underSilentAFromNamingABandBelowOrTheDefaultIsKept() {
+        assertThat(new ProcessManifestParser().parse(palier1From(SILENT_TABLE, "[palier-2, hors-palier]")).bands()
+            .bands().get(1).from()).containsExactly("palier-2", "hors-palier");
+        assertThat(new ProcessManifestParser().parse(palier2From("[palier-1]")).bands().bands().get(0).from())
+            .containsExactly("palier-1");
+    }
+
+    @Test
+    void underDecideAFromNamingOnlyBandsAboveIsKept() {
+        assertThat(new ProcessManifestParser().parse(palier1From(
+                SILENT_TABLE.replace("descent: silent", "descent: decide"), "[palier-2]")).bands().bands().get(1).from())
+            .containsExactly("palier-2");
+    }
+
     @Test
     void aBareDocumentMarkerIsRefusedAsAWrongKindNotAsUnparsable() {
         assertThatThrownBy(() -> new ProcessManifestParser().parse("---\n"))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("kind must be 'Process'");
+    }
+
+    // #2435: spec.hold — the when held continuously for a duration, a constant or a column of the row
+
+    private static String held(String hold) {
+        return YAML.replace("  when:", "  hold: " + hold + "\n  when:");
+    }
+
+    @Test
+    void holdIsADurationOrAColumnOfMinutesHoursOrDays() {
+        assertThat(new ProcessManifestParser().parse(YAML).hold()).isNull();
+        assertThat(new ProcessManifestParser().parse(held("\"{hold_minutes}m\"")).hold()).isEqualTo("{hold_minutes}m");
+        assertThat(new ProcessManifestParser().parse(held("30m")).hold()).isEqualTo("30m");
+        assertThat(new ProcessManifestParser().parse(held("2h")).hold()).isEqualTo("2h");
+        assertThat(new ProcessManifestParser().unknownKeys(held("30m"))).isEmpty();
+    }
+
+    @Test
+    void aHoldThatIsNotADurationIsRefused() {
+        for (String bad : new String[] {"\"\"", "\"   \"", "\" 30m \"", "0m", "45s", "thirty", "\"{ x }m\""})
+            refused(held(bad), "spec.hold must be a duration: 30m, 2h, 1d or {column}m — minutes, hours or days");
+    }
+
+    @Test
+    void aHoldIsForAWhen() {
+        String banded = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Process
+            metadata: { name: bonus }
+            spec:
+              scope: desk
+              hold: 30m
+              on: { event: data.row.changed, table: connector.t_sales }
+              bands:
+                - { name: palier-1, when: [ "ca>100" ], message: "palier 1" }
+              default: { name: hors-palier }
+              emit: { type: decision.bonus }
+            """;
+        refused(banded, "spec.hold is for spec.when: a table of bands decides on each rise");
+    }
+
+    @Test
+    void aHoldIsForAProcessOnRows() {
+        refused(ON_METRIC.replace("  when:", "  hold: 30m\n  when:"),
+            "spec.hold is for a Process on rows: a metric's group is judged at each publication");
+    }
+
+    // #2426: emit.members — the members of the row's group that put it there, read when it decides
+
+    private static String members(String members) {
+        return YAML.replace("    message: \"Nouveau client GOLD\"",
+            "    message: \"Nouveau client GOLD\"\n    members:\n" + members.indent(6).stripTrailing());
+    }
+
+    private static final String SILENT = """
+        entity: FireDetector
+        on: { zone: zone }
+        when: [ "last_heartbeat_at<now-{heartbeat_minutes}m" ]
+        fields: [detector, last_heartbeat_at]
+        order: last_heartbeat_at
+        limit: 5
+        """;
+
+    @Test
+    void membersNameTheEntityTheirKeyTheirLinesFieldsOrderAndLimit() {
+        DecisionMembers m = new ProcessManifestParser().parse(members(SILENT)).members();
+        assertThat(m).isEqualTo(new DecisionMembers("FireDetector", "zone", "zone",
+            List.of("last_heartbeat_at<now-{heartbeat_minutes}m"), List.of("detector", "last_heartbeat_at"),
+            "last_heartbeat_at", 5));
+        assertThat(m.view()).isEqualTo("connector.v_firedetector");
+        assertThat(new ProcessManifestParser().unknownKeys(members(SILENT))).isEmpty();
+        DecisionMembers plain = new ProcessManifestParser().parse(members("""
+            entity: FireDetector
+            on: { zone_code: zone }
+            fields: [detector]
+            """)).members();
+        assertThat(plain.when()).as("no line: every member of the group").isEmpty();
+        assertThat(plain.order()).isNull();
+        assertThat(plain.limit()).isEqualTo(DecisionMembers.DEFAULT_LIMIT);
+        assertThat(plain.memberColumn()).isEqualTo("zone_code");
+        assertThat(new ProcessManifestParser().parse(YAML).members()).isNull();
+        assertThat(new ProcessManifestParser().unknownKeys(members(SILENT + "door: open\n")))
+            .containsExactly("spec.emit.members.door");
+    }
+
+    @Test
+    void membersRefusedNameWhatTheyMiss() {
+        refused(members(SILENT.replace("entity: FireDetector\n", "")), "spec.emit.members.entity is required");
+        refused(members(SILENT.replace("FireDetector", "Fire-Detector")),
+            "spec.emit.members.entity must be an Entity's name (letters, digits, _): Fire-Detector");
+        refused(members(SILENT.replace("on: { zone: zone }", "on: { zone: zone, site: site }")),
+            "spec.emit.members.on must pair one column of the members with one of the row: { zone: zone }");
+        refused(members(SILENT.replace("on: { zone: zone }\n", "")),
+            "spec.emit.members.on must pair one column of the members with one of the row: { zone: zone }");
+        refused(members(SILENT.replace("fields: [detector, last_heartbeat_at]", "fields: []")),
+            "spec.emit.members.fields must name at least one column of the members");
+        for (String bad : List.of("0", "101", "two", "1.5"))
+            refused(members(SILENT.replace("limit: 5", "limit: " + bad)),
+                "spec.emit.members.limit must be a whole number from 1 to 100");
+        refused(members(SILENT.replace("when: [ \"last_heartbeat_at<now-{heartbeat_minutes}m\" ]", "when: []")),
+            "spec.emit.members.when must declare at least one condition");
+        String onMetric = """
+            apiVersion: apps.lumnik.io/v1
+            kind: Process
+            metadata: { name: grp }
+            spec:
+              scope: desk
+              on: { event: metric.published, metric: zones }
+              when: [ "silent>0" ]
+              emit:
+                type: decision.grp
+                message: "m"
+                members: { entity: FireDetector, on: { zone: zone }, fields: [detector] }
+            """;
+        refused(onMetric, "spec.emit.members is for a Process on rows: a metric's group decision cites its metric");
+    }
+
+    // #2425: spec.held_by — a parent Process in its condition holds this one's decisions for its key
+
+    private static String heldBy(String heldBy) {
+        return YAML.replace("  when:", "  held_by:\n" + heldBy.indent(4).stripTrailing() + "\n  when:");
+    }
+
+    @Test
+    void heldByNamesTheParentProcessAndTheColumnHoldingItsKey() {
+        HeldBy h = new ProcessManifestParser().parse(heldBy("process: firecov-site-dark\nkey: site")).heldBy();
+        assertThat(h).isEqualTo(new HeldBy("firecov-site-dark", "site"));
+        assertThat(new ProcessManifestParser().parse(YAML).heldBy()).isNull();
+        assertThat(new ProcessManifestParser().unknownKeys(heldBy("process: p\nkey: site"))).isEmpty();
+        assertThat(new ProcessManifestParser().unknownKeys(heldBy("process: p\nkey: site\nwhile: open")))
+            .containsExactly("spec.held_by.while");
+    }
+
+    @Test
+    void heldByRefusedNamesWhatItMisses() {
+        refused(heldBy("key: site"), "spec.held_by.process is required");
+        refused(heldBy("process: p"), "spec.held_by.key is required");
+        refused(heldBy("process: Site Dark\nkey: site"),
+            "spec.held_by.process must be a Process's name (a-z, 0-9, -): Site Dark");
+        refused(heldBy("process: gold-client-arrive\nkey: site"),
+            "spec.held_by.process names this Process: a Process cannot hold itself");
+        refused(ON_METRIC.replace("  when:", "  held_by: { process: p, key: site }\n  when:"),
+            "spec.held_by is for a Process on rows: a metric's group is judged at each publication");
     }
 }

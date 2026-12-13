@@ -284,6 +284,14 @@ In the TUI, `:view` opens the same file interactively:
 | `col~text` | substring, case-insensitive |
 | `col>v` `col<v` `col>=v` `col<=v` | ordering — `v` must be a number or an ISO-8601 date; a row whose value has neither shape is not matched |
 
+There is no other operator. There is no "not equal": `!=` and `<>` are refused, and the refusal
+names the operator:
+
+```
+$ lm view -f docs/apps/demo/views/10-customers.yaml --filter 'segment!=GOLD'
+Error: API error 400: '!=' is not an operator — use col=value (exact), col~text (contains), or col>value col<value col>=value col<=value (ordered)
+```
+
 The ordering forms work on the `text` columns a CSV or a fusion produces — `credit_limit>1000`
 above, and on the order book:
 

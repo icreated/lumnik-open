@@ -39,9 +39,13 @@ public class SqlGuard {
      * tenant the query chose; {@code ts_stat}, {@code ts_rewrite} and the {@link #XML_FAMILY} run SQL held in a string
      * literal, which no guard reads (#1987). The boundary is the database, which revokes them from the
      * readonly role ({@code infra/postgres/init/02-extensions.sql}); this list is the layer above it.
+     * {@code table_as_of} (V147, #2455) is the one the database grants: an Entity view calls it, so the role must
+     * hold it. It dates a table named in a string, which LeakGuard never reads as a table — another scope's, for a
+     * bound caller. A question reads the view, never the function.
      */
     private static final Set<String> BANNED_OBJECTS = Set.of(
-        "information_schema", "lo_import", "lo_export", "lo_get", "lo_open", "loread", "dblink", "set_config", "ts_stat", "ts_rewrite");
+        "information_schema", "lo_import", "lo_export", "lo_get", "lo_open", "loread", "dblink", "set_config", "ts_stat", "ts_rewrite",
+        "table_as_of");
 
     /** {@code query_to_xml}, {@code table_to_xmlschema}…: the same pattern {@code 02-extensions.sql} revokes. */
     private static final Pattern XML_FAMILY = Pattern.compile("^(query|table|cursor|schema|database)_to_xml");

@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.entry;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -49,9 +50,9 @@ class PublishedPointsIT {
 
     /** The tenant's available generation: current, at version 1. */
     private long generation(long tenant) {
-        return scalar(adminDs, "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, "
-            + "request_seq, watermark, computed_at, points, current) VALUES (" + tenant + ", '" + METRIC
-            + "', 1, 1, '{}', now(), 0, true) RETURNING id");
+        return scalar(adminDs, "INSERT INTO core.metric_generation (tenant_id, metric, metric_id, "
+            + "definition_version, request_seq, watermark, computed_at, points, current) VALUES (" + tenant + ", '"
+            + METRIC + "', " + MetricBuilds.idOf(METRIC) + ", 1, 1, '{}', now(), 0, true) RETURNING id");
     }
 
     private void point(long tenant, long generation, String article, String measures) {

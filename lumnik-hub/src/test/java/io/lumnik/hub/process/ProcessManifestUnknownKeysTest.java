@@ -98,6 +98,7 @@ class ProcessManifestUnknownKeysTest {
             table: connector.t_invoice
           bands:
             - name: haut
+              from: [bas]
               when: ["amount > 1000"]
               message: "Haut"
               fields: [amount]
@@ -126,8 +127,8 @@ class ProcessManifestUnknownKeysTest {
     @Test
     void the_honored_surface_names_the_band_table() {
         String surface = ProcessManifestParser.honoredSurface();
-        for (String group : List.of("bands", "default", "descent", "spec.bands[] {fields, message, name, when}",
-                                    "spec.default {fields, message, name}"))
+        for (String group : List.of("bands", "default", "descent", "spec.bands[] {fields, from, message, name, when}",
+                                    "spec.default {fields, from, message, name}"))
             assertTrue(surface.contains(group), group + " must appear in: " + surface);
     }
 

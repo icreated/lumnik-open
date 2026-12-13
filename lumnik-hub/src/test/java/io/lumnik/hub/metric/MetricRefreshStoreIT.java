@@ -11,6 +11,7 @@ import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -36,6 +37,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class MetricRefreshStoreIT {
 
     private static final String METRIC = "metric2156_store";
+    private static final String METRIC_ID = MetricBuilds.idOf(METRIC);
     private static final long LIVE = 91561L;
     private static final long ARCHIVED = 91562L;
     /** Materialised metrics owned by LIVE, by ARCHIVED, and shared: the universe test's. */
@@ -198,8 +200,9 @@ class MetricRefreshStoreIT {
     void forget_removes_every_tenants_rows() {
         for (long t : List.of(5L, 6L)) {
             request(t, "run");
-            sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, "
-                + "watermark, computed_at, points, current) VALUES (" + t + ", '" + METRIC + "', 1, 1, '{}', now(), 1, "
+            sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, "
+                + "request_seq, watermark, computed_at, points, current) VALUES (" + t + ", '" + METRIC + "', "
+                + METRIC_ID + ", 1, 1, '{}', now(), 1, "
                 + "true) RETURNING id) INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, "
                 + "disputed) SELECT id, " + t + ", '{}', '{}', 0 FROM g");
         }
@@ -215,8 +218,9 @@ class MetricRefreshStoreIT {
 
     @Test
     void withdraw_leaves_no_current_generation_and_a_due_obligation() throws Exception {
-        sql("INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, watermark, "
-            + "computed_at, points, current) VALUES (5, '" + METRIC + "', 1, 1, '{}', now(), 1, true)");
+        sql("INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, request_seq, "
+            + "watermark, computed_at, points, current) VALUES (5, '" + METRIC + "', " + METRIC_ID
+            + ", 1, 1, '{}', now(), 1, true)");
         try (Connection c = connection()) {
             store.withdraw(c, 5L, METRIC, 2, "purge");
         }
@@ -321,8 +325,9 @@ class MetricRefreshStoreIT {
     /** The endpoint purge's JPA transaction: a connection of lumnik_app bound to one tenant writes that tenant's row. */
     @Test
     void a_tenant_bound_connection_requests_and_withdraws_for_its_own_tenant() throws Exception {
-        sql("INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, watermark, "
-            + "computed_at, points, current) VALUES (5, '" + METRIC + "', 1, 1, '{}', now(), 1, true)");
+        sql("INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, request_seq, "
+            + "watermark, computed_at, points, current) VALUES (5, '" + METRIC + "', " + METRIC_ID
+            + ", 1, 1, '{}', now(), 1, true)");
         try (Connection c = defaultDs.getConnection()) {
             c.setAutoCommit(false);
             bind(c, 5L);

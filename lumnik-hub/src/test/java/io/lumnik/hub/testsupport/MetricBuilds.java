@@ -11,6 +11,7 @@ import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricMaterializer;
 import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
+import java.util.UUID;
 
 /** A materialised metric built and published for one tenant, as the scheduler would, and dropped after a test. */
 public final class MetricBuilds {
@@ -33,6 +34,17 @@ public final class MetricBuilds {
         assertThat(materializer.materialize(due)).isEqualTo(MaterializeOutcome.PUBLISHED);
         return scalar(adminDs, "SELECT id FROM core.metric_generation WHERE tenant_id = " + tenant + " AND metric = '"
             + metric + "' AND current");
+    }
+
+    /** The metric's id (V141), as SQL: what a generation written by hand carries beside the name (V143). */
+    public static String idOf(String metric) {
+        return "(SELECT id FROM core.metric_manifest WHERE name = '" + metric + "')";
+    }
+
+    /** The metric's id (V141). */
+    public static UUID metricId(AgroalDataSource adminDs, String metric) {
+        return Jdbc.queryOne(adminDs, "MetricBuilds.metricId", "SELECT id FROM core.metric_manifest WHERE name = ?",
+            ps -> ps.setString(1, metric), rs -> rs.getObject(1, UUID.class)).orElseThrow();
     }
 
     /** The metric's views, row (its generations cascade) and definitions, gone. */

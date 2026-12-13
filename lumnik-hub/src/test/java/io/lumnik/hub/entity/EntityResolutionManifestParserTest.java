@@ -254,4 +254,14 @@ class EntityResolutionManifestParserTest {
         "t_erp_customers: customer_id", "t_erp_customers: [customer_id, email]");
     assertThatThrownBy(() -> parser.parse(bad)).isInstanceOf(IllegalArgumentException.class);
   }
+
+  /** #2410: a resolution resolves each row; keeping only the latest row of a source is a match entity's. */
+  @Test
+  void latest_by_is_refused_with_a_resolution() {
+    String yaml = RESOLUTION_YAML.replace("  - table: t_erp_customers\n", "  - table: t_erp_customers\n    latest_by: EMAIL\n");
+    assertThat(yaml).contains("latest_by: EMAIL");
+    assertThatThrownBy(() -> parser.parse(yaml))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_erp_customers' keeps its latest row by 'EMAIL': latest_by reads a match entity, not a resolution");
+  }
 }

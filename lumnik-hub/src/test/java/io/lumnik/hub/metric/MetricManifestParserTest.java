@@ -304,6 +304,17 @@ class MetricManifestParserTest {
         refused(SPEC_EXAMPLE.replace("where:\n    - status~cours", "where: status~cours"), "spec.where");
     }
 
+    /** #2393: where has no negation; the operator is named, never glued onto the column as {@code 'status!'}. */
+    @Test
+    void whereNamesAnOperatorItDoesNotHave() {
+        String rest = " is not an operator — use col=value (exact), col~text (contains), "
+            + "or col>value col<value col>=value col<=value (ordered)";
+        assertThatThrownBy(() -> parser.parse(SPEC_EXAMPLE.replace("- status~cours", "- status!=PRESAISON")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.where[0]: '!='" + rest);
+        assertThatThrownBy(() -> parser.parse(withMeasures("    n: { count: rows, where: [type<>PRESAISON] }")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.measures.n.where[0]: '<>'" + rest);
+    }
+
     static Stream<Arguments> blankAndPadded() {
         List<String> bad = List.of("null", "\"\"", "\"  \"", "\"   \"", "\" desk \"");
         List<String> fields = List.of("metadata.name", "spec.scope", "spec.source.entity", "measure name",
@@ -510,6 +521,17 @@ class MetricManifestParserTest {
         assertThat(across("  across:\n    c: { preset: abc, of: m, bounds: [50], labels: [HEAD, TAIL] }\n")
             .entries().get("c")).isEqualTo(new Cut("m", Axis.WEIGHT, List.of(new BigDecimal("50")),
                 List.of("HEAD", "TAIL")));
+    }
+
+    /** #2392: a cut knows the preset it was written as, for a refusal to name it; it still equals its explicit form. */
+    @Test
+    void aPresetCutKnowsItsPreset() {
+        assertThat(((Cut) across("  across:\n    c: { preset: abc, of: m }\n").entries().get("c")).preset())
+            .isEqualTo("abc");
+        assertThat(((Cut) across("  across:\n    c: { pareto: m, bounds: [80, 95], labels: [A, B, C] }\n").entries()
+            .get("c")).preset()).isNull();
+        assertThat(((Cut) across("  across:\n    c: { quantile: m, bounds: [50], labels: [A, B] }\n").entries()
+            .get("c")).preset()).isNull();
     }
 
     /** {@code 80.0} and {@code 80} are one bound, so a preset equals its hand-written form whatever the writing. */

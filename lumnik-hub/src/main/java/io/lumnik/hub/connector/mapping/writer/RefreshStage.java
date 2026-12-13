@@ -105,7 +105,8 @@ public class RefreshStage {
    * advisory lock on the stage, so two tenants staging into one table never race its DDL.
    */
   public void ensure(MappingTarget.Table live, Map<String, String> registered) {
-    if (registered.equals(synced.get(key(live)))) return;
+    String key = key(live.schema(), live.name());
+    if (registered.equals(synced.get(key))) return;
     String stage = DynamicTableWriter.fqn(of(live));
     String index = quoteIdent(SourceKeyIndex.fitted(live.name() + "_staged", ""));
     try {
@@ -137,17 +138,22 @@ public class RefreshStage {
     } catch (RuntimeException e) {
       throw new ConnectorException(Jdbc.failureText("RefreshStage.ensure", e), e);
     }
-    synced.put(key(live), Map.copyOf(registered));
+    synced.put(key, Map.copyOf(registered));
   }
 
   /** Forgets that a stage matches its live table: the next chunk checks it again (a staged insert failed). */
   void forget(MappingTarget.Table live) {
-    synced.remove(key(live));
+    forget(live.schema(), live.name());
+  }
+
+  /** Forgets the stage of {@code schema.table}: a connector delete dropped it with its live table (#2413). */
+  void forget(String schema, String table) {
+    synced.remove(key(schema, table));
   }
 
   /** The cache key of a live table's stage: plain text, so forgetting never fails on the way out of a failure. */
-  private static String key(MappingTarget.Table live) {
-    return live.schema() + "." + live.name();
+  private static String key(String schema, String table) {
+    return schema + "." + table;
   }
 
   /** Counts this run's staged rows against the live table, changing nothing: the caller's guards decide. */

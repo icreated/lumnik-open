@@ -8,6 +8,8 @@ public record DlqAdminDto(
     UUID id,
     UUID connectorId,
     String connectorName,
+    UUID endpointId,
+    String endpointName,
     UUID runId,
     String skipReason,
     String errorMessage,
@@ -19,10 +21,13 @@ public record DlqAdminDto(
     String payload,
     String skipDetail
 ) {
-  /** connectorName may be null (hub could not resolve it); clients fall back to the id, as for runs. */
-  public static DlqAdminDto from(ConnectorDeadLetter d, String connectorName) {
+  /**
+   * connectorName may be null (hub could not resolve it); clients fall back to the id, as for runs. endpointId is the
+   * stream the entry is owed to (#2441), null on an entry from before and on a writer whose runs carry none.
+   */
+  public static DlqAdminDto from(ConnectorDeadLetter d, String connectorName, String endpointName) {
     return new DlqAdminDto(
-        d.getId(), d.getConnectorId(), connectorName, d.getRunId(),
+        d.getId(), d.getConnectorId(), connectorName, d.getEndpointId(), endpointName, d.getRunId(),
         d.getSkipReason(), d.getErrorMessage(),
         d.getAttempts(), d.getResolution(), d.getResolvedRunId(), d.getResolvedAt(),
         d.getCapturedAt(),

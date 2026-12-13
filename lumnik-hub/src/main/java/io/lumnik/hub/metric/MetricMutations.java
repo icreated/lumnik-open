@@ -8,8 +8,12 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.metric.MetricWatermark.Joined;
 
 import java.sql.Connection;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.SortedMap;
 import java.util.TreeMap;
 
@@ -53,13 +57,18 @@ public final class MetricMutations {
          * without one keeps its digest. Compared as {@code jsonb} in SQL.
          */
         public String json() {
+            return node().toString();
+        }
+
+        /** {@link #json} as a tree, for a reader that compares it entry by entry, as {@code jsonb} (#2336). */
+        public ObjectNode node() {
             ObjectNode root = JSON.createObjectNode();
             counts.forEach(root::put);
             if (!joined.isEmpty()) {
                 ObjectNode generations = root.putObject(MetricWatermark.JOINED);
                 joined.forEach((metric, j) -> generations.put(metric, j == null ? null : j.generation()));
             }
-            return root.toString();
+            return root;
         }
     }
 
@@ -68,13 +77,28 @@ public final class MetricMutations {
      * {@code joined}, each joined metric's result read beside them ({@code MetricWatermark.Watermark#joined}).
      */
     public static Digest read(Connection c, long tenant, List<String> tables, SortedMap<String, Joined> joined) {
+        return digest(counts(c, tenant, tables), tables, joined);
+    }
+
+    /**
+     * Each of {@code tables} ({@code schema.name}) to its count for {@code tenant}, in {@code c}'s snapshot: one
+     * statement whatever their number, each table counted on its own (#2336: every table a Lux answer reads).
+     */
+    static Map<String, Long> counts(Connection c, long tenant, Collection<String> tables) {
         record Count(String table, long n) {}
-        TreeMap<String, Long> counts = new TreeMap<>();
+        Map<String, Long> counts = new HashMap<>();
         Jdbc.query(c, "MetricMutations.read", SQL, ps -> {
             ps.setArray(1, ps.getConnection().createArrayOf("text", tables.toArray()));
             ps.setLong(2, tenant);   // the table's rows
             ps.setLong(3, tenant);   // the Running runs
         }, rs -> new Count(rs.getString(1), rs.getLong(2))).forEach(n -> counts.put(n.table(), n.n()));
-        return new Digest(Collections.unmodifiableSortedMap(counts), Collections.unmodifiableSortedMap(joined));
+        return counts;
+    }
+
+    /** The digest of {@code tables} from {@code counts}, which {@link #counts} read over them, or over more. */
+    static Digest digest(Map<String, Long> counts, Collection<String> tables, SortedMap<String, Joined> joined) {
+        TreeMap<String, Long> mine = new TreeMap<>();
+        for (String table : tables) mine.put(table, Objects.requireNonNull(counts.get(table), table));
+        return new Digest(Collections.unmodifiableSortedMap(mine), Collections.unmodifiableSortedMap(joined));
     }
 }

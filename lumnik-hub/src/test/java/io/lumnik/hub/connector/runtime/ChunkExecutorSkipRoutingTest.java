@@ -228,8 +228,9 @@ class ChunkExecutorSkipRoutingTest {
 
     ArgumentCaptor<JsonNode> payload = ArgumentCaptor.forClass(JsonNode.class);
     ArgumentCaptor<SkipReason> reason = ArgumentCaptor.forClass(SkipReason.class);
-    verify(deadLetter, times(1))
-        .capture(eq(run.getConnectorId()), eq(run.getId()), payload.capture(), reason.capture());
+    // #2441: on the run's own endpoint, the stream whose trust it lowers
+    verify(deadLetter, times(1)).capture(eq(run.getConnectorId()), eq(run.getEndpointId()), eq(run.getId()),
+        payload.capture(), reason.capture());
 
     assertThat(payload.getValue())
         .as("the DLQ payload must be row A's own payload, not a positionally-paired row")
@@ -255,7 +256,8 @@ class ChunkExecutorSkipRoutingTest {
     assertThat(after.getRecordsOut()).as("written=0 from the PartialWrite").isEqualTo(0);
     assertThat(after.getRecordsSkipped()).as("the duplicate skip is counted").isEqualTo(1);
 
-    verify(deadLetter, times(0)).capture(eq(run.getConnectorId()), eq(run.getId()), ArgumentMatchers.any(), ArgumentMatchers.any());
+    verify(deadLetter, times(0)).capture(eq(run.getConnectorId()), ArgumentMatchers.any(), eq(run.getId()),
+        ArgumentMatchers.any(), ArgumentMatchers.any());
   }
 
   /**

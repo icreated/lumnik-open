@@ -71,7 +71,7 @@ lists it with the source conflicts.
 
 | Field | Meaning |
 |---|---|
-| `table` | the lookup's table in the `connector` schema; not also a source |
+| `table` | the lookup's table in the `connector` schema; not also a source. It may be another Entity's view, `v_<name>`. When `to` is that entity's match key, a change in it reaches the processes on this entity ([A change in a joined Entity](apps/processes.md#a-change-in-a-joined-entity)) |
 | `from` | a column of the fused entity: the value looked up |
 | `to` | a column of the lookup table: the key it is matched on |
 | `map` | `lookup column: new column`; a new name must not collide with another column |

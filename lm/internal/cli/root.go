@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -50,6 +51,8 @@ func buildRootCmd() *cobra.Command {
 	root.AddCommand(newAppCmd())
 	root.AddCommand(newExportCmd())
 	root.AddCommand(newMetricCmd())
+	root.AddCommand(newVitalCmd())
+	root.AddCommand(newStatusCmd())
 	root.AddCommand(newSearchCmd())
 	root.AddCommand(newInboxCmd())
 	root.AddCommand(newPeriodCmd())
@@ -111,6 +114,11 @@ func Run(root *cobra.Command, stdout, stderr io.Writer) int {
 	root.SetOut(textsafe.NewWriter(stdout))
 	root.SetErr(errW)
 	if err := root.Execute(); err != nil {
+		var v *VerdictExit
+		if errors.As(err, &v) {
+			fmt.Fprintln(root.OutOrStdout(), v.Line)
+			return v.Code
+		}
 		fmt.Fprintf(errW, "Error: %v\n", err)
 		return 1
 	}

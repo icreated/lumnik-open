@@ -30,7 +30,7 @@ Ask the same question again. Look at the `metric:` line under the answer:
 ```
 $ lm --context desk ask "Combien de commandes sont en cours ?" --scope desk
 4
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
   metric: Commandes en cours — count(rows) where status~cours
 
   OPEN_ORDERS
@@ -46,7 +46,7 @@ The amount comes with its unit, taken from the manifest:
 ```
 $ lm --context desk ask "Quel est le montant total des commandes en cours ?" --scope desk
 The total amount of open orders is 1960.75.
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
   metric: Commandes en cours — sum(amount) where status~cours (EUR)
 
   TOTAL_AMOUNT
@@ -139,7 +139,7 @@ OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
   open_amount: EUR
   open_amount = sum(amount) where status~cours
   open_orders = count(rows) where status~cours
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
 ```
 
 - `_DISPUTED` counts the orders whose sources disagree on a column the metric reads.
@@ -176,7 +176,7 @@ COMMANDES  EN_LITIGE  MONTANT_EN_LITIGE  TAUX_LITIGE  _DISPUTED
   en_litige = count(rows) filter (status~litige)
   montant_en_litige = sum(amount) filter (status~litige)
   taux_litige = formula(round((en_litige / commandes) * 100, 1))
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
 ```
 
 SO-000006 and SO-000010 are `EN LITIGE`: 2 orders out of 12, 4100 + 77 = 4177 EUR.
@@ -265,7 +265,7 @@ DUE_AMOUNT  DATED_ORDERS  _DISPUTED
   due_amount: EUR
   due_amount = sum(amount)
   dated_orders = count(due)
-  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
+  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
 ```
 
 The chat says it on the `metric:` line, and points to the conflicts:
@@ -273,7 +273,7 @@ The chat says it on the `metric:` line, and points to the conflicts:
 ```
 $ lm --context desk ask "Quel est le montant des Commandes à échéance ?" --scope desk
 The amount of Due Orders is 2480.5.
-  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
+  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
   metric: Commandes à échéance — sum(amount) (EUR) (disputed)
 
   DUE_AMOUNT
@@ -312,7 +312,7 @@ Ask for the amount of the ERP's table instead. The chat sums that table on its o
 ```
 $ lm --context desk ask "Quel est le montant total de la table t_due_erp ?" --scope desk
 The total amount of the table t_due_erp is 2480.50.
-  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
+  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
 
   TOTAL_AMOUNT
   2480.50
@@ -527,7 +527,7 @@ apply the metric. Right after the apply, it is not computed yet:
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 1)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-12-10T09:24:28.992842Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-11T17:48:28.487442Z) — retry in a moment
 $ lm metric list
 NAME            TITLE                  ENTITY     SCOPE  STATUS  MATERIALIZED  REASON
 orders_by_week  Commandes par semaine  DeskOrder  desk   valid   yes
@@ -547,8 +547,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
-  computed 2026-12-10T09:25:16.030128Z
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:48:31.022804Z
 ```
 
 - `computed` is when the hub computed this result.
@@ -579,11 +579,11 @@ so the run reads nothing: `IN 0`.
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 06083115-007c-43e3-a6d8-a1f9f289821d
+run scheduled: 121c6d4f-73b5-433d-879e-f5d040e68ffc
 $ lm run list
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-06083115  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 10:25  2026-12-10 10:25  
-1fea6f02  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 10:24  2026-12-10 10:24  2026-12-10 10:15
+121c6d4f  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:48  2026-12-11 18:48  
+7db8301f  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:47  2026-12-11 18:47  2026-12-11 18:47
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -595,8 +595,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
-  computed 2026-12-10T09:25:16.030128Z
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:48:31.022804Z
 ```
 
 The numbers, `computed` and `data as of` are the same. The run attests nothing: the file it found is
@@ -623,12 +623,12 @@ the sources of those numbers attested, as its line says. It is older than the ne
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 8613b70f-5f6b-4774-b03e-961d96d68834
+run scheduled: 20b40f14-759c-4b17-99c2-92b1fdf46659
 $ lm run list
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-8613b70f  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-10 10:25  2026-12-10 10:25  2026-12-10 10:25
-06083115  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 10:25  2026-12-10 10:25  
-1fea6f02  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 10:24  2026-12-10 10:24  2026-12-10 10:15
+20b40f14  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-11 18:48  2026-12-11 18:48  2026-12-11 18:48
+121c6d4f  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:48  2026-12-11 18:48  
+7db8301f  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:47  2026-12-11 18:47  2026-12-11 18:47
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -640,8 +640,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source, as served)
-  computed 2026-12-10T09:25:16.030128Z, refreshing since 2026-12-10T09:25:32.236753Z
+  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default, as served)
+  computed 2026-12-11T17:48:31.022804Z, refreshing since 2026-12-11T17:48:48.365814Z
 ```
 
 `refreshing since` is when the result became stale. Once the new result is computed, it replaces
@@ -659,8 +659,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-10T09:25:32.126449Z (oldest source)
-  computed 2026-12-10T09:26:16.021484Z
+  data as of: 2026-12-11T17:48:48.231393Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:48:52.012822Z
 ```
 
 ### Three dates: `data as of`, `computed`, `coverage`
@@ -669,7 +669,7 @@ Under a result, up to three lines carry a date. They answer three different ques
 
 | Line | Answers | Moves when |
 |---|---|---|
-| `data as of` | how recent is the data? What the oldest source under the metric attests: the newest file a run read, or a run's start for a database ([below](#what-data-as-of-tells-you)) | a run attests a newer instant |
+| `data as of` | how recent is the data? What the oldest source under the metric attests: the newest file a run read, or a run's start for a database ([below](#what-data-as-of-tells-you)). The parenthesis names that source ([below](#which-source-holds-the-date)) | a run attests a newer instant |
 | `computed` | when did the hub compute these numbers? | a new result is computed |
 | `coverage` | up to when does the result count? The instant it was cut at. Only a metric that counts time has it: an [`over_time`](metrics-over-time.md#the-coverage) series, a [`periods`](metrics-periods.md) window, or a [duration](metrics-durations.md) with `open: coverage` | a new result is cut at a newer coverage |
 
@@ -683,11 +683,11 @@ change the day, so the result is not computed again:
 ```
 $ lm run list --connector acme-buy-purchase-lines
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-c08d52d2  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:29  2026-12-10 23:29  2026-04-28 18:00
-f9161be9  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-10 23:29  2026-12-10 23:29  2026-04-28 09:00
+c811028f  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:50  2026-12-11 18:50  2026-04-28 18:00
+d842eb07  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:49  2026-12-11 18:49  2026-04-28 09:00
 $ lm metric get supplier_promises | tail -3
-  data as of: 2026-04-28T16:00:00Z (oldest source)
-  computed 2026-12-10T22:29:46.100274Z
+  data as of: 2026-04-28T16:00:00Z (held by acme-buy-purchase-lines/default)
+  computed 2026-12-11T17:50:08.148488Z
   coverage 2026-04-28T07:00:00Z
 ```
 
@@ -733,6 +733,53 @@ chat's answers, a view, and a decision on a metric:
   endpoint that has not written since the upgrade counts for every table of its connector until one
   of its runs writes its table.
 
+### Which source holds the date
+
+The line names the oldest source in its parenthesis. Its format:
+
+```
+data as of: <date> (held by <connector>/<endpoint>)
+```
+
+- **The name.** The connector, then its endpoint after a `/` when an endpoint holds the date. A
+  connector whose runs carry no endpoint is named alone. A [joined metric](../entities-metric-joins.md)
+  that holds the date is named `metric <name>`. A chat answer read from a heavy metric's result names
+  that result's source, as `lm metric get` does.
+- **A tie.** Two sources attest the same instant: the first by connector name holds it, then the
+  first by endpoint name. A connector comes before a joined metric, and joined metrics go by
+  name.
+- **Who sees the name.** Only who may open that source:
+    - a connector: an integrator, unscoped or holding every one of its scopes as it is tagged now.
+      A user without the integrator role never sees a connector's name;
+    - a joined metric: whoever may read that metric.
+
+    Anyone else reads `(oldest source)`. The line never names a scope. Here, a user who holds
+    `lm_user` and `scope:desk`, without the integrator role:
+
+    ```
+    $ lm --context desk-user metric get open_orders
+    Commandes en cours
+
+    OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
+    1960.75      4            0
+
+      open_amount: EUR
+      open_amount = sum(amount) where status~cours
+      open_orders = count(rows) where status~cours
+      data as of: 2026-12-13T11:55:29.491751Z (oldest source)
+    ```
+
+- **When it is not named.** A connector or an endpoint deleted since. A result or a decision from
+  an older hub reads `(oldest source)` until a run moves its date or its numbers.
+- **A decision keeps its source.** A decision on a metric records which source held its date when it
+  was raised: its id, never its name. It names that source when you read it, under the rule above,
+  even after the metric is computed again.
+
+The same name is on every line that shows the date: `lm metric get`, `lm ask` and the terminal UI's
+answers, a decision on a metric (`lm inbox get`, after `as of`), a view and the app. In the app,
+it reads `source la plus ancienne : <connector>/<endpoint>`. Over the HTTP API it is the
+`dataAsOfHeldBy` field: `{"connector": …, "endpoint": …}` or `{"metric": …}`.
+
 `lm run list` shows the last time the hub looked, and in `COVERAGE` what each run attests: a
 `Completed` run, or a `Partial` one that read its source to the end. A run that attests nothing
 moves no date. The purchase lines of [A delay in days](metrics-durations.md), run again with no new
@@ -740,14 +787,14 @@ export:
 
 ```
 $ lm connector run acme-buy-purchase-lines
-run scheduled: 324f6b18-249a-4623-a6dc-a6614758b7de
-$ lm run get 324f6b18
+run scheduled: 3c812bb6-d214-488a-b3ab-d1ced5d1bbdf
+$ lm run get 3c812bb6
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-324f6b18  acme-buy-purchase-lines  default   Completed  0   0    0        0             2026-12-10 23:18  2026-12-10 23:18  
+3c812bb6  acme-buy-purchase-lines  default   Completed  0   0    0        0             2026-12-11 18:50  2026-12-11 18:50  
 • 1 file(s) unchanged since they were last read — not read again
 $ lm metric get supplier_promises | tail -3
-  data as of: 2026-04-29T16:00:00Z (oldest source)
-  computed 2026-12-10T22:16:33.011560Z
+  data as of: 2026-04-29T16:00:00Z (held by acme-buy-purchase-lines/default)
+  computed 2026-12-11T17:50:34.005927Z
   coverage 2026-04-29T16:00:00Z
 ```
 
@@ -837,7 +884,7 @@ A materialised metric is then computed again, and reads not computed yet until i
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 2)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-12-10T09:26:20.866627Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-11T17:49:17.263933Z) — retry in a moment
 ```
 
 Apply a materialised metric when its manifest changes, not on every deployment.
@@ -855,8 +902,9 @@ Two settings of the hub stop a computation:
   rows of the metric by default.
 
 Here the hub was restarted with `lumnik.metric.materialize.max-points=2`. The metric has three
-weeks. A new order landed, and its computation failed. The identical re-apply above computed the
-metric again in between, so `computed` is later than in the captures before:
+weeks. A new order landed, and its computation failed. In between, the ERP exported the same 13
+orders again, and the identical re-apply above computed the metric again. So `data as of` and
+`computed` are later than in the captures before:
 
 ```
 $ lm metric get orders_by_week
@@ -870,8 +918,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-10T09:25:32.126449Z (oldest source, as served)
-  computed 2026-12-10T09:27:16.028204Z, refreshing since 2026-12-10T09:27:36.895169Z
+  data as of: 2026-12-11T18:18:29.978535Z (held by acme-desk-orders-typed/default, as served)
+  computed 2026-12-11T18:18:37.075745Z, refreshing since 2026-12-11T18:20:01.374917Z
   last error: the metric has more than 2 groups
 ```
 
@@ -884,7 +932,14 @@ is not in them.
   600 000 rows of a fused entity, a read takes longer than the reader's 5 s timeout. See
   [Heavy metrics](#heavy-metrics).
 - **No `!=` in `where`.** "Every order not finished" cannot be declared yet. Filter on what the rows
-  contain, such as `status~cours`.
+  contain, such as `status~cours`. The apply refuses `status!=done` and `status<>done`, and names
+  the operator:
+
+    ```
+    $ lm metric apply -f not-done.yaml
+    Error: API error 400: spec.where[0]: '!=' is not an operator — use col=value (exact), col~text (contains), or col>value col<value col>=value col<=value (ordered)
+    ```
+
 - **A column named `rows`.** `count: rows` always counts the rows. A column literally named `rows`
   cannot be counted with `count:`.
 - **Dates and text.** A `min` or `max` of a date or a text is not shown as a `metric:` line in the

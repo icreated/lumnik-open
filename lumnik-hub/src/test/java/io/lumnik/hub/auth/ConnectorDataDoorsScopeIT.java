@@ -125,6 +125,10 @@ class ConnectorDataDoorsScopeIT {
     refused(as("catalogue").post(d + "/replayed"));
     refused(as("catalogue").get("/api/platform/dlq?connector=" + other));
     refused(as("catalogue").get("/api/platform/dlq?run=" + run));
+    // #2441: closing them all at once asks the same rule
+    refused(as("catalogue").post("/api/platform/dlq/discard?run=" + run));
+    refused(as("catalogue").post("/api/platform/dlq/discard?connector=" + other));
+    refused(as("catalogue").post("/api/platform/dlq/replayed?run=" + run + "&newRunId=" + run));
     assertThat(ids(as("catalogue").get("/api/platform/dlq?limit=200"))).doesNotContain(dl.toString());
 
     assertThat(resolution(dl)).as("nothing was discarded or marked replayed").isNull();

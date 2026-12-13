@@ -25,9 +25,19 @@ final class RowWatchFingerprint {
 
     /** @param table the card's table the Process listens on: what tells a number column from a text one */
     static String of(String onTable, List<ViewFilter> when, SchemaCard.Table table) {
+        return of(onTable, when, table, false);
+    }
+
+    /**
+     * The same, for a Process that holds its condition for a duration or not (#2435): adding or removing a hold
+     * reads the subjects anew — a subject left holding by the other rule is not kept. Written only when held, so every
+     * fingerprint taken before it stays the same; the duration itself is not in it: a new one counts from the same start.
+     */
+    static String of(String onTable, List<ViewFilter> when, SchemaCard.Table table, boolean held) {
         ObjectNode doc = JSON.createObjectNode();
         doc.put("table", onTable);
         condition(doc, when, table);
+        if (held) doc.put("hold", true);
         return written(doc);
     }
 

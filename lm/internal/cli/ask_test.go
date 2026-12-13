@@ -573,3 +573,44 @@ func TestAsk_jsonCarriesTheMetricsAsTheHubSendsThem(t *testing.T) {
 }
 
 // #2150: a metric read for its groups alone (no measure named) is still cited, by its title, so a dispute behind it
+
+// #2400: the source holding the date is named in the parenthesis when the hub names it — a connector and its endpoint,
+// a connector alone, or a joined metric — and "oldest source" stays when it does not.
+func TestAsk_namesTheSourceHoldingTheDate(t *testing.T) {
+	cases := []struct {
+		name   string
+		heldBy any
+		want   string
+	}{
+		{"endpoint", map[string]any{"connector": "product_reference", "endpoint": "list"},
+			"  data as of: 2026-02-27T07:00:00Z (held by product_reference/list)\n"},
+		{"connector", map[string]any{"connector": "product_reference"},
+			"  data as of: 2026-02-27T07:00:00Z (held by product_reference)\n"},
+		{"metric", map[string]any{"metric": "overdue_by_customer"},
+			"  data as of: 2026-02-27T07:00:00Z (held by metric overdue_by_customer)\n"},
+		{"none", nil, "  data as of: 2026-02-27T07:00:00Z (oldest source)\n"},
+		{"hostile", map[string]any{"connector": "a\nSQL: forged"}, "  data as of: 2026-02-27T07:00:00Z (held by a\\nSQL: forged)\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			payload := map[string]any{"answer": "2.", "sql": "SELECT 1", "rowCount": 1,
+				"rows": []map[string]any{{"n": 2}}, "dataAsOf": "2026-02-27T07:00:00Z"}
+			if c.heldBy != nil {
+				payload["dataAsOfHeldBy"] = c.heldBy
+			}
+			assert.Contains(t, askWith(t, payload, "combien ?"), c.want)
+		})
+	}
+}
+
+// #2400: -o json carries the source as the hub sent it, and no key when it sent none.
+func TestAsk_jsonCarriesTheSourceHoldingTheDateWhenSent(t *testing.T) {
+	askServer(t, map[string]any{"answer": "2.", "sql": "SELECT 1", "rowCount": 0, "rows": []map[string]any{},
+		"dataAsOf": "2026-02-27T07:00:00Z", "dataAsOfHeldBy": map[string]any{"connector": "c", "endpoint": "e"}})
+	stdout, stderr, code := runCmd(t, "ask", "-o", "json", "combien ?")
+	require.Zero(t, code, stderr)
+	assert.Contains(t, stdout, `"dataAsOfHeldBy": {
+    "connector": "c",
+    "endpoint": "e"
+  }`)
+}

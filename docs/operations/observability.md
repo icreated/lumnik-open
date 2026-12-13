@@ -132,6 +132,7 @@ runs at the cadence that property sets; the others are fixed.
 | Processes on a metric | every 5 s | `lumnik.process.metric.every` | evaluates the Processes on a metric when it publishes |
 | Process rechecks | every 30 s | `lumnik.process.metric.recheck-every` | finishes the rechecks of a Process on a metric that an apply left undone: a hub stopped right after it, a recheck that failed |
 | Process baselines | every 2 s | `lumnik.process.baseline.every` | reads every row once for a new Process on rows, silently, a page at a time, before its changes count |
+| Process clock | every 1 min | `lumnik.process.clock-sweep.every` | re-evaluates the Processes on rows whose result can change while the row does not: a condition that [reads the clock](../apps/processes.md#a-condition-that-reads-the-clock), a duration, `held by`, or an entity with [spans](../entities.md#time-in-a-condition-spans). A row that enters this way raises its decision, though the row itself did not change |
 | Process row sweep | every 10 min | `lumnik.process.subject-sweep.every` | forgets what a Process on rows holds of a row that is gone, so the row, back, enters again |
 | Lookup fan-out | every 2 s | `lumnik.process.fanout.every` | evaluates again each row that a change in a lookup table reaches, a page at a time |
 | Process indexes | every 1 min | | keeps built the indexes a Process on an Entity reads |

@@ -36,7 +36,7 @@ class ExportMetricSchemaIT {
     static Map<String, String> run(String export, String status) {
         Map<String, String> r = new LinkedHashMap<>();
         r.put("tenant_id", "1");
-        r.put("export_id", "gen_random_uuid()");
+        r.put("export_id", "md5('" + export + "')::uuid");   // one id per name: what decides "handled" is an Export's
         r.put("export_name", "'" + export + "'");
         r.put("scope", "'purchasing'");
         r.put("destination_kind", "'sftp'");
@@ -155,7 +155,8 @@ class ExportMetricSchemaIT {
     void obligation(String export, String metric, String docKey, String status, String runId) {
         Jdbc.update(adminDs, "ExportMetricSchemaIT.obligation", "INSERT INTO connector.export_obligation (tenant_id, "
             + "export_name, event_xact, metric, doc_key, entry_seq, observed_at, workflow, entry, entity_name, scope, "
-            + "status, run_id) VALUES (1, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'purchasing', ?, ?::uuid)", ps -> {
+            + "status, run_id, export_id) VALUES (1, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'purchasing', ?, ?::uuid, md5(?)::uuid)",
+            ps -> {
                 boolean entry = docKey != null;
                 ps.setString(1, export);
                 ps.setString(2, metric);
@@ -167,6 +168,7 @@ class ExportMetricSchemaIT {
                 ps.setString(8, entry ? "Parcel" : null);
                 ps.setString(9, status);
                 ps.setString(10, runId);
+                ps.setString(11, export);
             });
     }
 

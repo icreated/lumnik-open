@@ -143,6 +143,14 @@ type MetricDefinition struct {
 	Durations []MetricDuration `json:"durations,omitempty" yaml:"durations,omitempty"`
 }
 
+// HeldBy is the source holding a "data as of" (#2400), as the hub names it to a caller who may read it: a connector and,
+// when one holds the date, its endpoint; or a joined metric. Absent when the hub names none.
+type HeldBy struct {
+	Connector string `json:"connector,omitempty" yaml:"connector,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Metric    string `json:"metric,omitempty" yaml:"metric,omitempty"`
+}
+
 // MetricResult is GET /api/metrics/{name}: the numbers, the definition they came from and the data's age.
 type MetricResult struct {
 	Name              string           `json:"name" yaml:"name"`
@@ -152,6 +160,7 @@ type MetricResult struct {
 	Rows              []map[string]any `json:"rows" yaml:"rows"`
 	Truncated         bool             `json:"truncated" yaml:"truncated"`
 	DataAsOf          string           `json:"dataAsOf,omitempty" yaml:"dataAsOf,omitempty"`
+	DataAsOfHeldBy    *HeldBy          `json:"dataAsOfHeldBy,omitempty" yaml:"dataAsOfHeldBy,omitempty"`
 	DefinitionVersion int              `json:"definitionVersion" yaml:"definitionVersion"`
 
 	Materialization *MetricMaterialization `json:"materialization,omitempty" yaml:"materialization,omitempty"`
@@ -250,11 +259,8 @@ var metricNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 // checkMetricName mirrors the hub's rule for a metric's name, the path's included: the pattern, and never "apply",
 // the literal of the apply door under /api/metrics.
 func checkMetricName(name string) error {
-	if strings.TrimSpace(name) == "" {
-		return fmt.Errorf("metric name must not be empty or blank")
-	}
-	if name != strings.TrimSpace(name) {
-		return fmt.Errorf("metric name %q must not start or end with whitespace", name)
+	if err := CheckName("metric", name); err != nil {
+		return err
 	}
 	if !metricNamePattern.MatchString(name) {
 		return fmt.Errorf("metric name %q must be lower-case letters, digits and _, start with a letter, at most 40 characters", name)

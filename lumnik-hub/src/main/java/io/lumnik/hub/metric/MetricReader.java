@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -243,33 +244,36 @@ public class MetricReader {
      * connection, in its snapshot: the current generation's dates, or {@link Availability#NO_GENERATION} when there is
      * none at that version. Never inferred from an empty view. {@code withWindows} (#2319) also reads the generation's
      * {@code windows}, which only the Ask's citation says: no other reader pays for the column. Generation rows are
-     * written once, so it is the very generation whose dates are read, in the same statement.
+     * written once, so it is the very generation whose dates are read, in the same statement — with the source that
+     * holds its {@code as_of} (#2400).
      */
     public static Availability inSnapshot(Connection c, long tenant, String metric, Integer version,
                                           boolean withWindows) {
         if (version == null) return Availability.NO_GENERATION;
         return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at, coverage_as_of, "
-            + (withWindows ? "windows::text" : "NULL::text") + " FROM core.metric_generation "
+            + (withWindows ? "windows::text" : "NULL::text") + ", as_of_held_by::text, id FROM core.metric_generation "
             + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
                 ps.setInt(3, version);
             }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3),
-                rs.getString(4)))
+                rs.getString(4), HeldByNames.parse(rs.getString(5)), rs.getLong(6)))
             .orElse(Availability.NO_GENERATION);
     }
 
     /**
      * The result an Entity joining {@code metric} reads for {@code tenant} (#2288): its current generation whose points
      * carry their key, as the Entity's view joins it, whatever its version — on the reader's connection, in its
-     * snapshot; {@link Availability#NO_GENERATION} when there is none, and every joined value reads empty.
+     * snapshot; {@link Availability#NO_GENERATION} when there is none, and every joined value reads empty. Its date is
+     * held by the metric itself, by its id (#2400).
      */
     public static Availability joinedInSnapshot(Connection c, long tenant, String metric) {
-        return Jdbc.queryOne(c, "MetricReader.joined", "SELECT as_of, computed_at, coverage_as_of FROM "
-            + "core.metric_generation WHERE " + JOINED, ps -> {
+        return Jdbc.queryOne(c, "MetricReader.joined", "SELECT as_of, computed_at, coverage_as_of, metric_id "
+            + "FROM core.metric_generation WHERE " + JOINED, ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
-            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3)))
+            }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3), null,
+                new HeldBy.Metric(rs.getObject(4, UUID.class))))
             .orElse(Availability.NO_GENERATION);
     }
 
@@ -305,11 +309,11 @@ public class MetricReader {
      * connection, in its snapshot; empty when the view joins none.
      */
     static Optional<MetricWatermark.Joined> joinedResult(Connection c, long tenant, String metric) {
-        return Jdbc.queryOne(c, "MetricReader.joinedResult", "SELECT id, as_of FROM core.metric_generation WHERE "
-            + JOINED, ps -> {
+        return Jdbc.queryOne(c, "MetricReader.joinedResult", "SELECT id, as_of, metric_id "
+            + "FROM core.metric_generation WHERE " + JOINED, ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
-            }, rs -> new MetricWatermark.Joined(rs.getLong(1), Jdbc.instant(rs, 2)));
+            }, rs -> new MetricWatermark.Joined(rs.getLong(1), Jdbc.instant(rs, 2), rs.getObject(3, UUID.class)));
     }
 
     /** A current generation: its id and when it was computed (#2242). */

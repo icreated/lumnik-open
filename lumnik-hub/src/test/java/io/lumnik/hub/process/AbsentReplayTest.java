@@ -11,6 +11,7 @@ import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.view.ViewFilter;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,7 +72,7 @@ class AbsentReplayTest {
 
     private static WindowRead replayed(List<String> lines, JsonNode before, JsonNode now) {
         return AbsentReplay.replayed(CLIENTS, lines.stream().map(ViewFilter::parseProcessCondition).toList(), METRIC,
-            GROWTH, before, now, List.of(QUARTER));
+            GROWTH, before, now, List.of(QUARTER), Instant.now());
     }
 
     /**

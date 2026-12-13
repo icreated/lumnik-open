@@ -17,6 +17,10 @@ import (
 	"github.com/icreated/lumnik-open/lm/internal/config"
 )
 
+// ErrAuth marks a request that never left because the session could not be renewed; its text is "auth", so the message
+// reads as before: "auth: <cause> (run 'lm login')". Test it with errors.Is.
+var ErrAuth = errors.New("auth")
+
 // APIError is a non-2xx response from the hub API, carrying enough of the
 // response to render a useful message and to drive rate-limit handling.
 type APIError struct {
@@ -391,7 +395,7 @@ func (c *Client) tokenLocked() (string, error) {
 		tok, r, ok = reloadAndRetry(c.http, load, c.ctx, time.Now())
 		if !ok {
 			c.signalAuthLost()
-			return "", fmt.Errorf("auth: %w (run 'lm login')", err)
+			return "", fmt.Errorf("%w: %w (run 'lm login')", ErrAuth, err)
 		}
 		// r is applied onto our OWN context below — runtime overrides preserved.
 	}

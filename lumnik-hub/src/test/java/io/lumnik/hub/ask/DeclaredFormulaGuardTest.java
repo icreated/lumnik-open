@@ -264,7 +264,10 @@ class DeclaredFormulaGuardTest {
         "SELECT open_amount * 1.0 / ordered_amount FROM " + V, "SELECT 1 * open_amount / ordered_amount FROM " + V,
         "SELECT open_amount / ordered_amount * 1.00 FROM " + V, "SELECT open_amount / ordered_amount / 1 FROM " + V,
         "SELECT open_amount / (ordered_amount * 1) FROM " + V,
-        "SELECT open_amount * 1.0 * 100 / ordered_amount FROM " + V})
+        "SELECT open_amount * 1.0 * 100 / ordered_amount FROM " + V,
+        // #2399: nor a term of 0, added or taken away
+        "SELECT (open_amount + 0) / ordered_amount FROM " + V, "SELECT open_amount / (0 + ordered_amount) FROM " + V,
+        "SELECT open_amount / (ordered_amount - 0.00) FROM " + V})
     void aNeutralFactorChangesNothing(String sql) {
         assertThat(check(sql, ratio())).as(sql).contains(new DeclaredFormulaGuard.Refusal("part_en_cours"));
     }

@@ -1,14 +1,14 @@
 package io.lumnik.hub.metric;
 
-import static io.lumnik.hub.connector.domain.ConnectorRunStatus.COMPLETED;
-import static io.lumnik.hub.connector.domain.ConnectorRunStatus.PARTIAL;
-
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
-import io.lumnik.hub.connector.domain.ConnectorRunStatus;
 import io.lumnik.hub.metric.MetricManifest.Grain;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 
+import java.sql.Array;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -42,83 +42,87 @@ public final class MetricCoverage {
     public record Coverage(Instant asOf, String fingerprint) {}
 
     /**
-     * The tables of the text array bound first ({@code schema.name}), {@code q}, and the streams that write them: each
-     * live writer ({@code connector.dynamic_table}) and each endpoint of it that wrote the table
-     * ({@code connector.endpoint_table}, #2350), disabled or not: it attests what it wrote. An endpoint whose tables
-     * are not known (from before V138) counts for every table of its writer while enabled, as before; one that wrote
-     * nothing yet counts for none. The writer itself when no endpoint counts, its runs then carrying none. Then the
-     * tenant, three times: bound in every join, as {@link MetricWatermark#SQL} does.
+     * The tables of the text array bound first ({@code schema.name}), {@code q}, and the streams that write them,
+     * {@code streams}, as SQL reads them ({@code connector.table_streams}, V147, #2455): each live writer and each
+     * endpoint of it that wrote the table (#2350), the writer itself when no endpoint counts. Each with its connector's
+     * and its endpoint's names, which order a tie, its connector's tags, which judge who may be told it, and two
+     * instants: {@code covered_at}, the newest coverage its {@code Completed} runs attest ({@link #walk}), and
+     * {@code attested_at}, what dates it ({@link #AS_OF}). The tables bound again, then the tenant ({@link #bindStreams}).
+     * The function is inlined: each stream is probed from the head of its own index, once whatever the number of its
+     * tables. A query that reads {@code streams} once ({@link #SQL}) probes for the instant it reads only; one that
+     * reads it twice ({@link #AS_OF}, Lux) has it materialised whole, so its {@code Completed} coverage is probed once
+     * more per stream, for nothing: four probes instead of three.
      */
     private static final String STREAMS = "q AS (SELECT DISTINCT u.t FROM unnest(?::text[]) u(t)), "
-        + "streams AS (SELECT DISTINCT q.t, c.tenant_id AS tenant, c.id AS writer, e.id AS endpoint FROM q "
-        + "JOIN connector.dynamic_table dt ON dt.tenant_id = ? AND dt.table_schema = split_part(q.t, '.', 1) "
-        + "AND dt.table_name = split_part(q.t, '.', 2) "
-        + "JOIN connector.connector c ON c.id = dt.connector_id AND c.tenant_id = ? AND c.deleted_at IS NULL "
-        + "LEFT JOIN connector.connector_endpoint e ON e.connector_id = c.id AND e.tenant_id = ? "
-        + "AND e.deleted_at IS NULL AND EXISTS (SELECT 1 FROM connector.endpoint_table w WHERE w.endpoint_id = e.id "
-        + "AND w.tenant_id = e.tenant_id AND (w.table_name IS NULL AND e.enabled "
-        + "OR w.table_schema = dt.table_schema AND w.table_name = dt.table_name)))";
+        + "streams AS (SELECT * FROM connector.table_streams(?::text[], ?::bigint))";
+
+    /** Per source table, each stream ({@link #STREAMS}) with the newest coverage its {@code Completed} runs attest. */
+    static final String SQL = "WITH " + STREAMS + " SELECT s.t, s.writer, s.endpoint, s.covered_at FROM streams s";
 
     /**
-     * Per source table: each stream ({@link #STREAMS}) with the newest instant its {@code Completed} runs attest of its
-     * source ({@code source_coverage_at}: its type's word, never after the run's start). A run that saw nothing new
-     * attests nothing and keeps the previous one. Each stream answers with one probe whatever the number of its tables,
-     * from the head of its index (V120, V136), as {@link #AS_OF} reads it: never every run it ever had, on every sweep
-     * tick (#2353). As there, the tenant is checked on the run found: a run of another tenant attests nothing.
+     * The data's date over the streams that write the tables (#2343): per stream, the newest instant its runs attest
+     * ({@code attested_at}: a {@code Completed} run's coverage, a {@code Partial} run's when it read its source to the
+     * end, #2351, the start of one that attests nothing), then the oldest stream's (#2400): its instant, its writer
+     * and endpoint, and what the caller is judged on ({@link HeldBy.Seen}: their names, the writer's tags), read here
+     * so the door reads nothing more. On a tie, the first by connector name, then by endpoint name, a writer with no
+     * endpoint first, compared byte by byte. No row when a table has no stream (no live connector writes it) or a
+     * stream attests nothing yet: never a fake date. An Entity view reads the same instant, and nothing else, through
+     * {@code connector.table_as_of} (#2455).
      */
-    static final String SQL = "WITH " + STREAMS + ", attested AS (SELECT s.writer, s.endpoint, "
-        + newest("source_coverage_at", COMPLETED, "IS NOT NULL") + " AS at "
-        + "FROM (SELECT DISTINCT tenant, writer, endpoint FROM streams) s) "
-        + "SELECT s.t, s.writer, s.endpoint, a.at FROM streams s JOIN attested a ON a.writer = s.writer "
-        + "AND a.endpoint IS NOT DISTINCT FROM s.endpoint";
-
-    /**
-     * The data's date over the streams that write the tables (#2343): per stream, the newest instant its runs attest —
-     * a {@code Completed} run's {@code source_coverage_at}, a {@code Partial} run's when it read its source to the end
-     * (#2351), the start of one that attests nothing (stopped short, or from before #2351: it landed everything it
-     * read) — then the oldest stream's. NULL when a table has no stream (no live connector writes it) or a stream
-     * attests nothing yet, as the coverage is: never a fake date. A stream is read once whatever the number of its
-     * tables, one probe per kind of run, each from the head of its own index: V120's, V136's and V137's.
-     */
-    static final String AS_OF = "WITH " + STREAMS + ", dated AS (SELECT greatest("
-        + newest("source_coverage_at", COMPLETED, "IS NOT NULL") + ", "
-        + newest("source_coverage_at", PARTIAL, "IS NOT NULL") + ", "
-        + newest("started_at", PARTIAL, "IS NULL") + ") AS at "
-        + "FROM (SELECT DISTINCT tenant, writer, endpoint FROM streams) s) "
-        + "SELECT CASE WHEN bool_and(at IS NOT NULL) "
-        + "AND (SELECT count(*) FROM q) = (SELECT count(DISTINCT t) FROM streams) THEN min(at) END FROM dated";
+    static final String AS_OF = "WITH " + STREAMS + ", dated AS (SELECT DISTINCT s.writer, s.endpoint, s.writer_name, "
+        + "s.writer_tags, s.endpoint_name, s.attested_at AS at FROM streams s) "
+        + "SELECT d.at, d.writer, d.endpoint, d.writer_name, d.endpoint_name, d.writer_tags FROM dated d "
+        + "WHERE (SELECT bool_and(at IS NOT NULL) FROM dated) "
+        + "AND (SELECT count(*) FROM q) = (SELECT count(DISTINCT t) FROM streams) "
+        + "ORDER BY d.at, d.writer_name COLLATE \"C\", d.endpoint_name COLLATE \"C\" NULLS FIRST LIMIT 1";
 
     private MetricCoverage() {}
 
     /**
-     * The newest {@code column} of a stream's runs in {@code status} whose coverage {@code coverage} ({@code IS NOT
-     * NULL}: those that attest; {@code IS NULL}: those that do not): its endpoint's runs (an endpoint is its writer's
-     * only), or, for a writer with no endpoint, its runs carrying none. Each branch is its own probe, newest first and
-     * stopped at the first: of an index whose predicate is the status and the coverage, written as literals — by
-     * endpoint, or by connector over the runs that carry none (V120, V136, V137).
-     * The tenant is checked on the run found, outside the probe: a filter beside it would let the planner combine the
-     * endpoint's index with the tenant's and read every run of both. A run of another tenant dates nothing.
+     * #2336: the CTEs {@code q} and {@code streams} of {@link #STREAMS}, for a reader that judges the very streams « data
+     * as of » counts (Lux's trust). Bound with the tables ({@code schema.name}, a text array) twice, then the tenant
+     * ({@link #bindStreams}). {@code streams} has {@code t}, {@code tenant}, {@code writer}, {@code endpoint} (null: the
+     * writer's own runs, which carry none), {@code writer_name}, {@code writer_tags}, {@code endpoint_name},
+     * {@code covered_at} and {@code attested_at}.
      */
-    private static String newest(String column, ConnectorRunStatus status, String coverage) {
-        String runs = "(SELECT n.at FROM (SELECT r." + column + " AS at, r.tenant_id FROM connector.connector_run r "
-            + "WHERE r.status = '" + status.sqlValue() + "' AND r.source_coverage_at " + coverage + " AND ";
-        String newest = " ORDER BY r." + column + " DESC LIMIT 1) n WHERE n.tenant_id = s.tenant)";
-        return "CASE WHEN s.endpoint IS NULL THEN " + runs + "r.connector_id = s.writer AND r.endpoint_id IS NULL"
-            + newest + " ELSE " + runs + "r.endpoint_id = s.endpoint" + newest + " END";
+    public static String streams() {
+        return STREAMS;
+    }
+
+    /**
+     * Binds {@link #streams}'s placeholders from {@code first}: {@code tables} ({@code schema.name}) twice, then
+     * {@code tenant}. The index of the next placeholder.
+     */
+    public static int bindStreams(PreparedStatement ps, int first, Collection<String> tables, long tenant)
+            throws SQLException {
+        Array array = ps.getConnection().createArrayOf("text", tables.toArray());
+        ps.setArray(first, array);
+        ps.setArray(first + 1, array);
+        ps.setLong(first + 2, tenant);
+        return first + 3;
+    }
+
+    /**
+     * #2336: whether a stream {@code s} of {@link #streams} has a run that dates it, by the rule {@link #AS_OF} dates
+     * it by.
+     */
+    public static String attestingRun() {
+        return "s.attested_at IS NOT NULL";
     }
 
     /**
      * The date of the data in {@code tables} ({@code schema.name}, in the case the hub created them) for
-     * {@code tenant} ({@link #AS_OF}), in {@code c}'s snapshot; empty when it has none. A table no live connector
-     * writes has no stream: nothing attests it, so the tables read with it have no date either. Package-private: a
-     * reader dates through {@link MetricWatermark#dateOf}, which adds the joined metrics' results (#2349).
+     * {@code tenant} ({@link #AS_OF}), and the stream that holds it, in {@code c}'s snapshot; empty when it has none. A
+     * table no live connector writes has no stream: nothing attests it, so the tables read with it have no date either.
+     * Package-private: a reader dates through {@link MetricWatermark#dateOf}, which adds the joined metrics' results
+     * (#2349).
      */
-    static Optional<Instant> asOf(Connection c, long tenant, Collection<String> tables) {
+    static Optional<Dated> asOf(Connection c, long tenant, Collection<String> tables) {
         if (tables.isEmpty()) return Optional.empty();
-        return Jdbc.queryOne(c, "MetricCoverage.asOf", AS_OF, ps -> {
-            ps.setArray(1, ps.getConnection().createArrayOf("text", tables.toArray()));
-            for (int i = 2; i <= 4; i++) ps.setLong(i, tenant);
-        }, rs -> Jdbc.instant(rs, 1));
+        return Jdbc.queryOne(c, "MetricCoverage.asOf", AS_OF, ps -> bindStreams(ps, 1, tables, tenant),
+            rs -> new Dated(Jdbc.instant(rs, 1), new HeldBy.Stream(rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), new HeldBy.Seen(rs.getString(4), rs.getString(5),
+                    HeldByNames.tags(rs.getArray(6))))));
     }
 
     /**
@@ -130,11 +134,9 @@ public final class MetricCoverage {
     public static Coverage walk(Connection c, long tenant, String entity) {
         List<String> tables = MetricWatermark.sourceTables(c, tenant, entity);
         record Stream(String table, UUID writer, UUID endpoint, Instant attested) {}
-        List<Stream> streams = tables.isEmpty() ? List.of() : Jdbc.query(c, "MetricCoverage.walk", SQL, ps -> {
-            ps.setArray(1, ps.getConnection().createArrayOf("text", tables.toArray()));
-            for (int i = 2; i <= 4; i++) ps.setLong(i, tenant);
-        }, rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
-            Jdbc.instant(rs, 4)));
+        List<Stream> streams = tables.isEmpty() ? List.of() : Jdbc.query(c, "MetricCoverage.walk", SQL,
+            ps -> bindStreams(ps, 1, tables, tenant), rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), Jdbc.instant(rs, 4)));
         TreeMap<String, Instant> attested = new TreeMap<>();
         Set<String> written = new HashSet<>();
         for (Stream s : streams) {

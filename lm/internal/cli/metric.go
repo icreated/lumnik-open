@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/output"
@@ -32,8 +31,8 @@ func newMetricApplyCmd() *cobra.Command {
 		Short: "Apply a kind:Metric manifest (YAML) — validate, then create or update",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if strings.TrimSpace(file) == "" || file != strings.TrimSpace(file) {
-				return fmt.Errorf("-f must name a manifest file, or - for stdin: %q is empty or padded with whitespace", file)
+			if err := checkManifestFile(file); err != nil {
+				return err
 			}
 			body, err := readManifest(cmd, file)
 			if err != nil {
@@ -180,11 +179,8 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(p.Entry), output.Cell(p.Definition))
 		printPeriodsWindow(out, res, p.Entry)
 	}
-	basis := asOfSources
-	if res.Materialization != nil && res.Materialization.State == "refreshing" {
-		basis = asOfServed
-	}
-	printDataAsOf(out, output.Cell(res.DataAsOf), basis)
+	served := res.Materialization != nil && res.Materialization.State == "refreshing"
+	printDataAsOf(out, output.Cell(res.DataAsOf), output.AsOfBasis(res.DataAsOfHeldBy, served))
 	printMaterialization(out, res.Materialization)
 	if res.Truncated {
 		fmt.Fprintf(out, "  truncated: first %d rows shown; more exist\n", len(res.Rows))

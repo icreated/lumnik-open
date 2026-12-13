@@ -44,6 +44,17 @@ test('a number with its margin, in French', () => {
   assert.deepEqual(s['Groupe'], ['code P-1003']);
 });
 
+// #2400: the source holding the result's date, as the door names it beside the evidence, follows the date; none named,
+// the line is as before. A joined metric's head is never given the decision's source: it is the head result's.
+test('the source holding the result\'s date follows it', () => {
+  const held = (dataAsOfHeldBy) => sections({ ...productOver4500, dataAsOfHeldBy })['Résultat'][1];
+  assert.match(held({ connector: 'product_reference', endpoint: 'list' }),
+    /^données du \d{1,2} nov\. à \d{2}:\d{2} \(source la plus ancienne : product_reference\/list\)$/);
+  assert.match(held({ metric: 'overdue' }), /\(source la plus ancienne : métrique overdue\)$/);
+  assert.match(held(undefined), /^données du \d{1,2} nov\. à \d{2}:\d{2}$/);
+  assert.match(held({ connector: 5 }), /^données du \d{1,2} nov\. à \d{2}:\d{2}$/);
+});
+
 // #2330: a value counting its open lines to the sources' coverage, its result says that coverage, as lm does
 test('the coverage a duration is counted to, after the result date', () => {
   const at = (coverage) => sections({ ...productOver4500, evidence: { ...productOver4500.evidence,
@@ -704,4 +715,62 @@ test('a metric band decision without entered_since shows Palier and no Depuis ro
   const s = sections(d);
   assert.ok('Palier' in s);
   assert.ok(!('Depuis' in s));
+});
+
+// #2411: a decision on a row says each value it read, with the unit and the instant its Entity's column declares, then
+// the date of its data, as lm does; a metric decision's values are its reading's, never said twice.
+const poolBasin = {
+  id: 31, occurredAt: '2026-12-11T21:14:03Z', process: 'poolwater-chlorine-a', message: 'm', entityKey: 'BAS-D',
+  acked: false, dataAsOfHeldBy: { connector: 'scenario-poolwater-platform-a', endpoint: 'last-readings' },
+  evidence: {
+    row: {
+      values: [
+        { column: 'free_chlorine', value: 0.9, unit: 'mg/L', observed_at: '2026-12-10T15:29:08Z' },
+        { column: 'reading_valid_hours', value: 12, unit: null, observed_at: null },
+        { column: 'site', value: 'Saint-Aubry', unit: null, observed_at: null },
+      ],
+      as_of: '2026-12-11T21:19:00Z', as_of_held_by: { connector: 'c1', endpoint: 'e1' },
+    },
+  },
+};
+
+test('a decision on a row says what it read, then as of when', () => {
+  const s = sections(poolBasin);
+  assert.equal(s['Valeurs lues'].length, 3);
+  assert.match(s['Valeurs lues'][0], /^free_chlorine : 0,9 mg\/L · mesuré le \d{1,2} déc\. à \d{2}:\d{2}$/);
+  assert.equal(s['Valeurs lues'][1], 'reading_valid_hours : 12');
+  assert.equal(s['Valeurs lues'][2], 'site : Saint-Aubry');
+  const asText = sections({ ...poolBasin, evidence: { row: { ...poolBasin.evidence.row,
+    values: [{ column: 'free_chlorine', value: '0.3', unit: 'mg/L', observed_at: 'x\nforged' }] } } });
+  assert.deepEqual(asText['Valeurs lues'], ['free_chlorine : 0.3 mg/L'], 'a text keeps its unit; not an instant: left out');
+  assert.match(s['Données'][0],
+    /^données du \d{1,2} déc\. à \d{2}:\d{2} \(source la plus ancienne : scenario-poolwater-platform-a\/last-readings\)$/);
+  const undated = sections({ ...poolBasin, evidence: { row: { ...poolBasin.evidence.row, as_of: null } } });
+  assert.equal(undated['Données'], undefined, 'a source attests nothing: no date, never a guess');
+  assert.equal(sections(productOver4500)['Valeurs lues'], undefined, 'a metric decision: its reading says its values');
+  assert.equal(sections(productOver4500)['Données'], undefined);
+});
+
+// #2426: a decision about a group names the members that put it there — how many held its lines, then each listed one
+test('a group decision names its members, each on its line', () => {
+  const members = { entity: 'FireDetector', read: 4, matched: 2, listed: [
+    [{ column: 'detector', value: 'D-141', unit: null }, { column: 'last_heartbeat_at', value: '2026-12-12T05:50:00Z' }],
+    [{ column: 'detector', value: 'D-143', unit: null }, { column: 'battery', value: 12, unit: '%' }],
+  ] };
+  assert.deepEqual(sections(rowDecision({ members }))['Membres'], [
+    'FireDetector : 2 sur 4 lus',
+    'detector : D-141 · last_heartbeat_at : 2026-12-12T05:50:00Z',
+    'detector : D-143 · battery : 12 %',
+  ]);
+  assert.equal(sections(rowDecision({ members: { ...members, matched: 7 } }))['Membres'][0],
+    'FireDetector : 7 sur 4 lus, les 2 premiers listés');
+  assert.equal(sections(rowDecision({ members: { ...members, read: 10000, capped: true } }))['Membres'][0],
+    'FireDetector : 2 sur les 10000 premiers lus');
+  assert.equal(sections(rowDecision({}))['Membres'], undefined);
+  assert.equal(sections(rowDecision({ members: 'x' }))['Membres'], undefined);
+  // #2426 review: the unknown ones counted apart; members not read said, never guessed
+  assert.equal(sections(rowDecision({ members: { ...members, unknown: 1 } }))['Membres'][0],
+    'FireDetector : 2 sur 4 lus, 1 inconnu');
+  assert.deepEqual(sections(rowDecision({ members: { entity: 'FireDetector', unread: 'the view could not be read' } }))['Membres'],
+    ['FireDetector : non lus — the view could not be read']);
 });

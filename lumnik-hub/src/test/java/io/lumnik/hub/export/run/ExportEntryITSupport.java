@@ -238,13 +238,13 @@ abstract class ExportEntryITSupport {
     /** One run of the Export, as the runs door reads it. */
     ExportRunView view(UUID runId) {
         return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.find(TENANT, EXPORT, runId))).orElseThrow();
+            .call(() -> ledger.find(StoredExports.row(adminDs, TENANT, EXPORT), runId))).orElseThrow();
     }
 
     /** Every run of the Export, oldest start first. */
     List<ExportRunView> runs() {
         List<ExportRunView> newestFirst = TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.list(TENANT, EXPORT, 200)));
+            .call(() -> ledger.list(StoredExports.row(adminDs, TENANT, EXPORT), 200)));
         assertThat(newestFirst).isNotNull();
         return newestFirst.reversed();
     }

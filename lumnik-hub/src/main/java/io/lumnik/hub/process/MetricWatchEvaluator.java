@@ -203,8 +203,9 @@ public class MetricWatchEvaluator {
                 // the payload keeps the subject whole; the outbox's key columns hold it bounded
                 ProcessConsumer.emit(json, c, tenant, p.process(), shown.message(), shown.fields(), band, e.point(),
                     entity, e.subject().canonical(), OutboxKey.bounded(dedup),
-                    MetricDecisionEvidence.of(fits, citation, p.process(), generation, points.asOf(),
-                        points.computedAt(), points.coverageAsOf(), e, next.periodGeneration(), next.periodStarted()));
+                    MetricDecisionEvidence.withHeldBy(MetricDecisionEvidence.of(fits, citation, p.process(), generation,
+                        points.asOf(), points.computedAt(), points.coverageAsOf(), e, next.periodGeneration(),
+                        next.periodStarted()), points.heldBy()));
             }
             pending.add(change);
             if (pending.size() >= chunk) flush();

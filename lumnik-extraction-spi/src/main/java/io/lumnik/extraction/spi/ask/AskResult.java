@@ -41,11 +41,14 @@ import java.util.Map;
  *
  * <p>{@code metrics} (#2150): the declared metrics the executed SQL read, each with the measures it read. Empty in
  * the common case, never null. A disputed one names {@link #DOOR_CONFLICTS}, as {@code disputed} does.
+ *
+ * <p>{@code dataAsOfHeldBy} (#2400): the source holding {@code dataAsOf} ({@link DataAsOfHeldBy}) when the caller may
+ * read it. Null otherwise, and whenever {@code dataAsOf} is.
  */
 public record AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
                         String dataAsOf, List<String> otherDoors,
                         List<Disputed> disputed, boolean disputedTruncated, boolean abstained,
-                        String understoodAs, List<MetricCitation> metrics) {
+                        String understoodAs, List<MetricCitation> metrics, DataAsOfHeldBy dataAsOfHeldBy) {
 
     /** The scope declares a document lifecycle; the semantic door retrieves it, SQL never reads it. */
     public static final String DOOR_LIFECYCLE = "lifecycle";
@@ -67,12 +70,14 @@ public record AskResult(String answer, String sql, List<Map<String,Object>> rows
         // No client renders an empty list, so a lone truncation flag would say nothing visible.
         disputedTruncated = disputedTruncated && !disputed.isEmpty();
         metrics = metrics == null ? List.of() : List.copyOf(metrics);
+        if (dataAsOf == null) dataAsOfHeldBy = null;
     }
 
     public AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
                      String dataAsOf, List<String> otherDoors,
                      List<Disputed> disputed, boolean disputedTruncated, boolean abstained) {
-        this(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained, null, List.of());
+        this(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained, null, List.of(),
+            null);
     }
 
     public AskResult(String answer, String sql, List<Map<String,Object>> rows, int rowCount,
@@ -99,14 +104,14 @@ public record AskResult(String answer, String sql, List<Map<String,Object>> rows
     public AskResult withDisputed(List<Disputed> disputed, boolean truncated) {
         boolean opens = disputed != null && !disputed.isEmpty();
         return new AskResult(answer, sql, rows, rowCount, dataAsOf, withConflictsDoor(opens), disputed, truncated, abstained,
-            understoodAs, metrics);
+            understoodAs, metrics, dataAsOfHeldBy);
     }
 
     /** This result citing the metrics it read (#2150); a disputed one also names the conflicts door, once. */
     public AskResult withMetrics(List<MetricCitation> metrics) {
         boolean opens = metrics != null && metrics.stream().anyMatch(MetricCitation::disputed);
         return new AskResult(answer, sql, rows, rowCount, dataAsOf, withConflictsDoor(opens), disputed, disputedTruncated,
-            abstained, understoodAs, metrics);
+            abstained, understoodAs, metrics, dataAsOfHeldBy);
     }
 
     private List<String> withConflictsDoor(boolean opens) {
@@ -119,12 +124,18 @@ public record AskResult(String answer, String sql, List<Map<String,Object>> rows
     /** This result marked as an abstention (#915). */
     public AskResult withAbstained() {
         return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, true, understoodAs,
-            metrics);
+            metrics, dataAsOfHeldBy);
     }
 
     /** This result, answering {@code understoodAs} (#1096). */
     public AskResult withUnderstoodAs(String understoodAs) {
         return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained,
-            understoodAs, metrics);
+            understoodAs, metrics, dataAsOfHeldBy);
+    }
+
+    /** This result dated {@code dataAsOf}, held by {@code heldBy} (#2400). */
+    public AskResult withDataAsOf(String dataAsOf, DataAsOfHeldBy heldBy) {
+        return new AskResult(answer, sql, rows, rowCount, dataAsOf, otherDoors, disputed, disputedTruncated, abstained,
+            understoodAs, metrics, heldBy);
     }
 }

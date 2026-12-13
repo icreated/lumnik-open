@@ -20,7 +20,7 @@ import io.lumnik.hub.connector.event.RunTableStats;
 import io.lumnik.hub.connector.registry.ConnectorTypeRegistry;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.outbound.OutboundRefusedException;
-import io.lumnik.hub.process.ProcessManifestStore;
+import io.lumnik.hub.process.RunEvaluation;
 import io.lumnik.hub.scheduler.TenantScope;
 import io.lumnik.hub.secret.SecretAudience;
 import io.lumnik.hub.secret.SecretNotServedException;
@@ -98,7 +98,7 @@ public class ConnectorEngine {
     @Inject ObjectMapper mapper;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject AgroalDataSource appDs;
-    @Inject ProcessManifestStore processes;
+    @Inject RunEvaluation evaluation;
     @Inject IngestionMetrics ingestionMetrics;
     @Inject RunQueueSettings runQueue;
 
@@ -876,6 +876,10 @@ public class ConnectorEngine {
     @Transactional
     protected ConnectorRun startRunRow(Connector c, ConnectorEndpoint endpoint, RunTrigger trigger) {
         ConnectorRun run = newRunRow(c, endpoint, trigger);
+        // Before any row: a process reading its table changed after this read changes the fingerprint (#1351, #2391).
+        // Only a run that starts here takes them: a queued one takes them at its start (the dispatcher), one born ended never.
+        run.setProcessReaders(evaluation.readersAtStart(c, endpoint));
+        run.setProcessSet(evaluation.processSet(c.getTenantId(), run.getProcessReaders()).fingerprint());
         runs.persist(run);
         // #748: the row's DB-clock resolution_fence_at is stamped by this INSERT, and the chunk thread is
         // submitted only after this transaction commits (submitRunHandles), so the fence precedes every
@@ -893,8 +897,6 @@ public class ConnectorEngine {
         run.setStatus(ConnectorRunStatus.RUNNING.sqlValue());
         run.setSyncMode(syncModeName(c.getSyncMode()));
         run.setStartedAt(Instant.now());
-        // Before any row: a process changed after this read changes the fingerprint (#1351).
-        run.setProcessSet(processes.processSet(c.getTenantId()).fingerprint());
         run.setTriggeredBy(triggerName(trigger));
         run.setTriggeredMeta(mapper.valueToTree(trigger));
         ConnectorCursorEntity cursorEnt = cursors.findByEndpoint(endpoint.getId());

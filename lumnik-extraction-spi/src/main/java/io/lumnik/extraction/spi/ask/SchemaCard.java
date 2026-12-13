@@ -44,11 +44,12 @@ public record SchemaCard(String scope, List<Table> tables) {
      * Entity's columns joined from a metric, each its group's figure, never the row's own; empty on every other table,
      * and on a card stored before the field existed. {@code composed} (#2300): an Entity's formulas, each computed on each
      * row from the columns it names, never added nor averaged over rows; empty on every other table, and on a card stored
-     * before the field existed.
+     * before the field existed. {@code durations} (#2399): an Entity's durations, each a column of the row the chat reads
+     * as any number, never counted again from its two dates; empty on every other table.
      */
     public record Table(String name, String label, List<Column> columns, String description, List<Point> points,
                         boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
-                        List<Joined> joined, List<Composed> composed) {
+                        List<Joined> joined, List<Composed> composed, List<Duration> durations) {
         public Table {
             requireName(name, "table name");
             points = points == null ? List.of() : List.copyOf(points);
@@ -57,6 +58,14 @@ public record SchemaCard(String scope, List<Table> tables) {
             across = across == null ? List.of() : List.copyOf(across);
             joined = joined == null ? List.of() : List.copyOf(joined);
             composed = composed == null ? List.of() : List.copyOf(composed);
+            durations = durations == null ? List.of() : List.copyOf(durations);
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
+                     List<Joined> joined, List<Composed> composed) {
+            this(name, label, columns, description, points, oneRow, measures, distributions, across, joined, composed,
+                List.of());
         }
 
         public Table(String name, String label, List<Column> columns, String description, List<Point> points,
@@ -138,6 +147,12 @@ public record SchemaCard(String scope, List<Table> tables) {
             metrics = metrics == null ? List.of() : List.copyOf(metrics);
         }
     }
+
+    /**
+     * An Entity's duration (#2399): its column, and the two dates of the row it counts the days between, {@code from}
+     * then {@code to}, in the Entity's zone.
+     */
+    public record Duration(String column, String from, String to) {}
 
     /** A point an Entity declares (#1974): its name, then its latitude and longitude columns, in that order. */
     public record Point(String name, String lat, String lon) {}

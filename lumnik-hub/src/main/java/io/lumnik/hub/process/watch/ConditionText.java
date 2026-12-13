@@ -15,7 +15,8 @@ public final class ConditionText {
     private ConditionText() {}
 
     public static String written(ViewFilter f, boolean numberColumn) {
-        String operand = f.operandColumn() != null ? "{" + f.operandColumn() + "}" : f.value();
+        String operand = f.operandColumn() != null ? "{" + f.operandColumn() + "}"
+            : f.clock() != null ? f.clock().text() : f.value();
         if (f.operandColumn() == null && ViewFilter.isNumeric(f.value()) && (f.ordering() || numberColumn))
             operand = new BigDecimal(f.value().strip()).stripTrailingZeros().toPlainString();
         return f.column() + " " + f.op() + " " + operand;

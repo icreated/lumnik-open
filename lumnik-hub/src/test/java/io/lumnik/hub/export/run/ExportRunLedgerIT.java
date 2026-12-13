@@ -2,6 +2,7 @@ package io.lumnik.hub.export.run;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricRead;
 import io.lumnik.hub.export.SnapshotStats;
 import io.lumnik.hub.export.destination.PublishedArtifact;
@@ -54,13 +55,23 @@ class ExportRunLedgerIT {
         return TenantScope.get(tenant, () -> QuarkusTransaction.requiringNew().call(work::get));
     }
 
-    static NewRun manual(long tenant, String name) {
-        return new NewRun(tenant, UUID.randomUUID(), name, "sales", "Customer", "sftp",
+    /** A manual run of the Export {@code export} (#2394: a run is claimed only for an Export stored under its id). */
+    static NewRun manual(UUID export, long tenant, String name) {
+        return new NewRun(tenant, export, name, "sales", "Customer", "sftp",
             "ab".repeat(32), ExportTrigger.MANUAL, 7L, null, Instant.now(), 1, null);
     }
 
-    static NewRun scheduled(String name, int attempt) {
-        return new NewRun(TENANT, UUID.randomUUID(), name, "sales", "Customer", "sftp",
+    NewRun manual(long tenant, String name) {
+        return manual(StoredExports.stored(adminDs, tenant, name).id(), tenant, name);
+    }
+
+    /** The Export {@code name} as stored: what the ledger's reads are asked about. */
+    ExportManifestStore.Row row(String name) {
+        return StoredExports.row(adminDs, TENANT, name);
+    }
+
+    NewRun scheduled(String name, int attempt) {
+        return new NewRun(TENANT, StoredExports.stored(adminDs, TENANT, name).id(), name, "sales", "Customer", "sftp",
             "ab".repeat(32), ExportTrigger.SCHEDULE, null, OCCURRENCE, OCCURRENCE, attempt, null);
     }
 
@@ -75,11 +86,11 @@ class ExportRunLedgerIT {
     /** #2288: a run that wrote a joined metric's values keeps which result it read, as its view shows it. */
     @Test
     void aCompletedRunKeepsTheResultsItRead() {
-        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-read"))));
+        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-read"), false)));
         MetricRead read = new MetricRead("open_by_customer", 12, 1, Instant.parse("2026-12-05T09:28:15.155782Z"));
         inTenant(TENANT, () -> ledger.complete(run, Instant.now(), new SnapshotStats(3, 42, "cd".repeat(32),
             List.of(read)), ARTIFACT, null, null));
-        assertThat(inTenant(TENANT, () -> ledger.find(TENANT, "ledger-read", run)).orElseThrow().metricsRead())
+        assertThat(inTenant(TENANT, () -> ledger.find(row("ledger-read"), run)).orElseThrow().metricsRead())
             .containsExactly(read);
     }
 
@@ -135,51 +146,51 @@ class ExportRunLedgerIT {
 
     @Test
     void aSecondClaimWhileOneIsInFlightPointsAtTheRunningOne() {
-        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-inflight"))));
-        Claim second = inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-inflight")));
+        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-inflight"), false)));
+        Claim second = inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-inflight"), false));
         assertThat(second).isEqualTo(new AlreadyRunning(first));
     }
 
     @Test
     void theSameOccurrenceAndAttemptIsClaimedOnce() {
-        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-occ", 1))));
+        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-occ", 1), false)));
         inTenant(TENANT, () -> ledger.fail(first, Instant.now(), ExportFailureCode.PUBLICATION, "down"));
-        assertThat(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-occ", 1))))
+        assertThat(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-occ", 1), false)))
             .isInstanceOf(OccurrenceTaken.class);
     }
 
     @Test
     void anOccurrenceIsDeliveredAtMostOnce() {
-        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 1))));
+        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 1), false)));
         assertThat(inTenant(TENANT, () -> ledger.complete(first, Instant.now(), STATS, ARTIFACT, null, null))).isTrue();
         // A retry (attempt 2) of a delivered occurrence is refused at claim time, not at complete.
-        assertThat(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 2))))
+        assertThat(inTenant(TENANT, () -> ledger.claim(scheduled("ledger-once", 2), false)))
             .isInstanceOf(OccurrenceTaken.class);
     }
 
     @Test
     void aRetryCountsAttemptsOverItsWholeLineage() {
         String name = "ledger-lineage";
-        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, name))));
+        UUID first = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, name), false)));
         inTenant(TENANT, () -> ledger.fail(first, Instant.now(), ExportFailureCode.PUBLICATION, "x"));
-        UUID second = claimed(inTenant(TENANT, () -> ledger.claim(retry(name, 2, first))));
+        UUID second = claimed(inTenant(TENANT, () -> ledger.claim(retry(name, 2, first), false)));
         inTenant(TENANT, () -> ledger.fail(second, Instant.now(), ExportFailureCode.PUBLICATION, "x"));
-        UUID third = claimed(inTenant(TENANT, () -> ledger.claim(retry(name, 3, second))));
+        UUID third = claimed(inTenant(TENANT, () -> ledger.claim(retry(name, 3, second), false)));
 
         // Retrying any member of the lineage, even the first, goes one past its highest attempt.
-        RetrySeed seed = inTenant(TENANT, () -> ledger.retrySeed(TENANT, name, first)).orElseThrow();
+        RetrySeed seed = inTenant(TENANT, () -> ledger.retrySeed(row(name), first)).orElseThrow();
         assertThat(seed.nextAttempt()).isEqualTo(4);
         assertThat(seed.status()).isEqualTo(ExportRunStatus.FAILED);
         inTenant(TENANT, () -> ledger.complete(third, Instant.now(), STATS, ARTIFACT, null, null));
-        assertThat(inTenant(TENANT, () -> ledger.retrySeed(TENANT, name, third)).orElseThrow().status())
+        assertThat(inTenant(TENANT, () -> ledger.retrySeed(row(name), third)).orElseThrow().status())
             .isEqualTo(ExportRunStatus.COMPLETED);
         assertThat(rootOf(second)).isEqualTo(first);
         assertThat(rootOf(third)).isEqualTo(first);
         assertThat(rootOf(first)).isNull();
     }
 
-    static NewRun retry(String name, int attempt, UUID retryOf) {
-        return new NewRun(TENANT, UUID.randomUUID(), name, "sales", "Customer", "sftp",
+    NewRun retry(String name, int attempt, UUID retryOf) {
+        return new NewRun(TENANT, StoredExports.stored(adminDs, TENANT, name).id(), name, "sales", "Customer", "sftp",
             "ab".repeat(32), ExportTrigger.MANUAL, 7L, null, Instant.now(), attempt, retryOf);
     }
 
@@ -195,21 +206,21 @@ class ExportRunLedgerIT {
 
     @Test
     void completeAfterFailMovesNothing() {
-        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-late"))));
+        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-late"), false)));
         assertThat(inTenant(TENANT, () -> ledger.fail(run, Instant.now(), ExportFailureCode.INTERRUPTED, "reaped"))).isTrue();
         assertThat(inTenant(TENANT, () -> ledger.complete(run, Instant.now(), STATS, ARTIFACT, null, null))).isFalse();
 
-        ExportRunView after = inTenant(TENANT, () -> ledger.find(TENANT, "ledger-late", run)).orElseThrow();
+        ExportRunView after = inTenant(TENANT, () -> ledger.find(row("ledger-late"), run)).orElseThrow();
         assertThat(after.status()).isEqualTo(ExportRunStatus.FAILED);
         assertThat(after.failureCode()).isEqualTo(ExportFailureCode.INTERRUPTED);
         assertThat(after.sha256()).isNull();
-        assertThat(inTenant(TENANT, () -> ledger.list(TENANT, "ledger-late", 50)))
+        assertThat(inTenant(TENANT, () -> ledger.list(row("ledger-late"), 50)))
             .extracting(ExportRunView::id).containsExactly(run);
     }
 
     @Test
     void theDatabaseRefusesACompletedWithoutReceiptAndAnUnknownStatus() {
-        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-check"))));
+        UUID run = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-check"), false)));
         assertThatThrownBy(() -> rawUpdate(
                 "UPDATE connector.export_run SET status = ?, ended_at = now() WHERE id = ?",
                 ExportRunStatus.COMPLETED.sqlValue(), run))
@@ -224,12 +235,12 @@ class ExportRunLedgerIT {
 
     @Test
     void listIsNewestFirst() {
-        UUID a = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-order"))));
+        UUID a = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-order"), false)));
         inTenant(TENANT, () -> ledger.fail(a, Instant.now(), ExportFailureCode.GENERATION, "x"));
-        UUID b = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-order"))));
-        assertThat(inTenant(TENANT, () -> ledger.list(TENANT, "ledger-order", 50)))
+        UUID b = claimed(inTenant(TENANT, () -> ledger.claim(manual(TENANT, "ledger-order"), false)));
+        assertThat(inTenant(TENANT, () -> ledger.list(row("ledger-order"), 50)))
             .extracting(ExportRunView::id).containsExactly(b, a);
-        assertThat(inTenant(TENANT, () -> ledger.find(TENANT, "ledger-order", b)).orElseThrow().startedAt())
+        assertThat(inTenant(TENANT, () -> ledger.find(row("ledger-order"), b)).orElseThrow().startedAt())
             .isCloseTo(Instant.now(), within(1, ChronoUnit.MINUTES));
     }
 

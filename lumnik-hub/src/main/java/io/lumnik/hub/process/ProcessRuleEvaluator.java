@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.view.ClockOperand;
 import io.lumnik.hub.view.ViewFilter;
 import io.lumnik.hub.sql.TemporalText;
 
@@ -43,11 +44,22 @@ public final class ProcessRuleEvaluator {
      * that is no date): the row says nothing about it either way.
      */
     public static Verdict verdict(Map<String, Object> row, List<ViewFilter> conditions) {
+        return verdict(row, conditions, null);
+    }
+
+    /**
+     * {@link #verdict(Map, List)} at the instant {@code now}, which a line reading the clock ({@code observed_at<now-12h},
+     * #2409) compares with. A line reading it with no instant given is a bug of the caller: its readers refuse the
+     * clock at apply.
+     */
+    public static Verdict verdict(Map<String, Object> row, List<ViewFilter> conditions, Instant now) {
         boolean unknown = false;
         for (ViewFilter f : conditions) {
+            if (f.clock() != null && now == null)
+                throw new IllegalStateException("'" + f.column() + f.op() + f.value() + "' reads the clock: judge it at an instant");
             Object v = row.get(f.column());
             Boolean holds = v == null || (f.operandColumn() != null && row.get(f.operandColumn()) == null) ? null
-                : satisfies(v, row, f);
+                : f.clock() != null ? beforeOrAfter(v, row, f, now) : satisfies(v, row, f);
             if (holds == null) unknown = true;
             else if (!holds) return Verdict.FALSE;
         }
@@ -93,6 +105,25 @@ public final class ProcessRuleEvaluator {
         Instant x = instantOf(left);
         Instant y = x == null ? null : instantOf(right);
         return y == null ? null : x.compareTo(y);
+    }
+
+    /**
+     * A date or a timestamp against the clock (#2409): the instant {@code now} moved by the line's duration, the
+     * subject's own when a column holds it. Null when the value is no instant, or the duration no number.
+     */
+    private static Boolean beforeOrAfter(Object v, Map<String, Object> row, ViewFilter f, Instant now) {
+        Instant bound = bound(f.clock(), row, now);
+        Instant left = instantOf(v);
+        return bound == null || left == null ? null : holds(f.op(), left.compareTo(bound));
+    }
+
+    /**
+     * {@code now} moved by {@code clock}'s duration, the row's own number of units when a column holds them; null when
+     * that column holds no number. What a clock line (#2409) and a reading's validity (#2419) compare with.
+     */
+    static Instant bound(ClockOperand clock, Map<String, Object> row, Instant now) {
+        Object units = clock.column() == null ? null : row.get(clock.column());
+        return clock.bound(now, units == null ? null : numberOf(units));
     }
 
     /** cmp(row, operand) applied to the operator; an incomparable row value is null. */
@@ -165,7 +196,7 @@ public final class ProcessRuleEvaluator {
     }
 
     /** The cell as an instant, or null when it is not a date or a timestamp. */
-    private static Instant instantOf(Object v) {
+    static Instant instantOf(Object v) {
         return switch (v) {
             // A DATE column: pgjdbc's midnight in the JVM's zone, read as the day it names at midnight
             // UTC — the rung TemporalText gives a date-only operand, whatever zone the hub runs in (#1301).

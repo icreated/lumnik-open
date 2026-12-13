@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -346,11 +347,11 @@ public final class RowWatchStore {
      */
     public static Optional<Kept> hold(Connection c, long tenant, UUID process, RowSubject s) {
         lockSubject(c, process, s);
-        return Jdbc.queryOne(c, "RowWatchStore.state", "SELECT state, band FROM core.process_row_subject" + MINE
+        return Jdbc.queryOne(c, "RowWatchStore.state", "SELECT state, band, since FROM core.process_row_subject" + MINE
             + " AND subject_digest = ?", ps -> {
                 bind(ps, tenant, process);
                 ps.setString(3, s.digest());
-            }, rs -> kept(rs.getString(1), rs.getString(2)));
+            }, rs -> kept(rs.getString(1), rs.getString(2), rs.getTimestamp(3)));
     }
 
     /**
@@ -360,15 +361,18 @@ public final class RowWatchStore {
     public static Map<String, Kept> states(Connection c, long tenant, UUID process, List<RowSubject> subjects) {
         Map<String, Kept> out = new HashMap<>();
         if (subjects.isEmpty()) return out;
-        Jdbc.query(c, "RowWatchStore.states", "SELECT subject_digest, state, band FROM core.process_row_subject" + MINE
+        Jdbc.query(c, "RowWatchStore.states", "SELECT subject_digest, state, band, since FROM core.process_row_subject" + MINE
                 + " AND subject_digest = ANY (?)", ps -> {
                 bind(ps, tenant, process);
                 ps.setArray(3, c.createArrayOf("text", subjects.stream().map(RowSubject::digest).toArray()));
-            }, rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3))));
+            }, rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3), rs.getTimestamp(4))));
         return out;
     }
 
-    /** What {@link RowEntry#step} keeps of a subject held by {@link #hold}: a state and its band, or none (re-armed). */
+    /**
+     * What {@link RowEntry#step} keeps of a subject held by {@link #hold}: a state, its band and, holding (#2435), since
+     * when — or none (re-armed).
+     */
     public static void keep(Connection c, long tenant, UUID process, RowSubject s, Optional<Kept> next) {
         if (next.isEmpty()) {
             Jdbc.update(c, "RowWatchStore.leave", "DELETE FROM core.process_row_subject" + MINE + " AND subject_digest = ?",
@@ -379,12 +383,13 @@ public final class RowWatchStore {
             return;
         }
         Jdbc.update(c, "RowWatchStore.keep", "INSERT INTO core.process_row_subject (process_id, tenant_id, subject_digest, "
-                + "subject, state, band) VALUES (?, ?, ?, ?::jsonb, ?, ?) ON CONFLICT (process_id, subject_digest) "
-                + "DO UPDATE SET state = EXCLUDED.state, band = EXCLUDED.band",
+                + "subject, state, band, since) VALUES (?, ?, ?, ?::jsonb, ?, ?, ?) ON CONFLICT (process_id, subject_digest) "
+                + "DO UPDATE SET state = EXCLUDED.state, band = EXCLUDED.band, since = EXCLUDED.since",
             ps -> {
                 bindSubject(ps, tenant, process, s);
                 ps.setString(5, next.get().state().name());
                 ps.setString(6, next.get().band());
+                ps.setTimestamp(7, next.get().since() == null ? null : Timestamp.from(next.get().since()));
             });
     }
 
@@ -543,7 +548,11 @@ public final class RowWatchStore {
      */
     public static Map<UUID, Phased> phases(Connection c, long tenant) {
         Map<UUID, Phased> out = new HashMap<>();
-        Jdbc.query(c, "RowWatchStore.phases", "SELECT process_id, phase, reason FROM core.process_row_watch WHERE tenant_id = ?",
+        // a run of the clock (#2409, a negative event) decides as time passes: the Process observes, takes no new start;
+        // one that failed is shown as it is, with its reason
+        Jdbc.query(c, "RowWatchStore.phases", "SELECT process_id, CASE WHEN run_event < 0 AND reason IS NULL THEN "
+                + "'OBSERVING' ELSE phase END, "
+                + "reason FROM core.process_row_watch WHERE tenant_id = ?",
             ps -> ps.setLong(1, tenant),
             rs -> out.put(rs.getObject(1, UUID.class), new Phased(Phase.valueOf(rs.getString(2)), rs.getString(3))));
         return out;
@@ -560,16 +569,23 @@ public final class RowWatchStore {
             }, rs -> RowSubject.parse(rs.getString(1)));
     }
 
+    /** Whether a subject of the Process holds its condition, not long enough yet (#2435): what the clock can move. */
+    public static boolean anyHolding(Connection c, long tenant, UUID process) {
+        return Jdbc.queryOne(c, "RowWatchStore.anyHolding", "SELECT 1 FROM core.process_row_subject" + MINE
+            + " AND state = 'HOLDING' LIMIT 1", ps -> bind(ps, tenant, process), rs -> true).isPresent();
+    }
+
     /** Every subject kept, by digest: what a test or a list reads. */
     public static Map<String, Kept> subjects(Connection c, long tenant, UUID process) {
         Map<String, Kept> out = new HashMap<>();
-        Jdbc.query(c, "RowWatchStore.subjects", "SELECT subject_digest, state, band FROM core.process_row_subject" + MINE,
-            ps -> bind(ps, tenant, process), rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3))));
+        Jdbc.query(c, "RowWatchStore.subjects", "SELECT subject_digest, state, band, since FROM core.process_row_subject" + MINE,
+            ps -> bind(ps, tenant, process),
+            rs -> out.put(rs.getString(1), kept(rs.getString(2), rs.getString(3), rs.getTimestamp(4))));
         return out;
     }
 
-    private static Kept kept(String state, String band) {
-        return new Kept(State.valueOf(state), band);
+    private static Kept kept(String state, String band, Timestamp since) {
+        return new Kept(State.valueOf(state), band, since == null ? null : since.toInstant());
     }
 
     private static void bind(PreparedStatement ps, long tenant, UUID process) throws SQLException {

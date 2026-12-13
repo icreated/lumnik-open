@@ -11,7 +11,7 @@ class carries. Ask the chat. It cannot say:
 
 ```
 $ lm ask "Combien de produits sont en A, B et C, et quelle part de la valeur porte chaque classe ?" --scope desk
-Je ne peux pas répondre à partir des données disponibles pour ce périmètre — la question ne correspond pas au schéma déclaré.
+I can't answer that from the data available for this scope — the question doesn't map to the declared schema.
 ```
 
 The metric in [The manifest](#the-manifest) places each product among the others. Ask the same
@@ -19,12 +19,8 @@ question again. Look at the `metric:` lines under the answer:
 
 ```
 $ lm ask "Combien de produits sont en A, B et C, et quelle part de la valeur porte chaque classe ?" --scope desk
-Il y a 4 produits dans la classe A, représentant 36,36% des produits en tout. La classe A porte 86,55% de la valeur totale.
-
-Il y a 2 produits dans la classe B, représentant 18,18% des produits en tout. La classe B porte 10,68% de la valeur totale.
-
-Il y a 5 produits dans la classe C, représentant 45,45% des produits en tout. La classe C porte 2,77% de la valeur totale.
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+There are 4 products in class A, which represents 36.36% of the total count. Class B has 2 products, making up 18.18% of the total count. Class C contains 5 products, accounting for 45.45% of the total count.
+  data as of: 2026-12-11T18:00:34.936695Z (held by acme-desk-orders-typed/default)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: groups in this class
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: share of the classified groups in this class (%)
@@ -56,7 +52,8 @@ The captures on this page come from an integrator with no `scope:*` role. `lm as
 - `by: [code]` gives one row per product. A product is a group. A metric with no `by` and no time
   grain has no groups, and `across` is refused there.
 - `order_value` is the measure the three entries read. An entry reads a number measure of the
-  metric, by its name.
+  metric, by its name. `share` and `pareto` need a `sum` or a `count`
+  ([Which measure an entry reads](#which-measure-an-entry-reads)).
 - `weight: { share: order_value }` is each product's share of the total value.
 - `position: { rank: order_value }` is each product's rank. 1 is the largest value.
 - `abc_class: { preset: abc, of: order_value }` is each product's ABC class. `preset: abc` stands
@@ -198,6 +195,79 @@ The demo's 11 products:
 - `_before` is a share of the **products** here. Every other column means what it means for
   `pareto`.
 
+## Which measure an entry reads
+
+A share of a total needs a measure that adds up: a `sum` or a `count`. The total of an average, a
+minimum or a maximum is no figure. Neither is the total of a ratio.
+
+| Entry | Reads |
+|---|---|
+| `share` | a `sum` or a `count` |
+| `pareto`, `preset: abc` | a `sum` or a `count` |
+| `rank` | any number measure |
+| `quantile` | any number measure |
+
+- A `count` is `count: rows` or `count: <column>`. A `sum` or a `count` with its own `where` still
+  adds up.
+- `count_distinct` does not add up: a customer who buys two products counts once in each.
+- A `formula` never counts as adding up, even `a + b`. Declare the sum as a measure, and read that
+  one.
+- `share` or `pareto` over any other measure is refused at apply
+  ([A share of an average](#a-share-of-an-average)).
+- `rank` and `quantile` only order the values. An order is meaningful for an average.
+
+A `quantile` over an average keeps its classes and their counts. It has no `_share` column:
+
+```yaml
+  measures:
+    order_value: { sum: amount, unit: EUR }
+    avg_order: { avg: amount, unit: EUR }
+  across:
+    price_band: { quantile: avg_order, bounds: [50], labels: [HIGH, LOW] }
+```
+
+- `price_band` adds `price_band`, `_before`, `_count`, `_count_share`, `_population` and
+  `_unclassified`.
+- It adds no `price_band_share`. The share of a sum of averages would mean nothing. No `metric:`
+  line cites one.
+- In the business app, the class shows its size and its share of the groups. Its share of the
+  value is a dash.
+
+The same file as [The manifest](#the-manifest), named `products_price_band`, with these measures
+and this one entry:
+
+```
+$ lm metric apply -f price-band.yaml
+Applied metric "products_price_band" (definition version 1)
+$ lm metric get products_price_band
+Valeur commandée par produit
+
+CODE    ORDER_VALUE  AVG_ORDER              PRICE_BAND  PRICE_BAND_BEFORE    PRICE_BAND_COUNT  PRICE_BAND_COUNT_SHARE  PRICE_BAND_POPULATION  PRICE_BAND_UNCLASSIFIED  _DISPUTED
+P-1000  1890         945.0000000000000000   HIGH        36.3636363636363636  6                 54.5454545454545455     11                     0                        0
+P-1001  380.5        380.5000000000000000   HIGH        45.4545454545454545  6                 54.5454545454545455     11                     0                        0
+P-1002  2200         2200.0000000000000000  HIGH        18.1818181818181818  6                 54.5454545454545455     11                     0                        0
+P-1003  90           90.0000000000000000    LOW         63.6363636363636364  5                 45.4545454545454545     11                     0                        0
+P-1004  77           77.0000000000000000    LOW         72.7272727272727273  5                 45.4545454545454545     11                     0                        0
+P-1005  15.75        15.7500000000000000    LOW         90.9090909090909091  5                 45.4545454545454545     11                     0                        0
+P-1006  3000         3000.0000000000000000  HIGH        9.0909090909090909   6                 54.5454545454545455     11                     0                        0
+P-1008  4100         4100.0000000000000000  HIGH        0                    6                 54.5454545454545455     11                     0                        0
+P-1009  999.99       999.9900000000000000   HIGH        27.2727272727272727  6                 54.5454545454545455     11                     0                        0
+P-1010  120          120.0000000000000000   LOW         54.5454545454545455  5                 45.4545454545454545     11                     0                        0
+P-1011  55           55.0000000000000000    LOW         81.8181818181818182  5                 45.4545454545454545     11                     0                        0
+
+  order_value: EUR
+  avg_order: EUR
+  price_band_before: %
+  price_band_count_share: %
+  order_value = sum(amount), by code
+  avg_order = avg(amount), by code
+  price_band = quantile(avg_order, bounds [50], labels [HIGH, LOW]) over every group, prior headcount, null unclassified
+  data as of: 2026-12-13T11:53:20.104747Z (held by acme-desk-orders-typed/default)
+```
+
+`HIGH` holds the six products in the first half by average order. No column says what share of
+the value they carry.
+
 ## Null, zero and negative values
 
 Each entry has its own rule:
@@ -331,7 +401,7 @@ P-1015  2026-08-10                                                              
   abc_class_share: %
   order_value = sum(amount), by code, by week of ordered_on, UTC
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) within week, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
+  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
 ```
 
 - P-1000 is A in the week of 27 July: it is the only product that week. It is B in the week of
@@ -391,7 +461,7 @@ SO-2      980.5       2026-07-03T09:00:00.000+00:00  1
   due_amount: EUR
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
-  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
+  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
 ```
 
 Add each order's share of the amount at the end of the file:
@@ -420,7 +490,7 @@ SO-2      980.5       2026-07-03T09:00:00.000+00:00  39.5283209030437412  2480.5
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
   weight = share(due_amount) over every group
-  data as of: 2026-12-10T09:15:34.439522Z (oldest source)
+  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
 ```
 
 Delete it before you go on:
@@ -466,7 +536,7 @@ P-1015                                        12878.24                13        
   weight = share(order_value) over every group
   position = rank(order_value) over every group, 1 = largest
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
+  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
 ```
 
 - `abc_class` reads as the `pareto` that `preset: abc` stands for, with its bounds and labels.
@@ -482,12 +552,8 @@ The class sizes and value shares repeat on every row of a class. The chat reads 
 
 ```
 $ lm ask "Combien de produits sont en A, B et C, et quelle part de la valeur porte chaque classe ?" --scope desk
-Il y a 4 produits dans la classe A, représentant 36,36% des produits en tout. La classe A porte 86,55% de la valeur totale.
-
-Il y a 2 produits dans la classe B, représentant 18,18% des produits en tout. La classe B porte 10,68% de la valeur totale.
-
-Il y a 5 produits dans la classe C, représentant 45,45% des produits en tout. La classe C porte 2,77% de la valeur totale.
-  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
+There are 4 products in class A, which represents 36.36% of the total count. Class B has 2 products, making up 18.18% of the total count. Class C contains 5 products, accounting for 45.45% of the total count.
+  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: groups in this class
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: share of the classified groups in this class (%)
@@ -508,15 +574,15 @@ LIMIT 500
 The fourth row is empty: it is the three unclassified products. An empty cell claims nothing, so
 the answer is still cited.
 
-The answer says "des produits en tout". But 36,36 % is a share of the 11 classified products, not
+The answer says "of the total count". But 36.36 % is a share of the 11 classified products, not
 of all 14: 4 of 11.
 
 A list of products is cited when each row shows the class beside the product:
 
 ```
 $ lm ask "Quels produits sont en A ?" --scope desk
-Il y a 4 produits en A. Les codes sont : P-1008, P-1006, P-1002 et P-1000.
-  data as of: 2026-12-10T09:29:51.034774Z (oldest source)
+There are 4 products in category A. The codes are P-1008, P-1006, P-1002, and P-1000.
+  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
   metric: Valeur commandée par produit — pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified: this group's class; null when unclassified
 
   CODE    ABC_CLASS
@@ -537,8 +603,8 @@ Three answers are not cited:
 
   ```
   $ lm ask "Donne seulement les codes des produits en A, sans leur classe." --scope desk
-  Il y a 4 produits en classe A. Les codes sont : P-1008, P-1006, P-1002 et P-1000.
-    data as of: 2026-12-10T09:29:51.034774Z (oldest source)
+  There are 4 products in class A. The codes are P-1008, P-1006, P-1002, and P-1000.
+    data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
 
     CODE
     P-1008
@@ -641,6 +707,34 @@ Error: API error 400: spec.across.within must be a strict subset of the keys: na
 
 Each product would be a population of one, and A. Name fewer keys, or leave `within` out.
 
+### A share of an average
+
+This file also declares an average, `avg_order`, beside `order_value`:
+
+```yaml
+  measures:
+    order_value: { sum: amount, unit: EUR }
+    avg_order: { avg: amount, unit: EUR }
+  across:
+    weight: { share: avg_order }
+```
+
+```
+$ lm metric apply -f share-of-an-average.yaml
+Error: API error 400: spec.across.weight: share needs a measure that adds up (a sum or a count); 'avg_order' is an average
+```
+
+- `pareto` over `avg_order` is refused the same way: `pareto needs a measure that adds up`.
+  `preset: abc` too: `preset: abc needs a measure that adds up`.
+- The refusal names what the measure is: an average, a minimum, a maximum, a distinct count or a
+  formula.
+- Read `order_value` instead. Or rank the averages with `rank` or `quantile`.
+
+**A stored metric with such an entry.** A stored `share`, `pareto` or `preset: abc` over a measure
+that does not add up is not computed. `lm metric get` shows a `last error:` line, and the
+Processes that read the metric are suspended. Re-apply it over a `sum` or a `count`, or drop the
+entry. A stored `quantile` over such a measure keeps a `_share` column until it is applied again.
+
 ## Limits
 
 - **No total across populations.** With `within`, every figure belongs to one population. No column
@@ -653,11 +747,12 @@ Each product would be a population of one, and A. Name fewer keys, or leave `wit
 | | |
 |---|---|
 | **Declares** | `spec.across`: 1 to 4 entries, each with one of `share`, `rank`, `pareto`, `quantile` or `preset`, over a number measure of the metric; an optional `within` |
-| **`share: m`** | adds `<entry>` (`%`) and `<entry>_total` (the unit of `m`) |
-| **`rank: m`** | adds `<entry>` and `<entry>_population` |
-| **`pareto: m`** | `bounds`: 1 to 9, strictly increasing, between 0 and 100, at most 4 decimals. `labels`: one more than the bounds, each 1 to 16 ASCII letters (A-Z, a-z), digits or `_`, all different. Adds `<entry>`, `_before`, `_count`, `_count_share`, `_share`, `_population`, `_unclassified` |
-| **`quantile: m`** | `bounds` and `labels` as for `pareto`, both required. The population is every non-null value; `_before` is the share of the classified groups before (%). Adds the same columns as `pareto` |
+| **`share: m`** | `m` is a `sum` or a `count`. Adds `<entry>` (`%`) and `<entry>_total` (the unit of `m`) |
+| **`rank: m`** | `m` is any number measure. Adds `<entry>` and `<entry>_population` |
+| **`pareto: m`** | `m` is a `sum` or a `count`. `bounds`: 1 to 9, strictly increasing, between 0 and 100, at most 4 decimals. `labels`: one more than the bounds, each 1 to 16 ASCII letters (A-Z, a-z), digits or `_`, all different. Adds `<entry>`, `_before`, `_count`, `_count_share`, `_share`, `_population`, `_unclassified` |
+| **`quantile: m`** | `m` is any number measure. `bounds` and `labels` as for `pareto`, both required. The population is every non-null value; `_before` is the share of the classified groups before (%). Adds the same columns as `pareto`; no `_share` when `m` is not a `sum` or a `count` |
 | **`preset: abc`** | `of` (required), `bounds` and `labels` (optional): `pareto: <of>, bounds: [80, 95], labels: [A, B, C]` |
+| **Adds up** | a `sum` or a `count`, with or without its own `where`. Not an `avg`, a `min`, a `max`, a `count_distinct` or a `formula` |
 | **`within`** | keys of the metric, never all of them; it names the grain when the metric has a grain and a `by` column |
 | **Names** | an entry's name and its columns differ from the measures, the keys, the other entries' columns and `_disputed` |
 | **Commands** | those of any [metric](metrics.md#reference) |

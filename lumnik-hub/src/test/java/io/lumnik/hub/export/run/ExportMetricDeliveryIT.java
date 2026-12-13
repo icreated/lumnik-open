@@ -57,7 +57,8 @@ class ExportMetricDeliveryIT extends ExportMetricITSupport {
         UUID handled = Jdbc.queryOne(adminDs, "handled", "INSERT INTO connector.export_run (tenant_id, export_id, "
             + "export_name, scope, destination_kind, manifest_sha256, trigger, metric, destination_sha256, artifact_time, "
             + "attempt, status, started_at, ended_at, generation, row_count, byte_count, sha256, location) VALUES (?, "
-            + "gen_random_uuid(), ?, 'purchasing', 'sftp', 'x', 'metric', ?, ?, now(), 1, 'Completed', now(), now(), ?, 1, "
+            + "(SELECT m.id FROM connector.export_manifest m WHERE m.tenant_id = " + TENANT + " AND m.name = '" + EXPORT
+            + "'), ?, 'purchasing', 'sftp', 'x', 'metric', ?, ?, now(), 1, 'Completed', now(), now(), ?, 1, "
             + "1, 'x', '/out/x.csv') RETURNING id", ps -> {
                 ps.setLong(1, TENANT);
                 ps.setString(2, EXPORT);

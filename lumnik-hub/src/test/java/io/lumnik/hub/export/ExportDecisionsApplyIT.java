@@ -174,7 +174,8 @@ class ExportDecisionsApplyIT {
     void aReApplyAsDecisionsSaysWhatItLeavesWaiting() {
         apply(export("exp2294-e", VIP)).statusCode(200).body("$", not(hasKey("failing")));
         Jdbc.transaction(adminDs, "ExportDecisionsApplyIT.reserve", c -> {
-            ExportObligations.reserveMetric(c, 1L, "exp2294-e", "coverage", SALES, null, 0).orElseThrow();
+            ExportObligations.reserveMetric(c, 1L, "exp2294-e", ExportManifestStore.idOf(c, 1L, "exp2294-e").orElseThrow(),
+                "coverage", SALES, null, 0).orElseThrow();
         });
 
         apply(export("exp2294-e", VIP))

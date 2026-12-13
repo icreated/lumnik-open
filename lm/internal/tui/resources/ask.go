@@ -205,7 +205,7 @@ func (a *Ask) render(res *client.AskResult) {
 	// plain-language answer
 	answerText := res.Answer
 	if res.DataAsOf != "" {
-		answerText += "\n\ndata as of: " + res.DataAsOf + " (oldest source)"
+		answerText += "\n\ndata as of: " + res.DataAsOf + " (" + output.AsOfBasis(res.DataAsOfHeldBy, false) + ")"
 	}
 	// #2150: the metrics the answer read, under "data as of" as lm ask cites them; a disputed one's page is the
 	// conflicts door's, below

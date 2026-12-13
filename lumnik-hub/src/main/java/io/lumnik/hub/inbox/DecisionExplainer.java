@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import io.lumnik.hub.inbox.ExplanationCheck.Corpus;
 import io.lumnik.hub.inbox.ExplanationCheck.Reason;
 import io.lumnik.hub.inbox.InboxResource.InboxEntry;
+import io.lumnik.hub.process.MetricDecisionEvidence;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.AnswerLanguage;
 import io.lumnik.llm.spi.ChatMessage;
@@ -203,11 +204,15 @@ public class DecisionExplainer {
      * The evidence as the model reads it: its {@code values} narrowed to the condition's ({@link #narrowed}), each
      * without its {@code window} nor its {@code parts}, as are the values of its joined {@code metrics} and its
      * {@code formulas}; with a reading, without its {@code condition} and its {@code margin}, which state the
-     * threshold; as stored, its text and digits, when none of this changes it.
+     * threshold; without the ids of the source holding its date (#2400); as stored, its text and digits, when none of
+     * this changes it.
      */
     private static String forTheModel(String evidenceJson, JsonNode evidence, ObjectNode reading, BandDescent descent) {
         if (evidence == null) return evidenceJson;
         boolean changed = narrowed(evidence, reading);
+        // #2400: the ids of the source holding the date say nothing to the model, and no reader sees them
+        if (evidence.path("metric") instanceof ObjectNode metric)
+            changed |= metric.remove(MetricDecisionEvidence.HELD_BY) != null;
         for (JsonNode v : DecisionReading.citedValues(evidence)) changed |= asTheModelReads(v);
         if ((reading != null || descent != null) && evidence instanceof ObjectNode o) {
             // both removed, whichever is there: the non-short-circuit | is deliberate

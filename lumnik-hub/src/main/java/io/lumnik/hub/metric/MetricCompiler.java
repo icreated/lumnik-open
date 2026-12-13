@@ -283,10 +283,22 @@ public final class MetricCompiler {
      * sources' coverage}, or under {@code open: empty}, {@code …, an open line left empty}.
      */
     static String durationRule(Duration d, String zone) {
-        return "days from " + d.from() + " to " + d.to() + " (" + zone + "), " + switch (d.open()) {
-            case COVERAGE -> "an open line counted to the sources' coverage";
-            case EMPTY -> "an open line left empty";
+        return switch (d.open()) {
+            case COVERAGE -> daysFrom(d.from(), d.to(), zone) + "an open line counted to the sources' coverage";
+            case EMPTY -> closedDurationRule(d.from(), d.to(), zone);
         };
+    }
+
+    /**
+     * A closed duration's rule, in words: {@code days from <from> to <to> (<zone>), an open line left empty} — a metric's
+     * under {@code open: empty}, and an Entity's (#2399), whose card says it so.
+     */
+    public static String closedDurationRule(String from, String to, String zone) {
+        return daysFrom(from, to, zone) + "an open line left empty";
+    }
+
+    private static String daysFrom(String from, String to, String zone) {
+        return "days from " + from + " to " + to + " (" + zone + "), ";
     }
 
     /**
@@ -672,22 +684,32 @@ public final class MetricCompiler {
      * PostgreSQL computes once per statement. Never the clock.
      */
     static String durationSql(Duration d, EntityColumns e) {
-        String from = day(d.from(), e);
-        String to = day(d.to(), e);
+        String fromType = e.pgTypes().get(d.from());
+        String toType = e.pgTypes().get(d.to());
         return switch (d.open()) {
-            case EMPTY -> to + " - " + from;
-            case COVERAGE -> "coalesce(" + to + ", (SELECT (" + OverTimeSql.coverage() + " AT TIME ZONE "
-                + quoteLiteral(e.zone()) + ")::date)) - " + from;
+            case EMPTY -> closedDurationSql(d.from(), fromType, d.to(), toType, e.zone());
+            case COVERAGE -> "coalesce(" + day(d.to(), toType, e.zone()) + ", (SELECT (" + OverTimeSql.coverage()
+                + " AT TIME ZONE " + quoteLiteral(e.zone()) + ")::date)) - " + day(d.from(), fromType, e.zone());
         };
+    }
+
+    /**
+     * A closed duration's SQL: {@code to}'s day less {@code from}'s, a whole number of days, negative when {@code to}
+     * comes first, empty when either is ({@link #day}). The one rule of a metric's {@code open: empty} duration and of an
+     * Entity's duration (#2399), each column typed as the entity's view types it, {@code zone} the entity's as SQL names
+     * it.
+     */
+    public static String closedDurationSql(String from, String fromType, String to, String toType, String zone) {
+        return day(to, toType, zone) + " - " + day(from, fromType, zone);
     }
 
     /**
      * A column's calendar day in the entity's zone, as {@code periods} reads a row's: a date is its own day, a
      * timestamp's is its {@link #grainExpression}'s.
      */
-    private static String day(String column, EntityColumns e) {
-        if (ColumnKind.ofType(e.pgTypes().get(column)) == ColumnKind.DATE) return quoteIdent(column);
-        return "(" + grainExpression(new Grain("day", column), e) + ")::date";
+    private static String day(String column, String type, String zone) {
+        if (ColumnKind.ofType(type) == ColumnKind.DATE) return quoteIdent(column);
+        return "(" + grainExpression("day", column, type, zone) + ")::date";
     }
 
     /** Filters as SQL, each typed by its entity column: the metric's {@code where} and a measure's own. */
@@ -819,6 +841,7 @@ public final class MetricCompiler {
         for (String measure : m.measures().keySet()) select.add(quoteIdent(measure));
         m.across().entries().forEach((name, entry) -> {
             String of = quoteIdent(entry.of());
+            List<AcrossColumn> columns = v.across().stream().filter(column -> column.entry().equals(name)).toList();
             List<String> values = switch (entry) {
                 case Share s -> {
                     String total = "sum(" + of + ")" + population;
@@ -827,9 +850,9 @@ public final class MetricCompiler {
                 }
                 case Rank r -> List.of("CASE WHEN " + of + " IS NOT NULL THEN rank()"
                     + window(within, "ORDER BY " + of + " DESC NULLS LAST") + " END", "count(" + of + ")" + population);
-                case Cut c -> cut(c, within, weights, priors, classes);
+                case Cut c -> cut(c, within, weights, priors, classes,
+                    columns.stream().anyMatch(column -> column.role() == AcrossColumns.Role.CLASS_SHARE));
             };
-            List<AcrossColumn> columns = v.across().stream().filter(column -> column.entry().equals(name)).toList();
             if (values.size() != columns.size())
                 throw new IllegalStateException("the across entry " + name + " compiles " + values.size()
                     + " values for " + columns.size() + " columns");
@@ -853,10 +876,11 @@ public final class MetricCompiler {
      * A cut's values, in its columns' order. Its weight, prior mass and class each join their level: {@code weights}
      * for {@code a}, {@code priors} for {@code b}, {@code classes} for {@code c}; their columns are numbered by the
      * cuts before it. Each level reads one relation, so a column needs no qualifier: the base's name ({@code g}, or
-     * {@code go} with over_time) is {@link #sql}'s alone (#2249).
+     * {@code go} with over_time) is {@link #sql}'s alone (#2249). The class share only when {@code carried}: a cut over
+     * a measure that does not add up has none (#2392).
      */
     private static List<String> cut(Cut c, List<String> within, List<String> weights, List<String> priors,
-                                    List<String> classes) {
+                                    List<String> classes, boolean carried) {
         int i = weights.size();
         String of = quoteIdent(c.of());
         String population = window(within);
@@ -887,12 +911,13 @@ public final class MetricCompiler {
             case WEIGHT -> classified;
             case HEADCOUNT -> "CASE WHEN " + label + " IS NOT NULL AND " + weight + population + " > 0 THEN ";
         };
-        return List.of(label, before,
+        List<String> values = new ArrayList<>(List.of(label, before,
             classified + "count(*)" + byClass + " END",
-            classified + "100 * count(*)" + byClass + "::numeric / count(" + w + ")" + population + " END",
-            shared + "100 * " + weight + byClass + " / " + weight + population + " END",
-            "count(" + w + ")" + population,
-            "count(*)" + population + " - count(" + w + ")" + population);
+            classified + "100 * count(*)" + byClass + "::numeric / count(" + w + ")" + population + " END"));
+        if (carried) values.add(shared + "100 * " + weight + byClass + " / " + weight + population + " END");
+        values.add("count(" + w + ")" + population);
+        values.add("count(*)" + population + " - count(" + w + ")" + population);
+        return values;
     }
 
     /** A window partitioned by {@code keys} when there are any: the whole view is one partition otherwise. */
@@ -927,10 +952,14 @@ public final class MetricCompiler {
 
     /** The grain of a column, by its catalogued type, in the entity's business zone. */
     static String grainExpression(Grain grain, EntityColumns e) {
-        String type = e.pgTypes().get(grain.column());
-        String unit = quoteLiteral(grain.unit());
-        String column = quoteIdent(grain.column());
-        String zone = quoteLiteral(e.zone());
+        return grainExpression(grain.unit(), grain.column(), e.pgTypes().get(grain.column()), e.zone());
+    }
+
+    /** {@link #grainExpression(Grain, EntityColumns)} of one column of {@code type}, in {@code zone}. */
+    private static String grainExpression(String grainUnit, String grainColumn, String type, String sqlZone) {
+        String unit = quoteLiteral(grainUnit);
+        String column = quoteIdent(grainColumn);
+        String zone = quoteLiteral(sqlZone);
         if (ColumnKind.ofType(type) == ColumnKind.DATE)
             return "date_trunc(" + unit + ", " + column + "::timestamp)::date";
         String t = PRECISION.matcher(type.toLowerCase(Locale.ROOT)).replaceAll("");

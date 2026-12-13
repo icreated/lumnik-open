@@ -17,4 +17,10 @@ public sealed interface StartResult {
 
     /** No export of that name in this tenant. */
     record NotFound() implements StartResult {}
+
+    /**
+     * The export was removed and applied again since the caller read it (#2394): another Export now holds the name.
+     * Nothing was claimed; the gesture is to start it again.
+     */
+    record Changed() implements StartResult {}
 }

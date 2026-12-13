@@ -153,6 +153,11 @@ abstract class ExportRunITSupport {
         reapply(name, target, wrongCredential, "", "", DEFAULT_COLUMNS);
     }
 
+    /** {@link #reapply(String, String, boolean)} with further {@code spec} lines ({@code specExtra}: a schedule). */
+    void reapply(String name, String target, boolean wrongCredential, String specExtra) {
+        reapply(name, target, wrongCredential, "", specExtra, DEFAULT_COLUMNS);
+    }
+
     private void reapply(String name, String target, boolean wrongCredential, String formatExtra,
                          String specExtra, String columns) {
         String yaml = """
@@ -198,7 +203,7 @@ abstract class ExportRunITSupport {
         StallProbe.diagnosing("export worker " + name, () -> launch.worker().get(60, TimeUnit.SECONDS));
         UUID runId = ((StartResult.Started) launch.result()).runId();
         return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.find(TENANT, name, runId))).orElseThrow();
+            .call(() -> ledger.find(row(name), runId))).orElseThrow();
     }
 
     /** What the streamer produces locally over the same data: the bytes and their stats. */

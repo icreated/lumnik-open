@@ -21,6 +21,7 @@ import java.sql.Array;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -94,7 +95,7 @@ public class RowBaseline {
 
     /** What a row Process reads: its rule, its table, the Entity's view (null for a table), the table's hash column. */
     record Reading(long tenant, ProcessConsumer.Rule rule, String table, FusedRowReader.FusedView view,
-                   EntityViewCompiler.KeysPage keys, String hashColumn) {}
+                   EntityViewCompiler.KeysPage keys, String hashColumn, Validity validity) {}
 
     /** A baseline in progress: its claim, what it reads, and where the read is. */
     static final class Run {
@@ -152,6 +153,7 @@ public class RowBaseline {
     @Inject DynamicTableRegistry tables;
     @Inject ObjectMapper json;
     @Inject MetricJoinWatch joins;
+    @Inject ProcessClock clock;
 
     /** How long a claim holds without a page; each page renews it. */
     @ConfigProperty(name = "lumnik.process.baseline.lease", defaultValue = "PT2M")
@@ -318,13 +320,14 @@ public class RowBaseline {
 
     /**
      * The claimed watch's baseline, after the last row a committed page read (#2292), or from its start. A run that
-     * decides reads an Entity's view (#2304): its roll needs a joined window, so one on a table fails here, unread — the
-     * mode is its watch's, the relation its Process's, and only together do they say it.
+     * decides reads an Entity's view (#2304), its roll needing a joined window, or the rows of a Process that reads the
+     * clock (#2409); any other on a table fails here, unread — the mode is its watch's, the relation its Process's, and
+     * only together do they say it.
      */
     Run start(Claim cl) {
         Run r = new Run(cl, reading(cl.tenant(), cl.process()));
-        if (cl.mode() instanceof Mode.Deciding && r.reading.view() == null)
-            throw new IllegalStateException("a run that decides reads an Entity's view, not a table");
+        if (cl.mode() instanceof Mode.Deciding && r.reading.view() == null && !r.reading.rule().readsClock())
+            throw new IllegalStateException("a run that decides reads an Entity's view, or the clock, not a table");
         if (cl.after() != null) {
             if (r.reading.view() != null) r.afterKey = new FusedRowReader.FusedKey(cl.after());
             else r.afterId = Long.parseLong(cl.after().get(0));
@@ -346,7 +349,8 @@ public class RowBaseline {
             : new FusedRowReader.FusedView(p.onTable(), entity.match(), EntityViewCompiler.matchColumnTypes(entity, sources));
         return new Reading(tenant, ProcessConsumer.Rule.of(p), p.onTable(), view,
             entity == null ? null : EntityViewCompiler.keysPage(entity, sources),
-            view == null ? tables.rowHashColumn(tenant, p.onTable()) : null);
+            view == null ? tables.rowHashColumn(tenant, p.onTable()) : null,
+            Validity.of(entity));
     }
 
     /** One page: {@link #read}, then {@link #write}. */
@@ -376,7 +380,7 @@ public class RowBaseline {
     private Step writeSilent(Run r, List<Row> page) {
         Reading rd = r.reading;
         UUID process = r.claim.process();
-        Map<RowSubject, Kept> judged = judged(rd.rule(), page);
+        Map<RowSubject, Kept> judged = judged(rd, page, clock.now());
         boolean first = r.claim.after() == null && !r.paged;   // a claim from the first row, no page written yet
         r.paged = true;
         Function<Connection, List<RowAnchor>> anchors = !first ? c -> null : c -> {
@@ -391,11 +395,12 @@ public class RowBaseline {
      * Each row of {@code page} the rule observes in a band, inside with that band's name (none for a {@code when}
      * Process), or unknown; one in no band keeps nothing.
      */
-    private static Map<RowSubject, Kept> judged(ProcessConsumer.Rule rule, List<Row> page) {
+    private static Map<RowSubject, Kept> judged(Reading rd, List<Row> page, Instant now) {
         Map<RowSubject, Kept> judged = new LinkedHashMap<>();
+        ProcessConsumer.Rule rule = rd.rule();
         BandTable table = rule.table();
         for (Row row : page) {
-            Integer rank = rule.observe(row.content()).rank();
+            Integer rank = rule.observe(rd.validity().masked(row.content(), now), now).rank();
             if (rank == null) judged.put(row.subject(), new Kept(State.UNKNOWN, null));
             else if (rank < table.bands().size())
                 judged.put(row.subject(), new Kept(State.INSIDE, table.bands().get(rank).name()));
@@ -420,20 +425,21 @@ public class RowBaseline {
         return inPage(r, page, (c, anchors) -> {
             Optional<ProcessConsumer.Rule> rule = storedRule(c, rd, process);
             if (rule.isPresent()) decide(c, rd, process, anchors, rule.get(),
-                moving(c, rd.tenant(), process, rule.get(), page).stream()
-                    .map(row -> evaluation(rd, row.subject(), event)).toList());
+                moving(c, rd, process, rule.get(), page, clock.now()).stream()
+                    .map(row -> inRun(rd, row.subject(), event)).toList());
             decided.run();
         });
     }
 
     /** The rows of {@code page} whose step under {@code rule} can move on what was read: decide, or change a state. */
-    private static List<Row> moving(Connection c, long tenant, UUID process, ProcessConsumer.Rule rule,
-                                    List<Row> page) {
-        Map<String, Kept> kept = RowWatchStore.states(c, tenant, process, page.stream().map(Row::subject).toList());
+    private static List<Row> moving(Connection c, Reading rd, UUID process, ProcessConsumer.Rule rule, List<Row> page,
+                                    Instant now) {
+        Map<String, Kept> kept = RowWatchStore.states(c, rd.tenant(), process, page.stream().map(Row::subject).toList());
         List<Row> moving = new ArrayList<>();
         for (Row row : page) {
             Optional<Kept> before = Optional.ofNullable(kept.get(row.subject().digest()));
-            RowEntry.Step step = RowEntry.step(before, rule.observe(row.content()), rule.table());
+            Map<String, Object> judged = rd.validity().masked(row.content(), now);
+            RowEntry.Step step = rule.step(before, rule.observe(judged, now), judged, now);
             if (step.decide() || !step.next().equals(before)) moving.add(row);
         }
         return moving;
@@ -560,7 +566,7 @@ public class RowBaseline {
      */
     private void decide(Connection c, Reading rd, UUID process, List<RowAnchor> anchors, ProcessConsumer.Rule rule,
                         List<RowEntryWriter.Evaluation> es) throws SQLException {
-        RowEntryWriter.decide(c, json, rd.tenant(), es.stream()
+        RowEntryWriter.decide(c, json, clock::now, rd.tenant(), es.stream()
             .map(e -> new RowEntryWriter.Held(process, e.under(rule), anchors)).toList(), rows(rd));
     }
 
@@ -574,8 +580,18 @@ public class RowBaseline {
         return RowEntryWriter.Evaluation.onRow(rd.rule(), s.rowId().orElseThrow(), eventId, rd.table(), rd.hashColumn());
     }
 
+    /**
+     * A subject a deciding run decides, keyed on the run's event: a fused row as {@link #evaluation} keys it, a table's
+     * row by its id as well (#2409) — the run reads every row under one event.
+     */
+    private static RowEntryWriter.Evaluation inRun(Reading rd, RowSubject s, long event) {
+        if (rd.view() != null) return evaluation(rd, s, event);
+        return RowEntryWriter.Evaluation.inRun(rd.rule(), s.rowId().orElseThrow(), event, rd.table(), rd.hashColumn());
+    }
+
     /** How a row Process's rows are read in a batch: its Entity's view, or its table on the holding connection. */
     RowEntryWriter.Rows rows(Reading rd) {
-        return rd.view() != null ? fused.rows(rd.view(), rd.tenant()) : RowEntryWriter.tableRows(rd.table(), rd.tenant());
+        return rd.view() != null ? fused.rows(rd.view(), rd.tenant())
+            : fused.withMembers(RowEntryWriter.tableRows(rd.table(), rd.tenant()), rd.tenant());
     }
 }

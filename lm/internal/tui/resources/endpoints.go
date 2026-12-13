@@ -25,6 +25,7 @@ type Endpoints struct {
 	mu          sync.Mutex
 	connectorID string
 	onEnter     func(endpointID, name string)
+	onDead      func(connectorID, endpointID, name string) // wired by App: D → :dlq filtered on the endpoint
 	onSelect    func()
 	toast       func(string)
 	onError     func(string)
@@ -37,6 +38,9 @@ type Endpoints struct {
 // SetFront is wired by the App: Del's dry run answers off the loop, and its question opens only
 // while the page is still in front.
 func (p *Endpoints) SetFront(fn func() bool) { p.isFront = fn }
+
+// SetOnDeadLetters is wired by the App so D opens the selected endpoint's dead letters: the stream Lux names (#2446).
+func (p *Endpoints) SetOnDeadLetters(fn func(connectorID, endpointID, name string)) { p.onDead = fn }
 
 // SetAsk and SetShow are wired by the App for P (the path to probe) and T/P's verdicts.
 func (p *Endpoints) SetAsk(fn Prompt)                    { p.ask = fn }
@@ -60,7 +64,7 @@ func NewEndpoints(app *tview.Application, c *client.Client, toast, onError func(
 func (p *Endpoints) View() tview.Primitive { return p.table }
 
 func (p *Endpoints) Hints() string {
-	return "Enter: → runs · T: test · P: probe a path · ^P: enable/disable · C: reset cursor · Del: purge rows · d: describe · y: yank · r: refresh · Esc: ← sources"
+	return "Enter: → runs · D: dead letters · T: test · P: probe a path · ^P: enable/disable · C: reset cursor · Del: purge rows · d: describe · y: yank · r: refresh · Esc: ← sources"
 }
 
 // SetFilter narrows the page to one connector's endpoints; name, when known, titles it (#1175).
@@ -202,6 +206,11 @@ func (p *Endpoints) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		return nil
 	case 'C':
 		p.resetCursor()
+		return nil
+	case 'D':
+		if ep, ok := p.selectedItem(); ok && p.onDead != nil {
+			p.onDead(ep.ConnectorID, ep.ID, ep.Name)
+		}
 		return nil
 	case 'T':
 		p.preflight()

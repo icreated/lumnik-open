@@ -34,6 +34,13 @@ public final class ExportObligations {
      */
     static final String IS_PENDING = "status = '" + PENDING + "'";
     static final String TAKEN = "Taken";
+    /**
+     * The deliveries {@code o} the Export stored under their name owes, joined once to it as {@code m} (#2394): a count
+     * shown with an Export never counts what an Export removed before it left behind. Its statement qualifies every
+     * column, since both tables carry {@code tenant_id}.
+     */
+    static final String OWED_BY_STORED = "connector.export_obligation o JOIN connector.export_manifest m "
+        + "ON m.tenant_id = o.tenant_id AND m.name = o.export_name AND m.id = o.export_id";
     /** A metric delivery with nothing to send: its result was already handled at this address (#2242). */
     static final String CLOSED = "Closed";
 
@@ -46,6 +53,9 @@ public final class ExportObligations {
         long tenantId();
 
         String exportName();
+
+        /** The Export that owes it (#2394): one removed, then applied again under its name, owes nothing of it. */
+        UUID exportId();
     }
 
     /**
@@ -55,7 +65,7 @@ public final class ExportObligations {
      * person did ({@code lm export run}, {@code lm export retry}).
      */
     public record MetricDelivery(UUID id, long tenantId, String exportName, String metric, String scope, int attempts,
-                                 UUID runId, Long eventId) implements Delivery {
+                                 UUID runId, Long eventId, UUID exportId) implements Delivery {
 
         /** Reserved by a publication, so it holds only while the Export subscribes; else a person reserved it. */
         public boolean bySubscription() {
@@ -70,7 +80,7 @@ public final class ExportObligations {
      */
     public record Obligation(UUID id, long tenantId, String exportName, long eventId, long eventXact, String docKey,
                              long entrySeq, Instant observedAt, String workflow, String entry, String entityName,
-                             String scope, int attempts, UUID runId) implements Delivery {
+                             String scope, int attempts, UUID runId, UUID exportId) implements Delivery {
 
         /** The cause of the run that delivers it. */
         public RunCause.Entered cause() {
@@ -106,14 +116,14 @@ public final class ExportObligations {
         String metric = rs.getString(15);
         if (metric == null) return obligation(rs);
         return new MetricDelivery(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), metric, rs.getString(12),
-            rs.getInt(13), rs.getObject(14, UUID.class), rs.getObject(4, Long.class));
+            rs.getInt(13), rs.getObject(14, UUID.class), rs.getObject(4, Long.class), rs.getObject(16, UUID.class));
     }
 
     /** An entry's delivery, as {@link #COLUMNS} reads it. */
     static Obligation obligation(ResultSet rs) throws SQLException {
         return new Obligation(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), rs.getLong(4),
             rs.getLong(5), rs.getString(6), rs.getLong(7), Jdbc.instant(rs, 8), rs.getString(9), rs.getString(10),
-            rs.getString(11), rs.getString(12), rs.getInt(13), rs.getObject(14, UUID.class));
+            rs.getString(11), rs.getString(12), rs.getInt(13), rs.getObject(14, UUID.class), rs.getObject(16, UUID.class));
     }
 
     /** The tenant's Exports subscribed to {@code workflow}'s {@code entry}. */
@@ -134,7 +144,7 @@ public final class ExportObligations {
     public static Optional<UUID> reserve(Connection c, Obligation o) {
         return Jdbc.queryOne(c, "ExportObligations.reserve", "INSERT INTO connector.export_obligation (tenant_id, "
                 + "export_name, event_id, event_xact, doc_key, entry_seq, observed_at, workflow, entry, entity_name, "
-                + "scope, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                + "scope, status, export_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT (tenant_id, export_name, event_id) DO NOTHING RETURNING id",
             ps -> {
                 ps.setLong(1, o.tenantId());
@@ -149,6 +159,7 @@ public final class ExportObligations {
                 ps.setString(10, o.entityName());
                 ps.setString(11, o.scope());
                 ps.setString(12, PENDING);
+                ps.setObject(13, o.exportId());
             },
             rs -> rs.getObject(1, UUID.class));
     }
@@ -162,16 +173,18 @@ public final class ExportObligations {
 
     /** The columns {@link #obligation} reads, in its order. */
     static final String COLUMNS = "id, tenant_id, export_name, event_id, event_xact, doc_key, entry_seq, "
-        + "observed_at, workflow, entry, entity_name, scope, attempts, run_id, metric";
+        + "observed_at, workflow, entry, entity_name, scope, attempts, run_id, metric, export_id";
 
-    /** The delivery of {@code eventId} to {@code export}: what a retry of one of its runs acts on. */
-    public static Optional<Obligation> ofEvent(Connection c, long tenant, String export, long eventId) {
+    /** The delivery of {@code eventId} the Export {@code exportId} owes: what a retry of one of its runs acts on. */
+    public static Optional<Obligation> ofEvent(Connection c, long tenant, String export, UUID exportId, long eventId) {
         return Jdbc.queryOne(c, "ExportObligations.ofEvent", "SELECT " + COLUMNS + " "
-                + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND event_id = ?",
+                + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND export_id = ? "
+                + "AND event_id = ?",
             ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, export);
-                ps.setLong(3, eventId);
+                ps.setObject(3, exportId);
+                ps.setLong(4, eventId);
             },
             ExportObligations::obligation);
     }
@@ -203,9 +216,9 @@ public final class ExportObligations {
      */
     public static Waiting waiting(Connection c, long tenant, String export, ExportManifest.On on, String entity,
                                   String scope) {
-        return Jdbc.queryOne(c, "ExportObligations.waiting", "SELECT count(*) FILTER (WHERE workflow = ? AND entry = ? "
-                + "AND entity_name = ? AND scope = ?), count(*) FROM connector.export_obligation "
-                + "WHERE tenant_id = ? AND export_name = ? AND status = ?",
+        return Jdbc.queryOne(c, "ExportObligations.waiting", "SELECT count(*) FILTER (WHERE o.workflow = ? "
+                + "AND o.entry = ? AND o.entity_name = ? AND o.scope = ?), count(*) FROM " + OWED_BY_STORED
+                + " WHERE o.tenant_id = ? AND o.export_name = ? AND o.status = ?",
             ps -> {
                 ps.setString(1, on == null ? null : on.workflow());
                 ps.setString(2, on == null ? null : on.entry());
@@ -222,15 +235,16 @@ public final class ExportObligations {
      * The deliveries of {@code export} still waiting, in the order they will leave — those reserved under
      * {@code scope}, the Export's now: a key reserved under another scope is never shown to a caller of this one.
      */
-    public static List<Pending> pending(Connection c, long tenant, String export, String scope) {
+    public static List<Pending> pending(Connection c, long tenant, String export, UUID exportId, String scope) {
         return Jdbc.query(c, "ExportObligations.pending", "SELECT event_id, doc_key, entry_seq, observed_at, metric "
-                + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND status = ? "
-                + "AND scope = ? ORDER BY event_xact, event_id",
+                + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND export_id = ? "
+                + "AND status = ? AND scope = ? ORDER BY event_xact, event_id",
             ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, export);
-                ps.setString(3, PENDING);
-                ps.setString(4, scope);
+                ps.setObject(3, exportId);
+                ps.setString(4, PENDING);
+                ps.setString(5, scope);
             },
             rs -> new Pending(rs.getLong(1), rs.getString(2), rs.getLong(3), Jdbc.instant(rs, 4), rs.getString(5)));
     }
@@ -238,8 +252,9 @@ public final class ExportObligations {
     /** How many deliveries wait, by Export, in the tenant (#2234: {@code lm export list}). */
     public static Map<String, Integer> pendingByExport(Connection c, long tenant) {
         Map<String, Integer> waiting = new HashMap<>();
-        Jdbc.query(c, "ExportObligations.pendingByExport", "SELECT export_name, count(*) FROM connector.export_obligation "
-                + "WHERE tenant_id = ? AND " + IS_PENDING + " GROUP BY export_name", ps -> ps.setLong(1, tenant),
+        Jdbc.query(c, "ExportObligations.pendingByExport", "SELECT o.export_name, count(*) FROM " + OWED_BY_STORED
+                + " WHERE o.tenant_id = ? AND o." + IS_PENDING + " GROUP BY o.export_name",
+                ps -> ps.setLong(1, tenant),
                 rs -> Map.entry(rs.getString(1), rs.getInt(2)))
             .forEach(e -> waiting.put(e.getKey(), e.getValue()));
         return waiting;
@@ -251,24 +266,28 @@ public final class ExportObligations {
      * run and its attempt — which the drainer reads before it takes the delivery; a hand run passes {@code null, 0}.
      * Its place in the drainer's order is this transaction's id.
      */
-    public static Optional<UUID> reserveMetric(Connection c, long tenant, String export, String metric, String scope,
-                                               UUID retryOf, int attemptsBefore) {
-        return insertMetric(c, tenant, export, metric, scope, null, null, retryOf, attemptsBefore);
+    public static Optional<UUID> reserveMetric(Connection c, long tenant, String export, UUID exportId, String metric,
+                                               String scope, UUID retryOf, int attemptsBefore) {
+        return insertMetric(c, tenant, export, exportId, metric, scope, null, null, retryOf, attemptsBefore);
     }
 
     /**
-     * One metric delivery written, waiting: a person's ({@code eventId} null, placed at this transaction's id) or a
-     * publication's (placed at its event's). Empty when one already waits, or this event already reserved one.
+     * One metric delivery written, waiting, owed by {@code exportId}: a person's ({@code eventId} null, placed at this
+     * transaction's id) or a publication's (placed at its event's). Empty when one already waits, or this event already
+     * reserved one. The one place a waiting metric delivery has is its Export's, by id (#2394): one the removed Export
+     * left waiting never holds the place of the Export applied again under its name — the drainer drops it.
      */
-    private static Optional<UUID> insertMetric(Connection c, long tenant, String export, String metric, String scope,
-                                               Long eventId, Long eventXact, UUID retryOf, int attemptsBefore) {
+    private static Optional<UUID> insertMetric(Connection c, long tenant, String export, UUID exportId, String metric,
+                                               String scope, Long eventId, Long eventXact, UUID retryOf,
+                                               int attemptsBefore) {
+        String name = export.toLowerCase(Locale.ROOT);
         return Jdbc.queryOne(c, "ExportObligations.insertMetric", "INSERT INTO connector.export_obligation (tenant_id, "
-                + "export_name, event_id, event_xact, metric, scope, status, run_id, attempts) "
-                + "VALUES (?, ?, ?, coalesce(?, pg_current_xact_id()::text::bigint), ?, ?, ?, ?, ?) "
+                + "export_name, event_id, event_xact, metric, scope, status, run_id, attempts, export_id) "
+                + "VALUES (?, ?, ?, coalesce(?, pg_current_xact_id()::text::bigint), ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT DO NOTHING RETURNING id",
             ps -> {
                 ps.setLong(1, tenant);
-                ps.setString(2, export.toLowerCase(Locale.ROOT));
+                ps.setString(2, name);
                 ps.setObject(3, eventId, Types.BIGINT);
                 ps.setObject(4, eventXact, Types.BIGINT);
                 ps.setString(5, metric);
@@ -276,6 +295,7 @@ public final class ExportObligations {
                 ps.setString(7, PENDING);
                 ps.setObject(8, retryOf);
                 ps.setInt(9, attemptsBefore);
+                ps.setObject(10, exportId);
             },
             rs -> rs.getObject(1, UUID.class));
     }
@@ -297,9 +317,9 @@ public final class ExportObligations {
      * (#2243): its id, empty when one already waits (at most one does) or this event already reserved one (a replay).
      * Its place in the drainer's order is the event's.
      */
-    public static Optional<UUID> reservePublished(Connection c, long tenant, String export, String metric, String scope,
-                                                  long eventId, long eventXact) {
-        return insertMetric(c, tenant, export, metric, scope, eventId, eventXact, null, 0);
+    public static Optional<UUID> reservePublished(Connection c, long tenant, String export, UUID exportId, String metric,
+                                                  String scope, long eventId, long eventXact) {
+        return insertMetric(c, tenant, export, exportId, metric, scope, eventId, eventXact, null, 0);
     }
 
     /**
@@ -364,6 +384,31 @@ public final class ExportObligations {
                 ps.setObject(4, runId);
                 ps.setString(5, TAKEN);
             }) == 1;
+    }
+
+    /**
+     * Drops the deliveries of {@code export} still waiting (#2394: its removal). Those taken stay, with the runs that
+     * took them. One a drainer holds is skipped, never waited for: the drainer waits for the removal's lock on the
+     * Export, and then drops it itself ({@link #drop}).
+     */
+    public static void dropWaiting(Connection c, long tenant, String export) {
+        Jdbc.update(c, "ExportObligations.dropWaiting", "DELETE FROM connector.export_obligation WHERE id IN "
+                + "(SELECT id FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND "
+                + IS_PENDING + " FOR UPDATE SKIP LOCKED)",
+            ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, export.toLowerCase(Locale.ROOT));
+            });
+    }
+
+    /** Drops one waiting delivery: no Export stored now owes it (#2394). */
+    public static void drop(Connection c, long tenant, UUID id) {
+        Jdbc.update(c, "ExportObligations.drop", "DELETE FROM connector.export_obligation WHERE tenant_id = ? AND id = ? "
+                + "AND " + IS_PENDING,
+            ps -> {
+                ps.setLong(1, tenant);
+                ps.setObject(2, id);
+            });
     }
 
     /** The delivery was taken by {@code runId}: a run that delivers it, or one that failed before it started. */

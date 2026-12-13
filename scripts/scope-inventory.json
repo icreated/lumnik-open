@@ -12,7 +12,9 @@
       "ConnectorScope.held(": "lumnik-hub/src/main/java/io/lumnik/hub/api/connector/ConnectorScope.java",
       "ConnectorScope.heldForUpdate(": "lumnik-hub/src/main/java/io/lumnik/hub/api/connector/ConnectorScope.java",
       "ConnectorScope.refuseUnlessHolds(": "lumnik-hub/src/main/java/io/lumnik/hub/api/connector/ConnectorScope.java",
-      "ConnectorScope::holds": "lumnik-hub/src/main/java/io/lumnik/hub/api/connector/ConnectorScope.java"
+      "ConnectorScope::holds": "lumnik-hub/src/main/java/io/lumnik/hub/api/connector/ConnectorScope.java",
+      "VitalStore.visible(": "lumnik-hub/src/main/java/io/lumnik/hub/lux/VitalStore.java",
+      "VitalStore.refusal(": "lumnik-hub/src/main/java/io/lumnik/hub/lux/VitalStore.java"
     },
     "exempt": {
       "io.lumnik.hub.api.meta.VersionResource": "describes this hub's build, the same for every tenant: no tenant's row",

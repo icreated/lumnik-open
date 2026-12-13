@@ -749,6 +749,29 @@ class MetricCompilerTest {
     }
 
     /**
+     * #2392: a quantile over an average beside one over a sum. Both classify; only the sum's class carries a share of
+     * it, in the SQL and in the citation. An average's share of a total would be a sum of averages, which means nothing.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aQuantileOverAnAverageCompilesNoShare() {
+        LinkedHashMap<String, Measure> ms = measures("consumption_value", agg("sum", "quantity * unit_cost", "EUR"),
+            "unit_price", agg("avg", "unit_cost", "EUR"));
+        Validated v = stock(List.of("warehouse", "article"), null, ms, List.of(),
+            "volume", new Cut("consumption_value", Axis.HEADCOUNT, List.of(new BigDecimal("50")), List.of("TOP", "LOW")),
+            "price", new Cut("unit_price", Axis.HEADCOUNT, List.of(new BigDecimal("50")), List.of("TOP", "LOW")));
+
+        assertThat(outputNames(MetricCompiler.sql(v))).containsExactly("warehouse", "article", "consumption_value",
+            "unit_price", "volume", "volume_before", "volume_count", "volume_count_share", "volume_share",
+            "volume_population", "volume_unclassified", "price", "price_before", "price_count", "price_count_share",
+            "price_population", "price_unclassified", "_disputed");
+        List<Map<String, Object>> price = (List<Map<String, Object>>)
+            ((List<Map<String, Object>>) MetricCompiler.citation(v).get("across")).get(1).get("columns");
+        assertThat(price).extracting(c -> c.get("column")).doesNotContain("price_share");
+        assertThat(price).extracting(c -> (String) c.get("meaning")).noneMatch(m -> m.contains("carries"));
+    }
+
+    /**
      * The prior mass: the population's values strictly before the group's tie peers, the running sum to its last peer
      * less its peers' own, both frames peer-defined; never an exclusion, summed again for every row, nor ntile's buckets.
      */
@@ -1366,6 +1389,19 @@ class MetricCompilerTest {
             + "FROM connector.\"v_acmelines\") r GROUP BY \"fournisseur\"");
         assertThat(sql.split("\\(SELECT \\*", -1)).as("one subselect").hasSize(2);
         assertThat(sql.toLowerCase(Locale.ROOT)).doesNotContain("now()").doesNotContain("current_date");
+    }
+
+    /** #2399: a closed duration is the one helper an Entity's duration calls too, for any pair of date types. */
+    @Test
+    void aClosedDurationIsTheSharedRule() {
+        EntityColumns e = lines(Set.of());
+        for (String[] pair : new String[][] {{"commande_le", "promis_le"}, {"promis_le", "recu_le"},
+            {"recu_le", "recu_local"}, {"recu_local", "commande_le"}})
+            assertThat(MetricCompiler.durationSql(new Durations.Duration("d", pair[0], pair[1], Durations.Open.EMPTY), e))
+                .isEqualTo(MetricCompiler.closedDurationSql(pair[0], e.pgTypes().get(pair[0]), pair[1],
+                    e.pgTypes().get(pair[1]), e.zone()));
+        assertThat(MetricCompiler.closedDurationSql("commande_le", "date", "recu_le", "timestamptz", "Europe/Paris"))
+            .isEqualTo(RECU_DAY + " - " + COMMANDE_DAY);
     }
 
     /** A local timestamp is read as UTC, then as its day in the entity's zone, as a grain reads it. */

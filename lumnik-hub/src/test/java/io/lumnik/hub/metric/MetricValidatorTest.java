@@ -635,6 +635,100 @@ class MetricValidatorTest {
         MetricValidator.validate(acrossBySegment(across(List.of(), "a".repeat(52), new Rank("revenue"))), ENTITY);
     }
 
+    // ── a share of a total reads a measure that adds up (#2392) ──────────────────────────────────
+
+    /** One measure of each kind: the ones that add up over groups, then those that do not. */
+    private static final LinkedHashMap<String, Measure> EVERY_KIND = measures(
+        "revenue", agg("sum", "amount", "EUR"), "orders", new Measure.CountRows(),
+        "with_status", new Measure.CountColumn("status"),
+        "late_revenue", filtered(agg("sum", "amount", "EUR"), "quantity>10"),
+        "late_orders", filtered(new Measure.CountRows(), "quantity>10"),
+        "avg_price", agg("avg", "amount", "EUR"), "cheapest", agg("min", "amount", "EUR"),
+        "dearest", agg("max", "amount", "EUR"), "statuses", new Measure.CountDistinct("status"),
+        "basket", formula("revenue / orders", "EUR"), "late_avg", filtered(agg("avg", "amount", "EUR"), "quantity>10"));
+
+    private static MetricManifest everyKind(String entry, AcrossMeasure measure) {
+        return acrossMetric(List.of("segment"), null, EVERY_KIND, across(List.of(), entry, measure));
+    }
+
+    private static Cut quantile(String of) {
+        return new Cut(of, AcrossMeasure.Axis.HEADCOUNT, List.of(new BigDecimal("50")), List.of("TOP", "LOW"));
+    }
+
+    static Stream<String> addingUp() {
+        return Stream.of("revenue", "orders", "with_status", "late_revenue", "late_orders");
+    }
+
+    /** A measure that does not add up, and what the refusal calls it. A distinct count does not add up over groups. */
+    static Stream<Arguments> notAddingUp() {
+        return Stream.of(Arguments.of("avg_price", "an average"), Arguments.of("cheapest", "a minimum"),
+            Arguments.of("dearest", "a maximum"), Arguments.of("statuses", "a distinct count"),
+            Arguments.of("basket", "a formula"), Arguments.of("late_avg", "an average"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("notAddingUp")
+    void aShareOfAMeasureThatDoesNotAddUpIsRefusedNamingIt(String of, String what) {
+        refused(everyKind("pct", new Share(of)),
+            "spec.across.pct: share needs a measure that adds up (a sum or a count); '" + of + "' is " + what);
+    }
+
+    @ParameterizedTest
+    @MethodSource("notAddingUp")
+    void aParetoOfAMeasureThatDoesNotAddUpIsRefusedNamingIt(String of, String what) {
+        refused(everyKind("abc_class", abc(of)),
+            "spec.across.abc_class: pareto needs a measure that adds up (a sum or a count); '" + of + "' is " + what);
+    }
+
+    /** #2392: the refusal names what the integrator wrote: {@code preset: abc}, never the pareto it expands to. */
+    @ParameterizedTest
+    @MethodSource("notAddingUp")
+    void aPresetOfAMeasureThatDoesNotAddUpIsRefusedNamingThePreset(String of, String what) {
+        Cut preset = new Cut(of, AcrossMeasure.Axis.WEIGHT, List.of(new BigDecimal("80"), new BigDecimal("95")),
+            List.of("A", "B", "C"), "abc");
+        refused(everyKind("abc_class", preset), "spec.across.abc_class: preset: abc needs a measure that adds up "
+            + "(a sum or a count); '" + of + "' is " + what);
+    }
+
+    /** A quantile orders an average as well as a sum: kept, with its count and count share, but no value share. */
+    @ParameterizedTest
+    @MethodSource("notAddingUp")
+    void aQuantileOfAMeasureThatDoesNotAddUpHasNoShareColumn(String of, String what) {
+        Validated v = MetricValidator.validate(everyKind("band", quantile(of)), ENTITY);
+        assertThat(v.across()).extracting(AcrossColumn::column, AcrossColumn::role).containsExactly(
+            tuple("band", Role.LABEL), tuple("band_before", Role.BEFORE), tuple("band_count", Role.CLASS_COUNT),
+            tuple("band_count_share", Role.CLASS_COUNT_SHARE), tuple("band_population", Role.CLASSIFIED),
+            tuple("band_unclassified", Role.UNCLASSIFIED));
+        assertThat(v.across()).extracting(AcrossColumn::meaning).noneMatch(m -> m.contains("carries"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("notAddingUp")
+    void aRankOfAMeasureThatDoesNotAddUpIsKept(String of, String what) {
+        Validated v = MetricValidator.validate(everyKind("pos", new Rank(of)), ENTITY);
+        assertThat(v.across()).extracting(AcrossColumn::role).containsExactly(Role.RANK, Role.RANKED);
+    }
+
+    @ParameterizedTest
+    @MethodSource("addingUp")
+    void everyEntryReadsAMeasureThatAddsUp(String of) {
+        assertThat(MetricValidator.validate(everyKind("pct", new Share(of)), ENTITY).across())
+            .extracting(AcrossColumn::role).containsExactly(Role.SHARE, Role.TOTAL);
+        assertThat(MetricValidator.validate(everyKind("abc_class", abc(of)), ENTITY).across())
+            .extracting(AcrossColumn::role).contains(Role.CLASS_SHARE);
+        assertThat(MetricValidator.validate(everyKind("band", quantile(of)), ENTITY).across())
+            .extracting(AcrossColumn::column).contains("band_share");
+        assertThat(MetricValidator.validate(everyKind("pos", new Rank(of)), ENTITY).across())
+            .extracting(AcrossColumn::role).containsExactly(Role.RANK, Role.RANKED);
+    }
+
+    /** A date is refused as a date first: whether it adds up is no question for it. */
+    @Test
+    void aDateIsRefusedAsADateBeforeAnyQuestionOfAddingUp() {
+        refused(acrossBySegment(across(List.of(), "c", abc("last_order"))),
+            "spec.across.c: 'last_order' is a date; an across entry needs a number");
+    }
+
     // ── spec.over_time (#2248) ───────────────────────────────────────────────────────────────────
 
     private static final LinkedHashMap<String, Measure> SERIES_MEASURES = measures(

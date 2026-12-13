@@ -652,10 +652,11 @@ class RunAdminResourceTest {
 
         // Capture dead-letters outside the schema-persist transaction
         for (int i = 0; i < lossCount; i++) {
-          capture.capture(connectorId, runId, empty, new SkipReason.ValidationFailed(List.of("field " + i + " invalid")));
+          capture.capture(connectorId, null, runId, empty,
+              new SkipReason.ValidationFailed(List.of("field " + i + " invalid")));
         }
         // One benign skip — must not inflate the count
-        capture.capture(connectorId, runId, empty, new SkipReason.Duplicate("BK-dup"));
+        capture.capture(connectorId, null, runId, empty, new SkipReason.Duplicate("BK-dup"));
 
         return runId;
       } catch (Exception e) {

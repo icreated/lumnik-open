@@ -32,7 +32,7 @@ public class SchemaCardStore {
 
     /**
      * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161), {@code across} (#2187),
-     * {@code joined} (#2288) and {@code composed} (#2300) are written only when they say something, so a
+     * {@code joined} (#2288), {@code composed} (#2300) and {@code durations} (#2399) are written only when they say something, so a
      * table that is not a metric is stored as it was before them, and Jackson reads it back with the defaults. On this
      * mapper, not the SPI, which carries no dependency.
      */
@@ -43,6 +43,7 @@ public class SchemaCardStore {
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> across();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Joined> joined();
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Composed> composed();
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<SchemaCard.Duration> durations();
     }
 
     /** {@code formula} (#2315) is written only when a manifest gave one: a metric's periods and older cards say nothing. */

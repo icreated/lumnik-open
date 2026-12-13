@@ -479,6 +479,27 @@ func TestMetricGetDataAsOfSuffixFollowsTheState(t *testing.T) {
 	}
 }
 
+// #2400: the source holding the date replaces "oldest source" in the parenthesis when the hub names it, a refreshing
+// metric's still said as served.
+func TestMetricGetNamesTheSourceHoldingTheDate(t *testing.T) {
+	held := `,"dataAsOfHeldBy":{"connector":"product_reference","endpoint":"list"}}`
+	cases := []struct{ name, materialization, want string }{
+		{"live", `null`, "  data as of: 2026-11-22T04:00:00Z (held by product_reference/list)\n"},
+		{"refreshing", `{"state":"refreshing","computedAt":"c","since":"s"}`,
+			"  data as of: 2026-11-22T04:00:00Z (held by product_reference/list, as served)\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body := strings.TrimSuffix(metricStateBody(c.materialization), "}") + held
+			srv := metricHub(t, 200, body, nil)
+			out, _, err := runLm(t, srv, "metric", "get", "r")
+			require.NoError(t, err)
+			assert.Contains(t, out, c.want)
+			assert.NotContains(t, out, "oldest source")
+		})
+	}
+}
+
 func TestMetricGet_computedLineSitsAfterTheDefinition(t *testing.T) {
 	srv := metricHub(t, 200, metricStateBody(`{"state":"current","computedAt":"C"}`), nil)
 	out, _, err := runLm(t, srv, "metric", "get", "r")

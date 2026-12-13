@@ -6,8 +6,6 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.JoinedWindows;
 import io.lumnik.hub.entity.JoinedWindows.Cited;
-import io.lumnik.hub.entity.MetricJoiners;
-import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.StoredCitation;
 import io.lumnik.hub.metric.StoredCitation.Unfolded;
 import io.lumnik.hub.process.watch.WatchFingerprint;
@@ -23,7 +21,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * What a decision on a row of an Entity joining a metric keeps of it (#2288, spec « Proof »): for each joined metric whose
@@ -42,36 +39,20 @@ public final class MetricJoinEvidence {
     }
 
     /**
-     * What one decide batch reads once, whatever number of its decisions read it: each stored Entity by name, each
-     * metric's citation by its definition version (#2304), and the windows its rows hold, by their text. Keyed by what
-     * names it, so no entry is ever read for another; made for one batch, and let go with it.
-     */
-    static final class Batch {
-
-        private record Version(String metric, int version) {}
-
-        private final Map<String, Optional<EntityManifest>> entities = new HashMap<>();
-        private final Map<Version, Optional<StoredCitation>> citations = new HashMap<>();
-        final JoinedWindows.Memo windows = new JoinedWindows.Memo();
-    }
-
-    /**
      * {@code shown}: the columns the decision shows — a {@code when} Process's every column, a table's those of the band
-     * it decides on ({@link BandDecision#cited}); asked only once the stored Entity joins a metric or computes a
-     * formula, so a decision on a plain table pays nothing for it. {@code batch}: what the decide batch this decision
-     * belongs to read already, added to as this one reads.
+     * it decides on ({@link BandDecision#cited}). {@code batch}: what the decide batch this decision belongs to read
+     * already, added to as this one reads.
      */
-    static Map<String, Object> of(Connection c, long tenant, ProcessConsumer.Rule rule, Supplier<Set<String>> shown,
-                                  Map<String, Object> content, Batch batch) {
+    static Map<String, Object> of(Connection c, long tenant, ProcessConsumer.Rule rule, Set<String> shown,
+                                  Map<String, Object> content, DecideBatch batch) {
         if (content == null) return null;
         // never judged by the row's reserved columns: a formula over the row alone joins no metric, so it carries none;
         // only the stored Entity says whether a column read is a formula
         String entity = EntityViewCompiler.entityNameFromView(rule.process().onTable());
         if (entity == null) return null;
-        Optional<EntityManifest> m = batch.entities.computeIfAbsent(entity,
-            name -> MetricJoiners.storedEntity(c, tenant, name));
+        Optional<EntityManifest> m = batch.entity(c, tenant, entity);
         if (m.isEmpty() || (m.get().metricJoins().isEmpty() && m.get().formulas().isEmpty())) return null;
-        Set<String> read = m.get().withFormulaOperands(shown.get());
+        Set<String> read = m.get().withFormulaOperands(shown);
         List<Map<String, Object>> metrics = new ArrayList<>();
         Map<String, StoredCitation> byMetric = new HashMap<>();
         for (EntityManifest.MetricJoin j : m.get().metricJoins()) {
@@ -106,12 +87,11 @@ public final class MetricJoinEvidence {
      * none, or it is gone.
      */
     private static StoredCitation citation(Connection c, long tenant, EntityManifest.MetricJoin j,
-                                           Map<String, Object> content, Batch batch) {
+                                           Map<String, Object> content, DecideBatch batch) {
         Object version = content.get("_" + j.metric() + "_definition_version");
         if (version == null) return null;
         int at = ((Number) version).intValue();
-        return batch.citations.computeIfAbsent(new Batch.Version(j.metric(), at),
-            v -> MetricStore.citationAt(c, tenant, j.metric(), at)).orElse(null);
+        return batch.citation(c, tenant, j.metric(), at).orElse(null);
     }
 
     private static Map<String, Object> metric(EntityManifest.MetricJoin j, StoredCitation citation, Set<String> read,

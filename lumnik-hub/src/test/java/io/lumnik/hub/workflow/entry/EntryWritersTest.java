@@ -1,12 +1,19 @@
 package io.lumnik.hub.workflow.entry;
 
+import io.lumnik.hub.connector.domain.Connector;
+import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.workflow.entry.EntryWriters.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -88,5 +95,45 @@ class EntryWritersTest {
     @Test
     void an_endpoint_naming_no_table_writes_nothing_known() {
         assertThat(EntryWriters.classify(E, "c", "e", "rest-generic", Map.of("path", "/x"))).isEmpty();
+    }
+
+    /** #2391: the table a run starts on, as the writer spells it — a mixed-case name kept as written. */
+    @ParameterizedTest
+    @CsvSource({"csv-file, Loading_Mixed", "jdbc-generic, Loading_Mixed"})
+    void a_run_s_table_is_its_name_as_written(String type, String name) {
+        assertThat(EntryWriters.tableOf(connector(type, Map.of()), endpoint(Map.of("name", name))))
+            .isEqualTo("connector.t_" + name);
+    }
+
+    /** #2391: a run's start reads this before any row; a name that is not a text leaves the table not known. */
+    @ParameterizedTest
+    @MethodSource("namesThatAreNotText")
+    void a_name_that_is_not_a_text_leaves_the_table_not_known(String type, Object name) {
+        assertThat(EntryWriters.tableOf(connector(type, Map.of()), endpoint(Map.of("name", name)))).isNull();
+    }
+
+    static Stream<Arguments> namesThatAreNotText() {
+        return Stream.of("csv-file", "jdbc-generic", "rest-generic").flatMap(type -> Stream.of(
+            Arguments.of(type, 42), Arguments.of(type, List.of("a")), Arguments.of(type, Map.of("a", "b"))));
+    }
+
+    @Test
+    void a_connection_naming_no_table_leaves_it_not_known() {
+        assertThat(EntryWriters.tableOf(connector("rest-generic", Map.of()), endpoint(Map.of("path", "/x")))).isNull();
+    }
+
+    private static Connector connector(String type, Map<String, Object> config) {
+        Connector c = new Connector();
+        c.setName("c");
+        c.setTypeId(type);
+        c.setConfig(config);
+        return c;
+    }
+
+    private static ConnectorEndpoint endpoint(Map<String, Object> config) {
+        ConnectorEndpoint e = new ConnectorEndpoint();
+        e.setName("e");
+        e.setConfig(config);
+        return e;
     }
 }

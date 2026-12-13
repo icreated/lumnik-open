@@ -138,6 +138,25 @@ class ProjectionEntityScopeIT {
         .body("dataAsOf", is("2026-08-01T10:00:00Z"));
   }
 
+  /**
+   * #2400: the view's date names the connector holding it only to a caller who may read that connector through its
+   * doors — an integrator holding `rh`, its tag. A plain `rh` user and a `tous` integrator read the same date with no
+   * name, never the scope they would need.
+   */
+  @Test
+  void the_source_holding_the_date_is_named_to_its_own_audience_only() {
+    run(HR, "2026-08-01T10:00:00Z");
+    viewAs(integrator("rh"), "rh", RAW, "[code, nom]").post("/api/views/render").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("dataAsOfHeldBy.connector", is("proj-hr"));
+    viewAs("rh", RAW, "[code, nom]").post("/api/views/render").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("$", not(hasKey("dataAsOfHeldBy")));
+    viewAs(integrator("tous"), "tous", PROJECTION, "[code, nom]").post("/api/views/render").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("$", not(hasKey("dataAsOfHeldBy")));
+  }
+
   @Test
   void the_column_is_real_for_the_audience_that_holds_it() {
     viewAs("rh", RAW, "[code, salaire]").post("/api/views/render").then().statusCode(200)
@@ -170,8 +189,18 @@ class ProjectionEntityScopeIT {
         "Bearer " + NoBypassOidcProfile.token(Set.of("lm_user", "scope:" + scope), null));
   }
 
+  private static RequestSpecification integrator(String scope) {
+    return given().header("Authorization",
+        "Bearer " + NoBypassOidcProfile.token(Set.of("lm_integrator", "lm_user", "scope:" + scope), null));
+  }
+
   /** A caller bound to {@code scope}, posting a view of that scope over {@code table}. */
   private static RequestSpecification viewAs(String scope, String table, String columns) {
+    return viewAs(as(scope), scope, table, columns);
+  }
+
+  /** {@code caller} posting a view of {@code scope} over {@code table}. */
+  private static RequestSpecification viewAs(RequestSpecification caller, String scope, String table, String columns) {
     String view = """
         apiVersion: apps.lumnik.io/v1
         kind: View
@@ -181,7 +210,7 @@ class ProjectionEntityScopeIT {
           table: %s
           columns: %s
         """.formatted(scope, table, columns);
-    return as(scope).config(YamlBody.CONFIG).contentType("application/yaml").body(view);
+    return caller.config(YamlBody.CONFIG).contentType("application/yaml").body(view);
   }
 
   private void apply(String name, String scopes, String map) {

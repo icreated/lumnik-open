@@ -244,6 +244,21 @@ class EntityFormulaIT {
         applyByTheDoor(commercial("  x: { formula: \"encaisse / plafond\", unit: \"%\" }\n")).statusCode(200);
     }
 
+    /** #2436: a mapped column holds the unit its {@code columns.<name>.unit} declares as a text; one read per row does not. */
+    @Test
+    void aMappedColumnHoldsTheUnitItsColumnDeclares() {
+        String minus = commercial("  x: { formula: \"encaisse - plafond\", unit: EUR }\n");
+        applyByTheDoor(minus + "columns:\n  plafond: { unit: EUR }\n").statusCode(200);
+        applyByTheDoor(minus + "columns:\n  plafond: { unit: USD }\n").statusCode(400)
+            .body("error", Matchers.containsString("formulas.x.formula: '-'"));
+        applyByTheDoor(minus + "columns:\n  plafond: { unit: \"{commercial}\" }\n").statusCode(400)
+            .body("error", Matchers.containsString("'-' needs operands of a known unit: plafond"));
+        String one = commercial("  x: { formula: \"round(plafond, 0)\", unit: USD }\n");
+        applyByTheDoor(one).statusCode(200);   // no unit declared: taken as written
+        applyByTheDoor(one + "columns:\n  plafond: { unit: EUR }\n").statusCode(400)
+            .body("error", Matchers.containsString("formulas.x"));
+    }
+
     @Test
     void aChainPastTheSqlLimitIsRefused() {
         String before = commercial(TAUX);

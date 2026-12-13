@@ -1,12 +1,24 @@
 package io.lumnik.hub.export.run;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
+import io.lumnik.hub.export.ExportManifestStore;
+import io.lumnik.hub.export.MetricExportFixture;
+import io.lumnik.hub.export.MetricHandRun;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +54,148 @@ class ExportMetricRunResourceIT extends ExportMetricITSupport {
 
     UUID runOf(String delivery) {
         return UUID.fromString(deliveryOf(delivery).statusCode(200).extract().path("runId"));
+    }
+
+    @Inject MetricHandRun metricRuns;
+
+    static void removeTheExport() {
+        given().headers(TestIdentity.tenantAndUser(TENANT)).delete("/api/exports/" + EXPORT).then().statusCode(204);
+    }
+
+    /** #2394: a hand run authorised on an Export removed since reserves nothing: it is not found. */
+    @Test
+    void aHandRunOfAnExportRemovedSinceItWasReadIsNotFound() {
+        ExportManifestStore.Row read = StoredExports.row(adminDs, TENANT, EXPORT);
+        removeTheExport();
+
+        Response refused = (Response) metricRuns.reserve(TENANT, read, null, 0);
+
+        assertThat(refused.getStatus()).isEqualTo(404);
+        assertThat(refused.getEntity()).isEqualTo(Map.of("error", "no export named '" + EXPORT + "'"));
+        assertThat(obligations(EXPORT)).isEmpty();
+    }
+
+    /** #2394: removed and applied again since it was read, the hand run is told to run again — never sent as the new one. */
+    @Test
+    void aHandRunOfAnExportAppliedAgainSinceItWasReadIsAConflictToRunAgain() {
+        ExportManifestStore.Row read = StoredExports.row(adminDs, TENANT, EXPORT);
+        removeTheExport();
+        applyExport(path("coverage-${generation}.csv")).statusCode(200);
+
+        Response refused = (Response) metricRuns.reserve(TENANT, read, null, 0);
+
+        assertThat(refused.getStatus()).isEqualTo(409);
+        assertThat(refused.getEntity()).isEqualTo(Map.of("error",
+            "export '" + EXPORT + "' changed while the run was starting: run it again"));
+        assertThat(obligations(EXPORT)).isEmpty();
+    }
+
+    /** #2394: a reservation made under a stale Export id never takes the place of the delivery the Export stored owes. */
+    @Test
+    void aDeliveryTheStoredExportOwesSurvivesAReservationUnderAStaleId() throws Exception {
+        fixture.rows(TENANT, "('1', 'SUP-A', 'A-1', 'LYON', 10)");
+        fixture.publish(TENANT);
+        String owed = reserved();
+
+        Optional<UUID> stale = Jdbc.transaction(adminDs, "stale", (Jdbc.TxFunction<Optional<UUID>>) c ->
+            ExportObligations.reserveMetric(c, TENANT, EXPORT, UUID.randomUUID(), MetricExportFixture.METRIC,
+                MetricExportFixture.SCOPE, null, 0));
+
+        deliveryOf(owed).statusCode(200).body("status", equalTo("Pending"));
+        drainAll();
+        deliveryOf(owed).statusCode(200).body("status", equalTo("Taken"));
+        assertThat(obligations(EXPORT)).as("the stale one dropped, never delivered").hasSize(1);
+        assertThat(stale).isPresent();
+    }
+
+    /**
+     * #2394: the removed Export's waiting delivery, held by a drainer while the removal ran (so the removal skipped it),
+     * never takes the one waiting place of the Export applied again under its name: a hand run of the new one reserves
+     * its own. The held one is dropped once the drainer lets it go.
+     */
+    @Test
+    void aWaitingDeliveryOfTheRemovedExportHeldByADrainerDoesNotBlockTheNewOne() throws Exception {
+        fixture.rows(TENANT, "('1', 'SUP-A', 'A-1', 'LYON', 10)");
+        fixture.publish(TENANT);
+        String old = reserved();
+        String fresh;
+        try (Connection drainer = adminDs.getConnection()) {
+            drainer.setAutoCommit(false);
+            try {
+                Jdbc.queryOne(drainer, "take", "SELECT id FROM connector.export_obligation WHERE id = ?::uuid FOR UPDATE",
+                    ps -> ps.setString(1, old), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+                removeTheExport();
+                applyExport(path("coverage-${generation}.csv")).statusCode(200);
+                fresh = reserved();
+            } finally {
+                drainer.rollback();
+                drainer.setAutoCommit(true);
+            }
+        }
+        assertThat(fresh).isNotEqualTo(old);
+        drainAll();
+        assertThat(obligations(EXPORT)).as("the removed Export's dropped").hasSize(1);
+        deliveryOf(fresh).statusCode(200).body("status", equalTo("Taken"));
+    }
+
+    /**
+     * #2394: an Export applied again after {@code lm export rm} is a new Export: the result the removed one delivered is
+     * delivered again (here once the partner took the first file away), and the runs door shows that run only.
+     */
+    @Test
+    void aResultTheRemovedExportDeliveredIsDeliveredAgainByTheExportAppliedUnderItsName() throws Exception {
+        fixture.rows(TENANT, "('1', 'SUP-A', 'A-1', 'LYON', 10)");
+        long g = fixture.publish(TENANT);
+        runOf(reservedThenDrained());
+        removeTheExport();
+        try (SftpTestHelper h = new SftpTestHelper("localhost", port, USER, PASS)) {
+            h.remove(path("coverage-" + g + ".csv"));
+        }
+        applyExport(path("coverage-${generation}.csv")).statusCode(200);
+
+        UUID again = runOf(reservedThenDrained());
+
+        assertThat(view(again).status()).isEqualTo(ExportRunStatus.COMPLETED);
+        assertThat(view(again).generation()).isEqualTo(g);
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/exports/" + EXPORT + "/runs").then()
+            .statusCode(200).body("size()", equalTo(1)).body("[0].id", equalTo(again.toString()));
+        assertThat(remote(path("coverage-" + g + ".csv"))).isNotNull();
+    }
+
+    /**
+     * #2394: removed and applied again while the hand run waited on the Export's row: the row it waited on is gone, the
+     * name holds another Export — a 409 to run again, never a 404.
+     */
+    @Test
+    void aHandRunWaitingOnARemovalAndAReApplyIsToldToRunAgain() throws Exception {
+        ExportManifestStore.Row read = StoredExports.row(adminDs, TENANT, EXPORT);
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                assertThat(ExportManifestStore.lockForRemoval(holder, TENANT, EXPORT)).isPresent();
+                ExportManifestStore.delete(holder, TENANT, read.id());
+                Jdbc.update(holder, "again", "INSERT INTO connector.export_manifest (tenant_id, name, scope, source_metric, "
+                    + "destination_kind, yaml_text) VALUES (?, ?, ?, ?, 'sftp', 'kind: Export')", ps -> {
+                        ps.setLong(1, TENANT);
+                        ps.setString(2, EXPORT);
+                        ps.setString(3, MetricExportFixture.SCOPE);
+                        ps.setString(4, MetricExportFixture.METRIC);
+                    });
+                CompletableFuture<Object> reserve = CompletableFuture.supplyAsync(() ->
+                    metricRuns.reserve(TENANT, read, null, 0));
+                LockWaits.awaitBlockedBy(adminDs, holder);
+                holder.commit();
+                committed = true;
+                Response refused = (Response) reserve.get(30, TimeUnit.SECONDS);
+                assertThat(refused.getStatus()).isEqualTo(409);
+                assertThat(refused.getEntity()).isEqualTo(Map.of("error",
+                    "export '" + EXPORT + "' changed while the run was starting: run it again"));
+            } finally {
+                if (!committed) holder.rollback();
+                holder.setAutoCommit(true);
+            }
+        }
     }
 
     @Test
@@ -148,8 +302,9 @@ class ExportMetricRunResourceIT extends ExportMetricITSupport {
     void aRunMadeBeforeTheExportSentAMetricIsNotRedone() {
         UUID manual = Jdbc.queryOne(adminDs, "manual", "INSERT INTO connector.export_run (tenant_id, export_id, "
             + "export_name, scope, destination_kind, manifest_sha256, trigger, entity_name, artifact_time, attempt, "
-            + "status, started_at, ended_at, failure_code, failure_reason) VALUES (?, gen_random_uuid(), ?, 'purchasing', "
-            + "'sftp', 'x', 'manual', 'ExpStock2242', now(), 1, 'Failed', now(), now(), 'publication', 'down') "
+            + "status, started_at, ended_at, failure_code, failure_reason) SELECT tenant_id, id, name, 'purchasing', "
+            + "'sftp', 'x', 'manual', 'ExpStock2242', now(), 1, 'Failed', now(), now(), 'publication', 'down' "
+            + "FROM connector.export_manifest WHERE tenant_id = ? AND name = ? "   // a run of this Export, before a re-apply
             + "RETURNING id", ps -> {
                 ps.setLong(1, TENANT);
                 ps.setString(2, EXPORT);
@@ -162,8 +317,9 @@ class ExportMetricRunResourceIT extends ExportMetricITSupport {
     void aRunOfAnotherMetricIsNotRedone() {
         UUID other = Jdbc.queryOne(adminDs, "other", "INSERT INTO connector.export_run (tenant_id, export_id, "
             + "export_name, scope, destination_kind, manifest_sha256, trigger, metric, artifact_time, attempt, status, "
-            + "started_at, ended_at, failure_code, failure_reason) VALUES (?, gen_random_uuid(), ?, 'purchasing', 'sftp', "
-            + "'x', 'metric', 'exp2242_other', now(), 1, 'Failed', now(), now(), 'publication', 'down') RETURNING id",
+            + "started_at, ended_at, failure_code, failure_reason) SELECT tenant_id, id, name, 'purchasing', 'sftp', "
+            + "'x', 'metric', 'exp2242_other', now(), 1, 'Failed', now(), now(), 'publication', 'down' "
+            + "FROM connector.export_manifest WHERE tenant_id = ? AND name = ? RETURNING id",
             ps -> {
                 ps.setLong(1, TENANT);
                 ps.setString(2, EXPORT);

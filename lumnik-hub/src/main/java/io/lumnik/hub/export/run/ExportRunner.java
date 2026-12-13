@@ -169,6 +169,8 @@ public class ExportRunner {
             case Claimed c -> new StartResult.Started(c.runId());
             case ExportRunLedger.AlreadyRunning a -> new StartResult.AlreadyRunning(a.runId());
             case ExportRunLedger.OccurrenceTaken o -> new StartResult.OccurrenceTaken();
+            case ExportRunLedger.Gone g -> new StartResult.NotFound();
+            case ExportRunLedger.Changed g -> new StartResult.Changed();
         };
     }
 
@@ -195,7 +197,7 @@ public class ExportRunner {
         Claim claim;
         try {
             NewRun run = newRun(request, row, artifactTime);
-            claim = inTenant(tenantId, () -> ledger.claim(run));
+            claim = inTenant(tenantId, () -> ledger.claim(run, false));
         } catch (RuntimeException e) {
             lock.close();
             throw e;
@@ -208,6 +210,12 @@ public class ExportRunner {
             }
             case ExportRunLedger.OccurrenceTaken o -> {
                 return refused(lock, new StartResult.OccurrenceTaken());
+            }
+            case ExportRunLedger.Gone g -> {
+                return refused(lock, new StartResult.NotFound());
+            }
+            case ExportRunLedger.Changed g -> {
+                return refused(lock, new StartResult.Changed());
             }
         }
 
@@ -421,7 +429,7 @@ public class ExportRunner {
             return new Failed(classify(e, ExportFailureCode.GENERATION), e);
         }
         return publish(runId, tenantId, row, manifest.scope(), root, snapshot.bytes(), snapshot.stats(),
-            () -> ledger.lastMetricFile(tenantId, row.name(), address),
+            () -> ledger.lastMetricFile(row, address),
             t -> ArtifactName.resolve(t, snapshot.computedAt(), snapshot.generation()),
             sameAs -> new Same(snapshot.generation(), snapshot.computedAt(), snapshot.stats(), sameAs, null),
             artifact -> new Delivered(snapshot.stats(), artifact, snapshot.generation(), snapshot.computedAt(), null));
@@ -459,7 +467,7 @@ public class ExportRunner {
             return new Failed(classify(e, ExportFailureCode.GENERATION), e);
         }
         return publish(runId, tenantId, row, manifest.scope(), root, snapshot.bytes(), snapshot.stats(),
-            () -> ledger.lastDecisionsFile(tenantId, row.name(), address),
+            () -> ledger.lastDecisionsFile(row, address),
             t -> ArtifactName.resolve(t, artifactTime),
             sameAs -> new Same(null, artifactTime, snapshot.stats(), sameAs, address),
             artifact -> new Delivered(snapshot.stats(), artifact, null, null, address));

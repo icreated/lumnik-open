@@ -5,12 +5,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.ask.ScopeFreshness;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
+import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
@@ -21,6 +24,9 @@ import jakarta.inject.Inject;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,6 +57,7 @@ class JoinedMetricAsOfIT {
     @Inject MetricRefreshStore refreshes;
     @Inject MetricMaterializer materializer;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
 
     private static final String INVOICES = """
         kind: Entity
@@ -220,7 +227,103 @@ class JoinedMetricAsOfIT {
         assertThat(judge()).isEqualTo(Verdict.NOTHING);
     }
 
+    // ---- #2400: the source holding the date, decided with it
+
+    @Test
+    void a_joined_result_holding_the_date_is_named_as_its_metric() {
+        publishJoinedAt(RESULT_AT);
+
+        assertThat(freshness.dated(TENANT, List.of("connector.v_jmacommande")).orElseThrow().heldBy())
+            .isEqualTo(new HeldBy.Metric(metricId(JOINED)));
+    }
+
+    @Test
+    void a_table_holding_the_date_is_named_as_its_writer() {
+        publishJoinedAt(Instant.parse("2026-12-10T06:00:00Z"));
+
+        HeldBy held = freshness.dated(TENANT, List.of("connector.v_jmacommande")).orElseThrow().heldBy();
+        assertThat(held).isInstanceOf(HeldBy.Stream.class);
+        assertThat(((HeldBy.Stream) held).connector()).isEqualTo(writer("jma-orders"));
+        assertThat(((HeldBy.Stream) held).endpoint()).as("its runs carry no endpoint").isNull();
+    }
+
+    /**
+     * #2400, one rule (review round 1): the Ask adds the metrics it read beside the relations it walked. Whatever order
+     * it read them in, a tie between two metrics goes to the first by name — as a view over the same rows names it.
+     */
+    @Test
+    void a_tie_between_metrics_read_goes_to_the_first_by_name() {
+        publishJoinedAt(RESULT_AT);
+        SortedMap<String, Dated> read = new TreeMap<>();
+        read.put(JOINED, new Dated(RESULT_AT, new HeldBy.Metric(metricId(JOINED))));   // jma_echu
+        read.put(OVER, new Dated(RESULT_AT, new HeldBy.Metric(metricId(OVER))));       // jma_carnet: first by name
+
+        assertThat(freshness.shown(TENANT, List.of(), read).orElseThrow().heldBy())
+            .isEqualTo(DataAsOfHeldBy.metric(OVER));
+        // the view's relations and the same joined result, read again by the Ask: the relations' holder stands
+        Dated joined = new Dated(RESULT_AT, new HeldBy.Metric(metricId(JOINED)));
+        assertThat(freshness.shown(TENANT, List.of("connector.v_jmacommande"), new TreeMap<>(Map.of(JOINED, joined)))
+            .orElseThrow().heldBy()).isEqualTo(freshness.shown(TENANT, List.of("connector.v_jmacommande"),
+                new TreeMap<>()).orElseThrow().heldBy()).isEqualTo(DataAsOfHeldBy.metric(JOINED));
+    }
+
+    /**
+     * #2427: the Ask and a snapshot export read a joined result on the readonly pool, as {@code lumnik_readonly}, who
+     * reads the generations but never the manifests: the result still names its metric, by the id it carries.
+     */
+    @Test
+    void a_reader_who_reads_no_manifest_names_the_joined_metric() {
+        publishJoinedAt(RESULT_AT);
+        UUID id = metricId(JOINED);
+
+        Jdbc.transaction(readonlyDs, "JoinedMetricAsOfIT.readonly", c -> {
+            TenantRlsScope.applyToOwnTransaction(c, TENANT);
+            assertThat(MetricReader.joinedInSnapshot(c, TENANT, JOINED).heldBy()).isEqualTo(new HeldBy.Metric(id));
+            assertThat(MetricReader.joinedResult(c, TENANT, JOINED).orElseThrow().metric()).isEqualTo(id);
+            return null;
+        });
+    }
+
+    /** A metric holds its id through a re-apply: a decision frozen before it still names it (V141). */
+    @Test
+    void a_metric_applied_again_keeps_the_id_its_holders_froze() {
+        UUID before = metricId(JOINED);
+        applyMetric(metric(JOINED, "JmaFacture", "echu: { sum: solde, unit: EUR }"));
+        assertThat(metricId(JOINED)).isEqualTo(before);
+    }
+
+    /** A generation stores the source with its date, and an advance moves both in the same statement. */
+    @Test
+    void a_generation_stores_the_source_of_its_date_and_an_advance_moves_it() {
+        publishJoinedAt(RESULT_AT);
+        long over = MetricBuilds.publish(adminDs, refreshes, materializer, TENANT, OVER);
+        assertThat(heldBy(over)).isEqualTo(new HeldBy.Metric(metricId(JOINED)));
+
+        setJoinedAsOf(TENANT, Instant.parse("2026-12-10T06:00:00Z"));   // newer than the orders' file now
+        assertThat(judge()).isEqualTo(Verdict.ADVANCED);
+
+        assertThat(asOf(over)).isEqualTo(ORDERS_AT);
+        assertThat(heldBy(over)).isEqualTo(new HeldBy.Stream(writer("jma-orders"), null));
+    }
+
     // --- helpers ---
+
+    private UUID writer(String name) {
+        return Jdbc.queryOne(adminDs, "JoinedMetricAsOfIT.writer", "SELECT id FROM connector.connector WHERE name = ?",
+            ps -> ps.setString(1, name), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    }
+
+    /** A metric's id (V141): what a holder freezes, never its name. */
+    private UUID metricId(String metric) {
+        return MetricBuilds.metricId(adminDs, metric);
+    }
+
+    /** The source a generation stored with its date. */
+    private HeldBy heldBy(long generation) {
+        return Jdbc.queryOne(adminDs, "JoinedMetricAsOfIT.heldBy", "SELECT as_of_held_by::text FROM "
+            + "core.metric_generation WHERE id = ?", ps -> ps.setLong(1, generation),
+            rs -> HeldByNames.parse(rs.getString(1))).orElse(null);
+    }
 
     private void entity(String yaml) {
         MetricOverTimeITSupport.entity(entities, yaml);

@@ -52,6 +52,8 @@ class EntityReapplyWorkflowIT {
     private static final long HUB = DeploymentTenancy.HUBADMIN_TENANT;
     private static final long T2 = 2L;
     private static final String WORKFLOW = "ef-suivi";
+    /** A second Workflow, on the rank: a column has one lifecycle. */
+    private static final String RANKED = "ef-rang";
     private static final UUID VENTES_WRITER = UUID.fromString("23160000-0000-0000-0000-000000000001");
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -77,7 +79,7 @@ class EntityReapplyWorkflowIT {
 
     @AfterEach
     void clean() {
-        execSql(adminDs, "DELETE FROM core.workflow_manifest WHERE name = '" + WORKFLOW + "'");
+        execSql(adminDs, "DELETE FROM core.workflow_manifest WHERE name IN ('" + WORKFLOW + "', '" + RANKED + "')");
         fixture.drop();
     }
 
@@ -132,6 +134,11 @@ class EntityReapplyWorkflowIT {
 
     /** The Workflow watching {@code status}, keyed by dossier, ordered by rang, due on echeance; {@code more} ends spec. */
     private ValidatableResponse applyWorkflow(long tenant, String status, String scope, String more) {
+        return applyWorkflow(tenant, status, "rang", scope, more);
+    }
+
+    /** {@link #applyWorkflow(long, String, String, String)} ordered by {@code order}. */
+    private ValidatableResponse applyWorkflow(long tenant, String status, String order, String scope, String more) {
         return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(tenant))
             .contentType("application/yaml").body("""
                 apiVersion: apps.lumnik.io/v1
@@ -140,14 +147,14 @@ class EntityReapplyWorkflowIT {
                 spec:
                   scope: %s
                   provenance: declared
-                  on: { table: connector.v_efcommercial, column: %s, key: dossier, order: rang }
+                  on: { table: connector.v_efcommercial, column: %s, key: dossier, order: %s }
                   due: { column: echeance, states: ["A"] }
                   states:
                     - { code: "A", initial: true }
                     - { code: "B", terminal: true }
                   transitions:
                     - { from: ["A"], to: "B" }
-                """.formatted(WORKFLOW, scope, status) + more).post("/api/workflows/apply").then();
+                """.formatted(WORKFLOW, scope, status, order) + more).post("/api/workflows/apply").then();
     }
 
     private ValidatableResponse setEnabled(long tenant, boolean enabled) {
@@ -182,6 +189,114 @@ class EntityReapplyWorkflowIT {
         applyEntity(entity(Map.of("statut", "joined"), "")).statusCode(409).body("error", Matchers.equalTo(
             "entity EfCommercial would make a column a workflow watches a figure computed elsewhere: workflow ef-suivi "
                 + "watches 'statut', which it would join from metric ef_encaisse — a workflow does not watch a metric's "
+                + "columns or a formula yet: keep the column as the entity's rows hold it, or disable or delete the "
+                + "workflow first"));
+    }
+
+    /**
+     * #2412: each column the Workflow watches, dropped from the Entity: refused, naming the Workflow and the column, the
+     * Entity as it was. Its sweeps would read a column its view no longer holds, while the Workflow says it is enabled.
+     */
+    @ParameterizedTest
+    @CsvSource({"statut", "dossier", "rang", "echeance"})
+    void aWatchedColumnDroppedRefusesTheApply(String column) {
+        applyWorkflow(HUB);
+        String before = storedEntity();
+        applyEntity(entity(Map.of(column, "dropped"), "")).statusCode(409).body("error", Matchers.equalTo(
+            "entity EfCommercial would not hold a column a workflow watches: workflow " + WORKFLOW + " watches '" + column
+                + "' — keep the column in the entity, or disable or delete the workflow first"));
+        assertThat(storedEntity()).isEqualTo(before);
+    }
+
+    /** What a Workflow watching {@code statut} is told once the Entity no longer holds it: the gesture follows. */
+    private static final String STATUT_GONE = "spec: 'statut' is not a column of connector.v_efcommercial — apply it "
+        + "again on a column the entity's rows hold, or enable it once the entity holds it again";
+
+    /** #2412: a disabled Workflow is not judged by the Entity's apply; its enable is, until the column is back. */
+    @Test
+    void aDisabledWorkflowWatchingADroppedColumnIsJudgedAtItsEnable() {
+        applyWorkflow(HUB);
+        setEnabled(HUB, false).statusCode(200);
+        applyEntity(entity(Map.of("statut", "dropped"), "")).statusCode(200);
+        setEnabled(HUB, true).statusCode(409)
+            .body("error", Matchers.equalTo("workflow " + WORKFLOW + " cannot be enabled: " + STATUT_GONE));
+        applyEntity(entity(Map.of(), "")).statusCode(200);
+        setEnabled(HUB, true).statusCode(200);
+    }
+
+    /**
+     * #2412: on a shared Entity, another tenant's Workflow watching a column the hub's apply drops does not refuse it: it
+     * is disabled, and says why; its enable waits for the column.
+     */
+    @Test
+    void anotherTenantsWorkflowWatchingADroppedColumnIsDisabled() {
+        applyWorkflow(T2);
+        applyEntity(entity(Map.of("statut", "dropped"), "")).statusCode(200);
+        listed(T2).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(false))
+            .body("find { it.name == '" + WORKFLOW + "' }.reason", Matchers.equalTo(
+                "an apply of entity EfCommercial disabled it: " + STATUT_GONE));
+        setEnabled(T2, true).statusCode(409);
+        applyEntity(entity(Map.of(), "")).statusCode(200);
+        setEnabled(T2, true).statusCode(200);
+    }
+
+    /** #2412: the Workflow's own apply refuses a column the Entity does not hold, as its enable does. */
+    @Test
+    void aWorkflowOnAColumnTheEntityDoesNotHoldIsRefused() {
+        applyWorkflow(HUB, "nowhere", "ventes", "").statusCode(400).body("error", Matchers.equalTo(
+            "spec: 'nowhere' is not a column of connector.v_efcommercial — name a column the entity's rows hold"));
+    }
+
+    /**
+     * #2412 round 1: a metric join's hidden columns beside its values are the view's: a Workflow ordered by one keeps
+     * being applied, and an apply dropping another column goes through.
+     */
+    @Test
+    void aWorkflowOrderedByAJoinsHiddenColumnStaysValid() {
+        applyWorkflow(HUB, "statut", "_ef_ventes_computed_at", "ventes", "").statusCode(200);
+        applyEntity(entity(Map.of("rang", "dropped"), "")).statusCode(200);
+    }
+
+    /**
+     * #2412 round 1: a Workflow already watching a column its view lacks — left so before this judgment existed —
+     * refuses every apply of its Entity while it is enabled, one that changes nothing included.
+     */
+    @Test
+    void aWorkflowBlindBeforeTheApplyRefusesAnUnchangedReapply() {
+        applyWorkflow(HUB);
+        setEnabled(HUB, false).statusCode(200);
+        String dropped = entity(Map.of("statut", "dropped"), "");
+        applyEntity(dropped).statusCode(200);
+        execSql(adminDs, "UPDATE core.workflow_manifest SET enabled = true WHERE name = '" + WORKFLOW + "'");
+        applyEntity(dropped).statusCode(409).body("error", Matchers.equalTo("entity EfCommercial would not hold a column "
+            + "a workflow watches: workflow " + WORKFLOW + " watches 'statut' — keep the column in the entity, or disable "
+            + "or delete the workflow first"));
+    }
+
+    /** #2412 round 1: one refusal names every unfit Workflow the caller sees, of either kind. */
+    @Test
+    void oneRefusalNamesAWorkflowLeftWithoutItsColumnAndOneOverAFormula() {
+        applyWorkflow(HUB);
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(HUB))
+            .contentType("application/yaml").body("""
+                apiVersion: apps.lumnik.io/v1
+                kind: Workflow
+                metadata: { name: %s }
+                spec:
+                  scope: ventes
+                  provenance: declared
+                  on: { table: connector.v_efcommercial, column: rang }
+                  states:
+                    - { code: "1", initial: true }
+                    - { code: "2", terminal: true }
+                  transitions:
+                    - { from: ["1"], to: "2" }
+                """.formatted(RANKED)).post("/api/workflows/apply").then().statusCode(200);
+        applyEntity(entity(Map.of("statut", "dropped", "rang", "formula"), "")).statusCode(409)
+            .body("error", Matchers.equalTo("entity EfCommercial would not hold a column a workflow watches: workflow "
+                + WORKFLOW + " watches 'statut' — keep the column in the entity, or disable or delete the workflow first; "
+                + "entity EfCommercial would make a column a workflow watches a figure computed elsewhere: workflow "
+                + RANKED + " watches 'rang', which it would compute as a formula — a workflow does not watch a metric's "
                 + "columns or a formula yet: keep the column as the entity's rows hold it, or disable or delete the "
                 + "workflow first"));
     }

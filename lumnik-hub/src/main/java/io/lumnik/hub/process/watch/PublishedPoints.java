@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.metric.HeldBy;
+import io.lumnik.hub.metric.HeldByNames;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.process.watch.WatchTransition.Generation;
 
@@ -44,7 +46,7 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
 
     private static final String SQL = "SELECT g.id, g.request_seq, p.group_key::text, p.measures::text, p.disputed, "
-        + "g.as_of, g.computed_at, g.coverage_as_of "
+        + "g.as_of, g.computed_at, g.coverage_as_of, g.as_of_held_by::text "
         + "FROM core.metric_generation g "
         + "LEFT JOIN core.metric_point p ON p.generation_id = g.id AND p.tenant_id = g.tenant_id "
         + "WHERE g.tenant_id = ? AND g.metric = ? AND g.current AND g.definition_version = ?";
@@ -55,6 +57,7 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
     private final Instant asOf;
     private final Instant computedAt;
     private final Instant coverageAsOf;
+    private final HeldBy heldBy;
     private final String firstMeasures;   // the first point's, as this statement read it: null when there is none
     private boolean onPoint;   // the cursor stands on a point not read yet
     private boolean streaming;   // the points are being read: the driver fetches FETCH rows at a time
@@ -67,6 +70,7 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         asOf = row ? Jdbc.instant(rs, 6) : null;
         computedAt = row ? Jdbc.instant(rs, 7) : null;
         coverageAsOf = row ? Jdbc.instant(rs, 8) : null;
+        heldBy = row ? HeldByNames.parse(rs.getString(9)) : null;
         onPoint = row && rs.getString(3) != null;   // a generation with no point is one row, its point null
         firstMeasures = onPoint ? rs.getString(4) : null;
     }
@@ -98,6 +102,14 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
      */
     public Instant asOf() {
         return asOf;
+    }
+
+    /**
+     * The source holding {@link #asOf} as the generation stored it (#2400), by its ids; null for a generation from
+     * before, with no date, or none available.
+     */
+    public HeldBy heldBy() {
+        return heldBy;
     }
 
     /** When the generation was computed; null when no generation is available. */

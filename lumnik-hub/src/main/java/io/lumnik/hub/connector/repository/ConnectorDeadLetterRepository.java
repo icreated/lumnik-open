@@ -20,6 +20,12 @@ public class ConnectorDeadLetterRepository implements PanacheRepositoryBase<Conn
         .page(0, limit).list();
   }
 
+  /** #2441: the waiting entries one endpoint of the connector owes — the stream Lux names — newest first. */
+  public List<ConnectorDeadLetter> findPendingByEndpoint(UUID connectorId, UUID endpointId, int limit) {
+    return find("connectorId = ?1 and endpointId = ?2 and resolution is null and deletedAt is null "
+        + "order by capturedAt desc", connectorId, endpointId).page(0, limit).list();
+  }
+
   /** Real-loss dead-letters for one run — {@link #countByRuns} of a single id. */
   public long countByRun(UUID runId) {
     return countByRuns(List.of(runId)).get(runId);

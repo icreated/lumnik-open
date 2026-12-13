@@ -213,13 +213,86 @@ public class ExportManifestStore {
      * either still waits (it takes the new definition) or already has a run with the old one, never in between.
      */
     public static Optional<Row> lockForClaim(Connection conn, long tenantId, String name) {
-        return Jdbc.queryOne(conn, "ExportManifestStore.lockForClaim", "SELECT " + ROW_COLUMNS
-                + " FROM connector.export_manifest WHERE tenant_id = ? AND name = ? FOR SHARE",
+        return locked(conn, "ExportManifestStore.lockForClaim", tenantId, name, "FOR SHARE");
+    }
+
+    /**
+     * The Export's row under an exclusive lock, on the caller's connection (#2394): what a removal holds while it asks
+     * for a run in flight and deletes. Every claim reads the row under {@link #lockForClaim}'s share lock first, so a
+     * claim that comes during the removal waits for it, then finds no row and claims nothing.
+     */
+    public static Optional<Row> lockForRemoval(Connection conn, long tenantId, String name) {
+        return locked(conn, "ExportManifestStore.lockForRemoval", tenantId, name, "FOR UPDATE");
+    }
+
+    /** The Export's row as stored now, on the caller's connection, with no lock: what a removal judges first (#2394). */
+    public static Optional<Row> read(Connection conn, long tenantId, String name) {
+        return locked(conn, "ExportManifestStore.read", tenantId, name, "");
+    }
+
+    /**
+     * The id stored under {@code name}, under the share lock {@link #lockForRemoval} excludes (#2394): what every run
+     * claim and every reservation asks first, so neither lands for an Export removed — or removed and applied again —
+     * since it was read. The id only: the row's text is not read to answer it.
+     */
+    public static Optional<UUID> lockId(Connection conn, long tenantId, String name) {
+        return id(conn, "ExportManifestStore.lockId", tenantId, name, " FOR SHARE");
+    }
+
+    /** Where the Export a caller read stands now (#2394): still stored, removed, or removed and applied again. */
+    public enum Standing { STORED, GONE, CHANGED }
+
+    /**
+     * Whether {@code id} is still the Export stored under {@code name}, asked under {@link #lockId}'s share lock and
+     * holding it to the caller's commit: a removal waits for whatever the caller then writes for that Export.
+     */
+    public static Standing standing(Connection conn, long tenantId, String name, UUID id) {
+        Optional<UUID> stored = lockId(conn, tenantId, name);
+        // the row this statement waited on was deleted: whether the name was applied again is the next one's to see
+        if (stored.isEmpty()) stored = idOf(conn, tenantId, name);
+        if (stored.isEmpty()) return Standing.GONE;
+        return stored.get().equals(id) ? Standing.STORED : Standing.CHANGED;
+    }
+
+    /** The id stored under {@code name} now, with no lock: whether a row the caller waited on was replaced (#2394). */
+    public static Optional<UUID> idOf(Connection conn, long tenantId, String name) {
+        return id(conn, "ExportManifestStore.idOf", tenantId, name, "");
+    }
+
+    /** {@link #standing(Connection, long, String, UUID)} of {@code export}, on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Standing standing(Row export) {
+        return session().doReturningWork(conn -> standing(conn, export.tenantId(), export.name(), export.id()));
+    }
+
+    private static Optional<UUID> id(Connection conn, String label, long tenantId, String name, String lock) {
+        return Jdbc.queryOne(conn, label,
+            "SELECT id FROM connector.export_manifest WHERE tenant_id = ? AND name = ?" + lock,
+            ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
+            },
+            rs -> rs.getObject(1, UUID.class));
+    }
+
+    private static Optional<Row> locked(Connection conn, String label, long tenantId, String name, String lock) {
+        return Jdbc.queryOne(conn, label, "SELECT " + ROW_COLUMNS
+                + " FROM connector.export_manifest WHERE tenant_id = ? AND name = ? " + lock,
             ps -> {
                 ps.setLong(1, tenantId);
                 ps.setString(2, name.toLowerCase(Locale.ROOT));
             },
             ExportManifestStore::row);
+    }
+
+    /** Deletes the Export's definition (#2394), on the caller's connection. Its runs stay in the table, read by no door. */
+    public static void delete(Connection conn, long tenantId, UUID id) {
+        Jdbc.update(conn, "ExportManifestStore.delete",
+            "DELETE FROM connector.export_manifest WHERE tenant_id = ? AND id = ?",
+            ps -> {
+                ps.setLong(1, tenantId);
+                ps.setObject(2, id);
+            });
     }
 
     /** The scope of the row this (tenant, name) addresses, or empty when the name is free — the

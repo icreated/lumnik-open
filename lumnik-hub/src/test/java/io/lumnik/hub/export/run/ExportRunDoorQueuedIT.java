@@ -140,7 +140,7 @@ class ExportRunDoorQueuedIT extends ExportQueuedRunITSupport {
         assertThat(settled(failedStart.runId()).status()).isEqualTo("Failed");
 
         var seed = TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew().call(
-            () -> ledger.retrySeed(TENANT, name, failedStart.runId()).orElseThrow()));
+            () -> ledger.retrySeed(row(name), failedStart.runId()).orElseThrow()));
         var retried = (StartResult.Started) runner.start(new ExportRunRequest(TENANT, name, seed.trigger(), 7L,
             seed.occurrence(), seed.artifactTime(), seed.nextAttempt(), failedStart.runId()), row(name));
 

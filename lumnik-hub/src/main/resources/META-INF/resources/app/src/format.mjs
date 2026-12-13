@@ -56,6 +56,28 @@ export function dataAsOfLabel(iso, now = Date.now()) {
   return `données : ${since(iso, now)}`;
 }
 
+// #2400: the label of a hub answer's dataAsOf, followed by the source holding it when the hub names that source to
+// this caller (dataAsOfHeldBy); the label alone otherwise, and nothing without a date.
+export function dataAsOfLine(answer, now = Date.now()) {
+  const label = dataAsOfLabel(answer && answer.dataAsOf, now);
+  return label && withHeldBy(label, answer.dataAsOfHeldBy);
+}
+
+// `text` followed by the source holding its date, when one is named; `text` as is otherwise.
+export function withHeldBy(text, heldBy) {
+  const held = heldByText(heldBy);
+  return held ? `${text} (source la plus ancienne : ${held})` : text;
+}
+
+// The source holding a date as the hub names it (#2400): connector/endpoint, a connector alone, or a joined metric;
+// null for anything else — the hub names a source with non-empty text only.
+export function heldByText(heldBy) {
+  if (!heldBy || typeof heldBy !== 'object') return null;
+  const named = (v) => typeof v === 'string' && v !== '';
+  if (named(heldBy.connector)) return named(heldBy.endpoint) ? `${heldBy.connector}/${heldBy.endpoint}` : heldBy.connector;
+  return named(heldBy.metric) ? `métrique ${heldBy.metric}` : null;
+}
+
 // #879: the body of an analytic ask. This shell is French only, so it names its answer language —
 // a terse question ("SO-000004 statut ?") carries none, and the model would fall back to English.
 // #1097: `previous` is the sentence a follow-up continues (thread.mjs previousOf), absent for a standalone question.

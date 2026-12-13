@@ -215,8 +215,9 @@ public class WorkflowApplyResource {
                 // name. #2316: judged under the Entity's definition lock, so an Entity apply in flight is read as it
                 // commits, and one after waits for this commit and judges this Workflow
                 try {
-                    watchesAMetric(c, tenant, m).ifPresent(why -> {
-                        throw new WebApplicationException(ApiErrors.badRequest(why));
+                    unwatchable(c, tenant, m).ifPresent(why -> {
+                        throw new WebApplicationException(ApiErrors.badRequest(why.sentence()
+                            + (why.gone() ? " — name a column the entity's rows hold" : "")));
                     });
                 } catch (UnreadableEntityException unreadable) {
                     // the parser's words quote the text it choked on: structure only, as the Process door says it
@@ -284,39 +285,47 @@ public class WorkflowApplyResource {
         }
     }
 
+    /** Why a lifecycle cannot watch its Entity's rows, in structure; {@code gone}: a column its view does not return. */
+    private record Unwatchable(String sentence, boolean gone) {}
+
     /**
-     * The first column the lifecycle reads (its status, key, order, due date) that its Entity joins from a metric or
-     * computes as a formula (#2300), read under the Entity's definition lock, shared, as an Entity's apply holds it
-     * exclusive while it judges the Workflows on its view (#2316). A stored definition that cannot be read throws
-     * {@link UnreadableEntityException}: each door fails closed, as #2304's Process doors do.
+     * The first column the lifecycle reads (its status, key, order, due date) that its Entity's view does not return
+     * (#2412), else the first it joins from a metric or computes as a formula (#2300), read under the Entity's definition
+     * lock, shared, as an Entity's apply holds it exclusive while it judges the Workflows on its view (#2316). A stored
+     * definition that cannot be read throws {@link UnreadableEntityException}: each door fails closed, as #2304's Process
+     * doors do.
      */
-    private static Optional<String> watchesAMetric(Connection c, long tenant, WorkflowManifest m) {
+    private static Optional<Unwatchable> unwatchable(Connection c, long tenant, WorkflowManifest m) {
         String entity = EntityViewCompiler.entityNameFromView(m.table());
         if (entity == null) return Optional.empty();
         EntityDefinitionLock.shared(c, entity);
         // a bound caller that does not read the Entity is not told which metric it joins
-        return MetricJoiners.readableEntity(c, tenant, entity).flatMap(e -> WorkflowColumnFit.of(m, e)
-            .map(misfit -> misfit.sentence(m.table(), e.name(), ScopeGrants.allowsAll(e.scopes()))));
+        return MetricJoiners.readableEntity(c, tenant, entity).flatMap(e -> WorkflowColumnFit.gone(m, e.viewColumnSet())
+            .map(gone -> new Unwatchable(gone.sentence(m.table()), true))
+            .or(() -> WorkflowColumnFit.of(m, e).map(misfit -> new Unwatchable(
+                misfit.sentence(m.table(), e.name(), ScopeGrants.allowsAll(e.scopes())), false))));
     }
 
     /**
      * #2316: a Workflow is enabled only on columns its Entity's rows hold, as stored now: a 409 with the apply door's
-     * sentence, applying it again fits it. A disabled Workflow is not judged by an Entity's apply: its enable is. A
+     * sentence, applying it again fits it; a column its view no longer returns (#2412), also the Entity applied with it
+     * again. A disabled Workflow is not judged by an Entity's apply: its enable is. A
      * stored manifest that no longer parses ({@code m} empty) is not judged; a stored Entity that cannot be read refuses.
      */
     private static void requireEnableable(Connection c, long tenant, String name, Optional<WorkflowManifest> m) {
         if (m.isEmpty()) return;
-        Optional<String> why;
+        Optional<Unwatchable> why;
         try {
-            why = watchesAMetric(c, tenant, m.get());
+            why = unwatchable(c, tenant, m.get());
         } catch (UnreadableEntityException unreadable) {
             throw new WebApplicationException(ApiErrors.conflict("workflow " + name + " cannot be enabled: the stored "
                 + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator "
                 + "for a shared Entity"));
         }
-        why.ifPresent(sentence -> {
-            throw new WebApplicationException(ApiErrors.conflict("workflow " + name
-                + " cannot be enabled until it is applied again: " + sentence));
+        why.ifPresent(unwatchable -> {
+            throw new WebApplicationException(ApiErrors.conflict("workflow " + name + (unwatchable.gone()
+                ? " cannot be enabled: " + unwatchable.sentence() + WorkflowColumnFit.GONE_GESTURE
+                : " cannot be enabled until it is applied again: " + unwatchable.sentence())));
         });
     }
 

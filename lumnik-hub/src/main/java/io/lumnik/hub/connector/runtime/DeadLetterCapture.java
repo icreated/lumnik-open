@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.domain.ConnectorDeadLetter;
 import io.lumnik.hub.connector.repository.ConnectorDeadLetterRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 
+import io.quarkus.panache.common.Parameters;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -24,11 +25,16 @@ public class DeadLetterCapture {
   @Inject ObjectMapper mapper;
   @Inject IngestionMetrics metrics;
 
+  /**
+   * A row of run {@code runId} of {@code connectorId}, lost: on the run's endpoint ({@code endpointId}, null when its
+   * runs carry none), the stream whose trust it lowers until it is replayed or discarded (#2441).
+   */
   @Transactional
-  public UUID capture(UUID connectorId, UUID runId, JsonNode payload, SkipReason reason) {
+  public UUID capture(UUID connectorId, UUID endpointId, UUID runId, JsonNode payload, SkipReason reason) {
     ConnectorDeadLetter dlq = new ConnectorDeadLetter();
     dlq.setTenantId(resolveTenantId(connectorId));
     dlq.setConnectorId(connectorId);
+    dlq.setEndpointId(endpointId);
     dlq.setRunId(runId);
     dlq.setPayload(payload);
     dlq.setSkipReason(reason.persistedName());
@@ -64,6 +70,62 @@ public class DeadLetterCapture {
   private boolean resolve(UUID dlqId, String resolution, UUID runId, long userId) {
     return repo.update("resolution = ?1, resolvedAt = ?2, updatedAt = ?2, resolvedBy = ?3, resolvedRunId = ?4"
         + " where id = ?5 and resolution is null", resolution, Instant.now(), userId, runId, dlqId) == 1;
+  }
+
+  /**
+   * #2441: what a close of several entries names, of {@code tenant}: the waiting entries of {@code run} when not null
+   * ({@code connector} and {@code endpoint} are then its own), else of {@code connector}, of {@code endpoint} when not
+   * null. A broken mapping dead-letters every row of a run: one gesture closes them.
+   */
+  public record Waiting(Long tenant, UUID run, UUID connector, UUID endpoint) {}
+
+  /**
+   * #2441: the run a replay names, which carried rows again: only the entries of its own stream — its endpoint
+   * ({@code endpoint}), or none for a run that carries none, never one for the other — set aside before it started.
+   */
+  public record Carrier(UUID run, UUID endpoint, Instant started) {}
+
+  /** #2441: discards every entry {@code waiting} names, each recorded as {@link #discard} records one: how many. */
+  @Transactional
+  public int discardAll(Waiting waiting, long userId) {
+    return resolveAll(waiting, "DISCARDED", null, userId);
+  }
+
+  /** #2441: marks replayed by {@code carrier} every entry {@code waiting} names that it could have carried. */
+  @Transactional
+  public int markAllReplayed(Waiting waiting, Carrier carrier, long userId) {
+    return resolveAll(waiting, "REPLAYED", Objects.requireNonNull(carrier, "carrier"), userId);
+  }
+
+  /** {@link #resolve} over every entry still waiting that {@code w} names, and {@code carrier} carried when given. */
+  private int resolveAll(Waiting w, String resolution, Carrier carrier, long userId) {
+    Parameters p = Parameters.with("resolution", resolution).and("now", Instant.now()).and("by", userId)
+        .and("byRun", carrier == null ? null : carrier.run()).and("tenant", w.tenant());
+    StringBuilder where = new StringBuilder("tenantId = :tenant and ");
+    if (w.run() != null) {
+      where.append("runId = :run");
+      p.and("run", w.run());
+    } else {
+      where.append("connectorId = :connector");
+      p.and("connector", w.connector());
+      if (w.endpoint() != null) {
+        where.append(" and endpointId = :endpoint");
+        p.and("endpoint", w.endpoint());
+      }
+    }
+    if (carrier != null) {
+      // the run's own stream, an endpoint and none never confused (as the one-entry door's sameStream)
+      if (carrier.endpoint() == null) {
+        where.append(" and endpointId is null");
+      } else {
+        where.append(" and endpointId = :carried");
+        p.and("carried", carrier.endpoint());
+      }
+      where.append(" and capturedAt < :started");
+      p.and("started", carrier.started());
+    }
+    return repo.update("resolution = :resolution, resolvedAt = :now, updatedAt = :now, resolvedBy = :by, "
+        + "resolvedRunId = :byRun where " + where + " and resolution is null and deletedAt is null", p);
   }
 
   /**

@@ -16,6 +16,7 @@ import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -407,6 +408,22 @@ class CsvFullRefreshIT {
     }
 
     @Test
+    void a_connector_deleted_and_applied_again_runs_on_its_first_try(@TempDir Path dir) throws Exception {
+        // #2413: the delete dropped the stage, the stage cache still held it, the next first run wrote into nothing.
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b");
+        String table = "refresh_reapplied_" + Long.toHexString(System.nanoTime());
+        UUID id = seed(file.toString(), table, null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        TenantContext.runAsSystem(() -> registry.purgeForConnector(id));
+
+        UUID again = seed(file.toString(), table, null);
+        assertThat(run(again)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_" + table)).containsExactly("C1=a", "C2=b");
+    }
+
+    @Test
     void the_stage_is_crash_safe(@TempDir Path dir) throws Exception {
         // #2268 review: a resumed run publishes what a failed one staged; crash recovery must not empty it (UNLOGGED).
         Path file = dir.resolve("ref.csv");
@@ -532,5 +549,65 @@ class CsvFullRefreshIT {
         write(dir.resolve("2026-01-02.csv"), "Z,new");
         assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
         assertThat(codes("t_refresh_glob")).hasSize(6);
+    }
+
+    // ── #2442: what a run leaves its stream's content as, which Lux reads ─────────────────────
+
+    private static final Map<String, Object> DECLARED =
+        Map.of("parser", Map.of("has_header", true, "encoding", "IBM850"));
+
+    /** A DOS export: its encoding can only be guessed, and wrong (#1885). */
+    private static void writeDos(Path file) throws Exception {
+        Files.write(file, "code,label\nC01,Huré\nC02,Perceuse à colonne\n".getBytes(Charset.forName("IBM850")));
+        Files.setLastModifiedTime(file, FileTime.from(Instant.parse("2026-01-01T00:00:00Z").plusSeconds(++stamp)));
+    }
+
+    @Test
+    void a_run_that_guessed_its_files_encoding_leaves_its_content_guessed(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("dos.csv");
+        writeDos(file);
+        UUID id = seed(file.toString(), "enc_guessed", null);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Partial.class);
+
+        assertThat(contentEncoding(id)).isEqualTo("guessed");
+    }
+
+    /** Read again from its first row and published whole, under a declared encoding: the doubt is gone. */
+    @Test
+    void a_whole_read_under_a_declared_encoding_leaves_its_content_declared(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("dos.csv");
+        writeDos(file);
+        UUID id = seed(file.toString(), "enc_declared", null, DECLARED);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(contentEncoding(id)).isEqualTo("declared");
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(contentEncoding(id)).as("a run that found the file unchanged read nothing: it says nothing")
+            .isNull();
+    }
+
+    /** A drop folder only adds: no read of it replaces rows read under a guess. */
+    @Test
+    void a_drop_folder_never_leaves_its_content_declared(@TempDir Path dir) throws Exception {
+        writeDos(dir.resolve("a.csv"));
+        UUID id = seed(dir.resolve("*.csv").toString(), "enc_glob", null, DECLARED);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(contentEncoding(id)).isNull();
+    }
+
+    /** content_encoding of the connector's latest run. */
+    private String contentEncoding(UUID id) {
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT content_encoding FROM connector.connector_run "
+                 + "WHERE connector_id = '" + id + "' ORDER BY ended_at DESC NULLS LAST, started_at DESC LIMIT 1")) {
+            rs.next();
+            return rs.getString(1);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 }

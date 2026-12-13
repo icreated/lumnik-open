@@ -10,8 +10,10 @@ import io.lumnik.hub.entity.resolution.NormalizerAllowlist;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.view.ClockOperand;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -42,8 +44,8 @@ public class EntityManifestParser {
   // would cry wolf on our own demo — the failure mode the C3 verdict named.
   private static final Set<String> ROOT_KEYS = Set.of(
       "apiVersion", "kind", "name", "label", "match", "sources", "scopes", "description", "columns",
-      "resolution", "joins", "zone", "points", "formulas");
-  private static final Set<String> SOURCE_KEYS = Set.of("table", "map");
+      "resolution", "joins", "zone", "points", "formulas", "durations", "spans");
+  private static final Set<String> SOURCE_KEYS = Set.of("table", "map", "latest_by", "previous");
   private static final Set<String> POINT_KEYS = Set.of("name", "lat", "lon");
   /** The author's call (#1974): a card line per point, so a bound on what the model reads. */
   private static final int MAX_POINTS = 8;
@@ -52,6 +54,14 @@ public class EntityManifestParser {
   private static final int MAX_FORMULAS = 16;
   /** A formula's name: a letter first, so never the hub's {@code _}; its view column stays under 63 bytes. */
   private static final Pattern FORMULA_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,62}");
+  private static final Set<String> DURATION_KEYS = Set.of("from", "to", "open");
+  /** As formulas: a bound on the columns one manifest asks the view to carry. */
+  private static final int MAX_DURATIONS = 16;
+  private static final Set<String> SPAN_KEYS = Set.of("readings", "on", "at", "at_most", "from", "to", "when");
+  /** Each span adds four columns and reads a table. */
+  private static final int MAX_SPANS = 8;
+  /** A span's name: its longest column, {@code <name>_gap_minutes}, stays within 63 bytes. */
+  private static final Pattern SPAN_NAME = Pattern.compile("[a-z][a-z0-9_]{0,50}");
   private static final Set<String> JOIN_KEYS = Set.of("table", "from", "to", "map", "metric", "on");
   // A joined column named like a lookup CTE alias would make the CREATE VIEW ambiguous: a 500, not a 400.
   private static final Set<String> LOOKUP_INTERNAL = Set.of(
@@ -104,6 +114,8 @@ public class EntityManifestParser {
     List<String> unknown = new ArrayList<>(ManifestKeys.unknownKeys(root, ALLOWED_BY_PATH));
     unknown.addAll(unknownCascadeShapeKeys(root));
     unknown.addAll(unknownFormulaKeys(root));
+    unknown.addAll(unknownDurationKeys(root));
+    unknown.addAll(unknownSpanKeys(root));
     return List.copyOf(unknown);
   }
 
@@ -134,6 +146,24 @@ public class EntityManifestParser {
     return unknown;
   }
 
+  /** {@code durations.<name>.<key>} by hand, as formulas: keyed by the integrator's own name. */
+  private static List<String> unknownDurationKeys(JsonNode root) {
+    List<String> unknown = new ArrayList<>();
+    JsonNode durations = root.path("durations");
+    if (!durations.isObject()) return unknown;
+    durations.fields().forEachRemaining(e -> collect(e.getValue(), DURATION_KEYS, "durations." + e.getKey() + ".", unknown));
+    return unknown;
+  }
+
+  /** {@code spans.<name>.<key>} by hand, as durations. */
+  private static List<String> unknownSpanKeys(JsonNode root) {
+    List<String> unknown = new ArrayList<>();
+    JsonNode spans = root.path("spans");
+    if (!spans.isObject()) return unknown;
+    spans.fields().forEachRemaining(e -> collect(e.getValue(), SPAN_KEYS, "spans." + e.getKey() + ".", unknown));
+    return unknown;
+  }
+
   private static void collect(JsonNode node, Set<String> allowed, String prefix, List<String> out) {
     if (!node.isObject()) return;
     node.fieldNames().forEachRemaining(f -> { if (!allowed.contains(f)) out.add(prefix + f); });
@@ -146,7 +176,8 @@ public class EntityManifestParser {
   public static String honoredSurface() {
     return "root {" + sorted(ROOT_KEYS) + "}, sources[] {" + sorted(SOURCE_KEYS) + "}, "
         + "joins[] {" + sorted(JOIN_KEYS) + "}, points[] {" + sorted(POINT_KEYS) + "}, "
-        + "formulas.<name> {" + sorted(FORMULA_KEYS) + "}, "
+        + "formulas.<name> {" + sorted(FORMULA_KEYS) + "}, durations.<name> {" + sorted(DURATION_KEYS) + "}, "
+        + "spans.<name> {" + sorted(SPAN_KEYS) + "}, "
         + "resolution {" + sorted(RESOLUTION_KEYS) + "}, resolution.cascade[] {"
         + sorted(CASCADE_RULE_KEYS) + "}, resolution.cascade[].exact {" + sorted(EXACT_KEYS)
         + "}, resolution.cascade[].propose {" + sorted(PROPOSE_KEYS) + "}";
@@ -170,14 +201,20 @@ public class EntityManifestParser {
     boolean hasResolution = m.resolution() != null;
     if (!hasResolution) requireMatchColumns(m);
     requireSources(m);
+    requireLatestBy(m, hasResolution);
     requireJoins(m, read.tableAt());
+    requirePrevious(m);
     requireFormulas(m);
+    requireDurations(m);
+    requireSpans(m);
     requireZone(m);
     if (!hasResolution) requireSourcesMapTheMatch(m);
     requireScopes(m);
     Set<String> canonical = new HashSet<>(m.canonicalColumns());
     // a metric's column may be labelled and described like any other the Entity's read shows (#2288)
-    requireGroundingNamesRealColumns(m, new HashSet<>(m.viewColumns()));
+    Set<String> shown = new HashSet<>(m.viewColumns());
+    requireGroundingNamesRealColumns(m, shown);
+    requireReadingsNameTheirColumns(m, shown);
     requirePreferredSourcesMapTheirColumn(m);
     requireUncomparedColumnsAreFused(m);
     if (hasResolution) requireResolution(m, canonical);
@@ -251,6 +288,114 @@ public class EntityManifestParser {
     for (String name : operands.keySet()) requireNoCycle(name, name, operands, new ArrayList<>(), done);
   }
 
+  /**
+   * #2399: what the manifest alone can say of its durations. A name follows a metric's duration rule and is free among
+   * every column of the Entity, its formulas included; {@code from} and {@code to} are two different columns the row
+   * holds, never one the view computes; at most {@link #MAX_DURATIONS}. Whether both are dates is the apply's to
+   * answer, against the real columns.
+   */
+  private static void requireDurations(EntityManifest m) {
+    if (m.durations().isEmpty()) return;
+    if (m.durations().size() > MAX_DURATIONS)
+      throw new IllegalArgumentException("durations: at most " + MAX_DURATIONS + " durations, found "
+          + m.durations().size());
+    Set<String> taken = lowerSet(m.canonicalColumns());
+    taken.addAll(lowerSet(m.metricColumns()));
+    taken.addAll(lowerSet(m.formulaColumns()));
+    Set<String> matchLower = lowerSet(m.match() == null ? List.of() : m.match());
+    Set<String> row = new HashSet<>(m.canonicalColumns());
+    Set<String> computed = new HashSet<>(m.computedColumns());
+    for (Map.Entry<String, EntityManifest.Duration> e : m.durations().entrySet()) {
+      String name = MetricManifestParser.durationName(e.getKey(), "durations");
+      String at = "durations." + name;
+      if (matchLower.contains(name))
+        throw new IllegalArgumentException(at + ": '" + name + "' is a match column — a duration cannot define identity");
+      if (!taken.add(name))
+        throw new IllegalArgumentException(at + ": '" + name
+            + "' collides (case-insensitively) with another column of the entity");
+      EntityManifest.Duration d = e.getValue();
+      if (d == null) throw new IllegalArgumentException(at + " is required to carry from and to");
+      String from = MetricManifestParser.column(d.from(), at + ".from");
+      String to = MetricManifestParser.column(d.to(), at + ".to");
+      requireRowColumn(from, at + ".from", row, computed);
+      requireRowColumn(to, at + ".to", row, computed);
+      if (from.equals(to)) throw new IllegalArgumentException(at + ": from and to are the same column");
+    }
+  }
+
+  /** A duration's date: a column the row holds, mapped or looked up; a column the view computes is no date of the row. */
+  private static void requireRowColumn(String column, String at, Set<String> row, Set<String> computed) {
+    if (row.contains(column)) return;
+    if (computed.contains(column))
+      throw new IllegalArgumentException(at + ": '" + column
+          + "' is computed by the entity; " + (at.startsWith("spans.") ? "a span's interval is" : "a duration reads")
+          + " two dates the row holds");
+    throw new IllegalArgumentException(at + ": '" + column + "' is not a column of the entity");
+  }
+
+  /**
+   * #2439: what the manifest alone can say of its spans. A name keeps its four columns free among the Entity's and
+   * within 63 bytes; the readings are a table a connector writes, never another Entity's view; {@code on} pairs one
+   * column the sources fuse with one of the readings'; {@code at_most} is a written duration; {@code from} and {@code to}
+   * are two columns the row holds; {@code when} compares a reading's column with a number or a column of the row — one
+   * the view holds before its spans. Whether the columns exist and are typed for it is the apply's to answer.
+   */
+  private static void requireSpans(EntityManifest m) {
+    if (m.spans().isEmpty()) return;
+    if (m.spans().size() > MAX_SPANS)
+      throw new IllegalArgumentException("spans: at most " + MAX_SPANS + " spans, found " + m.spans().size());
+    Set<String> taken = lowerSet(m.canonicalColumns());
+    taken.addAll(lowerSet(m.metricColumns()));
+    taken.addAll(lowerSet(m.formulaColumns()));
+    taken.addAll(lowerSet(m.durationColumns()));
+    Set<String> row = new HashSet<>(m.canonicalColumns());
+    Set<String> computed = new HashSet<>(m.computedColumns());
+    Set<String> before = new HashSet<>(m.viewColumns());   // what the view holds before its spans
+    m.spanColumns().forEach(before::remove);
+    for (Map.Entry<String, EntityManifest.Span> e : m.spans().entrySet()) {
+      String name = e.getKey();
+      if (name == null || !SPAN_NAME.matcher(name).matches())
+        throw new IllegalArgumentException("spans: '" + Text.clip(String.valueOf(name), 40) + "' is not a span name "
+            + "(lower-case letters, digits and _, start with a letter, at most 51 characters)");
+      String at = "spans." + name;
+      for (String suffix : EntityManifest.Span.SUFFIXES)
+        if (!taken.add(name + suffix))
+          throw new IllegalArgumentException(at + ": '" + name + suffix
+              + "' collides (case-insensitively) with another column of the entity");
+      EntityManifest.Span s = e.getValue();
+      String missing = s == null ? "readings" : s.readings() == null ? "readings" : s.on() == null ? "on"
+          : s.at() == null ? "at" : s.atMost() == null ? "at_most" : s.from() == null ? "from" : s.when() == null ? "when"
+          : null;
+      if (missing != null)
+        throw new IllegalArgumentException(at + " is required to carry readings, on, at, at_most, from and when — "
+            + missing + " is missing");
+      String readings = MetricManifestParser.column(s.readings(), at + ".readings");
+      if (EntityViewCompiler.entityNameFromView(EntityViewCompiler.SCHEMA + "." + readings) != null)
+        throw new IllegalArgumentException(at + ".readings: '" + readings
+            + "' is another Entity's view — a span reads a table a connector writes");
+      if (s.on().size() != 1)
+        throw new IllegalArgumentException(at + ".on: one column of the row, equal to one of the readings");
+      if (!m.fusedColumns().contains(s.rowColumn()))
+        throw new IllegalArgumentException(at + ".on: '" + s.rowColumn() + "' is not a column the sources fuse");
+      MetricManifestParser.column(s.readingColumn(), at + ".on." + s.rowColumn());
+      MetricManifestParser.column(s.at(), at + ".at");
+      ClockOperand most = ClockOperand.ago(s.atMost());
+      if (most == null || most.column() != null)
+        throw new IllegalArgumentException(at + ".at_most: '" + s.atMost() + "' — write a duration such as 15m, 2h or 1d");
+      requireRowColumn(s.from(), at + ".from", row, computed);
+      if (s.to() != null) {
+        requireRowColumn(s.to(), at + ".to", row, computed);
+        if (s.from().equals(s.to())) throw new IllegalArgumentException(at + ": from and to are the same column");
+      }
+      EntityManifest.Span.When when = s.condition();
+      if (when == null)
+        throw new IllegalArgumentException(at + ".when: '" + s.when() + "' is not a condition on a reading — write "
+            + "column>number or column>{column of the row} (>, >=, <, <=, =)");
+      if (when.rowColumn() != null && !before.contains(when.rowColumn()))
+        throw new IllegalArgumentException(at + ".when: '" + when.rowColumn() + "' is not a column of the row");
+    }
+  }
+
   /** Each name lower-cased: what a case-insensitive comparison of names reads. */
   private static Set<String> lowerSet(Collection<String> names) {
     Set<String> lower = new HashSet<>();
@@ -317,7 +462,11 @@ public class EntityManifestParser {
   private Read deserialize(String yamlText) {
     try {
       JsonNode tree = yaml.readTree(yamlText);
-      if (tree != null) requireFormulaShapes(tree);
+      if (tree != null) {
+        requireFormulaShapes(tree);
+        requireDurationShapes(tree);
+        requireSpanShapes(tree);
+      }
       EntityManifest read = yaml.readValue(yamlText, EntityManifest.class);
       if (read == null || read.joins().isEmpty())
         return new Read(read, IntStream.range(0, read == null ? 0 : read.joins().size()).boxed().toList());
@@ -341,7 +490,7 @@ public class EntityManifestParser {
       }
       return new Read(new EntityManifest(read.kind(), read.name(), read.label(), read.match(), read.sources(),
           read.scopes(), read.description(), read.columns(), read.resolution(), tables, read.zone(), read.points(),
-          metrics, read.formulas()), tableAt);
+          metrics, read.formulas(), read.durations(), read.spans()), tableAt);   // every component: #2453
     } catch (ManifestRefusal refusal) {
       throw new IllegalArgumentException(refusal.getMessage());
     } catch (Exception e) {
@@ -371,6 +520,64 @@ public class EntityManifestParser {
     });
     if (!unknown.isEmpty())
       throw new ManifestRefusal(unknown.get(0) + " is not a key of a formula (" + sorted(FORMULA_KEYS) + ")");
+  }
+
+  /** #2439: each span an object of strings — {@code on} an object of strings — with no key a span does not honor. */
+  private static void requireSpanShapes(JsonNode root) {
+    JsonNode spans = root.path("spans");
+    if (spans.isMissingNode() || spans.isNull()) return;
+    if (!spans.isObject())
+      throw new ManifestRefusal("spans must map each name to { readings, on, at, at_most, from, to, when }");
+    List<String> unknown = new ArrayList<>();
+    spans.fields().forEachRemaining(e -> {
+      String at = "spans." + e.getKey();
+      JsonNode span = e.getValue();
+      if (span.isNull()) return;
+      if (!span.isObject()) throw new ManifestRefusal(at + " must be { readings, on, at, at_most, from, to, when }");
+      for (String key : SPAN_KEYS) {
+        JsonNode v = span.path(key);
+        if (v.isMissingNode() || v.isNull()) continue;
+        if (key.equals("on")) {
+          if (!v.isObject()) throw new ManifestRefusal(at + ".on must be { <column of the row>: <column of the readings> }");
+          v.fields().forEachRemaining(o -> {
+            if (!o.getValue().isTextual()) throw new ManifestRefusal(at + ".on." + o.getKey() + " must be a string");
+          });
+        } else if (!v.isTextual()) throw new ManifestRefusal(at + "." + key + " must be a string");
+      }
+      collect(span, SPAN_KEYS, at + ".", unknown);
+    });
+    if (!unknown.isEmpty())
+      throw new ManifestRefusal(unknown.get(0) + " is not a key of a span (" + sorted(SPAN_KEYS) + ")");
+  }
+
+  /**
+   * {@code durations}' shape, then its keys, asked of the tree before the reader, as {@link #requireFormulaShapes}: every
+   * duration's shape first — {@code from}, {@code to} and {@code open} each a string when given, never coerced — then
+   * the first key a duration does not have. {@code open: empty} is an Entity's duration exactly, so a metric's closed
+   * duration pastes as is (#2399); any other {@code open} is a metric's: counting an open line to the sources' coverage
+   * needs a materialised result, which an Entity's row does not have.
+   */
+  private static void requireDurationShapes(JsonNode root) {
+    JsonNode durations = root.path("durations");
+    if (durations.isMissingNode() || durations.isNull()) return;
+    if (!durations.isObject()) throw new ManifestRefusal("durations must map each name to { from, to }");
+    List<String> unknown = new ArrayList<>();
+    durations.fields().forEachRemaining(e -> {
+      String at = "durations." + e.getKey();
+      JsonNode d = e.getValue();
+      if (d.isNull()) return;
+      if (!d.isObject()) throw new ManifestRefusal(at + " must be { from, to }");
+      for (String key : List.of("from", "to", "open")) {
+        JsonNode v = d.path(key);
+        if (!v.isMissingNode() && !v.isNull() && !v.isTextual()) throw new ManifestRefusal(at + "." + key + " must be a string");
+      }
+      if (d.has("open") && !"empty".equals(d.path("open").textValue()))
+        throw new ManifestRefusal(at + ".open must be empty: an Entity's duration is empty while its to is empty; "
+            + "open: coverage is a metric's, which counts an open line to the sources' coverage");
+      collect(d, DURATION_KEYS, at + ".", unknown);
+    });
+    if (!unknown.isEmpty())
+      throw new ManifestRefusal(unknown.get(0) + " is not a key of a duration (" + sorted(DURATION_KEYS) + ")");
   }
 
   /** What only a metric join says, read from the text as the manifest is: every scalar as written. */
@@ -428,6 +635,73 @@ public class EntityManifestParser {
     }
   }
 
+
+  /**
+   * #2410: {@code latest_by} keeps, per match key, the source's row with the greatest value of one of the physical
+   * columns it maps — an event time — so a later, older observation never replaces a newer one. It reads a table a
+   * connector writes (whose rows carry an id to break a tie), never another Entity's view, and a match entity: a
+   * resolution resolves each row.
+   */
+  private static void requireLatestBy(EntityManifest m, boolean hasResolution) {
+    for (EntityManifest.Source s : m.sources()) {
+      String by = s.latestBy();
+      if (by == null) continue;
+      if (Text.blank(by)) throw new IllegalArgumentException("source '" + s.table() + "' has a blank latest_by");
+      if (!by.equals(by.strip()))
+        throw new IllegalArgumentException("source '" + s.table() + "' has the latest_by '" + by
+            + "' with leading or trailing spaces");
+      if (hasResolution)
+        throw new IllegalArgumentException("source '" + s.table() + "' keeps its latest row by '" + by
+            + "': latest_by reads a match entity, not a resolution");
+      if (EntityViewCompiler.entityNameFromView(s.fqn()) != null)
+        throw new IllegalArgumentException("source '" + s.table()
+            + "' is another Entity's view: latest_by keeps the latest row of a table a connector writes");
+      if (!s.map().containsKey(by))
+        throw new IllegalArgumentException("source '" + s.table() + "' keeps its latest row by '" + by
+            + "', a column it does not map (" + String.join(", ", s.map().keySet()) + ")");
+    }
+  }
+
+  /**
+   * #2436: {@code previous} keeps, beside a source's latest row by {@code latest_by}, the one taken that duration before
+   * it or earlier ({@link ClockOperand#AGES}); a duration read from a column reads one the row holds before it is
+   * computed — fused, joined or a metric's value, never a formula nor another previous reading. Each column it maps but
+   * the match is shown again as {@code <column>_before}: a name no other column of the Entity takes, in 63 bytes.
+   */
+  private static void requirePrevious(EntityManifest m) {
+    Set<String> taken = lowerSet(m.fusedColumns());
+    taken.addAll(lowerSet(m.joinedColumns()));
+    taken.addAll(lowerSet(m.metricColumns()));
+    Set<String> held = new HashSet<>(m.fusedColumns());
+    held.addAll(m.joinedColumns());
+    held.addAll(m.metricColumns());
+    for (EntityManifest.Source s : m.sources()) {
+      if (s.previous() == null) continue;
+      String at = "source '" + s.table() + "' keeps ";
+      if (s.latestBy() == null)
+        throw new IllegalArgumentException(at + "a previous reading without latest_by: the reading before is counted "
+            + "back from the latest by event time");
+      ClockOperand window = ClockOperand.ago(s.previous());
+      if (window == null)
+        throw new IllegalArgumentException(at + "the reading '" + s.previous() + "' before its latest: write "
+            + ClockOperand.AGES);
+      if (window.amount() != null && window.amount().longValue() > EntityPreviousSql.MAX_UNITS.get(window.unit()))
+        throw new IllegalArgumentException(at + "the reading '" + s.previous() + "' before its latest: a window of at "
+            + "most a century");
+      if (window.column() != null && !held.contains(window.column()))
+        throw new IllegalArgumentException(at + "the reading a duration read from '" + window.column()
+            + "' before its latest, " + (m.viewColumns().contains(window.column())
+                ? "a column computed from the row: name one the row holds" : "not a column of the Entity"));
+      s.previousColumns(m.match()).forEach((column, before) -> {
+        if (before.getBytes(StandardCharsets.UTF_8).length > 63)
+          throw new IllegalArgumentException(at + "its previous " + column + " as '" + before
+              + "', longer than the 63 bytes a column name may hold");
+        if (!taken.add(before.toLowerCase(Locale.ROOT)))
+          throw new IllegalArgumentException(at + "its previous " + column + " as '" + before
+              + "', which collides (case-insensitively) with another column of the entity");
+      });
+    }
+  }
 
   /**
    * #1881: the zone is a region the database reads as the JDK does. An offset ({@code +02:00}, {@code UTC+2}) is
@@ -611,6 +885,54 @@ public class EntityManifestParser {
               + "' has an allowed value with leading/trailing whitespace (would never exact-match): '" + v + "'");
       }
     }
+  }
+
+  /**
+   * #2411: a column's {@code observed_at} names another column of the Entity; its {@code unit} is a text with no brace,
+   * or one column of the Entity in braces, read from the row. Neither is blank or padded. #2419: {@code valid_for} is a
+   * duration ({@link ClockOperand#AGES}), its column one of the Entity's, counted from an {@code observed_at}.
+   */
+  private static void requireReadingsNameTheirColumns(EntityManifest m, Set<String> columns) {
+    m.columns().forEach((col, meta) -> {
+      if (meta == null) return;
+      if (meta.validFor() != null) {
+        ClockOperand age = ClockOperand.ago(meta.validFor());
+        if (age == null)
+          throw new IllegalArgumentException("column '" + col + "' is valid for '" + meta.validFor() + "': write "
+              + ClockOperand.AGES);
+        if (age.column() != null && !columns.contains(age.column()))
+          throw new IllegalArgumentException("column '" + col + "' is valid for a duration read from '" + age.column()
+              + "', not a column of the Entity");
+        if (meta.observedAt() == null)
+          throw new IllegalArgumentException("column '" + col
+              + "' declares valid_for without observed_at: its age is counted from when it was measured");
+      }
+      String at = meta.observedAt();
+      if (at != null) {
+        if (Text.blank(at)) throw new IllegalArgumentException("column '" + col + "' has a blank observed_at");
+        if (at.equals(col))
+          throw new IllegalArgumentException("column '" + col
+              + "' is observed at itself: observed_at names the column holding when it was measured");
+        if (!columns.contains(at))
+          throw new IllegalArgumentException("column '" + col + "' is observed at '" + at
+              + "', not a column of the Entity");
+      }
+      String unit = meta.unit();
+      if (unit == null) return;
+      if (Text.blank(unit)) throw new IllegalArgumentException("column '" + col + "' has a blank unit");
+      if (!unit.equals(unit.strip()))
+        throw new IllegalArgumentException("column '" + col + "' has the unit '" + unit
+            + "' with leading or trailing spaces");
+      String read = meta.unitColumn();
+      if (read != null) {
+        if (!columns.contains(read))
+          throw new IllegalArgumentException("column '" + col + "' reads its unit from '" + read
+              + "', not a column of the Entity");
+      } else if (unit.indexOf('{') >= 0 || unit.indexOf('}') >= 0) {
+        throw new IllegalArgumentException("column '" + col + "' has the unit '" + unit
+            + "': a text such as mg/L, or one column in braces such as {unit}");
+      }
+    });
   }
 
   /**

@@ -3,6 +3,10 @@ package io.lumnik.hub.metric;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
+import io.lumnik.hub.metric.AcrossMeasure.Axis;
+import io.lumnik.hub.metric.AcrossMeasure.Cut;
+import io.lumnik.hub.metric.AcrossMeasure.Rank;
+import io.lumnik.hub.metric.AcrossMeasure.Share;
 import io.lumnik.hub.metric.Measure.Aggregate;
 import io.lumnik.hub.metric.Measure.CountColumn;
 import io.lumnik.hub.metric.Measure.CountDistinct;
@@ -172,6 +176,8 @@ public final class MetricValidator {
     /**
      * {@code spec.across} (#2161): {@code within} against the metric's keys, each entry's measure, then every column
      * the entries add claimed in the same {@code seen} map as the keys and measures, and held to PostgreSQL's length.
+     * An entry that is a share of the measure's total reads a measure that adds up (#2392); a quantile over one that
+     * does not keeps its classes and counts, and adds no class share.
      */
     private static List<AcrossColumn> checkAcross(MetricManifest m, Map<String, MeasureKind> kinds,
                                                   Map<String, String> units, Map<String, String> seen) {
@@ -187,7 +193,13 @@ public final class MetricValidator {
                     + "' is not a measure of this metric");
             if (kinds.get(of) != MeasureKind.NUMBER)
                 throw new IllegalArgumentException(path + ": '" + of + "' is a date; an across entry needs a number");
-            for (AcrossColumn c : AcrossColumns.of(entry, measure, units.get(of))) {
+            Measure read = m.measures().get(of);
+            boolean addsUp = additive(read);
+            String ofATotal = shareOfATotal(measure);
+            if (ofATotal != null && !addsUp)
+                throw new IllegalArgumentException(path + ": " + ofATotal + " needs a measure that adds up (a sum or a "
+                    + "count); '" + of + "' is " + what(read));
+            for (AcrossColumn c : AcrossColumns.of(entry, measure, units.get(of), addsUp)) {
                 claimEntryColumn(seen, c.column(), entry, path);
                 columns.add(c);
             }
@@ -385,7 +397,10 @@ public final class MetricValidator {
         }
     }
 
-    /** A value that adds up period by period: a count or a sum, filtered or not (#2299). */
+    /**
+     * A value that adds up, period by period or group by group: a count or a sum, filtered or not (#2299, #2392). A
+     * formula may be a ratio, so the hub never claims one adds up.
+     */
     private static boolean additive(Measure measure) {
         return switch (measure) {
             case CountRows c -> true;
@@ -394,6 +409,37 @@ public final class MetricValidator {
             case CountDistinct c -> false;
             case Formula f -> false;
             case Filtered f -> additive(f.measure());
+        };
+    }
+
+    /** What a measure is, in a refusal's words: its aggregate (#2392). */
+    private static String what(Measure measure) {
+        return switch (measure) {
+            case CountRows c -> "a count";
+            case CountColumn c -> "a count";
+            case CountDistinct c -> "a distinct count";
+            case Aggregate a -> switch (a.fn()) {
+                case "sum" -> "a sum";
+                case "avg" -> "an average";
+                case "min" -> "a minimum";
+                default -> "a maximum";
+            };
+            case Formula f -> "a formula";
+            case Filtered f -> what(f.measure());
+        };
+    }
+
+    /**
+     * The key of an across entry whose figure is a share of its measure's total (#2392), as the integrator wrote it:
+     * {@code share}, and {@code pareto} or the preset that expands to it, whose class is read from that share; null for
+     * a rank or a quantile, which only order the values.
+     */
+    private static String shareOfATotal(AcrossMeasure entry) {
+        return switch (entry) {
+            case Share s -> "share";
+            case Cut c when c.axis() != Axis.WEIGHT -> null;
+            case Cut c -> c.preset() != null ? "preset: " + c.preset() : c.axis().key();
+            case Rank r -> null;
         };
     }
 

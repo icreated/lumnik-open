@@ -82,6 +82,18 @@ public class ConnectorRun extends TenantedEntity {
   private long filesNotArchived = 0;
 
   /**
+   * #2442: what this run left its stream's content as — {@link #CONTENT_GUESSED} or {@link #CONTENT_DECLARED} (V146) —
+   * or null, saying nothing. The stream's newest run that says something is what Lux reads.
+   */
+  @Column(name = "content_encoding")
+  private String contentEncoding;
+
+  /** It wrote rows of a file whose encoding it only guessed (#1885). */
+  public static final String CONTENT_GUESSED = "guessed";
+  /** A full refresh, it read its file whole from the first row under a declared encoding, and published it. */
+  public static final String CONTENT_DECLARED = "declared";
+
+  /**
    * What a run that read its source to the end attests of it (#2248, V116), Completed or Partial (#2351): the instant up
    * to which it observed it, never after its start. Null on any other ending (a Partial run stopped short included), and
    * when the run saw nothing new (a file found as last read, no file).
@@ -105,11 +117,19 @@ public class ConnectorRun extends TenantedEntity {
   private Long outboxHighWaterXact;
 
   /**
-   * The fingerprint of the tenant's processes when the run started (#1351): the run reads as evaluated
-   * only while it is still theirs. Null for a run that started before V76.
+   * The fingerprint of the processes on {@link #processReaders} when the run started (#1351, #2391): the run reads as
+   * evaluated only while it is still theirs. Null for a run that started before V76.
    */
   @Column(name = "process_set")
   private String processSet;
+
+  /**
+   * The tables whose processes read the run's table, taken when it started (V139, #2391): the table, and the view of
+   * each Entity fusing it. Null when its table is not known, or for a run from before: every row process of the tenant.
+   */
+  @JdbcTypeCode(SqlTypes.ARRAY)
+  @Column(name = "process_readers", columnDefinition = "text[]")
+  private List<String> processReaders;
 
   @Column(name = "cell_errors", nullable = false)
   private long cellErrors = 0;

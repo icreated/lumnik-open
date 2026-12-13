@@ -213,7 +213,7 @@ class ExportDecisionsRunSftpIT {
 
     ExportRunView view(UUID runId) {
         return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.find(TENANT, EXPORT, runId))).orElseThrow();
+            .call(() -> ledger.find(StoredExports.row(adminDs, TENANT, EXPORT), runId))).orElseThrow();
     }
 
     /** The run {@code runId}, once it has left {@code Queued} and {@code Running}. */
@@ -385,12 +385,14 @@ class ExportDecisionsRunSftpIT {
     }
 
     /** A Failed run of {@link #EXPORT}, as an older definition left it: {@code source} is its source's columns. */
+    /** A failed run of the Export as stored (#2394: the runs door reads only the stored Export's). */
     UUID failedRun(String sourceColumn, String sourceValue) {
         return Jdbc.queryOne(adminDs, "failed run", "INSERT INTO connector.export_run (tenant_id, export_id, "
             + "export_name, scope, destination_kind, manifest_sha256, trigger, " + sourceColumn + ", artifact_time, "
-            + "attempt, status, started_at, ended_at, failure_code, failure_reason) VALUES (?, gen_random_uuid(), ?, "
+            + "attempt, status, started_at, ended_at, failure_code, failure_reason) SELECT tenant_id, id, name, "
             + "'purchasing', 'sftp', 'x', 'manual', " + sourceValue + ", now(), 1, 'Failed', now(), now(), "
-            + "'publication', 'down') RETURNING id", ps -> {
+            + "'publication', 'down' FROM connector.export_manifest WHERE tenant_id = ? AND name = ? "
+            + "RETURNING id", ps -> {
                 ps.setLong(1, TENANT);
                 ps.setString(2, EXPORT);
             }, rs -> rs.getObject(1, UUID.class)).orElseThrow();

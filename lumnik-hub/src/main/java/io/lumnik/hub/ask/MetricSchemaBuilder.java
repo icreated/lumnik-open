@@ -230,7 +230,8 @@ public class MetricSchemaBuilder {
             List<String> allowed = List.of();
             if (distribution != null && c == label) {
                 allowed = across.labels();
-                String reading = reading(distribution.readColumns());
+                String reading = reading(distribution.readColumns(),
+                    across.carriesClassShare() ? null : across.measure());
                 words = words == null ? reading : (words.endsWith(".") ? words : words + ".") + " " + reading;
             }
             columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(),
@@ -240,11 +241,16 @@ public class MetricSchemaBuilder {
 
     /**
      * How to read a class distribution: the class sizes and shares repeat on every row. Showing the class beside a class
-     * filter's rows is the SQL prompt's class-filter line: said here, it never moved the 7B (#2161).
+     * filter's rows is the SQL prompt's class-filter line: said here, it never moved the 7B (#2161). A cut over a
+     * measure that does not add up ({@code unshared}, null otherwise) has no value share, and its reading says so: told
+     * nothing, the 7B gave the count share as the value's (#2392).
      */
-    private static String reading(List<String> cols) {
-        return "The class sizes and value shares are columns of every row: read them with SELECT DISTINCT "
-            + SqlIdentifiers.quoteIdents(cols)
-            + ", never with count(*).";
+    private static String reading(List<String> cols, String unshared) {
+        String read = SqlIdentifiers.quoteIdents(cols) + ", never with count(*).";
+        if (unshared == null)
+            return "The class sizes and value shares are columns of every row: read them with SELECT DISTINCT " + read;
+        return "The class sizes are columns of every row: read them with SELECT DISTINCT " + read
+            + " No column holds a class's share of the value: " + unshared
+            + " does not add up, so a class carries no share of it.";
     }
 }

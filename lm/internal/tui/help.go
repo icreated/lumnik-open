@@ -24,6 +24,8 @@ var mutatingKeyEntries = []struct{ page, key string }{
 	{"sources", "t"},
 	{"dlq", "^R"},
 	{"dlq", "^D"},
+	{"dlq", "R"},
+	{"dlq", "Del"},
 	{"outputs", "^R"},
 	{"integrations", "n"},
 	{"integrations", "T"},
@@ -163,6 +165,7 @@ const helpBody = `[yellow]Global keys[white]
                      d      the kind's example and, for a connector, its type's config schema
   :endpoints      a connector's endpoints (REST: one per spec entry · JDBC: one per table), live
                      Enter  jump to the endpoint's runs
+                     D      the endpoint's dead letters in :dlq
                      T      test the endpoint: the request a run would send, nothing written
                      P      probe a path of the API and draft its endpoint fragment
                      ^P     enable / disable (toggle)
@@ -172,8 +175,10 @@ const helpBody = `[yellow]Global keys[white]
                      c   request cancellation (only while Running)
                      D   the run's dead letters in :dlq (Esc there clears the filter)
   :dlq            dead-letter queue (live: every 5 s and when a run ends)
-                     ^R  mark replayed, naming the run that carried it (Enter: the connector's latest)
+                     ^R  mark replayed, naming the run that carried it (Enter: the endpoint's latest Completed run)
                      ^D  discard
+                     R   on a run's, connector's or endpoint's letters: mark all the pending ones replayed (asks first)
+                     Del on a run's, connector's or endpoint's letters: discard all the pending ones (asks first)
   :secrets        the credentials connectors refer to by name (values are never shown)
                      n   store a new one (the value is typed masked)
                      e   rotate the selected one's value

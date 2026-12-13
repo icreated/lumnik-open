@@ -31,6 +31,7 @@ class ExportObligationRlsIT {
     private static final long TENANT_A = 7701L;
     private static final long TENANT_B = 7702L;
     private static final String EXPORT = "export-obligation-rls-it";
+    private static final UUID EXPORT_ID = UUID.randomUUID();
 
     @Inject AgroalDataSource appDs;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -46,8 +47,9 @@ class ExportObligationRlsIT {
 
     private void obligation(long tenant) {
         Jdbc.update(adminDs, "seed obligation", "INSERT INTO connector.export_obligation (tenant_id, export_name, "
-            + "event_id, event_xact, doc_key, entry_seq, observed_at, workflow, entry, entity_name, scope, status) "
-            + "VALUES (?, ?, 42, 9, 'L-42', 1, now(), 'loading', 'ready-to-ship', 'Parcel', 'logistics', 'Pending')",
+            + "event_id, event_xact, doc_key, entry_seq, observed_at, workflow, entry, entity_name, scope, status, export_id) "
+            + "VALUES (?, ?, 42, 9, 'L-42', 1, now(), 'loading', 'ready-to-ship', 'Parcel', 'logistics', 'Pending', "
+            + "gen_random_uuid())",
             ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, EXPORT);
@@ -61,7 +63,7 @@ class ExportObligationRlsIT {
             + "row_count, byte_count, sha256, location, event_id, doc_key, entry_seq) VALUES (?, ?, ?, 'logistics', "
             + "'Parcel', 'sftp', 'sha', 'entry', now(), ?, now(), now(), 1, 1, 'h', '/in/x.csv', ?, ?, ?)", ps -> {
                 ps.setLong(1, TENANT_A);
-                ps.setObject(2, UUID.randomUUID());
+                ps.setObject(2, EXPORT_ID);   // one Export's: an event is delivered once per Export (#2394)
                 ps.setString(3, EXPORT);
                 ps.setString(4, status);
                 ps.setObject(5, event);

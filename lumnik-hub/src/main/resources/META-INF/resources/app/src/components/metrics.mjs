@@ -2,7 +2,7 @@ import { html, Fragment, useState, useEffect, useRef } from '../html.mjs';
 import { Refusal } from './refusal.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { WIDE_QUERY } from '../layout.mjs';
-import { dataAsOfLabel } from '../format.mjs';
+import { dataAsOfLine } from '../format.mjs';
 import {
   scopeMetrics, classQuery, bar, classSentence, capSentence, partitionLabel, groupLine, unclassifiedText, MAX_CHIPS,
   windowSentence,
@@ -85,7 +85,7 @@ export function Metrics({ api, scope }) {
     if (parts.length === 0) return html`<div class="center">Aucune distribution.</div>`;
     const p = parts[Math.min(partition, parts.length - 1)];
     const c = p.cuts[Math.min(cut, p.cuts.length - 1)];
-    const asOf = dataAsOfLabel(data.dataAsOf);
+    const asOf = dataAsOfLine(data);
     const toggle = (k, isOpen) => (isOpen ? closeClass() : openClass(c.entry, k.label, p.selector, k.count));
     // the groups the cut leaves out open like a class (#2249): each shows the proof of why it has none
     function unclassifiedCard() {

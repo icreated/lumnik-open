@@ -200,7 +200,8 @@ public class MetricManifestParser {
             case "rank" -> new Rank(of);
             case "pareto", "quantile" -> {
                 List<BigDecimal> bounds = parseBounds(explicit.path("bounds"), path + ".bounds");
-                yield new Cut(of, axis, bounds, parseLabels(explicit.path("labels"), bounds.size(), path + ".labels"));
+                yield new Cut(of, axis, bounds, parseLabels(explicit.path("labels"), bounds.size(), path + ".labels"),
+                    preset ? entry.path("preset").asText() : null);
             }
             default -> throw new IllegalStateException(kind);
         };
@@ -357,8 +358,16 @@ public class MetricManifestParser {
 
     /** A duration's name: the measure-name rule, at the {@code spec.durations} path. */
     static String durationsName(String name) {
+        return durationName(name, SPEC_DURATIONS);
+    }
+
+    /**
+     * A duration's name at {@code path}: the measure-name rule, a metric's and an Entity's (#2399) alike, so a metric's
+     * closed duration ({@code open: empty}) pastes into an Entity's {@code durations} as is.
+     */
+    public static String durationName(String name, String path) {
         if (name == null || !MEASURE_NAME.matcher(name).matches())
-            throw new IllegalArgumentException(SPEC_DURATIONS + ": '" + Text.clip(String.valueOf(name), 40)
+            throw new IllegalArgumentException(path + ": '" + Text.clip(String.valueOf(name), 40)
                 + "' is not a duration name (lower-case letters, digits and _, start with a letter, "
                 + "at most 63 characters)");
         return name;
@@ -637,8 +646,11 @@ public class MetricManifestParser {
         return v.asText();
     }
 
-    /** An identifier present, not blank and not padded: the rule of the YAML and of a caller building the record. */
-    static String identifier(String s, String path) {
+    /**
+     * An identifier present, not blank and not padded: the rule of the YAML and of a caller building the record — a
+     * Vital's too (#2336).
+     */
+    public static String identifier(String s, String path) {
         if (s == null) throw new IllegalArgumentException(path + " is required");
         if (Text.blank(s)) throw new IllegalArgumentException(path + " must not be blank");
         if (!s.equals(s.strip()))
@@ -669,8 +681,11 @@ public class MetricManifestParser {
         return column(textValue(v, path), path);
     }
 
-    /** {@link #identifier}, and a plain column name: the rule of the YAML and of a caller building the record. */
-    static String column(String s, String path) {
+    /**
+     * {@link #identifier}, and a plain column name: the rule of the YAML and of a caller building the record — an Entity's
+     * duration's too (#2399).
+     */
+    public static String column(String s, String path) {
         identifier(s, path);
         if (!SqlIdentifiers.isPlainIdentifier(s))
             throw new IllegalArgumentException(path + " is not a column name (letters, digits and _)");

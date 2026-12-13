@@ -9,6 +9,7 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -123,16 +124,55 @@ public class EntityProcessTargets {
     /** The Entity behind {@code view} when it fuses {@code sourceTable}; null otherwise. */
     private EntityManifest fusing(long tenantId, String view, String sourceTable) {
         EntityManifest m = entityOf(tenantId, view);
-        boolean fuses = m != null && m.sources() != null && m.sources().stream().anyMatch(s -> sourceTable.equals(s.fqn()));
-        return fuses ? m : null;
+        return m != null && fuses(m, sourceTable) ? m : null;
     }
 
-    /** The Entity behind {@code view} when one of its {@code joins:} reads {@code lookupTable}; null otherwise. */
+    /**
+     * The Entity behind {@code view} when one of its {@code joins:} reads {@code lookupTable} — or reads the view of another
+     * Entity that fuses it, by that Entity's match key (#2438); null otherwise.
+     */
     private EntityManifest joined(long tenantId, String view, String lookupTable) {
         EntityManifest m = entityOf(tenantId, view);
-        boolean joins = m != null && m.joins() != null
-            && m.joins().stream().anyMatch(j -> lookupTable.equals(EntityViewCompiler.SCHEMA + "." + j.table()));
-        return joins ? m : null;
+        return m != null && (joins(m, lookupTable) || joinsThrough(tenantId, m, lookupTable)) ? m : null;
+    }
+
+    /** The other Entity behind a joined view ({@code connector.v_…}) as this tenant reads it, or null (#2438). */
+    EntityManifest joinedEntity(long tenantId, String joinedView) {
+        return entityOf(tenantId, joinedView);
+    }
+
+    private boolean joinsThrough(long tenantId, EntityManifest m, String sourceTable) {
+        if (m.joins() == null) return false;
+        for (EntityManifest.Join j : m.joins()) {
+            String view = EntityViewCompiler.SCHEMA + "." + j.table();
+            if (EntityViewCompiler.entityNameFromView(view) == null) continue;
+            EntityManifest other = entityOf(tenantId, view);
+            if (other != null && fuses(other, sourceTable) && LookupReach.notThrough(other, j).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    static boolean fuses(EntityManifest m, String sourceTable) {
+        return m.sources() != null && m.sources().stream().anyMatch(s -> sourceTable.equals(s.fqn()));
+    }
+
+    private static boolean joins(EntityManifest m, String lookupTable) {
+        return m.watchedJoins().stream().anyMatch(j -> lookupTable.equals(EntityViewCompiler.SCHEMA + "." + j.table()));
+    }
+
+    /**
+     * The tables whose processes evaluate a change in {@code table} as the consumer reads it (#2391): the table itself,
+     * and the view of each Entity of the tenant that fuses it — {@link #observing}'s rule. An Entity that only joins it
+     * is not one: its processes are evaluated later, by the lookup fan-out, not when the consumer's cursor passes the
+     * change. What a run's evaluation is about, taken once, when it starts.
+     */
+    public List<String> readersOf(long tenantId, String table) {
+        List<String> out = new ArrayList<>();
+        out.add(table);
+        for (EntityManifest m : entities.all(tenantId)) {
+            if (servable(m) && fuses(m, table)) out.add(EntityViewCompiler.VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT));
+        }
+        return out;
     }
 
     /** What a Process can be declared on: a {@code match:} Entity, with or without lookups. The apply door asks it too. */

@@ -61,6 +61,9 @@ type InboxDetail struct {
 	// reading, or a descent's band. Nil when the hub does not send it (older than #2327): the door is asked, and the hub's
 	// own refusal stands.
 	Explainable *bool `json:"explainable,omitempty"`
+	// DataAsOfHeldBy is the source holding the date of the metric result the decision cites (#2400), read by the hub
+	// when the decision is read, for a caller who may read that source; nil otherwise.
+	DataAsOfHeldBy *HeldBy `json:"dataAsOfHeldBy,omitempty"`
 }
 
 // DecisionReading is the hub's neutral reading of a decision's condition; EndsWhen "any": the group leaves as soon as

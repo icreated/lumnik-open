@@ -148,6 +148,7 @@ nav:
     - Metrics — a measure over time: apps/metrics-over-time.md
     - Metrics — a period that follows the calendar: apps/metrics-periods.md
     - Metrics — a delay in days: apps/metrics-durations.md
+    - Vitals and Lux — trust a figure: apps/lux.md
     - Processes — react: apps/processes.md
     - Periods — close: apps/periods.md
     - Workflows — declare: apps/workflows.md

@@ -59,12 +59,20 @@ public final class ConnectorScope {
 
   /** 403 thrown unless the caller holds every one of these tags — creating or retagging into them. */
   public static void refuseUnlessHolds(List<String> tags) {
-    if (!ScopeGrants.allowsAll(tags)) throw new WebApplicationException(ApiErrors.scopeNotGranted());
+    if (!holds(tags)) throw new WebApplicationException(ApiErrors.scopeNotGranted());
   }
 
   /** Does the caller hold every tag of this connector? The rule, for a list filtering itself. */
   public static boolean holds(Connector c) {
-    return ScopeGrants.allowsAll(c.getTags());
+    return holds(c.getTags());
+  }
+
+  /**
+   * The rule, on a connector's tags as a read found them: what a door that names a connector without loading it asks
+   * (#2400, the source holding a « data as of »).
+   */
+  public static boolean holds(List<String> tags) {
+    return ScopeGrants.allowsAll(tags);
   }
 
   /**

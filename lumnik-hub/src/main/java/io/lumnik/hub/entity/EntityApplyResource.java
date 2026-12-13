@@ -12,6 +12,7 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
+import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.search.SearchIndexRevalidator;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -135,11 +136,12 @@ public class EntityApplyResource {
       LOG.infof("entity %s not applied: %s", m.name(), e.getMessage());   // the door answers the uniform 403 only
       throw new WebApplicationException(ApiErrors.scopeNotGranted());
     } catch (MissingSourceTableException | SourceEntityNotAppliedException | ProcessRollUnfitException
-             | WorkflowWatchUnfitException e) {
+             | ProcessColumnGoneException | WorkflowWatchUnfitException e) {
       // Predictable state (a fresh install, a Process to apply again first) — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
     } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException
-             | SourceNotIngestedException | SourceEntityScopesException | RunProvenanceMappedException
+             | LatestByUnorderedException | PreviousReadingRefusedException | SourceNotIngestedException | SourceEntityScopesException
+             | RunProvenanceMappedException
              | MetricJoinRefusedException | FormulaRefusedException e) {
       throw new WebApplicationException(ApiErrors.badRequest(e.getMessage()));
     }
@@ -151,6 +153,10 @@ public class EntityApplyResource {
       audit.record(w.tenant(), TenantContextFilter.currentUser(), "WorkflowManifest", w.workflow(), "UPDATE",
           Map.of("scope", w.scope(), "enabled", false, "reason", w.reason()));
     }
+    // #2412: a Process it disabled, as the Process's own disable records it, with why
+    for (RowRollFit.Elsewhere p : report.processesDisabled())
+      audit.record(p.tenant(), TenantContextFilter.currentUser(), "Process", p.process(), "UPDATE",
+          Map.of("scope", p.scope(), "enabled", false, "reason", p.reason()));
     audit.record("Entity", m.name(), "APPLY", Map.of(
         "scopes", m.scopes(), "manifest_sha256", AuditRecorder.sha256(body)));
     // #669: a column this re-apply dropped turns every tenant's SearchIndex that used it invalid.

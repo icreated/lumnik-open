@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
@@ -38,12 +39,13 @@ public class ExportScheduler {
     private static final Logger LOG = Logger.getLogger(ExportScheduler.class);
 
     private static final String SELECT_SCHEDULED =
-        "SELECT tenant_id, name, schedule, created_at FROM connector.export_manifest " +
+        "SELECT tenant_id, name, schedule, created_at, id FROM connector.export_manifest " +
         "WHERE schedule IS NOT NULL";
 
+    // #2394: this Export's runs, never its name's: one applied again after a removal owes again a slot the removed one ran
     private static final String OCCURRENCE_EXISTS =
         "SELECT 1 FROM connector.export_run " +
-        "WHERE tenant_id = ? AND export_name = ? AND occurrence = ? LIMIT 1";
+        "WHERE tenant_id = ? AND export_id = ? AND occurrence = ? LIMIT 1";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ExportRunner runner;
@@ -85,7 +87,7 @@ public class ExportScheduler {
         return runPermits;
     }
 
-    record ScheduledExport(long tenantId, String name, String schedule, Instant createdAt) {}
+    record ScheduledExport(long tenantId, String name, String schedule, Instant createdAt, UUID id) {}
 
     private record DueSlot(ScheduledExport export, Instant occurrence) {}
 
@@ -160,13 +162,13 @@ public class ExportScheduler {
     List<ScheduledExport> scheduled() {
         return Jdbc.query(adminDs, "ExportScheduler scheduled exports", SELECT_SCHEDULED, ps -> {},
             rs -> new ScheduledExport(rs.getLong(1), rs.getString(2), rs.getString(3),
-                Jdbc.instant(rs, 4)));
+                Jdbc.instant(rs, 4), rs.getObject(5, UUID.class)));
     }
 
     boolean occurrenceExists(ScheduledExport e, Instant occurrence) {
         return Jdbc.exists(adminDs, "ExportScheduler occurrence claimed", OCCURRENCE_EXISTS, ps -> {
             ps.setLong(1, e.tenantId());
-            ps.setString(2, e.name());
+            ps.setObject(2, e.id());
             ps.setObject(3, occurrence.atOffset(ZoneOffset.UTC));
         });
     }

@@ -4,11 +4,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
+import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.ask.LeakGuard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.ask.ScopeFreshness;
+import io.lumnik.hub.ask.ScopeFreshness.Shown;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -20,10 +22,10 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * Renders a kind:View: parse the manifest, resolve it against the scope's SchemaCard (honesty —
@@ -48,10 +50,13 @@ public class ViewRenderResource {
      * {@code truncated} stays the honest "more rows exist than shown" (the 1 000-row cut, or the
      * end of a page); {@code hasMore} says the same for the paged contract, and {@code nextCursor}
      * (null on the last page and on an unpaged read) is the opaque token that continues it.
+     * {@code dataAsOfHeldBy} (#2400) names the source holding {@code dataAsOf} for a caller who may read it
+     * ({@link HeldByNames}); absent otherwise.
      */
     public record RenderResponse(String title, List<ResolvedView.Column> columns,
-                                 List<Map<String,Object>> rows, boolean truncated,
-                                 String dataAsOf, boolean hasMore, String nextCursor,
+                                 List<Map<String,Object>> rows, boolean truncated, String dataAsOf,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) DataAsOfHeldBy dataAsOfHeldBy,
+                                 boolean hasMore, String nextCursor,
                                  @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ViewLink> links,
                                  @JsonInclude(JsonInclude.Include.NON_NULL) MapPlacement.Summary map) {}
 
@@ -84,27 +89,28 @@ public class ViewRenderResource {
             return ViewFilter.resolveAll(filters, rv, table);
         });
 
-        // #2146, #2343: dated by what the writers of the view's table attest.
-        String dataAsOf = freshness.asOf(tenant, List.of(LeakGuard.withSchema(rv.table())))
-            .map(Instant::toString).orElse(null);
+        // #2146, #2343: dated by what the writers of the view's table attest; #2400: with the source holding it.
+        // one read, as before: the probe that dates the page reads what judges the source holding it
+        Shown dated = freshness.shown(tenant, List.of(LeakGuard.withSchema(rv.table())), new TreeMap<>()).orElse(null);
         boolean paged = pageSize != null || Text.present(cursor);
         if (!paged) {
             ViewDataReader.ReadResult read = ApiErrors.orBadRequest(() -> reader.read(tenant, rv, viewFilters));
-            return respond(manifest, rv, read.rows(), read.spots(), read.truncated(), dataAsOf, null);
+            return respond(manifest, rv, read.rows(), read.spots(), read.truncated(), dated, null);
         }
 
         SealedPage sealed = ApiErrors.orBadRequest(() -> readPage(tenant, manifest, rv, viewFilters, pageSize, cursor));
         ViewDataReader.PageResult page = sealed.page();
-        return respond(manifest, rv, page.rows(), page.spots(), page.hasMore(), dataAsOf, sealed.next());
+        return respond(manifest, rv, page.rows(), page.spots(), page.hasMore(), dated, sealed.next());
     }
 
     /** The rows as served — wired, each with its place when the view draws a map — and the answer around them. */
     private static Response respond(ViewManifest manifest, ResolvedView rv, List<Map<String, Object>> rows,
-                                    List<MapPlacement.Spot> spots, boolean more, String dataAsOf, String next) {
+                                    List<MapPlacement.Spot> spots, boolean more, Shown asOf, String next) {
         wired(rv, rows);
         MapPlacement.Summary map = MapPlacement.attach(manifest.mapPoint(), rv, rows, spots);
-        return Response.ok(new RenderResponse(rv.title(), rv.columns(), rows, more, dataAsOf, more, next,
-            manifest.links(), map)).build();
+        return Response.ok(new RenderResponse(rv.title(), rv.columns(), rows, more,
+            asOf == null ? null : asOf.at().toString(), asOf == null ? null : asOf.heldBy(), more,
+            next, manifest.links(), map)).build();
     }
 
     /** The rows as JSON writes them ({@link ResolvedView#wire}). The reader keeps the JDBC types; text is the wire's business. */

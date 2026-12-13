@@ -15,7 +15,7 @@ class AskResultTest {
     @Test
     void metricsNeverNull() {
         assertThat(new AskResult("a", "", List.of(), 0).metrics()).isNotNull().isEmpty();
-        assertThat(new AskResult("a", "", List.of(), 0, null, null, null, false, false, null, null).metrics()).isEmpty();
+        assertThat(new AskResult("a", "", List.of(), 0, null, null, null, false, false, null, null, null).metrics()).isEmpty();
         assertThat(new AskResult("a", "", List.of(), 0).withMetrics(null).metrics()).isEmpty();
         assertThat(new MetricCitation("m", "M", 1, false, null).measures()).isNotNull().isEmpty();
     }
@@ -26,6 +26,20 @@ class AskResultTest {
         assertThat(r.withAbstained().metrics()).containsExactly(CLEAN);
         assertThat(r.withUnderstoodAs("q").metrics()).containsExactly(CLEAN);
         assertThat(r.withDisputed(List.of(), false).metrics()).containsExactly(CLEAN);
+    }
+
+    /** #2400: the source holding the date goes with it through every wither, and never without a date. */
+    @Test
+    void everyWitherKeepsTheSourceHoldingTheDate() {
+        DataAsOfHeldBy held = DataAsOfHeldBy.stream("erp", "lines");
+        AskResult r = new AskResult("a", "", List.of(), 0).withDataAsOf("2026-02-27T07:00:00Z", held);
+        assertThat(r.dataAsOf()).isEqualTo("2026-02-27T07:00:00Z");
+        assertThat(r.withAbstained().dataAsOfHeldBy()).isEqualTo(held);
+        assertThat(r.withUnderstoodAs("q").dataAsOfHeldBy()).isEqualTo(held);
+        assertThat(r.withDisputed(List.of(), false).dataAsOfHeldBy()).isEqualTo(held);
+        assertThat(r.withMetrics(List.of(CLEAN)).dataAsOfHeldBy()).isEqualTo(held);
+        assertThat(new AskResult("a", "", List.of(), 0).dataAsOfHeldBy()).isNull();
+        assertThat(r.withDataAsOf(null, held).dataAsOfHeldBy()).as("no date, no source").isNull();
     }
 
     @Test

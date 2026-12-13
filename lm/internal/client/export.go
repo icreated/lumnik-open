@@ -177,6 +177,9 @@ func (c *Client) ExportList() ([]ExportSummary, error) {
 
 // ExportManifest fetches one export's stored manifest YAML, verbatim.
 func (c *Client) ExportManifest(name string) ([]byte, error) {
+	if err := CheckName("export", name); err != nil {
+		return nil, err
+	}
 	// JSON fallback in Accept: error bodies (403/404) are JSON — a yaml-only Accept could 406 them.
 	return c.doRaw("GET", "/api/exports/"+url.PathEscape(name), "",
 		"application/yaml, application/json;q=0.9", nil)
@@ -193,6 +196,9 @@ type ExportStarted struct {
 // id names a row the hub has accepted (Queued or Running; read it back with ExportRunGet), and a delivery id one it
 // reserved (follow it with ExportDelivery).
 func (c *Client) ExportRunStart(ctx context.Context, name string) (ExportStarted, error) {
+	if err := CheckName("export", name); err != nil {
+		return ExportStarted{}, err
+	}
 	var out ExportStarted
 	if err := c.doOnCtx(ctx, c.http, 0, "POST", exportRunsPath(name), nil, &out); err != nil {
 		return ExportStarted{}, err
@@ -213,6 +219,9 @@ type ExportDeliveryState struct {
 
 // ExportDelivery reads one delivery of an Export of a metric.
 func (c *Client) ExportDelivery(ctx context.Context, name, id string) (ExportDeliveryState, error) {
+	if err := CheckName("export", name); err != nil {
+		return ExportDeliveryState{}, err
+	}
 	var out ExportDeliveryState
 	path := "/api/exports/" + url.PathEscape(name) + "/deliveries/" + url.PathEscape(id)
 	if err := c.doOnCtx(ctx, c.http, 0, "GET", path, nil, &out); err != nil {
@@ -233,6 +242,9 @@ type ExportRetried struct {
 
 // ExportRunRetry starts a new attempt of a Failed run, or puts an entry run's delivery back in its queue.
 func (c *Client) ExportRunRetry(ctx context.Context, name, runID string) (ExportRetried, error) {
+	if err := CheckName("export", name); err != nil {
+		return ExportRetried{}, err
+	}
 	var out ExportRetried
 	path := exportRunsPath(name) + "/" + url.PathEscape(runID) + "/retry"
 	if err := c.doOnCtx(ctx, c.http, 0, "POST", path, nil, &out); err != nil {
@@ -247,6 +259,9 @@ func (c *Client) ExportRunRetry(ctx context.Context, name, runID string) (Export
 // ExportPending lists the deliveries of an Export on a Workflow entry still waiting, in the order they will leave;
 // none for any other Export (#2233).
 func (c *Client) ExportPending(ctx context.Context, name string) ([]ExportPendingDelivery, error) {
+	if err := CheckName("export", name); err != nil {
+		return nil, err
+	}
 	var out []ExportPendingDelivery
 	if err := c.doOnCtx(ctx, c.http, 0, "GET", exportRunsPath(name)+"/pending", nil, &out); err != nil {
 		return nil, err
@@ -256,6 +271,9 @@ func (c *Client) ExportPending(ctx context.Context, name string) ([]ExportPendin
 
 // ExportRuns lists an export's runs, newest first. The hub clamps limit to ExportRunsPageCap.
 func (c *Client) ExportRuns(ctx context.Context, name string, limit int) ([]ExportRun, error) {
+	if err := CheckName("export", name); err != nil {
+		return nil, err
+	}
 	var out []ExportRun
 	path := exportRunsPath(name) + "?limit=" + strconv.Itoa(limit)
 	if err := c.doOnCtx(ctx, c.http, 0, "GET", path, nil, &out); err != nil {
@@ -266,12 +284,25 @@ func (c *Client) ExportRuns(ctx context.Context, name string, limit int) ([]Expo
 
 // ExportRunGet reads one run of an export.
 func (c *Client) ExportRunGet(ctx context.Context, name, runID string) (*ExportRun, error) {
+	if err := CheckName("export", name); err != nil {
+		return nil, err
+	}
 	var out ExportRun
 	path := exportRunsPath(name) + "/" + url.PathEscape(runID)
 	if err := c.doOnCtx(ctx, c.http, 0, "GET", path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ExportDelete removes an export (#2394): its definition, its schedule or subscription, and its deliveries still
+// waiting. Its runs stay on the hub, served by no door. Like every export method here, a blank or padded name is
+// refused before any request: no export is stored under one.
+func (c *Client) ExportDelete(name string) error {
+	if err := CheckName("export", name); err != nil {
+		return err
+	}
+	return c.DELETE("/api/exports/" + url.PathEscape(name))
 }
 
 // ExportResumed is the hub's answer to lm export resume (#2234): what it released, and how many deliveries wait.
@@ -282,6 +313,9 @@ type ExportResumed struct {
 
 // ExportResume releases an Export's paused or suspended queue; its oldest delivery leaves at once.
 func (c *Client) ExportResume(ctx context.Context, name string) (*ExportResumed, error) {
+	if err := CheckName("export", name); err != nil {
+		return nil, err
+	}
 	var out ExportResumed
 	if err := c.doOnCtx(ctx, c.http, 0, "POST", "/api/exports/"+url.PathEscape(name)+"/resume", nil, &out); err != nil {
 		return nil, err

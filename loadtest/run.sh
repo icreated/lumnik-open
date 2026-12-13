@@ -12,7 +12,7 @@
 # for the whole run: read-mix's default stages take under 3 minutes. A longer run (a larger STAGE) ends in 401s.
 set -euo pipefail
 
-SCRIPT="${1:?usage: run.sh <scenario.js> (smoke.js | read-mix.js)}"
+SCRIPT="${1:?usage: run.sh <scenario.js> (smoke.js | read-mix.js | lux.js)}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$DIR/.." && pwd)"
 
@@ -28,7 +28,10 @@ docker pull -q grafana/k6 >/dev/null
 # - else K6_PASSWORD: the password grant on lumnik-smoke, a client only the throwaway realms carry (the Search sizing
 #   stack, a kind cluster);
 # - else `lm token --fresh`: your `lm login` session, renewed now (#1997: the shipped clients take no password).
-if [ -z "${K6_TOKEN:-}" ] && [ -n "${K6_PASSWORD:-}" ]; then
+# A dev-bypass hub takes none: K6_TENANT (and K6_USER_ID, default 1) are sent as its two headers instead.
+if [ -n "${K6_TENANT:-}" ]; then
+  echo "→ dev-bypass hub: tenant $K6_TENANT, user ${K6_USER_ID:-1}, no token"
+elif [ -z "${K6_TOKEN:-}" ] && [ -n "${K6_PASSWORD:-}" ]; then
   echo "→ minting token for '$K6_USER' at $KC_URL (client lumnik-smoke, direct grant)"
   K6_TOKEN="$(printf '%s' "$K6_PASSWORD" | curl -sf "$KC_URL/realms/lumnik/protocol/openid-connect/token" \
     -d grant_type=password -d client_id=lumnik-smoke \
@@ -51,7 +54,7 @@ docker run --rm -i \
   --add-host=host.docker.internal:host-gateway \
   -v "$DIR/k6:/scripts:ro" \
   -e BASE_URL="$K6_BASE" \
-  -e K6_TOKEN="$K6_TOKEN" \
+  -e K6_TOKEN="${K6_TOKEN:-}" -e K6_TENANT="${K6_TENANT:-}" -e K6_USER_ID="${K6_USER_ID:-}" \
   -e MAX_VUS="${MAX_VUS:-}" -e STAGE="${STAGE:-}" \
   -e P95_MS="${P95_MS:-}" -e THINK_MS="${THINK_MS:-}" \
   -e ONLY="${ONLY:-}" \

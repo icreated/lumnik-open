@@ -11,4 +11,10 @@ public class MissingLookupColumnException extends RuntimeException {
     super("lookup table " + table + ": " + dbMessage
         + " — check joins[].to and the joins[].map keys against the columns its connector creates");
   }
+
+  /** #2439: a span's readings table, {@code keys} naming what to check. */
+  public MissingLookupColumnException(String table, String dbMessage, String keys) {
+    super("readings table " + table + ": " + dbMessage + " — check " + keys
+        + " against the columns its connector creates");
+  }
 }

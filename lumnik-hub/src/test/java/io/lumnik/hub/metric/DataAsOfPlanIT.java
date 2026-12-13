@@ -25,14 +25,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * it ever had: the newest coverage of its Completed runs from V120's index, of its Partial runs from V137's, and the
  * newest start of its Partial runs that attest nothing from V137's (#2351); for a writer with no endpoint, whose runs
  * carry none, the same by connector (V136, V137). The coverage of an over_time series reads its Completed runs the
- * same way (#2353).
+ * same way (#2353). The newest landed run of a table, which every build and sweep reads, is one probe per writer
+ * (#2434).
  *
- * <p>Planned as lumnik_admin, the role {@code ScopeFreshness} runs as (BYPASSRLS: no policy stands between its
- * predicates and the index), with the real SQL and its real parameters, over a run history: an endpoint with thousands
- * of Completed runs and a few Partial ones, few endpoints in all, analysed, in a transaction rolled back. On a
- * near-empty table, or one of many endpoints of a few runs each, reading an endpoint's runs whole costs no more than a
- * probe, and the planner rightly does. {@code enable_seqscan = off} takes away the scan a test-sized table rightly
- * gets.
+ * <p>Planned as lumnik_admin, the role {@code ScopeFreshness} and the metric sweep run as (BYPASSRLS: no policy stands
+ * between their predicates and the index), with the real SQL and its real parameters, over a run history: an endpoint
+ * with thousands of Completed runs and a few Partial ones, few endpoints in all, analysed, in a transaction rolled
+ * back. On a near-empty table, or one of many endpoints of a few runs each, reading an endpoint's runs whole costs no
+ * more than a probe, and the planner rightly does. {@code enable_seqscan = off} takes away the scan a test-sized table
+ * rightly gets.
  */
 @QuarkusTest
 class DataAsOfPlanIT {
@@ -45,7 +46,7 @@ class DataAsOfPlanIT {
 
     @Test
     void each_stream_answers_from_the_head_of_its_slice_of_an_index() throws Exception {
-        assertThat(probed(MetricCoverage.AS_OF, 3)).as("each probe stops at the first entry of its own index")
+        assertThat(probed(MetricCoverage.AS_OF, true)).as("each probe stops at the first entry of its own index")
             .contains("idx_run_endpoint_last_file", "idx_run_endpoint_partial_file", "idx_run_endpoint_partial_short",
                 "idx_run_writer_last_file", "idx_run_writer_partial_file", "idx_run_writer_partial_short");
     }
@@ -56,21 +57,43 @@ class DataAsOfPlanIT {
      */
     @Test
     void the_coverage_answers_each_stream_from_the_head_of_its_index() throws Exception {
-        assertThat(probed(MetricCoverage.SQL, 3)).as("each probe stops at the first entry of its own index, and only")
+        assertThat(probed(MetricCoverage.SQL, true)).as("each probe stops at the first entry of its own index, and only")
             .containsOnly("idx_run_endpoint_last_file", "idx_run_writer_last_file");
     }
 
+    /**
+     * #2434: the newest landed run of a table ({@link MetricWatermark#SQL}, every build and every sweep tick) is the
+     * newest of each writer's own newest run, read from the head of {@code idx_run_connector_ended}: never every run
+     * of every writer, sorted. Two writers here, each with its long history.
+     */
+    @Test
+    void the_newest_run_of_a_table_is_the_newest_head_of_its_writers() throws Exception {
+        List<JsonNode> plan = plan(MetricWatermark.SQL, false);
+        List<JsonNode> runs = plan.stream().filter(DataAsOfPlanIT::readsRuns).toList();
+        List<JsonNode> heads = plan.stream().filter(n -> "Limit".equals(n.path("Node Type").asText()))
+            .map(n -> n.path("Plans").path(0)).filter(DataAsOfPlanIT::readsRuns).toList();
+        assertThat(heads).as("every read of the runs stops at the head of one writer's index: %s", plan.get(0))
+            .isNotEmpty().hasSameSizeAs(runs)
+            .allMatch(n -> "idx_run_connector_ended".equals(n.path("Index Name").asText()));
+    }
+
+    /** A plan node that reads {@code connector.connector_run}. */
+    private static boolean readsRuns(JsonNode node) {
+        return "connector_run".equals(node.path("Relation Name").asText());
+    }
+
     /** The index each {@code Limit} of {@code sql}'s plan reads, over a run history. */
-    private List<String> probed(String sql, int tenants) throws Exception {
-        return plan(sql, tenants).stream().filter(n -> "Limit".equals(n.path("Node Type").asText()))
+    private List<String> probed(String sql, boolean streams) throws Exception {
+        return plan(sql, streams).stream().filter(n -> "Limit".equals(n.path("Node Type").asText()))
             .map(n -> n.path("Plans").path(0).path("Index Name").asText()).toList();
     }
 
     /**
-     * Every node of {@code EXPLAIN (FORMAT JSON)} over {@code sql}, over a run history: the tables bound first, then
-     * the tenant {@code tenants} times.
+     * Every node of {@code EXPLAIN (FORMAT JSON)} over {@code sql}, over a run history: bound as
+     * {@link MetricCoverage#bindStreams} binds it when {@code streams} ({@code connector.table_streams}, V147, inlined:
+     * its probes are in the plan), else the tables then the tenant three times ({@link MetricWatermark#SQL}).
      */
-    private List<JsonNode> plan(String sql, int tenants) throws Exception {
+    private List<JsonNode> plan(String sql, boolean streams) throws Exception {
         UUID connector = UUID.randomUUID();
         UUID endpoint = UUID.randomUUID();
         UUID bare = UUID.randomUUID();
@@ -85,8 +108,13 @@ class DataAsOfPlanIT {
                 st.execute("ALTER TABLE connector.connector_run ALTER COLUMN endpoint_id SET (n_distinct = 10)");
                 st.execute("ANALYZE connector.connector_run");
                 st.execute("SET LOCAL enable_seqscan = off");
-                ps.setArray(1, c.createArrayOf("text", new String[] {"connector.t_plan2343"}));
-                for (int i = 2; i <= tenants + 1; i++) ps.setLong(i, 1L);
+                List<String> tables = List.of("connector.t_plan2343");
+                if (streams) {
+                    MetricCoverage.bindStreams(ps, 1, tables, 1L);
+                } else {
+                    ps.setArray(1, c.createArrayOf("text", tables.toArray()));
+                    for (int i = 2; i <= 4; i++) ps.setLong(i, 1L);
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     List<JsonNode> nodes = new ArrayList<>();
@@ -114,6 +142,9 @@ class DataAsOfPlanIT {
             + "sync_mode, skip_policy) VALUES ('" + connector + "', 1, 'plan2343-" + connector + "', "
             + "'jdbc-generic', '{}'::jsonb, true, ARRAY['desk'], 'Incremental', "
             + "'{\"type\":\"SkipUpTo\",\"maxSkips\":1}'::jsonb)");
+        st.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, "
+            + "schema_inferred, connector_id) VALUES (1, 'plan2343', 'connector', 't_plan2343', '{}'::jsonb, '"
+            + connector + "')");   // it writes the table (#2434)
         if (endpoint != null) {
             st.execute("INSERT INTO connector.connector_endpoint (id, connector_id, tenant_id, name, path, config) "
                 + "VALUES ('" + endpoint + "', '" + connector + "', 1, 'plan', '/plan', '{}'::jsonb)");

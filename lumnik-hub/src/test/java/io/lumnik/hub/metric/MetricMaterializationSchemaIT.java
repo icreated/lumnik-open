@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -16,6 +17,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
 class MetricMaterializationSchemaIT {
 
     private static final String METRIC = "v104_schema_it";
+    private static final String METRIC_ID = MetricBuilds.idOf(METRIC);
 
     @Inject AgroalDataSource defaultDs;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -49,10 +52,15 @@ class MetricMaterializationSchemaIT {
     }
 
     private long generation(long tenant, boolean current) throws SQLException {
+        return generation(tenant, current, METRIC_ID);
+    }
+
+    /** A generation of {@code METRIC} carrying {@code metricId}, an SQL expression. */
+    private long generation(long tenant, boolean current, String metricId) throws SQLException {
         return scalar(adminDs,
-            "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, watermark, "
-                + "computed_at, points, current) VALUES (" + tenant + ", '" + METRIC + "', 1, 1, '{}', now(), 1, "
-                + current + ") RETURNING id");
+            "INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, request_seq, "
+                + "watermark, computed_at, points, current) VALUES (" + tenant + ", '" + METRIC + "', " + metricId
+                + ", 1, 1, '{}', now(), 1, " + current + ") RETURNING id");
     }
 
     private void point(long generation, long tenant) throws SQLException {
@@ -95,8 +103,9 @@ class MetricMaterializationSchemaIT {
                 st.execute("SET LOCAL app.current_tenant = '1'");
                 long g;
                 try (ResultSet rs = st.executeQuery(
-                    "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, "
-                        + "watermark, computed_at, points) VALUES (1, '" + METRIC + "', 1, 1, '{}', now(), 1) "
+                    "INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, "
+                        + "request_seq, watermark, computed_at, points) VALUES (1, '" + METRIC + "', " + METRIC_ID
+                        + ", 1, 1, '{}', now(), 1) "
                         + "RETURNING id")) {
                     rs.next();
                     g = rs.getLong(1);
@@ -117,8 +126,9 @@ class MetricMaterializationSchemaIT {
             try (Statement st = c.createStatement()) {
                 st.execute("SET LOCAL app.current_tenant = '1'");
                 assertThatThrownBy(() -> st.execute(
-                    "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, "
-                        + "watermark, computed_at, points) VALUES (2, '" + METRIC + "', 1, 1, '{}', now(), 0)"))
+                    "INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, "
+                        + "request_seq, watermark, computed_at, points) VALUES (2, '" + METRIC + "', " + METRIC_ID
+                        + ", 1, 1, '{}', now(), 0)"))
                     .isInstanceOfSatisfying(SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("42501"));
             } finally {
                 c.rollback();
@@ -196,9 +206,25 @@ class MetricMaterializationSchemaIT {
 
     @Test
     void an_orphan_generation_is_refused() throws SQLException {
+        UUID id = MetricBuilds.metricId(adminDs, METRIC);
         execSql(adminDs, "DELETE FROM core.metric_manifest WHERE name = '" + METRIC + "'");
-        assertThatThrownBy(() -> generation(1, false))
+        assertThatThrownBy(() -> generation(1, false, "'" + id + "'"))
             .satisfies(e -> assertThat(Jdbc.sqlStateOf(e)).isEqualTo("23503"));
+    }
+
+    /** #2427: readers name a generation's metric by the id it carries, so it is its own metric's, never another's. */
+    @Test
+    void a_generation_carries_its_own_metrics_id() throws SQLException {
+        String other = METRIC + "_other";
+        execSql(adminDs, "INSERT INTO core.metric_manifest (name, yaml_text, entity, scope) VALUES ('" + other
+            + "', 'x', 'customer', 'ventes')");
+        try {
+            UUID others = MetricBuilds.metricId(adminDs, other);
+            assertThatThrownBy(() -> generation(1, false, "'" + others + "'"))
+                .satisfies(e -> assertThat(Jdbc.sqlStateOf(e)).isEqualTo("23503"));
+        } finally {
+            execSql(adminDs, "DELETE FROM core.metric_manifest WHERE name = '" + other + "'");
+        }
     }
 
     @Test

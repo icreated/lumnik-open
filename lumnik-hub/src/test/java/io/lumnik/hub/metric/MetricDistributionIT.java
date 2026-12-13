@@ -48,7 +48,7 @@ class MetricDistributionIT {
     private static final String TABLE = "t_dist2191";
     private static final String ENTITY = "acmedist2191";
     private static final List<String> METRICS = List.of("dist2191_wh", "dist2191_day", "dist2191_amount",
-        "dist2191_plain", "dist2191_mat");
+        "dist2191_plain", "dist2191_mat", "dist2191_avg");
 
     @Inject MetricViewCompiler compiler;
     @Inject MetricReader reader;
@@ -235,6 +235,29 @@ class MetricDistributionIT {
             .get("/api/metrics/dist2191_wh").then().statusCode(400).body("error", containsString("class"));
         user().queryParam("class", "abc_class:A").get("/api/metrics/dist2191_wh").then().statusCode(400)
             .body("error", containsString("within.warehouse"));
+    }
+
+    /**
+     * #2392: a quantile over an average has no value share column. Its distribution serves its counts, and no share
+     * of the value: a null, never a SQL error on a column the view does not have.
+     */
+    @Test
+    void aQuantileOverAnAverageServesItsCountsAndNoShare() {
+        fivePartitions();
+        applied(metric("dist2191_avg", "warehouse, article", null).replace("    value: { sum: amount, unit: EUR }\n",
+            "    value: { avg: amount, unit: EUR }\n") + """
+              across:
+                within: [warehouse]
+                price: { quantile: value, bounds: [50], labels: [TOP, LOW] }
+            """);
+
+        JsonPath body = get("dist2191_avg");
+        String w1 = "distributions[1].cuts[0]";
+        assertThat(body.getString(w1 + ".entry")).isEqualTo("price");
+        assertThat(body.getList(w1 + ".classes.label")).containsExactly("TOP", "LOW");
+        assertThat(body.getList(w1 + ".classes.count")).containsExactly(2, 1);
+        assertThat(body.getList(w1 + ".classes.share")).containsExactly(null, null);
+        assertThat(body.getMap("rows[0]")).doesNotContainKey("price_share").containsKey("price_count_share");
     }
 
     @Test

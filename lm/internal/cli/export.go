@@ -30,8 +30,30 @@ func newExportCmd() *cobra.Command {
 		Short: "Manage kind:Export manifests and their managed runs",
 	}
 	cmd.AddCommand(newExportApplyCmd(), newExportListCmd(), newExportGetCmd(),
-		newExportRunCmd(), newExportRetryCmd(), newExportRunsCmd(), newExportStatusCmd(), newExportResumeCmd())
+		newExportRunCmd(), newExportRetryCmd(), newExportRunsCmd(), newExportStatusCmd(), newExportResumeCmd(),
+		newExportRmCmd())
 	return cmd
+}
+
+// newExportRmCmd removes an export as lm process rm removes a process (#2394): no prompt, one line. Its runs and their
+// receipts stay on the hub; a run in flight refuses it.
+func newExportRmCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "rm NAME",
+		Short: "Delete a declared export for good: its schedule or trigger and its waiting deliveries go, its runs stay",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			if err := c.ExportDelete(args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "export %s deleted\n", args[0])
+			return nil
+		},
+	}
 }
 
 func newExportApplyCmd() *cobra.Command {

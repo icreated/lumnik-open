@@ -9,6 +9,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.view.ClockOperand;
 import io.lumnik.hub.event.DeadLetterReplayer;
 import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.event.DecisionOutbox.Decision;
@@ -28,6 +29,7 @@ import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -37,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
@@ -63,6 +66,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
     @Inject OutboxSweeper sweeper;
     @Inject ProcessManifestStore store;
     @Inject ObjectMapper json;
+    @Inject ProcessClock clock;
     @Inject DynamicTableRegistry tables;
     @Inject EntityProcessTargets entityTargets;
     @Inject FusedRowReader fused;
@@ -115,9 +119,14 @@ public class ProcessConsumer implements DeadLetterReplayer {
          * reads. On no band (every one {@code FALSE}) the list is whole.
          */
         public RowEntry.Observed observe(Map<String, Object> row) {
+            return observe(row, null);
+        }
+
+        /** {@link #observe(Map)} at {@code now}, the instant a line reading the clock compares with (#2409). */
+        public RowEntry.Observed observe(Map<String, Object> row, Instant now) {
             List<ProcessRuleEvaluator.Verdict> membership = new ArrayList<>(lines.size());
             for (int i = 0; i < lines.size(); i++) {
-                ProcessRuleEvaluator.Verdict v = ProcessRuleEvaluator.verdict(row, lines.get(i));
+                ProcessRuleEvaluator.Verdict v = ProcessRuleEvaluator.verdict(row, lines.get(i), now);
                 membership.add(v);
                 if (v != ProcessRuleEvaluator.Verdict.FALSE) break;
             }
@@ -129,8 +138,18 @@ public class ProcessConsumer implements DeadLetterReplayer {
          * parts, a table's lines, message and fields per band, then the default's message and fields.
          */
         SequencedMap<String, List<String>> readSources() {
-            if (!table.declared())
-                return MetricJoinEvidence.readSources(conds, process.emitMessage(), process.emitFields());
+            if (!table.declared()) {
+                SequencedMap<String, List<String>> sources =
+                    MetricJoinEvidence.readSources(conds, process.emitMessage(), process.emitFields());
+                ClockOperand hold = hold();
+                if (hold == null) return sources;
+                // #2435: {held_since} is the Process's own word, not a column; a duration in a column is a column read
+                SequencedMap<String, List<String>> held = new LinkedHashMap<>(sources);
+                held.computeIfPresent("spec.emit.message", (k, v) ->
+                    v.stream().filter(c -> !c.equals(ProcessConditionResolver.HELD_SINCE)).toList());
+                if (hold.column() != null) held.put("spec.hold", List.of(hold.column()));
+                return held;
+            }
             SequencedMap<String, List<String>> sources = new LinkedHashMap<>();
             List<BandTable.Band> declared = table.bands();
             for (int i = 0; i < declared.size(); i++) {
@@ -143,6 +162,43 @@ public class ProcessConsumer implements DeadLetterReplayer {
             sources.put("spec.default.message", MessageTemplate.placeholders(none.message()));
             sources.put("spec.default.fields", none.fields());
             return sources;
+        }
+
+        /**
+         * Whether time passing can move the Process with no row changing: a line reads the clock (#2409), the Process
+         * holds its condition for a duration (#2435), or another holds its decisions (#2425) — a row held while its parent
+         * was in its condition decides once the parent has left it, its own row unchanged.
+         */
+        public boolean readsClock() {
+            return process.hold() != null || process.heldBy() != null || readsClockInALine();
+        }
+
+        /** Whether a line reads the clock (#2409), a hold aside. */
+        public boolean readsClockInALine() {
+            return conds.stream().anyMatch(f -> f.clock() != null);
+        }
+
+        /** How long the {@code when} must hold before it decides (#2435); null when the Process declares none. */
+        public ClockOperand hold() {
+            return process.hold() == null ? null : ClockOperand.ago(process.hold());
+        }
+
+        /**
+         * The step of a subject that kept {@code before}, {@code row} observing {@code observed} at {@code at}: the plain
+         * step, or with {@code spec.hold} the held one (#2435) — inside since {@code at} minus the duration, read from
+         * {@code row} only for a subject holding and inside: a duration whose column is empty, or holds zero or less
+         * ({@code hold: 0m} is refused, #2445 review), cannot be counted, and breaks the hold; nowhere else does it
+         * matter. A subject still holding under a Process that no longer holds one (a re-apply resets the watch, #2435)
+         * is in no band: the plain step reads it so.
+         */
+        public RowEntry.Step step(Optional<RowEntry.Kept> before, RowEntry.Observed observed, Map<String, Object> row,
+                                  Instant at) {
+            ClockOperand hold = hold();
+            if (hold == null) return RowEntry.step(before, observed, table);
+            return RowEntry.step(before, observed, table, at, () -> {
+                Instant by = ProcessRuleEvaluator.bound(hold, row, at);
+                return by != null && by.isBefore(at) ? by : null;
+            });
         }
 
         /** Every column the Process reads. */
@@ -257,7 +313,9 @@ public class ProcessConsumer implements DeadLetterReplayer {
             try {
                 List<Rule> rules = rulesOf(targets.stream().map(EntityProcessTargets.Target::process).toList());
                 EntityManifest m = targets.get(0).entity();
-                List<LookupReach> reaches = LookupReach.of(m, fused.catalog(m)).stream()
+                EntityViewCompiler.Sources catalog = fused.catalog(m);
+                List<LookupReach> reaches = Stream.concat(LookupReach.of(m, catalog).stream(),
+                        LookupReach.throughEntities(m, catalog, view -> joined(t.tenantId(), view, t.table())).stream())
                     .filter(r -> t.table().equals(r.lookupTable())).toList();
                 if (!rules.isEmpty() && !reaches.isEmpty()) out.add(new LookupListening(reaches, rules));
             } catch (RuntimeException e) {
@@ -267,6 +325,15 @@ public class ProcessConsumer implements DeadLetterReplayer {
             }
         }
         return out;
+    }
+
+    /**
+     * The other Entity behind a joined view, as {@code tenant} reads it, with its sources' catalog (#2438) — when it fuses
+     * {@code table}, the changed one: its catalog is read for that alone.
+     */
+    private Optional<LookupReach.Joined> joined(long tenant, String view, String table) {
+        return Optional.ofNullable(entityTargets.joinedEntity(tenant, view)).filter(other -> EntityProcessTargets.fuses(other, table))
+            .map(other -> new LookupReach.Joined(other, fused.catalog(other)));
     }
 
     /** Fail-closed per process: one whose {@code when} cannot be read is left out, never the others with it. */
@@ -342,7 +409,8 @@ public class ProcessConsumer implements DeadLetterReplayer {
         // the event's version names the row; its rules read it once, their subjects held (#2287, #2292)
         List<RowEntryWriter.Evaluation> es = on.rules().stream().map(r -> RowEntryWriter.Evaluation.onRow(r, id.get(),
             row.getId(), row.getEntity(), on.hashColumn())).toList();
-        enter(sink, row.getTenantId(), es, RowEntryWriter.tableRows(row.getEntity(), row.getTenantId()));
+        enter(sink, row.getTenantId(), es,
+            fused.withMembers(RowEntryWriter.tableRows(row.getEntity(), row.getTenantId()), row.getTenantId()));
     }
 
     /**
@@ -462,13 +530,13 @@ public class ProcessConsumer implements DeadLetterReplayer {
 
     /** The evaluations in a transaction of their own. */
     private void transaction(long tenantId, List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
-        Jdbc.transaction(adminDs, "ProcessConsumer.enter", (Jdbc.TxBody) c -> RowEntryWriter.evaluate(c, json, tenantId, es, rows));
+        Jdbc.transaction(adminDs, "ProcessConsumer.enter", (Jdbc.TxBody) c -> RowEntryWriter.evaluate(c, json, clock::now, tenantId, es, rows));
     }
 
     /** The evaluations on a page's connection, in its transaction. */
     private void evaluateOn(Connection c, long tenantId, List<RowEntryWriter.Evaluation> es, RowEntryWriter.Rows rows) {
         try {
-            RowEntryWriter.evaluate(c, json, tenantId, es, rows);
+            RowEntryWriter.evaluate(c, json, clock::now, tenantId, es, rows);
         } catch (SQLException e) {
             throw new IllegalStateException(Jdbc.failureText("ProcessConsumer.enter", e), e);
         }
@@ -476,10 +544,18 @@ public class ProcessConsumer implements DeadLetterReplayer {
 
     /**
      * One decision per process and source event, on a table: a replay of the event decides nothing twice. Never a
-     * deciding run's key (#2304), one per run: such a run reads an Entity's view only ({@link RowBaseline#start}).
+     * deciding run's key (#2304), one per run: such a run keys each row ({@link #runRowDedupKey}).
      */
     static String tableDedupKey(String process, long eventId) {
         return "process:" + process + ":" + eventId;
+    }
+
+    /**
+     * One decision per process, deciding run and table row (#2409): a run of the clock reads every row of a table under
+     * one event, where a live event touches one.
+     */
+    static String runRowDedupKey(String process, long eventId, long rowId) {
+        return OutboxKey.bounded("process:" + process + ":" + eventId + ":" + rowId);
     }
 
     /** One decision per process, source event and fused row; bounded as every dedup key is (VARCHAR(200)). */
@@ -535,8 +611,9 @@ public class ProcessConsumer implements DeadLetterReplayer {
      * @param entity the table, or the Entity's view, the decision is about
      * @param key the decision's key, whole (the outbox column keeps a bounded form of it)
      * @param dedupKey one value per decision: a replay of the same event cannot emit it twice
-     * @param evidence what a metric decision cites (#2213), and a row of an Entity joining metrics (#2288) or computing
-     *                 a formula (#2300); null for any other row
+     * @param evidence what a metric decision cites (#2213), and what a decision on a row freezes (#2411): its values,
+     *                 their units and observed-at, its data's date, and what a row of an Entity joining metrics (#2288)
+     *                 or computing a formula (#2300) reads of them
      *
      * <p>A Process on a metric writes its decisions here too (#2212), on its evaluation's connection.
      */
@@ -559,8 +636,8 @@ public class ProcessConsumer implements DeadLetterReplayer {
      *  {col} placeholders render from the row; the referenced columns ride along as `fields`
      *  (structured data for webhook consumers — n8n reads data, not text), and so do the declared
      *  {@code extra} ones, which the sentence a human reads need not name (#1365). A table's decision says
-     *  its {@code band} after them (#2301), only then. A metric decision's {@code evidence} comes last (#2213),
-     *  and so does that of a row of an Entity joining a metric. */
+     *  its {@code band} after them (#2301), only then. A decision's {@code evidence} comes last: a metric's (#2213),
+     *  a row's (#2411). */
     static String buildPayload(ObjectMapper json, String template, List<String> extra, String process,
                                String entity, String entityKey, Map<String, Object> row,
                                Map<String, Object> band, Map<String, Object> evidence)

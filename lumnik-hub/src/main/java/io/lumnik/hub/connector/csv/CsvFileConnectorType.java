@@ -234,6 +234,12 @@ public class CsvFileConnectorType implements ConnectorType {
       }
     }
 
+    /** #2442: rows read under a guess may hold wrong letters until the file is read again under a declared one. */
+    @Override
+    public boolean doubtsContent() {
+      return true;
+    }
+
     /** Worded for the integrator who can declare {@code parser.encoding}. */
     @Override
     public String sentence() {
@@ -250,10 +256,7 @@ public class CsvFileConnectorType implements ConnectorType {
   public ItemReader<Map<String, Object>> reader(ConnectorContext ctx) {
     Map<String, Object> transport = resolveTransport(ctx.config());
     String kind = String.valueOf(transport.getOrDefault("kind", LOCAL));
-    Object parser = ctx.config().get("parser");
-    @SuppressWarnings("unchecked")
-    Map<String, Object> parserCfg = parser instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-    ParserOverrides overrides = buildParserOverrides(parserCfg);
+    ParserOverrides overrides = parserOverrides(ctx);
 
     if (LOCAL.equals(kind)) {
       Object pathObj = transport.get("path");
@@ -333,11 +336,13 @@ public class CsvFileConnectorType implements ConnectorType {
       return new StreamEnd.Removed(0);
     }
     RefreshStage.Count n = stage.count(spec, ctx.tenantId(), source, ctx.runId());
+    // #2442: read whole from its first row and published, under a declared encoding, it replaced what a guess read
+    boolean declared = parserOverrides(ctx).encoding() != null;
     // The guards speak only when rows would go: a first run, or one that met every row, has
     // nothing to remove and nothing to refuse.
     if (n.unseen() == 0) {
       stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), false);
-      return new StreamEnd.Removed(0);
+      return new StreamEnd.Removed(0, declared);
     }
     StreamEnd refusal = refusal(ctx, pass, n);
     if (refusal != null) {
@@ -346,7 +351,14 @@ public class CsvFileConnectorType implements ConnectorType {
     }
     // Every unseen version goes; the run reports the rows the source lost, not the versions replaced (#1544).
     long deleted = stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), true).removed();
-    return new StreamEnd.Removed(Math.min(deleted, n.lost()));
+    return new StreamEnd.Removed(Math.min(deleted, n.lost()), declared);
+  }
+
+  /** The connector's {@code parser:} block as the reader reads it — the encoding #2442 asks included. */
+  private static ParserOverrides parserOverrides(ConnectorContext ctx) {
+    @SuppressWarnings("unchecked")
+    Map<String, Object> parser = ctx.config().get("parser") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+    return buildParserOverrides(parser);
   }
 
   /** The guard that refuses this full refresh, or null when none does (#1195). */

@@ -312,8 +312,16 @@ parser:
   names the file and the encoding chosen. Declare the right encoding (`encoding: IBM850`), or the
   guessed one if it is right: the next runs stop being `Partial`. Then run
   `lm endpoint reset-cursor <connector>/<endpoint>`, so the next run reads the file again.
-  Meanwhile the `Partial` run still shows in `COVERAGE` when the file was written, and `data as of`
-  dates the data by it.
+  Until that run, a vital over this source is not confirmed (`content.encoding-unproven`,
+  [Lux](../apps/lux.md)). Meanwhile the `Partial` run still shows in `COVERAGE` when the file was
+  written, and `data as of` dates the data by it. A folder of files only adds rows: reading its
+  files again adds the right rows beside the wrong ones. There, delete the connector, apply it again
+  with the encoding, and run it:
+    - `lm connector delete NAME --dry-run` lists what goes: the connector's rows, its run history
+      and its chat chunks ([below](#target-table)).
+    - An entity that fuses its table must go first, `lm entity delete`. Its view and the search
+      indexes over it go too ([Remove](../entities.md#remove)).
+    - The new run reads only the files still in the folder.
 - **A byte the encoding cannot read stops the file there.** The rows before it land. Its line
   goes to the dead letters (`MalformedSource`): `windows-1252 has no character for the byte 0x90
   at line 3`. The rows after it are not read. Declare the real encoding, then

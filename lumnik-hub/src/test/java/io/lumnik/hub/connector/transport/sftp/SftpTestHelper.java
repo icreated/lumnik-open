@@ -59,6 +59,11 @@ public final class SftpTestHelper implements AutoCloseable {
         }
     }
 
+    /** Removes a file, as a partner that took it away would. */
+    public void remove(String remotePath) throws Exception {
+        sftpClient.remove(remotePath);
+    }
+
     public boolean exists(String remotePath) throws Exception {
         try {
             sftpClient.lstat(remotePath);

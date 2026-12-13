@@ -140,9 +140,51 @@ discarded: da3dc703-b1b7-4a84-a2e1-6ee8ed241cf1
 ```
 
 - `--new-run-id` names the run that carried the row again. It must be a `Completed` run of the same
-  connector, started after the row was set aside. Another run is refused, and the message says why.
+  connector and endpoint, started after the row was set aside. Another run is refused, and the
+  message says why.
 - A row no run carried again is closed with `discard`.
 - An entry is closed once. `lm dlq get ID` shows how, on its `Resolution:` line.
+
+**Many rows at once.** A broken mapping sets aside every row of a run. Leave out the ID, and name
+the rows instead: a run's, a connector's, or one endpoint's.
+
+- `lm dlq discard --run RUN` discards every pending entry of that run.
+- `lm dlq discard --connector NAME` discards every pending entry of all the connector's endpoints,
+  from every run.
+- `lm dlq discard --connector NAME --endpoint NAME` discards every pending entry of that endpoint.
+- `lm dlq replayed --run RUN --new-run-id NEW` marks them replayed. It closes only the entries the
+  new run could have carried: of its endpoint, set aside before it started. The others stay
+  pending.
+
+Each command prints how many entries it closed:
+
+```
+$ lm run list --connector orders
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+52b6b97b  orders     default   Completed  10  10   0        0             2026-12-13 12:44  2026-12-13 12:44  2026-12-13 12:44
+1d8879dd  orders     default   Completed  10  3    7        7             2026-12-13 12:43  2026-12-13 12:43  2026-12-13 12:43
+
+$ lm dlq replayed --run 1d8879dd --new-run-id 52b6b97b
+marked replayed: 7 dead letter(s)
+```
+
+Later, another run of `orders` sets two rows aside. The connector's close takes them, whatever the run:
+
+```
+$ lm dlq discard --connector orders
+discarded: 2 dead letter(s)
+```
+
+Name an ID, `--run` or `--connector`. With none of them, or with both `--run` and `--connector`,
+nothing is closed:
+
+```
+$ lm dlq discard
+Error: name the entries to close: an ID, --run RUN, or --connector NAME (and --endpoint NAME)
+
+$ lm dlq discard --run 1d8879dd --connector orders
+Error: name --run or --connector, not both: a close never guesses which you meant
+```
 
 Handled entries stay in `lm dlq list --run`, their RESOLUTION filled in; `lm dlq list --connector`
 shows only the ones still pending:
@@ -155,3 +197,5 @@ da3dc703  orders     6e52921c  MalformedSource  1         DISCARDED   /tmp/expor
 ```
 
 In the TUI: `:runs` and `:dlq` update live; on `:dlq`, `^R` marks replayed and `^D` discards.
+Opened with `D` from a run, a connector or an endpoint, `R` and `Del` close all its pending
+entries, after asking.

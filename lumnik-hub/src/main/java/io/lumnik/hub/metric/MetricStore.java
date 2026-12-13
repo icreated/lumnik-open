@@ -13,9 +13,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * The stored metrics, {@code core.metric_manifest}. A tenant reads its own and the shared ones
@@ -43,6 +46,32 @@ public class MetricStore {
 
     private static final String FIND = "SELECT " + COLUMNS + " FROM core.metric_manifest WHERE name = ? AND "
         + ManifestOwner.READS;
+
+    /**
+     * {@link #find} of several names in one statement (#2336: every metric a Lux answer reads), by name; a name this
+     * tenant does not read is absent.
+     */
+    public Map<String, StoredMetric> findAll(long tenant, Collection<String> names) {
+        Map<String, StoredMetric> found = new HashMap<>();
+        Jdbc.query(adminDs, "MetricStore.findAll", "SELECT " + COLUMNS + " FROM core.metric_manifest "
+            + "WHERE name = ANY (?::text[]) AND " + ManifestOwner.READS, ps -> {
+                ps.setArray(1, ps.getConnection().createArrayOf("text", names.toArray()));
+                ps.setLong(2, tenant);
+            }, MetricStore::stored).forEach(m -> found.put(m.name(), m));
+        return found;
+    }
+
+    /**
+     * The metric of this id the tenant reads, on the caller's connection (#2400): what a source frozen by its id is
+     * now. Empty once it is deleted, whatever metric holds its name since.
+     */
+    public Optional<StoredMetric> findById(Connection c, long tenant, UUID id) {
+        return Jdbc.queryOne(c, "MetricStore.findById", "SELECT " + COLUMNS + " FROM core.metric_manifest WHERE id = ? "
+            + "AND " + ManifestOwner.READS, ps -> {
+                ps.setObject(1, id);
+                ps.setLong(2, tenant);
+            }, MetricStore::stored);
+    }
 
     private static Jdbc.Binder findBinder(long tenant, String name) {
         return ps -> {

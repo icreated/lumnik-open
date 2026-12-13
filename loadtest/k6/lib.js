@@ -6,6 +6,14 @@
 export const BASE = __ENV.BASE_URL || 'http://localhost:8080';
 
 export function authParams(endpoint) {
+  // A dev-bypass hub (an isolated hub run with -Dquarkus.profile=dev, no Keycloak) takes no token: it reads the
+  // tenant and the user from two headers. K6_TENANT sends them, K6_USER_ID the user (default 1).
+  if (__ENV.K6_TENANT) {
+    return {
+      headers: { 'X-Tenant-ID': __ENV.K6_TENANT, 'X-User-ID': __ENV.K6_USER_ID || '1', Accept: 'application/json' },
+      tags: { endpoint },
+    };
+  }
   if (!__ENV.K6_TOKEN) {
     throw new Error('K6_TOKEN is required — run through ../run.sh or export a Bearer token');
   }

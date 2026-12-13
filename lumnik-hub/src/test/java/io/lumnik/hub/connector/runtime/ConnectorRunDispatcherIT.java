@@ -7,8 +7,15 @@ import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.runtime.QueuedRunFixtures.RunRow;
 import io.lumnik.hub.connector.runtime.QueuedRunFixtures.Seeded;
+import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.connector.api.types.RunStatus;
+import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.process.ProcessConsumer;
+import io.lumnik.hub.process.ProcessManifestParser;
 import io.lumnik.hub.process.ProcessManifestStore;
+import io.lumnik.hub.process.RunEvaluation;
+import io.lumnik.testkit.auth.TestIdentity;
 import io.lumnik.hub.run.RunLock;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;
@@ -31,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.awaitility.Awaitility.await;
@@ -47,6 +55,9 @@ class ConnectorRunDispatcherIT {
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ProcessManifestStore processes;
+    @Inject ProcessConsumer processConsumer;
+    @Inject RunEvaluation evaluation;
+    @Inject OutboxSweeper sweeper;
 
     private int permitsAtRest;
 
@@ -96,11 +107,142 @@ class ConnectorRunDispatcherIT {
         assertThat(row.recordsOut()).isEqualTo(3);
         assertThat(row.startedAt()).as("set once, on leaving the queue").isAfterOrEqualTo(accepted);
         assertThat(row.queuedAt()).isCloseTo(accepted, within(1, ChronoUnit.MILLIS));
-        assertThat(Jdbc.queryOne(adminDs, "process_set", "SELECT process_set FROM connector.connector_run WHERE id = ?",
-                ps -> ps.setObject(1, run), rs -> rs.getString(1)))
-            .as("the start records the tenant's processes as the run starts under them (#1351)")
-            .contains(processes.processSet(1L).fingerprint());
+        assertThat(Jdbc.queryOne(adminDs, "process_set", "SELECT process_readers::text, process_set "
+                + "FROM connector.connector_run WHERE id = ?", ps -> ps.setObject(1, run),
+                rs -> List.of(rs.getString(1), rs.getString(2))).orElseThrow())
+            .as("the start records the tables reading the run's, and their processes as the run starts under them (#1351, #2391)")
+            .containsExactly("{" + tableOf(s, 0) + "}", evaluation.processSet(1L, List.of(tableOf(s, 0))).fingerprint());
         await().atMost(Duration.ofSeconds(30)).until(() -> lockIsFree(s.endpointIds().get(0)));
+    }
+
+    /**
+     * #2391: a run is judged against the Processes that read what it writes. One applied on another table while it
+     * writes never was one of them: the run still becomes evaluated.
+     */
+    @Test
+    void a_process_on_another_table_applied_while_a_run_writes_leaves_it_evaluated() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        List<String> applied = new ArrayList<>();
+        try {
+            applied.add(applyProcess(tableOf(s, 0)));
+            UUID run = queueFor(s, 0, Instant.now());
+            dispatcher.afterCommit(() -> applied.add(applyProcess("connector.t_elsewhere_" + System.nanoTime())));
+
+            assertThat(dispatcher.dispatch()).isEqualTo(1);
+            assertThat(settled(run).status()).isEqualTo("Completed");
+            processesReadTheOutbox();
+
+            assertThat(evaluated(run)).isTrue();
+        } finally {
+            applied.forEach(name -> processes.delete(1L, name));
+        }
+    }
+
+    /** #2391, the mirror: a Process on the run's own table applied while it writes may never have seen its rows. */
+    @Test
+    void a_process_on_the_run_s_own_table_applied_while_it_writes_leaves_it_unknowable() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        String table = tableOf(s, 0);
+        List<String> applied = new ArrayList<>();
+        try {
+            applied.add(applyProcess(table));
+            UUID run = queueFor(s, 0, Instant.now());
+            dispatcher.afterCommit(() -> applied.add(applyProcess(table)));
+
+            assertThat(dispatcher.dispatch()).isEqualTo(1);
+            assertThat(settled(run).status()).isEqualTo("Completed");
+            processesReadTheOutbox();
+
+            assertThat(evaluated(run)).isNull();
+        } finally {
+            applied.forEach(name -> processes.delete(1L, name));
+        }
+    }
+
+    /** #2391 on the engine's own start (the run queue switched off, the default): the same rule. */
+    @Test
+    void a_process_on_another_table_applied_after_an_engine_run_started_leaves_it_evaluated() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        List<String> applied = new ArrayList<>();
+        try {
+            applied.add(applyProcess(tableOf(s, 0)));
+            assertThat(TenantContext.callAsSystem(() -> engine.runSync(s.connectorId(), new RunTrigger.Manual(1L))))
+                .isInstanceOf(RunStatus.Completed.class);
+            UUID run = Jdbc.queryOne(adminDs, "run", "SELECT id FROM connector.connector_run WHERE connector_id = ?",
+                ps -> ps.setObject(1, s.connectorId()), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+            applied.add(applyProcess("connector.t_elsewhere_" + System.nanoTime()));
+            processesReadTheOutbox();
+
+            assertThat(evaluated(run)).isTrue();
+        } finally {
+            applied.forEach(name -> processes.delete(1L, name));
+        }
+    }
+
+    /**
+     * #2391: an endpoint whose name is in mixed case. The writer keeps its spelling (it quotes the name), and so do its
+     * row events and the processes on it: the run's readers carry that same spelling, so its process is found.
+     */
+    @Test
+    void a_run_on_a_mixed_case_table_is_judged_by_the_processes_on_it() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        String name = "Qr_Mixed_" + Long.toString(System.nanoTime(), 36);
+        Jdbc.update(adminDs, "mixed-case name", "UPDATE connector.connector_endpoint SET config = "
+            + "jsonb_set(config, '{name}', to_jsonb(?::text)) WHERE id = ?", ps -> {
+                ps.setString(1, name);
+                ps.setObject(2, s.endpointIds().get(0));
+            });
+        String table = "connector.t_" + name;
+        List<String> applied = new ArrayList<>();
+        try {
+            applied.add(applyProcess(table));
+            assertThat(TenantContext.callAsSystem(() -> engine.runSync(s.connectorId(), new RunTrigger.Manual(1L))))
+                .isInstanceOf(RunStatus.Completed.class);
+            UUID run = Jdbc.queryOne(adminDs, "run", "SELECT id FROM connector.connector_run WHERE connector_id = ?",
+                ps -> ps.setObject(1, s.connectorId()), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+            assertThat(Jdbc.query(adminDs, "events", "SELECT DISTINCT entity FROM core.event_outbox "
+                    + "WHERE tenant_id = 1 AND lower(entity) = lower(?)", ps -> ps.setString(1, table), rs -> rs.getString(1)))
+                .as("the writer names its rows' table as written").containsExactly(table);
+            applied.add(applyProcess("connector.t_elsewhere_" + System.nanoTime()));
+            processesReadTheOutbox();
+
+            assertThat(evaluated(run)).isTrue();
+        } finally {
+            applied.forEach(n -> processes.delete(1L, n));
+        }
+    }
+
+    /** The table endpoint {@code i} writes: its {@code name}, as a csv-file endpoint lands it. */
+    private String tableOf(Seeded s, int i) {
+        return "connector.t_" + Jdbc.queryOne(adminDs, "endpoint name",
+            "SELECT config->>'name' FROM connector.connector_endpoint WHERE id = ?",
+            ps -> ps.setObject(1, s.endpointIds().get(i)), rs -> rs.getString(1)).orElseThrow();
+    }
+
+    /** An enabled row Process on {@code table} that decides nothing; its name. */
+    private String applyProcess(String table) {
+        String name = "eval-" + Long.toString(System.nanoTime(), 36);
+        processes.upsert(1L, new ProcessManifestParser().parse("""
+            apiVersion: apps.lumnik.io/v1
+            kind: Process
+            metadata: { name: %s }
+            spec:
+              scope: s
+              on: { event: data.row.changed, table: %s }
+              when: ["label=never"]
+              emit: { type: decision.eval, message: m }
+            """.formatted(name, table)), "kind: Process", null);
+        return name;
+    }
+
+    /** The scheduler is paused here: the process consumer reads the outbox when the test says so. */
+    private void processesReadTheOutbox() {
+        TenantContext.runAsSystem(() -> sweeper.drain(processConsumer.consumer(), 100, processConsumer::batchProcessor));
+    }
+
+    private Boolean evaluated(UUID run) {
+        return given().headers(TestIdentity.tenantAndUser(1L)).when().get("/api/platform/runs/" + run)
+            .then().statusCode(200).extract().path("evaluated");
     }
 
     @Test

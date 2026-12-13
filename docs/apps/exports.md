@@ -425,8 +425,8 @@ $ lm entity export AcmeCustomer -o - | head -3
 
 ```
 $ lm export list
-NAME              ENTITY        SCOPE  DESTINATION  SCHEDULE
-customers-daily   AcmeCustomer  desk   sftp         0 4 * * *
+NAME              SOURCE        SCOPE  DESTINATION  ON         STATE
+customers-daily   AcmeCustomer  desk   sftp         0 4 * * *  
 customers-hourly  AcmeCustomer  desk   s3           0 * * * *
 $ lm export runs customers-daily
 ID        STATUS     TRIGGER   ATTEMPT  ROWS  BYTES  STARTED           ENDED             FAILURE
@@ -441,20 +441,59 @@ $ lm export get customers-daily              # the stored manifest
 - `-o json|yaml` gives every command a stable machine-readable shape for scripts.
 - Short ids from `lm export runs` are accepted everywhere.
 
-### Stop a schedule
+### Stop a schedule or a trigger
 
-There is no `lm export rm` or `disable`. To stop the scheduled runs, re-apply the manifest
-without `spec.schedule`:
+To stop the scheduled runs, re-apply the manifest without `spec.schedule`. An export
+[on a Workflow entry](#deliver-when-a-document-enters-a-state) or
+[on a metric's publication](#on-each-publication) stops the same way, re-applied without `spec.on`:
 
 ```
 $ lm export apply -f customers-daily.yaml        # the same manifest, schedule: line removed
 Applied export "customers-daily" → entity AcmeCustomer, scope desk
 $ lm export list
-NAME             ENTITY        SCOPE  DESTINATION  SCHEDULE
-customers-daily  AcmeCustomer  desk   sftp         
+NAME             SOURCE        SCOPE  DESTINATION  ON  STATE
+customers-daily  AcmeCustomer  desk   sftp
 ```
 
 The export stays, for `lm export run` on demand, with its run history.
+
+### Remove an export
+
+`lm export rm` removes an export for good: a trial, a mistake, a partner that left.
+
+```
+$ lm export rm customers-daily
+Error: API error 409: export 'customers-daily' has a run in flight: wait for it to end, then remove it
+$ lm export rm customers-daily                   # once the run has ended
+export customers-daily deleted
+$ lm export runs customers-daily
+Error: API error 404: no export named 'customers-daily'
+```
+
+What goes, at once:
+
+- the manifest, and with it its schedule or its `spec.on` trigger;
+- its deliveries still waiting (`Pending` in `lm export runs`);
+- its paused or suspended queue.
+
+What stays:
+
+- its runs, with their receipts: what was delivered, where, when, its SHA-256.
+  They are kept, but no `lm export` command shows them again: `lm export runs` answers `404` while
+  the export is gone.
+
+A run in flight (`Queued` or `Running`) refuses the removal with a `409`; `lm export runs NAME`
+shows it, and the JSON answer names it in `runId`. Wait for it to end, then remove the export.
+
+Applied again under the same name, even in another scope, it is a new export:
+
+- it starts with an empty history: `lm export runs` lists none of the old runs;
+- nothing the removed export delivered counts against it. A cron slot or a metric result the removed
+  export delivered may be delivered again. At the same address, a file still there makes that run fail
+  `collision`: a delivered name is never overwritten;
+- a document that entered its Workflow entry before the new apply is not owed to it.
+
+`lm export rm` needs the `lm_integrator` role and the export's scope, like every `lm export` command.
 
 ## Failures, and whether to retry
 
@@ -1348,8 +1387,8 @@ left on the remote side:
 - **Four formatters.** No computed or constant columns, no fixed-width output, no inbound repair
   hooks (`fix-mojibake`, `parse-*`). Clean the data on the way in, and shape it on the way out.
 - **No other destinations:** no local disk, email or HTTP push. No sidecar or `.done` marker file.
-- **No delete or disable** of an export: [stop its schedule](#stop-a-schedule) by re-applying it
-  without `spec.schedule`.
+- **No disable** of an export: [stop its schedule or its trigger](#stop-a-schedule-or-a-trigger) by
+  re-applying it without `spec.schedule` or `spec.on`, or [remove it](#remove-an-export).
 - No back-fill of missed slots. A scheduled or hand-run export never tries again by itself.
 - **On a Workflow entry:**
     - only `workflow.entered`

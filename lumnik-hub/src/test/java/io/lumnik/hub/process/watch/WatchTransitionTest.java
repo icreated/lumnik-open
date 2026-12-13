@@ -837,6 +837,23 @@ class WatchTransitionTest {
         assertThat(silent.changes).containsExactly(new Delete(digest("A")));
     }
 
+    /** #2401: {@code palier-2} decides only from {@code palier-1}; a group reaching it from no band is silent, tracked. */
+    @Test
+    void onAMetricARiseFromABandFromDoesNotNameIsSilentButTracked() {
+        BandTable table = new BandTable(List.of(
+            new Band("palier-2", List.of("coverage_days < 5", "late_orders > 0"), "m2", List.of(), List.of("palier-1")),
+            new Band("palier-1", List.of("coverage_days < 15"), "m1", List.of())), HORS_PALIER, Descent.SILENT);
+        Rule rule = Rule.of(new StoredProcess("p", "s", null, null, "decision.x", null, List.of(), null, true, "m", 1,
+            null, table));
+        Store s = new Store(KEYS, rule);
+        s.baseline(1, List.of(late("A", 20)));
+        assertThat(s.generation(2, List.of(late("A", 3)))).as("no band → palier-2").isEmpty();
+        assertThat(s.changes).containsExactly(new Put(subject("A"), new Row(Row.State.INSIDE, null, "palier-2")));
+        assertThat(s.generation(3, List.of(late("A", 8)))).as("a silent descent").isEmpty();
+        assertThat(s.generation(4, List.of(late("A", 3)))).containsExactly(new Decide(subject("A"), late("A", 3),
+            Move.RISE, in("palier-1"), IN_2, null, in("palier-2")));
+    }
+
     @Test
     void anUnknownAboveAnInsideBandIsNothing() {
         Store s = new Store(KEYS, DECIDE);

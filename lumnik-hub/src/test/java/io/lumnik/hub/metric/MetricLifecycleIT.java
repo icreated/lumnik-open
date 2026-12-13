@@ -14,6 +14,7 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.ConnectionGate;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -162,8 +163,9 @@ class MetricLifecycleIT {
     @Test
     void a_reshape_keeps_a_materialised_metric_its_views_and_its_generation() throws Exception {
         applied(metric("metric2150_life_mat", "materialize: true\nmeasures:\n  top: { max: amount, unit: EUR }"));
-        sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, "
-            + "watermark, computed_at, points, current) VALUES (1, 'metric2150_life_mat', 1, 1, '{}', now(), 1, true) "
+        sql("WITH g AS (INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, "
+            + "request_seq, watermark, computed_at, points, current) VALUES (1, 'metric2150_life_mat', "
+            + MetricBuilds.idOf("metric2150_life_mat") + ", 1, 1, '{}', now(), 1, true) "
             + "RETURNING id) INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed) "
             + "SELECT id, 1, '{}', '{\"top\": 5}', 0 FROM g");
         assertThat(viewColumnType("metric2150_life_mat", "top")).isEqualTo("bigint");
@@ -206,8 +208,9 @@ class MetricLifecycleIT {
         // the apply already owes its universe a build: start from none, so the seeded rows are the whole count
         sql("DELETE FROM core.metric_refresh WHERE metric = 'metric2150_life_mat'");
         for (long tenant : List.of(1L, 2L)) {
-            sql("INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, watermark, "
-                + "computed_at, points, current) VALUES (" + tenant + ", 'metric2150_life_mat', 1, 1, '{}', now(), 0, true)");
+            sql("INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, request_seq, "
+                + "watermark, computed_at, points, current) VALUES (" + tenant + ", 'metric2150_life_mat', "
+                + MetricBuilds.idOf("metric2150_life_mat") + ", 1, 1, '{}', now(), 0, true)");
             sql("INSERT INTO core.metric_refresh (tenant_id, metric, request_seq, definition_version, reason, "
                 + "requested_at, next_attempt_at) VALUES (" + tenant + ", 'metric2150_life_mat', 1, 1, 'apply', now(), now())");
         }

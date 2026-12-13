@@ -78,8 +78,6 @@ public class ExportEntryDrainer {
     private static final Logger LOG = Logger.getLogger(ExportEntryDrainer.class);
 
     static final String SUBSCRIPTION_CHANGED = "the export's subscription changed while this delivery waited";
-    /** The id a run failed for an Export that is gone carries: there is no row left to name. */
-    private static final UUID NO_EXPORT = new UUID(0, 0);
 
     /**
      * The next delivery to take, of any tenant (cross-tenant by design, as the export dispatcher's: every write below binds the delivery's own tenant): the oldest waiting
@@ -200,21 +198,22 @@ public class ExportEntryDrainer {
         Connection conn = claim.connection();
         Optional<Row> found = ExportManifestStore.lockForClaim(conn, d.tenantId(), d.exportName());
         afterLock.run();
+        if (notOwed(found, d)) return dropped(claim, d);
+        Row row = found.get();
         // a delivery a publication reserved is the subscription's (#2243): once the Export no longer subscribes, it ends;
         // one a person reserved is sent whether or not the Export subscribes
-        if (found.isEmpty() || !d.metric().equals(found.get().sourceMetric()) || !d.scope().equals(found.get().scope())
-                || (d.bySubscription() && found.get().onMetric() == null)) {
-            endMetric(claim, d, found, null, SUBSCRIPTION_CHANGED);
+        if (!d.metric().equals(row.sourceMetric()) || !d.scope().equals(row.scope())
+                || (d.bySubscription() && row.onMetric() == null)) {
+            endMetric(claim, d, row, null, SUBSCRIPTION_CHANGED);
             return null;
         }
-        Row row = found.get();
         JsonNode root;
         ExportManifest manifest;
         try {
             root = parser.readTree(row.yaml());
             manifest = parser.parse(root);
         } catch (IllegalArgumentException e) {
-            endMetric(claim, d, found, null, e.getMessage());
+            endMetric(claim, d, row, null, e.getMessage());
             return null;
         }
         String address = destinations.addressSha256(ExportRunner.destinationTemplate(root));
@@ -222,7 +221,7 @@ public class ExportEntryDrainer {
         Set<String> columns = metric.isEmpty() ? Set.of()
             : EntityViewCompiler.columnTypesOf(conn, MetricCompiler.viewName(metric.get().name())).keySet();
         if (MetricSource.resolve(manifest, metric, columns, formatters) instanceof ExportDefinitionCheck.Problem problem) {
-            endMetric(claim, d, found, address, problem.sentence());
+            endMetric(claim, d, row, address, problem.sentence());
             return null;
         }
         Optional<MetricReader.Generation> generation = MetricReader.currentGeneration(conn, d.tenantId(),
@@ -232,7 +231,7 @@ public class ExportEntryDrainer {
             return null;
         }
         Optional<ExportRunLedger.Handled> handled =
-            ExportRunLedger.handled(conn, d.tenantId(), d.exportName(), address, generation.get().id());
+            ExportRunLedger.handled(conn, row, address, generation.get().id());
         if (handled.isPresent()) {
             beforeClose.run();
             // A result published since the read may have met this delivery still waiting, so its publication added
@@ -245,25 +244,41 @@ public class ExportEntryDrainer {
             claim.commit();
             return null;
         }
-        return start(claim, row, d.id(), metricRun(d, found, address), permits);
+        return start(claim, row, d.id(), metricRun(d, row, address), permits);
     }
 
-    /**
-     * The delivery's next attempt under the definition just read, or under none when the Export is gone (#2242); its
-     * file's time is now, when the drainer takes it.
-     */
-    private static NewRun metricRun(MetricDelivery d, Optional<Row> found, String address) {
-        Row row = found.orElse(null);
-        return new NewRun(d.tenantId(), row == null ? NO_EXPORT : row.id(), d.exportName(), d.scope(), null,
-            row == null ? "-" : row.destinationKind(), row == null ? "-" : AuditRecorder.sha256(row.yaml()),
-            new RunCause.Published(d.metric()), null, Instant.now(), d.attempts() + 1, d.runId(), address);
+    /** The delivery's next attempt under the definition just read (#2242); its file's time is now, when the drainer takes it. */
+    private static NewRun metricRun(MetricDelivery d, Row row, String address) {
+        return new NewRun(d.tenantId(), row.id(), d.exportName(), d.scope(), null, row.destinationKind(),
+            AuditRecorder.sha256(row.yaml()), new RunCause.Published(d.metric()), null, Instant.now(), d.attempts() + 1,
+            d.runId(), address);
     }
 
     /** Ends a metric delivery before any run starts — a {@code Failed}/{@code definition} run — in the claim's transaction. */
-    private static void endMetric(RunQueueClaim<Delivery> claim, MetricDelivery d, Optional<Row> found, String address,
+    private static void endMetric(RunQueueClaim<Delivery> claim, MetricDelivery d, Row row, String address,
                                   String reason) throws SQLException {
-        failed(claim, d.tenantId(), d.id(), metricRun(d, found, address), reason);
+        failed(claim, d.tenantId(), d.id(), metricRun(d, row, address), reason);
         LOG.warnf("a delivery of export %s (metric %s) failed before it started: %s", d.exportName(), d.metric(), reason);
+    }
+
+    /**
+     * Whether no Export stored now owes {@code d} (#2394): its Export was removed — and maybe applied again under its
+     * name, as another Export that owes nothing of the old one's.
+     */
+    private static boolean notOwed(Optional<Row> found, Delivery d) {
+        return found.isEmpty() || !found.get().id().equals(d.exportId());
+    }
+
+    /**
+     * A delivery no Export stored now owes (#2394): the removal skipped it while this drainer held it, or it was reserved
+     * by a reader of the Export before its removal. Dropped, with no run: never delivered by an Export applied again
+     * under the name, nor recorded under one that is gone.
+     */
+    private static CompletableFuture<?> dropped(RunQueueClaim<Delivery> claim, Delivery d) throws SQLException {
+        ExportObligations.drop(claim.connection(), d.tenantId(), d.id());
+        claim.commit();
+        LOG.infof("a delivery of export %s was dropped: the export that owed it was removed", d.exportName());
+        return null;
     }
 
     /** An entry's document (#2233). */
@@ -271,17 +286,18 @@ public class ExportEntryDrainer {
             throws SQLException {
         Optional<Row> found = ExportManifestStore.lockForClaim(claim.connection(), o.tenantId(), o.exportName());
         afterLock.run();
-        if (found.isEmpty() || !o.reservedUnder(found.get())) {
-            end(claim, o, found, SUBSCRIPTION_CHANGED);
+        if (notOwed(found, o)) return dropped(claim, o);
+        Row row = found.get();
+        if (!o.reservedUnder(row)) {
+            end(claim, o, row, SUBSCRIPTION_CHANGED);
             return null;
         }
-        Row row = found.get();
         EntityManifest entity = ExportRunner.inTenant(o.tenantId(),
             () -> entities.findReloadingIfMissing(o.tenantId(), row.entityName()));
         Optional<String> problem = ExportSubscription.problem(row.on(), row.scope(),
             ExportSubscription.workflow(workflows, o.tenantId(), o.workflow()), entity);
         if (problem.isPresent()) {
-            end(claim, o, found, problem.get());
+            end(claim, o, row, problem.get());
             return null;
         }
         if (writers.writing(o.tenantId(), entity)) {
@@ -289,7 +305,7 @@ public class ExportEntryDrainer {
                 entity.name());
             return null;
         }
-        return start(claim, row, o.id(), newRun(o, found), permits);
+        return start(claim, row, o.id(), newRun(o, row), permits);
     }
 
     /**
@@ -336,21 +352,18 @@ public class ExportEntryDrainer {
     }
 
     /**
-     * The delivery's next attempt under the definition just read — or, when the Export is gone, under none: the
-     * subscription it was reserved under is the one the delivery names either way (the drainer starts a run only when
-     * they are equal).
+     * The delivery's next attempt under the definition just read: the subscription it was reserved under is the one the
+     * delivery names (the drainer starts a run only when they are equal).
      */
-    private static NewRun newRun(Obligation o, Optional<Row> found) {
-        Row row = found.orElse(null);
-        return new NewRun(o.tenantId(), row == null ? NO_EXPORT : row.id(), o.exportName(), o.scope(), o.entityName(),
-            row == null ? "-" : row.destinationKind(), row == null ? "-" : AuditRecorder.sha256(row.yaml()), o.cause(),
-            null, o.observedAt(), o.attempts() + 1, o.runId(), null);
+    private static NewRun newRun(Obligation o, Row row) {
+        return new NewRun(o.tenantId(), row.id(), o.exportName(), o.scope(), o.entityName(), row.destinationKind(),
+            AuditRecorder.sha256(row.yaml()), o.cause(), null, o.observedAt(), o.attempts() + 1, o.runId(), null);
     }
 
     /** Ends the delivery before any run starts — a {@code Failed}/{@code definition} run — in the claim's transaction. */
-    private static void end(RunQueueClaim<Delivery> claim, Obligation o, Optional<Row> found, String reason)
+    private static void end(RunQueueClaim<Delivery> claim, Obligation o, Row row, String reason)
             throws SQLException {
-        failed(claim, o.tenantId(), o.id(), newRun(o, found), reason);
+        failed(claim, o.tenantId(), o.id(), newRun(o, row), reason);
         LOG.warnf("a delivery of export %s (%s #%d) failed before it started: %s", o.exportName(),
             ArtifactName.shown(o.docKey()), o.entrySeq(), reason);
     }

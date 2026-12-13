@@ -174,6 +174,31 @@ class MetricDistributionsTest {
             + "FROM v) d ORDER BY \"warehouse\" NULLS LAST, \"_cut\", \"_rank\" NULLS LAST LIMIT ?");
     }
 
+    /**
+     * #2392: a quantile over an average has no value share column. Its distribution reads its counts and serves no
+     * share, never a column the view does not have.
+     */
+    @Test
+    void aCutWithoutAShareColumnServesNoShare() {
+        StoredCitation averaged = citation(TWO_CUTS
+            .replace("    consumption_value: { sum: quantity, unit: kg }\n",
+                "    consumption_value: { sum: quantity, unit: kg }\n    mean_quantity: { avg: quantity, unit: kg }\n")
+            .replace("    abc_class: { preset: abc, of: consumption_value }\n", "")
+            .replace("quantile: consumption_value", "quantile: mean_quantity"));
+        Plan p = MetricDistributions.plan(averaged, 1, Map.of()).orElseThrow();
+
+        assertThat(p.cuts().get(0).column(AcrossColumns.Role.CLASS_SHARE)).isNull();
+        assertThat(MetricDistributions.distributionSql(p, "connector.\"metric_m\"")).isEqualTo(
+            "WITH v AS MATERIALIZED (SELECT \"warehouse\", min(\"warehouse\"::text) OVER (PARTITION BY \"warehouse\") "
+            + "AS \"_sel0\", \"quarter\", \"quarter_count\", \"quarter_count_share\", \"quarter_population\", "
+            + "\"quarter_unclassified\" FROM connector.\"metric_m\") SELECT * FROM ("
+            + "SELECT DISTINCT 0 AS \"_cut\", \"warehouse\", \"_sel0\", \"quarter\" AS \"_label\", "
+            + "CASE \"quarter\" WHEN 'TOP' THEN 0 WHEN 'LOW' THEN 1 END AS \"_rank\", "
+            + "\"quarter_count\" AS \"_count\", \"quarter_count_share\" AS \"_count_share\", NULL::numeric AS "
+            + "\"_share\", \"quarter_population\" AS \"_population\", \"quarter_unclassified\" AS \"_unclassified\" "
+            + "FROM v) d ORDER BY \"warehouse\" NULLS LAST, \"_cut\", \"_rank\" NULLS LAST LIMIT ?");
+    }
+
     @Test
     void aSelectorFiltersItsClassAndPartitionByTheViewsOwnTypes() {
         Plan p = MetricDistributions.plan(CUTS, 1, query("class", "quarter:LOW", "within.warehouse", "W1")).orElseThrow();

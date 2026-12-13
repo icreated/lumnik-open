@@ -252,6 +252,11 @@ class SqlGuardTest {
             Arguments.of("set_config, schema-qualified", "SELECT pg_catalog.set_config('app.current_tenant','11',true)"),
             Arguments.of("set_config poisoning the pooled session",
                          "SELECT set_config('statement_timeout','1',false)"),
+            // #2455: it judges a table named in a string, which LeakGuard never reads: another scope's date
+            Arguments.of("table_as_of on another scope's table",
+                         "SELECT connector.table_as_of('connector.t_other_scope')"),
+            Arguments.of("table_as_of, quoted", "SELECT \"connector\".\"table_as_of\"('connector.t_x')"),
+            Arguments.of("table_as_of, upper case", "SELECT CONNECTOR.TABLE_AS_OF('connector.t_x')"),
             Arguments.of("query_to_xml (the audit)",
                          "SELECT query_to_xml('select count(*) from connector.connector', false, false, '')::text AS x "
                              + "FROM connector.t_zombie_workorder_p1 w LIMIT 1"),

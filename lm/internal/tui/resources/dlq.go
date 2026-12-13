@@ -28,14 +28,20 @@ type DLQ struct {
 	onError  func(string)
 	sortCol  *style.ColumnSort
 	onSelect func()
-	// The drill-downs, at most one set: :runs leads here by run, :sources by connector.
-	filterConnector string
-	filterRun       string
-	ask             Prompt // wired by the App: ^R asks which run carried the replay
+	// The drill-down, at most one: :runs leads here by run, :sources by connector, :endpoints by endpoint (#2446).
+	sel          client.DlqSelection
+	endpointName string       // the drill-down's endpoint, for the title
+	ask          Prompt       // wired by the App: ^R and R ask which run carried the replay
+	confirm      ConfirmAs    // wired by the App: D and R ask before closing a drill-down
+	toast        func(string) // wired by the App: how many D and R closed
 }
 
-// SetAsk is wired by the App; without it ^R records the replay with no run, as before #1127.
+// SetAsk is wired by the App; without it ^R and R mark nothing replayed: there is no replay without a run (#1377).
 func (d *DLQ) SetAsk(fn Prompt) { d.ask = fn }
+
+// SetConfirm and SetToast are wired by the App; without a confirm, D and R close nothing (#2446).
+func (d *DLQ) SetConfirm(fn ConfirmAs)  { d.confirm = fn }
+func (d *DLQ) SetToast(fn func(string)) { d.toast = fn }
 
 // dlqPageCap is the page the hub serves (it clamps limit to 200).
 const dlqPageCap = 200
@@ -66,16 +72,17 @@ func (d *DLQ) View() tview.Primitive { return d.table }
 
 func (d *DLQ) Hints() string {
 	base := "^R: replay  ^D: discard  d: describe  y: yank  s: sort  r: refresh"
-	if d.FilterActive() {
-		base = "Esc: clear filter  " + base
+	if !d.FilterActive() {
+		return base
 	}
-	return base
+	return "Esc: clear filter  R: replay all  Del: discard all  " + base
 }
 
 func (d *DLQ) setHeader() {
 	headers := []string{
 		"ID",
 		d.sortCol.HeaderLabel(0),
+		"ENDPOINT",
 		"RUN",
 		d.sortCol.HeaderLabel(2),
 		"ATTEMPTS",
@@ -91,8 +98,7 @@ func (d *DLQ) setHeader() {
 // the page is in front (#1109).
 func (d *DLQ) Refresh() {
 	d.offLoop.run(d.app, func() func() {
-		connectorID, runID := d.filters()
-		list, err := d.client.DlqList(connectorID, runID, dlqPageCap)
+		list, err := d.client.DlqList(d.selection(), dlqPageCap)
 		return func() { d.renderList(list, err) }
 	})
 }
@@ -126,46 +132,73 @@ func (d *DLQ) SetTextFilter(q string) { d.q = q; d.renderList(d.all, nil) }
 func dlqKey(it types.DeadLetter) string { return it.ID }
 
 // SetRunFilter narrows the queue to one run's dead letters (#1111). Empty = all.
-func (d *DLQ) SetRunFilter(runID string) { d.setFilters("", runID) }
+func (d *DLQ) SetRunFilter(runID string) { d.setFilter(client.DlqSelection{Run: runID}, "") }
 
 // SetConnectorFilter narrows the queue to one connector's dead letters. Empty = all.
-func (d *DLQ) SetConnectorFilter(connectorID string) { d.setFilters(connectorID, "") }
-
-// ClearFilter shows the whole queue again.
-func (d *DLQ) ClearFilter() { d.setFilters("", "") }
-
-// FilterActive reports whether a drill-down is in force.
-func (d *DLQ) FilterActive() bool {
-	connectorID, runID := d.filters()
-	return connectorID != "" || runID != ""
+func (d *DLQ) SetConnectorFilter(connectorID string) {
+	d.setFilter(client.DlqSelection{Connector: connectorID}, "")
 }
 
-func (d *DLQ) setFilters(connectorID, runID string) {
+// SetEndpointFilter narrows the queue to one endpoint's pending dead letters: the stream Lux names (#2446).
+func (d *DLQ) SetEndpointFilter(connectorID, endpointID, name string) {
+	d.setFilter(client.DlqSelection{Connector: connectorID, Endpoint: endpointID}, name)
+}
+
+// ClearFilter shows the whole queue again.
+func (d *DLQ) ClearFilter() { d.setFilter(client.DlqSelection{}, "") }
+
+// FilterActive reports whether a drill-down is in force.
+func (d *DLQ) FilterActive() bool { return d.selection().Named() }
+
+// setFilter sets the drill-down and forgets the page of the one before: until the new page lands, R and Del count
+// nothing of another drill-down's letters.
+func (d *DLQ) setFilter(sel client.DlqSelection, endpointName string) {
 	d.mu.Lock()
-	d.filterConnector, d.filterRun = connectorID, runID
+	d.sel, d.endpointName = sel, endpointName
+	d.all, d.items = nil, nil
+	d.render()
 	d.mu.Unlock()
 	d.setTitle(false)
 	d.Refresh()
 }
 
-// filters reads the drill-downs under the lock: Refresh carries them into the fetch goroutine.
-func (d *DLQ) filters() (connectorID, runID string) {
+// selection reads the drill-down under the lock: Refresh carries it into the fetch goroutine.
+func (d *DLQ) selection() client.DlqSelection {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.filterConnector, d.filterRun
+	return d.sel
+}
+
+// drillDown is the drill-down in force, its kind and a label for a person — a run's or a connector's short id, an
+// endpoint's name (else its short id) — read once under the lock; "" when none.
+func (d *DLQ) drillDown() (kind, label string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.sel.Run != "":
+		return "run", output.ShortID(d.sel.Run)
+	case d.sel.Endpoint != "" && d.endpointName != "":
+		return "endpoint", d.endpointName
+	case d.sel.Endpoint != "":
+		return "endpoint", output.ShortID(d.sel.Endpoint)
+	case d.sel.Connector != "":
+		return "connector", output.ShortID(d.sel.Connector)
+	}
+	return "", ""
 }
 
 // setTitle names the drill-down in force and, on a full page, that the queue goes on beyond it:
 // the hub serves at most dlqPageCap rows, and a page of exactly that many must not pass for the
 // whole queue.
 func (d *DLQ) setTitle(capped bool) {
-	connectorID, runID := d.filters()
 	title := " :dlq "
-	switch {
-	case runID != "":
-		title = fmt.Sprintf(" :dlq [run=%s] ", output.ShortID(runID))
-	case connectorID != "":
-		title = fmt.Sprintf(" :dlq [conn=%s] ", output.ShortID(connectorID))
+	switch kind, label := d.drillDown(); kind {
+	case "run":
+		title = fmt.Sprintf(" :dlq [run=%s] ", label)
+	case "endpoint": // a name the integrator chose: never read as a colour tag
+		title = fmt.Sprintf(" :dlq [endpoint=%s] ", tview.Escape(label))
+	case "connector":
+		title = fmt.Sprintf(" :dlq [conn=%s] ", label)
 	}
 	if capped {
 		title += fmt.Sprintf("(first %d) ", dlqPageCap)
@@ -208,13 +241,14 @@ func (d *DLQ) render() {
 		}
 		d.table.SetCell(row, 0, idCell)
 		d.table.SetCell(row, 1, dataCell(it.ConnectorLabel()).SetExpansion(1))
-		d.table.SetCell(row, 2, dataCell(output.ShortID(it.RunID)).SetExpansion(1))
-		d.table.SetCell(row, 3, dataCell(it.SkipReason).SetExpansion(1))
-		d.table.SetCell(row, 4, tview.NewTableCell(fmt.Sprintf("%d", it.Attempts)).SetExpansion(1))
-		d.table.SetCell(row, 5, dataCell(it.Resolution).SetExpansion(1))
+		d.table.SetCell(row, 2, dataCell(it.EndpointLabel()).SetExpansion(1)) // the stream it is owed to (#2446)
+		d.table.SetCell(row, 3, dataCell(output.ShortID(it.RunID)).SetExpansion(1))
+		d.table.SetCell(row, 4, dataCell(it.SkipReason).SetExpansion(1))
+		d.table.SetCell(row, 5, tview.NewTableCell(fmt.Sprintf("%d", it.Attempts)).SetExpansion(1))
+		d.table.SetCell(row, 6, dataCell(it.Resolution).SetExpansion(1))
 		// The same message, the same width, the same rule as `lm dlq list` — this used to slice
 		// BYTES and could cut a rune in half (#498).
-		d.table.SetCell(row, 6,
+		d.table.SetCell(row, 7,
 			dataCell(output.Truncate(it.ErrorMessage, output.DlqMessageWidth)).SetExpansion(2))
 	}
 }
@@ -247,6 +281,9 @@ func (d *DLQ) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 			})
 		}
 		return nil
+	case tcell.KeyDelete: // not D: D is what opened this drill-down from :runs, :sources and :endpoints
+		d.discardAll()
+		return nil
 	}
 	switch ev.Rune() {
 	case 's':
@@ -256,8 +293,114 @@ func (d *DLQ) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	case 'r':
 		d.Refresh()
 		return nil
+	case 'R':
+		d.replayAll()
+		return nil
 	}
 	return ev
+}
+
+// stream is the stream a replay must name a run of (the hub refuses any other, #2441): its connector, its endpoint
+// ("" for a writer whose runs carry none), or any endpoint of the connector when anyEndpoint.
+type stream struct {
+	connectorID, endpointID string
+	anyEndpoint             bool
+}
+
+// bulk is what R and Del would close: the drill-down, the words that name it in the question, and its stream.
+type bulk struct {
+	sel    client.DlqSelection
+	what   string
+	stream stream
+}
+
+// bulkTarget is what R and Del would close (#2446): every pending letter of the drill-down in force, named with how
+// many the page shows — and that there may be more when it is full. Nothing without a drill-down (never the whole
+// queue), under a / filter (the close is the drill-down's, not only the rows shown), while the same close is out,
+// or without a question to ask first.
+func (d *DLQ) bulkTarget(key string) (bulk, bool) {
+	sel := d.selection()
+	if !sel.Named() {
+		say(d.onError, "R and Del close a drill-down's pending dead letters: open them with D from :runs, :sources or :endpoints")
+		return bulk{}, false
+	}
+	if d.q != "" {
+		say(d.onError, "clear the / filter first: R and Del close every pending dead letter of the drill-down, not only the rows shown")
+		return bulk{}, false
+	}
+	if d.confirm == nil || d.inFlight.busy(key, d.onError) {
+		return bulk{}, false
+	}
+	d.mu.Lock()
+	all := d.all
+	d.mu.Unlock()
+	b := bulk{sel: sel, stream: stream{connectorID: sel.Connector, endpointID: sel.Endpoint,
+		anyEndpoint: sel.Run == "" && sel.Endpoint == ""}}
+	if sel.Run != "" && len(all) > 0 { // a run's letters are its own stream
+		b.stream.connectorID, b.stream.endpointID = all[0].ConnectorID, all[0].EndpointID
+	}
+	pending := 0
+	for _, it := range all {
+		if it.Resolution == "" {
+			pending++
+		}
+	}
+	capped := len(all) >= dlqPageCap
+	if pending == 0 && !capped {
+		say(d.toast, "no pending dead letter to close")
+		return bulk{}, false
+	}
+	kind, label := d.drillDown()
+	b.what = fmt.Sprintf("the %d pending dead letter(s) of %s %s", pending, kind, label)
+	if capped { // the page is the newest only: the hub closes every pending one, beyond it too
+		b.what = fmt.Sprintf("every pending dead letter of %s %s (%d among the %d shown, more beyond them)",
+			kind, label, pending, len(all))
+	}
+	return b, true
+}
+
+// discardAll discards every pending letter of the drill-down at once, after asking (#2446).
+func (d *DLQ) discardAll() {
+	b, ok := d.bulkTarget("Del")
+	if !ok {
+		return
+	}
+	d.confirm("Discard "+b.what+"?", "Discard", func() {
+		d.closeAll("Del", "discard", "discarded: %d dead letter(s)", func() (int, error) {
+			return d.client.DlqDiscardAll(b.sel)
+		})
+	})
+}
+
+// replayAll marks every pending letter of the drill-down replayed by the run that carried them again: it names the
+// run as ^R does, then asks (#2446). The hub closes only those the run could have carried.
+func (d *DLQ) replayAll() {
+	b, ok := d.bulkTarget("R")
+	if !ok {
+		return
+	}
+	d.askRun("R", b.stream, func(runID string) {
+		d.confirm(fmt.Sprintf("Mark %s replayed by run %s?", b.what, output.ShortID(runID)), "Mark replayed", func() {
+			d.closeAll("R", "replayed", "marked replayed: %d dead letter(s)", func() (int, error) {
+				return d.client.DlqReplayedAll(b.sel, runID)
+			})
+		})
+	})
+}
+
+// closeAll runs one bulk close off the event loop, under key, and says how many it closed.
+func (d *DLQ) closeAll(key, verb, done string, call func() (int, error)) {
+	d.inFlight.background(d.app, key, d.onError, func() func() {
+		n, err := call()
+		return func() {
+			if err != nil {
+				say(d.onError, fmt.Sprintf("%s: %v", verb, err))
+			} else {
+				say(d.toast, fmt.Sprintf(done, n))
+			}
+			d.Refresh()
+		}
+	})
 }
 
 // Describable
@@ -271,6 +414,11 @@ func (d *DLQ) SelectedDescribe() (string, string, bool) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "id:          %s\n", esc(it.ID))
 	fmt.Fprintf(&b, "connector:   %s\n", esc(it.ConnectorNameAndID()))
+	if it.EndpointName != "" {
+		fmt.Fprintf(&b, "endpoint:    %s (%s)\n", esc(it.EndpointName), esc(it.EndpointID))
+	} else if it.EndpointID != "" {
+		fmt.Fprintf(&b, "endpoint:    %s\n", esc(it.EndpointID))
+	}
 	fmt.Fprintf(&b, "run:         %s\n", esc(it.RunID))
 	fmt.Fprintf(&b, "reason:      %s\n", esc(it.SkipReason))
 	fmt.Fprintf(&b, "attempts:    %d\n", it.Attempts)
@@ -298,6 +446,7 @@ func (d *DLQ) SelectedYank() (string, bool) {
 	type out struct {
 		ID          string `json:"id"`
 		ConnectorID string `json:"connectorId"`
+		EndpointID  string `json:"endpointId,omitempty"`
 		RunID       string `json:"runId"`
 		Reason      string `json:"reason"`
 		Error       string `json:"error"`
@@ -306,6 +455,7 @@ func (d *DLQ) SelectedYank() (string, bool) {
 	data, err := json.MarshalIndent(out{
 		ID:          it.ID,
 		ConnectorID: it.ConnectorID,
+		EndpointID:  it.EndpointID,
 		RunID:       it.RunID,
 		Reason:      it.SkipReason,
 		Error:       it.ErrorMessage,
@@ -319,13 +469,10 @@ func (d *DLQ) SelectedYank() (string, bool) {
 
 const noRunToReplay = "replayed: name the run that carried the row — no run carried it? ^D discards it"
 
-// replayed marks a letter replayed and names the run that carried it (#1127): it offers the
-// letter's connector's latest run — Enter takes it, anything else is the run typed. There is no
-// replay without a run (#1377): with none to offer and none typed, it says to discard instead.
-// The lookup and the mark run off the event loop, each under ^R: a ^R pressed while either is
-// out is dropped.
+// replayed marks a letter replayed by the run that carried it (#1127, askRun). The lookup and the mark run off the
+// event loop, each under ^R: a ^R pressed while either is out is dropped.
 func (d *DLQ) replayed(it types.DeadLetter) {
-	mark := func(runID string) {
+	d.askRun("^R", stream{connectorID: it.ConnectorID, endpointID: it.EndpointID}, func(runID string) {
 		d.inFlight.background(d.app, "^R", d.onError, func() func() {
 			err := d.client.DlqReplayed(it.ID, runID)
 			return func() {
@@ -335,17 +482,23 @@ func (d *DLQ) replayed(it types.DeadLetter) {
 				d.Refresh()
 			}
 		})
-	}
+	})
+}
+
+// askRun names the run that carried a replay: it offers the stream's latest Completed run — Enter takes it,
+// anything else is the run typed — and hands it to then. There is no replay without a run (#1377): with none to
+// offer and none typed, it says to discard instead. The lookup runs off the event loop, under key.
+func (d *DLQ) askRun(key string, s stream, then func(runID string)) {
 	if d.ask == nil { // no prompt to name the run with: there is no replay without one
 		say(d.onError, noRunToReplay)
 		return
 	}
-	d.inFlight.background(d.app, "^R", d.onError, func() func() {
-		latest := latestRun(d.client, it.ConnectorID)
+	d.inFlight.background(d.app, key, d.onError, func() func() {
+		latest := latestRun(d.client, s)
 		return func() {
 			label := "Run that carried the replay: "
 			if latest != "" {
-				label = fmt.Sprintf("Run that carried the replay (Enter: %s, the connector's latest): ", output.ShortID(latest))
+				label = fmt.Sprintf("Run that carried the replay (Enter: %s, the latest Completed one): ", output.ShortID(latest))
 			}
 			d.ask(label, false, func(answer string) {
 				if answer = strings.TrimSpace(answer); answer == "" {
@@ -355,20 +508,24 @@ func (d *DLQ) replayed(it types.DeadLetter) {
 					say(d.onError, noRunToReplay)
 					return
 				}
-				mark(answer)
+				then(answer)
 			})
 		}
 	})
 }
 
-// latestRun is the newest run of a connector, "" when it has none or the hub cannot say.
-func latestRun(c *client.Client, connectorID string) string {
-	runs, err := c.RunList(connectorID, "", 20)
+// latestRun is the newest Completed run of stream s — the only runs the hub takes as a replay's carrier (#1375,
+// #2441) — among its connector's newest; "" when it has none or the hub cannot say.
+func latestRun(c *client.Client, s stream) string {
+	runs, err := c.RunList(s.connectorID, s.endpointID, 20)
 	if err != nil {
 		return ""
 	}
 	var best types.Run
 	for _, r := range runs {
+		if r.Status != "Completed" || !s.anyEndpoint && r.EndpointID != s.endpointID {
+			continue
+		}
 		if best.ID == "" || newestFirst(r, best) {
 			best = r
 		}

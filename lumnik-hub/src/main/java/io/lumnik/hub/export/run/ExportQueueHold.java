@@ -62,7 +62,7 @@ public final class ExportQueueHold {
     public static Optional<Released> release(Connection c, long tenant, String export) {
         return Jdbc.queryOne(c, "ExportQueueHold.release", "WITH gone AS (DELETE FROM connector.export_queue_hold "
                 + "WHERE tenant_id = ? AND export_name = ? RETURNING state) SELECT lower(state), (SELECT count(*) "
-                + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND "
+                + "FROM " + ExportObligations.OWED_BY_STORED + " WHERE o.tenant_id = ? AND o.export_name = ? AND o."
                 + ExportObligations.IS_PENDING + ") FROM gone",
             ps -> {
                 ps.setLong(1, tenant);
@@ -75,10 +75,13 @@ public final class ExportQueueHold {
 
     private static final String SELECT = "SELECT h.export_name, lower(h.state), h.run_id, r.failure_reason, "
         + "h.failures, h.next_attempt_at, h.since, (SELECT count(*) FROM connector.export_obligation o "
-        + "WHERE o.tenant_id = h.tenant_id AND o.export_name = h.export_name AND o." + ExportObligations.IS_PENDING
-        + ") "
+        + "WHERE o.tenant_id = h.tenant_id AND o.export_name = h.export_name AND o.export_id = m.id AND o."
+        + ExportObligations.IS_PENDING + ") "
         + "FROM connector.export_queue_hold h LEFT JOIN connector.export_run r "
-        + "ON r.tenant_id = h.tenant_id AND r.id = h.run_id WHERE h.tenant_id = ?";
+        + "ON r.tenant_id = h.tenant_id AND r.id = h.run_id "
+        // the Export held now: its deliveries are the ones counted (#2394)
+        + "LEFT JOIN connector.export_manifest m ON m.tenant_id = h.tenant_id AND m.name = h.export_name "
+        + "WHERE h.tenant_id = ?";
 
     public static Optional<Hold> find(Connection c, long tenant, String export) {
         return Jdbc.queryOne(c, "ExportQueueHold.find", SELECT + " AND h.export_name = ?", ps -> {

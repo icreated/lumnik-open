@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.domain.ConnectorRunStatus;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.process.ProcessManifestStore;
+import io.lumnik.hub.process.RunEvaluation;
 import io.lumnik.hub.run.RunLock;
 import io.lumnik.hub.run.RunQueueClaim;
 import io.lumnik.hub.run.RunQueueSettings;
@@ -70,9 +71,12 @@ public class ConnectorRunDispatcher {
         "UPDATE connector.connector_run SET status = 'Running', started_at = ?, "
       + "cursor_before = (SELECT cursor_value FROM connector.connector_cursor WHERE endpoint_id = ? AND tenant_id = ?), "
       + "resolution_fence_at = clock_timestamp(), "
-      // The tenant's processes as the run starts under them (#1351); one on a metric reads no run's rows (#2212).
+      // The tables whose processes read the run's table, and those processes as it starts under them (#1351, #2391);
+      // one on a metric reads no run's rows (#2212). The same expression RunEvaluation reads them with, over the
+      // stored list: what the start bound is what every read binds.
+      + "process_readers = ?::text[], "
       + "process_set = (SELECT " + ProcessManifestStore.FINGERPRINT + " FROM core.process_manifest WHERE tenant_id = ? "
-      + "AND " + ProcessManifestStore.ROW_PROCESSES + ") "
+      + "AND " + ProcessManifestStore.READING + ") "
       + "WHERE id = ? AND tenant_id = ? AND status = 'Queued'";
 
     private static final String END =
@@ -102,6 +106,7 @@ public class ConnectorRunDispatcher {
     @Inject ConnectorEndpointRepository endpoints;
     @Inject RunQueueSettings settings;
     @Inject IngestionMetrics metrics;
+    @Inject RunEvaluation evaluation;
 
     /** Between the commit of Queued → Running and the hand-over to the worker: where a re-apply could land. */
     private volatile Runnable afterCommit = () -> {};
@@ -197,7 +202,7 @@ public class ConnectorRunDispatcher {
                 end(claim, verdict.problem());
                 return false;
             }
-            if (!start(claim, Instant.now())) return false;   // no longer Queued: someone else ended it
+            if (!start(claim, verdict, Instant.now())) return false;   // no longer Queued: someone else ended it
             claim.commit();
             afterCommit.run();
             engine.startClaimedRun(verdict.connector(), verdict.endpoint(), q.runId(), lock, permits::release);
@@ -235,15 +240,18 @@ public class ConnectorRunDispatcher {
         return new Verdict(c, endpoint, null);
     }
 
-    private boolean start(RunQueueClaim<Queued> claim, Instant startedAt) {
+    private boolean start(RunQueueClaim<Queued> claim, Verdict verdict, Instant startedAt) {
         Queued q = claim.row();
+        List<String> readers = evaluation.readersAtStart(verdict.connector(), verdict.endpoint());
         return Jdbc.update(claim.connection(), "ConnectorRunDispatcher.start", START, ps -> {
             ps.setObject(1, startedAt.atOffset(ZoneOffset.UTC));
             ps.setObject(2, q.endpointId());
             ps.setLong(3, q.tenantId());
-            ps.setLong(4, q.tenantId());
-            ps.setObject(5, q.runId());
-            ps.setLong(6, q.tenantId());
+            ProcessManifestStore.bindTables(ps, 4, readers);
+            ps.setLong(5, q.tenantId());
+            ProcessManifestStore.bindReading(ps, 6, readers);
+            ps.setObject(8, q.runId());
+            ps.setLong(9, q.tenantId());
         }) == 1;
     }
 

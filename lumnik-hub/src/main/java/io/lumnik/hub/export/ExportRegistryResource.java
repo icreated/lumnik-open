@@ -6,10 +6,12 @@ import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.run.ExportEntryDrainer;
+import io.lumnik.hub.export.run.ExportObligations;
 import io.lumnik.hub.export.run.ExportRunLedger;
 import io.lumnik.hub.export.run.ExportQueueHold;
 import io.lumnik.hub.metric.MetricCompiler;
@@ -24,6 +26,7 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -40,7 +43,7 @@ import java.util.UUID;
 import java.util.Set;
 
 /**
- * Scope- and tenant-bound reads over the export manifest store. Both methods carry
+ * Scope- and tenant-bound reads over the export manifest store, and its removal ({@link #remove}). The reads carry
  * @Transactional even though they only read: SET LOCAL app.current_tenant is transaction-scoped
  * (TenantConnectionInterceptor fires it once per JTA transaction), so a read without one sees an
  * empty GUC, the RLS policy's NULLIF(...)::bigint guard turns that into NULL, and
@@ -60,6 +63,7 @@ public class ExportRegistryResource {
     @Inject EntryWriters writers;
     @Inject ExportRunLedger ledger;
     @Inject MetricStore metrics;
+    @Inject AuditRecorder audit;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     private final ExportManifestParser parser = new ExportManifestParser();
@@ -163,7 +167,7 @@ public class ExportRegistryResource {
         Object authorized = ExportRunResource.authorize(store, tenant, name);
         if (!(authorized instanceof ExportManifestStore.Row row)) return (Response) authorized;
         UUID id = ApiErrors.uuidOrRefuse(rawId);
-        return ledger.deliveryState(tenant, row.name(), id)
+        return ledger.deliveryState(row, id)
             .map(d -> Response.ok(d).build())
             .orElseGet(() -> ApiErrors.notFound("no delivery " + id + " of export '" + row.name() + "'"));
     }
@@ -189,6 +193,55 @@ public class ExportRegistryResource {
         ExportQueueHold.Released released = (ExportQueueHold.Released) outcome;
         drainer.wake();
         return Response.accepted(Map.of("resumed", released.state(), "waiting", released.waiting())).build();
+    }
+
+    /**
+     * {@code lm export rm} (#2394): removes the Export — its definition, and with it its schedule or its subscription —
+     * its deliveries still waiting and its held queue, in one transaction. Its runs stay in the table, with their
+     * receipts, for an audit; no door serves them again. An Export applied again under the name is a new Export, by id:
+     * it starts with no history, and nothing the removed one delivered counts against it.
+     * Judged as every Export door, on the row as stored: 404, then the scope's 403 — before any lock, so a caller
+     * without the scope never holds the Export's row. Then the row is locked and judged again, since it may have changed
+     * meanwhile: removed and applied again (another id: its scope first — the uniform 403 when the caller does not hold
+     * it, else a 409 to remove it again), or applied again in another scope (same id: the 403). A run in flight refuses
+     * it (409): the row is locked before the runs are asked, and every claim asks that row under a share lock first, so
+     * no run starts between the answer and the delete. On the admin datasource, as the deliveries' own writers (the app
+     * role has no DELETE on them): every statement binds the tenant.
+     */
+    @DELETE
+    @Path("/{name}")
+    public Response remove(@PathParam("name") String name) {
+        long tenant = RequireTenant.current();
+        Object outcome = Jdbc.transaction(adminDs, "ExportRegistryResource.remove", (Jdbc.TxFunction<Object>) c -> {
+            Optional<ExportManifestStore.Row> found = ExportManifestStore.read(c, tenant, name);
+            if (found.isEmpty()) return ApiErrors.notFound("no export named '" + name + "'");
+            ExportManifestStore.Row row = found.get();
+            if (!ScopeGrants.allows(row.scope())) return ApiErrors.scopeNotGranted();
+            Optional<ExportManifestStore.Row> locked = ExportManifestStore.lockForRemoval(c, tenant, name);
+            // the row this statement waited on was deleted: whether the name was applied again is the next one's to see
+            if (locked.isEmpty()) locked = ExportManifestStore.read(c, tenant, name);
+            if (locked.isEmpty()) return ApiErrors.notFound("no export named '" + name + "'");
+            ExportManifestStore.Row held = locked.get();
+            // judged again on the row now there: a re-apply may change the scope, keeping the id or not — a caller who
+            // does not hold the new one learns nothing of it but the uniform 403
+            if (!ScopeGrants.allows(held.scope())) return ApiErrors.scopeNotGranted();
+            if (!held.id().equals(row.id()))
+                return ApiErrors.conflict("export '" + row.name() + "' changed while it was being removed: remove it again");
+            Optional<UUID> inFlight = ExportRunLedger.runInFlight(c, tenant, held.name());
+            if (inFlight.isPresent())
+                return ApiErrors.conflict("export '" + held.name() + "' has a run in flight: wait for it to end, then "
+                    + "remove it", "runId", inFlight.get());
+            ExportObligations.dropWaiting(c, tenant, held.name());
+            ExportQueueHold.release(c, tenant, held.name());
+            ExportManifestStore.delete(c, tenant, held.id());
+            return held;
+        });
+        if (outcome instanceof Response refused) return refused;
+        ExportManifestStore.Row removed = (ExportManifestStore.Row) outcome;
+        audit.record("Export", removed.name(), "DELETE", Map.of(
+            "scope", removed.scope(),
+            "manifest_sha256", AuditRecorder.sha256(removed.yaml())));
+        return Response.noContent().build();
     }
 
     @GET

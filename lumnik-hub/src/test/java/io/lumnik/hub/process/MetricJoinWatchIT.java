@@ -256,18 +256,21 @@ class MetricJoinWatchIT {
 
     /**
      * A join the Entity's apply gains is compared from the current result, not from nothing: the change after it
-     * decides, as the next publication finds the memory the apply filled.
+     * decides, as the next publication finds the memory the apply filled. The Process is off while the Entity holds no
+     * {@code echu}: on, it would be disabled by that apply (#2412).
      */
     @Test
     void aJoinGainedByTheEntitysApplyIsComparedFromTheCurrentResult() {
         owes(T, "C-1", "500");
         publish(T);
+        execSql(adminDs, "UPDATE core.process_manifest SET enabled = false WHERE name = 'mjw-gros'");
         apply(ORDERS.replace("""
             joins:
               - metric: mjw_echu
                 on: { client: client }
                 map: { echu: echu }
             """, ""));
+        execSql(adminDs, "UPDATE core.process_manifest SET enabled = true WHERE name = 'mjw-gros'");
         apply(ORDERS);
         assertThat(memoryGeneration(T)).as("filled by the apply").isEqualTo(currentGeneration(T));
         baseline.runAll();

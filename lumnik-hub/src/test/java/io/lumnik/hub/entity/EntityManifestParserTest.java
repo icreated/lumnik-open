@@ -183,6 +183,337 @@ class EntityManifestParserTest {
         .hasMessage("column 'acknowledged_po' is mapped by no source: only fused columns are compared, conflicts: false says nothing");
   }
 
+  // #2411: a value's unit and the instant it was measured, which a decision citing it carries beside it.
+  private static String reading(String unit, String observedAt) {
+    return """
+        kind: Entity
+        name: Basin
+        match: [basin]
+        columns:
+          free_chlorine:
+            unit: %s
+            observed_at: %s
+        sources:
+          - table: t_reading
+            map: { basin: basin, free_chlorine: free_chlorine, free_chlorine_unit: free_chlorine_unit, seen: seen }
+        """.formatted(unit, observedAt);
+  }
+
+  @Test
+  void a_column_names_its_unit_and_when_it_was_observed() {
+    EntityManifest m = new EntityManifestParser().parse(reading("\"{free_chlorine_unit}\"", "seen"));
+    assertThat(m.columns().get("free_chlorine").unit()).isEqualTo("{free_chlorine_unit}");
+    assertThat(m.columns().get("free_chlorine").observedAt()).isEqualTo("seen");
+    assertThat(new EntityManifestParser().parse(reading("mg/L", "seen")).columns().get("free_chlorine").unit())
+        .isEqualTo("mg/L");
+  }
+
+  @Test
+  void observed_at_must_name_another_column_of_the_entity() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("mg/L", "measured")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' is observed at 'measured', not a column of the Entity");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("mg/L", "free_chlorine")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' is observed at itself: observed_at names the column holding when it was measured");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("mg/L", "\"   \"")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' has a blank observed_at");
+  }
+
+  @Test
+  void a_unit_is_a_text_or_one_column_in_braces() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("\"{unit_of_chlorine}\"", "seen")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' reads its unit from 'unit_of_chlorine', not a column of the Entity");
+    for (String bad : List.of("\"{free_chlorine_unit\"", "\"mg/{L}\"", "\"{}\"", "\"{ free_chlorine_unit }\""))
+      assertThatThrownBy(() -> new EntityManifestParser().parse(reading(bad, "seen")))
+          .as(bad)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageStartingWith("column 'free_chlorine' has the unit '")
+          .hasMessageEndingWith("': a text such as mg/L, or one column in braces such as {unit}");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("\"  \"", "seen")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' has a blank unit");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(reading("\" mg/L\"", "seen")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' has the unit ' mg/L' with leading or trailing spaces");
+  }
+
+  // #2419: how long a reading stays attested, counted from its observed_at.
+  private static String valid(String validFor, String observedAt) {
+    return """
+        kind: Entity
+        name: Basin
+        match: [basin]
+        columns:
+          free_chlorine:
+            %s
+            valid_for: %s
+        sources:
+          - table: t_reading
+            map: { basin: basin, free_chlorine: free_chlorine, seen: seen, hours: hours }
+        """.formatted(observedAt == null ? "label: Chlore" : "observed_at: " + observedAt, validFor);
+  }
+
+  @Test
+  void a_reading_is_valid_for_a_duration_written_or_read_from_a_column() {
+    assertThat(new EntityManifestParser().parse(valid("12h", "seen")).columns().get("free_chlorine").validFor())
+        .isEqualTo("12h");
+    assertThat(new EntityManifestParser().parse(valid("\"{hours}h\"", "seen")).columns().get("free_chlorine").validFor())
+        .isEqualTo("{hours}h");
+    for (String ok : List.of("90m", "2d")) new EntityManifestParser().parse(valid(ok, "seen"));
+  }
+
+  @Test
+  void valid_for_is_refused_out_of_its_grammar_without_observed_at_or_on_an_unknown_column() {
+    for (String bad : List.of("12", "1.5h", "12 h", "now-12h", "\"{hours}\"", "12w", "\"{ hours }h\"", "0h", "000m"))
+      assertThatThrownBy(() -> new EntityManifestParser().parse(valid(bad, "seen")))
+          .as(bad)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageStartingWith("column 'free_chlorine' is valid for '")
+          .hasMessageEndingWith("': write a duration such as 12h, 90m, 2d or {column}h (units m, h, d)");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(valid("\"{days}h\"", "seen")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' is valid for a duration read from 'days', not a column of the Entity");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(valid("12h", null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("column 'free_chlorine' declares valid_for without observed_at: its age is counted from when it was measured");
+  }
+
+  // #2410: a stream of observations, of which the source keeps, per match key, the latest by event time.
+  private static String latest(String latestBy, String extra) {
+    return """
+        kind: Entity
+        name: Room
+        match: [room]
+        sources:
+          - table: t_co2
+            latest_by: %s
+            map: { room: room, co2_ppm: co2_ppm, observed_at: co2_observed_at }
+        %s""".formatted(latestBy, extra);
+  }
+
+  @Test
+  void a_source_keeps_the_latest_row_by_one_of_its_columns() {
+    EntityManifest m = new EntityManifestParser().parse(latest("observed_at", ""));
+    assertThat(m.sources().get(0).latestBy()).isEqualTo("observed_at");
+    assertThat(new EntityManifestParser().parse(CUSTOMER_YAML).sources().get(0).latestBy()).isNull();
+  }
+
+  @Test
+  void latest_by_names_a_column_the_source_maps_and_reads_a_table() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(latest("seen_at", "")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_co2' keeps its latest row by 'seen_at', a column it does not map (room, co2_ppm, observed_at)");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(latest("\"  \"", "")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_co2' has a blank latest_by");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(latest("\" observed_at \"", "")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_co2' has the latest_by ' observed_at ' with leading or trailing spaces");
+    assertThatThrownBy(() -> new EntityManifestParser().parse("""
+        kind: Entity
+        name: Room
+        match: [room]
+        sources:
+          - table: v_otherroom
+            latest_by: observed_at
+            map: { room: room, observed_at: observed_at }
+        """))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 'v_otherroom' is another Entity's view: latest_by keeps the latest row of a table a connector writes");
+  }
+
+  // #2436: a stream keeps, beside its latest reading, the one taken a window before it — each column it maps, _before
+  private static String previous(String latestBy, String previous, String map) {
+    return """
+        kind: Entity
+        name: Pump
+        match: [asset]
+        sources:
+          - table: t_register
+            map: { asset: asset, window_minutes: window_minutes }
+          - table: t_telemetry
+        %s    previous: %s
+            map: %s
+        """.formatted(latestBy == null ? "" : "    latest_by: " + latestBy + "\n", previous, map);
+  }
+
+  private static final String TELEMETRY = "{ asset: asset, pressure_bar: pressure_bar, observed_at: reading_observed_at }";
+
+  @Test
+  void a_stream_keeps_the_reading_a_window_before_its_latest() {
+    EntityManifest m = new EntityManifestParser().parse(previous("observed_at", "\"{window_minutes}m\"", TELEMETRY));
+    assertThat(m.sources().get(1).previous()).isEqualTo("{window_minutes}m");
+    assertThat(m.previousColumns()).as("every column it maps but the match key")
+        .containsExactly("pressure_bar_before", "reading_observed_at_before");
+    assertThat(m.canonicalColumns()).as("a value the row holds")
+        .containsSubsequence("pressure_bar", "reading_observed_at", "pressure_bar_before", "reading_observed_at_before");
+    assertThat(new EntityManifestParser().parse(previous("observed_at", "10m", TELEMETRY)).sources().get(1).previous())
+        .isEqualTo("10m");
+    assertThat(new EntityManifestParser().parse(CUSTOMER_YAML).previousColumns()).isEmpty();
+  }
+
+  @Test
+  void a_reading_before_carries_its_columns_unit_and_is_observed_at_the_reading_before() {
+    EntityManifest m = new EntityManifestParser().parse(previous("observed_at", "10m", TELEMETRY) + """
+        columns:
+          pressure_bar: { label: Pressure, unit: bar, observed_at: reading_observed_at }
+          window_minutes: { unit: "{asset}" }
+        """);
+    EntityManifest.ColumnMeta before = m.columns().get("pressure_bar_before");
+    assertThat(before.unit()).isEqualTo("bar");
+    assertThat(before.observedAt()).isEqualTo("reading_observed_at_before");
+    assertThat(before.label()).as("what it says of a reading only").isNull();
+    EntityManifest declared = new EntityManifestParser().parse(previous("observed_at", "10m", TELEMETRY) + """
+        columns:
+          pressure_bar: { unit: bar }
+          pressure_bar_before: { unit: hPa }
+        """);
+    assertThat(declared.columns().get("pressure_bar_before").unit()).as("its own declaration wins").isEqualTo("hPa");
+  }
+
+  @Test
+  void previous_needs_latest_by_and_a_duration() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(previous(null, "10m", TELEMETRY)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_telemetry' keeps a previous reading without latest_by: the reading before is counted "
+            + "back from the latest by event time");
+    for (String bad : List.of("10", "1.5h", "10 m", "0m", "\"\"", "\" 10m\"", "now-10m", "\"{ window_minutes }m\""))
+      assertThatThrownBy(() -> new EntityManifestParser().parse(previous("observed_at", bad, TELEMETRY)))
+          .as(bad)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageStartingWith("source 't_telemetry' keeps the reading '")
+          .hasMessageEndingWith("' before its latest: write a duration such as 12h, 90m, 2d or {column}h (units m, h, d)");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(previous("observed_at", "36526d", TELEMETRY)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_telemetry' keeps the reading '36526d' before its latest: a window of at most a century");
+    assertThat(new EntityManifestParser().parse(previous("observed_at", "36525d", TELEMETRY)).sources().get(1).previous())
+        .isEqualTo("36525d");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(previous("observed_at", "\"{minutes}m\"", TELEMETRY)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_telemetry' keeps the reading a duration read from 'minutes' before its latest, not a "
+            + "column of the Entity");
+  }
+
+  @Test
+  void a_previous_column_collides_with_no_other() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(previous("observed_at", "10m",
+        "{ asset: asset, pressure_bar: pressure_bar, old: Pressure_Bar_Before, observed_at: reading_observed_at }")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_telemetry' keeps its previous pressure_bar as 'pressure_bar_before', which collides "
+            + "(case-insensitively) with another column of the entity");
+    String longName = "p".repeat(57);
+    assertThatThrownBy(() -> new EntityManifestParser().parse(previous("observed_at", "10m",
+        "{ asset: asset, x: " + longName + ", observed_at: reading_observed_at }")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("source 't_telemetry' keeps its previous " + longName + " as '" + longName
+            + "_before', longer than the 63 bytes a column name may hold");
+  }
+
+  // #2439: how long a stream of readings in another table spent in a condition within the row's interval
+  private static String span(String span) {
+    return """
+        kind: Entity
+        name: ColdLot
+        match: [lot]
+        sources:
+          - table: t_lots
+            map: { lot: lot, asset: asset, loaded_at: loaded_at, unloaded_at: unloaded_at, max_c: max_c }
+        formulas:
+          max_k: { formula: "max_c + 273", unit: K }
+        spans:
+          exposed:
+        %s""".formatted(span.indent(4));
+  }
+
+  private static final String EXPOSED = """
+      readings: t_room_temp
+      on: { asset: asset }
+      at: measured_at
+      at_most: 15m
+      from: loaded_at
+      to: unloaded_at
+      when: "temperature_c>{max_c}"
+      """;
+
+  @Test
+  void a_span_adds_its_four_columns_and_follows_its_readings() {
+    EntityManifest m = new EntityManifestParser().parse(span(EXPOSED));
+    EntityManifest.Span exposed = m.spans().get("exposed");
+    assertThat(exposed.readings()).isEqualTo("t_room_temp");
+    assertThat(exposed.atMost()).isEqualTo("15m");
+    assertThat(exposed.to()).isEqualTo("unloaded_at");
+    assertThat(m.spanColumns())
+        .containsExactly("exposed_minutes", "exposed_from", "exposed_to", "exposed_gap_minutes");
+    assertThat(m.computedColumns()).as("the view computes them").containsAll(m.spanColumns());
+    assertThat(m.canonicalColumns()).doesNotContainAnyElementsOf(m.spanColumns());
+    assertThat(m.spanJoins()).as("a lookup for whoever follows a table's changes, joining nothing")
+        .containsExactly(new EntityManifest.Join("t_room_temp", "asset", "asset", Map.of()));
+    assertThat(m.joins()).isEmpty();
+    assertThat(new EntityManifestParser().parse(span(EXPOSED.replace("to: unloaded_at\n", ""))).spans().get("exposed")
+        .to()).as("to the end of the last reading").isNull();
+    assertThat(new EntityManifestParser().parse(span(EXPOSED.replace("{max_c}", "{max_k}"))).spans()).as("a formula: "
+        + "the span is computed after it").hasSize(1);
+    assertThat(new EntityManifestParser().parse(span(EXPOSED.replace("{max_c}", "-2.5"))).spans()).hasSize(1);
+  }
+
+  /** #2453: an Entity with joins is rebuilt at parse, to file its metric joins apart: its spans stay. */
+  @Test
+  void a_span_beside_joins_is_kept() {
+    EntityManifest m = new EntityManifestParser().parse(span(EXPOSED).replace("formulas:", """
+        joins:
+          - table: t_products
+            from: asset
+            to: asset
+            map: { label: product_label }
+          - metric: room_hours
+            on: { asset: asset }
+            map: { hours: hours }
+        formulas:"""));
+    assertThat(m.joins()).hasSize(1);
+    assertThat(m.metricJoins()).hasSize(1);
+    assertThat(m.spans()).containsOnlyKeys("exposed");
+    assertThat(m.spanColumns()).contains("exposed_minutes");
+  }
+
+  @Test
+  void a_span_is_refused_by_name_of_what_it_misses() {
+    Map<String, String> refused = new LinkedHashMap<>();
+    refused.put(EXPOSED.replace("readings: t_room_temp", "readings: v_coldroom"),
+        "spans.exposed.readings: 'v_coldroom' is another Entity's view — a span reads a table a connector writes");
+    refused.put(EXPOSED.replace("on: { asset: asset }", "on: { site: asset }"),
+        "spans.exposed.on: 'site' is not a column the sources fuse");
+    refused.put(EXPOSED.replace("on: { asset: asset }", "on: { asset: asset, lot: lot }"),
+        "spans.exposed.on: one column of the row, equal to one of the readings");
+    refused.put(EXPOSED.replace("at_most: 15m", "at_most: \"{minutes}m\""),
+        "spans.exposed.at_most: '{minutes}m' — write a duration such as 15m, 2h or 1d");
+    refused.put(EXPOSED.replace("at_most: 15m", "at_most: 0m"),
+        "spans.exposed.at_most: '0m' — write a duration such as 15m, 2h or 1d");
+    refused.put(EXPOSED.replace("from: loaded_at", "from: loaded"),
+        "spans.exposed.from: 'loaded' is not a column of the entity");
+    refused.put(EXPOSED.replace("to: unloaded_at", "to: loaded_at"), "spans.exposed: from and to are the same column");
+    refused.put(EXPOSED.replace("temperature_c>{max_c}", "temperature_c > max_c"),
+        "spans.exposed.when: 'temperature_c > max_c' is not a condition on a reading — write column>number or "
+            + "column>{column of the row} (>, >=, <, <=, =)");
+    refused.put(EXPOSED.replace("{max_c}", "{exposed_minutes}"),
+        "spans.exposed.when: 'exposed_minutes' is not a column of the row");
+    refused.put(EXPOSED.replace("at: measured_at\n", ""),
+        "spans.exposed is required to carry readings, on, at, at_most, from and when — at is missing");
+    refused.forEach((yaml, message) -> assertThatThrownBy(() -> new EntityManifestParser().parse(span(yaml)))
+        .as(message).isInstanceOf(IllegalArgumentException.class).hasMessage(message));
+    assertThatThrownBy(() -> new EntityManifestParser().parse(span(EXPOSED).replace("  exposed:", "  Exposed:")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("spans: 'Exposed' is not a span name (lower-case letters, digits and _, start with a letter, "
+            + "at most 51 characters)");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(span(EXPOSED).replace("max_k:", "exposed_minutes:")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("spans.exposed: 'exposed_minutes' collides (case-insensitively) with another column of the entity");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(span(EXPOSED + "door: open\n")))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("spans.exposed.door");
+  }
+
   @Test
   void tolerates_a_column_key_with_no_metadata() {
     // `columns: { customer_code: }` deserializes to a null ColumnMeta — must not NPE; it's just a

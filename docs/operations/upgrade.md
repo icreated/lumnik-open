@@ -68,6 +68,111 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### A share of a total reads only a measure that adds up { #a-share-reads-only-a-measure-that-adds-up }
+
+**Who is concerned:** a metric whose `across` declares `share`, `pareto` or `preset: abc` over an `avg`, a `min`, a
+`max`, a `count_distinct` or a `formula` measure, and a `quantile` over one of them
+([Which measure an entry reads](../apps/metrics-across.md#which-measure-an-entry-reads)).
+
+The total of an average or a ratio is no figure. Such an entry is now refused at apply. A metric already stored with
+one is no longer computed:
+
+- `lm metric get` shows a `last error:` line, and the Processes that read the metric are suspended;
+- that line does not name the reason yet, and `lm metric list` still says `valid`;
+- a `quantile` over such a measure keeps its `_share` column until it is applied again.
+
+**The gesture:** look for these entries in your metric files. Apply each metric again, `lm metric apply -f <file>`:
+the refusal names the entry and the measure. Read a `sum` or a `count` instead, or rank with `rank` or `quantile`, or
+drop the entry.
+
+### An Entity apply is judged against what watches it { #an-entity-apply-is-judged-against-what-watches-it }
+
+**Who is concerned:** every Entity that an enabled Process on rows or a Workflow watches
+([What watches the entity](../entities.md#what-watches-the-entity)).
+
+An Entity apply is refused, `409`, while an enabled Process or Workflow on its view reads a column the view would not
+return. This holds for a column the apply drops, and for one already missing: a Process left so before the upgrade
+said `observing` and never decided again. Such a watcher now refuses every apply of its Entity, one that changes
+nothing included.
+
+- A Process is judged on its `when` lines and the `{column}` they compare with, its bands, its messages, `fields` and
+  its key. A Workflow, on its status, key, order and due date columns.
+- A Process or Workflow apply, and an enable, are refused over a column the Entity does not hold.
+- On a shared Entity, another tenant's watcher never refuses the apply: the apply disables it, and that tenant reads
+  why in `lm process list` or `lm workflow list`.
+
+**The gesture:** if an Entity apply answers `409`, keep the column, or apply the Process again without it, or disable
+or delete the Process or Workflow it names. After applying a shared Entity from `hubadmin`, ask each tenant to read
+`lm process list` and `lm workflow list`.
+
+### `--wait-evaluated` judges the Processes on the run's table { #wait-evaluated-judges-the-processes-on-the-runs-table }
+
+**Who is concerned:** a script that runs `lm run get --wait-evaluated`, or reads the `EVALUATED` column
+([Quickstart](../apps/processes.md#quickstart)).
+
+A run is now judged against the Processes that read its table when it started: a Process on that table, or on an Entity
+that fuses it. A Process applied, enabled or disabled on another table changes nothing.
+
+- A run whose table no enabled Process reads exits `1`. Before, it read `yes`.
+- A Process on an Entity that only joins the table is not waited for: alone, it leaves the run exiting `1`.
+- `EVALUATED` stays `no` while a Process holds the run's rows parked: during its starting point, or the clock's pass.
+  The answer may come later than before, never earlier.
+
+**The gesture:** read the exit code in your scripts. On `1`, read the inbox: the run's decisions are there whatever
+the answer. Give `--timeout` room for a Process that reads the clock.
+
+### With several hub replicas, stop them again before you start the new one { #with-several-hub-replicas-stop-them-again }
+
+**Who is concerned:** a hub run with more than one replica (Helm `hub.replicas` above 1).
+
+While an old replica runs beside the new database:
+
+- its metric builds fail: each computed result now names its metric's id, which it does not write;
+- its Export deliveries are refused: each waiting delivery now names its Export.
+
+**The gesture:** as for v1.20.0, scale to zero, upgrade, then scale back, rather than a rolling update.
+
+### Lux reads the doubts already there { #lux-reads-the-doubts-already-there }
+
+**Who is concerned:** a hub that declares vitals ([Vitals and Lux](../apps/lux.md)).
+
+Lux is new. It reads what the hub kept before the upgrade:
+
+- a row of a stream waiting in the dead letters, from any run, keeps that stream `unknown`, until it is replayed or
+  discarded;
+- a csv run that guessed its file's encoding and wrote rows keeps its stream `unknown`, until the file is read again,
+  whole, under a declared `parser.encoding`. The upgrade marks the `Partial` runs whose sentence says so.
+
+The first start reads the run history and the dead letters once, to mark them and to index them. On a large hub, plan
+a longer first start.
+
+**The gesture:** before you declare a vital, list what waits, `lm dlq list --connector <name>`. Close it in one
+gesture per run or per endpoint: `lm dlq replayed --run <run> --new-run-id <run>` if a later run carried the rows
+again, else `lm dlq discard --connector <name> --endpoint <endpoint>`. For a guessed encoding, declare
+`parser.encoding`, run `lm endpoint reset-cursor <connector>/<endpoint>`, then run the connector
+([Rows read under a guessed encoding](../apps/lux.md#rows-read-under-a-guessed-encoding)).
+
+**How you know:** `lm status` names each doubt and its source.
+
+### A read-only role created after the upgrade { #a-read-only-role-created-after-the-upgrade }
+
+**Who is concerned:** you create `lumnik_readonly` yourself, and you create it, or create it again, after the hub
+started on v1.21.0.
+
+An Entity with `spans` reads one function with its owner's rights,
+[`connector.table_as_of`](../security/rls.md#the-one-call-it-may-make-beyond-its-rights). The upgrade grants it to
+`lumnik_readonly` once, if the role exists then. A role created later lacks it: a view, an Export or a question over
+such an Entity is refused.
+
+**The gesture:** none when the role already exists at the upgrade. Otherwise, as a superuser:
+
+```sql
+GRANT EXECUTE ON FUNCTION connector.table_as_of(regclass) TO lumnik_readonly;
+```
+
+**How you know:** the query in [The one call it may make](../security/rls.md#the-one-call-it-may-make-beyond-its-rights)
+lists `connector.table_as_of(regclass)`.
+
 ### Some metrics compute right once applied again { #some-metrics-compute-right-once-applied-again }
 
 **Who is concerned:** a metric whose formula uses `least` or `greatest`, and an `over_time` metric whose

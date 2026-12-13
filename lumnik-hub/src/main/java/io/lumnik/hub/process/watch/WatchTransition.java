@@ -331,6 +331,8 @@ public final class WatchTransition {
         return switch (k.state()) {
             case INSIDE -> new Row(Row.State.INSIDE, null, k.band());
             case UNKNOWN -> new Row(Row.State.UNKNOWN, null);
+            // spec.hold is a Process on rows' (#2435): the apply refuses it on a metric
+            case HOLDING -> throw new IllegalStateException("a Process on a metric holds no duration");
         };
     }
 }

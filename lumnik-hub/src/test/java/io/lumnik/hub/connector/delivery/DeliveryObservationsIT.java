@@ -7,18 +7,23 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -44,6 +49,11 @@ class DeliveryObservationsIT {
     private String name;
     private UUID connector;
     private UUID endpoint;
+    /**
+     * Every connector a test applied: dropped after it, so that no expectation it declared — a missed one included —
+     * is judged later by another IT's sweep.
+     */
+    private final Set<UUID> applied = new HashSet<>();
 
     @BeforeEach
     void apply() {
@@ -51,6 +61,12 @@ class DeliveryObservationsIT {
         connector = UUID.fromString(applyCsv("  expects: { every: day, by: '07:00' }\n"));
         endpoint = Jdbc.queryOne(admin, "it", "SELECT id FROM connector.connector_endpoint WHERE connector_id = ?",
             ps -> ps.setObject(1, connector), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    }
+
+    @AfterEach
+    void drop() {
+        applied.forEach(id -> exec("DELETE FROM connector.connector WHERE id = '" + id + "'"));
+        applied.clear();
     }
 
     private String applyCsv(String specBlock) {
@@ -68,13 +84,15 @@ class DeliveryObservationsIT {
                 path: export/open-items.csv
             %s  after_process: none
             """.formatted(name, specBlock);
-        return given().config(YamlBody.CONFIG)
+        String id = given().config(YamlBody.CONFIG)
             .headers(TestIdentity.tenantAndUser(1))
             .contentType("application/yaml")
             .body(yaml)
         .when().post("/api/platform/connectors/apply")
         .then().statusCode(200)
             .extract().path("connectorId");
+        applied.add(UUID.fromString(id));
+        return id;
     }
 
     private Map<String, Object> row() {
@@ -118,6 +136,57 @@ class DeliveryObservationsIT {
                 ps.setTimestamp(5, Timestamp.from(started.plusSeconds(60)));
             });
         return id;
+    }
+
+    /** #2336: Lux reads the delivery facts on its own connection — the id, the judgment's time and the zone included. */
+    @Test
+    void factsReadOnTheCallersConnection() {
+        applyCsv("  expects: { every: day, by: '07:00', zone: Europe/Paris }\n");
+        missed();
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET last_judged = '2026-12-01T07:00Z' "
+            + "WHERE endpoint_id = ?", ps -> ps.setObject(1, endpoint));
+        Object stored = Jdbc.queryOne(admin, "it", "SELECT config->'expects' FROM connector.connector WHERE id = ?",
+            ps -> ps.setObject(1, connector), rs -> rs.getString(1)).orElseThrow();
+
+        List<DeliveryFact> facts = Jdbc.transaction(admin, "test", c -> {
+            return observations.facts(c, TENANT, connector, stored);
+        });
+
+        assertThat(facts).hasSize(1);
+        DeliveryFact f = facts.get(0);
+        assertThat(f.endpointId()).isEqualTo(endpoint);
+        assertThat(f.state()).isEqualTo(DeliveryFact.State.MISSED);
+        assertThat(f.lastJudged()).isNotNull();
+        assertThat(f.zone()).isEqualTo("Europe/Paris");
+    }
+
+    /**
+     * #2336: the facts of several connectors in one read, each row derived with its own connector's expectation; a
+     * connector that expects nothing gives none.
+     */
+    @Test
+    void factsOfSeveralConnectorsInOneRead() {
+        String first = name;
+        name = first + "-paris";
+        UUID paris = UUID.fromString(applyCsv("  expects: { every: day, by: '07:00', zone: Europe/Paris }\n"));
+        name = first + "-none";
+        UUID none = UUID.fromString(applyCsv(""));
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET state = 'MISSED', "
+            + "streak_since = '2026-12-01T06:00Z', streak_floor = '2026-11-30T06:00Z', decision_key = 'k' "
+            + "WHERE connector_id = ?", ps -> ps.setObject(1, paris));
+        Map<UUID, Object> stored = new HashMap<>();
+        for (UUID c : List.of(connector, paris, none)) {
+            stored.put(c, Jdbc.queryOne(admin, "it", "SELECT config->'expects' FROM connector.connector WHERE id = ?",
+                ps -> ps.setObject(1, c), rs -> rs.getString(1)).orElse(null));
+        }
+
+        List<DeliveryFact> facts = Jdbc.transaction(admin, "test",
+            (Jdbc.TxFunction<List<DeliveryFact>>) c -> observations.facts(c, TENANT, stored));
+
+        // every expectation has a zone: one declared with none is UTC, said as such — never read as the reader's own
+        assertThat(facts).extracting(DeliveryFact::state, DeliveryFact::zone).containsExactlyInAnyOrder(
+            tuple(DeliveryFact.State.HEALTHY, "UTC"), tuple(DeliveryFact.State.MISSED, "Europe/Paris"));
+        assertThat(facts).filteredOn(f -> f.endpointId().equals(endpoint)).hasSize(1);
     }
 
     /** #2374: the last file {@code lm connector get} says counts a file a Partial run read to its end. */

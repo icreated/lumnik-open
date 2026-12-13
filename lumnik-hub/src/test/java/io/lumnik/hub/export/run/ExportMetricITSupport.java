@@ -7,6 +7,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricExportFixture;
 import io.lumnik.hub.export.destination.FileDestinationRegistry;
 import io.lumnik.hub.scheduler.TenantScope;
@@ -174,8 +175,8 @@ abstract class ExportMetricITSupport {
     /** Reserves a delivery of the current result, as a hand run does; its id, empty when one already waits. */
     Optional<UUID> reserve(UUID retryOf, int attemptsBefore) {
         return Jdbc.transaction(adminDs, "reserve", (Jdbc.TxFunction<Optional<UUID>>) c -> ExportObligations
-            .reserveMetric(c, TENANT, EXPORT, MetricExportFixture.METRIC, MetricExportFixture.SCOPE, retryOf,
-                attemptsBefore));
+            .reserveMetric(c, TENANT, EXPORT, ExportManifestStore.idOf(c, TENANT, EXPORT).orElseThrow(),
+                MetricExportFixture.METRIC, MetricExportFixture.SCOPE, retryOf, attemptsBefore));
     }
 
     /** {@code status run_id} of a delivery. */
@@ -241,12 +242,13 @@ abstract class ExportMetricITSupport {
     /** One run of the Export, as the runs door reads it. */
     ExportRunView view(UUID runId) {
         return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.find(TENANT, EXPORT, runId))).orElseThrow();
+            .call(() -> ledger.find(StoredExports.row(adminDs, TENANT, EXPORT), runId))).orElseThrow();
     }
 
     /** Every run of the Export, newest first. */
     List<ExportRunView> runs() {
-        return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew().call(() -> ledger.list(TENANT, EXPORT, 50)));
+        return TenantScope.get(TENANT, () -> QuarkusTransaction.requiringNew().call(() ->
+            ledger.list(StoredExports.row(adminDs, TENANT, EXPORT), 50)));
     }
 
     /** The bytes at {@code path} on the server, or null when nothing was published there. */

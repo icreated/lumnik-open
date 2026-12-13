@@ -210,6 +210,14 @@ class MetricProcessFitTest {
             process("supply", List.of("abc_class = A"), "{article}", List.of()), EVERY_SCOPE)).isInstanceOf(Fits.class);
     }
 
+    /** #2409: a metric's Process decides when a result is published, never as time passes. */
+    @Test
+    void the_clock_on_a_metric() {
+        assertThat(when("last_count < now-30d"))
+            .isEqualTo("spec.when: last_count < now-30d reads the clock: a Process on a metric decides when a result "
+                + "is published, not as time passes — watch the rows of an Entity instead");
+    }
+
     /** An ordering needs a number or a date (the condition's own parser): a key or a class is text all the same. */
     @Test
     void an_ordering_on_text() {

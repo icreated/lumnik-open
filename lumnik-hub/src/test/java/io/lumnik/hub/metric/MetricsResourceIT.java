@@ -4,6 +4,8 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.ScopeFreshness;
+import io.lumnik.hub.ask.ScopeFreshness.Shown;
+import io.lumnik.hub.metric.MetricWatermark.Dated;
 import io.lumnik.hub.auth.NoBypassOidcProfile;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
@@ -34,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -611,7 +614,7 @@ class MetricsResourceIT {
     applied(yaml, 1L);
     QuarkusMock.installMockForType(new ScopeFreshness() {
       @Override
-      public Optional<Instant> asOf(long tenantId, Collection<String> relations) {
+      public Optional<Shown> shown(long tenantId, Collection<String> relations, SortedMap<String, Dated> metrics) {
         MetricApplyResult r = compiler.apply(parser.parse(yaml), yaml, null, 1L);
         assertThat(r).isEqualTo(new MetricApplyResult.Applied(2, Optional.of("desk")));
         return Optional.empty();
@@ -856,6 +859,71 @@ class MetricsResourceIT {
     user("desk").get("/api/metrics/door2150_plain").then().statusCode(200)
         .body("materialization", not(hasKey("coverageAsOf")))
         .body("definition", not(hasKey("overTime")));
+  }
+
+  /**
+   * #2400: beside {@code dataAsOf}, the source that holds it — named only to a caller who may read that connector through
+   * its doors: an integrator holding its tags. A plain user, unscoped or not, and an integrator bound elsewhere read the
+   * date with no name, as before. The JSON is the connector alone, no null beside it.
+   */
+  @Test
+  void aLiveMetricNamesTheSourceHoldingItsDateToWhoMayReadTheConnector() {
+    rows(1, "('O1', 'open', 10, 'retail')");
+    datedBy("2026-08-01T10:00:00Z");
+    applied(metric("door2150_held", "desk"), 1L);
+    applied(metric("door2150_heldo", "other"), 1L);
+
+    String body = integrator("desk").get("/api/metrics/door2150_held").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("dataAsOfHeldBy.connector", is("door2150"))
+        .extract().asString();
+    assertThat(body).contains("\"dataAsOfHeldBy\":{\"connector\":\"door2150\"}");
+    given().auth().oauth2(NoBypassOidcProfile.token(Set.of("lm_integrator", "lm_user"), null))
+        .get("/api/metrics/door2150_heldo").then().statusCode(200).body("dataAsOfHeldBy.connector", is("door2150"));
+    for (RequestSpecification noName : List.of(user("desk"),
+        given().auth().oauth2(NoBypassOidcProfile.token(Set.of("lm_user"), null))))
+      noName.get("/api/metrics/door2150_held").then().statusCode(200)
+          .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+          .body("$", not(hasKey("dataAsOfHeldBy")));
+    integrator("other").get("/api/metrics/door2150_heldo").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("$", not(hasKey("dataAsOfHeldBy")));
+  }
+
+  /**
+   * #2400: a materialised metric names the source its generation stored with its date; a generation from before the
+   * holder was kept names none, and its date stays.
+   */
+  @Test
+  void aMaterialisedMetricNamesTheSourceItsGenerationStored() {
+    rows(1, "('O1', 'open', 10, 'retail')");
+    datedBy("2026-08-01T10:00:00Z");
+    applied(materialised("door2150_mheld"), 1L);
+    built("door2150_mheld");
+
+    integrator("desk").get("/api/metrics/door2150_mheld").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("dataAsOfHeldBy.connector", is("door2150"));
+    user("desk").get("/api/metrics/door2150_mheld").then().statusCode(200).body("$", not(hasKey("dataAsOfHeldBy")));
+
+    sql("UPDATE core.metric_generation SET as_of_held_by = NULL WHERE metric = 'door2150_mheld'");
+    integrator("desk").get("/api/metrics/door2150_mheld").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("$", not(hasKey("dataAsOfHeldBy")));
+  }
+
+  /** A connector deleted since names nothing: the date stays as its generation holds it. */
+  @Test
+  void aConnectorDeletedSinceIsNamedNoMore() {
+    rows(1, "('O1', 'open', 10, 'retail')");
+    datedBy("2026-08-01T10:00:00Z");
+    applied(materialised("door2150_mgone"), 1L);
+    built("door2150_mgone");
+    sql("UPDATE connector.connector SET deleted_at = now() WHERE id = '" + CONNECTOR + "'");
+
+    integrator("desk").get("/api/metrics/door2150_mgone").then().statusCode(200)
+        .body("dataAsOf", is("2026-08-01T10:00:00Z"))
+        .body("$", not(hasKey("dataAsOfHeldBy")));
   }
 
   /** A live metric says no state: it has none. */

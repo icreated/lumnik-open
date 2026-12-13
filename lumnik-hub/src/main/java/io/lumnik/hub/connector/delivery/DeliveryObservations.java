@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.delivery;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
+import io.lumnik.hub.connector.mapping.Zones;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -12,8 +13,13 @@ import jakarta.transaction.TransactionSynchronizationRegistry;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -135,6 +141,35 @@ public class DeliveryObservations {
         return judged != null && passed != null && passed.isAfter(judged) ? e.firstDeadlineAfter(judged) : null;
     }
 
+    private static final String COLUMNS = "SELECT e.name, o.state, o.reason, "
+        + DeliveryObservationStore.LAST_FILE_OF_ENDPOINT + ", o.last_judged, o.streak_since, o.baseline_at, e.id, "
+        + "o.connector_id FROM connector.delivery_observation o JOIN connector.connector_endpoint e ON e.id = o.endpoint_id ";
+
+    private static final String ROWS = COLUMNS + "WHERE o.connector_id = ? AND o.tenant_id = ? ORDER BY e.name";
+
+    /** {@link #ROWS} of every connector of the uuid array bound first. */
+    private static final String ROWS_OF_MANY = COLUMNS + "WHERE o.connector_id = ANY(?) AND o.tenant_id = ? "
+        + "ORDER BY o.connector_id, e.name";
+
+    /** One stored row with the {@code UNCHECKED} verdict (#2359) already derived into its state, reason and streak. */
+    private record Row(UUID endpointId, String name, String state, String reason, Instant lastFile, Instant streakSince,
+                       Instant lastJudged, boolean unchecked) {}
+
+    private static Row row(ResultSet rs, Expects expects, Instant now) throws SQLException {
+        return row(rs, DeliveryState.valueOf(rs.getString(2)), expects, now);
+    }
+
+    /** {@link #row(ResultSet, Expects, Instant)} of a row whose stored state is {@code stored}. */
+    private static Row row(ResultSet rs, DeliveryState stored, Expects expects, Instant now) throws SQLException {
+        Instant judged = Jdbc.instant(rs, 5);
+        Instant unchecked = uncheckedSince(stored, judged, Jdbc.instant(rs, 7), expects, now);
+        UUID id = rs.getObject(8, UUID.class);
+        return unchecked != null
+            ? new Row(id, rs.getString(1), SourceDelivery.UNCHECKED, null, Jdbc.instant(rs, 4), unchecked, judged, true)
+            : new Row(id, rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4), Jdbc.instant(rs, 6),
+                judged, false);
+    }
+
     /**
      * Where each endpoint's expected delivery stands; null when the connector expects none ({@code stored}). A deadline
      * passed that no completed run has judged is said {@code UNCHECKED} since that deadline, with no next deadline.
@@ -143,23 +178,51 @@ public class DeliveryObservations {
         Optional<Expects> expects = Expects.stored(stored);
         if (expects.isEmpty()) return null;
         Instant now = Instant.now();
-        List<EndpointDelivery> out = Jdbc.query(adminDs, "DeliveryObservations.of", "SELECT e.name, o.state, o.reason, "
-                + DeliveryObservationStore.LAST_FILE_OF_ENDPOINT + ", o.last_judged, o.streak_since, o.baseline_at "
-                + "FROM connector.delivery_observation o JOIN connector.connector_endpoint e ON e.id = o.endpoint_id "
-                + "WHERE o.connector_id = ? AND o.tenant_id = ? ORDER BY e.name", ps -> {
+        List<EndpointDelivery> out = Jdbc.query(adminDs, "DeliveryObservations.of", ROWS, ps -> {
                     ps.setObject(1, connectorId);
                     ps.setLong(2, tenant);
                 }, rs -> {
-                    Instant judged = Jdbc.instant(rs, 5);
-                    Instant unchecked = uncheckedSince(DeliveryState.valueOf(rs.getString(2)), judged,
-                        Jdbc.instant(rs, 7), expects.get(), now);
-                    if (unchecked != null) {
-                        return new EndpointDelivery(rs.getString(1), SourceDelivery.UNCHECKED, null, Jdbc.instant(rs, 4),
-                            null, unchecked);
-                    }
-                    return new EndpointDelivery(rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4),
-                        judged == null ? null : expects.get().firstDeadlineAfter(judged), Jdbc.instant(rs, 6));
+                    Row r = row(rs, expects.get(), now);
+                    return new EndpointDelivery(r.name(), r.state(), r.reason(), r.lastFile(),
+                        r.unchecked() || r.lastJudged() == null ? null : expects.get().firstDeadlineAfter(r.lastJudged()),
+                        r.streakSince());
                 });
         return out.isEmpty() ? null : out;
+    }
+
+    /** {@link #facts(Connection, long, Map)} of one connector. */
+    public List<DeliveryFact> facts(Connection c, long tenant, UUID connectorId, Object stored) {
+        return facts(c, tenant, Collections.singletonMap(connectorId, stored));
+    }
+
+    /**
+     * The same rows and the same {@code UNCHECKED} derivation as {@link #of}, on the caller's connection, with the last
+     * judged deadline and the expectation's zone ({@link Zones#name}: {@code UTC} when none is declared, never left for
+     * a reader to guess), for every connector of {@code expectsByConnector} (its
+     * stored {@code expects}): one query whatever their number, one {@code now}, each row derived with its own
+     * connector's expectation. SELECT only (#2336). A connector that expects nothing gives no row. A stored state this
+     * hub knows none of is {@code UNREADABLE}, nothing derived from it: never read as delivered.
+     */
+    public List<DeliveryFact> facts(Connection c, long tenant, Map<UUID, Object> expectsByConnector) {
+        Map<UUID, Expects> declared = new HashMap<>();
+        expectsByConnector.forEach((id, stored) -> Expects.stored(stored).ifPresent(e -> declared.put(id, e)));
+        if (declared.isEmpty()) return List.of();
+        Instant now = Instant.now();
+        return Jdbc.query(c, "DeliveryObservations.facts", ROWS_OF_MANY, ps -> {
+                ps.setArray(1, ps.getConnection().createArrayOf("uuid", declared.keySet().toArray()));
+                ps.setLong(2, tenant);
+            }, rs -> {
+                UUID connector = rs.getObject(9, UUID.class);
+                Expects e = declared.get(connector);
+                Optional<DeliveryState> stored = DeliveryState.stored(rs.getString(2));
+                if (stored.isEmpty()) {
+                    return new DeliveryFact(connector, rs.getObject(8, UUID.class), rs.getString(1),
+                        DeliveryFact.State.UNREADABLE, null, null, Jdbc.instant(rs, 5), Zones.name(e.zone()));
+                }
+                Row r = row(rs, stored.get(), e, now);
+                return new DeliveryFact(connector, r.endpointId(), r.name(),
+                    r.unchecked() ? DeliveryFact.State.UNCHECKED : DeliveryFact.State.of(stored.get()), r.reason(),
+                    r.streakSince(), r.lastJudged(), Zones.name(e.zone()));
+            });
     }
 }

@@ -18,6 +18,7 @@ import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MetricJoinWatch;
+import io.lumnik.hub.process.RowColumnFit;
 import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.hub.sql.HubRelations;
@@ -128,10 +129,12 @@ public class EntityViewCompiler {
   /**
    * What {@link #applyReporting} did: its outcome, and what became of each metric over the entity, in name order (none
    * when nothing was applied) — for the door's one card refresh ({@code SchemaCardRefresher#afterEntitiesChanged}) —
-   * and the Workflows of other tenants it disabled, whose chunks the door clears (#2316).
+   * and the Workflows of other tenants it disabled, whose chunks the door clears (#2316), and the Processes, each recorded
+   * in its tenant's trail (#2412).
    */
   public record ApplyReport(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics,
-                            List<WorkflowColumnFit.Elsewhere> workflowsDisabled) {
+                            List<WorkflowColumnFit.Elsewhere> workflowsDisabled,
+                            List<RowRollFit.Elsewhere> processesDisabled) {
 
     /** The metrics it turned invalid: valid before it, invalid after; one already invalid that stays so is not here. */
     public List<MetricOutcome.Invalidated> metricsInvalidated() {
@@ -148,7 +151,8 @@ public class EntityViewCompiler {
     Caller caller = new Caller(callerScopes, tenant);
     Long owner = ManifestOwner.of(tenant);
     // what the transaction did, and to the metrics over the entity: returned with its commit, never collected aside
-    record Done(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics, List<WorkflowColumnFit.Elsewhere> disabled) {}
+    record Done(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics, List<WorkflowColumnFit.Elsewhere> disabled,
+                List<RowRollFit.Elsewhere> processesDisabled) {}
     Done done;
     try {
       done = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
@@ -181,38 +185,53 @@ public class EntityViewCompiler {
               + "WHERE name = ? AND " + ManifestOwner.OWNED_ELSEWHERE, ps -> {
                 ps.setString(1, m.name().toLowerCase(Locale.ROOT));
                 ManifestOwner.bind(ps, 2, owner);
-              }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of(), List.of());
+              }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of(), List.of(),
+              List.of());
         }
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
+        for (var span : m.spans().entrySet()) preflight(c, m.scopes(), caller, span.getKey(), span.getValue());
         MetricJoinSql.preflight(c, m, tenant, metricStore, callerScopes);
         // read once for the formulas' preflight and the compile: nothing between them changes what it reads (the
         // sources' types, the joined metrics' manifests and compute views). The metrics dropped below are over this
         // Entity, so none is joined by it (a cycle, refused above) nor its source (an Entity reads no metric's view);
         // the rest writes rows only. The preflight refused a joined metric without a compute view: nothing to keep.
         Sources sources = compileSources(c, m, Map.of(), Map.of());
-        if (!m.formulas().isEmpty()) EntityFormulaSql.preflight(c, tenant, m, sources);
+        requireLatestByOrders(m, sources);   // #2410: before any judgment or reset — a refusal changes nothing
+        EntityPreviousSql.preflight(m, sources);   // #2436: the same
+        EntitySpanSql.preflight(m, sources);   // #2439: the same
+        if (!m.formulas().isEmpty() || !m.durations().isEmpty()) EntityFormulaSql.preflight(c, tenant, m, sources);
         // #2304: a row Process of the caller's tenant whose roll this definition would leave unfit refuses it; another
         // tenant's is disabled; a disabled one is judged at its enable. Judged only when what makes a column a window
-        // may change — the metric joins, the formulas (a metric's re-apply never changes a joined column's nature) — or
-        // no Entity is stored: a Process outlives the Entity's delete
-        boolean columnsMayMove = !changes.stored() || changes.metricJoins() || changes.formulas();
+        // may change — the metric joins, the formulas, the durations (#2399; a metric's re-apply never changes a joined
+        // column's nature) — or no Entity is stored: a Process outlives the Entity's delete
+        boolean columnsMayMove = !changes.stored() || changes.metricJoins() || changes.formulas() || changes.durations()
+            || changes.spans();
+        // #2412: the same rule for a column a row Process reads that the view would not return, judged first (its roll is
+        // judged on what it reads), at every apply: one left blind before is refused too, and judging costs the watchers
+        // of one view, no row
+        RowRollFit.Judged reads = RowColumnFit.judge(c, m, tenant, callerScopes);
+        reads.refusal().ifPresent(why -> {
+          throw new ProcessColumnGoneException(why);
+        });
         RowRollFit.Judged rolls = columnsMayMove ? RowRollFit.judge(c, metricStore, m, tenant, callerScopes)
             : RowRollFit.Judged.NONE;
         rolls.refusal().ifPresent(why -> {
           throw new ProcessRollUnfitException(why);
         });
         // #2316: so does a Workflow of the caller's tenant whose status, key, order or due date this definition would join
-        // from a metric or compute as a formula; another tenant's is disabled; a disabled one is judged at its enable
-        WorkflowColumnFit.Judged watches = columnsMayMove ? WorkflowColumnFit.judge(c, m, tenant, callerScopes)
-            : WorkflowColumnFit.Judged.NONE;
+        // from a metric or compute as a formula, or (#2412, at every apply) would not return; another tenant's is
+        // disabled; a disabled one is judged at its enable
+        WorkflowColumnFit.Judged watches = WorkflowColumnFit.judge(c, m, tenant, callerScopes);
         watches.refusal().ifPresent(why -> {
           throw new WorkflowWatchUnfitException(why);
         });
         // before any reset of the view's watches: each Process's row, then its watch, the order the Process doors take
         // them in (none holds this Entity's lock), never a watch before a row. A refusal after this rolls it back; the
-        // resets below leave a disabled Process's watch, and its reason
-        RowRollFit.disable(c, rolls.elsewhere());
+        // resets below leave a disabled Process's watch, and its reason. One both judgments left unfit is disabled by the
+        // first, with its reason: the second finds it no longer at the revision it judged, and skips it
+        List<RowRollFit.Elsewhere> processesDisabled = new ArrayList<>(RowColumnFit.disable(c, reads.elsewhere()));
+        processesDisabled.addAll(RowRollFit.disable(c, rolls.elsewhere()));
         List<WorkflowColumnFit.Elsewhere> disabled = WorkflowColumnFit.disable(c, watches.elsewhere());
         requestJoinableResults(c, m, tenant);
         if (changes.metricJoins()) metricJoinsChanged(c, m, sources,
@@ -223,6 +242,15 @@ public class EntityViewCompiler {
         // #2300: another formula changes what a row reads, as another metric join does (a new Entity is reset above)
         else if (changes.formulas()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
             "the Entity's formula changed");
+        // #2399: so does another duration
+        else if (changes.durations()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
+            "the Entity's duration changed");
+        // #2439: so does another span
+        else if (changes.spans()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
+            "the Entity's span changed");
+        // #2410: and so does another latest_by: another row of a source is the subject's; #2436: or another previous
+        else if (changes.latestBy()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
+            "the Entity's latest_by or previous changed");
         List<StoredMetric> over = metrics.dropOver(c, m.name());
         for (String sql : buildStatements(m, sources)) {
           try (Statement st = c.createStatement()) {
@@ -231,7 +259,7 @@ public class EntityViewCompiler {
         }
         requirePointsAreNumbers(c, m);
         return new Done(new ScopeGuardedUpsert.Applied(), metrics.recompileOver(c, m, over,
-            MetricViewCompiler.Recompilation.SEMANTIC), disabled);
+            MetricViewCompiler.Recompilation.SEMANTIC), disabled, processesDisabled);
       });
     } catch (RuntimeException e) {
       // 42P01 (undefined_table) naming one of the manifest's OWN source tables is the
@@ -252,7 +280,7 @@ public class EntityViewCompiler {
       planCaches.afterEntityApplied(m.name());
       logMetrics(done.metrics(), "entity " + m.name() + " applied");
     }
-    return new ApplyReport(done.outcome(), done.metrics(), done.disabled());
+    return new ApplyReport(done.outcome(), done.metrics(), done.disabled(), done.processesDisabled());
   }
 
   /**
@@ -268,8 +296,12 @@ public class EntityViewCompiler {
     }
   }
 
-  /** What an apply changes of the stored Entity: its metric joins, formulas and match key, and whether one was stored. */
-  private record Changes(boolean metricJoins, boolean formulas, boolean match, boolean stored) {}
+  /**
+   * What an apply changes of the stored Entity: its metric joins, formulas, durations and match key, whether one was
+   * stored, and which row of a source takes part (#2410: {@code latest_by}).
+   */
+  private record Changes(boolean metricJoins, boolean formulas, boolean durations, boolean match, boolean stored,
+                         boolean latestBy, boolean spans) {}
 
   /**
    * What {@code m} changes of the stored Entity, before this apply rewrites it. An Entity not stored (new, or deleted
@@ -278,15 +310,29 @@ public class EntityViewCompiler {
   private Changes changes(Connection c, EntityManifest m) {
     String name = m.name().toLowerCase(Locale.ROOT);
     String yaml = storedYaml(c, List.of(name)).get(name);
-    if (yaml == null) return new Changes(!m.metricJoins().isEmpty(), !m.formulas().isEmpty(), true, false);
+    if (yaml == null)
+      return new Changes(!m.metricJoins().isEmpty(), !m.formulas().isEmpty(), !m.durations().isEmpty(), true, false,
+          !latestBys(m).isEmpty(), !m.spans().isEmpty());
     try {
       EntityManifest before = parser.parse(yaml);
       // a resolution: entity has no match (null): two of them change no match key
       return new Changes(!m.metricJoins().equals(before.metricJoins()), !writtenFormulas(m).equals(writtenFormulas(before)),
-          !Objects.equals(m.match(), before.match()), true);
+          !m.durations().equals(before.durations()), !Objects.equals(m.match(), before.match()), true,
+          !latestBys(m).equals(latestBys(before)), !m.spans().equals(before.spans()));
     } catch (IllegalArgumentException unreadable) {
-      return new Changes(true, true, true, true);   // a definition this hub cannot read: whatever it held, the apply changes it
+      return new Changes(true, true, true, true, true, true, true);   // a definition this hub cannot read: whatever it held, the apply changes it
     }
+  }
+
+  /**
+   * #2410: each source that keeps its latest row only, by table, with the column it orders by — and #2436 the window
+   * it keeps a reading before it by.
+   */
+  private static Map<String, List<String>> latestBys(EntityManifest m) {
+    Map<String, List<String>> by = new HashMap<>();
+    for (EntityManifest.Source s : m.sources())
+      if (s.latestBy() != null) by.put(s.table(), Arrays.asList(s.latestBy(), s.previous()));
+    return by;
   }
 
   /** Each formula by name as its tree is written, with its unit: the same tree in other spacing is the same formula. */
@@ -633,6 +679,18 @@ public class EntityViewCompiler {
     probe(c, preflightSql(s), missing);
   }
 
+  /** #2439: a span's readings, as a lookup's table: ingested within the Entity's scopes, registered, its columns there. */
+  private void preflight(Connection c, List<String> scopes, Caller caller, String name, EntityManifest.Span s)
+      throws SQLException {
+    LinkedHashSet<String> columns = new LinkedHashSet<>(List.of(s.readingColumn(), s.at(), s.condition().column()));
+    requireIngested(c, scopes, caller, "readings", s.readings());
+    refuseRunProvenance(c, "readings", s.readings(), columns);
+    Function<String, RuntimeException> missing = dbMessage -> new MissingLookupColumnException(s.readings(), dbMessage,
+        "spans." + name + ".on, .at and .when");
+    requireRegistered(c, caller, s.readings(), columns, missing);
+    probe(c, preflightSql(s.readings(), columns), missing);
+  }
+
   private void preflight(Connection c, List<String> scopes, Caller caller, EntityManifest.Join j) throws SQLException {
     requireIngested(c, scopes, caller, "lookup", j.table());
     refuseRunProvenance(c, "lookup", j.table(), lookupColumns(j));
@@ -793,8 +851,9 @@ public class EntityViewCompiler {
 
   /** The tables an entity reads: its sources, then its lookups, by name in the connector schema. */
   public static String[] tables(EntityManifest m) {
-    return Stream.concat(m.sources().stream().map(EntityManifest.Source::table),
-        m.joins().stream().map(EntityManifest.Join::table)).toArray(String[]::new);
+    return Stream.of(m.sources().stream().map(EntityManifest.Source::table),
+        m.joins().stream().map(EntityManifest.Join::table),
+        m.spans().values().stream().map(EntityManifest.Span::readings)).flatMap(t -> t).toArray(String[]::new);
   }
 
   /**
@@ -878,7 +937,7 @@ public class EntityViewCompiler {
    * {@code timestamptz} from an ERP (an Oracle DATE, a naive timestamp: wall clock read in the
    * connection's zone, UTC by default), as a {@code date} from a PostgreSQL date or a CSV parsed with a
    * date-only pattern, as text from a CSV left as written. Every source a date → {@code date}; dates and timestamps mixed → {@code timestamptz}, a
-   * date being its midnight UTC ({@code TemporalText}'s one rule); one source anything else → null, text
+   * date being its midnight in the Entity's zone ({@link #aligned}); one source anything else → null, text
    * as before: a written date is not guessed. A {@code match:} column too: the group is the aligned
    * value, and {@code _canonical_key} encodes that value's text ({@link #matchKeyExpressions}).
    *
@@ -931,6 +990,21 @@ public class EntityViewCompiler {
     }).toList();
   }
 
+  /**
+   * #2399: the type the view gives a column the row holds — a fused column's ({@link #fusedType}), a looked-up one's —
+   * null for text and for a column the row does not hold.
+   */
+  static String rowColumnType(EntityManifest m, Sources sources, String canon) {
+    if (m.fusedColumns().contains(canon)) return fusedType(m, sources, canon);
+    for (EntityManifest.Source s : m.sources())   // #2436: a reading before the latest, aligned as its column
+      for (Map.Entry<String, String> e : s.previousColumns(m.match()).entrySet())
+        if (e.getValue().equals(canon)) return fusedType(m, sources, e.getKey());
+    for (EntityManifest.Join j : m.joins())
+      for (Map.Entry<String, String> e : j.map().entrySet())
+        if (e.getValue().equals(canon)) return lookupType(sources, j, e.getKey());
+    return null;
+  }
+
   /** A lookup column's own type: one source, nothing to align. */
   private static String lookupType(Sources sources, EntityManifest.Join j, String phys) {
     return fusedTypeOf(sources.typeOf(j.table(), phys));
@@ -978,14 +1052,29 @@ public class EntityViewCompiler {
    * a disagreement, while two rows ONE run brought for a key still disagree. A source is partitioned by its
    * plain key columns, so a filter on the key still reaches the table; a lookup by the key its join compares
    * ({@link #lookupToKey}): {@code 7.0} then {@code 7} is one key, and a day-keyed join's times on one day are one
-   * key (#1329). Any other table is read as it is.
+   * key (#1329). A source with {@code latestBy} (#2410) keeps, per key, its one row of the greatest {@code latestBy} —
+   * the latest observation by event time — among every row it holds, whatever run brought it: in a stream, a re-run
+   * brings only the lines it had not seen, and an older run's reading is no less an observation. The highest
+   * {@code id} breaks a tie; partitioned by the same key, so the key's filter still reaches the table. Any other table
+   * is read as it is.
    */
-  private static String current(String table, List<String> key, Set<String> history, String alias) {
+  private static String current(String table, List<String> key, Set<String> history, String latestBy, String alias) {
     String rel = SCHEMA + "." + quoteIdent(table);
-    if (!history.contains(table)) return alias == null ? rel : rel + " " + alias;
-    return "(SELECT * FROM (SELECT *, first_value(_run_id) OVER (PARTITION BY " + String.join(", ", key)
-        + " ORDER BY id DESC) AS " + LATEST_RUN + " FROM " + rel + ") w WHERE _run_id IS NOT DISTINCT FROM "
-        + LATEST_RUN + ") " + (alias == null ? quoteIdent(table) : alias);
+    String window;
+    String keep;
+    if (latestBy != null) {
+      window = "row_number() OVER (PARTITION BY " + String.join(", ", key) + " ORDER BY "
+          + quoteIdent(latestBy) + " DESC NULLS LAST, id DESC) AS " + LATEST_ROW;
+      keep = LATEST_ROW + " = 1";
+    } else if (history.contains(table)) {
+      window = "first_value(_run_id) OVER (PARTITION BY " + String.join(", ", key) + " ORDER BY id DESC) AS "
+          + LATEST_RUN;
+      keep = "_run_id IS NOT DISTINCT FROM " + LATEST_RUN;
+    } else {
+      return alias == null ? rel : rel + " " + alias;
+    }
+    return "(SELECT * FROM (SELECT *, " + window + " FROM " + rel + ") w WHERE " + keep + ") "
+        + (alias == null ? quoteIdent(table) : alias);
   }
 
   /** The PG server message's first line, without the "ERROR: " prefix. */
@@ -1007,6 +1096,19 @@ public class EntityViewCompiler {
 
   public static final String SCHEMA = "connector";
   /** What every entity view's qualified name starts with: {@link #viewName} and {@link #entityNameFromView} agree on it. */
+  /** The ledger every Entity view returns beside its key columns ({@link #keyColumns}). */
+  static final String CONFLICTS = "_conflicts";
+
+  /**
+   * The hub's own columns that key an Entity view's rows, as the view returns them: a {@code match:} view by
+   * {@code _canonical_key}, a {@code resolution:} view by {@code _entity_id} with {@code _resolution} and {@code _handle}
+   * (#850, #928). With {@link #CONFLICTS}, the only reserved columns a view returns: {@code _src}, {@code _ord} and
+   * {@code _source_id} stay inside its fusion. What the view's SQL selects and what a watcher may read (#2412) alike.
+   */
+  static List<String> keyColumns(EntityManifest m) {
+    return m.resolution() != null ? List.of("_entity_id", "_resolution", "_handle") : List.of("_canonical_key");
+  }
+
   public static final String VIEW_PREFIX = SCHEMA + "." + HubRelations.ENTITY_VIEW;
   /** The output aliases of a lookup CTE (#846); EntityManifestParser refuses a joined column named like one. */
   static final String LOOKUP_KEY = "_k";
@@ -1014,6 +1116,8 @@ public class EntityViewCompiler {
   static final String LOOKUP_AMBIGUITY = "_amb";
   /** The run of a key's newest row, beside a history table's own columns (#1185); named to clash with none. */
   private static final String LATEST_RUN = quoteIdent("_lumnik_latest_run");
+  /** #2410: a row's rank among its key's rows by the source's {@code latest_by}, newest first. */
+  private static final String LATEST_ROW = quoteIdent("_lumnik_latest_row");
 
   static final String APP_ROLE = "lumnik_app";
   static final String READONLY_ROLE = "lumnik_readonly";
@@ -1026,6 +1130,17 @@ public class EntityViewCompiler {
    * directly: it lives in a different package, scoped to the connector dynamic-table writers).
    */
   private static final String GRANT_TAG = "$lumnik_view$";
+
+  /**
+   * #2410: a source's {@code latest_by} orders its rows as time does: a date, a timestamp or a number, never a text — which
+   * would order {@code 9:05} after {@code 10:00}. Before any DDL: the refusal leaves the stored Entity as it was.
+   */
+  private static void requireLatestByOrders(EntityManifest m, Sources sources) {
+    // the sources' types hold their ordered columns only (typedColumns): none is a text, a boolean or anything else
+    for (EntityManifest.Source s : m.sources())
+      if (s.latestBy() != null && sources.typeOf(s.table(), s.latestBy()) == null)
+        throw new LatestByUnorderedException(s.table(), s.latestBy());
+  }
 
   /** #1974: each point's columns, as the view just compiled types them; a text one refuses the apply. */
   private static void requirePointsAreNumbers(Connection c, EntityManifest m) {
@@ -1130,7 +1245,9 @@ public class EntityViewCompiler {
     String fused = "WITH unified AS (\n" + cte + "\n) " + outer;
     String body = m.joins().isEmpty() ? fused : joinedBody(m, fused, sources);
     if (!m.metricJoins().isEmpty()) body = MetricJoinSql.wrap(m, body, sources);
-    if (!m.formulas().isEmpty()) body = EntityFormulaSql.wrap(m, body);
+    if (EntityPreviousSql.any(m)) body = EntityPreviousSql.wrap(m, body, sources);
+    if (!m.formulas().isEmpty() || !m.durations().isEmpty()) body = EntityFormulaSql.wrap(m, body, sources);
+    if (!m.spans().isEmpty()) body = EntitySpanSql.wrap(m, body, sources);
     String create = "CREATE VIEW " + view + " WITH (security_invoker = true) AS " + body;
 
     List<String> statements = new ArrayList<>(List.of("DROP VIEW IF EXISTS " + view, create));
@@ -1164,15 +1281,9 @@ public class EntityViewCompiler {
           .append(quoteIdent(canon)).append(" END AS ").append(quoteIdent(canon)).append(", ");
       }
     }
-    // The technical columns of the fused body travel through unchanged: a match: view keys its rows by
-    // _canonical_key, a resolution: view by _entity_id (+ _resolution, _handle) — #850, #928.
-    if (m.resolution() != null) {
-      sb.append("f.").append(quoteIdent("_entity_id")).append(", f.").append(quoteIdent("_resolution"))
-        .append(", f.").append(quoteIdent("_handle"));
-    } else {
-      sb.append("f.").append(quoteIdent("_canonical_key"));
-    }
-    sb.append(", f.").append(quoteIdent("_conflicts"));
+    // The technical columns of the fused body travel through unchanged (keyColumns), then the ledger
+    sb.append(keyColumns(m).stream().map(c -> "f." + quoteIdent(c)).collect(Collectors.joining(", ")));
+    sb.append(", f.").append(quoteIdent(CONFLICTS));
     for (int k = 0; k < joins.size(); k++) {
       sb.append(" || (CASE WHEN lk").append(k).append('.').append(n).append(" > 1 THEN lk").append(k)
         .append('.').append(quoteIdent(LOOKUP_AMBIGUITY)).append(" ELSE '{}'::jsonb END)");
@@ -1225,7 +1336,7 @@ public class EntityViewCompiler {
         .collect(Collectors.joining(", "));
     return sb.append(", jsonb_build_object(").append(ambiguity).append(") AS ")
         .append(quoteIdent(LOOKUP_AMBIGUITY)).append(" FROM ")
-        .append(current(j.table(), List.of(key), sources.history(), null)).append(" WHERE ").append(quoteIdent(j.to()))
+        .append(current(j.table(), List.of(key), sources.history(), null, null)).append(" WHERE ").append(quoteIdent(j.to()))
         .append(" IS NOT NULL GROUP BY 1)").toString();
   }
 
@@ -1233,6 +1344,15 @@ public class EntityViewCompiler {
   public static String lookupToKey(EntityManifest m, Sources sources, EntityManifest.Join j) {
     return JoinKeys.compared(quoteIdent(j.to()), sources.typeOf(j.table(), j.to()), fusedType(m, sources, j.from()),
         m.sqlZone());
+  }
+
+  /**
+   * #2438: a join of another Entity's view, its key read off one of that Entity's SOURCES rather than off the view:
+   * {@code expression} is that Entity's match key as its view groups it ({@link #matchKeyExpressions}), the value its
+   * view's {@code to} column holds, compared as {@link #lookupToKey} compares that column.
+   */
+  public static String joinedToKey(EntityManifest m, Sources sources, EntityManifest.Join j, String expression) {
+    return JoinKeys.compared(expression, sources.typeOf(j.table(), j.to()), fusedType(m, sources, j.from()), m.sqlZone());
   }
 
   /** The SQL type of a join's compared key ({@link JoinKeys#comparedType}): what a value read off it is bound as. */
@@ -1469,7 +1589,7 @@ public class EntityViewCompiler {
    * view's branches and {@link #keysPage}'s are this one string, so a change to the key filter reaches both.
    */
   private static String sourceRows(EntityManifest.Source s, List<String> key, Sources sources) {
-    return " FROM " + current(s.table(), key, sources.history(), null)
+    return " FROM " + current(s.table(), key, sources.history(), s.latestBy(), null)
         + key.stream().map(k -> k + " IS NOT NULL").collect(Collectors.joining(" AND ", " WHERE ", ""));
   }
 
@@ -1577,7 +1697,7 @@ public class EntityViewCompiler {
     appendCanonicalProjections(cte, m, s, canonToSrc, canon, "s.", sources);
     cte.append(", ei.entity_id AS ").append(quoteIdent("_entity_id"))
        .append(", ei.state AS ").append(quoteIdent("_resolution"));
-    cte.append(" FROM ").append(current(s.table(), List.of(key), sources.history(), "s"))
+    cte.append(" FROM ").append(current(s.table(), List.of(key), sources.history(), null, "s"))
        .append(" LEFT JOIN core.entity_identity ei ON ei.entity_type = ").append(quoteLiteral(entityType))
        .append(" AND ei.source = ").append(quoteLiteral(s.table()))
        .append(" AND ei.source_id = ").append(identity).append("::text");

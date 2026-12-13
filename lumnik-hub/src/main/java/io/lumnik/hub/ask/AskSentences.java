@@ -386,6 +386,20 @@ final class AskSentences {
                 + "cette colonne plutôt que de reconstruire le chiffre à partir de ses éléments.");
     }
 
+    /**
+     * #2399: a query that counts again the days of a declared duration from its two dates — in the session's zone, by
+     * another rule.
+     */
+    static String declaredDuration(String lang, String column) {
+        return pick(lang,
+            "I won't run this: it counts again '" + column + "' from the two dates it is declared over. '" + column
+                + "' is a duration its Entity declares: the days between those dates, each read in the Entity's zone. "
+                + "Read that column instead.",
+            "Je n'exécuterai pas cette requête : elle recompte « " + column + " » à partir des deux dates sur lesquelles "
+                + "elle est déclarée. « " + column + " » est une durée que son entité déclare : les jours entre ces dates, "
+                + "chacune lue dans le fuseau de l'entité. Lisez cette colonne.");
+    }
+
     /** ", or read the metric 'a'", ", ou lisez les métriques « a », « b »": nothing when there is no metric to read. */
     private static String readTheMetrics(String lang, List<String> titles) {
         if (titles.isEmpty()) return "";

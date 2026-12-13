@@ -7,11 +7,13 @@ import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
 import io.lumnik.hub.export.run.ArtifactName;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
@@ -23,6 +25,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -31,10 +34,12 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,7 +118,7 @@ class ExportRunResourceIT {
                 kind: Entity
                 name: %s
                 match: [code]
-                scopes: [sales]
+                scopes: [sales, magasin]
                 sources:
                   - table: %s
                     map:
@@ -131,14 +136,20 @@ class ExportRunResourceIT {
     /** Applies an export writing to {@code /out/<target>}; returns its name. */
     private String applyExport(String target) {
         String name = "export-runs-" + UUID.randomUUID().toString().substring(0, 8);
-        given().config(YamlBody.CONFIG).header("Authorization", "Bearer " + integratorSales())
+        applyExportAs(name, target, "sales", integratorSales());
+        return name;
+    }
+
+    /** Applies the export {@code name} of {@code scope}, writing to {@code /out/<target>}, as the holder of {@code token}. */
+    private void applyExportAs(String name, String target, String scope, String token) {
+        given().config(YamlBody.CONFIG).header("Authorization", "Bearer " + token)
             .contentType("application/yaml").body("""
                 apiVersion: apps.lumnik.io/v1
                 kind: Export
                 metadata:
                   name: %s
                 spec:
-                  scope: sales
+                  scope: %s
                   source:
                     entity: %s
                   columns: [code, name]
@@ -154,10 +165,9 @@ class ExportRunResourceIT {
                     password_env: %s
                     host_key_fingerprint: "%s"
                   mode: snapshot
-                """.formatted(name, ENTITY, port, USER, target, PASS_ENV, fingerprint))
+                """.formatted(name, scope, ENTITY, port, USER, target, PASS_ENV, fingerprint))
             .post("/api/exports/apply")
             .then().statusCode(200);
-        return name;
     }
 
     private static Response post(String token, String path) {
@@ -353,6 +363,145 @@ class ExportRunResourceIT {
         String base = "/api/exports/" + name + "/runs";
         post(userOnly(), base).then().statusCode(403);
         given().header("Authorization", "Bearer " + userOnly()).get(base).then().statusCode(403);
+    }
+
+    /** {@code lm export rm} (#2394) is judged as every Export door: the role, the export (404), then its scope (403). */
+    @Test
+    void aRemovalIsJudgedByTheRoleTheExportAndItsScope() {
+        String name = applyExport("resource-rm.csv");
+        String path = "/api/exports/" + name;
+        given().header("Authorization", "Bearer " + userOnly()).delete(path).then().statusCode(403);
+        given().header("Authorization", "Bearer " + integratorMagasin()).delete(path)
+            .then().statusCode(403).body("error", equalTo("scope not granted"));
+        given().header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/no-such-export-2394")
+            .then().statusCode(404);
+        given().header("Authorization", "Bearer " + integratorSales()).get(path).then().statusCode(200);
+
+        given().header("Authorization", "Bearer " + integratorSales()).delete(path).then().statusCode(204);
+        given().header("Authorization", "Bearer " + integratorSales()).get(path).then().statusCode(404);
+    }
+
+    /**
+     * #2394: the history an Export leaves when it is removed is kept, but never served to the Export applied again under
+     * its name — here in another scope, whose holders must read none of the old scope's runs, receipts or deliveries.
+     */
+    @Test
+    void anExportAppliedAgainUnderAnotherScopeReadsNoneOfTheOldHistory() throws Exception {
+        String name = applyExport("resource-rescoped.csv");
+        String oldRun = start(name);
+        awaitTerminal(name, oldRun).then().body("status", equalTo("Completed"));
+        UUID oldExport = Jdbc.queryOne(adminDs, "id", "SELECT id FROM connector.export_manifest WHERE tenant_id = 1 "
+            + "AND name = ?", ps -> ps.setString(1, name), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+        UUID oldDelivery = Jdbc.queryOne(adminDs, "delivery", "INSERT INTO connector.export_obligation (tenant_id, "
+            + "export_name, export_id, metric, scope, status, run_id, event_xact) VALUES (1, ?, ?, 'coverage', 'sales', "
+            + "'Taken', ?::uuid, 1) RETURNING id", ps -> {
+                ps.setString(1, name);
+                ps.setObject(2, oldExport);
+                ps.setString(3, oldRun);
+            }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+        given().header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/" + name)
+            .then().statusCode(204);
+
+        applyExportAs(name, "resource-rescoped-2.csv", "magasin", integratorMagasin());
+
+        String base = "/api/exports/" + name;
+        given().header("Authorization", "Bearer " + integratorMagasin()).get(base + "/runs")
+            .then().statusCode(200).body("size()", equalTo(0));
+        given().header("Authorization", "Bearer " + integratorMagasin()).get(base + "/runs/" + oldRun)
+            .then().statusCode(404);
+        given().header("Authorization", "Bearer " + integratorMagasin()).get(base + "/deliveries/" + oldDelivery)
+            .then().statusCode(404);
+        post(integratorMagasin(), base + "/runs/" + oldRun + "/retry").then().statusCode(404);
+        assertThat(Jdbc.queryOne(adminDs, "kept", "SELECT count(*) FROM connector.export_run WHERE id = ?::uuid",
+            ps -> ps.setString(1, oldRun), rs -> rs.getLong(1))).as("kept in the table").contains(1L);
+    }
+
+    /** #2394: the removal judges the scope before it locks: a caller without it never waits on the Export's row. */
+    @Test
+    void aRemovalOutsideTheCallersScopeNeverWaitsOnTheExportsRow() throws Exception {
+        String name = applyExport("resource-rm-lock.csv");
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            try {
+                Jdbc.queryOne(holder, "hold", "SELECT id FROM connector.export_manifest WHERE tenant_id = 1 AND name = ? "
+                    + "FOR UPDATE", ps -> ps.setString(1, name), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+                CompletableFuture<Integer> refused = CompletableFuture.supplyAsync(() -> given()
+                    .header("Authorization", "Bearer " + integratorMagasin()).delete("/api/exports/" + name)
+                    .then().extract().statusCode());
+                assertThat(refused.get(10, TimeUnit.SECONDS)).as("refused at once, not after the holder").isEqualTo(403);
+            } finally {
+                holder.rollback();
+                holder.setAutoCommit(true);
+            }
+        }
+    }
+
+    /**
+     * #2394: a re-apply keeps the Export's id and may change its scope. One landing between the removal's first read and
+     * its lock is judged on the row locked: the caller does not hold the new scope, so nothing is removed.
+     */
+    @Test
+    void aRemovalJudgesTheScopeAgainOnTheRowItLocks() throws Exception {
+        String name = applyExport("resource-rm-rescope.csv");
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                // a re-apply in another scope, held open: same row, same id
+                Jdbc.update(holder, "rescope", "UPDATE connector.export_manifest SET scope = 'magasin' "
+                    + "WHERE tenant_id = 1 AND name = ?", ps -> ps.setString(1, name));
+                CompletableFuture<ExtractableResponse<Response>> removal = CompletableFuture.supplyAsync(() -> given()
+                    .header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/" + name)
+                    .then().extract());
+                LockWaits.awaitBlockedBy(adminDs, holder);
+                holder.commit();
+                committed = true;
+                ExtractableResponse<Response> answer = removal.get(30, TimeUnit.SECONDS);
+                assertThat(answer.statusCode()).isEqualTo(403);
+                assertThat(answer.<String>path("error")).isEqualTo("scope not granted");
+            } finally {
+                if (!committed) holder.rollback();
+                holder.setAutoCommit(true);
+            }
+        }
+        given().header("Authorization", "Bearer " + integratorMagasin()).get("/api/exports/" + name)
+            .then().statusCode(200);
+    }
+
+    /**
+     * #2394: removed and applied again under another scope while the removal waited on its row: the new Export is judged
+     * first, so a caller without its scope learns only the uniform 403, never that the name changed.
+     */
+    @Test
+    void aRemovalWaitingOnARemovalAndAReApplyInAnotherScopeIsRefusedTheScope() throws Exception {
+        String name = applyExport("resource-rm-reapplied.csv");
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                Jdbc.update(holder, "remove", "DELETE FROM connector.export_manifest WHERE tenant_id = 1 AND name = ?",
+                    ps -> ps.setString(1, name));
+                Jdbc.update(holder, "again", "INSERT INTO connector.export_manifest (tenant_id, name, scope, entity_name, "
+                    + "destination_kind, yaml_text) VALUES (1, ?, 'magasin', ?, 'sftp', 'kind: Export')", ps -> {
+                        ps.setString(1, name);
+                        ps.setString(2, ENTITY);
+                    });
+                CompletableFuture<ExtractableResponse<Response>> removal = CompletableFuture.supplyAsync(() -> given()
+                    .header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/" + name)
+                    .then().extract());
+                LockWaits.awaitBlockedBy(adminDs, holder);
+                holder.commit();
+                committed = true;
+                ExtractableResponse<Response> answer = removal.get(30, TimeUnit.SECONDS);
+                assertThat(answer.statusCode()).isEqualTo(403);
+                assertThat(answer.<String>path("error")).isEqualTo("scope not granted");
+            } finally {
+                if (!committed) holder.rollback();
+                holder.setAutoCommit(true);
+            }
+        }
+        given().header("Authorization", "Bearer " + integratorMagasin()).get("/api/exports/" + name)
+            .then().statusCode(200);
     }
 
     @Test

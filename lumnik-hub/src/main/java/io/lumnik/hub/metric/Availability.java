@@ -16,9 +16,13 @@ import java.util.Map;
  * pending obligation's {@code requested_at}, null when none is. {@code windows} (#2319) is the stored text of the
  * windows a {@code periods} generation was cut at, by entry, read with its dates: the Ask parses it only to cite one of
  * them ({@link StoredCitation#cited}). Null for any other generation, and for one built before they were kept.
+ * {@code heldBy} (#2400) is the source holding {@code asOf}, as the generation stored it; null with it, and for a
+ * generation from before. {@code generation} (#2336) is the id of the {@code core.metric_generation} row the rows were
+ * read from, null when none: internal, never said by a door ({@link #said}).
  */
 public record Availability(State state, Instant asOf, Instant computedAt, Instant since, String lastError,
-                           Instant coverageAsOf, String windows) {
+                           Instant coverageAsOf, String windows, HeldBy heldBy,
+                           Long generation) {
 
     public enum State { CURRENT, REFRESHING, COMPUTING }
 
@@ -27,11 +31,21 @@ public record Availability(State state, Instant asOf, Instant computedAt, Instan
     }
 
     static Availability current(Instant asOf, Instant computedAt, Instant coverageAsOf, String windows) {
-        return new Availability(State.CURRENT, asOf, computedAt, null, null, coverageAsOf, windows);
+        return current(asOf, computedAt, coverageAsOf, windows, null);
+    }
+
+    static Availability current(Instant asOf, Instant computedAt, Instant coverageAsOf, String windows, HeldBy heldBy) {
+        return current(asOf, computedAt, coverageAsOf, windows, heldBy, null);
+    }
+
+    static Availability current(Instant asOf, Instant computedAt, Instant coverageAsOf, String windows, HeldBy heldBy,
+                                Long generation) {
+        return new Availability(State.CURRENT, asOf, computedAt, null, null, coverageAsOf, windows, heldBy, generation);
     }
 
     /** No current generation at the version read: {@link State#COMPUTING}, with no date. */
-    static final Availability NO_GENERATION = new Availability(State.COMPUTING, null, null, null, null, null, null);
+    static final Availability NO_GENERATION = new Availability(State.COMPUTING, null, null, null, null, null, null,
+        null, null);
 
     /** No current generation: nothing may be served, whatever the view returns. */
     public boolean computing() {

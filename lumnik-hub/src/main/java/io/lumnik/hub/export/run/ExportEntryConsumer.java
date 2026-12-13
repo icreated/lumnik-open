@@ -12,6 +12,7 @@ import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.BatchProcessor;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.export.ExportManifest;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.ExportSubscription;
 import io.lumnik.hub.export.run.ExportObligations.Obligation;
 import io.lumnik.hub.export.run.ExportObligations.Subscriber;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
@@ -59,6 +61,14 @@ public class ExportEntryConsumer implements DeadLetterReplayer {
     @Inject EntityRegistry entities;
     @Inject ExportEntryDrainer drainer;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+
+    /** Before each subscriber's reservation: where an Export may be removed after the subscribers were read (a test seam). */
+    private volatile Consumer<Subscriber> beforeReserve = s -> {};
+
+    /** Test seam. A method on purpose: this bean is application-scoped, so a field set from outside lands on its proxy. */
+    void beforeReserve(Consumer<Subscriber> hook) {
+        this.beforeReserve = hook;
+    }
 
     /** One {@code workflow.entered} fact, as {@code EntryEvaluator.emit} wrote it. */
     record Fact(long tenant, long eventId, long eventXact, String workflow, String entry, String docKey,
@@ -147,16 +157,21 @@ public class ExportEntryConsumer implements DeadLetterReplayer {
 
     /**
      * Reserves {@code fact}'s delivery for {@code s}; true when it now waits to be delivered. A fact at or before the
-     * Export's apply is not owed. A subscription that no longer holds ends the delivery at once, as a failed run.
+     * Export's apply is not owed. A subscription that no longer holds ends the delivery at once, as a failed run. An
+     * Export removed since the subscribers were read owes nothing and gets nothing written, not even a failed run
+     * (#2394): its stored id is asked under the share lock a removal waits on.
      */
     private boolean reserve(Fact fact, Subscriber s, Lookups lookups) {
+        beforeReserve.accept(s);
         if (fact.eventXact() <= s.onXact()) return false;
         Optional<String> problem = ExportSubscription.problem(new ExportManifest.On(fact.workflow(), fact.entry()),
             s.scope(), lookups.workflow(fact.tenant(), fact.workflow()), lookups.entity(fact.tenant(), s.entityName()));
         return Jdbc.transaction(adminDs, "ExportEntryConsumer.reserve", c -> {
+            // the Export read with the subscribers is still the one stored (#2394): else nothing is owed, nor written
+            if (!ExportManifestStore.lockId(c, fact.tenant(), s.name()).equals(Optional.of(s.exportId()))) return false;
             Optional<UUID> id = ExportObligations.reserve(c, new Obligation(null, fact.tenant(), s.name(),
                 fact.eventId(), fact.eventXact(), fact.docKey(), fact.entrySeq(), fact.observedAt(), fact.workflow(),
-                fact.entry(), s.entityName(), s.scope(), 0, null));
+                fact.entry(), s.entityName(), s.scope(), 0, null, s.exportId()));
             if (id.isEmpty()) return false;
             if (problem.isEmpty()) return true;
             UUID run = ExportRunLedger.insertFailed(c, new NewRun(fact.tenant(), s.exportId(), s.name(), s.scope(),

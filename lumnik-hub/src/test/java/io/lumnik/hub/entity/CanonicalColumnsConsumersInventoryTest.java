@@ -17,9 +17,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CanonicalColumnsConsumersInventoryTest {
 
-  /** The consumers reviewed in #846 that see joined columns on purpose. */
+  /**
+   * The consumers reviewed in #846 that see joined columns on purpose. #2399: {@code EntityFormulaSql} asks it for the
+   * type of a column the row holds, a looked-up one included ({@code EntityViewCompiler.rowColumnType}).
+   */
   private static final Set<String> REVIEWED = Set.of(
-      "ask/EntitySchemaBuilder.java", "entity/EntityManifest.java", "entity/EntityManifestParser.java",
+      "ask/EntitySchemaBuilder.java", "entity/EntityFormulaSql.java", "entity/EntityManifest.java",
+      "entity/EntityManifestParser.java",
       "entity/EntityReadResource.java", "export/EntitySnapshotDownloadResource.java",
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java",
       "export/ExportManifestParser.java", "metric/MetricViewCompiler.java", "search/SearchIndexDefinitionCheck.java");

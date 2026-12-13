@@ -434,6 +434,38 @@ class MetricAcrossIT {
         assertThat(columns(MetricCompiler.viewName(MAT))).isEqualTo(columns(VIEW));
     }
 
+    /**
+     * #2392: a quantile over an average beside one over a sum, live and materialised. Both classify and count; only
+     * the sum's class carries a share of it. The average's would be a sum of averages: no column holds it.
+     */
+    @Test
+    void aQuantileOverAnAverageCarriesNoShare() {
+        rows("'L1', 'W1', 'vis', 40", "'L2', 'W1', 'vis', 20", "'L3', 'W1', 'clou', 25", "'L4', 'W1', 'boulon', 10");
+        String spec = """
+            by: [warehouse, article]
+            measures:
+              consumption_value: { sum: amount, unit: EUR }
+              mean_amount: { avg: amount, unit: EUR }
+            across:
+              within: [warehouse]
+              volume: { quantile: consumption_value, bounds: [50], labels: [TOP, LOW] }
+              price: { quantile: mean_amount, bounds: [50], labels: [TOP, LOW] }""";
+        applied(metric(METRIC, ENTITY, spec));
+        applied(metric(MAT, ENTITY, "materialize: true\n" + spec));
+        assertThat(materializer.materialize(due(MAT))).isEqualTo(PUBLISHED);
+
+        for (String view : List.of(VIEW, MetricCompiler.viewName(MAT))) {
+            assertThat(columns(view)).as(view).contains("volume_share numeric", "price_count bigint",
+                    "price_count_share numeric")
+                .noneMatch(c -> c.startsWith("price_share "));
+            assertThat(read("SELECT article, price, price_count, " + numbers("price_count_share", "volume_share")
+                + " FROM " + view + " ORDER BY mean_amount DESC, article")).as(view).containsExactly(
+                    List.of("vis", "TOP", "2", "66.67", "89.47"),
+                    List.of("clou", "TOP", "2", "66.67", "89.47"),
+                    List.of("boulon", "LOW", "1", "33.33", "10.53"));
+        }
+    }
+
     // --- helpers ---
 
     private static String metric(String name, String entity, String spec) {

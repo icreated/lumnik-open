@@ -183,7 +183,7 @@ abstract class ExportAcceptanceITSupport extends ExportRunITSupport {
 
     Optional<ExportRunView> find(long tenant, String name, UUID runId) {
         return TenantScope.get(tenant, () -> QuarkusTransaction.requiringNew()
-            .call(() -> ledger.find(tenant, name, runId)));
+            .call(() -> ledger.find(StoredExports.row(adminDs, tenant, name), runId)));
     }
 
     ExportRunView retry(String name, ExportRunView failed) throws Exception {

@@ -6,6 +6,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -44,8 +48,57 @@ class RunEvaluationTest {
         run.setProcessSet(setAtStart);
         run.setOutboxHighWaterXact(highWaterXact);
         run.setOutboxHighWater(highWater);
-        var snapshot = new RunEvaluation.Snapshot(new ProcessManifestStore.ProcessSet(anyEnabled, setNow),
-                new Position(cursorXact, cursorId));
+        var snapshot = new RunEvaluation.Snapshot(table -> new ProcessManifestStore.ProcessSet(anyEnabled, setNow),
+                table -> false, new Position(cursorXact, cursorId));
         assertThat(snapshot.evaluated(run)).isEqualTo(expected);
+    }
+
+    /**
+     * #2391: a run is judged against the processes on the readers it stored at its start, as they stand now; the
+     * others' change is none of its business, and the readers are never taken again. A run whose readers are not known
+     * (null) is judged against every row process of the tenant.
+     */
+    @ParameterizedTest(name = "readers={0} → {1}")
+    @CsvSource(nullValues = "null", value = {
+        "a,    true",     // its readers are the ones it started under
+        "b,    null",     // its readers changed since it started
+        "c,    null",     // no enabled process reads its table: nothing to evaluate
+        "null, null",     // not known: every row process of the tenant, which changed
+    })
+    void aRunIsJudgedByTheProcessesOnTheReadersItStarted(String readers, Boolean expected) {
+        Map<List<String>, ProcessManifestStore.ProcessSet> now = new HashMap<>();
+        now.put(List.of("connector.t_a", "connector.v_fused"), new ProcessManifestStore.ProcessSet(true, "at-start"));
+        now.put(List.of("connector.t_b"), new ProcessManifestStore.ProcessSet(true, "changed"));
+        now.put(List.of("connector.t_c"), new ProcessManifestStore.ProcessSet(false, "at-start"));
+        now.put(null, new ProcessManifestStore.ProcessSet(true, "tenant-changed"));
+        ConnectorRun run = new ConnectorRun();
+        run.setStartedAt(Instant.EPOCH);
+        run.setEndedAt(Instant.EPOCH);
+        run.setProcessReaders(switch (readers) {
+            case "a" -> new ArrayList<>(List.of("connector.t_a", "connector.v_fused"));   // as Hibernate hands it back
+            case "b" -> List.of("connector.t_b");
+            case "c" -> List.of("connector.t_c");
+            case null, default -> null;
+        });
+        run.setProcessSet("at-start");
+        run.setOutboxHighWaterXact(1L);
+        run.setOutboxHighWater(5L);
+
+        assertThat(new RunEvaluation.Snapshot(now::get, table -> false, new Position(1, 99)).evaluated(run))
+            .isEqualTo(expected);
+    }
+
+    /** #2422: read by the consumer, a subject still held parked (a baseline, a clock's run): not evaluated yet. */
+    @ParameterizedTest(name = "parked={0} → {1}")
+    @CsvSource({"false, true", "true, false"})
+    void aRowStillParkedIsNotEvaluated(boolean parked, boolean expected) {
+        ConnectorRun run = new ConnectorRun();
+        run.setStartedAt(Instant.EPOCH);
+        run.setEndedAt(Instant.EPOCH);
+        run.setProcessSet("f");
+        run.setOutboxHighWaterXact(1L);
+        run.setOutboxHighWater(5L);
+        assertThat(new RunEvaluation.Snapshot(table -> new ProcessManifestStore.ProcessSet(true, "f"),
+            table -> parked, new Position(1, 99)).evaluated(run)).isEqualTo(expected);
     }
 }

@@ -36,9 +36,9 @@ class ConnectorDeadLetterRepositoryIT {
     var empty = JsonNodeFactory.instance.objectNode();
 
     TenantContext.callAsSystem(() -> {
-      capture.capture(connectorId, runId, empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
-      capture.capture(connectorId, runId, empty, new SkipReason.Duplicate("BK-1"));
-      capture.capture(connectorId, runId, empty, new SkipReason.PolicyExcluded("price-policy"));
+      capture.capture(connectorId, null, runId, empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
+      capture.capture(connectorId, null, runId, empty, new SkipReason.Duplicate("BK-1"));
+      capture.capture(connectorId, null, runId, empty, new SkipReason.PolicyExcluded("price-policy"));
       return null;
     });
 
@@ -66,11 +66,11 @@ class ConnectorDeadLetterRepositoryIT {
     var empty = JsonNodeFactory.instance.objectNode();
 
     TenantContext.callAsSystem(() -> {
-      capture.capture(a[0], a[1], empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
-      capture.capture(a[0], a[1], empty, new SkipReason.ValidationFailed(List.of("qty < 0")));
-      capture.capture(a[0], a[1], empty, new SkipReason.Duplicate("BK-1"));
-      capture.capture(c[0], c[1], empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
-      capture.capture(c[0], c[1], empty, new SkipReason.PolicyExcluded("price-policy"));
+      capture.capture(a[0], null, a[1], empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
+      capture.capture(a[0], null, a[1], empty, new SkipReason.ValidationFailed(List.of("qty < 0")));
+      capture.capture(a[0], null, a[1], empty, new SkipReason.Duplicate("BK-1"));
+      capture.capture(c[0], null, c[1], empty, new SkipReason.ValidationFailed(List.of("amount < 0")));
+      capture.capture(c[0], null, c[1], empty, new SkipReason.PolicyExcluded("price-policy"));
       return null;
     });
 

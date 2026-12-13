@@ -121,6 +121,24 @@ past the declared threshold raises a `decision.dormant.<workflow>` alert.
 **Inbox** — where alerts and decisions surface for a human to see and acknowledge.
 [Inbox](apps/inbox.md).
 
+**Vital (`kind: Vital`)** — a declared rule over one figure of a metric: two thresholds, `watch`
+and `critical`, in the direction the figure gets worse. It gives the business answer: `healthy`,
+`watch`, `critical`, or `unknown` with its reason. `lm vital apply -f`.
+[Vitals and Lux](apps/lux.md).
+
+**Lux** — the hub's answer to "can I trust this figure?": per vital, the business answer and
+the trust in its data, side by side, never one state. `lm status`, or `GET /api/platform/lux`.
+[Vitals and Lux](apps/lux.md).
+
+**Confirmed** — a vital is confirmed when its business answer is known and its trust is
+`attested`: every source of its figure delivered as declared, and the figure is computed on what
+they delivered. `critical` on late data stays `critical`; it is just not confirmed.
+[Two answers](apps/lux.md#two-answers-never-one).
+
+**Attestation path** — the `path` under each reason a vital is not confirmed: from the vital down
+to the source the reason comes from, through its metric, entity, table and endpoint. It shows what
+the vital depends on, never a cause. [Vitals and Lux](apps/lux.md#the-export-did-not-come).
+
 **Outputs / deliveries** — the journal of what the hub sent out (webhooks) and whether
 it arrived — failures first, replayable. [`lm outputs list`](cli/lm-reference.md).
 

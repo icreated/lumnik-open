@@ -22,6 +22,14 @@ public final class RunNotes implements AutoCloseable {
   public interface Note {
     /** The sentence, or {@code null} when the note has nothing to say: it is then left out, never joined. */
     String sentence();
+
+    /**
+     * Whether the rows read alongside it may be wrong — a guessed encoding (#2442) — and stay so until the source is
+     * read again: the run then leaves its stream's content guessed.
+     */
+    default boolean doubtsContent() {
+      return false;
+    }
   }
 
   /** The run-scope key: one list per run. */
@@ -48,6 +56,11 @@ public final class RunNotes implements AutoCloseable {
   @SuppressWarnings("unchecked")
   public synchronized <T extends Note> T note(Object key, Supplier<T> factory) {
     return (T) notes.computeIfAbsent(key, k -> factory.get());
+  }
+
+  /** Whether a note of this run doubts the rows it read ({@link Note#doubtsContent}). */
+  public synchronized boolean doubtsContent() {
+    return notes.values().stream().anyMatch(Note::doubtsContent);
   }
 
   public synchronized List<String> sentences() {

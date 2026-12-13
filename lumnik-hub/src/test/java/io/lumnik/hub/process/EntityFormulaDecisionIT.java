@@ -233,7 +233,7 @@ class EntityFormulaDecisionIT {
         return Jdbc.transaction(adminDs, "EntityFormulaDecisionIT.evidence", c -> {
             Map<String, Object> row = Jdbc.queryOne(c, "EntityFormulaDecisionIT.row", "SELECT * FROM "
                 + "connector.v_efcommercial WHERE matricule = 'M-1'", ps -> {}, SourceRows::toMap).orElseThrow();
-            return MetricJoinEvidence.of(c, T, rule, rule::columnsRead, row, new MetricJoinEvidence.Batch());
+            return MetricJoinEvidence.of(c, T, rule, rule.columnsRead(), row, new DecideBatch());
         });
     }
 }

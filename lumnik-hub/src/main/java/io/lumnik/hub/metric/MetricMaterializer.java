@@ -306,11 +306,11 @@ public class MetricMaterializer {
         if (owed.isEmpty()) return new Build.Served();
         Due answering = new Due(due.tenant(), due.metric(), owed.get().seq(), due.definitionVersion(), due.attempts());
         answers.set(answering);
-        record Stored(String entity, String yaml, int version) {}
+        record Stored(String entity, String yaml, int version, UUID id) {}
         Optional<Stored> stored = Jdbc.queryOne(c, "MetricMaterializer.build manifest",
-            "SELECT entity, yaml_text, definition_version FROM core.metric_manifest "
+            "SELECT entity, yaml_text, definition_version, id FROM core.metric_manifest "
             + "WHERE name = ? AND status = 'valid' AND materialize", ps -> ps.setString(1, due.metric()),
-            rs -> new Stored(rs.getString(1), rs.getString(2), rs.getInt(3)));
+            rs -> new Stored(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getObject(4, UUID.class)));
         if (stored.isEmpty()) return new Build.Gone();
         MetricManifest m = MetricManifestParser.INSTANCE.parse(stored.get().yaml());
         EntityManifest entity = compiler.entityOf(c, due.tenant(), stored.get().entity());
@@ -319,8 +319,8 @@ public class MetricMaterializer {
         Live live = MetricFreshness.live(c, due.tenant(), stored.get().entity()).orElseThrow();
         Coverage coverage = coverage(c, due, v, stored.get().entity());
         int version = stored.get().version();
-        long generation = write(c, answering, v, version, live.watermark(), live.mutations(), coverage,
-            owed.get().run());
+        long generation = write(c, answering, stored.get().id(), v, version, live.watermark(), live.mutations(),
+            coverage, owed.get().run());
         return new Build.Built(generation, answering, version, stored.get().entity());
     }
 
@@ -368,29 +368,32 @@ public class MetricMaterializer {
     }
 
     /**
-     * The generation ({@code current = false}), with the coverage it is cut at when it has one, then its points in one
-     * {@code INSERT … SELECT}: the generation's id.
+     * The generation ({@code current = false}) of the manifest row {@code metricId}, the one the build read, with the
+     * coverage it is cut at when it has one, then its points in one {@code INSERT … SELECT}: the generation's id.
      */
-    private long write(Connection c, Due due, MetricValidator.Validated v, int version, Watermark watermark,
-                       Digest mutations, Coverage coverage, UUID triggeringRun) throws Exception {
+    private long write(Connection c, Due due, UUID metricId, MetricValidator.Validated v, int version,
+                       Watermark watermark, Digest mutations, Coverage coverage, UUID triggeringRun) throws Exception {
         Instant rebuildAt = coverage == null ? null : MetricCoverage.rebuildAt(coverage.asOf(),
             rebuildGrains(v), ZoneId.of(v.e().zone()));
         long generation = Jdbc.queryOne(c, "MetricMaterializer.build generation",
-            "INSERT INTO core.metric_generation (tenant_id, metric, definition_version, request_seq, triggering_run_id, "
-            + "watermark, mutations, as_of, computed_at, points, coverage_as_of, coverage_fingerprint, "
-            + "coverage_rebuild_at) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, now(), 0, ?, ?, ?) RETURNING id",
+            "INSERT INTO core.metric_generation (tenant_id, metric, metric_id, definition_version, request_seq, "
+            + "triggering_run_id, watermark, mutations, as_of, as_of_held_by, computed_at, points, coverage_as_of, "
+            + "coverage_fingerprint, coverage_rebuild_at) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb, "
+            + "now(), 0, ?, ?, ?) RETURNING id",
             ps -> {
                 ps.setLong(1, due.tenant());
                 ps.setString(2, due.metric());
-                ps.setInt(3, version);
-                ps.setLong(4, due.requestSeq());
-                ps.setObject(5, triggeringRun);
-                ps.setString(6, watermark.json());
-                ps.setString(7, mutations.json());
-                ps.setTimestamp(8, watermark.asOf() == null ? null : Timestamp.from(watermark.asOf()));
-                ps.setTimestamp(9, coverage == null || coverage.asOf() == null ? null : Timestamp.from(coverage.asOf()));
-                ps.setString(10, coverage == null ? null : coverage.fingerprint());
-                ps.setTimestamp(11, rebuildAt == null ? null : Timestamp.from(rebuildAt));
+                ps.setObject(3, metricId);
+                ps.setInt(4, version);
+                ps.setLong(5, due.requestSeq());
+                ps.setObject(6, triggeringRun);
+                ps.setString(7, watermark.json());
+                ps.setString(8, mutations.json());
+                ps.setTimestamp(9, watermark.asOf() == null ? null : Timestamp.from(watermark.asOf()));
+                ps.setString(10, HeldByNames.stored(watermark.heldBy()));   // #2400: decided with the date
+                ps.setTimestamp(11, coverage == null || coverage.asOf() == null ? null : Timestamp.from(coverage.asOf()));
+                ps.setString(12, coverage == null ? null : coverage.fingerprint());
+                ps.setTimestamp(13, rebuildAt == null ? null : Timestamp.from(rebuildAt));
             }, rs -> rs.getLong(1)).orElseThrow();
         hook(Stage.WATCHED, c);
         // one row past the cap is enough to know it is passed: no more is computed, none is loaded

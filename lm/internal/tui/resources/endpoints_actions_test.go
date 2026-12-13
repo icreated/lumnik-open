@@ -14,6 +14,24 @@ import (
 	"github.com/icreated/lumnik-open/lm/internal/types"
 )
 
+// #2446: D opens the selected endpoint's dead letters in :dlq — the stream Lux names — as :runs and :sources do.
+func TestEndpoints_D_opensTheEndpointsDeadLetters(t *testing.T) {
+	p := NewEndpoints(nil, client.New(config.Context{Server: "http://127.0.0.1:0"}), nil, nil)
+	var got []string
+	p.SetOnDeadLetters(func(connectorID, endpointID, name string) { got = []string{connectorID, endpointID, name} })
+	p.renderList("c1", []types.Endpoint{{ID: "e1", ConnectorID: "c1", Name: "invoices"}}, nil)
+	p.table.Select(1, 0)
+
+	p.handleKey(tcell.NewEventKey(tcell.KeyRune, 'D', tcell.ModNone))
+
+	if strings.Join(got, " ") != "c1 e1 invoices" {
+		t.Errorf("D opened %v, want c1 e1 invoices", got)
+	}
+	if !strings.Contains(p.Hints(), "D: dead letters") {
+		t.Errorf("hints %q do not say D", p.Hints())
+	}
+}
+
 // :endpoints controls each endpoint as lm endpoint does: ^P toggles it, C resets its cursor and
 // Del purges its rows — the last two only after a yes (#1112).
 func TestEndpoints_controls(t *testing.T) {

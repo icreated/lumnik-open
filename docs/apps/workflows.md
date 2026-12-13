@@ -148,6 +148,17 @@ The table need not exist: you may declare a lifecycle before ingesting the data.
 then says `the table is not there yet`. A table that another scope's card carries, and yours does
 not, is refused: `spec.on.table … belongs to another scope`.
 
+An entity's view is different: its columns are the entity's. A status, key, order or due column
+the entity does not hold is refused, `400`:
+
+```text
+$ lm workflow apply -f docs/apps/demo/workflows/30-customer-segment.yaml
+Error: API error 400: spec: 'segment' is not a column of connector.v_acmecustomer — name a column the entity's rows hold
+```
+
+Here the entity `AcmeCustomer` had been applied without its `segment` column
+(`entities/68-refused-customer-without-segment.yaml`).
+
 ### Names the source chose
 
 `on.column` and `on.key` are the names **your source** uses, copied as they are — a Kafka
@@ -340,8 +351,8 @@ does:
 
 ```
 $ lm ask --scope desk "Dans quel statut est la commande SO-000004 ?"
-La commande SO-000004 est en statut "BROUILLON".
-  data as of: 2026-12-10T09:15:34.439197Z (oldest source)
+The command SO-000004 is in the "BROUILLON" status.
+  data as of: 2026-12-11T18:00:34.936695Z (held by acme-desk-orders/default)
 
   STATUS
   BROUILLON
@@ -894,12 +905,31 @@ Error: API error 404: unknown workflow: acme-order-lifecycle
 - `disable` stops the sweep (no new alerts) and removes the lifecycle from chat. It keeps the
   manifest and the tape. `enable` restores both.
 - On an entity's view, `enable` is refused, `409`, when the entity now joins a column the workflow
-  watches from a metric, or declares it as a formula: apply the workflow again on a column the rows
-  hold. An entity apply that would do this to an enabled workflow is refused; on a shared entity it
-  disables another tenant's workflow instead, and `lm workflow list` gives the `REASON`
-  ([Entities — metric joins](../entities-metric-joins.md#not-yet)). Applying the workflow again
-  clears the reason. It stays disabled until you enable it. An entity whose stored definition the hub
-  cannot read refuses the apply (`400`) and the enable (`409`): its owner applies it again first.
+  watches from a metric, or declares it as a formula. Apply the workflow again on a column the rows
+  hold.
+- `enable` is refused too when the entity no longer holds that column. Apply the workflow again on
+  a column the rows hold, or enable it once the entity holds it again. `30-customer-segment.yaml`
+  watches `segment`; the same entity without it:
+
+  ```text
+  $ lm workflow disable acme-customer-segment
+  workflow acme-customer-segment enabled=false
+  $ lm entity apply -f docs/apps/demo/entities/68-refused-customer-without-segment.yaml
+  Applied entity "AcmeCustomer" → connector."v_acmecustomer"
+  $ lm workflow enable acme-customer-segment
+  Error: API error 409: workflow acme-customer-segment cannot be enabled: spec: 'segment' is not a column of connector.v_acmecustomer — apply it again on a column the entity's rows hold, or enable it once the entity holds it again
+  $ lm entity apply -f docs/apps/demo/entities/10-customer.yaml
+  Applied entity "AcmeCustomer" → connector."v_acmecustomer"
+  $ lm workflow enable acme-customer-segment
+  workflow acme-customer-segment enabled=true
+  ```
+
+- An entity apply that would do either to an enabled workflow is refused.
+- On a shared entity, that apply disables another tenant's workflow instead, and `lm workflow list`
+  gives the `REASON` ([Entities — metric joins](../entities-metric-joins.md#not-yet)). Applying the
+  workflow again clears the reason. It stays disabled until you enable it.
+- An entity whose stored definition the hub cannot read refuses the apply (`400`) and the enable
+  (`409`): its owner applies it again first.
 - `rm` removes it for good, with no prompt. Its tape goes too: `lm observations stats` no longer
   lists it.
 - Each gesture, and every apply, is recorded in the [audit trail](../security/index.md#the-audit-trail).

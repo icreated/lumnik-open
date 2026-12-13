@@ -52,10 +52,10 @@ Then run the connector and apply the metric:
 $ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
 Applied connector "acme-desk-orders-typed" — 1 endpoint
 $ lm connector run acme-desk-orders-typed
-run scheduled: f71f8972-760d-4c07-86a7-dc92352d0e17
-$ lm run get f71f8972
+run scheduled: 8ebdfba3-6840-4a93-bda0-09440007f464
+$ lm run get 8ebdfba3
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-f71f8972  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-10 23:19  2026-12-10 23:19  2026-12-02 00:00
+8ebdfba3  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:53  2026-12-11 18:53  2026-12-02 00:00
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
 Applied entity "DeskOrder" → connector."v_deskorder"
 $ lm metric apply -f docs/apps/demo/metrics/70-orders-over-time.yaml
@@ -92,8 +92,8 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   order_value = sum(amount), by code
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T22:19:35.056522Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:53:59.004146Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -165,14 +165,14 @@ coverage stays at 23:00 on 1 December, `data as of` too, and the result is kept:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: dd2807af-a11c-4dc9-bd96-2a88eff8ab0b
-$ lm run get dd2807af
+run scheduled: 889aa228-1088-4462-860d-37672a33935c
+$ lm run get 889aa228
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-dd2807af  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 23:19  2026-12-10 23:19  
+889aa228  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:54  2026-12-11 18:54  
 • 1 file(s) unchanged since they were last read — not read again
 $ lm metric get demand_over_time | tail -3
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T22:19:35.056522Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:53:59.004146Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -189,13 +189,13 @@ The run ends `Completed` with nothing read:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 3fdcc453-b8ba-4a51-ab87-e2dc9dfe09ed
-$ lm run get 3fdcc453
+run scheduled: f9e69e47-2930-4394-9555-358a3528f0c0
+$ lm run get f9e69e47
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-3fdcc453  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-10 23:19  2026-12-10 23:19  
+f9e69e47  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:54  2026-12-11 18:54  
 $ lm metric get demand_over_time | tail -3
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T22:19:35.056522Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:53:59.004146Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -220,10 +220,10 @@ The run reads the new file to its end. It attests when the file was written, to 
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 7b77b11f-a320-459f-8068-a114dd3274fd
-$ lm run get 7b77b11f
+run scheduled: 05deb9c1-c191-4b20-8174-f61d9411c628
+$ lm run get 05deb9c1
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-7b77b11f  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-10 23:20  2026-12-10 23:20  2026-12-02 06:16
+05deb9c1  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-11 18:54  2026-12-11 18:54  2026-12-02 06:16
 $ lm metric get demand_over_time
 Demande par produit dans le temps
 
@@ -248,8 +248,8 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   order_value = sum(amount), by code
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
-  data as of: 2026-12-02T05:16:23.883777Z (oldest source)
-  computed 2026-12-10T22:20:07.005375Z
+  data as of: 2026-12-02T05:16:23.883777Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:54:34.006568Z
   coverage 2026-12-02T05:16:23.883777Z
 ```
 
@@ -320,8 +320,8 @@ P-1011  55           Z    3.8730  3.4375000000000000      13.3133802525879955  0
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   xyz_daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-02T06:45:09.069092Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:09.121424Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -432,8 +432,8 @@ P-1011  55                         16.0000  0.0000  3.4375000000000000      13.3
   sb_active_stddev: EUR
   order_value = sum(amount), by code
   sb = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class by its adi (periods / active periods) and the cv2 of its active periods ((stddev / mean)²), each to 4 decimals: smooth with an adi under 1.32 and a cv2 under 0.49, erratic with an adi under 1.32 and a cv2 from 0.49, intermittent with an adi from 1.32 and a cv2 under 0.49, lumpy with an adi from 1.32 and a cv2 from 0.49; no class under 8 periods, under 2 active periods, or with a negative period
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T19:59:52.067022Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:09.174337Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -531,8 +531,8 @@ P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0  
   xyz_stddev: EUR
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-10-01T23:00:00Z (oldest source)
-  computed 2026-12-10T20:31:21.056528Z
+  data as of: 2026-10-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:29.233324Z
   coverage 2026-10-01T23:00:00Z
 ```
 
@@ -575,8 +575,8 @@ P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0  
   xyz_stddev: EUR
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T20:31:36.033026Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:44.106885Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -617,8 +617,8 @@ P-1011  55                        0         0           0                     20
   xyz_stddev: EUR
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 12 complete weeks of November to February before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-10T22:06:45.118494Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:54.004023Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -669,8 +669,8 @@ P-1011  55           C          99.4527484019479836  5                45.4545454
   order_value = sum(amount), by code
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
-  data as of: 2026-12-01T23:00:00Z (oldest source)
-  computed 2026-12-02T10:35:08.026021Z
+  data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-11T17:55:09.208683Z
   coverage 2026-12-01T23:00:00Z
 ```
 

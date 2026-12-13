@@ -6,6 +6,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.ask.QuestionWords;
 import io.lumnik.hub.ask.UnsupportedNumbers;
 import io.lumnik.hub.metric.PeriodWindow;
+import io.lumnik.hub.process.MetricDecisionEvidence;
 import io.lumnik.hub.view.ViewFilter;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -405,7 +406,8 @@ final class ExplanationCheck {
      * {@code limitTexts}, with the reading's end expressions ({@code couverture >= 15}): derived from the condition, they
      * add no fact. {@code metric.as_of}, {@code metric.computed_at}, {@code metric.coverage_as_of} (#2330) and a
      * periodic value's coverage (#2304) are none of it — they are UTC, the sheet shows them in the reader's time; a
-     * window's days and bounds, which the reader sees as written, stay. Nor are a definition's {@code parts} (#2362),
+     * window's days and bounds, which the reader sees as written, stay. Nor the ids of the source holding the date
+     * ({@code metric.as_of_held_by}, #2400), which no reader sees. Nor are a definition's {@code parts} (#2362),
      * its own words again. {@code thresholds}: each numeric operand of an
      * ordering condition; {@code thresholdDays}: the day of each date operand no value falls on (#2326).
      * {@code otherLabels}: for each class column, its definition's labels but the one it holds, each as a whole token.
@@ -416,7 +418,8 @@ final class ExplanationCheck {
                         List<Pattern> otherLabels, Set<String> keys) {
 
         static Held of(ObjectNode evidence, ObjectNode reading) {
-            ((ObjectNode) evidence.get("metric")).remove(List.of("as_of", "computed_at", COVERAGE));
+            ((ObjectNode) evidence.get("metric")).remove(List.of("as_of", "computed_at", COVERAGE,
+                MetricDecisionEvidence.HELD_BY));
             Set<String> units = new HashSet<>();
             List<Pattern> otherLabels = new ArrayList<>();
             Set<String> valueDays = new HashSet<>();

@@ -168,6 +168,64 @@ belongs to one tenant. p95 in ms, 20 reads per arm (10 at 3 M):
 - **The probe costs a second read.** It reads the same view again.
 - Above about 500 000 rows (fused) or 600 000 (one source), the open read passes the hub's 5 s statement timeout.
 
+## Lux
+
+`GET /api/platform/lux` answers every vital of the tenant at once: the read a monitoring tool polls. Its budget is
+50 vitals over 200 endpoints in under a second. Seed an isolated hub, never a live one, then measure:
+
+```bash
+DROP=/path/to/local-root/1 ./loadtest/lux-seed.sh              # 200 csv-file connectors, 50 metrics, 50 vitals
+K6_TENANT=1 BASE_URL=http://127.0.0.1:18080 ./loadtest/run.sh lux.js    # a dev-bypass hub: no token
+```
+
+`DROP` is the tenant's folder of the hub's `LUMNIK_CSV_LOCAL_ROOT`, on the machine the hub reads it from. On a hub
+with Keycloak, leave `K6_TENANT` out: `run.sh` takes a token as for the other scenarios. `MAX_VUS` (default 5),
+`DURATION` (default 60s) and `P95_MS` (default 1000) tune the run.
+
+### Observed on one machine
+
+MacBook Pro M1 Max, 64 GB; the hub's jar on the host, PostgreSQL 18 in Docker (10 CPUs, tmpfs), one round trip
+between them 0.45 ms; 2026-12-12, the machine busy besides (load average 9 to 19). The 50 seeded vitals over 200
+csv-file endpoints. Before: the first Lux build (`e171f832b`, two sessions where two values are given). After: the
+same data, the build that reads the trust of every result together and the business reads side by side.
+
+| run | VUs | duration | trust reasons shown | p95 before | p95 after | median after |
+|---|---|---|---|---|---|---|
+| every vital attested | 5 | 60 s | 0 | 776 / 912 ms | 167 ms | 126 ms |
+| every vital attested | 1 | 30 s | 0 | 677 / 849 ms | 164 ms | 140 ms |
+| 50 connectors paused, 10 last runs failed | 5 | 30 s | 60 | 786 ms | 197 ms | 127 ms |
+| every vital attested, 4 000 runs per endpoint | 5 | 30 s | 0 | **2 000 ms** | 210 ms | 170 ms |
+
+One answer with no other reader, by phase, in ms (20 answers each, the mean):
+
+| phase | before | after | before, 4 000 runs per endpoint | after, 4 000 runs per endpoint |
+|---|---|---|---|---|
+| the business reads, one per metric | 303 | 63 | 293 | 66 |
+| the trust, one snapshot | 286 | 45 | 1 218 | 82 |
+| ↳ what each entity reads | 38 | 26 | 55 | 23 |
+| ↳ the newest landed run of each writer (not used) | 88 | — | 894 | — |
+| ↳ the count of mutating runs per table | 35 | 6 | 97 | 42 |
+| ↳ the streams beneath, their expected deliveries, the results' rows | 113 | 10 | 149 | 14 |
+| the answer | 592 | 112 | 1 516 | 150 |
+
+- **The trust is read per answer, not per vital.** In one snapshot, which the reader checks first (one more round
+  trip, not in the table above): one statement for every result's row; one per
+  entity read, and one per metric those entities join; one for the counts of every table beneath them all; one for
+  the streams beneath those tables; one for the deliveries they expect. A joined result that is followed adds its
+  row, its metric and its last error, and reads what was not read with the others. Deliveries are judged with one
+  clock per batch of connectors read together, not one per answer.
+- **The business reads run side by side.** Each is its own transaction on the readonly pool, as before. Every Lux
+  answer of the hub together holds at most half that pool (6 of its 12 connections); the rest stays for views,
+  exports and checks.
+- **What grows with history.** The count of mutating runs per table, which a result is compared by: linear in that
+  ledger, about 0.05 µs a row (6 ms at 200 rows, 42 ms at 800 000). Before, each answer also sorted every landed run
+  of each writer: over the budget from about 1 800 runs per endpoint. Every other read takes the head of an index
+  and does not grow.
+- **Most of what is left is round trips.** Here a round trip costs 0.45 ms (Docker's port forward). A hub next to
+  its database pays less for each.
+- **Not measured:** a caller bound to scopes (the hub then checks, for each reason, which parts of its path the
+  caller may know), more vitals, other hardware.
+
 ## Caveats
 
 - **Localhost numbers size only localhost.** Size on the target hardware, over the users' network.
@@ -177,7 +235,7 @@ belongs to one tenant. p95 in ms, 20 reads per arm (10 at 3 M):
   orchestrator renews every 25 minutes (`SZ_TOKEN_REFRESH_S` lowers it), and phase C's k6 load does
   not, so a catch-up over an hour ends in 401s and the phase is reported failed. No token-refresh
   loop ships for other soak tests.
-- **Thresholds** (`P95_MS`, default 500 ms) are regression gates, not SLOs; tune them per environment.
+- **Thresholds** (`P95_MS`, default 500 ms, 1000 for lux.js) are regression gates, not SLOs; tune them per environment.
 - **`ONLY=name,name`** narrows the mix explicitly; the default is always the full mix, so a missing
   endpoint goes red.
 
@@ -195,3 +253,5 @@ belongs to one tenant. p95 in ms, 20 reads per arm (10 at 3 M):
 | `search/snapshot.sh` | save and restore the stack's database, with a counts proof |
 | `search/gen_corpus.py` | the deterministic corpus and query generator |
 | `metric-bench.sh` | the metric-view read bench: a throwaway in-memory PostgreSQL, then `MetricViewBench` |
+| `lux-seed.sh` | seeds a hub for Lux's budget: 200 csv-file connectors, 50 one-row metrics, 50 vitals |
+| `k6/lux.js` | `GET /api/platform/lux` at constant VUs, its p95 against `P95_MS` (default 1000) |

@@ -882,8 +882,9 @@ class RowBaselineIT {
     }
 
     /**
-     * #2304: a run that decides reads an Entity's view — its roll needs a joined window, which only a view joins. One on
-     * a table, which no step starts, fails before it reads, said on its watch, and decides nothing.
+     * #2304: a run that decides reads an Entity's view — its roll needs a joined window, which only a view joins — or the
+     * rows of a Process that reads the clock (#2409). Any other on a table, which no step starts, fails before it reads,
+     * said on its watch, and decides nothing.
      */
     @Test
     void aDecidingRunOnATableFailsBeforeItReads() {
@@ -893,7 +894,7 @@ class RowBaselineIT {
 
         worker.runFor(rbl());
 
-        assertThat(watch("reason")).isEqualTo("a run that decides reads an Entity's view, not a table");
+        assertThat(watch("reason")).isEqualTo("a run that decides reads an Entity's view, or the clock, not a table");
         assertThat(decisions()).isEmpty();
     }
 

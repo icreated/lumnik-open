@@ -41,13 +41,15 @@ public record WatchFingerprint(JsonNode json) {
 
     /**
      * The columns a condition reads, each once, in condition order: each filter's column, then its {@code {column}}
-     * operand. What a watch guards (spec §10) and what a decision cites (§11) are the same columns.
+     * operand, or the column holding a clock's duration (#2409). What a watch guards (spec §10) and what a decision
+     * cites (§11) are the same columns.
      */
     public static List<String> columnsRead(List<ViewFilter> when) {
         Set<String> read = new LinkedHashSet<>();
         for (ViewFilter f : when) {
             read.add(f.column());
             if (f.operandColumn() != null) read.add(f.operandColumn());
+            if (f.clock() != null && f.clock().column() != null) read.add(f.clock().column());
         }
         return List.copyOf(read);
     }

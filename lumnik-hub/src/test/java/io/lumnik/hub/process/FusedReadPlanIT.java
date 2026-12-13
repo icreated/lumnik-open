@@ -42,6 +42,9 @@ class FusedReadPlanIT {
     @Inject SchemaCardStore cards;
     @Inject MatchIndexReconciler reconciler;
 
+    /** #2410: the ERP source keeps its latest reading per code. */
+    private boolean latestBy;
+
     @Test
     void aTextKeyReadUsesTheIndexTheHubBuilt() throws Exception {
         String plan = planOf("text", "text", "text", "text", "C-5000");
@@ -58,6 +61,20 @@ class FusedReadPlanIT {
 
         assertThat(plan).contains("Index Scan using t_planit_bigint_erp_mx_")
             .contains("Index Scan using t_planit_bigint_crm_mx_")
+            .doesNotContain("Seq Scan");
+    }
+
+    /**
+     * #2410: a source keeping its latest row per key (two readings of each code here) is ranked within the key, so the
+     * key's filter still reaches the table and its index: never a scan of every reading.
+     */
+    @Test
+    void aLatestBySourceReadUsesTheIndexTheHubBuilt() throws Exception {
+        latestBy = true;
+        String plan = planOf("latest", "text", "text", "text", "C-5000");
+
+        assertThat(plan).contains("Index Scan using t_planit_latest_erp_mx_")
+            .contains("Index Scan using t_planit_latest_crm_mx_")
             .doesNotContain("Seq Scan");
     }
 
@@ -135,9 +152,15 @@ class FusedReadPlanIT {
             st.execute("DROP VIEW IF EXISTS " + view);
             st.execute("DROP TABLE IF EXISTS connector." + erp);
             st.execute("DROP TABLE IF EXISTS connector." + crm);
-            st.execute("CREATE TABLE connector." + erp + " (tenant_id bigint NOT NULL, code " + erpType + ", credit_limit text)");
+            st.execute("CREATE TABLE connector." + erp + " (" + (latestBy ? "id bigserial, seen timestamptz, " : "")
+                + "tenant_id bigint NOT NULL, code " + erpType + ", credit_limit text)");
             st.execute("CREATE TABLE connector." + crm + " (tenant_id bigint NOT NULL, customer " + crmType + ", segment text)");
-            st.execute("INSERT INTO connector." + erp + " SELECT 1, " + value + ", '500' FROM generate_series(1, 100000) g");
+            if (latestBy)   // two readings of each code, the later one landed first
+                st.execute("INSERT INTO connector." + erp + " (seen, tenant_id, code, credit_limit) SELECT "
+                    + "TIMESTAMPTZ '2026-12-09 09:00:00+00' + (2 - r) * interval '5 minutes', 1, " + value + ", r::text "
+                    + "FROM generate_series(1, 50000) g, generate_series(1, 2) r");
+            else
+                st.execute("INSERT INTO connector." + erp + " SELECT 1, " + value + ", '500' FROM generate_series(1, 100000) g");
             st.execute("INSERT INTO connector." + crm + " SELECT 1, " + crmValue + ", 'GOLD' FROM generate_series(1, 100000) g");
             for (String t : new String[] {erp, crm}) {
                 st.execute("ALTER TABLE connector." + t + " ENABLE ROW LEVEL SECURITY");
@@ -157,7 +180,8 @@ class FusedReadPlanIT {
         RegisteredTables.register(adminDs, 1L, crm);
         given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1)).contentType("application/yaml")
             .body("kind: Entity\nname: " + entity + "\nmatch: [code]\nscopes: [planit" + kind + "]\nsources:\n"
-                + "  - table: " + erp + "\n    map: { code: code, credit_limit: credit_limit }\n"
+                + "  - table: " + erp + "\n" + (latestBy ? "    latest_by: seen\n    map: { code: code, credit_limit: credit_limit, seen: seen }\n"
+                    : "    map: { code: code, credit_limit: credit_limit }\n")
                 + "  - table: " + crm + "\n    map: { customer: code, segment: segment }\n")
             .post("/api/entities/apply").then().statusCode(200);
         List<SchemaCard.Column> cols = List.of(new SchemaCard.Column("code", fusedType.startsWith("numeric") ? "numeric" : fusedType, "Code"),

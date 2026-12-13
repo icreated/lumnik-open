@@ -11,6 +11,8 @@ import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +45,14 @@ final class RowEntryWriter {
     @FunctionalInterface
     interface Rows {
         Map<String, Map<String, Object>> read(Connection c, List<RowSubject> subjects) throws SQLException;
+
+        /**
+         * The rows of {@code view} whose {@code column} equals {@code key}, at most {@code limit}, as the tenant reads them:
+         * a decision's members (#2426), a parent's row (#2425). None by default.
+         */
+        default List<Map<String, Object>> rowsWhere(String view, String column, String key, int limit) {
+            return List.of();
+        }
     }
 
     /**
@@ -56,6 +66,12 @@ final class RowEntryWriter {
         static Evaluation onRow(ProcessConsumer.Rule r, long id, long eventId, String table, String hashColumn) {
             return new Evaluation(r, RowSubject.ofRow(id), eventId, table,
                 ProcessConsumer.tableDedupKey(r.process().name(), eventId), null, hashColumn);
+        }
+
+        /** A table's row in a deciding run (#2409): keyed on the run's event and the row, the run reading every row. */
+        static Evaluation inRun(ProcessConsumer.Rule r, long id, long eventId, String table, String hashColumn) {
+            return new Evaluation(r, RowSubject.ofRow(id), eventId, table,
+                ProcessConsumer.runRowDedupKey(r.process().name(), eventId, id), null, hashColumn);
         }
 
         /** An Entity's fused row: its match key the subject, its canonical key the key's fallback. */
@@ -104,14 +120,15 @@ final class RowEntryWriter {
      * Evaluations of one event or one page (#2292), in the caller's transaction: each Process's phase and revision
      * resolved, the subjects of a baselining one parked, the others held, read once, and decided.
      */
-    static void evaluate(Connection c, ObjectMapper json, long tenant, List<Evaluation> es, Rows rows)
+    static void evaluate(Connection c, ObjectMapper json, Supplier<Instant> clock, long tenant, List<Evaluation> es,
+                         Rows rows)
             throws SQLException {
         List<Held> held = new ArrayList<>();
         // the watches shared in Process-name order, as a reset of a view's row Processes locks them: never in a circle
         Map<String, List<Evaluation>> byProcess = new TreeMap<>();
         for (Evaluation e : es) byProcess.computeIfAbsent(e.rule().process().name(), k -> new ArrayList<>()).add(e);
         for (List<Evaluation> ofOne : byProcess.values()) held.addAll(resolve(c, tenant, ofOne));
-        decide(c, json, tenant, held, rows);
+        decide(c, json, clock, tenant, held, rows);
     }
 
     /** One Process's evaluations, its phase judged: none to decide when it parks them, is gone or is off. */
@@ -172,7 +189,8 @@ final class RowEntryWriter {
      * an evaluation skipped under the first is not done again, and its row's change waits for that row's next
      * evaluation.
      */
-    static void decide(Connection c, ObjectMapper json, long tenant, List<Held> held, Rows rows) throws SQLException {
+    static void decide(Connection c, ObjectMapper json, Supplier<Instant> clock, long tenant, List<Held> held, Rows rows)
+            throws SQLException {
         // a digest is fixed-width hex: its text, then the process's, orders by (digest, process); a subject met twice
         // for one Process in a batch is held and decided once
         Map<String, Held> byOrder = new TreeMap<>();
@@ -183,8 +201,10 @@ final class RowEntryWriter {
         for (Held h : ordered) before.add(RowWatchStore.hold(c, tenant, h.process(), h.evaluation().subject()));
         Map<String, Map<String, Object>> now = rows.read(c, ordered.stream().map(h -> h.evaluation().subject())
             .distinct().toList());
+        // the clock a line reads (#2409): one instant for the batch, once its subjects are held and their rows read
+        Instant at = clock.get();
         // each stored Entity, each citation and each windows text read once per batch
-        MetricJoinEvidence.Batch batch = new MetricJoinEvidence.Batch();
+        DecideBatch batch = new DecideBatch();
         for (int i = 0; i < ordered.size(); i++) {
             Held h = ordered.get(i);
             Evaluation e = h.evaluation();
@@ -195,22 +215,41 @@ final class RowEntryWriter {
                 continue;
             }
             ProcessConsumer.Rule rule = e.rule();
-            RowEntry.Observed observed = rule.observe(content);
-            Step step = RowEntry.step(before.get(i), observed, rule.table());
+            // the lines judge each reading past its validity as unknown (#2419); the words and the evidence, the row
+            Map<String, Object> judged = batch.validity(c, tenant, e.entity()).masked(content, at);
+            RowEntry.Observed observed = rule.observe(judged, at);
+            Step step = rule.step(before.get(i), observed, judged, at);
+            // #2425: a parent in its condition for this row's key holds the decision — and the step: the row decides at
+            // its next evaluation once the parent has left it
+            if (step.decide() && ParentHold.holds(c, tenant, rule.process(), content, at, rows, batch)) continue;
             if (!step.next().equals(before.get(i))) RowWatchStore.keep(c, tenant, h.process(), e.subject(), step.next());
             if (step.decide()) {
                 // a table speaks with the band it decides on; a when Process, its one band, as it always did
                 BandTable table = rule.table();
                 BandTable.Band shown = BandDecision.shown(table, observed);
                 Map<String, Object> band = table.declared()
-                    ? BandDecision.of(table, rule.lines(), before.get(i), observed, content) : null;
-                Optional<Kept> was = before.get(i);
-                Supplier<Set<String>> cited = table.declared()
-                    ? () -> BandDecision.cited(table, rule.lines(), was, observed) : rule::columnsRead;
-                ProcessConsumer.emit(json, c, tenant, rule.process(), shown.message(), shown.fields(), band, content,
-                    e.entity(), e.key(content), e.dedupKey(), MetricJoinEvidence.of(c, tenant, rule, cited, content, batch));
+                    ? BandDecision.of(table, rule.lines(), before.get(i), observed, judged, at) : null;
+                Set<String> cited = table.declared()
+                    ? BandDecision.cited(table, rule.lines(), before.get(i), observed) : rule.columnsRead();
+                Map<String, Object> evidence = RowEvidence.of(c, tenant, rule, cited, content, batch);
+                DecisionMembers members = rule.process().members();
+                if (members != null)
+                    evidence.put(MemberEvidence.MEMBERS, MemberEvidence.of(c, tenant, members, content, at, rows, batch));
+                ProcessConsumer.emit(json, c, tenant, rule.process(), shown.message(), shown.fields(), band,
+                    heldSince(content, before.get(i)), e.entity(), e.key(content), e.dedupKey(), evidence);
             }
         }
+    }
+
+    /**
+     * The row a decision speaks with: as it is, or — the subject decided once its condition held (#2435) — with
+     * {@code held_since}, the instant the hub first saw it inside, for the message to name.
+     */
+    static Map<String, Object> heldSince(Map<String, Object> content, Optional<Kept> before) {
+        if (before.isEmpty() || before.get().since() == null) return content;
+        Map<String, Object> with = new HashMap<>(content);
+        with.put(ProcessConditionResolver.HELD_SINCE, Timestamp.from(before.get().since()));
+        return with;
     }
 
     /**

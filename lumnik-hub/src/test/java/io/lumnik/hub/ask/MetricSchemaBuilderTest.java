@@ -37,7 +37,7 @@ class MetricSchemaBuilderTest {
 
     private static final EntityManifest ENTITY = new EntityManifest("Entity", "Order", null, List.of("no"),
         List.of(), List.of("sales"), null,
-        Map.of("region", new EntityManifest.ColumnMeta("Region", "Sales region", null, List.of(), null, null)),
+        Map.of("region", new EntityManifest.ColumnMeta("Region", "Sales region", null, List.of(), null, null, null, null, null)),
         null, List.of(), null, List.of());
 
     private static Map<String, String> types() {
@@ -171,6 +171,37 @@ class MetricSchemaBuilderTest {
         assertThat(column(t, "weight").allowedValues()).isEmpty();
     }
 
+    /**
+     * #2392: a quantile over an average has no value share. Its reading names the class sizes only, and says no column
+     * holds a class's share of the value, so the 7B never reads the count share as one.
+     */
+    @Test
+    void aCutWithoutAValueShareSaysSoInItsReading() {
+        String citation = "{\"title\":\"Prix\",\"grouped\":true,\"measures\":["
+            + "{\"column\":\"avg_order\",\"unit\":\"EUR\",\"expression\":\"avg(amount)\",\"definition\":\"avg(amount)\"}],"
+            + "\"across\":[{\"entry\":\"price_band\",\"definition\":\"quantile(avg_order, bounds [50], labels [HIGH, LOW])"
+            + " over every group, prior headcount, null unclassified\",\"labels\":[\"HIGH\",\"LOW\"],\"columns\":["
+            + "{\"column\":\"price_band\",\"unit\":null,\"role\":\"label\","
+            + "\"meaning\":\"this group's class; null when unclassified\"},"
+            + "{\"column\":\"price_band_before\",\"unit\":\"%\",\"role\":\"before\","
+            + "\"meaning\":\"share of the classified groups before this one: what sets its class\"},"
+            + "{\"column\":\"price_band_count\",\"unit\":null,\"role\":\"class_count\",\"meaning\":\"groups in this class\"},"
+            + "{\"column\":\"price_band_count_share\",\"unit\":\"%\",\"role\":\"class_count_share\","
+            + "\"meaning\":\"share of the classified groups in this class\"},"
+            + "{\"column\":\"price_band_population\",\"unit\":null,\"role\":\"classified\",\"meaning\":\"groups classified\"},"
+            + "{\"column\":\"price_band_unclassified\",\"unit\":null,\"role\":\"unclassified\","
+            + "\"meaning\":\"groups left unclassified (avg_order null)\"}]}]}";
+        SchemaCard.Table t = MetricSchemaBuilder.entry("price", "Prix", Map.of("code", "text", "avg_order", "numeric",
+            "price_band", "text"), citation, null);
+
+        assertThat(column(t, "price_band").description()).endsWith("this group's class; null when unclassified. "
+            + "The class sizes are columns of every row: read them with SELECT DISTINCT \"price_band\", "
+            + "\"price_band_count\", \"price_band_count_share\", never with count(*). No column holds a class's share "
+            + "of the value: avg_order does not add up, so a class carries no share of it.");
+        assertThat(t.distributions()).containsExactly(new SchemaCard.Distribution("price_band", List.of(),
+            List.of("price_band", "price_band_count", "price_band_count_share")));
+    }
+
     @Test
     void theReadingNamesThePartitionFirst() {
         assertThat(across("[\"warehouse\"]").distributions()).containsExactly(new SchemaCard.Distribution("abc_class",
@@ -186,18 +217,20 @@ class MetricSchemaBuilderTest {
         String citation = "{\"title\":\"T\",\"measures\":[{\"column\":\"v\",\"unit\":null,\"expression\":\"sum(q)\","
             + "\"definition\":\"sum(q)\"}],\"across\":[{\"entry\":\"cls\",\"definition\":\"pareto(v)\",\"within\":[],"
             + "\"labels\":[\"A\",\"B\"],\"columns\":[{\"column\":\"cls_count\",\"unit\":null,\"role\":\"class_count\"},"
-            + "{\"column\":\"cls\",\"unit\":null,\"role\":\"label\"}]}]}";
+            + "{\"column\":\"cls\",\"unit\":null,\"role\":\"label\"},"
+            + "{\"column\":\"cls_share\",\"unit\":\"%\",\"role\":\"class_share\"}]}]}";
         Map<String, String> types = new LinkedHashMap<>();
         types.put("v", "numeric");
         types.put("cls_count", "bigint");
         types.put("cls", "text");
+        types.put("cls_share", "numeric");
         types.put("_disputed", "bigint");
 
         SchemaCard.Table t = MetricSchemaBuilder.entry("m", "M", types, citation, null);
 
         assertThat(column(t, "cls").allowedValues()).containsExactly("A", "B");
         assertThat(column(t, "cls").description()).startsWith("The class sizes and value shares are columns")
-            .contains("SELECT DISTINCT \"cls_count\", \"cls\"");
+            .contains("SELECT DISTINCT \"cls_count\", \"cls\", \"cls_share\"");
         assertThat(column(t, "cls_count").description()).isEqualTo("pareto(v)");
         assertThat(t.distributions()).hasSize(1);
     }

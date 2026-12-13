@@ -7,6 +7,84 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.21.0 — 2026-12-13
+
+A Process reads time: a condition on the clock, a reading too old to judge, a condition held for a duration, the
+minutes a stream of readings spent out of range, the change over a window. A decision keeps the values it decided on
+and names the members of its group, and a parent's fault holds its children's decisions. Lux answers twice for a
+figure: the business verdict and the trust in the data under it. « data as of » names the source that holds it.
+Ten database migrations, applied at start. `lm` 1.17.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Check each metric with `share`, `pareto` or `preset: abc` under `across`.** Over a measure that does not add up
+  (an average, a minimum, a maximum, a distinct count, a formula), it is no longer computed, and its Processes are
+  suspended. Apply it again: the refusal names the entry.
+- **An Entity apply can now answer `409`.** An enabled Process or Workflow that reads a column the Entity does not
+  hold refuses every apply of it, even an unchanged one, and so does one left without its column before. On a shared
+  Entity, the apply disables another tenant's Process or Workflow instead, with its reason.
+- **Read the exit code of `lm run get --wait-evaluated`.** A run whose table no enabled Process reads now exits `1`
+  where it read `yes`. The answer may also come later: it waits for rows a Process holds.
+- **With several hub replicas, stop them, then start the new one.** An old replica's metric builds fail and its
+  Export deliveries are refused while the new database runs.
+- **Before you declare a vital, close what waits.** A row waiting in the dead letters, or rows read under a guessed
+  encoding, keep a vital unconfirmed. The upgrade marks the runs that guessed.
+- **Install the new `lm` with the hub.** `lm status`, `lm vital`, `lm export rm`, the bulk close of dead letters and the
+  `held by` source need it.
+- **Readers of a decision's JSON** see more fields: `evidence.row`, `evidence.members` and `dataAsOfHeldBy`, in
+  webhooks, the decisions Export and `-o json`.
+- **New refusals:** a Process or Workflow apply or enable over a column its Entity lacks; a dead-letter replay with a
+  run of another endpoint.
+- **Plan a longer first start on a large hub:** the run history and the dead letters are read once and indexed.
+- **A read-only role you create after the upgrade** needs one grant, given in the upgrade guide.
+
+### Added
+- **A condition that reads the clock.** A Process line can compare a date with `now`: `last_seen<now-15m`, or
+  `now-{column}h` for each subject's own limit. It decides as time passes, with no new row: a pass every minute.
+- **A reading too old to judge.** `valid_for` on an Entity column, counted from its `observed_at`: past it, the value
+  is unknown, never its last value.
+- **A decision keeps what it decided on.** Each value it read, with its unit and when it was measured, and the date of
+  the data beneath. `lm inbox get` shows `READ` and `DATA AS OF`; the app, « Valeurs lues » and « Données ».
+- **Held for a duration.** `hold: 30m` decides only once the condition has held, without a break, for that long.
+  `{held_since}` writes when it started.
+- **The latest reading by event time.** `latest_by` on a source keeps one row per key, the latest; a late reading
+  never replaces a newer one.
+- **A rate of change.** `previous: 10m` beside `latest_by` shows the reading of ten minutes before, as
+  `<column>_before`. A formula computes the change.
+- **Time in a condition.** `spans:` counts, for each row, the minutes a stream of readings spent in a condition
+  within the row's interval: the lots inside a cold room while it was too warm. A gap is shown apart, never counted.
+- **A delay in days on an Entity.** `durations:` counts the whole days between two dates of the row, a column like any
+  other.
+- **The members that put a group there.** `emit.members` lists, in the decision, the members of its group in a
+  condition: a zone's silent detectors. `lm inbox get` shows them under `MEMBERS`; the app, under « Membres ».
+- **One fault, one obligation.** `held_by` on a Process: while its parent is in its condition, the child does not
+  decide. A dark site raises one decision, not one per zone.
+- **A change in a joined Entity.** A Process on an Entity that joins another Entity's view is told when that one
+  changes.
+- **A band reached only from some bands.** `from: [band, …]` on a band: a move from elsewhere is silent.
+- **Vitals and Lux.** `kind: Vital` declares thresholds over one figure. `lm status` answers twice for it: the business
+  state and the trust in the data under it, with the path to each doubt. `lm status --check` exits as Nagios,
+  Icinga, Zabbix and Checkmk expect.
+- **Close many dead letters at once.** `lm dlq discard` and `lm dlq replayed` take a whole run, or a connector or one
+  of its endpoints. The TUI's `:dlq` does it too, and shows the endpoint.
+- **Which source holds the date.** « data as of » says `held by <connector>/<endpoint>` or `held by metric <name>`,
+  to a reader who may see that source.
+- **Remove an Export.** `lm export rm` removes it for good; applied again, it starts with an empty history.
+
+### Changed
+- **`--wait-evaluated` judges the Processes on the run's table only.** A Process changed elsewhere no longer leaves
+  a run unknown.
+- **An Entity apply never leaves a Process or a Workflow blind.** It is refused, or on a shared Entity it switches the
+  other tenant's watcher off with its reason.
+- **A dead-letter replay names a run of the entry's own endpoint.**
+- **A metric build no longer reads the whole run history** to find a table's newest run.
+
+### Fixed
+- **A share of a total reads only a measure that adds up.** A `share`, `pareto` or `preset: abc` over an average or a
+  ratio is refused at apply.
+- **A filter with `!=` or `<>` names the missing operator,** not a column `type!`.
+- **A connector deleted and applied again runs on its first try.**
+
 ## v1.20.0 — 2026-12-11
 
 An Entity computes a figure on each row. A metric compares calendar periods, counts a delay in days, reads a season

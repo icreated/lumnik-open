@@ -1,6 +1,7 @@
 package io.lumnik.hub.export.run;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricExportFixture;
 import io.lumnik.hub.export.MetricSnapshotReader;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -233,6 +234,27 @@ class ExportMetricConsumerIT extends ExportMetricITSupport {
         assertThat(remote(file(g))).isNull();
     }
 
+    /** #2394: a consumer that read the subscribers before an Export's removal reserves nothing for it after. */
+    @Test
+    void anExportRemovedAfterTheSubscribersWereReadGetsNothing() {
+        ClientProxy.unwrap(consumer).beforeReserve(s ->
+            given().headers(TestIdentity.tenantAndUser(TENANT)).delete("/api/exports/{name}", s.name()));
+        try {
+            fixture.publish(TENANT);
+            consumePast(lastPublication());
+        } finally {
+            ClientProxy.unwrap(consumer).beforeReserve(s -> {});
+        }
+
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/exports/{name}", EXPORT).then().statusCode(404);
+        assertThat(obligations(EXPORT)).as("nothing reserved").isEmpty();
+        assertThat(Jdbc.queryOne(adminDs, "runs", "SELECT count(*) FROM connector.export_run WHERE tenant_id = ? "
+            + "AND export_name = ?", ps -> {
+                ps.setLong(1, TENANT);
+                ps.setString(2, EXPORT);
+            }, rs -> rs.getLong(1)).orElseThrow()).as("nor any run").isZero();
+    }
+
     @Test
     void oneExportFailingIsADeadLetterAndTheOthersGoOn() {
         apply(exportOn(path("b-coverage-${generation}.csv"), COLUMNS, "article").replace("name: " + EXPORT,
@@ -324,8 +346,9 @@ class ExportMetricConsumerIT extends ExportMetricITSupport {
             g2[0] = fixture.publish(TENANT);
             // what export-metrics does with that publication now: one delivery already waits, so it adds nothing
             assertThat(Jdbc.transaction(adminDs, "consumer", (Jdbc.TxFunction<Optional<UUID>>) c ->
-                ExportObligations.reservePublished(c, TENANT, EXPORT, MetricExportFixture.METRIC,
-                    MetricExportFixture.SCOPE, Long.MAX_VALUE, Long.MAX_VALUE))).isEmpty();
+                ExportObligations.reservePublished(c, TENANT, EXPORT, ExportManifestStore.idOf(c, TENANT, EXPORT)
+                    .orElseThrow(), MetricExportFixture.METRIC, MetricExportFixture.SCOPE, Long.MAX_VALUE,
+                    Long.MAX_VALUE))).isEmpty();
         });
         drainAll();
         ClientProxy.unwrap(drainer).beforeClose(() -> {});

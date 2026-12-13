@@ -43,7 +43,7 @@ func newAskCmd() *cobra.Command {
 			if res.UnderstoodAs != "" {
 				fmt.Fprintf(out, "  understood as: %s\n", res.UnderstoodAs)
 			}
-			printDataAsOf(out, res.DataAsOf, asOfSources)
+			printDataAsOf(out, res.DataAsOf, output.AsOfBasis(res.DataAsOfHeldBy, false))
 			printMetrics(out, res.Metrics)
 			printDisputed(out, res.Disputed, res.DisputedTruncated)
 			printRows(out, res)
@@ -137,15 +137,8 @@ func printTable(out io.Writer, indent string, columns []string, rows [][]string)
 	}
 }
 
-// What a "data as of" date is (#2343): what the oldest source attests — each source's newest file read, or the last
-// time it was queried — or, for a refreshing metric, that date as the result it serves holds it, which may be older
-// than what the sources attest now.
-const (
-	asOfSources = "oldest source"
-	asOfServed  = "oldest source, as served"
-)
-
-// printDataAsOf says how old the data is, as the hub dated it, and what that date is; nothing when it has no date.
+// printDataAsOf says how old the data is, as the hub dated it, and what that date is (output.AsOfBasis); nothing when
+// it has no date.
 // asOf is printed as given.
 func printDataAsOf(out io.Writer, asOf, basis string) {
 	if asOf != "" {

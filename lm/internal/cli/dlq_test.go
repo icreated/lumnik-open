@@ -448,3 +448,125 @@ func TestDlqGet_showsResolution(t *testing.T) {
 		})
 	}
 }
+
+// #2441: Lux names the stream whose dead letters lower its trust; --endpoint narrows to it.
+const (
+	dlqConn = "bbbbbbbb-1111-2222-3333-444444444444"
+	dlqEp   = "eeeeeeee-1111-2222-3333-444444444444"
+)
+
+// dlqHub answers the connector and endpoint lists by name and hands every dead-letter call to dlq.
+func dlqHub(t *testing.T, dlq http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/platform/connectors/"+dlqConn+"/endpoints":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": dlqEp, "name": "invoices"}})
+		case strings.HasPrefix(r.URL.Path, "/api/platform/connectors"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": dlqConn, "name": "erp"}})
+		case strings.HasPrefix(r.URL.Path, "/api/platform/dlq"):
+			dlq(w, r)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	setupCfg(t, srv.URL)
+}
+
+func runDlq(args ...string) (string, error) {
+	cmd := NewRootCmd()
+	buf := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs(append([]string{"dlq"}, args...))
+	err := cmd.Execute()
+	return buf.String(), err
+}
+
+func TestDlqList_endpointFilter_resolvesItsName(t *testing.T) {
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("endpoint"); got != dlqEp {
+			t.Errorf("endpoint param = %q, want the resolved id %q", got, dlqEp)
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "d1", "connectorId": dlqConn}})
+	})
+	if _, err := runDlq("list", "--connector", "erp", "--endpoint", "invoices"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDlqEndpoint_withoutConnector_isRefused(t *testing.T) {
+	called := false
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	_, err := runDlq("list", "--endpoint", "invoices")
+	if err == nil || !strings.Contains(err.Error(), "--connector") {
+		t.Fatalf("err = %v, want --connector named", err)
+	}
+	if called {
+		t.Error("the hub was asked anyway")
+	}
+}
+
+// #2441: a broken mapping dead-letters every row of a run; one gesture closes them all.
+func TestDlqDiscard_ofARun_closesThemAll(t *testing.T) {
+	run := "99999999-0000-0000-0000-000000000099"
+	var path, gotRun string
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) {
+		path, gotRun = r.URL.Path, r.URL.Query().Get("run")
+		_ = json.NewEncoder(w).Encode(map[string]any{"discarded": 3})
+	})
+	out, err := runDlq("discard", "--run", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/platform/dlq/discard" || gotRun != run {
+		t.Errorf("POST %s?run=%s, want /api/platform/dlq/discard?run=%s", path, gotRun, run)
+	}
+	if out != "discarded: 3 dead letter(s)\n" {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestDlqReplayed_ofAStream_namesTheRunThatCarriedThem(t *testing.T) {
+	run := "99999999-0000-0000-0000-000000000099"
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/api/platform/dlq/replayed" || q.Get("connector") != dlqConn || q.Get("endpoint") != dlqEp ||
+			q.Get("newRunId") != run || q.Get("run") != "" {
+			t.Errorf("POST %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"replayed": 2})
+	})
+	out, err := runDlq("replayed", "--connector", "erp", "--endpoint", "invoices", "--new-run-id", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "marked replayed: 2 dead letter(s)\n" {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestDlqDiscard_ofARunAndAConnector_isRefused(t *testing.T) {
+	called := false
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	_, err := runDlq("discard", "--run", "99999999-0000-0000-0000-000000000099", "--connector", "erp")
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("err = %v, want the two selections refused together", err)
+	}
+	if called {
+		t.Error("the hub was asked to close anything")
+	}
+}
+
+func TestDlqDiscard_withNeitherAnIdNorASelection_isRefused(t *testing.T) {
+	called := false
+	dlqHub(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	_, err := runDlq("discard")
+	if err == nil || !strings.Contains(err.Error(), "--run") || !strings.Contains(err.Error(), "--connector") {
+		t.Fatalf("err = %v, want the two selections named", err)
+	}
+	if called {
+		t.Error("the hub was asked to close everything")
+	}
+}

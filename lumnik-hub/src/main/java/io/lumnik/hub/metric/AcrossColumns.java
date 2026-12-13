@@ -4,6 +4,7 @@ import io.lumnik.hub.metric.AcrossMeasure.Cut;
 import io.lumnik.hub.metric.AcrossMeasure.Rank;
 import io.lumnik.hub.metric.AcrossMeasure.Share;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -46,8 +47,13 @@ public final class AcrossColumns {
 
     private AcrossColumns() {}
 
-    /** {@code measureUnit} is the measure's unit, null for a count: a share's {@code _total} takes it as it is. */
-    public static List<AcrossColumn> of(String entry, AcrossMeasure m, String measureUnit) {
+    /**
+     * {@code measureUnit} is the measure's unit, null for a count: a share's {@code _total} takes it as it is. A cut
+     * over a measure that does not add up ({@code addsUp} false: an average, a ratio) carries no class share (#2392):
+     * the share of a sum of averages would mean nothing. The validator refuses a {@code share} or a {@code pareto}
+     * over one.
+     */
+    public static List<AcrossColumn> of(String entry, AcrossMeasure m, String measureUnit, boolean addsUp) {
         String of = m.of();
         return switch (m) {
             case Share s -> List.of(
@@ -71,18 +77,29 @@ public final class AcrossColumns {
                     case WEIGHT -> "";
                     case HEADCOUNT -> "; null when the total is \u2264 0";
                 };
-                yield List.of(
+                List<AcrossColumn> columns = new ArrayList<>(List.of(
                     column(entry, "", null, Role.LABEL, "this group's class; null when unclassified"),
                     column(entry, "_before", PERCENT, Role.BEFORE, before + ": what sets its class"),
                     column(entry, "_count", null, Role.CLASS_COUNT, "groups in this class"),
                     column(entry, "_count_share", PERCENT, Role.CLASS_COUNT_SHARE,
-                        "share of the classified groups in this class"),
-                    column(entry, "_share", PERCENT, Role.CLASS_SHARE, "share of " + of + " this class carries" + carried),
-                    column(entry, "_population", null, Role.CLASSIFIED, "groups classified"),
-                    column(entry, "_unclassified", null, Role.UNCLASSIFIED,
-                        "groups left unclassified (" + of + unclassified + ")"));
+                        "share of the classified groups in this class")));
+                if (addsUp)
+                    columns.add(column(entry, CLASS_SHARE_SUFFIX, PERCENT, Role.CLASS_SHARE,
+                        "share of " + of + " this class carries" + carried));
+                columns.add(column(entry, "_population", null, Role.CLASSIFIED, "groups classified"));
+                columns.add(column(entry, "_unclassified", null, Role.UNCLASSIFIED,
+                    "groups left unclassified (" + of + unclassified + ")"));
+                yield List.copyOf(columns);
             }
         };
+    }
+
+    /** The suffix of a cut's class share: a cut over a measure that does not add up has no such column (#2392). */
+    private static final String CLASS_SHARE_SUFFIX = "_share";
+
+    /** The name a cut's class share column has, when it has one: what the Ask's rule tells a cut without one by. */
+    public static String classShareColumn(String entry) {
+        return entry + CLASS_SHARE_SUFFIX;
     }
 
     private static AcrossColumn column(String entry, String suffix, String unit, Role role, String meaning) {

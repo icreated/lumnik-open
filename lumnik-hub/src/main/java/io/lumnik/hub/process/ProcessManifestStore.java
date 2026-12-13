@@ -11,6 +11,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Types;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,7 +40,32 @@ public class ProcessManifestStore {
     public record StoredProcess(String name, String scope, String onTable, List<String> when,
                                 String emitType, String emitMessage, List<String> emitFields, String emitKey,
                                 boolean enabled, String onMetric, long revision, Roll roll,
-                                BandTable bands) {
+                                BandTable bands, String hold, DecisionMembers members, HeldBy heldBy) {
+
+        /** A Process no other holds (#2425). */
+        public StoredProcess(String name, String scope, String onTable, List<String> when,
+                             String emitType, String emitMessage, List<String> emitFields, String emitKey,
+                             boolean enabled, String onMetric, long revision, Roll roll, BandTable bands, String hold,
+                             DecisionMembers members) {
+            this(name, scope, onTable, when, emitType, emitMessage, emitFields, emitKey, enabled, onMetric, revision,
+                roll, bands, hold, members, null);
+        }
+
+        /** A Process naming no members (#2426). */
+        public StoredProcess(String name, String scope, String onTable, List<String> when,
+                             String emitType, String emitMessage, List<String> emitFields, String emitKey,
+                             boolean enabled, String onMetric, long revision, Roll roll, BandTable bands, String hold) {
+            this(name, scope, onTable, when, emitType, emitMessage, emitFields, emitKey, enabled, onMetric, revision,
+                roll, bands, hold, null);
+        }
+
+        /** A Process with no hold (#2435). */
+        public StoredProcess(String name, String scope, String onTable, List<String> when,
+                             String emitType, String emitMessage, List<String> emitFields, String emitKey,
+                             boolean enabled, String onMetric, long revision, Roll roll, BandTable bands) {
+            this(name, scope, onTable, when, emitType, emitMessage, emitFields, emitKey, enabled, onMetric, revision,
+                roll, bands, null);
+        }
 
         /** A Process with no table of bands (#2301). */
         public StoredProcess(String name, String scope, String onTable, List<String> when,
@@ -164,6 +192,11 @@ public class ProcessManifestStore {
      * in the close's own snapshot. A manifest that cannot be read throws.
      */
     public Optional<StoredProcess> findByName(Connection c, long tenantId, String name) {
+        return byName(c, tenantId, name);
+    }
+
+    /** {@link #findByName}, for a reader holding no store: a decision judging its parent (#2425). */
+    static Optional<StoredProcess> byName(Connection c, long tenantId, String name) {
         return Jdbc.queryOne(c, "ProcessManifestStore.findByName",
             "SELECT yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? AND name = ?", ps -> {
                 ps.setLong(1, tenantId);
@@ -263,19 +296,57 @@ public class ProcessManifestStore {
     }
 
     /**
-     * The tenant's processes as one value (#1351): whether any is enabled, and the fingerprint of
-     * their revisions — every apply, re-apply, enable and disable takes a fresh one from a sequence,
-     * and a removal drops one, so two equal fingerprints mean no process changed in between. No
-     * clock is involved: the database orders the revisions.
+     * The row Processes on the tables of a {@code text[]} bound twice by {@link #bindReading}: those that read what a run
+     * writes (#2391). A null array is every row Process of the tenant.
      */
-    public ProcessSet processSet(long tenantId) {
+    public static final String READING = ROW_PROCESSES + " AND (?::text[] IS NULL OR on_table = ANY (?::text[]))";
+
+    /** Binds {@link #READING}'s array at {@code first} and the next place; {@code tables} null: every row Process. */
+    public static void bindReading(PreparedStatement ps, int first, List<String> tables) throws SQLException {
+        bindTables(ps, first, tables);
+        bindTables(ps, first + 1, tables);
+    }
+
+    /** {@code tables} as one {@code text[]} at {@code index}, or a SQL NULL: a run's {@code process_readers} (V139). */
+    public static void bindTables(PreparedStatement ps, int index, List<String> tables) throws SQLException {
+        if (tables == null) ps.setNull(index, Types.ARRAY);
+        else ps.setArray(index, ps.getConnection().createArrayOf("text", tables.toArray()));
+    }
+
+    /**
+     * The tenant's row processes on {@code tables} as one value (#1351, #2391): whether any is enabled, and the
+     * fingerprint of their revisions — every apply, re-apply, enable and disable takes a fresh one from a sequence, and a
+     * removal drops one, so two equal fingerprints mean no such process changed in between. No clock is involved: the
+     * database orders the revisions. {@code tables} null: every row process of the tenant.
+     */
+    public ProcessSet processSet(long tenantId, List<String> tables) {
         return Jdbc.queryOne(adminDs, "ProcessManifestStore.processSet",
                 "SELECT COALESCE(bool_or(enabled), false), " + FINGERPRINT
-                    + " FROM core.process_manifest WHERE tenant_id = ? AND " + ROW_PROCESSES,
-                ps -> ps.setLong(1, tenantId), rs -> new ProcessSet(rs.getBoolean(1), rs.getString(2))).orElseThrow();
+                    + " FROM core.process_manifest WHERE tenant_id = ? AND " + READING,
+                ps -> {
+                    ps.setLong(1, tenantId);
+                    bindReading(ps, 2, tables);
+                }, rs -> new ProcessSet(rs.getBoolean(1), rs.getString(2))).orElseThrow();
     }
 
     public record ProcessSet(boolean anyEnabled, String fingerprint) {}
+
+    /**
+     * #2422: whether an enabled process on {@code tables} holds a subject parked — read by the consumer, not decided yet,
+     * its watch reading every row (a reset, a clock's run, #2409). Any one, whatever event parked it: a parked row keeps
+     * its event's id, not its place in the outbox's (xact, id) order, so no comparison with a run's mark can be trusted.
+     * {@code tables} null: every row process of the tenant.
+     */
+    public boolean anyParked(long tenantId, List<String> tables) {
+        return Jdbc.queryOne(adminDs, "ProcessManifestStore.anyParked",
+                "SELECT EXISTS (SELECT 1 FROM core.process_row_parked WHERE tenant_id = ? AND process_id IN (SELECT id "
+                    + "FROM core.process_manifest WHERE tenant_id = ? AND enabled AND " + READING + "))",
+                ps -> {
+                    ps.setLong(1, tenantId);
+                    ps.setLong(2, tenantId);
+                    bindReading(ps, 3, tables);
+                }, rs -> rs.getBoolean(1)).orElse(false);
+    }
 
     /**
      * The fingerprint over {@code core.process_manifest} rows of one tenant — one expression, so the
@@ -383,6 +454,6 @@ public class ProcessManifestStore {
     static StoredProcess stored(ProcessManifest m, boolean enabled, long revision) {
         return new StoredProcess(m.name(), m.scope(), m.onTable(), m.when(),
                 m.emitType(), m.emitMessage(), m.emitFields(), m.emitKey(), enabled, m.onMetric(), revision, m.roll(),
-                m.bands());
+                m.bands(), m.hold(), m.members(), m.heldBy());
     }
 }

@@ -7,7 +7,7 @@ import { ROW_QUERY, WIDE_QUERY, rowRepresentation } from '../layout.mjs';
 import { FilterBar } from './filterbar.mjs';
 import { Detail } from './detail.mjs';
 import { PageNav } from './pagenav.mjs';
-import { dataAsOfLabel } from '../format.mjs';
+import { dataAsOfLine } from '../format.mjs';
 import { createPager, truncationLabel, PAGE_SIZE } from '../pager.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { resolveLink, followView, settleProbe } from '../links.mjs';
@@ -216,8 +216,8 @@ export function Fiches({ views, onCount, mapBackground }) {
       <h2 class="view-title">${result.title || currentView.title || currentView.name}</h2>
       ${linkRefusal ? html`<${Refusal} kind="error" message=${linkRefusal.message} />` : null}
       <${FilterBar} columns=${result.columns} filters=${filters} onAdd=${onAddFilter} onRemove=${onRemoveFilter} refusal=${ps.errorOrigin === 'reset' ? pagerError : null} />
-      ${dataAsOfLabel(result.dataAsOf)
-        ? html`<div class="data-asof">${dataAsOfLabel(result.dataAsOf)}</div>`
+      ${dataAsOfLine(result)
+        ? html`<div class="data-asof">${dataAsOfLine(result)}</div>`
         : null}
       ${map.error ? html`<div class="map-note">Carte indisponible : ${map.error}</div>` : null}
       ${map.offered

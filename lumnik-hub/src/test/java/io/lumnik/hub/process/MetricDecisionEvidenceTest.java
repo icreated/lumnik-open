@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.inbox.DecisionReading;
 import io.lumnik.hub.metric.EntityColumns;
+import io.lumnik.hub.metric.HeldBy;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricManifestParser;
@@ -31,6 +32,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -919,5 +921,27 @@ class MetricDecisionEvidenceTest {
         "mois_coverage_as_of>2026-01-01, false"})
     void aWhereDurationIsReadByMeasuresOnly(String when, boolean cited) {
         assertThat(lateEvidenceAt(LATE_WHERE, COVERAGE_AT, when).path("metric").has("coverage_as_of")).isEqualTo(cited);
+    }
+
+    /**
+     * #2400: the source holding the result's date is frozen as opaque ids under the head, never a name; a generation
+     * that stored none adds nothing.
+     */
+    @Test
+    void the_source_of_the_results_date_is_frozen_as_ids() {
+        UUID connector = UUID.fromString("24000000-0000-0000-0000-0000000000c1");
+        UUID endpoint = UUID.fromString("24000000-0000-0000-0000-0000000000c2");
+        Map<String, Object> evidence = new LinkedHashMap<>(Map.of("metric",
+            MetricDecisionEvidence.head("m", "M", 1, 4L, "2026-02-27T07:00:00Z", "2026-02-27T08:00:00Z")));
+
+        MetricDecisionEvidence.withHeldBy(evidence, new HeldBy.Stream(connector, endpoint,
+            new HeldBy.Seen("erp", "lines", List.of("desk"))));
+
+        assertThat(((Map<?, ?>) evidence.get("metric")).get(MetricDecisionEvidence.HELD_BY))
+            .isEqualTo(Map.of("connector", connector.toString(), "endpoint", endpoint.toString()));
+        Map<String, Object> none = new LinkedHashMap<>(Map.of("metric",
+            MetricDecisionEvidence.head("m", "M", 1, 4L, null, "2026-02-27T08:00:00Z")));
+        assertThat(((Map<?, ?>) MetricDecisionEvidence.withHeldBy(none, null).get("metric"))
+            .containsKey(MetricDecisionEvidence.HELD_BY)).isFalse();
     }
 }

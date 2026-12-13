@@ -222,8 +222,9 @@ func newRunCmd() *cobra.Command {
 
 // waitForEvaluated polls the run until the hub says kind:Process has evaluated its rows (#1353). A
 // null answer ends the wait with an error rather than exit 0: it is the hub saying it cannot tell —
-// no enabled Process, processes changed since the run started, a run from before it recorded it —
-// and a script reading exit 0 as "evaluated" would read an empty inbox as "no decision".
+// no enabled Process reads the run's table, one that does changed since the run started (#2391), a
+// run from before it recorded it — and a script reading exit 0 as "evaluated" would read an empty
+// inbox as "no decision". Asking again about the same run never answers otherwise.
 func waitForEvaluated(ctx context.Context, c *client.Client, run types.Run, w waitFlags) (types.Run, error) {
 	waitCtx, cancel, interval := w.deadline(ctx)
 	defer cancel()
@@ -232,8 +233,9 @@ func waitForEvaluated(ctx context.Context, c *client.Client, run types.Run, w wa
 	for {
 		switch {
 		case run.Evaluated == nil:
-			return run, fmt.Errorf("the hub cannot say whether kind:Process evaluated run %s: no enabled Process, "+
-				"its processes changed since the run started, or the run predates the hub recording it", run.ID)
+			return run, fmt.Errorf("the hub cannot say whether kind:Process evaluated run %s: no enabled Process "+
+				"reads its table, one that does changed since the run started, or the run predates the hub recording it "+
+				"— the decisions it made are in the inbox (lm inbox), and the connector's next run can be waited for", run.ID)
 		case *run.Evaluated:
 			return run, nil
 		}

@@ -36,21 +36,31 @@ public class MetricHandRun {
 
     /**
      * Reserves a delivery of {@code row}'s metric for {@code tenant}: its id, or the refusal as a 409. A retry passes the
-     * failed run and the attempts its lineage already made; a hand run passes {@code null, 0}.
+     * failed run and the attempts its lineage already made; a hand run passes {@code null, 0}. The Export stored now must
+     * still be {@code row}, the one the caller authorised (#2394): asked first, under the share lock a removal waits on —
+     * gone is a 404, removed and applied again a 409 to run again.
      */
     public Object reserve(long tenant, ExportManifestStore.Row row, UUID retryOf, int attemptsBefore) {
         String address = destinations.addressSha256(ExportRunner.destinationTemplate(parser.readTree(row.yaml())));
         return Jdbc.transaction(adminDs, "MetricHandRun.reserve", (Jdbc.TxFunction<Object>) c -> {
+            switch (ExportManifestStore.standing(c, tenant, row.name(), row.id())) {
+                case GONE -> { return ApiErrors.notFound("no export named '" + row.name() + "'"); }
+                case CHANGED -> {
+                    return ApiErrors.conflict("export '" + row.name() + "' changed while the run was starting: "
+                        + "run it again");
+                }
+                case STORED -> { }
+            }
             Optional<MetricReader.Generation> current = metrics.find(c, tenant, row.sourceMetric())
                 .flatMap(m -> MetricReader.currentGeneration(c, tenant, m.name(), m.definitionVersion()));
             if (current.isEmpty()) return ApiErrors.conflict("metric " + row.sourceMetric() + " is not computed yet");
             Optional<ExportRunLedger.Handled> handled =
-                ExportRunLedger.handled(c, tenant, row.name(), address, current.get().id());
+                ExportRunLedger.handled(c, row, address, current.get().id());
             if (handled.isPresent()) return ApiErrors.conflict("already delivered: " + handled.get().location());
             if (retryOf != null && ExportRunLedger.inFlight(c, tenant, row.name()))
                 return ApiErrors.conflict("export '" + row.name() + "' has a run in flight");
-            Optional<UUID> reserved = ExportObligations.reserveMetric(c, tenant, row.name(), row.sourceMetric(),
-                row.scope(), retryOf, attemptsBefore);
+            Optional<UUID> reserved = ExportObligations.reserveMetric(c, tenant, row.name(), row.id(),
+                row.sourceMetric(), row.scope(), retryOf, attemptsBefore);
             return reserved.isPresent() ? reserved.get()
                 : ApiErrors.conflict("a delivery of export '" + row.name() + "' is already waiting");
         });

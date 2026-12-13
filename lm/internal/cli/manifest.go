@@ -41,6 +41,15 @@ func readManifest(cmd *cobra.Command, path string) ([]byte, error) {
 	return io.ReadAll(cmd.InOrStdin())
 }
 
+// checkManifestFile refuses a -f value that names no file — empty, blank, or padded with whitespace — before
+// readManifest reads it.
+func checkManifestFile(file string) error {
+	if strings.TrimSpace(file) == "" || file != strings.TrimSpace(file) {
+		return fmt.Errorf("-f must name a manifest file, or - for stdin: %q is empty or padded with whitespace", file)
+	}
+	return nil
+}
+
 // manifestLabel names the manifest's source in a message. A piped manifest has no file name, and
 // printing the bare sentinel ("✗ - — 2 error(s)") tells the reader nothing.
 func manifestLabel(path string) string {

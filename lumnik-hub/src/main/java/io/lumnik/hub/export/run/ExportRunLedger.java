@@ -87,7 +87,7 @@ public class ExportRunLedger {
     }
 
     /** The outcome of {@link #claim}: only {@link Claimed} means this caller now owns a run. */
-    public sealed interface Claim permits Claimed, AlreadyRunning, OccurrenceTaken {}
+    public sealed interface Claim permits Claimed, AlreadyRunning, OccurrenceTaken, Gone, Changed {}
 
     public record Claimed(UUID runId) implements Claim {}
 
@@ -96,6 +96,12 @@ public class ExportRunLedger {
 
     /** This occurrence was already claimed at this attempt, or already delivered. */
     public record OccurrenceTaken() implements Claim {}
+
+    /** The export was removed since the caller read it (#2394): nothing was claimed. */
+    public record Gone() implements Claim {}
+
+    /** The export was removed and applied again since the caller read it (#2394): another id holds its name. */
+    public record Changed() implements Claim {}
 
     @Inject EntityManager em;
 
@@ -111,17 +117,26 @@ public class ExportRunLedger {
      * original's own root, or the original itself when it is a lineage's first run.
      */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Claim claim(NewRun run) {
-        return claim(run, false);
-    }
-
-    @Transactional(Transactional.TxType.MANDATORY)
     public Claim claim(NewRun run, boolean queued) {
         return session().doReturningWork(conn -> claim(conn, run, queued));
     }
 
-    /** {@link #claim(NewRun, boolean)} on a connection the caller holds, in its transaction. */
+    /**
+     * {@link #claim(NewRun, boolean)} on a connection the caller holds, in its transaction. Every claim asks first that
+     * its export is still the one the caller read (#2394): the id stored under its name, read under the share lock a
+     * removal's exclusive lock excludes. A claim during a removal waits for it, then claims nothing — {@link Gone}, or
+     * {@link Changed} when the name was applied again meanwhile; a removal after the claim waits for its commit, then
+     * sees the run in flight. No start path can skip it: it is the claim.
+     */
     public static Claim claim(Connection conn, NewRun run, boolean queued) {
+        return switch (ExportManifestStore.standing(conn, run.tenantId(), run.exportName(), run.exportId())) {
+            case GONE -> new Gone();
+            case CHANGED -> new Changed();
+            case STORED -> insert(conn, run, queued);
+        };
+    }
+
+    private static Claim insert(Connection conn, NewRun run, boolean queued) {
         String name = run.exportName().toLowerCase(Locale.ROOT);
         Subject subject = Subject.of(run.cause());
         // What "already delivered" means is the cause's: its cron slot, or its event (#2233). A NULL never matches.
@@ -137,7 +152,7 @@ public class ExportRunLedger {
               + "?::timestamptz, "
               + "CASE WHEN ?::boolean THEN now() ELSE NULL END, ?::bigint, ?, ?::bigint, ?, ?, ? "
               + "WHERE NOT EXISTS (SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
-              + "AND export_name = ? AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?) "
+              + "AND export_id = ?::uuid AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?) "
               + "ON CONFLICT DO NOTHING RETURNING id",
                 ps -> {
                     bindRun(ps, run, subject);
@@ -151,13 +166,14 @@ public class ExportRunLedger {
                     ps.setString(23, run.destinationSha256());
                     ps.setBoolean(24, run.decisions());
                     ps.setLong(25, run.tenantId());
-                    ps.setString(26, name);
+                    ps.setObject(26, run.exportId());   // #2394: what this Export delivered, never what its name did
                     ps.setObject(27, utc(subject.occurrence()));
                     ps.setObject(28, subject.eventId());
                     ps.setString(29, COMPLETED);
                 },
                 rs -> new Claimed(rs.getObject(1, UUID.class)))
-            .orElseGet(() -> refusal(conn, run.tenantId(), name, subject.occurrence(), subject.eventId()));
+            .orElseGet(() -> refusal(conn, run.tenantId(), run.exportId(), name, subject.occurrence(),
+                subject.eventId()));
     }
 
     /**
@@ -166,17 +182,19 @@ public class ExportRunLedger {
      * already taken. The in-flight run may finish between the INSERT and this read; then there is
      * nothing to point at. For a scheduled occurrence that reads as a slot lost to a race; a run
      * with no occurrence (manual, or a manual retry) has no slot to lose, so it stays
-     * {@code AlreadyRunning}, unnamed, and never reads as "already delivered".
+     * {@code AlreadyRunning}, unnamed, and never reads as "already delivered". Delivered is this Export's
+     * ({@code exportId}, #2394); in flight is its name's.
      */
-    private static Claim refusal(Connection conn, long tenantId, String name, Instant occurrence, Long eventId) {
+    private static Claim refusal(Connection conn, long tenantId, UUID exportId, String name, Instant occurrence,
+                                 Long eventId) {
         return Jdbc.<Claim>queryOne(conn, "ExportRunLedger.refusal",
                 "SELECT EXISTS (SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
-              + "  AND export_name = ? AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?), "
+              + "  AND export_id = ?::uuid AND (occurrence = ?::timestamptz OR event_id = ?::bigint) AND status = ?), "
               + "(SELECT id FROM connector.export_run WHERE tenant_id = ? AND export_name = ? "
               + "  AND status IN (?, ?))",
                 ps -> {
                     ps.setLong(1, tenantId);
-                    ps.setString(2, name);
+                    ps.setObject(2, exportId);
                     ps.setObject(3, utc(occurrence));
                     ps.setObject(4, eventId);
                     ps.setString(5, COMPLETED);
@@ -273,32 +291,40 @@ public class ExportRunLedger {
 
     /** Whether {@code export} has a run {@code Queued} or {@code Running} (#2242: a metric retry waits for it to end). */
     public static boolean inFlight(Connection c, long tenant, String export) {
-        return Jdbc.exists(c, "ExportRunLedger.inFlight", "SELECT 1 FROM connector.export_run WHERE tenant_id = ? "
+        return runInFlight(c, tenant, export).isPresent();
+    }
+
+    /** The run of {@code export} {@code Queued} or {@code Running}, if any — at most one, by index (#2394: a removal waits for it). */
+    public static Optional<UUID> runInFlight(Connection c, long tenant, String export) {
+        return Jdbc.queryOne(c, "ExportRunLedger.inFlight", "SELECT id FROM connector.export_run WHERE tenant_id = ? "
                 + "AND export_name = ? AND status IN (?, ?)",
             ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, export.toLowerCase(Locale.ROOT));
                 ps.setString(3, QUEUED);
                 ps.setString(4, RUNNING);
-            });
+            },
+            rs -> rs.getObject(1, UUID.class));
     }
 
     /** A delivery as {@code GET …/deliveries/{id}} shows it (#2242): its state, and the run that took or closed it. */
     public record DeliveryState(UUID id, String status, UUID runId) {}
 
     /**
-     * One delivery of {@code export}, read under the caller's tenant. While it waits it names no run: its
-     * {@code run_id} then is the run its next attempt retries, which is no answer to "which run took it".
+     * One delivery of {@code export}, read under the caller's tenant: one this Export owes, never one of an Export
+     * removed before it was applied under the same name (#2394). While it waits it names no run: its {@code run_id}
+     * then is the run its next attempt retries, which is no answer to "which run took it".
      */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<DeliveryState> deliveryState(long tenantId, String export, UUID id) {
+    public Optional<DeliveryState> deliveryState(ExportManifestStore.Row export, UUID id) {
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.deliveryState",
                 "SELECT id, status, CASE WHEN status = 'Pending' THEN NULL ELSE run_id END "
-              + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND id = ?",
+              + "FROM connector.export_obligation WHERE tenant_id = ? AND export_name = ? AND export_id = ? AND id = ?",
                 ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, export.toLowerCase(Locale.ROOT));
-                    ps.setObject(3, id);
+                    ps.setLong(1, export.tenantId());
+                    ps.setString(2, export.name());
+                    ps.setObject(3, export.id());
+                    ps.setObject(4, id);
                 },
                 rs -> new DeliveryState(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class))));
     }
@@ -307,20 +333,21 @@ public class ExportRunLedger {
     public record Handled(UUID runId, String location) {}
 
     /**
-     * The run that already handled {@code generation} of {@code export} at the destination address
+     * The run of {@code export} that already handled {@code generation} at the destination address
      * {@code destinationSha256} (#2242): delivered there, or found the same as the last file there. Its location is
-     * where those bytes are: its own, or the matched run's.
+     * where those bytes are: its own, or the matched run's. This Export's only (#2394): an Export applied again after a
+     * removal owes again what the removed one handled.
      */
-    public static Optional<Handled> handled(Connection c, long tenant, String export, String destinationSha256,
+    public static Optional<Handled> handled(Connection c, ExportManifestStore.Row export, String destinationSha256,
                                             long generation) {
         return Jdbc.queryOne(c, "ExportRunLedger.handled", "SELECT r.id, coalesce(r.location, s.location) "
                 + "FROM connector.export_run r LEFT JOIN connector.export_run s ON s.id = r.same_as_run_id "
-                + "WHERE r.tenant_id = ? AND r.export_name = ? AND r.destination_sha256 = ? AND r.generation = ? "
+                + "WHERE r.tenant_id = ? AND r.export_id = ? AND r.destination_sha256 = ? AND r.generation = ? "
                 // written out, as the partial index's predicate is: a bound status would not prove it
                 + "AND r.status IN ('Completed', 'Unchanged')",
             ps -> {
-                ps.setLong(1, tenant);
-                ps.setString(2, export.toLowerCase(Locale.ROOT));
+                ps.setLong(1, export.tenantId());
+                ps.setObject(2, export.id());
                 ps.setString(3, destinationSha256);
                 ps.setLong(4, generation);
             },
@@ -330,11 +357,14 @@ public class ExportRunLedger {
     /** The last file an Export delivered to one destination address (#2242): its run, its SHA-256, where it is. */
     public record LastFile(UUID runId, String sha256, String location) {}
 
-    /** The last {@code Completed} metric run of {@code export} at {@code destinationSha256}, the newest end first. */
+    /**
+     * The last {@code Completed} metric run of {@code export} at {@code destinationSha256}, the newest end first: this
+     * Export's (#2394), never one removed before it was applied under its name.
+     */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<LastFile> lastMetricFile(long tenantId, String export, String destinationSha256) {
+    public Optional<LastFile> lastMetricFile(ExportManifestStore.Row export, String destinationSha256) {
         // a metric's file is always one result's
-        return lastFile(tenantId, export, destinationSha256, "AND generation IS NOT NULL ");
+        return lastFile(export, destinationSha256, "AND generation IS NOT NULL ");
     }
 
     /**
@@ -342,20 +372,24 @@ public class ExportRunLedger {
      * first. A metric's file is never the one a decisions run compares with, nor the reverse.
      */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<LastFile> lastDecisionsFile(long tenantId, String export, String destinationSha256) {
-        return lastFile(tenantId, export, destinationSha256, "AND decisions ");
+    public Optional<LastFile> lastDecisionsFile(ExportManifestStore.Row export, String destinationSha256) {
+        return lastFile(export, destinationSha256, "AND decisions ");
     }
 
-    /** {@code source}: the source's own predicate, written out as its partial index's is. */
-    private Optional<LastFile> lastFile(long tenantId, String export, String destinationSha256, String source) {
+    /**
+     * {@code source}: the source's own predicate, written out as its partial index's is. The name stays in the predicate
+     * for the indexes that lead with it; the id says whose.
+     */
+    private Optional<LastFile> lastFile(ExportManifestStore.Row export, String destinationSha256, String source) {
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.lastDelivered",
                 "SELECT id, sha256, location FROM connector.export_run WHERE tenant_id = ? AND export_name = ? "
-              + "AND destination_sha256 = ? AND status = 'Completed' " + source
+              + "AND export_id = ? AND destination_sha256 = ? AND status = 'Completed' " + source
               + "ORDER BY ended_at DESC, id LIMIT 1",
                 ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, export.toLowerCase(Locale.ROOT));
-                    ps.setString(3, destinationSha256);
+                    ps.setLong(1, export.tenantId());
+                    ps.setString(2, export.name());
+                    ps.setObject(3, export.id());
+                    ps.setString(4, destinationSha256);
                 },
                 rs -> new LastFile(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3))));
     }
@@ -488,30 +522,38 @@ public class ExportRunLedger {
         });
     }
 
-    /** One run of this export in this tenant; empty when the id belongs to another export. */
+    /**
+     * One run of this export in this tenant; empty when the id belongs to another export — another name, or the same
+     * name before a removal (#2394): an Export applied again starts with no history.
+     */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<ExportRunView> find(long tenantId, String exportName, UUID runId) {
+    public Optional<ExportRunView> find(ExportManifestStore.Row export, UUID runId) {
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.find",
                 "SELECT " + COLUMNS + " FROM connector.export_run "
-              + "WHERE tenant_id = ? AND export_name = ? AND id = ?",
+              + "WHERE tenant_id = ? AND export_name = ? AND export_id = ? AND id = ?",
                 ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, exportName.toLowerCase(Locale.ROOT));
-                    ps.setObject(3, runId);
+                    ps.setLong(1, export.tenantId());
+                    ps.setString(2, export.name());
+                    ps.setObject(3, export.id());
+                    ps.setObject(4, runId);
                 },
                 rs -> view(rs)));
     }
 
-    /** Newest first; {@code limit} is the caller's already-clamped page size. */
+    /**
+     * The export's runs, newest first; {@code limit} is the caller's already-clamped page size. Only this Export's: the
+     * runs of one removed before it was applied under the same name stay in the table, served by no door (#2394).
+     */
     @Transactional(Transactional.TxType.MANDATORY)
-    public List<ExportRunView> list(long tenantId, String exportName, int limit) {
+    public List<ExportRunView> list(ExportManifestStore.Row export, int limit) {
         return session().doReturningWork(conn -> Jdbc.query(conn, "ExportRunLedger.list",
                 "SELECT " + COLUMNS + " FROM connector.export_run "
-              + "WHERE tenant_id = ? AND export_name = ? ORDER BY started_at DESC, id LIMIT ?",
+              + "WHERE tenant_id = ? AND export_name = ? AND export_id = ? ORDER BY started_at DESC, id LIMIT ?",
                 ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, exportName.toLowerCase(Locale.ROOT));
-                    ps.setInt(3, limit);
+                    ps.setLong(1, export.tenantId());
+                    ps.setString(2, export.name());
+                    ps.setObject(3, export.id());
+                    ps.setInt(4, limit);
                 },
                 rs -> view(rs)));
     }
@@ -528,27 +570,28 @@ public class ExportRunLedger {
      * one of this export's runs.
      */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<RetrySeed> retrySeed(long tenantId, String exportName, UUID runId) {
+    public Optional<RetrySeed> retrySeed(ExportManifestStore.Row export, UUID runId) {
         return session().doReturningWork(conn -> Jdbc.queryOne(conn, "ExportRunLedger.retrySeed",
                 "SELECT e.status, e.trigger, e.occurrence, e.artifact_time, e.event_id, e.metric, e.decisions, "
               + "(SELECT max(l.attempt) FROM connector.export_run l WHERE l.tenant_id = e.tenant_id "
               + "  AND COALESCE(l.root_run_id, l.id) = COALESCE(e.root_run_id, e.id)) "
-              + "FROM connector.export_run e WHERE e.tenant_id = ? AND e.export_name = ? AND e.id = ?",
+              + "FROM connector.export_run e WHERE e.tenant_id = ? AND e.export_name = ? AND e.export_id = ? AND e.id = ?",
                 ps -> {
-                    ps.setLong(1, tenantId);
-                    ps.setString(2, exportName.toLowerCase(Locale.ROOT));
-                    ps.setObject(3, runId);
+                    ps.setLong(1, export.tenantId());
+                    ps.setString(2, export.name());
+                    ps.setObject(3, export.id());
+                    ps.setObject(4, runId);
                 },
                 rs -> new RetrySeed(ExportRunStatus.fromSql(rs.getString(1)),
                     ExportTrigger.fromSql(rs.getString(2)), Jdbc.instant(rs, 3),
                     Jdbc.instant(rs, 4), rs.getInt(8) + 1, (Long) rs.getObject(5), rs.getString(6), rs.getBoolean(7))));
     }
 
-    /** The delivery of {@code eventId} to {@code exportName} (#2233), on the request's connection. */
+    /** The delivery of {@code eventId} the export owes (#2233, #2394), on the request's connection. */
     @Transactional(Transactional.TxType.MANDATORY)
-    public Optional<ExportObligations.Obligation> delivery(long tenantId, String exportName, long eventId) {
+    public Optional<ExportObligations.Obligation> delivery(ExportManifestStore.Row export, long eventId) {
         return session().doReturningWork(conn ->
-            ExportObligations.ofEvent(conn, tenantId, exportName.toLowerCase(Locale.ROOT), eventId));
+            ExportObligations.ofEvent(conn, export.tenantId(), export.name(), export.id(), eventId));
     }
 
     /** {@link ExportObligations#requeue}, on the request's connection. */
@@ -560,9 +603,9 @@ public class ExportRunLedger {
 
     /** {@link ExportObligations#pending}, on the request's connection. */
     @Transactional(Transactional.TxType.MANDATORY)
-    public List<ExportObligations.Pending> pending(long tenantId, String exportName, String scope) {
+    public List<ExportObligations.Pending> pending(ExportManifestStore.Row export) {
         return session().doReturningWork(conn ->
-            ExportObligations.pending(conn, tenantId, exportName.toLowerCase(Locale.ROOT), scope));
+            ExportObligations.pending(conn, export.tenantId(), export.name(), export.id(), export.scope()));
     }
 
     private static ExportRunView view(ResultSet rs) throws SQLException {

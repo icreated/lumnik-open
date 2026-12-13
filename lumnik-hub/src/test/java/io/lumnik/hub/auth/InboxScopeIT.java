@@ -34,6 +34,10 @@ class InboxScopeIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
+  /** The connector holding a metric decision's date (#2400). */
+  private static final String HELD = "24000000-0000-0000-0000-0000000000b1";
+  private static final String HELD_ENDPOINT = "24000000-0000-0000-0000-0000000000b2";
+
   private long ventes, achats, orphan;
   private String n;
 
@@ -325,5 +329,111 @@ class InboxScopeIT {
     as("lm_user").queryParam("scope", "ventes").get("/api/inbox/" + born).then().statusCode(200);
     assertThat(inbox(as("lm_user").queryParam("scope", "achats"))).doesNotContain(born);
     as("lm_user").queryParam("scope", "achats").get("/api/inbox/" + born).then().statusCode(404);
+  }
+
+  /**
+   * #2400: a decision on a metric froze the ids of the source holding its date in its evidence when it was emitted;
+   * the detail names them now, under the source's own doors' rule: a connector to an integrator holding its tags, a
+   * joined metric to whoever reads that metric. Anyone else, a deleted endpoint, a decision from before: no name. A
+   * metric is frozen by its id: deleted, then applied again under its name by another owner in another scope, the
+   * decision names no one — never the metric holding the name now.
+   */
+  @Test
+  void aDecisionOnAMetricNamesTheSourceOfItsDateToWhoMayReadIt() throws Exception {
+    String n = String.valueOf(System.nanoTime());
+    String metric = "m_held_" + n;
+    String joined = "m_joined_" + n;
+    long decision;
+    long before;
+    long row;
+    String joinedId;
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("INSERT INTO connector.connector (id, tenant_id, name, type_id, tags) VALUES ('" + HELD + "', 1, "
+          + "'erp-held-" + n + "', 'csv-file', '{achats}')");
+      st.execute("INSERT INTO connector.connector_endpoint (id, connector_id, tenant_id, name, path, config) VALUES ('"
+          + HELD_ENDPOINT + "', '" + HELD + "', 1, 'list', '/list', '{}'::jsonb)");
+      try (ResultSet rs = st.executeQuery("INSERT INTO core.metric_manifest (name, yaml_text, entity, scope) VALUES ('"
+          + joined + "', '-', 'e', 'achats') RETURNING id")) {
+        rs.next();
+        joinedId = rs.getString(1);
+      }
+      decision = metricDecision(st, metric, n, "{\"connector\": \"" + HELD + "\", \"endpoint\": \"" + HELD_ENDPOINT
+          + "\"}");
+      before = metricDecision(st, metric, n, null);
+      row = rowDecision(st, n, "{\"connector\": \"" + HELD + "\", \"endpoint\": \"" + HELD_ENDPOINT + "\"}");
+    }
+    try {
+      String path = "/api/inbox/" + decision;
+      String body = as("lm_integrator", "lm_user").get(path).then().statusCode(200)
+          .body("dataAsOfHeldBy.connector", equalTo("erp-held-" + n))
+          .body("dataAsOfHeldBy.endpoint", equalTo("list"))
+          .extract().asString();
+      assertThat(body).contains("\"dataAsOfHeldBy\":{\"connector\":\"erp-held-" + n + "\",\"endpoint\":\"list\"}");
+      as("lm_integrator", "lm_user", "scope:ventes", "scope:achats").get(path).then().statusCode(200)
+          .body("dataAsOfHeldBy.connector", equalTo("erp-held-" + n));
+      for (RequestSpecification noName : List.of(as("lm_user"), as("lm_user", "scope:ventes", "scope:achats"),
+          as("lm_integrator", "lm_user", "scope:ventes")))
+        assertThat(noName.get(path).then().statusCode(200).extract().jsonPath().getMap("$"))
+            .as("not one who may read the connector: no name, no hint").doesNotContainKey("dataAsOfHeldBy");
+      assertThat(as("lm_integrator", "lm_user").get("/api/inbox/" + before).then().statusCode(200).extract()
+          .jsonPath().getMap("$")).as("a decision from before").doesNotContainKey("dataAsOfHeldBy");
+      // #2411: a decision on a row dates its data under evidence.row, by the same rule
+      as("lm_integrator", "lm_user").get("/api/inbox/" + row).then().statusCode(200)
+          .body("dataAsOfHeldBy.connector", equalTo("erp-held-" + n))
+          .body("dataAsOfHeldBy.endpoint", equalTo("list"));
+      assertThat(as("lm_user").get("/api/inbox/" + row).then().statusCode(200).extract().jsonPath().getMap("$"))
+          .doesNotContainKey("dataAsOfHeldBy");
+
+      // an endpoint deleted since: named to no one
+      execSql(adminDs, "UPDATE connector.connector_endpoint SET deleted_at = now() WHERE id = '" + HELD_ENDPOINT + "'");
+      assertThat(as("lm_integrator", "lm_user").get(path).then().statusCode(200).extract().jsonPath().getMap("$"))
+          .doesNotContainKey("dataAsOfHeldBy");
+
+      // a joined metric holding the date: named to whoever reads that metric, a plain user included
+      execSql(adminDs, "UPDATE core.event_outbox SET payload = jsonb_set(payload, '{evidence,metric,as_of_held_by}', "
+          + "'{\"metric\": \"" + joinedId + "\"}') WHERE id = " + decision);
+      as("lm_user", "scope:ventes", "scope:achats").get(path).then().statusCode(200)
+          .body("dataAsOfHeldBy.metric", equalTo(joined));
+      assertThat(as("lm_user", "scope:ventes").get(path).then().statusCode(200).extract().jsonPath()
+          .getMap("$")).doesNotContainKey("dataAsOfHeldBy");
+
+      // deleted, then applied again under its name by another owner, in a scope the reader holds: not the same metric
+      execSql(adminDs, "DELETE FROM core.metric_manifest WHERE name = '" + joined + "'");
+      execSql(adminDs, "INSERT INTO core.metric_manifest (name, yaml_text, entity, scope, owner_tenant_id) VALUES ('"
+          + joined + "', '-', 'e', 'ventes', 1)");
+      for (RequestSpecification reader : List.of(as("lm_user", "scope:ventes", "scope:achats"),
+          as("lm_user", "scope:ventes"), as("lm_user")))
+        assertThat(reader.get(path).then().statusCode(200).extract().jsonPath().getMap("$"))
+            .as("the metric that held the date is gone: named to no one").doesNotContainKey("dataAsOfHeldBy");
+    } finally {
+      execSql(adminDs, "DELETE FROM core.event_outbox WHERE id IN (" + decision + ", " + before + ", " + row + ")");
+      execSql(adminDs, "DELETE FROM core.metric_manifest WHERE name = '" + joined + "'");
+      execSql(adminDs, "DELETE FROM connector.connector WHERE id = '" + HELD + "'");
+    }
+  }
+
+  /** #2411: a ventes decision on a row, its evidence's row dated, held by {@code heldBy}. */
+  private static long rowDecision(Statement st, String n, String heldBy) throws Exception {
+    try (ResultSet rs = st.executeQuery("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, "
+        + "entity_key, payload, visible_scopes, occurred_at, created_at) VALUES (1, 'decision.row-held', "
+        + "'process:p-row-" + n + "', 'connector.v_basin', 'BAS-D', jsonb_build_object('message', 'm', 'evidence', "
+        + "jsonb_build_object('row', jsonb_build_object('values', '[]'::jsonb, 'as_of', '2026-02-27T07:00:00Z', "
+        + "'as_of_held_by', '" + heldBy + "'::jsonb))), '{ventes}', NOW(), NOW()) RETURNING id")) {
+      rs.next();
+      return rs.getLong(1);
+    }
+  }
+
+  /** A ventes decision on {@code metric}, its evidence's head holding {@code heldBy} (none when null). */
+  private static long metricDecision(Statement st, String metric, String n, String heldBy) throws Exception {
+    String head = "jsonb_build_object('name', '" + metric + "', 'generation', 4, 'as_of', '2026-02-27T07:00:00Z')"
+        + (heldBy == null ? "" : " || jsonb_build_object('as_of_held_by', '" + heldBy + "'::jsonb)");
+    try (ResultSet rs = st.executeQuery("INSERT INTO core.event_outbox (tenant_id, event_type, source, entity, "
+        + "entity_key, payload, visible_scopes, occurred_at, created_at) VALUES (1, 'decision.metric-watch', "
+        + "'process:p-held-" + n + "', 'metric:" + metric + "', 'K-1', jsonb_build_object('message', 'm', 'evidence', "
+        + "jsonb_build_object('metric', " + head + ")), '{ventes}', NOW(), NOW()) RETURNING id")) {
+      rs.next();
+      return rs.getLong(1);
+    }
   }
 }

@@ -162,7 +162,23 @@ public record StoredCitation(String title, String description, Grain grain, Bool
      * output columns. A citation written before #2161's card has no {@code within} nor {@code labels}.
      */
     public record AcrossEntry(String entry, String definition, List<String> within, List<String> labels,
-                              List<CitedColumn> columns) {}
+                              List<CitedColumn> columns) {
+
+        /** The measure it reads: its expanded definition starts {@code <primitive>(<m>,} or {@code <primitive>(<m>)}. */
+        public String measure() {
+            int open = definition.indexOf('(');
+            int end = open + 1;
+            while (open >= 0 && end < definition.length() && ",)".indexOf(definition.charAt(end)) < 0) end++;
+            if (open < 0 || end >= definition.length())
+                throw new IllegalStateException("an across definition names no measure");
+            return definition.substring(open + 1, end);
+        }
+
+        /** Whether a class of it carries a share of its measure: a cut over a measure that adds up (#2392). */
+        public boolean carriesClassShare() {
+            return columns.stream().anyMatch(c -> c.role() == Role.CLASS_SHARE);
+        }
+    }
 
     /**
      * One output column of an across entry; {@code unit} is null for none, {@code role} and {@code meaning} are null

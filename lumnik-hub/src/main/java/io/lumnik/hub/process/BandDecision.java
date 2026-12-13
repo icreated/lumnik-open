@@ -7,6 +7,7 @@ import io.lumnik.hub.process.RowEntry.Observed;
 import io.lumnik.hub.process.watch.WatchFingerprint;
 import io.lumnik.hub.view.ViewFilter;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -37,15 +38,21 @@ final class BandDecision {
      */
     static Map<String, Object> of(BandTable t, List<List<ViewFilter>> lines, Optional<Kept> before, Observed now,
                                   Map<String, Object> row) {
+        return of(t, lines, before, now, row, null);
+    }
+
+    /** {@link #of(BandTable, List, Optional, Observed, Map)}, a line reading the clock judged at {@code at} (#2409). */
+    static Map<String, Object> of(BandTable t, List<List<ViewFilter>> lines, Optional<Kept> before, Observed now,
+                                  Map<String, Object> row, Instant at) {
         int none = t.bands().size();
         int left = known(before, t);
         Map<String, Object> band = new LinkedHashMap<>();
         band.put("name", shown(t, now).name());
         band.put("from", before.map(Kept::band).orElse(t.otherwise().name()));
         band.put("move", now.rank() < left ? "rise" : "descent");
-        band.put("lines", now.rank() == none ? List.of() : lines(t.bands().get(now.rank()), lines.get(now.rank()), row));
+        band.put("lines", now.rank() == none ? List.of() : lines(t.bands().get(now.rank()), lines.get(now.rank()), row, at));
         if (now.rank() > left) {
-            band.put("left", lines(t.bands().get(left), lines.get(left), row));
+            band.put("left", lines(t.bands().get(left), lines.get(left), row, at));
             if (now.rank() == none) {
                 // a list, not an object: jsonb keeps no key order, and the bands' order is the table's
                 List<Map<String, Object>> membership = new ArrayList<>();
@@ -89,13 +96,14 @@ final class BandDecision {
     }
 
     /** Each line of {@code band} as written, whether it holds on {@code row} (null: it says nothing), and its values. */
-    private static List<Map<String, Object>> lines(Band band, List<ViewFilter> parsed, Map<String, Object> row) {
+    private static List<Map<String, Object>> lines(Band band, List<ViewFilter> parsed, Map<String, Object> row,
+                                                   Instant at) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (int i = 0; i < parsed.size(); i++) {
             ViewFilter f = parsed.get(i);
             Map<String, Object> line = new LinkedHashMap<>();
             line.put("line", band.when().get(i));
-            line.put("holds", holds(ProcessRuleEvaluator.verdict(row, List.of(f))));
+            line.put("holds", holds(ProcessRuleEvaluator.verdict(row, List.of(f), at)));
             line.put("values", values(WatchFingerprint.columnsRead(List.of(f)), row));
             out.add(line);
         }

@@ -35,7 +35,7 @@ class DeadLetterIT {
       connectors.flush();
 
       var payload = mapper.createObjectNode().put("seq", 42);
-      capture.capture(c.getId(), null, payload,
+      capture.capture(c.getId(), null, null, payload,
           new SkipReason.MappingFailed("amount", "negative"));
 
       var pending = dlqs.findPendingByConnector(c.getId(), 10);
@@ -57,7 +57,7 @@ class DeadLetterIT {
       connectors.flush();
 
       var payload = mapper.createObjectNode().put("packed", "a\u0000b");
-      capture.capture(c.getId(), null, payload,
+      capture.capture(c.getId(), null, null, payload,
           new SkipReason.MappingFailed("packed", "has a \u0000"));
       dlqs.flush();
 
@@ -79,7 +79,7 @@ class DeadLetterIT {
       connectors.flush();
 
       var payload = mapper.createObjectNode().put("seq", 1);
-      capture.capture(c.getId(), null, payload, new SkipReason.Duplicate("dup-key"));
+      capture.capture(c.getId(), null, null, payload, new SkipReason.Duplicate("dup-key"));
       var entry = dlqs.findPendingByConnector(c.getId(), 1).get(0);
 
       capture.discard(entry.getId(), 99L);
@@ -104,7 +104,7 @@ class DeadLetterIT {
       connectors.flush();
 
       var payload = mapper.valueToTree(Map.of("file", "/imports/x.csv", "line", 3));
-      UUID id = capture.capture(c.getId(), null, payload,
+      UUID id = capture.capture(c.getId(), null, null, payload,
           new SkipReason.MalformedSource("/imports/x.csv", 3L, "col count"));
 
       var found = dlqs.findById(id);

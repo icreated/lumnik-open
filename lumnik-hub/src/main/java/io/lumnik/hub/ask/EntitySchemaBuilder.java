@@ -9,6 +9,7 @@ import io.lumnik.hub.entity.EntityFormulaCitation;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.PeriodColumns;
 import io.lumnik.hub.metric.StoredCitation;
@@ -78,6 +79,7 @@ public class EntitySchemaBuilder {
                 Map<String, StoredCitation> byMetric = citations(cx, tenantId, m);
                 List<SchemaCard.Joined> joined = joinedColumns(m, byMetric, types, cols);
                 List<SchemaCard.Composed> composed = formulaColumns(m, byMetric, types, cols);
+                List<SchemaCard.Duration> durations = durationColumns(m, types, cols);
                 if (m.resolution() != null) {
                     addResolutionColumns(cols);
                 }
@@ -87,7 +89,7 @@ public class EntitySchemaBuilder {
                 // manifest could carry one the ladder's every rung was the technical name
                 // and a generated view was headed `acmecustomer` (#501).
                 return new SchemaCard.Table(cardTableName(name), or(m.label(), name), cols, m.description(),
-                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined, composed);
+                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined, composed, durations);
             });
         } catch (SQLException e) {
             throw new RuntimeException(Jdbc.failureText("EntitySchemaBuilder.resolve", e), e);
@@ -174,6 +176,30 @@ public class EntitySchemaBuilder {
             composed.add(new SchemaCard.Composed(column, words, metrics, written));
         }
         return composed;
+    }
+
+    /**
+     * #2399: the durations {@code m} declares, added to {@code cols} as columns of the row, as the view types them
+     * (whole days, {@code integer}), labelled and described as the integrator grounds them, then the duration's rule in a
+     * metric's words ({@link MetricCompiler#closedDurationRule}). Nothing forbids adding or averaging one over rows: it is
+     * the row's own number, computed from two dates it holds. Each is returned too, for the guard that refuses counting
+     * its days again from its two dates ({@link DeclaredFormulaGuard}).
+     */
+    static List<SchemaCard.Duration> durationColumns(EntityManifest m, Map<String, String> types,
+                                                     List<SchemaCard.Column> cols) {
+        List<SchemaCard.Duration> durations = new ArrayList<>();
+        m.durations().forEach((name, d) -> {
+            durations.add(new SchemaCard.Duration(name, d.from(), d.to()));
+            EntityManifest.ColumnMeta meta = m.columns().get(name);
+            String rule = "a duration declared on " + m.name() + ": "
+                + MetricCompiler.closedDurationRule(d.from(), d.to(), m.sqlZone()) + " — a whole number of days on each row";
+            String description = meta != null && Text.present(meta.description()) ? meta.description() + " — " + rule
+                : rule;
+            cols.add(new SchemaCard.Column(name, types.getOrDefault(name, "integer"), or(meta == null ? null
+                : meta.label(), name), description, meta == null ? null : meta.example(),
+                meta == null ? List.of() : meta.values()));
+        });
+        return durations;
     }
 
     /**

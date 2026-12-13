@@ -64,6 +64,29 @@ The server also stops each Ask query after 5 seconds, and the hub refuses an Ask
 The full list is in `infra/postgres/init/02-extensions.sql`; the hub completes it when it starts. The hub's other
 roles keep their rights, and so do monitoring roles (`pg_monitor`).
 
+### The one call it may make beyond its rights
+
+`connector.table_as_of(table)` answers a table's "data as of": the instant its connectors' runs attest. Entities with
+`spans` read it. It runs with its owner's rights, bounded as follows:
+
+- It answers one instant, never a connector, an endpoint or a tag.
+- It reads the tenant of the connection, never an argument. With no tenant set, it refuses.
+- It answers only about a table the caller is granted `SELECT` on. Another table is refused.
+- A table another tenant writes answers nothing, exactly as a table nobody writes.
+- Ask refuses a question whose SQL names it.
+
+It is the only function the read-only role may run with its owner's rights. List them yourself, as a superuser:
+
+```
+$ psql -U postgres -d lumnik -c "SELECT p.oid::regprocedure AS function, pg_get_userbyid(p.proowner) AS runs_as FROM pg_proc p WHERE p.prosecdef AND has_function_privilege('lumnik_readonly', p.oid, 'EXECUTE') ORDER BY 1;"
+            function             |   runs_as    
+---------------------------------+--------------
+ connector.table_as_of(regclass) | lumnik_admin
+(1 row)
+```
+
+There is nothing to do for it: the hub installs it when it starts.
+
 ### What you do
 
 | Your install | What to do |

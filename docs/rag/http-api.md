@@ -146,14 +146,14 @@ guarded, executed, and phrased back:
 ```json
 {
   "answer": "Il y a 2 clients GOLD à Lyon.",
-  "sql": "SELECT COUNT(*) \nFROM \"connector\".\"v_acmecustomer\" \nWHERE \"segment\" = 'GOLD' AND \"city\" = 'Lyon'\nLIMIT 500",
+  "sql": "SELECT COUNT(*) FROM (SELECT \"code\", \"name\", \"city\", \"segment\", \"credit_limit\", \"email\" FROM connector.\"v_acmecustomer\") AS \"v_acmecustomer\" WHERE \"segment\" = 'GOLD' AND \"city\" = 'Lyon'\nLIMIT 500",
   "rowCount": 1,
   "rows": [
     {
       "count": 2
     }
   ],
-  "dataAsOf": "2026-10-24T21:35:11.811114Z",
+  "dataAsOf": "2026-12-11T17:47:35.535303Z",
   "otherDoors": [
     "conflicts"
   ],
@@ -179,12 +179,27 @@ guarded, executed, and phrased back:
   ],
   "disputedTruncated": false,
   "abstained": false,
-  "understoodAs": null
+  "understoodAs": null,
+  "metrics": [],
+  "dataAsOfHeldBy": {
+    "connector": "acme-desk-crm",
+    "endpoint": "default"
+  }
 }
 ```
 
-Every field is always present.
+Every field is always present, except `dataAsOfHeldBy`.
 
+- `dataAsOf` is how recent the data the query read is: what the oldest source of its tables
+  attests (the newest file a run read, or a run's start for a database), never when a run ended
+  ([the rule](../apps/metrics.md#what-data-as-of-tells-you)). `null` when a source attests nothing
+  yet, and on refusals.
+- `dataAsOfHeldBy` names that oldest source, only when you may open it:
+    - `{"connector": "…", "endpoint": "…"}`: a connector's endpoint. You are an integrator
+      holding the connector's scopes.
+    - `{"metric": "…"}`: a [joined metric](../entities-metric-joins.md). You may read it.
+    - Absent otherwise, and whenever `dataAsOf` is `null`
+      ([who sees the name](../apps/metrics.md#which-source-holds-the-date)).
 - `sql` is the query that ran (or was refused).
 - `disputed` (`[]` when empty) names the fused records the answer filtered on while
   their sources disagree; `disputedTruncated` says more exist than the ten listed. When it is
@@ -256,11 +271,10 @@ when the model abstained before writing any):
   "disputed": [],
   "disputedTruncated": false,
   "abstained": true,
-  "understoodAs": null
+  "understoodAs": null,
+  "metrics": []
 }
 ```
-
-`dataAsOf` is how recent the data the query read is: what the oldest source of its tables attests (the newest file a run read, or a run's start for a database), never when a run ended ([the rule](../apps/metrics.md#what-data-as-of-tells-you)). `null` when a source attests nothing yet, and on refusals.
 
 `otherDoors` names the doors that *can* answer when this one abstains, as tokens; `[]` otherwise:
 
@@ -612,7 +626,11 @@ measure also carries `reads`: the measures it names, in its order. The demo's
     }
   ],
   "truncated": false,
-  "dataAsOf": "2026-11-26T19:10:36.612389Z",
+  "dataAsOf": "2026-12-11T18:15:24.562192Z",
+  "dataAsOfHeldBy": {
+    "connector": "acme-desk-orders-typed",
+    "endpoint": "default"
+  },
   "definitionVersion": 1
 }
 ```

@@ -97,7 +97,7 @@ final class MetricDistributions {
         for (StoredCitation.AcrossEntry e : entries) {
             Map<Role, String> columns = new EnumMap<>(Role.class);
             for (StoredCitation.CitedColumn c : e.columns()) if (c.role() != null) columns.put(c.role(), c.column());
-            cuts.add(new Cut(e.entry(), cuts.size(), List.copyOf(e.labels()), measureOf(e.definition()), columns, false));
+            cuts.add(new Cut(e.entry(), cuts.size(), List.copyOf(e.labels()), e.measure(), columns, false));
         }
         for (StoredCitation.OverTimeEntry e : series)
             cuts.add(new Cut(e.entry(), cuts.size(), List.copyOf(e.labels()), e.of(),
@@ -109,14 +109,6 @@ final class MetricDistributions {
 
     private static boolean selectorParameter(String name) {
         return name.equals(CLASS) || name.equals(UNCLASSIFIED) || name.equals(WITHIN_NULL) || name.startsWith(WITHIN);
-    }
-
-    /** The measure a cut reads: its expanded definition starts {@code pareto(<m>,} or {@code quantile(<m>,}. */
-    private static String measureOf(String definition) {
-        int open = definition.indexOf('(');
-        int comma = definition.indexOf(',', open);
-        if (open < 0 || comma < 0) throw new IllegalStateException("a cut's definition names no measure");
-        return definition.substring(open + 1, comma);
     }
 
     private static Selector selector(List<Cut> cuts, List<String> within, Map<String, List<String>> query) {
@@ -206,7 +198,9 @@ final class MetricDistributions {
             select.add(rank.append(" END AS ").append(quoteIdent("_rank")).toString());
             select.add(quoteIdent(c.column(Role.CLASS_COUNT)) + " AS " + quoteIdent("_count"));
             select.add(quoteIdent(c.column(Role.CLASS_COUNT_SHARE)) + " AS " + quoteIdent("_count_share"));
-            select.add(quoteIdent(c.column(Role.CLASS_SHARE)) + " AS " + quoteIdent("_share"));
+            // a cut over a measure that does not add up has no class share (#2392): none is served
+            String share = c.column(Role.CLASS_SHARE);
+            select.add((share == null ? "NULL::numeric" : quoteIdent(share)) + " AS " + quoteIdent("_share"));
             select.add(quoteIdent(c.column(Role.CLASSIFIED)) + " AS " + quoteIdent("_population"));
             select.add(quoteIdent(c.column(Role.UNCLASSIFIED)) + " AS " + quoteIdent("_unclassified"));
             parts.add(String.join(", ", select) + " FROM v");
@@ -233,7 +227,7 @@ final class MetricDistributions {
             }
             for (Role r : List.of(Role.LABEL, Role.CLASS_COUNT, Role.CLASS_COUNT_SHARE, Role.CLASS_SHARE, Role.CLASSIFIED,
                     Role.UNCLASSIFIED))
-                columns.add(c.column(r));
+                if (c.column(r) != null) columns.add(c.column(r));
         }
         held.add(quoteIdents(columns));
         return "WITH v AS MATERIALIZED (SELECT " + String.join(", ", held) + " FROM " + view + ") SELECT * FROM ("

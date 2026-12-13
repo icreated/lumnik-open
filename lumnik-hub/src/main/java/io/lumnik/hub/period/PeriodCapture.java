@@ -27,6 +27,7 @@ import io.lumnik.hub.process.ProcessManifestStore;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
 import io.lumnik.hub.process.ProcessRuleEvaluator;
 import io.lumnik.hub.process.SourceRows;
+import io.lumnik.hub.process.Validity;
 import io.lumnik.hub.process.watch.PublishedPoints;
 import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
@@ -100,7 +101,7 @@ public class PeriodCapture {
                 Instant cut = Jdbc.queryOne(c, "PeriodCapture.cut", "SELECT now()", ps -> { },
                     rs -> Jdbc.instant(rs, 1)).orElseThrow();
                 PeriodTiers.Resolved tiers = PeriodTiers.resolve(c, tenant, request, processes, mayClose);
-                Judge judge = Judge.of(tiers);
+                Judge judge = Judge.of(tiers, cut);
                 Captured captured = "entity".equals(tiers.source().kind())
                     ? entity(c, tenant, tiers, judge) : metric(c, tenant, tiers, judge);
                 CloseSnapshot close = new CloseSnapshot(request.name(), tiers.scope(), tiers.source(), tiers.tiers(),
@@ -115,11 +116,12 @@ public class PeriodCapture {
     }
 
     /** The tiers in priority order, each with its condition parsed once, and the default. */
-    private record Judge(List<String> names, List<List<ViewFilter>> conditions, String defaultTier) {
+    private record Judge(List<String> names, List<List<ViewFilter>> conditions, String defaultTier, Instant cut) {
 
-        static Judge of(PeriodTiers.Resolved tiers) {
+        /** A line reading the clock (#2409) is judged at the close's cut, the instant the snapshot stands for. */
+        static Judge of(PeriodTiers.Resolved tiers, Instant cut) {
             return new Judge(tiers.tiers().stream().map(CloseSnapshot.Tier::name).toList(), tiers.conditions(),
-                tiers.defaultTier());
+                tiers.defaultTier(), cut);
         }
 
         /** Each tier's condition on the captured row, then the tier; the row itself is not kept. */
@@ -127,7 +129,7 @@ public class PeriodCapture {
             Map<String, Membership> membership = new LinkedHashMap<>();
             Map<String, String> said = new LinkedHashMap<>();
             for (int i = 0; i < names.size(); i++) {
-                Membership m = TierResolution.of(ProcessRuleEvaluator.verdict(content, conditions.get(i)));
+                Membership m = TierResolution.of(ProcessRuleEvaluator.verdict(content, conditions.get(i), cut));
                 membership.put(names.get(i), m);
                 said.put(names.get(i), m.name());
             }
@@ -176,6 +178,7 @@ public class PeriodCapture {
         // a formula's definition is the same on every subject: unfolded once per close; each windows text read once too
         Map<String, Unfolded> definitions = EntityFormulaCitation.unfoldings(entity, read, citations);
         JoinedWindows.Memo windows = new JoinedWindows.Memo();
+        Validity validity = Validity.of(entity);
         List<Subject> subjects = new ArrayList<>();
         String order = String.join(", ", entity.match().stream().map(m -> quoteIdent(m)).toList());
         try (PreparedStatement ps = c.prepareStatement("SELECT * FROM " + quoteTable(view) + " ORDER BY " + order
@@ -188,8 +191,10 @@ public class PeriodCapture {
                     Map<String, Object> content = SourceRows.toMap(rs);
                     Map<String, Object> subject = new LinkedHashMap<>();
                     for (String m : entity.match()) subject.put(m, content.get(m));
+                    // a reading past its validity tiers nothing by its last value, as for the row Processes (#2419)
                     subjects.add(judge.judged(subject,
-                        entityValues(entity, joins, citations, read, definitions, windows, content), content));
+                        entityValues(entity, joins, citations, read, definitions, windows, content),
+                        validity.masked(content, judge.cut())));
                 }
             }
         }

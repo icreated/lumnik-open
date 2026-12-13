@@ -146,6 +146,18 @@ class ViewRenderResourceIT {
             .body("error", containsString("segment"));
     }
 
+    /** #2393: the operator the grammar lacks is named, not glued onto the column as {@code 'name!'}. */
+    @Test
+    void namesAnOperatorTheGrammarDoesNotHave_400() {
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")
+            .queryParam("filter", "name!=alice")
+            .body(MANIFEST)
+        .when().post("/api/views/render")
+        .then().statusCode(400)
+            .body("error", equalTo("'!=' is not an operator — use col=value (exact), "
+                + "col~text (contains), or col>value col<value col>=value col<=value (ordered)"));
+    }
+
     @Test
     void refusesAnOutOfDomainValue_400_withTheAllowedList() {
         given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")

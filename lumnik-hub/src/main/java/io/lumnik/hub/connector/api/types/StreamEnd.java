@@ -9,8 +9,14 @@ public sealed interface StreamEnd {
   /**
    * {@code rows} removed from the hub because the source no longer holds them. A csv full refresh does not
    * count the older version of a row whose values changed: the source still holds that row (#1544).
+   * {@code declared}: the run read its source whole, from its first row, under a declared encoding, and published it —
+   * what any guessed encoding had read is replaced (#2442).
    */
-  record Removed(long rows) implements StreamEnd {}
+  record Removed(long rows, boolean declared) implements StreamEnd {
+    public Removed(long rows) {
+      this(rows, false);
+    }
+  }
 
   /**
    * {@code files} not read because they had not changed since they were read to the end (#1371). A file

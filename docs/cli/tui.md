@@ -90,7 +90,7 @@ Global keys, from any page:
 **`:endpoints`** (REST and JDBC sources) shows each endpoint's `SCHEDULE`, `LAST_RUN` and `STATUS`:
 where to check "did it even fire?". `T` tests the endpoint, nothing written; `P` probes a path and
 drafts its fragment; `C` resets its cursor (asks first); `Del` purges its rows, when the type
-allows it — the question names the count.
+allows it — the question names the count. `D` opens the endpoint's dead letters in `:dlq`.
 
 ### Stopping a run
 
@@ -118,8 +118,39 @@ next one. A `Queued` run ends at once.
 Found the cause? In `:sources`, `e` fixes the connector and `R` runs it again. The full
 walk: [Diagnosing a failed run](../recipes/diagnose-a-run.md).
 
-`:dlq` lists the rows a run set aside, with reason and row. `^R` marks one replayed (naming the run
-that carried it again), `^D` discards it.
+`:dlq` lists the rows a run set aside, with their endpoint, reason and row. `^R` marks one replayed
+(naming the run that carried it again), `^D` discards it.
+
+A broken mapping sets aside every row of a run. Open its dead letters with `D` from `:runs`,
+`:sources` or `:endpoints`, then:
+
+- `Del` discards every pending entry of that run, connector or endpoint.
+- `R` marks them replayed by the run you name. `Enter` takes the latest `Completed` run of the same
+  endpoint (of the connector, on a connector's dead letters). It closes only the entries of that
+  run's endpoint set aside before the run started. The others stay pending.
+
+Both ask first, with how many entries they will close:
+
+```text
+Discard the 7 pending dead letter(s) of run 1d8879dd?
+Mark the 7 pending dead letter(s) of run 1d8879dd replayed by run 52b6b97b?
+```
+
+The page shows at most 200 entries. On a full page, both close the pending entries beyond it too,
+and the question says so. `N` counts the pending entries the page shows:
+
+```text
+Discard every pending dead letter of run RUN (N among the 200 shown, more beyond them)?
+```
+
+They close nothing while a `/` filter is on. The footer says:
+
+```text
+ERROR: clear the / filter first: R and Del close every pending dead letter of the drill-down, not only the rows shown
+```
+
+Lux names the endpoint whose dead letters lower a vital's trust. In `:endpoints`, select that
+endpoint and press `D`.
 
 ## Decide
 
@@ -292,7 +323,9 @@ What the pages show when a feature is absent:
 | `Enter` | `:sources` | REST / JDBC → its `:endpoints`; others → its `:runs` |
 | `Enter` / `Esc` | `:endpoints` | the endpoint's `:runs` · back to `:sources` |
 | `T` / `P` / `^P` / `C` / `Del` | `:endpoints` | test · probe · enable/disable · reset cursor · purge |
-| `^R` / `^D` | `:dlq` | mark replayed, naming the run that carried it (Enter: the connector's latest; with no run, `^D` instead) · discard |
+| `D` | `:sources` `:runs` `:endpoints` | the connector's, run's or endpoint's dead letters in `:dlq` |
+| `^R` / `^D` | `:dlq` | mark replayed, naming the run that carried it (Enter: the endpoint's latest `Completed` run; with no run, `^D` instead) · discard |
+| `R` / `Del` | `:dlq`, opened with `D` | every pending entry of that run, connector or endpoint, beyond the page too: mark them replayed, naming the run · discard them. Asks first, with how many |
 | `^R` | `:outputs` | replay the selected failed delivery |
 | `a` / `A` | `:inbox` | ack the selected decision · show/hide disposed (`[acked]`) |
 | `Enter` / `n` `p` / `a` / `Del` / `m` `=` `!` / `h` / `^R` | `:entities` | rows · page · ambiguous · delete · mark, same, distinct · history · re-resolve |

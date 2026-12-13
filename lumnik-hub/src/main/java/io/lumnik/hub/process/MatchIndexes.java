@@ -3,6 +3,7 @@ package io.lumnik.hub.process;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.entity.EntitySpanSql;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.sql.ManagedIndex;
@@ -97,11 +98,12 @@ public class MatchIndexes {
 
     /**
      * The indexes the reverse read of a lookup fan-out needs (#1834): on each source that a join can be read from,
-     * {@code (tenant_id, <the join's from key>)}. Empty for an Entity without joins. The read runs on the admin pool, so
+     * {@code (tenant_id, <the join's from key>)}; and #2439 on each span's readings, {@code (tenant_id, <on>, <at>)}, which the
+     * view reads under row-level security for each row. Empty for an Entity without joins nor spans. The read runs on the admin pool, so
      * these are not held to the LEAKPROOF rule of the others: any key PostgreSQL can index serves them.
      */
     List<Spec> reverse(EntityManifest m) {
-        if (!EntityProcessTargets.servable(m) || (m.joins().isEmpty() && m.metricJoins().isEmpty())) return List.of();
+        if (!EntityProcessTargets.servable(m) || (m.watchedJoins().isEmpty() && m.metricJoins().isEmpty())) return List.of();
         EntityViewCompiler.Sources sources;
         try {
             sources = reader.catalog(m);
@@ -113,6 +115,12 @@ public class MatchIndexes {
         for (Reach reach : LookupFanOut.reaches(m, sources)) {
             Spec spec = reach.index();
             if (!specs.contains(spec) && indexes.tableExists(spec)) specs.add(spec);
+        }
+        // #2439: each row of the view reads its span's readings by the on column, then by time
+        for (EntityManifest.Span span : m.spans().values()) {
+            List<String> keys = EntitySpanSql.indexKeys(m, sources, span);
+            Spec spec = new Spec(EntityViewCompiler.SCHEMA, span.readings(), keys);
+            if (!keys.isEmpty() && !specs.contains(spec) && indexes.tableExists(spec)) specs.add(spec);
         }
         return specs;
     }

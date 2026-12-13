@@ -220,8 +220,12 @@ public class LookupFanOut {
         EntityManifest entity = matchIndexes.storedEntityHubwide(w.process().onTable()).orElse(null);
         EntityViewCompiler.Sources catalog = entity == null ? null : fused.catalog(entity);
         String reached = MetricReach.reachOf(w.target());
+        // a reach through another Entity is looked for only when the work names one: the other Entity is read for it alone
         Reach reach = entity == null ? null : reaches(entity, catalog).stream().filter(r -> r.target().equals(reached))
-            .findFirst().orElse(null);
+            .findFirst().or(() -> !reached.contains(LookupReach.THROUGH) ? Optional.empty()
+                : LookupReach.throughEntities(entity, catalog, this::joinedHubwide).stream()
+                    .filter(r -> r.target().equals(reached)).<Reach>map(r -> r).findFirst())
+            .orElse(null);
         if (reach == null) {
             // the Entity was re-applied without this join: the work has no meaning any more, and says so
             setStatus(c, w, "failed", "the Entity no longer joins " + reached);
@@ -267,6 +271,14 @@ public class LookupFanOut {
         List<Reach> reaches = new ArrayList<>(LookupReach.of(entity, catalog));
         reaches.addAll(MetricReach.of(entity, catalog));
         return reaches;
+    }
+
+    /**
+     * The other Entity behind a joined view, as stored, with its sources' catalog (#2438). Read whoever owns it, as the
+     * watching Entity itself is here: the view's name is unique on the hub, and the Process apply checked the tenant reads it.
+     */
+    private Optional<LookupReach.Joined> joinedHubwide(String view) {
+        return matchIndexes.storedEntityHubwide(view).map(other -> new LookupReach.Joined(other, fused.catalog(other)));
     }
 
     /** The next keys after the cursor: each is {@code [canonical, match value…]}. */

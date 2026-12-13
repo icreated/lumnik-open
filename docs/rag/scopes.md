@@ -45,8 +45,8 @@ desk   0           1       2026-12-10 10:20
 $ lm scope set desk
 default scope set: desk
 $ lm ask "combien de clients à Lyon ?"
-Il y a 2 clients à Lyon.
-  data as of: 2026-12-10T09:15:34.438022Z (oldest source)
+2
+  data as of: 2026-12-11T17:47:35.535303Z (held by acme-desk-crm/default)
 
   disputed — a source disagrees on a value this answer filtered on:
     P-1008  city = 'Lyon'  counted  t_acme_desk_erp: Lyon · t_acme_desk_crm: Villeurbanne
