@@ -5,11 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.UnitRef;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.entity.resolution.NormalizerAllowlist;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.unit.DisplayUnits;
 import io.lumnik.hub.view.ClockOperand;
 import jakarta.enterprise.context.ApplicationScoped;
 
@@ -37,7 +39,8 @@ public class EntityManifestParser {
    *  as two independently hand-copied literals, so the search-index side now derives from this
    *  one instead of re-declaring its own copy. */
   public static final Set<String> RESERVED =
-      Set.of("_conflicts", "_src", "_ord", "_entity_id", "_resolution", "_source_id", "_handle", "_canonical_key");
+      Set.of("_conflicts", "_src", "_ord", "_entity_id", "_resolution", "_source_id", "_handle", "_canonical_key",
+          SourceUnits.UNITS, DisplayUnits.DISPLAY);
 
   // The honored surface, as an inventory rather than as folklore. apiVersion is DECLARED though
   // parse() ignores it: the shipped manifests carry the apps.lumnik.io/v1 envelope, and refusing it
@@ -45,7 +48,7 @@ public class EntityManifestParser {
   private static final Set<String> ROOT_KEYS = Set.of(
       "apiVersion", "kind", "name", "label", "match", "sources", "scopes", "description", "columns",
       "resolution", "joins", "zone", "points", "formulas", "durations", "spans");
-  private static final Set<String> SOURCE_KEYS = Set.of("table", "map", "latest_by", "previous");
+  private static final Set<String> SOURCE_KEYS = Set.of("table", "map", "latest_by", "previous", "units");
   private static final Set<String> POINT_KEYS = Set.of("name", "lat", "lon");
   /** The author's call (#1974): a card line per point, so a bound on what the model reads. */
   private static final int MAX_POINTS = 8;
@@ -216,6 +219,7 @@ public class EntityManifestParser {
     requireGroundingNamesRealColumns(m, shown);
     requireReadingsNameTheirColumns(m, shown);
     requirePreferredSourcesMapTheirColumn(m);
+    requireSourceUnits(m);
     requireUncomparedColumnsAreFused(m);
     if (hasResolution) requireResolution(m, canonical);
     requirePoints(m, canonical);   // a point is read by Ask, which does not read a metric's values yet (#2288)
@@ -466,6 +470,7 @@ public class EntityManifestParser {
         requireFormulaShapes(tree);
         requireDurationShapes(tree);
         requireSpanShapes(tree);
+        requireSourceUnitsShapes(tree);
       }
       EntityManifest read = yaml.readValue(yamlText, EntityManifest.class);
       if (read == null || read.joins().isEmpty())
@@ -548,6 +553,25 @@ public class EntityManifestParser {
     });
     if (!unknown.isEmpty())
       throw new ManifestRefusal(unknown.get(0) + " is not a key of a span (" + sorted(SPAN_KEYS) + ")");
+  }
+
+  /**
+   * #2480: a source's {@code units} maps each column to a text: Jackson alone would say « Invalid Entity manifest ». A
+   * whole number reads as its text, as {@code columns.<c>.unit} does (#2488: {@code 1}, a ratio's own unit); a decimal
+   * would read as another text ({@code 1.0}), so it is written quoted.
+   */
+  private static void requireSourceUnitsShapes(JsonNode root) {
+    JsonNode sources = root.path("sources");
+    if (!sources.isArray()) return;
+    for (int i = 0; i < sources.size(); i++) {
+      JsonNode units = sources.get(i).path("units");
+      if (units.isMissingNode() || units.isNull()) continue;
+      String at = "sources[" + i + "].units";
+      if (!units.isObject()) throw new ManifestRefusal(at + " must map each column to its unit");
+      for (var e : units.properties())
+        if (!e.getValue().isTextual() && !e.getValue().isIntegralNumber())
+          throw new ManifestRefusal(at + "." + e.getKey() + " must be a text");
+    }
   }
 
   /**
@@ -852,6 +876,41 @@ public class EntityManifestParser {
     for (String mc : match)
       if (!sourceMapsColumn(s, mc))
         throw new IllegalArgumentException("source '" + s.table() + "' does not map the match column: " + mc);
+  }
+
+  /**
+   * #2480: what a source's {@code units} can be judged on from the manifest alone. Each names a column this source maps
+   * that is no key (a key is compared as written), whose {@code columns.<c>.unit} is one unit; a unit read per row names
+   * another canonical column this source maps. Whether the unit converts into the column's is judged at apply, in the
+   * Entity's owner's units (#2540, {@link SourceUnits#requireConvertible}): a stored definition read again never needs
+   * them.
+   */
+  private static void requireSourceUnits(EntityManifest m) {
+    Set<String> keys = new HashSet<>(m.match() == null ? List.of() : m.match());
+    for (EntityManifest.Join j : m.watchedJoins()) keys.add(j.from());   // #2488: a span's row column too
+    for (EntityManifest.MetricJoin j : m.metricJoins()) keys.addAll(j.on().values());
+    if (m.resolution() != null && m.resolution().identity() != null) keys.addAll(m.resolution().identity().values());
+    for (EntityManifest.Source s : m.sources())
+      s.units().forEach((column, unit) -> requireSourceUnit(m, s, column, unit, keys));
+  }
+
+  private static void requireSourceUnit(EntityManifest m, EntityManifest.Source s, String column, String unit,
+                                        Set<String> keys) {
+    String at = "source '" + s.table() + "', units." + column;
+    if (Text.blank(unit)) throw new IllegalArgumentException(at + " is blank");
+    if (!unit.equals(unit.strip())) throw new IllegalArgumentException(at + " has leading or trailing spaces");
+    if (!sourceMapsColumn(s, column)) throw new IllegalArgumentException(at + ": a column this source does not map");
+    if (keys.contains(column))
+      throw new IllegalArgumentException(at + ": a key is compared as written, never converted");
+    EntityManifest.ColumnMeta meta = m.columns().get(column);
+    if (meta == null || meta.unit() == null)
+      throw new IllegalArgumentException(at + ": columns." + column + " declares no unit to convert into");
+    UnitRef target = UnitRef.of(meta.unit());
+    if (target instanceof UnitRef.PerRow)
+      throw new IllegalArgumentException(at + ": columns." + column
+          + " reads its unit from each row; a column converts into one unit");
+    String unread = SourceUnits.perRowRefusal(UnitRef.of(unit), column, c -> sourceMapsColumn(s, c));
+    if (unread != null) throw new IllegalArgumentException(at + ": " + unread);
   }
 
   /** Whether {@code s}'s own {@code map:} produces the canonical column {@code col} — the one

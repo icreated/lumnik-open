@@ -1,6 +1,7 @@
 package io.lumnik.hub.validator.csv;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
 import io.lumnik.hub.connector.csv.CsvFileReader;
 import io.lumnik.hub.connector.csv.CsvFullRefresh;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 @ConnectorTypeId("csv-file")
@@ -108,7 +110,7 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
      * was a list; extracted so the list reads as one.)
      */
     @Override
-    public List<ValidationError> validateCrossField(JsonNode spec) {
+    public List<ValidationError> validateCrossField(JsonNode spec, Supplier<Vocabulary> units) {
         JsonNode tr = spec.path("transport");
         String tKind = tr.path("kind").asText();
         String afterProc = spec.path("after_process").asText();
@@ -124,7 +126,7 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
         errs.addAll(aggregatorRefused(spec));
         errs.addAll(refreshWithoutAState(spec));
         errs.addAll(snapshotIsOneFileLeftInPlace(spec));
-        errs.addAll(mappings.validate(spec.path("mapping"), "spec.mapping"));
+        errs.addAll(mappings.validate(spec.path("mapping"), "spec.mapping", units));
         errs.addAll(mappings.columnsThatDoNotExist(spec.path("mapping"), "spec.mapping",
             sourceColumns(spec.path("parser")), indexReaders(spec)));
         return errs;

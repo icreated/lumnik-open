@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.EntityManifest;
 
 import java.sql.Connection;
 import java.util.Locale;
@@ -27,5 +28,11 @@ public final class MetricDefinitionLock {
     /** For a write validated AGAINST the definition (a build's publish); blocks while the definition is being rewritten. */
     public static void shared(Connection c, String metric) {
         Jdbc.advisoryXactLockShared(c, "MetricDefinitionLock.shared", key(metric));
+    }
+
+    /** {@link #shared}, of each metric {@code entity} joins (#2288), in name order: after the entity's own lock. */
+    public static void sharedJoinedBy(Connection c, EntityManifest entity) {
+        entity.metricJoins().stream().map(EntityManifest.MetricJoin::metric).distinct().sorted()
+            .forEach(name -> shared(c, name));
     }
 }

@@ -81,3 +81,28 @@ func TestProcessSetEnabled_putsTheFlagAndReadsItBack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ProcessEnabled{Name: "gold-arrive", Enabled: false}, *out)
 }
+
+// #2465: a disabled Process runs nothing, so its STATE says disabled — with the hub's reason when it gives one —
+// never the phase its watch kept (baselining, observing), which the hub still sends and -o json still carries.
+func TestProcessInfo_StateText(t *testing.T) {
+	cases := []struct {
+		name string
+		p    ProcessInfo
+		want string
+	}{
+		{"enabled, baselining", ProcessInfo{Enabled: true, State: "baselining"}, "baselining"},
+		{"enabled, suspended with its reason", ProcessInfo{Enabled: true, State: "suspended", Reason: "no column x"},
+			"suspended: no column x"},
+		{"enabled, no state yet", ProcessInfo{Enabled: true}, ""},
+		{"disabled, baselining", ProcessInfo{State: "baselining"}, "disabled"},
+		{"disabled, observing", ProcessInfo{State: "observing"}, "disabled"},
+		{"disabled with the reason an Entity's apply gave", ProcessInfo{State: "baselining",
+			Reason: "the Entity's apply changed what it reads"}, "disabled: the Entity's apply changed what it reads"},
+		{"disabled, no state", ProcessInfo{}, "disabled"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, c.p.StateText())
+		})
+	}
+}

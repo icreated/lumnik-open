@@ -2,6 +2,7 @@ package io.lumnik.hub.ask;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.CurrentRolesHolder;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.lumnik.extraction.spi.ask.AskResult;
@@ -10,6 +11,8 @@ import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlGuard;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.unit.UnitsManifestParser;
+import io.lumnik.hub.unit.UnitsStore;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.InjectMock;
@@ -59,6 +62,88 @@ class AskToSqlAgentIT {
 
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
     @Inject @DataSource("ask") AgroalDataSource askDs;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject UnitsStore units;
+
+    /**
+     * #2542: the asking tenant's own units count — its card shows a total in its sacks of 25 kg, and the model
+     * multiplies it by 25: a conversion no catalogue checked, Ask abstains naming the column and its unit.
+     */
+    @Test
+    void aConversionIntoTheTenantsOwnUnitIsRefused() {
+        String depot = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n"
+            + "  units: { sac: { is: 25 kg } }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(depot), depot, 7, null);
+        try {
+            store.save(7L, "sacks", new SchemaCard("sacks", List.of(
+                new SchemaCard.Table("connector.t_demo_order", "Demo Order", List.of(
+                    new SchemaCard.Column("documentno", "text", "Document No"),
+                    new SchemaCard.Column("grandtotal", "numeric", "Grand Total", null, null, null, "sac"))))));
+            Mockito.when(chatPort.chat(Mockito.anyString()))
+                .thenReturn("SELECT SUM(\"grandtotal\") * 25 AS kilos FROM connector.t_demo_order")
+                .thenReturn("8750 kg.");
+
+            AskResult r = agent.ask(7L, "sacks", "How many kilos?", "en");
+
+            assertThat(r.abstained()).as(r.answer()).isTrue();
+            assertThat(r.answer()).isEqualTo(AskSentences.unitConverted("en", "grandtotal", "sac"));
+        } finally {
+            Jdbc.update(adminDs, "AskToSqlAgentIT.units", "DELETE FROM core.units_manifest WHERE owner_tenant_id = 7",
+                ps -> {});
+        }
+    }
+
+    /**
+     * #2547 review: a card table is read in its source owner's units, and an operand in its table's. A shared Entity's
+     * or metric's {@code bags} in {@code sac} is a word, the tenant's own Entity's {@code bags} a sack of 25 kg: the
+     * model's ratio of the two scaled by 25 converts the tenant's sacks — Ask abstains naming its column. Read in the
+     * tenant's units, or by name alone, the two sacs cancelled and the factor passed.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"connector.v_shared_bags2547", "connector.metric_shared_bags2547"})
+    void aSharedSourcesWordNeverCancelsAgainstTheTenantsUnit(String sharedView) {
+        String depot = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n"
+            + "  units: { sac: { is: 25 kg } }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(depot), depot, 7, null);
+        try {
+            Jdbc.update(adminDs, "AskToSqlAgentIT.entity", "INSERT INTO connector.entity_manifest "
+                + "(name, yaml_text, scopes, owner_tenant_id) VALUES ('own_bags2547', 'kind: Entity', '{bags2547}', 7)",
+                ps -> {});
+            if (sharedView.startsWith("connector.v_")) {
+                Jdbc.update(adminDs, "AskToSqlAgentIT.entity", "INSERT INTO connector.entity_manifest "
+                    + "(name, yaml_text, scopes) VALUES ('shared_bags2547', 'kind: Entity', '{bags2547}')", ps -> {});
+            } else {
+                Jdbc.update(adminDs, "AskToSqlAgentIT.metric", "INSERT INTO core.metric_manifest "
+                    + "(name, yaml_text, entity, scope) VALUES ('shared_bags2547', 'kind: Metric', 'own_bags2547', "
+                    + "'bags2547')", ps -> {});
+            }
+            for (String view : List.of(sharedView, "connector.v_own_bags2547"))
+                agent.seedDdl("CREATE OR REPLACE VIEW " + view + " AS SELECT 1::numeric AS bags");
+            store.save(7L, "bags2547", new SchemaCard("bags2547", List.of(
+                new SchemaCard.Table(sharedView, "Shared bags", List.of(
+                    new SchemaCard.Column("bags", "numeric", "Bags", null, null, null, "sac"))),
+                new SchemaCard.Table("connector.v_own_bags2547", "Own bags", List.of(
+                    new SchemaCard.Column("bags", "numeric", "Bags", null, null, null, "sac"))))));
+            Mockito.when(chatPort.chat(Mockito.anyString()))
+                .thenReturn("SELECT SUM(s.\"bags\") * 25 / SUM(o.\"bags\") AS kilos_per_bag "
+                    + "FROM " + sharedView + " s, connector.v_own_bags2547 o")
+                .thenReturn("25 kg per bag.");
+
+            AskResult r = agent.ask(7L, "bags2547", "How many kilos per bag?", "en");
+
+            assertThat(r.abstained()).as(r.answer()).isTrue();
+            assertThat(r.answer()).isEqualTo(AskSentences.unitConverted("en", "bags", "sac"));
+        } finally {
+            for (String view : List.of(sharedView, "connector.v_own_bags2547"))
+                agent.seedDdl("DROP VIEW IF EXISTS " + view);
+            Jdbc.update(adminDs, "AskToSqlAgentIT.cleanup", "DELETE FROM core.metric_manifest WHERE name = "
+                + "'shared_bags2547'", ps -> {});
+            Jdbc.update(adminDs, "AskToSqlAgentIT.cleanup", "DELETE FROM connector.entity_manifest WHERE name LIKE "
+                + "'%_bags2547'", ps -> {});
+            Jdbc.update(adminDs, "AskToSqlAgentIT.units", "DELETE FROM core.units_manifest WHERE owner_tenant_id = 7",
+                ps -> {});
+        }
+    }
 
     /** select() as the Ask path runs it: on Ask's pool, in a transaction, the tenant and the string reading bound. */
     private List<Map<String, Object>> selectAsAsk(String sql) {

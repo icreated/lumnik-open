@@ -29,12 +29,17 @@ func (p ProcessInfo) On() string {
 
 // StateText is the watch's state, with its reason when there is one: a Process on a metric's watch, or a
 // row Process's baseline (baselining, observing; its reason when the baseline failed, #2287, or an Entity's
-// apply disabled it, #2304).
+// apply disabled it, #2304). A disabled Process runs nothing: it reads "disabled", never the phase its watch
+// kept, which the hub still sends (#2465).
 func (p ProcessInfo) StateText() string {
-	if p.Reason != "" {
-		return p.State + ": " + p.Reason
+	state := p.State
+	if !p.Enabled {
+		state = "disabled"
 	}
-	return p.State
+	if p.Reason != "" {
+		return state + ": " + p.Reason
+	}
+	return state
 }
 
 // ProcessApply sends a kind:Process manifest for create-or-update.

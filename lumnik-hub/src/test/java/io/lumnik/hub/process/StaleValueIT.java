@@ -6,6 +6,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -113,7 +114,7 @@ class StaleValueIT {
         exec("DELETE FROM connector.entity_manifest WHERE name = 'svbasin'");   // shared: never left over dropped relations
         exec("DROP VIEW IF EXISTS connector.v_svbasin");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id = 'sv-reading'");
-        exec("DROP TABLE IF EXISTS connector.t_sv_reading");
+        TestTables.dropHeld(adminDs, "connector", "t_sv_reading");
     }
 
     /** The platform serves {@code basin}'s reading anew, at the hub's {@code at}: the row changes, its event is read. */

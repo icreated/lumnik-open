@@ -1,11 +1,15 @@
 package io.lumnik.hub.entity;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricUnits;
 import io.lumnik.hub.metric.MetricValidator;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.UnitWarnings;
+import io.lumnik.hub.unit.UnitWarnings.JoinedMeasure;
 import io.lumnik.hub.view.ColumnKind;
 
 import java.sql.Connection;
@@ -105,7 +109,7 @@ public final class EntityFormulaSql {
             JoinedWindows.mixed(m, formula, metrics).ifPresent(why -> {
                 throw new FormulaRefusedException(why);
             });
-        unitsBroken(c, tenant, m).ifPresent(why -> {
+        unitsBroken(c, tenant, m, sources.vocabulary()).ifPresent(why -> {
             throw new FormulaRefusedException(why);
         });
     }
@@ -116,9 +120,14 @@ public final class EntityFormulaSql {
      * compiling on its transaction (#2300): the newest citation is then the one it is about to commit.
      */
     public static Optional<String> unitsBroken(Connection c, long tenant, EntityManifest m) {
+        return m.formulas().isEmpty() ? Optional.empty() : unitsBroken(c, tenant, m, EntityUnits.vocabulary(c, m));
+    }
+
+    /** {@link #unitsBroken(Connection, long, EntityManifest)} in {@code vocabulary}, the Entity's owner's (#2541). */
+    private static Optional<String> unitsBroken(Connection c, long tenant, EntityManifest m, Vocabulary vocabulary) {
         if (m.formulas().isEmpty()) return Optional.empty();
         OperandUnits cited = operandUnits(c, tenant, m);
-        return unitsBroken(m, cited.units(), cited.unitless());
+        return unitsBroken(m, cited.units(), cited.unitless(), vocabulary);
     }
 
     /**
@@ -135,13 +144,14 @@ public final class EntityFormulaSql {
      * Each formula's units, in declared order ({@link MetricUnits#checkStrict}): a formula another reads carries its
      * declared unit. The first refusal's text; empty when every formula holds.
      */
-    static Optional<String> unitsBroken(EntityManifest m, Map<String, String> units, Set<String> unitless) {
+    static Optional<String> unitsBroken(EntityManifest m, Map<String, String> units, Set<String> unitless,
+                                        Vocabulary vocabulary) {
         Map<String, String> known = new HashMap<>(units);
         m.formulas().forEach((name, f) -> known.put(name, f.unit()));
         for (Map.Entry<String, EntityManifest.Formula> e : m.formulas().entrySet()) {
             try {
                 MetricUnits.checkStrict(e.getValue().expr(), e.getValue().unit(), known, unitless,
-                    "formulas." + e.getKey());
+                    "formulas." + e.getKey(), vocabulary);
             } catch (IllegalArgumentException refused) {
                 return Optional.of(refused.getMessage());
             }
@@ -166,13 +176,9 @@ public final class EntityFormulaSql {
             if (meta != null && row.contains(column) && Text.present(meta.unit()) && meta.unitColumn() == null)
                 units.put(column, meta.unit());
         });
-        for (EntityManifest.MetricJoin j : m.metricJoins())
-            MetricStore.latestCitation(c, tenant, j.metric()).ifPresent(citation -> citation.cited(j.map().keySet())
-                .forEach(measure -> {
-                    String column = j.map().get(measure.column());
-                    if (Text.present(measure.unit())) units.put(column, measure.unit());
-                    else unitless.add(column);
-                }));
+        for (JoinedMeasure j : UnitWarnings.joinedMeasures(m, metric -> MetricStore.latestCitation(c, tenant, metric)))
+            if (j.unit() != null) units.put(j.column(), j.unit());
+            else unitless.add(j.column());
         return new OperandUnits(units, unitless);
     }
 }

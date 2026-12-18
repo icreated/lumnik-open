@@ -457,9 +457,20 @@ $ curl -s -H "Authorization: Bearer $TOKEN" \
 | `hits[].title`, `titleField` | the business title and its field | `null` unless the index [declares one](search-indexes.md#choosing-a-title) |
 | `hits[].links` | `field` and `url` templates | absent unless the index [links to your ERP](search-indexes.md#linking-a-result-to-your-erp) |
 | `fieldLabels` | `{entity: {column: label}}`, the [human names](search-indexes.md#human-names-for-fields) | absent when none is labelled |
+| `fieldUnits` | `{entity: {column: unit}}`, each column's [unit](../units.md) as its Entity declares it; `{column}` when each row says its own there, which a client reads from the hit's own fields | absent when none declares a unit |
 | `facets` | per facet field, values and counts over the whole match | — |
 | `nextCursor` | the next page's cursor | `null` on the last page |
 | `asOf` | the index's freshness | — |
+
+An Entity whose `weight` is in `kg` and whose `amount` is in the currency each row names:
+
+```json
+"fieldUnits": {
+  "Parcel": { "weight": "kg", "amount": "{currency}" }
+}
+```
+
+The PWA shows `12.5 kg`, and `40 EUR` when the hit returns the `currency` column.
 
 | Status | Meaning |
 |---|---|

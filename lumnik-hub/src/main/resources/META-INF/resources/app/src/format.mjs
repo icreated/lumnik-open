@@ -2,6 +2,7 @@
 // (m/index.html, ~L474), with `now` injected so tests can pin it instead of racing Date.now().
 
 import { DOOR_CONFLICTS } from './door-tokens.mjs';
+import { numberFormat } from './locale.mjs';
 
 export function since(iso, now = Date.now()) {
   const s = (now - Date.parse(iso)) / 1000;
@@ -13,6 +14,50 @@ export function since(iso, now = Date.now()) {
 // missing values render as an honest em dash, not a blank — 0/'' are present values and pass through
 export function cell(v) {
   return v === null || v === undefined ? '—' : String(v);
+}
+
+// ── a figure the tenant's display converts (#2524) ─────────────────────────────────────────────────────
+// The hub converts (#2523): a `{values, units}` block beside a row — a search hit's `display`, an Entity row's or a
+// view row's `_display` — holds each figure it moves and the unit shown. The app shows that figure, in the locale, and
+// the value as stored, with its unit, in the title (settled with Sergey on 2026-12-16).
+
+/** A figure the hub converted, in the tenant's locale: the hub rounded it, nothing is cut here. */
+export function figure(n) {
+  return numberFormat({ maximumFractionDigits: 20 }).format(n);
+}
+
+/** What `display` moves of `name`: `{value, unit}`, the figure converted and the unit shown; null when it moves none. */
+export function moved(display, name) {
+  if (!display || !display.values || !display.units) return null;
+  const value = display.values[name];
+  const unit = display.units[name];
+  return typeof value === 'number' && Number.isFinite(value) && typeof unit === 'string' && unit !== ''
+    ? { value, unit } : null;
+}
+
+/** The unit a value is stored in: as written, or `{column}` read from the row's own column; null when none (#2509). */
+export function rowUnit(written, row) {
+  if (typeof written !== 'string' || written.trim() === '') return null;
+  const perRow = /^\{([^{}\s]+)\}$/.exec(written);
+  if (!perRow) return written;
+  const read = row && row[perRow[1]];
+  return typeof read === 'string' && read.trim() !== '' ? read.trim() : null;
+}
+
+/** A value as stored, with its unit; a missing value is an em dash, and no unit. */
+export function withUnit(value, unit) {
+  return cell(value) + (unit && value !== null && value !== undefined ? ` ${unit}` : '');
+}
+
+/** What a converted figure's title says: the value as stored, written as `stored` says it. */
+export function storedTitle(stored) {
+  return `stocké : ${stored}`;
+}
+
+/** A value as the app shows it, `{text, title}`: converted when `shown` moves it, the stored one in its title; else as stored. */
+export function shownCell(value, unit, shown) {
+  if (shown) return { text: `${figure(shown.value)} ${shown.unit}`, title: storedTitle(withUnit(value, unit)) };
+  return { text: withUnit(value, unit), title: null };
 }
 
 // A ledger value of null is an absent value (a lookup row with nothing to say), distinct from the

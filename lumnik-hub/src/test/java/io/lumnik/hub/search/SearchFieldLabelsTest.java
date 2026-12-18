@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,6 +39,23 @@ class SearchFieldLabelsTest {
 
     @Test void an_entity_with_no_label_at_all_is_absent_not_empty() {
         assertThat(SearchResource.fieldLabels(List.of("Plain"), BY_NAME::get)).isEmpty();
+    }
+
+    /** #2509: a column's unit as declared — a unit read per row names its column — beside the labels, keyed alike. */
+    @Test void only_columns_that_declare_a_unit_are_listed() {
+        Map<String, EntityManifest> weighed = Map.of("Parcel", entity("Parcel", new LinkedHashMap<>(Map.of(
+            "weight", new ColumnMeta("Poids", null, null, null, null, null, "kg", null, null),
+            "amount", new ColumnMeta(null, null, null, null, null, null, "{currency}", null, null),
+            "code", label("Code")))));
+        Function<String, EntityManifest> find = n -> n.equals("Plain") ? BY_NAME.get(n) : weighed.get(n);
+        assertThat(SearchResource.fieldUnits(List.of("Parcel", "Plain"), find,
+                Map.of("Parcel", Set.of("code", "weight", "amount", "currency"), "Plain", Set.of("code"))))
+            .containsOnlyKeys("Parcel")
+            .extracting(m -> m.get("Parcel"), InstanceOfAssertFactories.MAP)
+            .containsOnly(Map.entry("weight", "kg"), Map.entry("amount", "{currency}"));
+        // a column the index does not return is never named, nor a unit read from one it does not return
+        assertThat(SearchResource.fieldUnits(List.of("Parcel"), find, Map.of("Parcel", Set.of("code", "amount"))))
+            .isEmpty();
     }
 
     @Test void an_unknown_entity_is_skipped_and_each_entity_is_listed_once() {

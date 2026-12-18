@@ -92,9 +92,16 @@ public record ExportManifest(
      * One exported column as the file shows it (#1090): {@code name} is the canonical column,
      * {@code header} its {@code as} or else its name, and
      * {@code format} the declared steps, empty when none. The steps are carried raw; the
-     * {@code ColumnFormatterRegistry} compiles them — the parser has no beans.
+     * {@code ColumnFormatterRegistry} compiles them — the parser has no beans. {@code unit} is its receiver's unit
+     * (#2508), as written, null when it declares none: the column is then delivered in the unit it holds.
      */
-    public record Column(String name, String header, List<FormatStep> format) {}
+    public record Column(String name, String header, List<FormatStep> format, String unit) {
+
+        /** A column delivered in the unit it holds. */
+        public Column(String name, String header, List<FormatStep> format) {
+            this(name, header, format, null);
+        }
+    }
 
     /** One {@code - <kind>: {params}} entry of a column's {@code format} list. */
     public record FormatStep(String kind, JsonNode params) {}

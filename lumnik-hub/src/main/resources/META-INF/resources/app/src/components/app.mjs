@@ -6,6 +6,7 @@ import {
 import { createAuth, nextRenewalDelay, unavailableScreen, IDP_DOWN } from '../auth.mjs';
 import { createApi } from '../api.mjs';
 import { createViews } from '../views.mjs';
+import { setLocale } from '../locale.mjs';
 import { planTabs, applyProbes, landingTab, runBoots, has } from '../tabs.mjs';
 import { Login } from './login.mjs';
 import { TabBar } from './tabbar.mjs';
@@ -131,6 +132,7 @@ export function App() {
           ]);
           cacheRegistry(entries);
           setMapBackground(me && me.map ? me.map : null);
+          setLocale(me && me.display ? me.display.locale : null);   // #2524: every figure in the tenant's locale
           setExplains(!!me && me.decisionExplanation === true);
           resolved = resolveFromRegistry(entries, location.search);
           if (resolved.screen === 'refused') {

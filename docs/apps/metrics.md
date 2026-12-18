@@ -23,7 +23,9 @@ The metric declares that number once:
 - `where: status~cours` keeps every status that contains `cours`, in any case. One filter catches
   `En cours`, `encours`, and an `EN COURS` typed tomorrow.
 - `count: rows` counts the orders that pass `where`.
-- `sum: amount` adds their amounts. A sum always carries a `unit`. A count has none.
+- `sum: amount` adds their amounts. A sum always carries a `unit`. A count has none. When the
+  column holds another unit of the same kind (`kg` for a sum in `t`), the hub converts the figure
+  ([A measure in another unit](../units.md#a-measure-in-another-unit)).
 
 Ask the same question again. Look at the `metric:` line under the answer:
 

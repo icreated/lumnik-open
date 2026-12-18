@@ -702,6 +702,14 @@ class EntityManifestParserTest {
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reserved");
   }
 
+  /** #2523: the Entity's read writes each row's display under _display — a column of that name would be overwritten. */
+  @Test
+  void rejects_the_name_the_display_is_read_under() {
+    String bad = FUSED_YAML.replace("email: email", "email: _display");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(bad))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reserved");
+  }
+
   @Test
   void rejects_reserved_canonical_names_the_resolved_projection_now_emits() {
     // #618: the resolved projection exposes _entity_id/_resolution alongside every canonical

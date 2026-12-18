@@ -34,7 +34,7 @@ func TestViewDetail_parsesRecordAndConflicts(t *testing.T) {
 
 	assert.Equal(t, "Clients", res.Title)
 	assert.Equal(t, "C-200", res.Key)
-	assert.Equal(t, []DetailField{{"customer_code", "Code client", "C-200"}, {"name", "Nom", "Marie"}}, res.Fields)
+	assert.Equal(t, []DetailField{{Name: "customer_code", Label: "Code client", Value: "C-200"}, {Name: "name", Label: "Nom", Value: "Marie"}}, res.Fields)
 	assert.True(t, res.ConflictLedger)
 	assert.Equal(t, "Nom", res.Conflicts[0].Label)
 	assert.Equal(t, []DetailSource{{"cust_siebel", StrPtr("Marie")}, {"t_cust_csv", StrPtr("MARIE A.")}}, res.Conflicts[0].Sources)

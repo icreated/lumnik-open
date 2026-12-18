@@ -11,6 +11,8 @@ import io.lumnik.hub.process.watch.WatchTransition.Action;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -30,6 +32,7 @@ import static io.lumnik.hub.process.MetricWatchFixture.METRIC;
 import static io.lumnik.hub.process.MetricWatchFixture.PROCESS;
 import static io.lumnik.hub.process.MetricWatchFixture.STOCK;
 import static io.lumnik.hub.process.MetricWatchFixture.metric;
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -270,6 +273,113 @@ class MetricWatchEvaluatorIT {
         assertThat(f.evaluate(1, PROCESS)).as("the fingerprint is equal: compared, not a new baseline").isEqualTo(Action.COMPARE);
         assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.OBSERVING);
         assertThat(f.decisions(1, PROCESS)).as("A stayed inside").hasSize(decided);
+    }
+
+    /**
+     * #2512: the threshold was written in the unit its measure held when the Process was applied. The metric applied
+     * again in another unit — its door never refused for a Process — suspends it with why, until the Process is
+     * applied again; another name of the same unit moves nothing.
+     */
+    @Test
+    void a_measure_in_another_unit_suspends_until_the_process_is_applied_again() {
+        f.publish(1, "A=18");
+        applyByTheDoor();   // the door records the units its thresholds were written against
+        f.publish(1, "A=7");
+        f.evaluate(1, PROCESS);
+        int decided = f.decisions(1, PROCESS).size();
+
+        f.applyMetric(metric("stock: { sum: stock, unit: pcs }"));   // u and pcs: one unit
+        f.build(1);
+        f.evaluate(1, PROCESS);
+        assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.OBSERVING);
+
+        f.applyMetric(metric("stock: { sum: stock, unit: kg }"));
+        f.build(1);
+        f.evaluate(1, PROCESS);
+        assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.SUSPENDED);
+        assertThat(f.watch(1, PROCESS).reason()).isEqualTo("spec.on.metric: watch2212 changed the unit of a column the "
+            + "Process compares: stock: written against u, now kg — apply the Process again with its thresholds in the "
+            + "new unit");
+        assertThat(f.decisions(1, PROCESS)).hasSize(decided);
+
+        applyByTheDoor();   // the same thresholds, judged right in kg: watched again at once, from a new baseline
+        assertThat(f.watch(1, PROCESS).state()).as("no publish needed").isEqualTo(Watch.State.OBSERVING);
+        f.publish(1, "A=7");
+        f.evaluate(1, PROCESS);
+        assertThat(f.decisions(1, PROCESS)).as("a baseline, never a comparison across the unit").hasSize(decided);
+    }
+
+    /**
+     * A measure with no unit — a count — records none; a unit given to it later moves no number and is filled in, so a
+     * move of it afterwards is judged, as an Entity's apply fills a column's (#2484).
+     */
+    @Test
+    void a_unit_given_to_a_measure_is_filled_in_and_its_move_is_judged() {
+        f.applyMetric(metric("stock: { count: rows }"));
+        f.publish(1, "A=18");
+        applyByTheDoor();
+
+        f.applyMetric(metric("stock: { max: stock, unit: kg }"));
+        f.build(1);
+        f.evaluate(1, PROCESS);
+        assertThat(f.watch(1, PROCESS).state()).as("a unit given").isEqualTo(Watch.State.OBSERVING);
+
+        f.applyMetric(metric("stock: { max: stock, unit: g }"));
+        f.build(1);
+        f.evaluate(1, PROCESS);
+        assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.SUSPENDED);
+        assertThat(f.watch(1, PROCESS).reason()).contains("stock: written against kg, now g");
+    }
+
+    /**
+     * #2514 review: an apply locks the Process's row, then its watch; an evaluation locks the watch, then reads the
+     * Process. The unit it fills in never waits on the Process's row, so the two never wait on each other: held by an
+     * apply, the row is left as it is — the apply records the units itself — and a later evaluation fills it in.
+     */
+    @Test
+    void filling_a_unit_in_never_waits_on_an_apply_holding_the_process() throws Exception {
+        f.applyMetric(metric("stock: { count: rows }"));
+        f.publish(1, "A=18");
+        applyByTheDoor();
+        f.applyMetric(metric("stock: { max: stock, unit: kg }"));
+        f.build(1);
+        UUID id = f.id(1, PROCESS);
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            Jdbc.queryOne(holder, "MetricWatchEvaluatorIT.applyHolds", "SELECT 1 FROM core.process_manifest "
+                + "WHERE tenant_id = 1 AND name = ? FOR UPDATE", ps -> ps.setString(1, PROCESS), rs -> rs.getInt(1));
+            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id));
+            assertThat(evaluation.get(15, TimeUnit.SECONDS)).as("never waits on the row an apply holds").isNotNull();
+            ProcessWatchStore.lock(holder, 1, id);   // the apply's next lock: free, no cycle
+            holder.rollback();
+        }
+        assertThat(recordedUnit()).as("left to the apply, or to a later evaluation").isNull();
+        f.evaluate(1, PROCESS);
+        assertThat(recordedUnit()).isEqualTo("kg");
+    }
+
+    private String recordedUnit() {
+        return Jdbc.queryOne(adminDs, "MetricWatchEvaluatorIT.recordedUnit", "SELECT read_units ->> 'stock' FROM "
+            + "core.process_manifest WHERE tenant_id = 1 AND name = ?", ps -> ps.setString(1, PROCESS),
+            rs -> rs.getString(1)).orElse(null);
+    }
+
+    /** A Process applied before this version recorded nothing of its metric's units ({@code {}}): not judged. */
+    @Test
+    void a_process_that_recorded_no_unit_is_not_judged() {
+        f.publish(1, "A=18");
+        applyByTheDoor();
+        f.sql("UPDATE core.process_manifest SET read_units = '{}'::jsonb WHERE name = '" + PROCESS + "'");
+
+        f.applyMetric(metric("stock: { sum: stock, unit: kg }"));
+        f.build(1);
+        f.evaluate(1, PROCESS);
+        assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.OBSERVING);
+    }
+
+    private void applyByTheDoor() {
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1)).contentType("application/yaml")
+            .body(MetricWatchFixture.process(PROCESS, "stock < 15")).post("/api/processes/apply").then().statusCode(200);
     }
 
     @Test

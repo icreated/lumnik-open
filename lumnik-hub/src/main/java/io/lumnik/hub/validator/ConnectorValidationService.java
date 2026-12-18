@@ -1,19 +1,30 @@
 package io.lumnik.hub.validator;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.validator.ValidationError.Severity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.*;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 public class ConnectorValidationService {
 
     @Inject Instance<ConnectorValidator> validators;
 
+    /** {@link #validate(JsonNode, Supplier)} with the catalogue's units alone: a manifest judged for no tenant. */
     public ValidationResult validate(JsonNode manifest) {
+        return validate(manifest, () -> Vocabulary.CATALOGUE);
+    }
+
+    /**
+     * {@code manifest}'s errors and warnings; {@code units}, the tenant's it is applied from, read only when a hook's
+     * parameter names a unit (#2547 review): what its runs read its cells in.
+     */
+    public ValidationResult validate(JsonNode manifest, Supplier<Vocabulary> units) {
         List<ValidationError> envelopeErrs = EnvelopeValidator.validate(manifest);
         envelopeErrs.addAll(ScopesValidator.errors(manifest));
         if (!envelopeErrs.isEmpty()) {
@@ -39,7 +50,7 @@ public class ConnectorValidationService {
         // empty means absent; a null inside a user-supplied MAP is a value, and "rename id to
         // nothing" is a typo those rules exist to refuse. No reading of the document tells the two
         // apart, so the rules that want "absent" ask for it by name (JsonNodes.absent / nonBlank).
-        all.addAll(v.validateCrossField(spec));
+        all.addAll(v.validateCrossField(spec, units));
         all.addAll(expectsOnFilesOnly(v, spec));
         all.addAll(ScopesValidator.warnings(manifest));
 

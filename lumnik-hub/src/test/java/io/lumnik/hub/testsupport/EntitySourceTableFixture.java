@@ -1,9 +1,13 @@
 package io.lumnik.hub.testsupport;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.sql.TableLock;
+import io.lumnik.hub.sql.TableLock.Ref;
 
 import java.sql.Connection;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
 
 /**
  * The physical source table a {@code kind: Entity} fixture manifest needs before
@@ -18,7 +22,9 @@ import java.sql.Statement;
  * {@code 55P03} in seconds, not stall the suite: a DDL setup once waited for the full 1800 s
  * snapshot timeout (#755); a leaked snapshot-read transaction is the leading hypothesis, not an
  * established cause. {@code SET LOCAL} ends with the transaction, so nothing leaks into the pooled admin
- * connection. Harness containment only — it bounds what a stall costs, not why it happens (#761).
+ * connection. Harness containment only — it bounds what a stall costs, not why it happens (#761). Its first
+ * statement holds the table's build key, as {@link TestTables} does: a build an earlier apply left running is waited
+ * for, never dropped under (#2531).
  */
 public final class EntitySourceTableFixture {
 
@@ -40,6 +46,7 @@ public final class EntitySourceTableFixture {
                                String... columns) throws Exception {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
+            TableLock.pollBuildsOver(c, polled -> List.of(new Ref("connector", tableName)), Duration.ofSeconds(60));
             st.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");
             st.execute("DROP VIEW IF EXISTS connector.\"" + viewName + "\"");
             st.execute("DROP TABLE IF EXISTS connector." + tableName);

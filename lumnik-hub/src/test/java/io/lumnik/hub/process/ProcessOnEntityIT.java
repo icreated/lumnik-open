@@ -10,6 +10,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -78,8 +79,7 @@ class ProcessOnEntityIT {
         exec("DELETE FROM core.event_outbox WHERE source = 'it-poe' OR event_type = '" + TYPE + "'");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id IN ('poe-erp', 'poe-crm')");
         exec("DROP VIEW IF EXISTS connector.\"v_poecustomer\"");
-        exec("DROP TABLE IF EXISTS connector.t_poe_erp");
-        exec("DROP TABLE IF EXISTS connector.t_poe_crm");
+        TestTables.dropHeld(adminDs, "connector", "t_poe_erp", "t_poe_crm");
         exec("CREATE TABLE connector.t_poe_erp (tenant_id bigint NOT NULL, _row_hash text, code text, credit_limit text)");
         exec("CREATE TABLE connector.t_poe_crm (tenant_id bigint NOT NULL, _row_hash text, customer text, segment text)");
         // No FORCE: the owner (admin, BYPASSRLS in production) reads every tenant's rows, as the consumer's own reads do;

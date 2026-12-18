@@ -2,6 +2,9 @@ package io.lumnik.hub.metric;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.unit.Conversion;
+import io.lumnik.common.unit.UnitCatalogue;
+import io.lumnik.common.unit.UnitRef;
 import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
 import io.lumnik.hub.metric.AcrossMeasure.Axis;
 import io.lumnik.hub.metric.AcrossMeasure.Cut;
@@ -11,6 +14,7 @@ import io.lumnik.hub.metric.MetricManifest.Across;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.MetricValidator.Validated;
 import io.lumnik.hub.sql.JoinKeys;
+import io.lumnik.hub.unit.UnitSql;
 import io.lumnik.hub.view.FilterSql;
 import io.lumnik.hub.view.ViewFilter;
 
@@ -1721,5 +1725,87 @@ class MetricCompilerTest {
             }
         }
         throw new AssertionError("never refused");
+    }
+
+    // ── a measure in the unit it declares (#2507) ────────────────────────────────────────────────────
+
+    /** AcmeOrder with amount in kg and score in °C. */
+    private static EntityColumns weighed() {
+        return new EntityColumns("AcmeOrder", Set.of("desk"), TYPES, Map.of("status", List.of("A", "B")), Set.of(),
+            "Europe/Paris", null, Map.of("amount", UnitRef.of("kg"), "score", UnitRef.of("°C")), null, null);
+    }
+
+    private static Conversion conversion(String from, String to) {
+        return UnitCatalogue.conversion(((UnitRef.Known) UnitRef.of(from)).unit(), ((UnitRef.Known) UnitRef.of(to)).unit());
+    }
+
+    /**
+     * The aggregate's result is converted, never its column: the expression computes in the column's unit, its numbers
+     * too. A measure of one unit, a count, a formula over measures already converted are rendered as they were.
+     */
+    @Test
+    void aMeasureIsComputedInTheUnitItDeclares() {
+        String filter = " FILTER (WHERE \"status\" = 'A'::varchar)";
+        Validated v = validated(weighed(), List.of(), List.of("segment"), null, measures(
+            "tonnes", agg("sum", "amount", "t"),
+            "kilos", agg("sum", "amount", "kg"),
+            "warmth", agg("avg", "score", "°F"),
+            "a_tonnes", new Measure.Filtered((Measure.Plain) agg("sum", "abs(amount)", "t"),
+                List.of(ViewFilter.parse("status=A"))),
+            "n", new Measure.CountRows(),
+            "back", formula("tonnes * 1000", "kg")));
+        String tonnes = UnitSql.fixed("sum(\"amount\")", conversion("kg", "t"));
+        assertThat(MetricCompiler.sql(v))
+            .contains(tonnes + " AS \"tonnes\"")
+            .contains("sum(\"amount\") AS \"kilos\"")
+            .contains(UnitSql.fixed("avg(\"score\")", conversion("°C", "°F")) + " AS \"warmth\"")
+            .contains(UnitSql.fixed("CASE WHEN count(*)" + filter + " = 0 THEN 0 ELSE sum(abs(\"amount\"))" + filter
+                + " END", conversion("kg", "t")) + " AS \"a_tonnes\"")
+            .contains("count(*) AS \"n\"")
+            .contains(tonnes + " * 1000 AS \"back\"");
+        assertThat(UnitSql.fixed("avg(\"score\")", conversion("°C", "°F"))).as("the offset, exact")
+            .isEqualTo("trim_scale(((avg(\"score\"))::numeric * 9 + 160) / 5)");
+    }
+
+    /**
+     * What the Ask cites and a watch compares (#2211) says the conversion, with both units: a figure a unit moved — kg
+     * to t, then t to lb — is never compared with the one before it.
+     */
+    @Test
+    void aConvertedMeasureSaysSoInItsDefinition() {
+        Validated v = validated(weighed(), List.of(), List.of("segment"), null, measures("tonnes",
+            agg("sum", "amount", "t"), "kilos", agg("sum", "amount", "kg"), "pounds", agg("sum", "amount", "lb")));
+        assertThat(MetricCompiler.measureDefinition(v, "tonnes")).isEqualTo("sum(amount) converted from kg to t, by segment");
+        assertThat(MetricCompiler.measureDefinition(v, "pounds")).isEqualTo("sum(amount) converted from kg to lb, by segment");
+        assertThat(MetricCompiler.measureDefinition(v, "kilos")).isEqualTo("sum(amount), by segment");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> cited = (List<Map<String, Object>>) MetricCompiler.citation(v).get("measures");
+        assertThat(cited).extracting(c -> c.get("expression")).containsExactly("sum(amount) converted from kg to t",
+            "sum(amount)", "sum(amount) converted from kg to lb");
+    }
+
+    /** A periods window reads the measure in the unit it declares, as the measure does. */
+    @Test
+    void aPeriodsWindowReadsTheMeasureInTheUnitItDeclares() {
+        LinkedHashMap<String, Periods.Entry> entries = new LinkedHashMap<>();
+        entries.put("trimestre", new Periods.Entry("trimestre", "due", "quarter", Periods.Compare.TO_DATE, 1,
+            List.of("tonnes"), new LinkedHashMap<>()));
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            List.of(), List.of("segment"), null, measures("tonnes", agg("sum", "amount", "t")), true, Across.NONE,
+            OverTime.NONE, new Periods(entries)), weighed());
+        String current = " FILTER (WHERE _day >= pb0._cs AND _day < pb0._ce)";
+        assertThat(MetricCompiler.sql(v)).contains(UnitSql.fixed("CASE WHEN count(*)" + current
+            + " = 0 THEN 0 ELSE sum(\"amount\")" + current + " END", conversion("kg", "t")) + " AS _c0");
+    }
+
+    /** An over_time series reads the measure as the grouped select renders it: converted. */
+    @Test
+    void anOverTimeSeriesReadsTheMeasureInTheUnitItDeclares() {
+        LinkedHashMap<String, OverTime.Entry> series = new LinkedHashMap<>();
+        series.put("demande", new OverTime.Entry("demande", "tonnes", new Grain("week", "due"), 12));
+        Validated v = MetricValidator.validate(new MetricManifest("open_orders", "desk", "T", null, "AcmeOrder",
+            List.of(), List.of("segment"), null, measures("tonnes", agg("sum", "amount", "t")), true, Across.NONE,
+            new OverTime(series)), weighed());
+        assertThat(MetricCompiler.sql(v)).contains(UnitSql.fixed("sum(\"amount\")", conversion("kg", "t")) + " AS _v");
     }
 }

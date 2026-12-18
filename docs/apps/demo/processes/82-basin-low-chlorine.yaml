@@ -16,4 +16,4 @@ spec:
   emit:
     type: decision.basin-low-chlorine
     key: basin
-    message: "Bassin {basin} : chlore libre {free_chlorine} {free_chlorine_unit}, sous le minimum {chlorine_min}"
+    message: "Bassin {basin} : chlore libre {free_chlorine} mg/L, sous le minimum {chlorine_min}"

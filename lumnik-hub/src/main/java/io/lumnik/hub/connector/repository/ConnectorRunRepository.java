@@ -1,15 +1,19 @@
 package io.lumnik.hub.connector.repository;
 
 import io.lumnik.hub.connector.domain.ConnectorRun;
+import io.lumnik.hub.connector.domain.ConnectorRunStatus;
 import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
+import io.quarkus.panache.common.Parameters;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class ConnectorRunRepository implements PanacheRepositoryBase<ConnectorRun, UUID> {
@@ -83,5 +87,38 @@ public class ConnectorRunRepository implements PanacheRepositoryBase<ConnectorRu
    */
   public ConnectorRun findByIdForTenant(UUID id, Long tenantId) {
     return find("id = ?1 and tenantId = ?2", id, tenantId).firstResult();
+  }
+  /**
+   * #2470: writes that person {@code by} accepted, at {@code now}, that the values these runs emptied are missing — the
+   * runs that still owe them: ended, lost, not accepted yet, and no run of their stream read it whole since. A run still
+   * going is never accepted: its next chunk would write its row back whole, and could empty more cells than were
+   * accepted. {@code run} names one; without it, {@code connector}'s runs, of {@code endpoint} when named. cell_errors
+   * stays as counted: the acceptance is written beside it. How many it accepted; none again on a second call.
+   */
+  private static final List<String> ENDED = Stream.of(ConnectorRunStatus.values())
+      .filter(ConnectorRunStatus::isTerminal).map(ConnectorRunStatus::sqlValue).toList();
+
+  public int acceptLoss(long tenant, UUID run, UUID connector, UUID endpoint, long by, Instant now) {
+    Parameters p = Parameters.with("now", now).and("by", by).and("tenant", tenant)
+        .and("lost", ConnectorRun.CELLS_LOST).and("whole", ConnectorRun.CELLS_WHOLE).and("ended", ENDED);
+    StringBuilder q = new StringBuilder("update ConnectorRun r set r.lossAcceptedAt = :now, r.lossAcceptedBy = :by "
+        + "where r.tenantId = :tenant and r.status in :ended and r.contentCells = :lost and r.lossAcceptedAt is null "
+        + "and ");
+    if (run != null) {
+      q.append("r.id = :run");
+      p.and("run", run);
+    } else {
+      q.append("r.connectorId = :connector");
+      p.and("connector", connector);
+      if (endpoint != null) {
+        q.append(" and r.endpointId = :endpoint");
+        p.and("endpoint", endpoint);
+      }
+    }
+    // read again whole since: its stream no longer owes what it emptied (an endpoint and none never confused)
+    q.append(" and not exists (select w.id from ConnectorRun w where w.tenantId = r.tenantId "
+        + "and w.connectorId = r.connectorId and (w.endpointId = r.endpointId or (w.endpointId is null "
+        + "and r.endpointId is null)) and w.contentCells = :whole and w.startedAt > r.startedAt)");
+    return update(q.toString(), p);
   }
 }

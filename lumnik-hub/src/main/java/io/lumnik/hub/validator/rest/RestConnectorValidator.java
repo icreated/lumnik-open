@@ -2,6 +2,7 @@ package io.lumnik.hub.validator.rest;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.connector.rest.reliability.RateLimiterRegistry;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
@@ -28,6 +29,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.lumnik.hub.validator.ConfigDefValidators.*;
@@ -106,10 +108,10 @@ public class RestConnectorValidator implements ConnectorValidator {
     }
 
     @Override
-    public List<ValidationError> validateCrossField(JsonNode spec) {
+    public List<ValidationError> validateCrossField(JsonNode spec, Supplier<Vocabulary> units) {
         List<ValidationError> errs = new ArrayList<>();
         mappingOnTheEndpoint(spec.path("mapping"), "spec.mapping", errs);
-        validateEndpoints(spec.path("endpoints"), spec.path("defaults"), errs);
+        validateEndpoints(spec.path("endpoints"), spec.path("defaults"), units, errs);
         anyShapeRefusals(spec.path("defaults"), "spec.defaults", errs);
         mappingOnTheEndpoint(spec.path("defaults").path("mapping"), "spec.defaults.mapping", errs);
         errs.addAll(defaultsCannotOverride(spec.path("defaults")));
@@ -135,7 +137,8 @@ public class RestConnectorValidator implements ConnectorValidator {
      * Each endpoint as the run executes it: laid over the defaults it inherits (#1481). An error on an inherited key is
      * named where the integrator wrote it, {@code spec.defaults.<key>} — once, since the service drops repeats.
      */
-    private void validateEndpoints(JsonNode endpoints, JsonNode defaults, List<ValidationError> errs) {
+    private void validateEndpoints(JsonNode endpoints, JsonNode defaults, Supplier<Vocabulary> units,
+                                   List<ValidationError> errs) {
         if (!endpoints.isArray()) return;
         if (endpoints.isEmpty()) {
             errs.add(new ValidationError("spec.endpoints", Severity.ERROR,
@@ -149,7 +152,7 @@ public class RestConnectorValidator implements ConnectorValidator {
             JsonNode endpoint = endpoints.get(i);
             List<String> inherited = inheritedKeys(endpoint, defaults);
             List<ValidationError> own = new ArrayList<>();
-            validateEndpoint(withInherited(endpoint, defaults, inherited), basePath, seen, own);
+            validateEndpoint(withInherited(endpoint, defaults, inherited), basePath, seen, units, own);
             own.forEach(e -> errs.add(atWrittenPath(e, basePath, inherited)));
         }
     }
@@ -211,11 +214,12 @@ public class RestConnectorValidator implements ConnectorValidator {
      * hooks that cannot run on items mapped one by one, each row landing beside its own: split-row and aggregator make
      * rows of several or several of one, sort-by orders a batch.
      */
-    private void validateMapping(JsonNode endpoint, String basePath, List<ValidationError> errs) {
+    private void validateMapping(JsonNode endpoint, String basePath, Supplier<Vocabulary> units,
+                                 List<ValidationError> errs) {
         JsonNode mapping = endpoint.path("mapping");
         if (!mapping.isObject()) return;
         String at = basePath + ".mapping";
-        errs.addAll(mappings.validate(mapping, at));
+        errs.addAll(mappings.validate(mapping, at, units));
         errs.addAll(MappingBlockValidator.hookRefused(mapping, at, "cell", "fill-down", "fill-down carries a value from "
             + "one row to the next, and a REST endpoint maps each item on its own — each item holds its own values",
             "Promote the value from the item itself; drop the fill-down hook"));
@@ -293,7 +297,8 @@ public class RestConnectorValidator implements ConnectorValidator {
      * below is otherwise independent, so this method names them in order rather than holding them.
      * (S3776: the complexity was a LIST of checks, never a knot.)
      */
-    private void validateEndpoint(JsonNode ep, String basePath, Set<String> seen, List<ValidationError> errs) {
+    private void validateEndpoint(JsonNode ep, String basePath, Set<String> seen, Supplier<Vocabulary> units,
+                                  List<ValidationError> errs) {
         JsonNode endpoint = expandPresetIfAny(ep, basePath, errs);
         boolean isSoap = isSoap(endpoint);
         boolean isGraphql = isGraphql(endpoint);
@@ -306,7 +311,7 @@ public class RestConnectorValidator implements ConnectorValidator {
         errs.addAll(soapPairsWithSoapPagination(endpoint, basePath, isSoap));
         errs.addAll(soapPlaceholdersAreKnown(endpoint, basePath, isSoap));
         anyShapeRefusals(endpoint, basePath, errs);
-        validateMapping(endpoint, basePath, errs);
+        validateMapping(endpoint, basePath, units, errs);
         errs.addAll(connectorLevelKeysStayAtSpec(endpoint, basePath));
         validatePagination(endpoint.path(PAGINATION), basePath + ".pagination", errs);
         errs.addAll(pathLeavesThePaginationsParametersAlone(endpoint, basePath));

@@ -135,7 +135,8 @@ func TestProcessesSource_keepsEveryGesture(t *testing.T) {
 	if got := row(0); got != "NAME|ON|EMIT|STATE|ENABLED" {
 		t.Errorf("header = %q", got)
 	}
-	if got := row(2); got != "late-order|connector.t_cmd|decision.late||no" {
+	// #2465: a disabled Process says so under STATE
+	if got := row(2); got != "late-order|connector.t_cmd|decision.late|disabled|no" {
 		t.Errorf("row 2 = %q", got)
 	}
 	// #2212: a Process on a metric says what it watches and its watch's state

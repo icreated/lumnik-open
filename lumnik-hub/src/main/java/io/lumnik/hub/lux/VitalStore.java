@@ -7,8 +7,13 @@ import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.metric.Measure;
+import io.lumnik.hub.metric.MetricManifest;
 import io.quarkus.agroal.DataSource;
+import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
@@ -17,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -31,7 +37,7 @@ import java.util.function.Function;
 @ApplicationScoped
 public class VitalStore {
 
-    private static final String COLUMNS = "name, metric, yaml_text, owner_tenant_id, revision, applied_at";
+    private static final String COLUMNS = "name, metric, yaml_text, owner_tenant_id, revision, applied_at, measure_unit";
 
     /** The scope of the metric the stored vital reads, by its own column, held by the caller ({@link #held}). */
     private static final String HELD = held("core.vital_manifest.metric");
@@ -44,10 +50,11 @@ public class VitalStore {
     /**
      * A stored vital: {@code manifest} null when this hub no longer reads its stored text — a hub that read it
      * differently applied it — then only its name, its metric, its owner, its revision and when it was applied are
-     * known, and it fits no metric until it is applied again.
+     * known, and it fits no metric until it is applied again. {@code measureUnit} is the unit its measure held when it was
+     * applied (#2483): {@code ""} none, {@code null} not recorded (applied before V150, until {@link #recordMeasureUnits}).
      */
     public record StoredVital(String name, String metric, VitalManifest manifest, String yaml, Long owner,
-                              long revision, Instant appliedAt) {
+                              long revision, Instant appliedAt, String measureUnit) {
 
         /** Whether this hub reads its manifest. */
         public boolean valid() {
@@ -80,18 +87,22 @@ public class VitalStore {
      * ({@code null} = unbound), as the metric's own upsert does, the scope of the metric the vital now reads — a fresh
      * name and a re-applied one alike — and, for a name already stored, the scope of the metric it read until now: a
      * re-scope of either between the door's reads and this write cannot slip through. Another owner's name is
-     * {@code NameTaken}, a scope the caller does not hold {@code NameHeldOutOfScope}; neither writes.
+     * {@code NameTaken}, a scope the caller does not hold {@code NameHeldOutOfScope}; neither writes. It records
+     * {@code measureUnit}, the unit its measure holds now ({@link #recordedUnit}, #2483); {@code null}, not recorded, turns
+     * the moved-measure check off until the next start.
      */
-    public Upserted upsert(VitalManifest v, String yaml, long tenant, Long appliedBy, Set<String> callerScopes) {
+    public Upserted upsert(VitalManifest v, String yaml, long tenant, Long appliedBy, Set<String> callerScopes,
+                           String measureUnit) {
         Long owner = ManifestOwner.of(tenant);
         Optional<Long> revision = Jdbc.queryOne(adminDs, "VitalStore.upsert",
-            "INSERT INTO core.vital_manifest (name, yaml_text, metric, owner_tenant_id, applied_by) "
-            + "SELECT v.name, v.yaml_text, v.metric, v.owner_tenant_id, v.applied_by "
-            + "FROM (VALUES (?, ?, ?, ?::bigint, ?::bigint)) v (name, yaml_text, metric, owner_tenant_id, applied_by) "
+            "INSERT INTO core.vital_manifest (name, yaml_text, metric, owner_tenant_id, applied_by, measure_unit) "
+            + "SELECT v.name, v.yaml_text, v.metric, v.owner_tenant_id, v.applied_by, v.measure_unit "
+            + "FROM (VALUES (?, ?, ?, ?::bigint, ?::bigint, ?)) "
+            + "v (name, yaml_text, metric, owner_tenant_id, applied_by, measure_unit) "
             + "WHERE " + held("v.metric") + " "
             + "ON CONFLICT (name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, metric = EXCLUDED.metric, "
             + "revision = nextval('core.vital_manifest_revision_seq'), applied_at = now(), "
-            + "applied_by = EXCLUDED.applied_by "
+            + "applied_by = EXCLUDED.applied_by, measure_unit = EXCLUDED.measure_unit "
             + "WHERE core.vital_manifest.owner_tenant_id IS NOT DISTINCT FROM EXCLUDED.owner_tenant_id AND " + HELD
             + " RETURNING revision", ps -> {
                 ps.setString(1, v.name());
@@ -99,8 +110,9 @@ public class VitalStore {
                 ps.setString(3, v.metric());
                 ManifestOwner.bind(ps, 4, owner);
                 ps.setObject(5, appliedBy, Types.BIGINT);
-                bindHeld(ps, 6, tenant, callerScopes);   // the metric it now reads
-                bindHeld(ps, 9, tenant, callerScopes);   // the one the stored vital reads
+                ps.setString(6, measureUnit);   // #2483: what its thresholds were written in; null: not recorded
+                bindHeld(ps, 7, tenant, callerScopes);   // the metric it now reads
+                bindHeld(ps, 10, tenant, callerScopes);   // the one the stored vital reads
             }, rs -> rs.getLong(1));
         if (revision.isPresent()) return new Upserted(new ScopeGuardedUpsert.Applied(), revision.get());
         boolean taken = Jdbc.exists(adminDs, "VitalStore.upsert owner",
@@ -193,6 +205,47 @@ public class VitalStore {
         long owner = rs.getLong(4);
         Long ownerOrShared = rs.wasNull() ? null : owner;
         return new StoredVital(name, rs.getString(2), manifests.of(name, yaml).orElse(null), yaml, ownerOrShared,
-            rs.getLong(5), rs.getTimestamp(6).toInstant());
+            rs.getLong(5), rs.getTimestamp(6).toInstant(), rs.getString(7));
+    }
+
+    /**
+     * #2483: records, for every vital applied before V150, the unit its measure holds now — the best known of the one
+     * its thresholds were written in; from then on a move of the measure's unit makes it no longer fit. A vital whose
+     * metric or measure this hub no longer reads stays unrecorded: it fits nothing already. Idempotent, at each start.
+     */
+    void recordMeasureUnits(@Observes @Priority(100) StartupEvent start) {   // after the migrations (priority 2)
+        recordMeasureUnits();
+    }
+
+    /** {@link #recordMeasureUnits(StartupEvent)}, what it recorded: the names, in order. */
+    List<String> recordMeasureUnits() {
+        record Unrecorded(String name, String yaml, String metricYaml) {}
+        List<Unrecorded> rows = Jdbc.query(adminDs, "VitalStore.unrecorded", "SELECT v.name, v.yaml_text, m.yaml_text "
+            + "FROM core.vital_manifest v JOIN core.metric_manifest m ON m.name = v.metric "
+            + "WHERE v.measure_unit IS NULL ORDER BY v.name", ps -> {},
+            rs -> new Unrecorded(rs.getString(1), rs.getString(2), rs.getString(3)));
+        // one transaction: the backfill is whole or not done, and runs again at the next start (#2489)
+        return Jdbc.transaction(adminDs, "VitalStore.recordMeasureUnits", c -> {
+            List<String> recorded = new ArrayList<>();
+            for (Unrecorded u : rows) {
+                Optional<VitalManifest> vital = manifest(u.yaml());
+                Optional<MetricManifest> metric = VitalFit.readable(u.metricYaml());
+                if (vital.isEmpty() || metric.isEmpty()) continue;
+                Measure measure = metric.get().measures().get(vital.get().measure());
+                if (measure == null) continue;
+                Jdbc.update(c, "VitalStore.recordMeasureUnit", "UPDATE core.vital_manifest SET measure_unit = ? "
+                    + "WHERE name = ? AND measure_unit IS NULL", ps -> {
+                        ps.setString(1, recordedUnit(measure.unit()));
+                        ps.setString(2, u.name());
+                    });
+                recorded.add(u.name());
+            }
+            return recorded;
+        });
+    }
+
+    /** A measure's unit as {@code core.vital_manifest.measure_unit} records it: {@code ""} for none (#2483). */
+    public static String recordedUnit(String measureUnit) {
+        return measureUnit == null ? "" : measureUnit;
     }
 }

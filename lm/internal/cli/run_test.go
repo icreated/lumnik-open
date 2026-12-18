@@ -798,3 +798,135 @@ func TestRunRow_showsTheCoverageItAttests(t *testing.T) {
 		t.Errorf("COVERAGE cell of a run that read nothing new = %q, want empty", empty[10])
 	}
 }
+
+// #2470: accept-loss names the run, posts its door, and says how many runs it accepted on stdout.
+func TestRunAcceptLoss_oneRunPostsItsDoor(t *testing.T) {
+	id := "acacacac-0000-4000-8000-00000000acac"
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.RequestURI())
+		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": 1})
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	cmd := NewRootCmd()
+	outBuf := new(bytes.Buffer)
+	cmd.SetOut(outBuf)
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"run", "accept-loss", id})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(calls, ","), "POST /api/platform/runs/"+id+"/accept-loss"; got != want {
+		t.Errorf("calls = %q, want %q", got, want)
+	}
+	if got, want := outBuf.String(), "accepted: 1 run(s) with emptied cells\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+// #2470: without an ID, every run of --connector (of --endpoint, by name) still owing values.
+func TestRunAcceptLoss_aConnectorsRunsByEndpoint(t *testing.T) {
+	conn := "c0c0c0c0-0000-4000-8000-00000000c0c0"
+	ep := "e0e0e0e0-0000-4000-8000-00000000e0e0"
+	var posted string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/platform/connectors/"+conn+"/endpoints" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": ep, "name": "invoices"}})
+			return
+		}
+		posted = r.Method + " " + r.URL.Path + "?" + r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": 3})
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	cmd := NewRootCmd()
+	outBuf := new(bytes.Buffer)
+	cmd.SetOut(outBuf)
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"run", "accept-loss", "--connector", conn, "--endpoint", "invoices"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "POST /api/platform/runs/accept-loss?connector=" + conn + "&endpoint=" + ep; posted != want {
+		t.Errorf("posted %q, want %q", posted, want)
+	}
+	if got, want := outBuf.String(), "accepted: 3 run(s) with emptied cells\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+// #2470: a gesture never guesses what it accepts — no selection, an ID with --connector, an endpoint alone, or a blank
+// ID (a prefix of every run) is refused before any request.
+func TestRunAcceptLoss_refusesAnUnclearSelection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("no request expected, got %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	id := "acacacac-0000-4000-8000-00000000acac"
+	conn := "c0c0c0c0-0000-4000-8000-00000000c0c0"
+	for _, args := range [][]string{
+		{"run", "accept-loss"},
+		{"run", "accept-loss", id, "--connector", conn},
+		{"run", "accept-loss", "--endpoint", "invoices"},
+		{"run", "accept-loss", ""},
+		{"run", "accept-loss", "   "},
+	} {
+		cmd := NewRootCmd()
+		cmd.SetOut(new(bytes.Buffer))
+		cmd.SetErr(new(bytes.Buffer))
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Errorf("%v: want a refusal", args)
+		}
+	}
+}
+
+// #2470: the help says the values stay missing — accepted, never delivered or corrected.
+func TestRunAcceptLoss_helpSaysTheValuesStayMissing(t *testing.T) {
+	cmd := NewRootCmd()
+	out := new(bytes.Buffer)
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"run", "accept-loss", "--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"missing", "does not deliver or correct them", "--connector", "--endpoint"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("help lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// #2470: run get says who accepted the loss, under the cell alert, which stays.
+func TestRunGet_saysTheLossWasAccepted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "10101010-0000-4000-8000-000000000011", "connectorId": "c1", "status": "Completed",
+			"recordsIn": 2, "recordsOut": 2, "cellErrors": 1,
+			"lossAcceptedAt": "2026-12-13T09:00:00Z", "lossAcceptedBy": 7,
+		})
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	cmd := NewRootCmd()
+	errBuf := new(bytes.Buffer)
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(errBuf)
+	cmd.SetArgs([]string{"run", "get", "10101010-0000-4000-8000-000000000011"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errBuf.String(), "⚠ 1 cell(s)") {
+		t.Errorf("the cell alert stays: %q", errBuf.String())
+	}
+	at := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	want := "• loss accepted " + output.HumanTime(&at) + " by user 7 — the cells stay as written"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", errBuf.String(), want)
+	}
+}

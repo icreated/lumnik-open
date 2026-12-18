@@ -47,6 +47,7 @@ export function Search({ api, scope }) {
         nextCursor: res.nextCursor || null,
         asOf: res.asOf || null,
         labels: mergeLabels(before ? before.labels : {}, res.fieldLabels), // the entity's column names, #1055
+        units: mergeLabels(before ? before.units : {}, res.fieldUnits), // the entity's column units, #2509
       });
     } catch (e) {
       if (mine !== ticket.current || (e && e.kind === 'auth')) return;
@@ -67,10 +68,11 @@ export function Search({ api, scope }) {
   async function open(hit) {
     const mine = ++openTicket.current;
     const labels = state.status === 'ready' ? state.labels : {};
+    const units = state.status === 'ready' ? state.units : {};
     setDetail({ status: 'loading' });
     try {
       const rows = await api.json(hit.link, { method: 'GET' }); // the hub's own canonicalLink, as given
-      if (mine === openTicket.current) setDetail(recordToDetail(hit.entity, hit.rawKey, rows, labels));
+      if (mine === openTicket.current) setDetail(recordToDetail(hit.entity, hit.rawKey, rows, labels, units));
     } catch (e) {
       if (mine !== openTicket.current || (e && e.kind === 'auth')) return;
       const said = classify(e);
@@ -125,19 +127,19 @@ export function Search({ api, scope }) {
         ${ready.hits.length === 0
           ? html`<div class="center">Aucun résultat.</div>`
           : ready.hits.map((hit) => {
-              const v = hitView(hit, ready.labels);
+              const v = hitView(hit, ready.labels, ready.units);
               return html`
                 <div class="card" role="button" tabindex="0" onClick=${() => open({ ...v, rawKey: hit.key })}
                      onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open({ ...v, rawKey: hit.key }); } }}>
                   <div class="top">
-                    <div class="title"><${CellLink} links=${v.links} column=${v.titleField} row=${v.row}
+                    <div class="title" title=${v.headingTitle}><${CellLink} links=${v.links} column=${v.titleField} row=${v.row}
                         text=${v.headingSegments.map((s) => s.hit ? html`<mark>${s.text}</mark>` : s.text)} /></div>
                   </div>
                   <div class="sub">${v.sub}</div>
                   <div class="meta">
                     ${v.fields.map((f) => html`
-                      <span class="chip">${f.label + ' '}<b><${CellLink} links=${v.links} column=${f.name} row=${v.row}
-                        text=${f.segments.map((s) => s.hit ? html`<mark>${s.text}</mark>` : s.text)} /></b></span>`)}
+                      <span class="chip" title=${f.title}>${f.label + ' '}<b><${CellLink} links=${v.links} column=${f.name} row=${v.row}
+                        text=${f.segments.map((s) => s.hit ? html`<mark>${s.text}</mark>` : s.text)} /></b>${f.unit ? ' ' + f.unit : ''}</span>`)}
                   </div>
                 </div>`;
             })}

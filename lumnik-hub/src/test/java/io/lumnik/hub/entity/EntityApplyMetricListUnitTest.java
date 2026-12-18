@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -16,6 +17,7 @@ import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
 import io.lumnik.hub.search.SearchIndexRevalidator;
+import io.lumnik.hub.unit.UnitsStore;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -53,13 +55,16 @@ class EntityApplyMetricListUnitTest {
         door.compiler = mock(EntityViewCompiler.class);
         when(door.compiler.applyReporting(any(), anyString(), any(), anyLong())).thenReturn(
             new EntityViewCompiler.ApplyReport(new ScopeGuardedUpsert.Applied(),
-                List.of(new MetricOutcome.Invalidated("late", "clients", 1L, "column gone", true)), List.of(), List.of()));
+                List.of(new MetricOutcome.Invalidated("late", "clients", 1L, "column gone", true)), List.of(), List.of(),
+                List.of()));
         door.matchIndexes = mock(MatchIndexes.class);
         when(door.matchIndexes.refusalBeforeApply(any())).thenReturn(Optional.empty());
         door.searchIndexes = mock(SearchIndexRevalidator.class);
         door.audit = mock(AuditRecorder.class);
         door.cardRefresher = mock(SchemaCardRefresher.class);
         door.metrics = metrics;
+        door.units = mock(UnitsStore.class);   // #2542: its warnings read its owner's units
+        when(door.units.vocabulary(any())).thenReturn(Vocabulary.CATALOGUE);
     }
 
     @AfterEach

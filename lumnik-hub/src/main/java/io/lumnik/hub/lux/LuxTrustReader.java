@@ -118,6 +118,24 @@ public class LuxTrustReader {
     }
 
     /**
+     * #2470: whether values the source carried are still missing from stream {@code s}: newest first, its first run that
+     * read the file whole with no cell emptied, or emptied cells no person accepted missing, emptied them — an accepted
+     * run is passed over, an older one still owes its own. One probe per stream at the head of V149's index, as
+     * {@link #GUESSED}'s, the tenant checked on the run found.
+     */
+    private static final String CELLS = cells();
+
+    private static String cells() {
+        String probe = "(SELECT n.e FROM (SELECT r.content_cells AS e, r.tenant_id FROM connector.connector_run r "
+            + "WHERE (r.content_cells = '" + ConnectorRun.CELLS_WHOLE + "' OR (r.content_cells = '"
+            + ConnectorRun.CELLS_LOST + "' AND r.loss_accepted_at IS NULL)) AND ";
+        String newest = " ORDER BY r.started_at DESC LIMIT 1) n WHERE n.tenant_id = s.tenant)";
+        return "CASE WHEN s.endpoint IS NULL THEN " + probe + "r.connector_id = s.writer AND r.endpoint_id IS NULL"
+            + newest + " ELSE " + probe + "r.endpoint_id = s.endpoint" + newest + " END = '"
+            + ConnectorRun.CELLS_LOST + "'";
+    }
+
+    /**
      * Each stream beneath the tables bound first, as « data as of » counts them ({@link MetricCoverage#streams}), once per
      * table it writes, with the delivery its connector expects (a file connector's only), whether a run ever dated it
      * ({@link MetricCoverage#attestingRun}) and its last run that ran and ended, newest by start — one that never ran
@@ -126,11 +144,12 @@ public class LuxTrustReader {
      * ({@code idx_run_endpoint}), or for a writer with no endpoint its runs that carry none
      * ({@code idx_run_connector_started}). A stream is probed once whatever the number of its tables, and the tenant
      * checked on the run found, as {@code MetricCoverage} checks it. Each stream also says whether it lost rows still
-     * waiting ({@link #LOST}) and whether rows read under a guessed encoding remain ({@link #GUESSED}). Bound: the
+     * waiting ({@link #LOST}), whether rows read under a guessed encoding remain ({@link #GUESSED}) and whether values
+     * its runs emptied are still missing ({@link #CELLS}). Bound: the
      * tables twice and the tenant ({@link MetricCoverage#bindStreams}), then the tenant of the connectors.
      */
     static final String SQL = "WITH " + MetricCoverage.streams() + ", heads AS (SELECT s.writer, s.endpoint, "
-        + MetricCoverage.attestingRun() + " AS attested, " + LOST + " AS lost, " + GUESSED + " AS guessed, "
+        + MetricCoverage.attestingRun() + " AS attested, " + LOST + " AS lost, " + GUESSED + " AS guessed, " + CELLS + " AS cells, "
         + "last.status, last.ended_at "
         + "FROM (SELECT DISTINCT tenant, writer, endpoint, attested_at FROM streams) s LEFT JOIN LATERAL (SELECT n.status, n.ended_at "
         + "FROM ((SELECT r.status, r.ended_at, r.tenant_id FROM connector.connector_run r WHERE r.endpoint_id = s.endpoint "
@@ -142,13 +161,13 @@ public class LuxTrustReader {
         + "WHERE n.tenant_id = s.tenant) last ON true) "
         + "SELECT s.t, s.writer, s.writer_name, s.endpoint, s.endpoint_name, "
         + "CASE WHEN c.type_id = '" + CsvFileConnectorType.TYPE_ID + "' THEN c.config->'expects' END, h.attested, "
-        + "h.status, h.ended_at, h.lost, h.guessed FROM streams s JOIN heads h ON h.writer = s.writer "
+        + "h.status, h.ended_at, h.lost, h.guessed, h.cells FROM streams s JOIN heads h ON h.writer = s.writer "
         + "AND h.endpoint IS NOT DISTINCT FROM s.endpoint JOIN connector.connector c ON c.id = s.writer AND c.tenant_id = ?";
 
     /** One stream and one table it writes: an endpoint of a writer, or the writer itself when its runs carry none. */
     private record Stream(String table, UUID writer, String writerName, UUID endpoint, String endpointName,
                           String expects, boolean attested, String lastStatus, Instant lastEnded, boolean lost,
-                          boolean guessed) {
+                          boolean guessed, boolean cells) {
 
         String component() {
             return endpoint == null ? "connector:" + writerName : "endpoint:" + writerName + "/" + endpointName;
@@ -333,10 +352,10 @@ public class LuxTrustReader {
                     ReasonCodes.EVALUATION_ERROR, s.component());
             }
             return new EndpointFacts(s.component(), s.writer(), path, d.state(), d.streakSince(), d.zone(),
-                d.lastJudged(), s.lastStatus(), s.lastEnded(), s.attested(), s.lost(), s.guessed());
+                d.lastJudged(), s.lastStatus(), s.lastEnded(), s.attested(), s.lost(), s.guessed(), s.cells());
         }
         return new EndpointFacts(s.component(), s.writer(), path, s.expected() ? DeliveryFact.State.UNCHECKED : null,
-            null, null, null, s.lastStatus(), s.lastEnded(), s.attested(), s.lost(), s.guessed());
+            null, null, null, s.lastStatus(), s.lastEnded(), s.attested(), s.lost(), s.guessed(), s.cells());
     }
 
     /**
@@ -460,7 +479,7 @@ public class LuxTrustReader {
                 ps.setLong(next, tenant);   // the connectors
             }, rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
                 rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBoolean(7), rs.getString(8),
-                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11)));
+                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11), rs.getBoolean(12)));
         }
     }
 

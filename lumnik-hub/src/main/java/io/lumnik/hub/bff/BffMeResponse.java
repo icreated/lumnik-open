@@ -2,6 +2,7 @@ package io.lumnik.hub.bff;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.hub.manifest.ModuleManifest;
+import io.lumnik.hub.unit.DisplayView;
 import io.lumnik.hub.view.MapTiles;
 
 import java.util.List;
@@ -19,7 +20,8 @@ public record BffMeResponse(
     String edition,
     List<String> tabs,
     boolean decisionExplanation,
-    @JsonInclude(JsonInclude.Include.NON_NULL) MapTiles.Background map
+    @JsonInclude(JsonInclude.Include.NON_NULL) MapTiles.Background map,
+    DisplayView display
 ) {
     public record TenantSummary(Long id, String code, String name) {}
 

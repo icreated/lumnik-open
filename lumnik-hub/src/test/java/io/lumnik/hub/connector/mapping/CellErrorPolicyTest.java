@@ -8,7 +8,10 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -216,6 +219,45 @@ class CellErrorPolicyTest {
         .hasMessageContaining("soft, dlq or fail");
   }
 
+  // #2520: parse-quantity reads its `column`, as parse-number does: `fields` on it decides its row, and so does `default`.
+
+  private static MappingSpec receipts(String onError) {
+    return MappingLoader.load("""
+        id: cell-error-policy-quantity
+        version: 1
+        target: x
+        cell:
+          - { parse-quantity: { column: quantity, value: qty, unit: unit, decimal-separator: "," } }
+        """ + onError);
+  }
+
+  /** A hand-typed goods receipt: 500 lines, "12,5 kg" or "3 pce" — and line 317, "env. 4 kg". */
+  private static List<Map<String, Object>> fiveHundredLines() {
+    List<Map<String, Object>> lines = new ArrayList<>();
+    for (int i = 1; i <= 500; i++)
+      lines.add(new HashMap<>(Map.of("line_no", String.format("L%04d", i),
+          "quantity", i == 317 ? "env. 4 kg" : i % 2 == 0 ? i + ",5 kg" : i + " pce")));
+    return lines;
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"on-error: { default: dlq }", "on-error: { fields: { quantity: dlq } }"})
+  void a_quantity_in_no_shape_dead_letters_its_line_as_it_was_read_and_writes_the_others(String onError) {
+    MappingState state = new MappingState();
+
+    List<Map<String, Object>> rows = engine.transform(receipts(onError), fiveHundredLines(), state, false);
+
+    assertThat(rows).hasSize(499);
+    assertThat(rows.get(0)).containsEntry("qty", new BigDecimal("1")).containsEntry("unit", "pce");
+    assertThat(rows.get(1)).containsEntry("qty", new BigDecimal("2.5")).containsEntry("unit", "kg");
+    assertThat(state.dropped()).singleElement().satisfies(d -> {
+      assertThat(d.row()).containsEntry("line_no", "L0317").containsEntry("quantity", "env. 4 kg");
+      assertThat(d.reason()).isEqualTo(new SkipReason.MappingFailed("quantity",
+          "parse-quantity could not read the value: not a number followed by its unit"));
+    });
+    assertThat(state.counters().cellErrors()).hasValue(0);
+  }
+
   // #1966: parse-coordinates reads a pair and has no `column`, so `default` decides its row; `fields` never does.
 
   private static MappingSpec sites(String onError) {
@@ -312,6 +354,7 @@ class CellErrorPolicyTest {
       parse-date: { column: v, formats: [yyyy-MM-dd] }          | soon    | v                | parse-date could not read the value: none of the declared formats
       to-uuid: { column: v, on-invalid: generate, generate-from: w } | N/A | v                | to-uuid could not read the value: nothing to derive it from
       parse-number: { column: v }                               | n/a     | v                | parse-number could not read the value
+      parse-number: { column: v }                               | 1,234   | v                | parse-number could not read the value: one separator before three digits reads two ways: declare decimal-separator
       parse-boolean: { column: v }                              | maybe   | v                | parse-boolean could not read the value
       parse-email: { column: v }                                | nobody  | v                | parse-email could not read the value
       """)

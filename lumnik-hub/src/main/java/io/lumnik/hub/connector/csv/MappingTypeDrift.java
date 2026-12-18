@@ -24,10 +24,15 @@ public final class MappingTypeDrift {
       "parse-date", Set.of("date", "timestamptz", "timestamp"),
       "parse-number", NUMBERS,
       "parse-coordinates", NUMBERS,
+      "parse-quantity", NUMBERS,
       "parse-boolean", Set.of("bool"));
 
-  /** The parameters that name the columns a hook types: {@code column}, unless the hook types a pair (#1966). */
-  private static final Map<String, List<String>> COLUMN_KEYS = Map.of("parse-coordinates", List.of("lat", "lon"));
+  /**
+   * The parameters that name the columns a hook types: {@code column}, unless the hook types a pair (#1966) or writes
+   * its number into another column (#2520: its unit is text).
+   */
+  private static final Map<String, List<String>> COLUMN_KEYS = Map.of("parse-coordinates", List.of("lat", "lon"),
+      "parse-quantity", List.of("value"));
   private static final List<String> ONE_COLUMN = List.of("column");
 
   /**

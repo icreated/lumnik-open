@@ -310,7 +310,7 @@ class EntityTypedColumnsIT {
   void anExportFilterOnADateIsEqualAsAnInstant() {
     List<String> cols = List.of("order_no", "due");
     SnapshotShape shape = new SnapshotShape(cols, cols, SnapshotShape.canonical(cols).formatters(),
-        List.of(new ExportManifest.Filter("due", List.of("2026-07-01"))));
+        List.of(new ExportManifest.Filter("due", List.of("2026-07-01"))), Map.of());
     String csv = QuarkusTransaction.requiringNew().call(() -> {
       try (Connection c = readonlyDs.getConnection()) {
         TenantRlsScope.applyTo(c, 1L);

@@ -2,6 +2,7 @@ package io.lumnik.hub.validator.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.MissingNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.MapColumnsRules;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.hooks.ColumnEffect;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The checks of a {@code mapping} block, wherever it sits (#1617): a csv-file connector's {@code spec.mapping}, a
@@ -34,13 +36,16 @@ public class MappingBlockValidator {
 
     @Inject HookCatalog catalog;
 
-    /** The checks that need nothing but the block: its keys, its hooks and their parameters, their composition. */
-    public List<ValidationError> validate(JsonNode mapping, String at) {
+    /**
+     * The checks that need nothing but the block and {@code units}, the connector's tenant's, which a hook's parameter
+     * naming a unit is read in (#2547 review): its keys, its hooks and their parameters, their composition.
+     */
+    public List<ValidationError> validate(JsonNode mapping, String at, Supplier<Vocabulary> units) {
         List<ValidationError> errs = new ArrayList<>();
         errs.addAll(validateRowAfterSplitRowRefused(mapping, at));
         errs.addAll(mapColumnsRefused(mapping, at));
         errs.addAll(unknownMappingKeys(mapping, at));
-        errs.addAll(hooksThatCannotRun(mapping, at));
+        errs.addAll(hooksThatCannotRun(mapping, at, units));
         errs.addAll(onErrorThatCannotBeRead(mapping, at));
         errs.addAll(fillDownRefusals(mapping, at));
         errs.addAll(regexExtractOverwrites(mapping, at));
@@ -88,7 +93,7 @@ public class MappingBlockValidator {
      * row. Until then `lm apply` said ✓ to an unknown hook, a malformed entry or a parameter the hook refuses, and the
      * run failed before its first row. (#1402 did it for the Kotlin script alone.)
      */
-    private List<ValidationError> hooksThatCannotRun(JsonNode mapping, String at) {
+    private List<ValidationError> hooksThatCannotRun(JsonNode mapping, String at, Supplier<Vocabulary> units) {
         List<ValidationError> errs = new ArrayList<>();
         for (Tier tier : Tier.values()) {
             String name = tier.name().toLowerCase(Locale.ROOT);
@@ -101,13 +106,14 @@ public class MappingBlockValidator {
                 continue;
             }
             for (int i = 0; i < hooks.size(); i++) {
-                refusalOf(at, tier, name, i, hooks.get(i)).ifPresent(errs::add);
+                refusalOf(at, tier, name, i, hooks.get(i), units).ifPresent(errs::add);
             }
         }
         return errs;
     }
 
-    private Optional<ValidationError> refusalOf(String mappingAt, Tier tier, String name, int i, JsonNode entry) {
+    private Optional<ValidationError> refusalOf(String mappingAt, Tier tier, String name, int i, JsonNode entry,
+                                                Supplier<Vocabulary> units) {
         String at = mappingAt + "." + name + "[" + i + "]";
         HookInvocation hook;
         try {
@@ -121,7 +127,7 @@ public class MappingBlockValidator {
             if (tier == Tier.ROW && ROW_HOOKS_WITH_THEIR_OWN_DOOR.contains(hook.name())) {
                 catalog.refuseUnknownParams(tier, hook.name(), hook.params());
             } else {
-                catalog.validate(tier, hook.name(), hook.params());
+                catalog.validate(tier, hook.name(), hook.params(), units);
             }
             return Optional.empty();
         } catch (MappingValidationException e) {

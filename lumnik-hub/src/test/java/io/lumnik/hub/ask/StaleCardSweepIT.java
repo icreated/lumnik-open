@@ -5,6 +5,7 @@ import static io.lumnik.hub.testsupport.EntityFormulaFixture.commercial;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
@@ -24,11 +25,11 @@ import org.junit.jupiter.api.Test;
 /**
  * #2315: a card stored before it kept the formula reads back with none, so the guard stays off on an upgraded hub. The
  * startup sweep hands such cards to the refresher, which rebuilds them; a metric's own periods (no formula by design)
- * are left alone, and a second sweep finds nothing.
+ * are left alone, and a second sweep finds nothing. #2509: the same for a card stored before a column kept its unit.
  */
 @QuarkusTest
 @TestProfile(RlsEnforcedProfile.class)
-class FormulaCardSweepIT {
+class StaleCardSweepIT {
 
     private static final long T = 1L;
     private static final String REBUILT = "SELECT commercial, encaisse / (ca - avoirs) FROM connector.v_efcommercial";
@@ -39,7 +40,7 @@ class FormulaCardSweepIT {
     @Inject EntityRegistry registry;
     @Inject EntitySchemaBuilder cards;
     @Inject SchemaCardStore store;
-    @Inject FormulaCardSweep sweep;
+    @Inject StaleCardSweep sweep;
 
     private EntityFormulaFixture formulas;
 
@@ -81,6 +82,33 @@ class FormulaCardSweepIT {
         assertThat(composedOfTheCommercial().formula()).isEqualTo("round(encaisse / (ca - avoirs) * 100, 1)");
         assertThat(DeclaredFormulaGuard.check(SqlLexer.tokenize(REBUILT), store.load(T, "ventes").orElseThrow()))
             .contains(new DeclaredFormulaGuard.Refusal("taux_encaisse"));
+    }
+
+    /** #2509: the card as a hub before it kept a column's unit stored it — no key at all — rebuilt with the unit. */
+    @Test
+    void anOldCardGetsItsUnits() {
+        formulas.apply(commercial(TAUX) + "columns:\n  plafond: { unit: EUR }\n");
+        store.save(T, "registry", new SchemaCard("ventes", cards.resolve(T, "ventes")));
+        Jdbc.update(adminDs, "StaleCardSweepIT.asStoredBefore", "UPDATE connector.schema_card SET card = "
+            + "regexp_replace(card::text, ', \"unit\": (null|\"[^\"]*\")', '', 'g')::jsonb WHERE tenant_id = ? AND scope = ?",
+            ps -> {
+                ps.setLong(1, T);
+                ps.setString(2, "ventes");
+            });
+        SchemaCardStore.Held entity = new SchemaCardStore.Held(T, "ventes");
+        assertThat(store.cardsWithoutAUnit()).contains(entity);
+        assertThat(plafond().unit()).as("stored the old way").isNull();
+
+        sweep.sweep();
+
+        assertThat(store.cardsWithoutAUnit()).doesNotContain(entity);
+        assertThat(plafond().unit()).isEqualTo("EUR");
+    }
+
+    private SchemaCard.Column plafond() {
+        return store.load(T, "ventes").orElseThrow().tables().stream()
+            .filter(t -> t.name().equals("connector.v_efcommercial")).findFirst().orElseThrow().columns().stream()
+            .filter(c -> c.name().equals("plafond")).findFirst().orElseThrow();
     }
 
     @Test

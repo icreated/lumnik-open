@@ -3,6 +3,7 @@ package io.lumnik.hub.validator.rest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.connector.rest.discovery.OpenApiImporter;
 import io.lumnik.hub.connector.rest.pagination.RelayPaginationStrategy;
@@ -29,8 +30,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import static io.lumnik.hub.testsupport.TestUnits.DEPOT;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -306,10 +309,17 @@ class RestConnectorValidatorTest {
 
     /** An endpoint whose target promotes {@code promote}, with the mapping {@code mapping} (none when null). */
     private ValidationResult validateEndpointMapping(String promote, String mapping) throws Exception {
+        return validateEndpointMapping(promote, mapping, () -> Vocabulary.CATALOGUE);
+    }
+
+    /** {@link #validateEndpointMapping(String, String)}, a unit read in {@code units}. */
+    private ValidationResult validateEndpointMapping(String promote, String mapping, Supplier<Vocabulary> units)
+            throws Exception {
         return service.validate(mapper.readTree(REST_HEAD.formatted(
             "{\"id\":\"contacts\",\"method\":\"GET\",\"path\":\"/v1/contacts\","
             + (mapping == null ? "" : "\"mapping\":" + mapping + ",")
-            + EP_TAIL.replace("\"unique_key\":\"$.id\"}", "\"unique_key\":\"$.id\",\"promote\":" + promote + "}") + "}")));
+            + EP_TAIL.replace("\"unique_key\":\"$.id\"}", "\"unique_key\":\"$.id\",\"promote\":" + promote + "}") + "}")),
+            units);
     }
 
     private static final String PROMOTE_WITH_A_FILLED_COLUMN = "[{\"name\":\"restarts\",\"path\":\"$.restarts\","
@@ -322,6 +332,23 @@ class RestConnectorValidatorTest {
 
         assertTrue(r.isValid(), () -> "expected valid, got: " + r.errors());
         assertEquals(List.of(), ValidationWarnings.unknownKeyPaths(r), () -> "mapping is a known key: " + r.warnings());
+    }
+
+    /**
+     * #2547 review: an endpoint's parse-quantity lists its units as its tenant's runs read cells — Sac, a near miss of the
+     * tenant's sac, is refused at the endpoint's path; in the catalogue's units alone, a word.
+     */
+    @Test void endpointMapping_aListedUnitIsJudgedInTheTenantsUnits() throws Exception {
+        String promote = "[{\"name\":\"quantity\",\"path\":\"$.quantity\",\"type\":\"text\"},"
+            + "{\"name\":\"qty\",\"type\":\"text\"},{\"name\":\"unit\",\"type\":\"text\"}]";
+        String mapping = "{\"cell\":[{\"parse-quantity\":{\"column\":\"quantity\",\"value\":\"qty\","
+            + "\"unit\":\"unit\",\"units\":[\"Sac\"]}}]}";
+
+        ValidationResult catalogue = validateEndpointMapping(promote, mapping);
+        assertTrue(catalogue.isValid(), () -> "a word in the catalogue's units: " + catalogue.errors());
+        ValidationResult r = validateEndpointMapping(promote, mapping, () -> DEPOT);
+        assertEquals(List.of("spec.endpoints[0].mapping.cell[0].parse-quantity"),
+            r.errors().stream().map(ValidationError::path).toList(), () -> "refused by path: " + r.errors());
     }
 
     /** #1617: the csv checks, at the endpoint's path — here a hook reading a column no promote entry brings. */

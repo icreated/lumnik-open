@@ -1,5 +1,6 @@
 package io.lumnik.hub.export.format;
 
+import io.lumnik.common.unit.Vocabulary;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.lumnik.hub.entity.EntityManifest;
@@ -27,8 +28,10 @@ class ExportOfAMetricJoinTest {
     }
 
     private static ExportDefinitionCheck.Verdict resolveYaml(String yaml) {
-        return ExportDefinitionCheck.resolve(new ExportManifestParser().parse(yaml), ORDERS,
-            new ColumnFormatterRegistry(List.<ColumnFormatterFactory>of()));   // no formatter named
+        return ExportDefinitionCheck.resolve(new ExportManifestParser().parse(yaml), ORDERS, Map.of(),
+            new ColumnFormatterRegistry(List.<ColumnFormatterFactory>of()),
+            () -> new ExportDefinitionCheck.Vocabularies(Vocabulary.CATALOGUE,
+                Vocabulary.CATALOGUE));   // no formatter named
     }
 
     @Test

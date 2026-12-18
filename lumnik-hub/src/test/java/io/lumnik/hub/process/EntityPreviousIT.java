@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -108,12 +109,13 @@ class EntityPreviousIT {
     void clean() {
         exec("DELETE FROM core.process_manifest WHERE name = 'pv-clogging'");
         exec("DELETE FROM core.event_outbox WHERE source = 'it-pv' OR event_type = 'decision.pv-clogging'");
-        exec("DELETE FROM connector.entity_manifest WHERE name IN ('pvpump', 'pvpumptext', 'pvpumpseq', 'pvpumplit', 'pvmixed')");   // shared
-        for (String v : List.of("pvpump", "pvpumptext", "pvpumpseq", "pvpumplit", "pvmixed")) exec("DROP VIEW IF EXISTS connector.v_" + v);
+        exec("DELETE FROM connector.entity_manifest WHERE name IN ('pvpump', 'pvpumptext', 'pvpumpseq', 'pvpumplit', 'pvmixed', "
+            + "'pvkpa')");   // shared
+        for (String v : List.of("pvpump", "pvpumptext", "pvpumpseq", "pvpumplit", "pvmixed", "pvkpa"))
+            exec("DROP VIEW IF EXISTS connector.v_" + v);
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_pv_register', 't_pv_telemetry', 't_pv_plates', "
             + "'t_pv_gauges')");
-        for (String t : List.of("t_pv_register", "t_pv_telemetry", "t_pv_plates", "t_pv_gauges"))
-            exec("DROP TABLE IF EXISTS connector." + t);
+        TestTables.dropHeld(adminDs, "connector", "t_pv_register", "t_pv_telemetry", "t_pv_plates", "t_pv_gauges");
     }
 
     /** A dynamic table as a connector makes it: its id, its hash, RLS, registered. */
@@ -222,6 +224,34 @@ class EntityPreviousIT {
             """, 200);
         assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.mixed", "SELECT pressure_bar_before::text FROM "
             + "connector.v_pvmixed WHERE plate = '7'", ps -> {}, rs -> rs.getString(1)).orElseThrow()).isEqualTo("3");
+    }
+
+    /** #2480: a reading before is read in the column's unit, as the latest is: the source writes kPa, the view holds bar. */
+    @Test
+    void aReadingBeforeIsConvertedAsTheLatestIs() {
+        table("t_pv_plates", "plate text, window_minutes numeric");
+        table("t_pv_gauges", "plate text, pressure_kpa numeric, observed_at timestamptz");
+        exec("INSERT INTO connector.t_pv_plates (tenant_id, _row_hash, plate, window_minutes) VALUES (1, 'p-1', '7', 10)");
+        exec("INSERT INTO connector.t_pv_gauges (tenant_id, _row_hash, plate, pressure_kpa, observed_at) VALUES "
+            + "(1, 'g-1', '7', 300, '2026-12-09T14:20:00Z'), (1, 'g-2', '7', 340, '2026-12-09T14:30:00Z')");
+        apply("""
+            kind: Entity
+            name: PvKpa
+            match: [plate]
+            columns:
+              pressure_bar: { unit: bar }
+            sources:
+              - table: t_pv_plates
+                map: { plate: plate, window_minutes: window_minutes }
+              - table: t_pv_gauges
+                latest_by: observed_at
+                previous: "{window_minutes}m"
+                map: { plate: plate, pressure_kpa: pressure_bar, observed_at: gauge_observed_at }
+                units: { pressure_bar: kPa }
+            """, 200);
+        assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.kpa", "SELECT pressure_bar::text || ' / ' || "
+            + "pressure_bar_before::text FROM connector.v_pvkpa WHERE plate = '7'", ps -> {}, rs -> rs.getString(1))
+            .orElseThrow()).as("340 kPa now, 300 kPa ten minutes before").isEqualTo("3.4 / 3");
     }
 
     @Test

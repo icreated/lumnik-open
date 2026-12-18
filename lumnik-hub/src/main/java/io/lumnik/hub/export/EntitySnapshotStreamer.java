@@ -1,10 +1,12 @@
 package io.lumnik.hub.export;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Conversion;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.format.ColumnFormatter;
 import io.lumnik.hub.metric.MetricReader;
+import io.lumnik.hub.unit.UnitSql;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ViewFilter;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -94,8 +96,8 @@ public class EntitySnapshotStreamer {
         List<String> read = metricsRead(entity, shape);
         List<String> carried = new ArrayList<>();
         for (String metric : read) carried.addAll(EntityManifest.MetricJoin.resultColumns(metric));
-        String sql = snapshotSql(EntityViewCompiler.viewName(entity.name()), columns, carried, orderColumns, List.of(),
-            shape.filter(), typed);
+        String sql = snapshotSql(EntityViewCompiler.viewName(entity.name()), shape, carried, orderColumns, List.of(),
+            typed);
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < shape.filter().size(); i++)
                 ps.setArray(i + 1, c.createArrayOf("text", shape.filter().get(i).values().toArray()));
@@ -166,18 +168,24 @@ public class EntitySnapshotStreamer {
     }
 
     /**
-     * {@code SELECT} the projected columns from {@code connector.v_<entity>}, ordered by
+     * {@code SELECT} the projected columns of {@code shape} from {@code connector.v_<entity>}, each it converts in its
+     * receiver's unit under its own name (#2508) — the filter and the order read the column as it is, the order by its
+     * relation's name, which the output's same name would otherwise shadow — ordered by
      * {@code orderColumns} then the remaining {@code columns} as tiebreak — one {@code NULLS LAST}
      * term per column, a text one {@code COLLATE "C"}; a date or a timestamp column (#1325) or a number
      * (#1338) orders by its value, a collation being text's alone — PostgreSQL refuses one on a number. See the design doc's "Column projection & the
      * deterministic ORDER BY" section for why a single term per column is correct here.
      */
-    static String snapshotSql(String relation, List<String> columns, List<String> carried, List<String> orderColumns,
-                              List<String> tiebreak, List<ExportManifest.Filter> filter, Map<String, ColumnKind> typed) {
+    static String snapshotSql(String relation, SnapshotShape shape, List<String> carried, List<String> orderColumns,
+                              List<String> tiebreak, Map<String, ColumnKind> typed) {
+        List<String> columns = shape.columns();
+        List<ExportManifest.Filter> filter = shape.filter();
         StringBuilder sql = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
             if (i > 0) sql.append(", ");
-            sql.append(quoteIdent(columns.get(i)));
+            String column = quoteIdent(columns.get(i));
+            Conversion c = shape.conversions().get(columns.get(i));
+            sql.append(c == null ? column : UnitSql.fixed(column, c) + " AS " + column);
         }
         // read beside the written columns, never written: what the rows were read from (#2288)
         for (String c : carried) sql.append(", ").append(quoteIdent(c));
@@ -207,7 +215,8 @@ public class EntitySnapshotStreamer {
         for (int i = 0; i < orderAll.size(); i++) {
             if (i > 0) sql.append(", ");
             String col = orderAll.get(i);
-            sql.append(quoteIdent(col)).append(typed.containsKey(col) ? "" : " COLLATE \"C\"").append(" NULLS LAST");
+            String read = shape.conversions().containsKey(col) ? relation + "." + quoteIdent(col) : quoteIdent(col);
+            sql.append(read).append(typed.containsKey(col) ? "" : " COLLATE \"C\"").append(" NULLS LAST");
         }
         return sql.toString();
     }

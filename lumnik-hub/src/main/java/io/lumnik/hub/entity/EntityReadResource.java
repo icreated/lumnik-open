@@ -4,10 +4,16 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.hub.unit.DisplayUnits;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.ReadUnits;
+import io.lumnik.hub.unit.UnitsManifest;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
@@ -52,6 +58,7 @@ public class EntityReadResource {
   @Inject EntityRegistry registry;
   @Inject EntityManager em;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
+  @Inject UnitsStore units;
 
   /** One entity as the list door shows it: what a client needs to pick one and read it (#1114). */
   public record EntitySummary(String name, String label, List<String> scopes, List<String> sources,
@@ -118,7 +125,8 @@ public class EntityReadResource {
     q.setMaxResults(Math.min(Math.max(limit, 1), 1000));
     q.setFirstResult(Math.max(offset, 0));
 
-    List<Map<String, Object>> rows = toRows(q.getResultList(), cols, extra);
+    List<Map<String, Object>> rows = toRows(q.getResultList(), cols, extra, !SourceUnits.perRow(m).isEmpty());
+    displayed(rows, m);
     recordRead(m); // the read actually happened — audit it. A refused (403/404) read never reaches here.
     return Response.ok(rows).build();
   }
@@ -188,6 +196,8 @@ public class EntityReadResource {
     }
     for (String x : extra) sql.append(", ").append(quoteIdent(x)).append("::text");
     sql.append(", ").append(quoteIdent("_conflicts")).append("::text"); // fusion ledger
+    // #2480: the units read per row that converted into none, when the Entity reads one
+    if (!SourceUnits.perRow(m).isEmpty()) sql.append(", ").append(quoteIdent(SourceUnits.UNITS)).append("::text");
     sql.append(" FROM ").append(EntityViewCompiler.viewName(m.name()));
     for (int i = 0; i < filters.size(); i++) {
       sql.append(i == 0 ? " WHERE " : " AND ");
@@ -226,7 +236,28 @@ public class EntityReadResource {
     return sql.toString();
   }
 
-  private static List<Map<String, Object>> toRows(List<?> rows, List<String> cols, List<String> extra) {
+  /**
+   * #2523: beside each row as stored, what the tenant's display shows of it, under {@code _display}: the figures it moves
+   * and their units — a unit read per row from the row's own column, a column joined from a metric in its measure's
+   * ({@link EntityUnits}). A column the sources map holds readings; a formula or a joined figure is no reading, and stays
+   * as stored under a unit with an offset. Absent from a row the display moves nothing of.
+   */
+  private void displayed(List<Map<String, Object>> rows, EntityManifest m) {
+    long tenant = RequireTenant.current();
+    UnitsManifest.Display display = units.display(tenant);
+    if (!display.moves()) return;   // nothing chosen: nothing to read
+    ReadUnits read = Jdbc.transaction(adminDs, "EntityReadResource.units", c -> {
+      return ReadUnits.of(c, tenant, m);   // a block: an expression lambda matches both of transaction's bodies
+    });
+    Map<String, String> moving = read.moving();
+    // its source's owner's units (#2542)
+    Vocabulary written = moving.isEmpty() ? Vocabulary.CATALOGUE : units.vocabulary(read.owner());
+    for (Map<String, Object> row : rows)
+      DisplayUnits.row(row, moving, read.levels(), display, written)
+          .ifPresent(shown -> row.put(DisplayUnits.DISPLAY, shown));
+  }
+
+  private static List<Map<String, Object>> toRows(List<?> rows, List<String> cols, List<String> extra, boolean units) {
     List<Map<String, Object>> out = new ArrayList<>();
     for (Object r : rows) {
       Object[] arr = (Object[]) r; // always >= 2 selected columns (canonical [+ identity] + _conflicts)
@@ -234,6 +265,7 @@ public class EntityReadResource {
       for (int i = 0; i < cols.size(); i++) row.put(cols.get(i), TemporalText.entityWire(arr[i]));
       for (int i = 0; i < extra.size(); i++) row.put(extra.get(i), arr[cols.size() + i]);
       row.put("_conflicts", arr[cols.size() + extra.size()]); // JSON text, "{}" when no conflict
+      if (units) row.put(SourceUnits.UNITS, arr[cols.size() + extra.size() + 1]);   // JSON text, "{}" when every one converted
       out.add(row);
     }
     return out;

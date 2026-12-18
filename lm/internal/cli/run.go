@@ -131,6 +131,17 @@ func newRunCmd() *cobra.Command {
 					return err
 				}
 			}
+			// #2470: a person accepted those cells lost — the alert stays, the values were never delivered as declared
+			if run.LossAcceptedAt != nil {
+				by := ""
+				if run.LossAcceptedBy != nil {
+					by = fmt.Sprintf(" by user %d", *run.LossAcceptedBy)
+				}
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "• loss accepted %s%s — the cells stay as written\n",
+					output.HumanTime(run.LossAcceptedAt), by); err != nil {
+					return err
+				}
+			}
 			// A table that shrank must say why: rows a csv file no longer holds, removed by a run that
 			// read the whole file (#1195), or the older versions of a key, removed by a jdbc table's
 			// first keyed run (#1196). Outside the IN/OUT/SKIPPED identity, so a note.
@@ -184,6 +195,8 @@ func newRunCmd() *cobra.Command {
 	wait.registerAs(get, "wait-evaluated",
 		"kind:Process has evaluated the rows the run wrote (exit 1 if the hub cannot say)")
 	r.AddCommand(get)
+
+	r.AddCommand(newRunAcceptLossCmd())
 
 	r.AddCommand(&cobra.Command{
 		Use:   "cancel ID",
@@ -257,4 +270,73 @@ func waitForEvaluated(ctx context.Context, c *client.Client, run types.Run, w wa
 		}
 		run = next
 	}
+}
+
+// newRunAcceptLossCmd is `lm run accept-loss` (#2470): a person accepts that values a run emptied are missing, so Lux
+// stops counting the run against its source. The debt was born in the run; --connector and --endpoint only select runs.
+func newRunAcceptLossCmd() *cobra.Command {
+	var connector, endpoint string
+	cmd := &cobra.Command{
+		Use:   "accept-loss [ID]",
+		Short: "Accept as missing the values a run emptied; without ID, those of every run of --connector (--endpoint)",
+		Long: `A run that did not deliver cells as declared left those values missing or altered in the hub: most often a
+value a hook could not read, emptied with on-error: soft (lm run get counts them). Lux does not confirm
+the metrics over the source until it is read again whole from its first row with every cell delivered,
+or a person accepts the loss here.
+
+accept-loss records that you accept those values as lost, with who and when. It does not deliver or correct them, and
+the run keeps its cell count. Only ended runs that still owe values count: one accepted already, or whose source was
+read again whole since, is left as it is.`,
+		Example: `  lm run accept-loss 3f2a
+  lm run accept-loss --connector accounting
+  lm run accept-loss --connector accounting --endpoint invoices`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if endpoint != "" && connector == "" {
+				return fmt.Errorf("--endpoint names an endpoint of --connector: name the connector too")
+			}
+			if len(args) == 1 && strings.TrimSpace(args[0]) == "" {
+				return fmt.Errorf("the run ID is blank: name a run, or --connector NAME")
+			}
+			if len(args) == 1 && connector != "" {
+				return fmt.Errorf("name the run or --connector, not both: an acceptance never guesses which you meant")
+			}
+			if len(args) == 0 && connector == "" {
+				return fmt.Errorf("name the runs whose emptied values to accept: an ID, or --connector NAME (and --endpoint NAME)")
+			}
+			c, err := ClientFromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			var n int
+			if len(args) == 1 {
+				id, err := resolveRunID(c, args[0])
+				if err != nil {
+					return err
+				}
+				if n, err = c.RunAcceptLoss(id); err != nil {
+					return err
+				}
+			} else {
+				cid, err := resolveConnectorFilter(c, connector)
+				if err != nil {
+					return err
+				}
+				eid := ""
+				if endpoint != "" {
+					if eid, err = resolveEndpointID(c, cid, endpoint); err != nil {
+						return err
+					}
+				}
+				if n, err = c.RunAcceptLossAll(cid, eid); err != nil {
+					return err
+				}
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "accepted: %d run(s) with emptied cells\n", n)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&connector, "connector", "", "the connector (name or id) whose runs to accept")
+	cmd.Flags().StringVar(&endpoint, "endpoint", "", "only the runs of this endpoint of --connector (name or id)")
+	return cmd
 }

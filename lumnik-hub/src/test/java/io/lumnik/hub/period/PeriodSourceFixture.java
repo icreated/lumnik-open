@@ -23,6 +23,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -403,7 +404,7 @@ public class PeriodSourceFixture {
     public void clean() {
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_pcclient");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'pcclient'");
-        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_pc_clients");
+        TestTables.dropHeld(adminDs, "connector", "t_pc_clients");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name = 't_pc_clients'");
         execSql(adminDs, "DELETE FROM core.metric_join_memory WHERE metric = '" + PERIODS_METRIC + "'");
         execSql(adminDs, "DELETE FROM core.close_snapshot_subject WHERE name LIKE 'pc-%'");
@@ -417,7 +418,7 @@ public class PeriodSourceFixture {
         MetricBuilds.drop(adminDs, WAIT_METRIC);
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_pcvente");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'pcvente'");
-        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_pc_ventes");
+        TestTables.dropHeld(adminDs, "connector", "t_pc_ventes");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name = 't_pc_ventes'");
         execSql(adminDs, "DELETE FROM core.metric_join_memory WHERE metric IN ('" + METRIC + "', 'pc_other')");
         execSql(adminDs, "DROP VIEW IF EXISTS " + VIEW);

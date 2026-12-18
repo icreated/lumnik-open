@@ -105,7 +105,7 @@ public class RestEndpointWriter implements ItemWriter<Map<String, Object>> {
         }
 
         int[] unreadable = new int[items.size()];
-        MappingState state = new MappingState();
+        MappingState state = engine.state(ctx.tenantId());   // its tenant's units (#2542)
         List<Map<String, Object>> mapped = engine.transformEach(mapping,
             HybridJsonbWriter.promoted(spec, items, i -> unreadable[i]++), state);
         List<Map<String, Object>> keptItems = new ArrayList<>(items.size());

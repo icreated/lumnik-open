@@ -416,6 +416,127 @@ class LuxTrustReaderIT {
         assertThat(codes(r)).containsExactly("delivery.healthy");
     }
 
+    /**
+     * #2470: values a run emptied stay missing until the source is read again whole or a person accepts them: a later
+     * run that emptied nothing proves nothing.
+     */
+    @Test
+    void cellsARunEmptiedKeepTheStreamUnknown() {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        Instant started = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        celled(run(c.connector(), c.endpoint(), "Completed", started, null), "lost");
+        run(c.connector(), c.endpoint(), "Completed", started.plusSeconds(120), null);
+
+        TrustRead r = read(1L, target(c));
+
+        assertThat(r.state()).isEqualTo(TrustState.UNKNOWN);
+        assertThat(codes(r)).containsExactly("content.cells-lost", "delivery.healthy");
+    }
+
+    /** #2470: the file read again whole with no cell emptied replaced what was emptied: the stream owes nothing. */
+    @Test
+    void aWholeReadReplacesTheEmptiedCells() {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        Instant started = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID lost = celled(run(c.connector(), c.endpoint(), "Completed", started, null), "lost");
+        celled(run(c.connector(), c.endpoint(), "Completed", started.plusSeconds(120), null), "whole");
+
+        TrustRead r = read(1L, target(c));
+
+        assertThat(r.state()).isEqualTo(TrustState.ATTESTED);
+        assertThat(codes(r)).containsExactly("delivery.healthy");
+        acceptLoss("/connector", c, 0);   // read again whole since: nothing left to accept
+        assertThat(acceptedBy(lost)).isEqualTo("-");
+    }
+
+    /**
+     * #2470, through the door: a person accepts the run's emptied values missing. The stream owes nothing, the run keeps
+     * its cell errors and says who accepted; accepting it again accepts nothing.
+     */
+    @Test
+    void aLossAcceptedThroughTheDoorLiftsTheDoubt() {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        UUID lost = celled(run(c.connector(), c.endpoint(), "Completed", Instant.now().truncatedTo(ChronoUnit.MICROS),
+            null), "lost");
+
+        AS.apply(given()).when().post("/api/platform/runs/" + lost + "/accept-loss").then().statusCode(200)
+            .body("accepted", equalTo(1));
+
+        TrustRead r = read(1L, target(c));
+        assertThat(r.state()).isEqualTo(TrustState.ATTESTED);
+        assertThat(codes(r)).containsExactly("delivery.healthy");
+        assertThat(acceptedBy(lost)).isEqualTo("1 1");
+        AS.apply(given()).when().post("/api/platform/runs/" + lost + "/accept-loss").then().statusCode(200)
+            .body("accepted", equalTo(0));
+        AS.apply(given()).when().get("/api/platform/runs/" + lost).then().statusCode(200)
+            .body("cellErrors", equalTo(1)).body("lossAcceptedBy", equalTo(1));
+    }
+
+    /**
+     * #2470: an accepted run is passed over, never taken for a whole read — an older run no one accepted still owes its
+     * values, until the stream's runs are accepted together.
+     */
+    @Test
+    void anOlderLossNoOneAcceptedStillOwes() {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        Instant started = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        celled(run(c.connector(), c.endpoint(), "Completed", started, null), "lost");
+        UUID newer = celled(run(c.connector(), c.endpoint(), "Completed", started.plusSeconds(120), null), "lost");
+        AS.apply(given()).when().post("/api/platform/runs/" + newer + "/accept-loss").then().statusCode(200)
+            .body("accepted", equalTo(1));
+
+        assertThat(codes(read(1L, target(c)))).containsExactly("content.cells-lost", "delivery.healthy");
+
+        acceptLoss("/endpoint", c, 1);
+        assertThat(codes(read(1L, target(c)))).containsExactly("delivery.healthy");
+    }
+
+    /**
+     * #2470: a run still going is never accepted — its next chunk writes its row back whole, and may empty more cells
+     * than a person accepted: refused by its id, passed over by its connector's.
+     */
+    @Test
+    void aRunStillGoingIsNeverAccepted() {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        UUID going = celled(run(c.connector(), c.endpoint(), "Running", Instant.now().truncatedTo(ChronoUnit.MICROS),
+            null), "lost");
+
+        AS.apply(given()).when().post("/api/platform/runs/" + going + "/accept-loss").then().statusCode(409);
+        acceptLoss("/connector", c, 0);
+
+        assertThat(acceptedBy(going)).isEqualTo("-");
+    }
+
+    /** #2470: an acceptance is always who and when, on a lost run: either half alone is refused by the database. */
+    @ParameterizedTest
+    @ValueSource(strings = {"loss_accepted_by = 1", "loss_accepted_at = now()"})
+    void anAcceptanceIsAlwaysWhoAndWhen(String half) {
+        Chain c = chain(LuxChain.inTwelveHours(), null);
+        chains.publish(c);
+        UUID lost = celled(run(c.connector(), c.endpoint(), "Completed", Instant.now().truncatedTo(ChronoUnit.MICROS),
+            null), "lost");
+
+        assertThatThrownBy(() -> Jdbc.update(admin, "LuxTrustReaderIT.half", "UPDATE connector.connector_run SET "
+            + half + " WHERE id = ?", ps -> ps.setObject(1, lost)))
+            .satisfies(e -> assertThat(Jdbc.sqlStateOf(e)).isEqualTo("23514"));
+    }
+
+    @Test
+    void anAcceptanceNamesTheRunOrTheConnector() {
+        AS.apply(given()).when().post("/api/platform/runs/accept-loss").then().statusCode(400);
+        AS.apply(given()).when().post("/api/platform/runs/accept-loss?endpoint=" + UUID.randomUUID()).then()
+            .statusCode(400);
+        AS.apply(given()).when().post("/api/platform/runs/accept-loss?connector=" + UUID.randomUUID()).then()
+            .statusCode(404);
+        AS.apply(given()).when().post("/api/platform/runs/" + UUID.randomUUID() + "/accept-loss").then()
+            .statusCode(404);
+    }
+
     @Test
     void withoutExpectationItIsUnwatched() {
         Chain c = chain(null, null);
@@ -883,6 +1004,31 @@ class LuxTrustReaderIT {
                 ps.setString(1, how);
                 ps.setObject(2, run);
             });
+    }
+
+    /** #2470: what {@code run} left its stream's cells as — lost (one emptied), or read whole with none. Its id. */
+    private UUID celled(UUID run, String how) {
+        Jdbc.update(admin, "LuxTrustReaderIT.celled", "UPDATE connector.connector_run SET content_cells = ?, "
+            + "cell_errors = CASE WHEN ? = 'lost' THEN 1 ELSE 0 END, records_out = 2 WHERE id = ?", ps -> {
+                ps.setString(1, how);
+                ps.setString(2, how);
+                ps.setObject(3, run);
+            });
+        return run;
+    }
+
+    /** #2470: accepts, through the door, the loss of {@code c}'s runs — of its endpoint when {@code by} says so. */
+    private void acceptLoss(String by, Chain c, int expected) {
+        String query = "?connector=" + c.connector() + ("/endpoint".equals(by) ? "&endpoint=" + c.endpoint() : "");
+        AS.apply(given()).when().post("/api/platform/runs/accept-loss" + query).then().statusCode(200)
+            .body("accepted", equalTo(expected));
+    }
+
+    /** {@code "<cell_errors> <loss_accepted_by>"} of {@code run}, or {@code -} when no one accepted its loss. */
+    private String acceptedBy(UUID run) {
+        return Jdbc.queryOne(admin, "LuxTrustReaderIT.acceptedBy", "SELECT coalesce(cell_errors || ' ' || loss_accepted_by, '-') "
+            + "FROM connector.connector_run WHERE id = ?", ps -> ps.setObject(1, run), rs -> rs.getString(1))
+            .orElseThrow();
     }
 
     /**

@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.manifest.HubYaml;
+import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.validator.*;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -20,6 +23,7 @@ public class ConnectorValidatorResource {
     private static final YAMLMapper YAML = HubYaml.mapper();
 
     @Inject ConnectorValidationService service;
+    @Inject UnitsStore units;
     @Inject ObjectMapper json;
 
     @POST
@@ -38,7 +42,9 @@ public class ConnectorValidatorResource {
                     "could not parse manifest: " + e.getMessage(), List.of())),
                 List.of())).build();
         }
-        return Response.ok(service.validate(manifest)).build();
+        // a unit a hook names, read in the tenant's units as the apply door reads it (#2547 review)
+        return Response.ok(service.validate(manifest,
+            () -> units.vocabulary(ManifestOwner.of(RequireTenant.current())))).build();
     }
 
     @GET

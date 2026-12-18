@@ -8,6 +8,7 @@ import { FilterBar } from './filterbar.mjs';
 import { Detail } from './detail.mjs';
 import { PageNav } from './pagenav.mjs';
 import { dataAsOfLine } from '../format.mjs';
+import { shownDetail } from '../views.mjs';
 import { createPager, truncationLabel, PAGE_SIZE } from '../pager.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { resolveLink, followView, settleProbe } from '../links.mjs';
@@ -180,7 +181,7 @@ export function Fiches({ views, onCount, mapBackground }) {
     try {
       const yaml = await loadYaml(currentView.name);
       const payload = await views.detail(yaml, key);
-      setDetail({ status: 'ready', payload });
+      setDetail({ status: 'ready', payload: shownDetail(payload) });   // #2524
     } catch (e) {
       setDetail({ status: 'error', kind: e.kind || 'error', message: e.message || String(e) });
     }

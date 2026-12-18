@@ -38,9 +38,10 @@ public class ExportScheduler {
 
     private static final Logger LOG = Logger.getLogger(ExportScheduler.class);
 
+    // #2485: one a unit moved under is due nothing until it is applied again (its claim would refuse it anyway)
     private static final String SELECT_SCHEDULED =
         "SELECT tenant_id, name, schedule, created_at, id FROM connector.export_manifest " +
-        "WHERE schedule IS NOT NULL";
+        "WHERE schedule IS NOT NULL AND unit_suspended IS NULL";
 
     // #2394: this Export's runs, never its name's: one applied again after a removal owes again a slot the removed one ran
     private static final String OCCURRENCE_EXISTS =

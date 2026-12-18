@@ -24,7 +24,7 @@ public class MyConnectorValidator implements ConnectorValidator {
     }
 
     @Override
-    public List<ValidationError> validateCrossField(JsonNode spec) {
+    public List<ValidationError> validateCrossField(JsonNode spec, Supplier<Vocabulary> units) {
         // Optional: rules that can't be expressed declaratively.
         return List.of();
     }

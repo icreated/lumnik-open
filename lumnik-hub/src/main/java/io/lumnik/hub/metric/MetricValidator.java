@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
 import io.lumnik.hub.metric.AcrossMeasure.Axis;
@@ -24,6 +25,9 @@ import io.lumnik.hub.metric.MetricManifest.Grain;
 import io.lumnik.hub.metric.OverTimeColumns.OverTimeColumn;
 import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.unit.UnitWarnings;
+import io.lumnik.hub.unit.UnitWarnings.Converted;
+import io.lumnik.hub.unit.UnitWarnings.MeasureUnits;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.ResolvedView;
 import io.lumnik.hub.view.ViewFilter;
@@ -53,19 +57,24 @@ public final class MetricValidator {
     /**
      * The manifest with what validation learned: each measure's unit (counts and date min/max have none) and kind, and
      * the columns of its {@code across} entries in view order (empty when it declares none), then those of its
-     * {@code over_time} and {@code periods} entries.
+     * {@code over_time} and {@code periods} entries. And what its units say (#2507): how a measure's figure becomes the
+     * unit it declares ({@code conversionByMeasure}, the compiler's to render), or why the metric waits, invalid
+     * ({@code waits}, its apply's to store).
      */
     public record Validated(MetricManifest m, EntityColumns e, Map<String, String> unitByMeasure,
                             Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across,
                             List<OverTimeColumn> overTime, List<PeriodColumn> periods,
-                            Map<String, PeriodColumn> periodByColumn) {
+                            Map<String, PeriodColumn> periodByColumn, Map<String, Converted> conversionByMeasure,
+                            Optional<String> waits) {
 
         /** {@code periods} by column, built once: what {@link #periodColumn} reads. */
         public Validated(MetricManifest m, EntityColumns e, Map<String, String> unitByMeasure,
                          Map<String, MeasureKind> kindByMeasure, List<AcrossColumn> across,
-                         List<OverTimeColumn> overTime, List<PeriodColumn> periods) {
+                         List<OverTimeColumn> overTime, List<PeriodColumn> periods,
+                         MeasureUnits measureUnits) {
             this(m, e, unitByMeasure, kindByMeasure, across, overTime, periods,
-                periods.stream().collect(Collectors.toUnmodifiableMap(PeriodColumn::column, c -> c)));
+                periods.stream().collect(Collectors.toUnmodifiableMap(PeriodColumn::column, c -> c)),
+                Map.copyOf(measureUnits.conversions()), measureUnits.waits());
         }
 
         /** The column of a periods entry named {@code name} (#2304), if it is one. */
@@ -89,7 +98,7 @@ public final class MetricValidator {
         Map<String, MeasureKind> kinds = measures.kinds();
         List<AcrossColumn> across = checkAcross(m, kinds, units, seen);
         return new Validated(m, rows, units, kinds, across, checkOverTime(m, rows, seen),
-            checkPeriods(m, rows, units, seen));
+            checkPeriods(m, rows, units, seen), UnitWarnings.measureUnits(m, rows));
     }
 
     private static void checkEntityAndScope(MetricManifest m, EntityColumns e) {
@@ -288,7 +297,7 @@ public final class MetricValidator {
             claim(seen, name, path);
             List<PeriodColumn> own = PeriodColumns.of(entry, units, m.measures());
             for (PeriodColumn c : own) claimEntryColumn(seen, c.column(), name, path);
-            checkPeriodFormulas(entry, units, path);
+            checkPeriodFormulas(entry, units, path, e.vocabulary());
             columns.addAll(own);
         });
         return List.copyOf(columns);
@@ -299,7 +308,8 @@ public final class MetricValidator {
      * of the entry's measures, or an earlier formula (so the formulas form no cycle). A measure's sides carry its unit,
      * a count's carry none, an earlier formula its declared one.
      */
-    private static void checkPeriodFormulas(Periods.Entry entry, Map<String, String> units, String path) {
+    private static void checkPeriodFormulas(Periods.Entry entry, Map<String, String> units, String path,
+                                            Vocabulary vocabulary) {
         Map<String, String> known = new HashMap<>();
         Set<String> unitless = new HashSet<>();
         for (String of : entry.measures())
@@ -322,7 +332,7 @@ public final class MetricValidator {
                     + "an earlier formula");
             }
             MetricManifestParser.requireUnit(f.unit(), at);
-            MetricUnits.checkStrict(f.expr(), f.unit(), known, unitless, at);
+            MetricUnits.checkStrict(f.expr(), f.unit(), known, unitless, at, vocabulary);
             known.put(declared.getKey(), f.unit());
         }
     }
@@ -580,7 +590,7 @@ public final class MetricValidator {
             }
             resolving.remove(name);
             MetricManifestParser.requireUnit(f.unit(), path);
-            MetricUnits.checkDeclared(f.expr(), f.unit(), units, path);
+            MetricUnits.checkDeclared(f.expr(), f.unit(), units, path, e.vocabulary());
             units.put(name, f.unit());
             kinds.put(name, MeasureKind.NUMBER);
         }

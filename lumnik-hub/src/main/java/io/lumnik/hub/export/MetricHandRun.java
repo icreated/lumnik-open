@@ -49,6 +49,10 @@ public class MetricHandRun {
                     return ApiErrors.conflict("export '" + row.name() + "' changed while the run was starting: "
                         + "run it again");
                 }
+                case SUSPENDED -> {   // #2485
+                    return ApiErrors.conflict(ExportUnitFit.sentence(row.name(),
+                        ExportManifestStore.unitSuspended(c, tenant, row.name()).orElseThrow()));
+                }
                 case STORED -> { }
             }
             Optional<MetricReader.Generation> current = metrics.find(c, tenant, row.sourceMetric())

@@ -35,8 +35,8 @@ class ManifestOwnerInventoryTest {
       Map.entry("EntityRegistry.readRow", "the registry's reload of one name, filtered per tenant on read"),
       Map.entry("EntityRegistry.storedHubwide", "the hub's own work, through a binding an apply checked"),
       Map.entry("EntityViewCompiler.storedYaml", "names a view's SQL already joins: compiling it, not reading for a tenant"),
-      Map.entry("MetricViewCompiler.entityOwner",
-          "the hub's own work: an entity event, under its exclusive lock, reads the owner to judge each metric over it"),
+      Map.entry("EntityViewCompiler.owner", "the hub's own work: an entity event, under its exclusive lock, reads the owner "
+          + "to judge each metric over it; a compile and Ask's probe read it for the owner's units (#2540)"),
       Map.entry("SearchIndexRevalidator#UPDATE core.search_index SET status",
           "the entity of a SearchIndex row its own tenant holds; names are unique on the hub"),
       Map.entry("SearchIndexStore.storedEntityScopes",

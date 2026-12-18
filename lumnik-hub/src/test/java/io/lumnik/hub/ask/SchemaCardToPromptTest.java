@@ -26,6 +26,28 @@ class SchemaCardToPromptTest {
     assertThat(p).contains("\"city\" text  -- city [e.g. Lyon]");
   }
 
+  /** #2509: a column's unit follows its meaning in parentheses, as a measure's and a formula's already do. */
+  @Test
+  void a_columns_unit_follows_its_meaning() {
+    SchemaCard card = new SchemaCard("s", List.of(
+        new SchemaCard.Table("connector.v_parcel", "parcel", List.of(
+            new SchemaCard.Column("weight", "numeric", "Poids", null, "12.5", null, "kg"),
+            new SchemaCard.Column("temp", "numeric", "temp", null, null, null, "°C"),
+            new SchemaCard.Column("amount", "numeric", "Montant", null, null, null, "{currency}")))));
+    String p = card.toPrompt();
+    assertThat(p).contains("\"weight\" numeric  -- Poids (kg) [e.g. 12.5]")
+        .contains("\"temp\" numeric  -- temp (°C)")
+        .contains("\"amount\" numeric  -- Montant [unit read from \"currency\" on each row]");
+  }
+
+  /** A measure's or a formula's meaning already says its unit: the line says it once. */
+  @Test
+  void a_unit_its_meaning_already_says_is_said_once() {
+    SchemaCard card = new SchemaCard("s", List.of(new SchemaCard.Table("connector.metric_m", "m", List.of(
+        new SchemaCard.Column("total", "numeric", "total", "sum(amount) (EUR)", null, List.of(), "EUR")))));
+    assertThat(card.toPrompt()).contains("\"total\" numeric  -- sum(amount) (EUR)\n");
+  }
+
   @Test
   void backward_compatible_three_arg_column_renders_only_label_no_brackets() {
     SchemaCard card = new SchemaCard("s", List.of(

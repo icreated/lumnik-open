@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 )
@@ -10,6 +11,7 @@ type ViewColumn struct {
 	Name   string `json:"name"`
 	Label  string `json:"label"`
 	PgType string `json:"pgType"`
+	Unit   string `json:"unit,omitempty"` // #2523: as stored, as written; `{column}` when each row says its own
 }
 
 // ViewResult is a rendered kind:View: title, ordered columns, and rows aligned to those columns.
@@ -19,6 +21,45 @@ type ViewResult struct {
 	Columns   []ViewColumn `json:"columns"`
 	Rows      [][]string   `json:"rows"`
 	Truncated bool         `json:"truncated"`
+	// Display is each row's display in the tenant's units (#2523), aligned with Rows, nil where it moves nothing;
+	// absent when it moves nothing at all. The rows keep the figures as stored.
+	Display []*Shown `json:"display,omitempty"`
+}
+
+// Cell is row r's column j as a table shows it: its figure in the tenant's display, with the unit shown; else as
+// stored, with the column's unit, its row's when read per row.
+func (v *ViewResult) Cell(r, j int) string {
+	if j >= len(v.Rows[r]) || j >= len(v.Columns) {
+		return ""
+	}
+	col, stored := v.Columns[j], v.Rows[r][j]
+	if r < len(v.Display) {
+		if f, ok := v.Display[r].Figure(col.Name); ok {
+			return f
+		}
+	}
+	unit := rowUnit(col.Unit, func(name string) string {
+		for k, c := range v.Columns {
+			if c.Name == name && k < len(v.Rows[r]) {
+				return v.Rows[r][k]
+			}
+		}
+		return ""
+	})
+	if unit == "" || stored == "" {
+		return stored
+	}
+	return stored + " " + unit
+}
+
+// Converted says the tenant's display moves a figure of one of the rows.
+func (v *ViewResult) Converted() bool {
+	for _, d := range v.Display {
+		if d != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type viewWire struct {
@@ -49,14 +90,24 @@ func (c *Client) ViewRender(yaml []byte, filters []string) (*ViewResult, error) 
 		return nil, err
 	}
 	rows := make([][]string, 0, len(wire.Rows))
-	for _, obj := range wire.Rows {
+	display := make([]*Shown, len(wire.Rows))
+	moved := false
+	for i, obj := range wire.Rows {
 		row := make([]string, len(wire.Columns))
 		for j, col := range wire.Columns {
 			row[j] = StringifyJSON(obj[col.Name])
 		}
 		rows = append(rows, row)
+		if raw, ok := obj[DisplayKey]; ok {
+			display[i] = shownOfRaw(raw)
+			moved = moved || display[i] != nil
+		}
 	}
-	return &ViewResult{Title: wire.Title, Columns: wire.Columns, Rows: rows, Truncated: wire.Truncated}, nil
+	res := &ViewResult{Title: wire.Title, Columns: wire.Columns, Rows: rows, Truncated: wire.Truncated}
+	if moved {
+		res.Display = display
+	}
+	return res, nil
 }
 
 // DetailSource is one entry of the _conflicts ledger for a column: a source's value, or — for a
@@ -91,6 +142,23 @@ type DetailField struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
 	Value string `json:"value"`
+	// #2523: the unit the value is stored in (its row's when read per row), and its figure in the tenant's display
+	Unit    string       `json:"unit,omitempty"`
+	Display *DetailShown `json:"display,omitempty"`
+}
+
+// Shown is the field as a record shows it: its figure in the tenant's display, with the unit shown; else its value,
+// with the unit it is stored in.
+func (f DetailField) Shown() string {
+	if f.Display != nil {
+		if text, ok := figureText(f.Display.Value); ok && f.Display.Unit != "" {
+			return text + " " + f.Display.Unit
+		}
+	}
+	if f.Unit == "" || f.Value == "" {
+		return f.Value
+	}
+	return f.Value + " " + f.Unit
 }
 
 // ViewDetailResult is a rendered kind:View record: its fields plus the _conflicts ledger.
@@ -114,14 +182,19 @@ func (c *Client) ViewDetail(yaml []byte, key string) (*ViewDetailResult, error) 
 		Title  string `json:"title"`
 		Key    string `json:"key"`
 		Fields []struct {
-			Name  string          `json:"name"`
-			Label string          `json:"label"`
-			Value json.RawMessage `json:"value"`
+			Name    string          `json:"name"`
+			Label   string          `json:"label"`
+			Value   json.RawMessage `json:"value"`
+			Unit    string          `json:"unit"`    // #2523
+			Display *DetailShown    `json:"display"` // #2523
 		} `json:"fields"`
 		ConflictLedger bool             `json:"conflictLedger"`
 		Conflicts      []DetailConflict `json:"conflicts"`
 	}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	// a displayed figure is printed as the hub rounded it: json.Number, never a float64 (#2535 review)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&wire); err != nil {
 		return nil, err
 	}
 	res := &ViewDetailResult{
@@ -131,7 +204,8 @@ func (c *Client) ViewDetail(yaml []byte, key string) (*ViewDetailResult, error) 
 		Conflicts:      wire.Conflicts,
 	}
 	for _, f := range wire.Fields {
-		res.Fields = append(res.Fields, DetailField{Name: f.Name, Label: f.Label, Value: StringifyJSON(f.Value)})
+		res.Fields = append(res.Fields, DetailField{Name: f.Name, Label: f.Label, Value: StringifyJSON(f.Value),
+			Unit: f.Unit, Display: f.Display})
 	}
 	return res, nil
 }

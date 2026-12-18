@@ -226,9 +226,14 @@ class ScopeBoundaryInventoryTest {
         .allSatisfy(name -> assertThat(name).endsWith(APPLY_RESOURCE));
   }
 
-  /** Does this door ask about the row it is about to overwrite? */
+  /**
+   * Does this door ask about the row it is about to overwrite? A door no caller bound to a scope reaches
+   * ({@code @TenantWide}) overwrites no stored scope unseen: kind: Units has none (#2522).
+   */
   static boolean consultsTheStoredScope(String javaSource) {
-    return SourceTree.code(javaSource).contains(ScopeInventory.value("apply_doors", "stored_scope_call").asText());
+    String code = SourceTree.code(javaSource);
+    return code.contains(ScopeInventory.value("apply_doors", "stored_scope_call").asText())
+        || code.contains("@TenantWide");
   }
 
   /**
@@ -302,6 +307,12 @@ class ScopeBoundaryInventoryTest {
         "class R { void f() { ApplyScopeBoundary.refuseUnlessCallerHolds(s); } }"))
         .as("the call is the check — and being void, calling it IS acting on it")
         .isTrue();
+    assertThat(consultsTheStoredScope("@TenantWide\nclass R { Response apply(String body) {} }"))
+        .as("#2522: a door no bound caller reaches overwrites no stored scope unseen — kind: Units has none")
+        .isTrue();
+    assertThat(consultsTheStoredScope("class R { /* @TenantWide would do */ }"))
+        .as("a comment naming the marker is not the marker")
+        .isFalse();
   }
 
   // ---- the apply-door sweep (hub-only: ApplyScopeBoundary has no rag counterpart) ----

@@ -24,6 +24,7 @@ final class ReasonCodes {
     static final String RUN_CANCELLED = "run.cancelled";
     static final String CONTENT_ROWS_LOST = "content.rows-lost";
     static final String CONTENT_ENCODING_UNPROVEN = "content.encoding-unproven";
+    static final String CONTENT_CELLS_LOST = "content.cells-lost";
     static final String ATTESTATION_NONE = "attestation.none";
     static final String ATTESTATION_DEPTH = "attestation.depth";
     static final String RESULT_BEHIND = "result.behind";

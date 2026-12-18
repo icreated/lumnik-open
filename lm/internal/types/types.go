@@ -90,6 +90,10 @@ type Run struct {
 	RecordsOut       int64      `json:"recordsOut"`
 	RecordsSkipped   int64      `json:"recordsSkipped"`
 	CellErrors       int64      `json:"cellErrors"`
+	// LossAcceptedAt is when a person accepted the values this run emptied as missing (#2470), LossAcceptedBy who; nil
+	// when no one did, or on an older hub. CellErrors stays as counted.
+	LossAcceptedAt *time.Time `json:"lossAcceptedAt,omitempty"`
+	LossAcceptedBy *int64     `json:"lossAcceptedBy,omitempty"`
 	RecordsRemoved   int64      `json:"recordsRemoved"`
 	FilesUnchanged   int64      `json:"filesUnchanged"`   // #1371: not read, unchanged since read to the end
 	FilesNotArchived int64      `json:"filesNotArchived"` // #1382: read, after_process failed, still in the source

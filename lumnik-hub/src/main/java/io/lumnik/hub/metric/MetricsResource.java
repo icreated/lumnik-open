@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
@@ -18,6 +19,10 @@ import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.ask.ScopeFreshness.Shown;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.DisplayUnits;
+import io.lumnik.hub.unit.ReadUnits;
+import io.lumnik.hub.unit.UnitsManifest;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.view.ViewDataReader;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -62,6 +67,7 @@ public class MetricsResource {
   @Inject MetricViewCompiler compiler;
   @Inject SchemaCardRefresher cardRefresher;
   @Inject AuditRecorder audit;
+  @Inject UnitsStore units;
 
   /**
    * One metric of the list: {@code invalidReason} is null while it is valid; {@code cuts} names its cut entries
@@ -85,7 +91,8 @@ public class MetricsResource {
                                @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> materialization,
                                @JsonInclude(JsonInclude.Include.NON_NULL)
                                List<MetricDistributions.Distribution> distributions,
-                               @JsonInclude(JsonInclude.Include.NON_NULL) Boolean distributionTruncated) {}
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Boolean distributionTruncated,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> display) {}
 
   /** The metrics of the held scopes, valid or not. */
   @GET
@@ -165,12 +172,33 @@ public class MetricsResource {
     if (cited.get("overTime") != null) shown.put("overTime", cited.get("overTime"));
     if (cited.get("periods") != null) shown.put("periods", cited.get("periods"));
     if (cited.get("durations") != null) shown.put("durations", cited.get("durations"));
+    UnitsManifest.Display display = units.display(tenant);
+    Vocabulary written = display.moves() ? units.vocabulary(m.owner()) : Vocabulary.CATALOGUE;   // its owner's (#2542)
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
         read.columns(), read.rows(), read.truncated(), dated == null ? null : dated.at().toString(),
         dated == null ? null : dated.heldBy(), version,
         materialized.map(Availability::said).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::partitions).orElse(null),
-        read.distributions().map(MetricDistributions.Distributions::truncated).orElse(null))).build();
+        read.distributions().map(MetricDistributions.Distributions::truncated).orElse(null),
+        displayed(name, definition.get(), read, display, m.owner(), written))).build();
+  }
+
+  /**
+   * #2523: beside the figures as stored, what the tenant's display shows of them — each column it moves, with the unit
+   * shown, and every row's figures in them, rounded once; null when it moves none. The unit of a column is the
+   * citation's, in the view's order. A periods entry's window — its days, its bounds, its coverage — is no figure and
+   * never moves; a unit with an offset moves only a level: a measure averaging, or taking the least or the most of, one
+   * column ({@link DisplayUnits#read}).
+   */
+  private static Map<String, Object> displayed(String name, String definition, MetricRows read,
+                                               UnitsManifest.Display display, Long owner, Vocabulary written) {
+    ReadUnits units = ReadUnits.of(StoredCitation.parse(name, definition), read.columns(), owner);
+    return DisplayUnits.read(read.rows(), units.moving(), units.levels(), display, written).map(shown -> {
+      Map<String, Object> block = new LinkedHashMap<>();
+      block.put("units", shown.units());
+      block.put("rows", shown.rows());
+      return block;
+    }).orElse(null);
   }
 
   /**

@@ -64,7 +64,7 @@ Location      /inbound/customers-2026-09-24.csv
 | `spec.source.entity` | one of the three | an existing [entity](../entities.md), case-insensitive |
 | `spec.source.metric` | one of the three | a materialised [metric](metrics.md) of the Export's scope ([below](#deliver-a-metrics-newest-result)) |
 | `spec.source.decisions.processes` | one of the three | the [Processes](processes.md) of the Export's scope whose open decisions it sends ([below](#the-open-decisions-of-a-scope)) |
-| `spec.columns` | yes | canonical columns of the entity — a column it [joins from a metric](../entities-metric-joins.md#export-it) or a [formula](../entities-metric-joins.md#send-it-in-an-export) of it too, its run then recording the result of each metric it read —, no duplicates, in file order. Each one a bare name, or `{name, as, format}` ([below](#shape-the-file-for-a-partner)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
+| `spec.columns` | yes | canonical columns of the entity — a column it [joins from a metric](../entities-metric-joins.md#export-it) or a [formula](../entities-metric-joins.md#send-it-in-an-export) of it too, its run then recording the result of each metric it read —, no duplicates, in file order. Each one a bare name, or `{name, as, format, unit}` ([below](#shape-the-file-for-a-partner); `unit`: [in its receiver's unit](#in-its-receivers-unit)). `_entity_id`, `_conflicts`, `_resolution` and `_handle` are refused |
 | `spec.filter` | no | the rows to keep: `column` plus `equals` or `in` ([below](#keep-only-some-rows)) |
 | `spec.order` | yes | the sort, columns taken from `spec.columns` ([ordering](#ordering-and-the-receipt)) |
 | `spec.format.kind` | yes | `csv`, the only format |
@@ -251,6 +251,46 @@ columns:
   by date, and a `filter` on it with dates is equal as an instant: `equals: "2026-07-01"` keeps the
   rows at that day's midnight UTC, as in a view.
 - The same data gives the same file and the same SHA-256, so you can compare a retry.
+
+### In its receiver's unit
+
+A column may say the unit its receiver expects: `unit`, in its long form. The hub converts the
+column into it as it reads it:
+
+```yaml
+columns:
+  - code
+  - name: weight              # the entity holds kg
+    as: POIDS_LB
+    unit: lb                  # the unit the receiver expects
+    format:
+      - format-number: { scale: 2 }
+```
+
+```text
+"code","POIDS_LB"
+"A","2.20"
+"B","5.51"
+```
+
+- **The file does not name the unit.** It is the contract you agreed with the receiver.
+- **The converted value is not rounded:** 1 kg is `2.2046226218487758` lb. `format-number`
+  rounds it.
+- **`order` and `filter` read the column in the entity's unit.**
+- **A unit read from each row** (`unit: "{column}"` on the entity) converts when a `filter` holds
+  that column to one unit, `{ column: chlore_unite, equals: g/L }`.
+- **An Export of a metric** converts a measure from the unit the metric declares.
+- **The apply refuses a column it cannot convert,** and every run asks again:
+
+    ```text
+    Error: API error 400: spec.columns[1].unit: weight holds kg — kg is a mass and m a length: one cannot become the other
+    ```
+
+  The other refusals:
+    - the column holds no unit;
+    - the unit is one the hub does not know, with its suggestion (`Lb`: did you mean `lb`?);
+    - the column's unit is read from each row and no filter holds it to one;
+    - two currencies.
 
 ### Keep only some rows
 
@@ -781,6 +821,67 @@ $ lm export list
 NAME             SOURCE  SCOPE      DESTINATION  ON                     STATE
 carrier-parcels  Parcel  logistics  sftp         loading/ready-to-ship
 ```
+
+### When a unit changes under it
+
+An Export delivers numbers in the unit their column holds, and its receiver expects that unit. If
+an Entity's apply moves the unit of a column an Export delivers or filters on, from `kg` to `t`, the
+Export is **suspended**. A column delivered [in its receiver's unit](#in-its-receivers-unit) is the
+exception (below). Nothing more is delivered: no entry, no scheduled run, no run by hand, no
+retry. Then you tell the receiver.
+
+- **Your tenant's Export:** the Entity's apply still passes, and its answer names the Export:
+
+    ```text
+    warning: export 'carrier-weights' is suspended: the unit of weight changed, from kg to t — apply it again once its receiver expects the new unit
+    ```
+
+- **Another tenant's Export, on a shared Entity:** suspended too. Its tenant reads why in `lm export
+  list` and in its audit trail:
+
+    ```text
+    NAME             SOURCE  SCOPE      DESTINATION  ON  STATE
+    carrier-weights  Parcel  logistics  sftp             suspended: the unit of weight changed, from kg to t — apply it again
+    ```
+
+- **Only applying the Export again releases it.** `lm export resume` and a run by hand are refused,
+  because neither changes what the Export delivers:
+
+    ```text
+    Error: API error 409: export 'carrier-weights' is suspended: the unit of weight changed, from kg to t — apply it again once its receiver expects the new unit
+    ```
+
+- **A column the Entity joins from a metric** (`joins:`) holds the unit of its measure. The metric
+  applied again with that measure in another unit suspends the Export the same way, and so does the
+  Entity joining the column from another measure. The metric's answer names your tenant's Export:
+
+    ```text
+    warning: export 'euj-out' is suspended: the unit of echu changed, from EUR to USD — apply it again once its receiver expects the new unit
+    ```
+
+- **No number moves:** the same unit, another name of it (`lb` and `lbs`), or a unit given to a
+  column that had none.
+- **A column delivered in its receiver's unit** stays delivered in it when the hub still converts
+  the column's new unit: from `kg` to `t`, the receiver still gets `lb`, and the Export runs on. A
+  move it cannot convert suspends it as any: `kg` to `m`, or the unit dropped. A column the Export
+  filters on is judged as any, since the filter's values are written in the column's unit.
+- **An Entity deleted, then applied again:** its Exports stay, but the hub has no earlier definition
+  to compare units with. Every Export over it is suspended, whatever it delivers. The same happens
+  when the stored definition is one the hub cannot read:
+
+    ```text
+    warning: export 'carrier-weights' is suspended: entity Parcel was applied with no stored definition to compare its units with (deleted before, or one this hub cannot read) — apply it again once its receiver expects the new unit
+    ```
+
+- **A run already started** waits for the Entity's apply before it reads its data, then delivers
+  nothing. Its reason is the suspension, or, when the Export was applied again meanwhile:
+
+    ```text
+    entity Parcel was applied while this run started: run it again
+    ```
+- **An Export of a metric is not suspended:** it delivers the metric's figures, in the unit the metric
+  declares. When its column moves to another unit, the hub converts the figure into it, or the metric
+  itself waits, invalid ([Change a column's unit](../units.md#change-a-columns-unit)).
 
 ### When the destination fails
 

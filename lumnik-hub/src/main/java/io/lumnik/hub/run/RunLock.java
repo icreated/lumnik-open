@@ -76,6 +76,15 @@ public final class RunLock implements AutoCloseable {
     }
   }
 
+  /**
+   * {@code body} in a transaction on this lock's own connection, which the session lock outlives: what a run must hold
+   * while it works, transaction-scoped (#2485), takes no second connection from the pool while this one is held — the
+   * shape that starves it under concurrent runs.
+   */
+  public <T> T transaction(String label, Jdbc.TxFunction<T> body) {
+    return Jdbc.transaction(conn, label, body);
+  }
+
   @Override
   public void close() {
     try (PreparedStatement ps = conn.prepareStatement("SELECT pg_advisory_unlock(?)")) {

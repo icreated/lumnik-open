@@ -14,6 +14,7 @@ import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricWatermark.Watermark;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.unit.UnitsStore;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -306,15 +307,18 @@ public class MetricMaterializer {
         if (owed.isEmpty()) return new Build.Served();
         Due answering = new Due(due.tenant(), due.metric(), owed.get().seq(), due.definitionVersion(), due.attempts());
         answers.set(answering);
-        record Stored(String entity, String yaml, int version, UUID id) {}
+        record Stored(String entity, String yaml, int version, UUID id, Long owner) {}
         Optional<Stored> stored = Jdbc.queryOne(c, "MetricMaterializer.build manifest",
-            "SELECT entity, yaml_text, definition_version, id FROM core.metric_manifest "
+            "SELECT entity, yaml_text, definition_version, id, owner_tenant_id FROM core.metric_manifest "
             + "WHERE name = ? AND status = 'valid' AND materialize", ps -> ps.setString(1, due.metric()),
-            rs -> new Stored(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getObject(4, UUID.class)));
+            rs -> new Stored(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getObject(4, UUID.class),
+                rs.getObject(5, Long.class)));
         if (stored.isEmpty()) return new Build.Gone();
         MetricManifest m = MetricManifestParser.INSTANCE.parse(stored.get().yaml());
         EntityManifest entity = compiler.entityOf(c, due.tenant(), stored.get().entity());
-        MetricValidator.Validated v = MetricValidator.validate(m, MetricViewCompiler.columnsOf(c, entity));
+        // in the metric's owner's units, as its apply read them (#2541): a shared metric reads the catalogue
+        MetricValidator.Validated v = MetricValidator.validate(m, MetricViewCompiler.columnsOf(c, entity,
+            UnitsStore.vocabulary(c, stored.get().owner())));
         hook(Stage.BUILD, c);
         Live live = MetricFreshness.live(c, due.tenant(), stored.get().entity()).orElseThrow();
         Coverage coverage = coverage(c, due, v, stored.get().entity());
@@ -515,11 +519,12 @@ public class MetricMaterializer {
     /**
      * Ends the obligation, then logs one line and counts. {@code detail} is the {@code last_error} of a failure that
      * brings one, logged as a warning with {@code cause}'s stack; without one, the ending records what
-     * {@link MaterializeOutcome#errorWithoutDetail} says and logs an info line.
+     * {@link MaterializeOutcome#errorWithoutDetail} says and logs an info line. The {@code last_error} is what
+     * {@code lm metric get} shows, so it is in words ({@link Jdbc#forReader}, #2464); the log keeps the code label.
      */
     private MaterializeOutcome ended(Due due, MaterializeOutcome outcome, String detail, Throwable cause) {
         refreshes.ended(due.tenant(), due.metric(), due.requestSeq(), outcome,
-            detail != null ? detail : outcome.errorWithoutDetail());
+            detail != null ? Jdbc.forReader(detail) : outcome.errorWithoutDetail());
         String name = outcome.name().toLowerCase(Locale.ROOT);
         if (detail == null) LOG.infof("metric %s tenant %d: %s", due.metric(), due.tenant(), name);
         else LOG.warnf(cause, "metric %s tenant %d: %s (%s)", due.metric(), due.tenant(), name, detail);

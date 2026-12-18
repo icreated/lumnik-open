@@ -2,6 +2,7 @@ package io.lumnik.hub.export.run;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
@@ -25,6 +26,8 @@ import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.run.RunLock;
 import io.lumnik.hub.run.RunQueueClaim;
+import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.workflow.WorkflowRegistry;
 import io.lumnik.hub.workflow.entry.EntryWriters;
 import io.quarkus.agroal.DataSource;
@@ -45,6 +48,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
@@ -94,6 +98,9 @@ public class ExportEntryDrainer {
         + "AND r.export_name = o.export_name AND r.status IN ('Queued', 'Running')) "
         + "AND NOT EXISTS (SELECT 1 FROM connector.export_queue_hold h WHERE h.tenant_id = o.tenant_id "
         + "AND h.export_name = o.export_name AND (h.state = 'Suspended' OR h.next_attempt_at > now())) "
+        // #2485: nor of an Export a unit moved under (its claim would refuse it anyway)
+        + "AND NOT EXISTS (SELECT 1 FROM connector.export_manifest m WHERE m.tenant_id = o.tenant_id "
+        + "AND m.name = o.export_name AND m.unit_suspended IS NOT NULL) "
         + "ORDER BY o.event_xact, o.event_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -220,7 +227,9 @@ public class ExportEntryDrainer {
         Optional<StoredMetric> metric = metrics.find(conn, d.tenantId(), d.metric());
         Set<String> columns = metric.isEmpty() ? Set.of()
             : EntityViewCompiler.columnTypesOf(conn, MetricCompiler.viewName(metric.get().name())).keySet();
-        if (MetricSource.resolve(manifest, metric, columns, formatters) instanceof ExportDefinitionCheck.Problem problem) {
+        Supplier<Vocabulary> units = () -> UnitsStore.vocabulary(conn, ManifestOwner.of(d.tenantId()));   // #2541
+        if (MetricSource.resolve(manifest, metric, columns, formatters, units)
+                instanceof ExportDefinitionCheck.Problem problem) {
             endMetric(claim, d, row, address, problem.sentence());
             return null;
         }

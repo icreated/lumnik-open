@@ -10,6 +10,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -105,8 +106,7 @@ class ReverseLookupPlanIT {
         };
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             st.execute("DROP VIEW IF EXISTS " + view);
-            st.execute("DROP TABLE IF EXISTS connector." + res);
-            st.execute("DROP TABLE IF EXISTS connector." + reg);
+            TestTables.dropHeld(adminDs, "connector", res, reg);
             st.execute("CREATE TABLE connector." + res + " (tenant_id bigint NOT NULL, id text, ref " + sourceType + ")");
             st.execute("CREATE TABLE connector." + reg + " (tenant_id bigint NOT NULL, instrument " + lookupType + ", calib text)");
             st.execute("INSERT INTO connector." + res + " SELECT 1, 'R-' || g, " + sourceValue + " FROM generate_series(1, 100000) g");

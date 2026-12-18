@@ -35,6 +35,7 @@ class DeploymentWideInventoryTest {
       "AppRegistrationStore", "upsert|delete",
       "MetricViewCompiler", "apply|delete",
       "VitalStore", "upsert|delete",
+      "UnitsStore", "upsert|delete",
       "PlatformIndexer", "reindex");
 
   /** Callers that are no door: the hub's own work, with no caller whose role could be asked. */

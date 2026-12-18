@@ -1,9 +1,9 @@
 import { html } from '../html.mjs';
-import { cell } from '../format.mjs';
+import { viewCell } from '../views.mjs';
 import { CellLink } from './celllink.mjs';
 
 // B4: tablet/display table (NEW rendering vs the spike — same data as <Cards/>, server column
-// labels as a sticky header, every cell through cell()). Mounted only from the
+// labels as a sticky header, every cell through viewCell()). Mounted only from the
 // tablet breakpoint up (layout.mjs picks; <Cards/> is the other side).
 export function Table({ columns, rows, links, onFollow, onOpen }) {
   return html`
@@ -17,7 +17,10 @@ export function Table({ columns, rows, links, onFollow, onOpen }) {
           return html`
             <tr role="button" tabindex="0" onClick=${() => onOpen(key)}
                 onKeyDown=${e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(key); } }}>
-              ${columns.map((c, i) => html`<td class=${i === 0 ? 'key' : ''}><${CellLink} links=${links} column=${c.name} row=${row} text=${cell(row[c.name])} onFollow=${onFollow} /></td>`)}
+              ${columns.map((c, i) => {
+                const v = viewCell(row, c);   // #2524: converted by the tenant's display, the stored value in the title
+                return html`<td class=${i === 0 ? 'key' : ''} title=${v.title}><${CellLink} links=${links} column=${c.name} row=${row} text=${v.text} onFollow=${onFollow} /></td>`;
+              })}
             </tr>
           `;
         })}

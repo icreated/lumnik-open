@@ -1,6 +1,7 @@
 package io.lumnik.hub.validator.jdbc;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.jdbc.HikariPoolRegistry;
 import io.lumnik.hub.connector.jdbc.JdbcPromote;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
@@ -28,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -64,7 +66,7 @@ public class JdbcConnectorValidator implements ConnectorValidator {
     }
 
     @Override
-    public List<ValidationError> validateCrossField(JsonNode spec) {
+    public List<ValidationError> validateCrossField(JsonNode spec, Supplier<Vocabulary> units) {
         List<ValidationError> errs = new ArrayList<>();
         NoMappingBlock.refuse("jdbc-generic", spec.path("mapping"), "Rename a column with source.tables[].rename", errs);
         validateDialect(spec.path("connection"), errs);

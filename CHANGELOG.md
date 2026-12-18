@@ -7,6 +7,68 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.22.0 — 2026-12-18
+
+A number carries its unit. The hub knows a catalogue of units: an Entity converts each source into its column's unit,
+a metric measure into the unit it declares, an Export column into its receiver's. A reader whose unit contradicts what
+it reads is refused, or waits. A tenant reads figures in its locale and its units, and names the units of its trade.
+Lux no longer confirms a figure over values a run emptied. Six database migrations, applied at start. `lm` 1.18.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Rename an Entity column mapped to `_units` or `_display`** before you upgrade. Both names are now the hub's, and a
+  stored Entity that maps one can no longer be read.
+- **Declare `decimal-separator` on each `parse-number` without one** that reads values such as `1,234` or `12.500`.
+  Such a cell is now refused instead of guessed.
+- **After the upgrade, run `lm status`.** A source whose earlier runs emptied cells keeps its vitals unconfirmed: read
+  it again whole, or run `lm run accept-loss --connector <name>`.
+- **Apply again each metric whose measure declares another unit than its column.** It now converts, or waits invalid
+  when it cannot.
+- **Apply each Process again, unchanged.** It then records the units its thresholds are written in.
+- **With several hub replicas, stop them, then start the new one.** An old replica runs an Export that a unit change
+  suspended.
+- **Install the new `lm` with the hub.** `lm units`, `lm run accept-loss` and the converted figures need it.
+- **Readers of the JSON** see more fields: `display` on a metric read, `_display` on an Entity's or a view's rows, and
+  each view column's `unit`.
+- **New refusals:** a Process condition comparing two columns of known, different units; a vital `unit` its measure
+  does not hold; an Entity, metric or Export unit that cannot convert; an apply that moves the unit an enabled Process
+  compares (`409`).
+- **`lm process list` says `disabled`** for a disabled Process, where it said `baselining` or `observing`.
+- **A request path with a backslash in a parameter** is answered `400`.
+
+### Added
+- **A catalogue of units.** The hub reads the unit of an Entity column, a formula and a metric measure. `m3/h` and
+  `m³/h` are one unit; `Kg` is warned about as a near miss of `kg`. A warning never refuses.
+- **Two sources, two units.** `units` on a source says the unit it writes, or reads it from each row. The view
+  converts into the column's unit before it fuses.
+- **A measure in another unit.** `sum: weight, unit: t` over a column in kg gives tonnes.
+- **An Export in its receiver's unit.** `unit` on a column: the file carries pounds where the Entity holds kilograms.
+- **A quantity typed with its unit.** `parse-quantity` splits `12,5 kg` into a number and a unit.
+- **How a tenant reads figures.** `kind: Units` declares a locale, a unit system and a unit per dimension. The app
+  writes every number and date in that locale, and shows a converted figure with the stored one in its tooltip.
+  `lm metric get`, `lm entity get` and `lm view` print it converted and say so. `lm units get`, `lm units apply -f`,
+  `lm units rm`.
+- **A tenant's own units.** `spec.units` names a unit of the trade as a factor of a known one: a `tonneau` is 900 L.
+  The tenant's Entities, metrics, vitals, processes, exports and display read it.
+- **Values a run emptied.** Lux does not confirm a figure over a source whose runs emptied cells, until it is read
+  again whole or `lm run accept-loss` accepts the loss.
+- **The Lux schema** is served at its `$id`.
+
+### Changed
+- **A unit that contradicts what reads it** is refused, or holds a metric invalid until they agree. A vital whose
+  measure moved to another unit reads `policy.invalid` until it is applied again.
+- **A unit change never leaves a reader in the old unit.** The apply is refused while an enabled Process compares the
+  column; another tenant's Process is disabled; an Export delivering it is suspended until it is applied again; a
+  Process watching a metric is suspended.
+- **`parse-number` under `auto`** refuses `1,234` instead of guessing, and reads `1,234,567`.
+- **`lm process list` says `disabled`** for a disabled Process.
+
+### Fixed
+- **A metric's last error is in words,** never a code label.
+
+### Security
+- **Quarkus 3.33.5.1,** with the LTS's fixes in the PostgreSQL JDBC driver, Netty, Vert.x and Jackson.
+
 ## v1.21.0 — 2026-12-13
 
 A Process reads time: a condition on the clock, a reading too old to judge, a condition held for a duration, the

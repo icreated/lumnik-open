@@ -7,8 +7,9 @@ import (
 
 // VitalApplied is the hub's answer to applying a kind:Vital manifest.
 type VitalApplied struct {
-	Name     string `json:"name" yaml:"name"`
-	Revision int64  `json:"revision" yaml:"revision"`
+	Name     string   `json:"name" yaml:"name"`
+	Revision int64    `json:"revision" yaml:"revision"`
+	Warnings []string `json:"warnings,omitempty" yaml:"warnings,omitempty"` // #2476: its unit against the measure's
 }
 
 // VitalInvalid is the Status of a vital the hub no longer reads.

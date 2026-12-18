@@ -713,13 +713,75 @@ A decision on a row cites each value it read with them:
   an instant is not shown.
 - `valid_for` says how long the value stays attested after it: past it, a process reads it as
   unknown ([A reading too old to judge](apps/processes.md#a-reading-too-old-to-judge)).
-- The view, Ask and Search do not show them.
+- The view, Ask and Search do not show them. A source may convert into them:
+  [Two sources, two units](#two-sources-two-units-units).
+- A metric, a process and a vital read `unit` when they are applied. A known unit that contradicts
+  what reads it is refused, or holds a metric invalid until they agree
+  ([Units](units.md#two-units-the-hub-knows-that-differ)); a unit the hub cannot judge is warned about.
 - Refused at apply: a blank or padded unit, braces around anything but one column of the Entity,
   an `observed_at` naming the column itself or no column of the Entity.
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/69-refused-unit-brace.yaml
 Error: API error 400: column 'free_chlorine' has the unit '{free_chlorine_unit': a text such as mg/L, or one column in braces such as {unit}
+```
+
+### Two sources, two units — `units`
+
+A US system weighs in pounds and reads Fahrenheit, a European one writes kilograms and Celsius,
+and a sensor sends its unit with each reading. Each source says what it writes:
+
+```yaml
+kind: Entity
+name: Item
+match: [sku]
+columns:
+  weight:      { unit: kg }
+  temperature: { unit: °C }
+sources:
+  - table: t_us_items
+    map:   { sku: sku, weight_lb: weight, temp_f: temperature }
+    units: { weight: lb, temperature: °F }
+  - table: t_eu_items
+    map:   { sku: sku, weight: weight, temp: temperature }
+  - table: t_sensors
+    map:   { sku: sku, t: temperature, u: temperature_unit }
+    units: { temperature: "{temperature_unit}" }
+```
+
+- `units` names a column the source maps, and the unit the source writes it in.
+- A source with no `units` writes the column's own unit.
+- `"{temperature_unit}"`: the unit is in each row, in another column this source maps. The row
+  says `°F`, `°C` or `K`. A unit it says that is no temperature of the list, such as `KG`,
+  gives no value: the view holds none, and names it in `_units`, `{"temperature": ["KG"]}`.
+  A row that gives a value but no unit loses it too, named `""`: `{"temperature": [""]}`. A row
+  with no value loses nothing, and names nothing.
+  `lm entity get` shows `_units` beside `_conflicts`.
+
+- The view converts each source before it fuses them. `150 lb` and `68.04 kg` are two values in
+  `kg`, `68.0388555` and `68.04`: they disagree, and `_conflicts` says so.
+- Only a number converts. Parse a text at the door first (`parse-number`). A number typed with its
+  unit in one cell, `12,5 kg`, is split by
+  [`parse-quantity`](connectors/transformers.md#parse-quantity-a-number-and-its-unit-in-one-cell-125-kg)
+  into a number and a unit column, which `units: { qty: "{unit}" }` then reads. The view holds a
+  converted column as a number, so every source that feeds it writes a number, even one with no
+  `units`.
+- Another `units` at a re-apply rescales every value of the column. Each process on the entity
+  starts again from the new values, without a decision, as after another formula. Another name of
+  the same unit (`lbs` for `lb`) changes nothing.
+
+Refused at apply:
+
+- `units` on a column the source does not map, or on a key (match, join, metric join, identity,
+  a span's `on`): a key is compared as written.
+- A column whose `columns.<c>.unit` is absent, or read from each row: the column needs one unit.
+- Two units that cannot become one another: a mass and a volume, two currencies, a unit the hub
+  does not know (unless it is written exactly as the column's).
+- A source column that is not a number, in the source that declares `units` or in any other source
+  that feeds the column.
+
+```text
+Error: API error 400: source 't_us_items', units.weight: L is a volume and kg a mass: one cannot become the other
 ```
 
 ## Askable immediately
@@ -1374,7 +1436,7 @@ $ lm --context hubadmin entity apply -f docs/apps/demo/entities/67-refused-custo
 Applied entity "AcmeCustomer" → connector."v_acmecustomer"
 $ lm process list
 NAME           ON                        EMIT           ENABLED  STATE
-lyon-customer  connector.v_acmecustomer  decision.lyon  false    baselining: an apply of entity AcmeCustomer disabled it: spec.when reads 'city', not a column of connector.v_acmecustomer — apply it again without it, or enable it once the entity holds it again
+lyon-customer  connector.v_acmecustomer  decision.lyon  false    disabled: an apply of entity AcmeCustomer disabled it: spec.when reads 'city', not a column of connector.v_acmecustomer — apply it again without it, or enable it once the entity holds it again
 ```
 
 ## Read API

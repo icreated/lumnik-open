@@ -182,21 +182,32 @@ public class MetricStore {
     /** One compilation's citation JSON, with its version. */
     public record Definition(int version, String citation) {}
 
+    /** A metric's newest citation this tenant reads, and its owner: whose units it is written in (#2542). */
+    public record Cited(StoredCitation citation, Long owner) {}
+
     /** The newest {@link #definition} this tenant reads of the name, as {@link #definition} owns it; empty when none. */
     public Optional<Definition> latestDefinition(long tenant, String name) {
         return Jdbc.queryOne(adminDs, "MetricStore.latestDefinition", LATEST_DEFINITION,
             ps -> bindLatest(ps, tenant, name), rs -> new Definition(rs.getInt(1), rs.getString(2)));
     }
 
-    /** {@link #latestDefinition(long, String)} on the caller's connection: a card built from it reads one. */
-    public static Optional<Definition> latestDefinition(Connection c, long tenant, String name) {
-        return Jdbc.queryOne(c, "MetricStore.latestDefinition", LATEST_DEFINITION, ps -> bindLatest(ps, tenant, name),
-            rs -> new Definition(rs.getInt(1), rs.getString(2)));
+    /** {@link #latestCitation(Connection, long, String)}, with its owner (#2542). */
+    public static Optional<Cited> latestCited(Connection c, long tenant, String name) {
+        return Jdbc.queryOne(c, "MetricStore.latestCited", LATEST_DEFINITION, ps -> bindLatest(ps, tenant, name),
+            rs -> new Cited(StoredCitation.parse(name, rs.getString(2)), rs.getObject(3, Long.class)));
     }
 
-    /** The citation of {@link #latestDefinition(Connection, long, String)}, read; empty when there is none. */
+    /** {@link #latestCitation(Connection, long, String)} in a read of its own. */
+    public Optional<StoredCitation> latestCitation(long tenant, String name) {
+        return latestDefinition(tenant, name).map(d -> StoredCitation.parse(name, d.citation()));
+    }
+
+    /**
+     * The citation of the newest definition this tenant reads of the name, on the caller's connection (a card built
+     * from it reads one); empty when there is none.
+     */
     public static Optional<StoredCitation> latestCitation(Connection c, long tenant, String name) {
-        return latestDefinition(c, tenant, name).map(d -> StoredCitation.parse(name, d.citation()));
+        return latestCited(c, tenant, name).map(Cited::citation);
     }
 
     /** The citation of {@link #definition(Connection, long, String, int)}, read; empty when there is none. */
@@ -209,7 +220,8 @@ public class MetricStore {
         ps.setLong(2, tenant);
     }
 
-    private static final String LATEST_DEFINITION = "SELECT d.version, d.citation::text FROM core.metric_definition d "
+    private static final String LATEST_DEFINITION = "SELECT d.version, d.citation::text, d.owner_tenant_id "
+        + "FROM core.metric_definition d "
         + "WHERE d.name = ? AND EXISTS (SELECT 1 FROM core.metric_manifest WHERE name = d.name AND owner_tenant_id IS NOT "
         + "DISTINCT FROM d.owner_tenant_id AND " + ManifestOwner.READS + ") ORDER BY d.version DESC LIMIT 1";
 

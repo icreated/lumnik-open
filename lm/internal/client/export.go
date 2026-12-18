@@ -30,6 +30,8 @@ type ExportApplied struct {
 	Failing *int `json:"failing,omitempty" yaml:"failing,omitempty"`
 	// Resumed is what the apply released, "paused" or "suspended" (#2234); empty when the queue was not held.
 	Resumed string `json:"resumed,omitempty" yaml:"resumed,omitempty"`
+	// UnitSuspension is why a unit had moved under the Export (#2485), lifted by this apply; empty when it was not.
+	UnitSuspension string `json:"unitSuspension,omitempty" yaml:"unitSuspension,omitempty"`
 }
 
 // ExportQueue is an Export's held queue of entry deliveries (#2234): paused — tried again at NextAttemptAt — while
@@ -60,6 +62,8 @@ type ExportSummary struct {
 	Waiting         string   `json:"waiting,omitempty" yaml:"waiting,omitempty"`
 	// Queue is the Export's held queue (#2234); nil while it flows.
 	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
+	// UnitSuspended is why a unit moved under the Export (#2485): nothing runs it until it is applied again.
+	UnitSuspended string `json:"unitSuspended,omitempty" yaml:"unitSuspended,omitempty"`
 }
 
 // Source is what an Export reads, as the CLI and the TUI show it: its entity, or "metric <name>" (#2242).

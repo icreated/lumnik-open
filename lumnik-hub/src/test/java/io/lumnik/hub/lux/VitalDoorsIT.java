@@ -39,6 +39,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /** #2336: the storage and the doors of kind: Vital. A vital has no scope of its own: it follows its metric's. */
 @QuarkusTest
@@ -78,6 +79,7 @@ class VitalDoorsIT {
     @AfterEach
     void clean() {
         execSql(adminDs, "DELETE FROM core.vital_manifest WHERE name LIKE 'vt-%'");
+        execSql(adminDs, "DELETE FROM core.units_manifest WHERE owner_tenant_id = 1");
         for (String m : METRICS) {
             execSql(adminDs, "DROP VIEW IF EXISTS " + MetricCompiler.viewName(m));
             execSql(adminDs, "DROP VIEW IF EXISTS " + MetricCompiler.computeViewName(m));
@@ -162,6 +164,61 @@ class VitalDoorsIT {
             .body("owner", equalTo("credit-controller")).body("revision", equalTo((int) r2))
             .body("appliedAt", containsString("T"));
         assertThat(auditRows("vt-one")).isEqualTo(2);
+    }
+
+    /**
+     * #2483: thresholds written in a known unit the measure does not hold are refused — the hub converts no threshold;
+     * the measure's own unit applies.
+     */
+    @Test
+    void aKnownUnitThatContradictsTheMeasuresIsRefused() {
+        apply(integrator(), vital("vt-unit", "overdue_share", "unit: USD")).then().statusCode(400)
+            .body("error", equalTo("spec.unit: the vital reads USD, and the measure holds EUR; the hub converts no "
+                + "threshold"));
+        apply(integrator(), vital("vt-unit", "overdue_share", "unit: EUR")).then().statusCode(200)
+            .body("warnings", nullValue());
+    }
+
+    /**
+     * #2541: a vital is judged in its owner's units, at apply and when Lux reads it. A unit its tenant has not defined
+     * is a label, applied; once the tenant defines it — a sack of 25 kg — it no longer fits a measure in EUR.
+     */
+    @Test
+    void aVitalIsJudgedInItsOwnersUnits() {
+        apply(integrator(), vital("vt-sac", "overdue_share", "unit: sac")).then().statusCode(200);
+        assertThat(LuxContract.rule(integrator(), "vt-sac").at("/business/reason").asText())
+            .isNotEqualTo("policy.invalid");
+        execSql(adminDs, "INSERT INTO core.units_manifest (name, yaml_text, owner_tenant_id) VALUES ('depot', "
+            + "'apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n  units:\n"
+            + "    sac: { is: 25 kg }\n', 1)");
+        assertThat(LuxContract.rule(integrator(), "vt-sac").at("/business/reason").asText())
+            .isEqualTo("policy.invalid");
+        apply(integrator(), vital("vt-sac", "overdue_share", "unit: sac")).then().statusCode(400)
+            .body("error", equalTo("spec.unit: the vital reads sac, and the measure holds EUR; the hub converts no "
+                + "threshold"));
+    }
+
+    /**
+     * #2483: the apply records the unit the measure holds; a vital from before V150 has none recorded, and the hub's
+     * start records the unit its measure holds then — the best known of the one its thresholds were written in.
+     */
+    @Test
+    void theUnitTheMeasureHeldIsRecordedAtApplyAndForAVitalFromBefore() {
+        apply(integrator(), vital("vt-recorded", "overdue_share", "")).then().statusCode(200);
+        assertThat(measureUnit("vt-recorded")).isEqualTo("EUR");
+
+        String yaml = vital("vt-before", "overdue_share", "");
+        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(yaml), yaml, 1L, null, null, null).outcome())
+            .isInstanceOf(ScopeGuardedUpsert.Applied.class);
+        assertThat(measureUnit("vt-before")).as("written as before V150").isEqualTo("<not recorded>");
+        assertThat(store.recordMeasureUnits()).contains("vt-before");
+        assertThat(measureUnit("vt-before")).isEqualTo("EUR");
+        assertThat(store.recordMeasureUnits()).as("once").doesNotContain("vt-before");
+    }
+
+    private String measureUnit(String vital) {
+        return Jdbc.queryOne(adminDs, "VitalDoorsIT.measureUnit", "SELECT coalesce(measure_unit, '<not recorded>') "
+            + "FROM core.vital_manifest WHERE name = ?", ps -> ps.setString(1, vital), rs -> rs.getString(1)).orElseThrow();
     }
 
     @Test
@@ -284,7 +341,7 @@ class VitalDoorsIT {
     void aSharedVitalIsReadButNeitherDeletedNorTakenByATenant() {
         String yaml = vital("vt-shared", "overdue_share", "");
         assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(yaml), yaml, DeploymentTenancy.HUBADMIN_TENANT,
-            null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
+            null, null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
 
         integrator().get("/api/vitals/vt-shared").then().statusCode(200);
         assertThat(integrator().get("/api/vitals").then().extract().jsonPath().getList("name")).contains("vt-shared");
@@ -344,7 +401,7 @@ class VitalDoorsIT {
         VitalManifest vital = VitalManifestParser.INSTANCE.parse(yaml);
         long r1 = apply(integrator(), yaml).then().statusCode(200).extract().jsonPath().getLong("revision");
 
-        assertThat(store.upsert(vital, yaml, 1L, null, Set.of("stock")).outcome())
+        assertThat(store.upsert(vital, yaml, 1L, null, Set.of("stock"), null).outcome())
             .isInstanceOf(ScopeGuardedUpsert.NameHeldOutOfScope.class);
         assertThat(store.delete(1L, "vt-race", Set.of("stock"))).isEqualTo(VitalStore.Deleted.HELD_OUT_OF_SCOPE);
         assertThat(store.find(1L, "vt-race")).hasValueSatisfying(s -> assertThat(s.revision()).isEqualTo(r1));
@@ -362,22 +419,22 @@ class VitalDoorsIT {
     @Test
     void theWriteRefusesTheNewMetricsScopeTheCallerLacksEvenWithNoDoorBefore() {
         String fresh = vital("vt-fresh", "overdue_share", "");
-        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(fresh), fresh, 1L, null, Set.of("stock")).outcome())
+        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(fresh), fresh, 1L, null, Set.of("stock"), null).outcome())
             .isInstanceOf(ScopeGuardedUpsert.NameHeldOutOfScope.class);
         assertThat(store.find(1L, "vt-fresh")).isEmpty();
 
         long r1 = apply(integrator(), vital("vt-moved", "stock_level", "")).then().statusCode(200)
             .extract().jsonPath().getLong("revision");
         String moved = vital("vt-moved", "overdue_share", "");
-        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(moved), moved, 1L, null, Set.of("stock")).outcome())
+        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(moved), moved, 1L, null, Set.of("stock"), null).outcome())
             .isInstanceOf(ScopeGuardedUpsert.NameHeldOutOfScope.class);
         assertThat(store.find(1L, "vt-moved")).hasValueSatisfying(s -> {
             assertThat(s.revision()).isEqualTo(r1);
             assertThat(s.manifest().metric()).isEqualTo("stock_level");
         });
 
-        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(moved), moved, 1L, null, Set.of("stock", "credit"))
-            .outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
+        assertThat(store.upsert(VitalManifestParser.INSTANCE.parse(moved), moved, 1L, null, Set.of("stock", "credit"),
+            null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
     }
 
     /**

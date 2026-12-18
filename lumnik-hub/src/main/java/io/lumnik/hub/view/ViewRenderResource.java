@@ -1,9 +1,11 @@
 package io.lumnik.hub.view;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
@@ -11,7 +13,13 @@ import io.lumnik.hub.ask.LeakGuard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.ask.ScopeFreshness;
 import io.lumnik.hub.ask.ScopeFreshness.Shown;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.DisplayUnits;
+import io.lumnik.hub.unit.ReadUnits;
+import io.lumnik.hub.unit.UnitsManifest;
+import io.lumnik.hub.unit.UnitsStore;
+import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.Consumes;
@@ -38,6 +46,9 @@ import java.util.TreeMap;
 public class ViewRenderResource {
 
     @Inject SchemaCardStore cards;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject EntityRegistry registry;
+    @Inject UnitsStore units;
     @Inject ViewDataReader reader;
     @Inject ViewCursors cursors;
 
@@ -95,20 +106,33 @@ public class ViewRenderResource {
         boolean paged = pageSize != null || Text.present(cursor);
         if (!paged) {
             ViewDataReader.ReadResult read = ApiErrors.orBadRequest(() -> reader.read(tenant, rv, viewFilters));
-            return respond(manifest, rv, read.rows(), read.spots(), read.truncated(), dated, null);
+            return respond(tenant, manifest, rv, read.rows(), read.spots(), read.truncated(), dated, null);
         }
 
         SealedPage sealed = ApiErrors.orBadRequest(() -> readPage(tenant, manifest, rv, viewFilters, pageSize, cursor));
         ViewDataReader.PageResult page = sealed.page();
-        return respond(manifest, rv, page.rows(), page.spots(), page.hasMore(), dated, sealed.next());
+        return respond(tenant, manifest, rv, page.rows(), page.spots(), page.hasMore(), dated, sealed.next());
     }
 
-    /** The rows as served — wired, each with its place when the view draws a map — and the answer around them. */
-    private static Response respond(ViewManifest manifest, ResolvedView rv, List<Map<String, Object>> rows,
-                                    List<MapPlacement.Spot> spots, boolean more, Shown asOf, String next) {
+    /**
+     * The rows as served — wired, each with its place when the view draws a map, and (#2523) under
+     * {@link DisplayUnits#DISPLAY} the figures the tenant's display moves — and the answer around them, each column with
+     * the unit it is stored in.
+     */
+    private Response respond(long tenant, ViewManifest manifest, ResolvedView rv, List<Map<String, Object>> rows,
+                             List<MapPlacement.Spot> spots, boolean more, Shown asOf, String next) {
         wired(rv, rows);
+        ReadUnits held = ViewUnits.of(adminDs, registry, tenant, rv);
+        Map<String, String> moving = held.moving();
+        UnitsManifest.Display display = moving.isEmpty() ? UnitsManifest.DEFAULT : units.display(tenant);
+        if (display.moves()) {
+            Vocabulary written = units.vocabulary(held.owner());   // its source's owner's (#2542)
+            for (Map<String, Object> row : rows)
+                DisplayUnits.row(row, moving, held.levels(), display, written)
+                    .ifPresent(shown -> row.put(DisplayUnits.DISPLAY, shown));
+        }
         MapPlacement.Summary map = MapPlacement.attach(manifest.mapPoint(), rv, rows, spots);
-        return Response.ok(new RenderResponse(rv.title(), rv.columns(), rows, more,
+        return Response.ok(new RenderResponse(rv.title(), rv.withUnits(held.declared()).columns(), rows, more,
             asOf == null ? null : asOf.at().toString(), asOf == null ? null : asOf.heldBy(), more,
             next, manifest.links(), map)).build();
     }

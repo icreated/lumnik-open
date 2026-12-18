@@ -2,7 +2,13 @@
 // hit and of the record sheet it opens. The component (components/search.mjs) only draws what this
 // returns. Nothing here names an edition, a module or a provider: the hub says what is there.
 
+import { locale } from './locale.mjs';
+import { figure, moved, rowUnit, storedTitle, withUnit } from './format.mjs';
+
 export const MAX_Q = 200;
+
+/** Where the hub writes an Entity row's display (#2523): beside the row's columns, never one of them. */
+const DISPLAY = '_display';
 
 /**
  * Whether the tab is worth showing, from the hub's own answers. The probe decides PRESENCE only:
@@ -129,11 +135,13 @@ export function segments(value, fragments) {
  * business title the hub resolved from the index's declared titleField (and that field then leaves the
  * chips, so it is not said twice); with none declared it is the entity name, as it always was.
  */
-export function hitView(hit, labels) {
+export function hitView(hit, labels, units) {
   const highlights = hit.highlights || {};
   const titled = Boolean(hit.title);
   const titleField = titled ? hit.titleField : null;
-  const heading = titled ? hit.title : hit.entity;
+  // #2533 review: a title field the display moves reads converted, as its field would, the stored one in its title
+  const titleShown = titleField ? moved(hit.display, titleField) : null;
+  const heading = titleShown ? `${figure(titleShown.value)} ${titleShown.unit}` : titled ? hit.title : hit.entity;
   return {
     entity: hit.entity,
     key: stableKey(hit.key),
@@ -146,10 +154,18 @@ export function hitView(hit, labels) {
     heading,
     // under a business title: which entity and which key; under the entity name itself: the key alone
     sub: titled ? `${hit.entity} · ${stableKey(hit.key)}` : stableKey(hit.key),
-    headingSegments: titleField ? segments(heading, highlights[titleField]) : [{ text: heading, hit: false }],
-    fields: Object.entries(hit.fields || {}).filter(([name]) => name !== titleField).map(([name, value]) => ({
-      name, label: labelOf(labels, hit.entity, name), value, segments: segments(value, highlights[name]),
-    })),
+    headingSegments: titleField && !titleShown ? segments(heading, highlights[titleField]) : [{ text: heading, hit: false }],
+    headingTitle: titleShown ? storedTitle(withUnit(hit.title, unitOf(units, hit.entity, titleField, hit.fields))) : null,
+    // #2524: a field the tenant's display moves reads converted, the value as stored in its title
+    fields: Object.entries(hit.fields || {}).filter(([name]) => name !== titleField).map(([name, value]) => {
+      const unit = unitOf(units, hit.entity, name, hit.fields);
+      const shown = moved(hit.display, name);
+      return {
+        name, label: labelOf(labels, hit.entity, name), value,
+        segments: shown ? [{ text: figure(shown.value), hit: false }] : segments(value, highlights[name]),
+        unit: shown ? shown.unit : unit, title: shown ? storedTitle(withUnit(value, unit)) : null,
+      };
+    }),
   };
 }
 
@@ -161,6 +177,15 @@ export function hitView(hit, labels) {
 export function labelOf(labels, entity, field) {
   const label = labels && labels[entity] && labels[entity][field];
   return typeof label === 'string' && label.trim() !== '' ? label : field;
+}
+
+// ── the entity's column units (#2509) ────────────────────────────────────────────────────────────
+// The hub sends `fieldUnits` {entity: {column: unit}} for the entities of the page, only for columns that declare
+// one: `kg`, or `{currency}` when each row says its own in that column.
+
+/** The unit `field` is in: as declared, or read from the hit's own fields; null when none, or when not returned. */
+export function unitOf(units, entity, field, row) {
+  return rowUnit(units && units[entity] && units[entity][field], row);
 }
 
 /**
@@ -195,7 +220,7 @@ export function facetChips(facets, active) {
 export function asOfLine(asOf) {
   if (!asOf) return '';
   const d = new Date(asOf);
-  return Number.isNaN(d.getTime()) ? '' : `Index à jour au ${d.toLocaleString('fr-FR')}`;
+  return Number.isNaN(d.getTime()) ? '' : `Index à jour au ${d.toLocaleString(locale())}`;
 }
 
 // ── the canonical read → the record sheet ────────────────────────────────────────────────────────
@@ -220,7 +245,7 @@ function readLedger(raw, entity, labels) {
   return conflicts;
 }
 
-export function recordToDetail(entity, key, rows, labels) {
+export function recordToDetail(entity, key, rows, labels, units) {
   if (!Array.isArray(rows)) return { status: 'error', kind: 'error', message: 'Réponse illisible pour cette fiche.' };
   if (rows.length === 0) return { status: 'error', kind: 'error', message: 'Fiche introuvable : elle a changé depuis la recherche.' };
   if (rows.length > 1) {
@@ -234,8 +259,16 @@ export function recordToDetail(entity, key, rows, labels) {
     payload: {
       title: entity,
       key: stableKey(key),
-      fields: Object.entries(row).filter(([name]) => name !== '_conflicts')
-        .map(([name, value]) => ({ name, label: labelOf(labels, entity, name), value })),
+      // #2524: the display the hub wrote beside the row is no field; a field it moves reads converted
+      fields: Object.entries(row).filter(([name]) => name !== '_conflicts' && name !== DISPLAY)
+        .map(([name, value]) => {
+          const unit = unitOf(units, entity, name, row);
+          const shown = moved(row[DISPLAY], name);
+          return shown
+            ? { name, label: labelOf(labels, entity, name), value: figure(shown.value), unit: shown.unit,
+              title: storedTitle(withUnit(value, unit)) }
+            : { name, label: labelOf(labels, entity, name), value, unit, title: null };
+        }),
       conflicts: conflicts || [],
       conflictLedger: conflicts !== null,
     },

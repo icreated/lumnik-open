@@ -36,7 +36,8 @@
 | `default` | `column`; `value` | fills an empty cell; never overwrites |
 | `lookup` | `column`; `table` (map); `on-missing` (`keep`; or `null` / `error` / any value) | translates a code with the map |
 | `parse-date` | `column`; `formats` (list of date patterns); `zone` (UTC); `century-from` (a year, required with `yy`) | first matching format wins; a pattern with a time gives a timestamp, otherwise a date; `yy` is read in the 100 years from `century-from` |
-| `parse-number` | `column`; `decimal-separator` (`auto`; or `","` / `"."`); `negatives-in-parens` (false); `integer` (false) | `1 234,56 €` → `1234.56`; with `integer`, a whole number |
+| `parse-number` | `column`; `decimal-separator` (`auto`; or `","` / `"."`); `negatives-in-parens` (false); `integer` (false) | `1 234,56 €` → `1234.56`; with `integer`, a whole number; under `auto`, `1,234` reads two ways and is refused |
+| `parse-quantity` | `column`; `value`, `unit` (the two columns it writes); `decimal-separator` (as `parse-number`); `units` (a list; none: any unit) | `12,5 kg` → `12.5` and `kg`; `12 €` → `12` and `EUR`; a unit the hub does not know is written as typed — [every case](transformers.md#parse-quantity-a-number-and-its-unit-in-one-cell-125-kg) |
 | `parse-boolean` | `column`; `true` (`1, true, yes, y, oui, o, vrai, t`); `false` (`0, false, no, n, non, faux, f`) | `O`/`N`, `0`/`1` → a boolean, case and spaces ignored; declared lists replace the defaults |
 | `parse-email` | `column`; `lower` (false) | trims, optionally lowercases, checks the shape |
 | `parse-phone` | `column`; `default-region` (`US`) | `06 12 34 56 78` → `+33612345678` with `FR` |
@@ -76,7 +77,7 @@
 | The cell is | Hooks |
 |---|---|
 | **emptied** | `parse-date`, `parse-number`, `parse-boolean`, `parse-email`, `parse-phone`, `lookup` with `on-missing: null`, `to-uuid` with `on-invalid: null`, `regex-extract` with `required: true` |
-| **emptied**, both cells of the pair, counted once | `parse-coordinates` |
+| **emptied**, both cells of the pair, counted once | `parse-coordinates`; `parse-quantity`, its `value` and `unit` |
 | **left as it arrived** | `fix-mojibake` declined; `split` found more or fewer parts than `into` |
 | **replaced** by a value the source never sent | `to-uuid` with `on-invalid: generate` |
 | **overwritten** | `map-columns` renamed onto a column the row already had |
@@ -102,8 +103,13 @@ A blank cell — empty, or only spaces and tabs — stays empty. A `parse-*` hoo
 | `dlq` | goes to the dead letters as it was read (`MappingFailed`) — [example](transformers.md#an-unreadable-amount-is-a-wrong-row-on-error-dlq) |
 | `fail` | stops the run |
 
+A cell `cell_errors` counts is a value the source carried and the hub does not hold as declared. Lux
+does not confirm the metrics over the source until it is read again whole, or `lm run accept-loss`
+accepts the value as lost: [Values a run emptied](../apps/lux.md#values-a-run-emptied).
+
 - `fields` names the `column:` of a single-column hook. Every other hook follows `default`:
-  `parse-coordinates` reads a pair, so `default` decides its row.
+  `parse-coordinates` reads a pair, so `default` decides its row. `parse-quantity` is decided by
+  the `column` it reads, never by `value` or `unit`.
 - `dlq` is refused beside `split-row`: it would set aside parts, not source rows.
 
 **The dead letter says why**, when the transformer knows. A contact `Paris,Martin,Durand` split
@@ -130,6 +136,7 @@ Resolution: open
 | `to-uuid` | `not a UUID`, or `nothing to derive it from` (the `generate-from` column is empty) |
 | `fix-mojibake` | `not Windows-1252 text in <column>`, or `not valid UTF-8 once repaired in <column>` |
 | `parse-coordinates` | one of [its reasons](transformers.md#parse-coordinates-gps-points-typed-by-several-tools) |
+| `parse-quantity` | `not a number followed by its unit`; a unit nearly one the hub knows, or one that reads several ways; `a unit not in units`; or `parse-number`'s separator reason |
 
 - A transformer that refuses several columns of one row names the first.
 - The message never quotes the value. The payload shows it.

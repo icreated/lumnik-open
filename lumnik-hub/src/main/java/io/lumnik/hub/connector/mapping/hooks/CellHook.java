@@ -1,10 +1,12 @@
 package io.lumnik.hub.connector.mapping.hooks;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.MappingState;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public interface CellHook {
   void apply(Map<String, Object> row, JsonNode params, MappingState state);
@@ -39,5 +41,14 @@ public interface CellHook {
    */
   default void validateParams(JsonNode params) {
     // no param-shape rules by default
+  }
+
+  /**
+   * {@link #validateParams(JsonNode)}, for a hook whose parameters name a unit (#2547 review): read in {@code units},
+   * those of the connector's tenant, which its cells are read in — the same at the connector's apply and before each
+   * chunk of its runs. Asked only by a hook that reads one. Default: the parameters alone.
+   */
+  default void validateParams(JsonNode params, Supplier<Vocabulary> units) {
+    validateParams(params);
   }
 }

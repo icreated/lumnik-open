@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
@@ -42,6 +43,9 @@ import io.lumnik.hub.scheduler.TenantScope;
 import io.lumnik.hub.secret.SecretAudience;
 import io.lumnik.hub.secret.SecretNotServedException;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.UnitsStore;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.Arc;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -171,6 +175,7 @@ public class ExportRunner {
             case ExportRunLedger.OccurrenceTaken o -> new StartResult.OccurrenceTaken();
             case ExportRunLedger.Gone g -> new StartResult.NotFound();
             case ExportRunLedger.Changed g -> new StartResult.Changed();
+            case ExportRunLedger.Suspended u -> new StartResult.Suspended(u.cause());
         };
     }
 
@@ -216,6 +221,9 @@ public class ExportRunner {
             }
             case ExportRunLedger.Changed g -> {
                 return refused(lock, new StartResult.Changed());
+            }
+            case ExportRunLedger.Suspended u -> {
+                return refused(lock, new StartResult.Suspended(u.cause()));
             }
         }
 
@@ -270,15 +278,15 @@ public class ExportRunner {
         // The lock outlives the terminal write: a failing run still owns its row while it records
         // the failure, so the reaper cannot take the row from under it.
         try (lock) {
-            executeLocked(runId, request, row, artifactTime);
+            executeLocked(runId, request, row, artifactTime, lock);
         }
     }
 
-    private void executeLocked(UUID runId, ExportRunRequest request, Row row, Instant artifactTime) {
+    private void executeLocked(UUID runId, ExportRunRequest request, Row row, Instant artifactTime, RunLock lock) {
         var requestContext = Arc.container().requestContext();
         requestContext.activate();
         try {
-            Outcome outcome = deliver(runId, request, row, artifactTime);
+            Outcome outcome = deliver(runId, request, row, artifactTime, lock);
             // vt.shutdownNow() at hub shutdown reaches this worker as a real interrupt; a flagged
             // thread would poison the terminal write below and leave the row Running until the
             // reaper. Cleared for that write only and restored after, as ConnectorEngine does.
@@ -322,15 +330,19 @@ public class ExportRunner {
                               Map<String, Object> cfg) {}
 
     /** Spec steps 3–6. Never throws: every failure comes back as a Failed, already aborted. */
-    private Outcome deliver(UUID runId, ExportRunRequest request, Row row, Instant artifactTime) {
+    private Outcome deliver(UUID runId, ExportRunRequest request, Row row, Instant artifactTime, RunLock lock) {
+        // the tenant's units (#2541), read when a definition asks, on the run's own connection: a second admin one
+        // would starve the pool
+        Supplier<Vocabulary> units = () -> lock.transaction("ExportRunner.units",
+            c -> UnitsStore.vocabulary(c, ManifestOwner.of(request.tenantId())));
         if (request.cause() instanceof RunCause.Published published)
-            return deliverMetric(runId, request, row, published);
+            return deliverMetric(runId, request, row, published, units);
         if (row.sourceDecisions() != null)
             return deliverDecisions(runId, request, row, artifactTime);
         long tenantId = request.tenantId();
         Definition definition;
         try {
-            definition = define(tenantId, row, artifactTime, request.cause());
+            definition = define(tenantId, row, artifactTime, request.cause(), lock);
         } catch (RuntimeException e) {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             return new Failed(classify(e, ExportFailureCode.DEFINITION), e);
@@ -349,7 +361,7 @@ public class ExportRunner {
             OutputStream out = built.open();
 
             otherwise = ExportFailureCode.GENERATION;
-            SnapshotStats stats = generate(tenantId, definition, out);
+            SnapshotStats stats = generate(tenantId, definition, out, lock, row.unitRevision());
             // An entry promises the lot of one document: an empty file could read as a valid order, or as "cancel the
             // lot". Nothing is published; a retry after the data is fixed delivers it (#2233, spec §11).
             if (request.cause() instanceof RunCause.Entered entered && stats.rowCount() == 0)
@@ -392,7 +404,8 @@ public class ExportRunner {
      * destination address — the same bytes write nothing and connect to nothing; other bytes are written under the
      * result's own name. Never throws: every failure comes back as a Failed.
      */
-    private Outcome deliverMetric(UUID runId, ExportRunRequest request, Row row, RunCause.Published cause) {
+    private Outcome deliverMetric(UUID runId, ExportRunRequest request, Row row, RunCause.Published cause,
+                                  Supplier<Vocabulary> units) {
         long tenantId = request.tenantId();
         JsonNode root;
         ExportManifest manifest;
@@ -406,7 +419,7 @@ public class ExportRunner {
             metric = metrics.find(tenantId, cause.metric()).orElseThrow(() -> new ExportRunFailure(
                 ExportFailureCode.DEFINITION, "spec.source.metric: no metric named '" + cause.metric() + "'"));
             shape = switch (MetricSource.resolve(manifest, Optional.of(metric),
-                    MetricSource.viewColumns(readonlyDs, metric.name()), formatters)) {
+                    MetricSource.viewColumns(readonlyDs, metric.name()), formatters, units)) {
                 case ExportDefinitionCheck.Problem problem ->
                     throw new ExportRunFailure(ExportFailureCode.DEFINITION, problem.sentence());
                 case ExportDefinitionCheck.Holds holds -> holds.shape();
@@ -421,7 +434,8 @@ public class ExportRunner {
         // definition fault would blame a manifest that holds
         MetricSnapshot snapshot;
         try {
-            snapshot = snapshots.read(tenantId, metric.name(), shape, manifest.order(), keys, manifest.format())
+            snapshot = snapshots.read(tenantId, metric.name(), metric.definitionVersion(), shape, manifest.order(), keys,
+                    manifest.format())
                 .orElseThrow(() -> new ExportRunFailure(ExportFailureCode.DEFINITION,
                     "metric " + metric.name() + " has no result: it was withdrawn"));
         } catch (RuntimeException e) {
@@ -519,7 +533,7 @@ public class ExportRunner {
      * An entry run (#2233) reads its document's rows only, and names its file by the encoded key — a
      * name that does not fit is that document's failure.
      */
-    private Definition define(long tenantId, Row row, Instant artifactTime, RunCause cause) {
+    private Definition define(long tenantId, Row row, Instant artifactTime, RunCause cause, RunLock lock) {
         JsonNode root;
         ExportManifest manifest;
         try {
@@ -530,7 +544,13 @@ public class ExportRunner {
         }
         EntityManifest entity =
             inTenant(tenantId, () -> registry.findReloadingIfMissing(tenantId, manifest.entity()));
-        SnapshotShape shape = switch (ExportDefinitionCheck.resolve(manifest, entity, formatters)) {
+        // its Entity's units and its tenant's (#2541), on the lock's connection; the kinds on the readonly pool: this
+        // run's lock holds an admin connection already, a second one would starve the pool
+        Supplier<ExportDefinitionCheck.Vocabularies> units = () -> lock.transaction("ExportRunner.units",
+            c -> new ExportDefinitionCheck.Vocabularies(EntityUnits.vocabulary(c, entity),
+                UnitsStore.vocabulary(c, ManifestOwner.of(tenantId))));
+        SnapshotShape shape = switch (ExportDefinitionCheck.resolve(manifest, entity,
+                ExportDefinitionCheck.kinds(readonlyDs, manifest, entity), formatters, units)) {
             case ExportDefinitionCheck.Problem problem ->
                 throw new ExportRunFailure(ExportFailureCode.DEFINITION, problem.sentence());
             case ExportDefinitionCheck.Holds holds -> holds.shape();
@@ -543,8 +563,38 @@ public class ExportRunner {
         return new Definition(manifest, entity, shape, cfg);
     }
 
-    /** Spec step 5: the snapshot, on the readonly datasource under the tenant, into {@code out}. */
-    private SnapshotStats generate(long tenantId, Definition definition, OutputStream out) {
+    /**
+     * Spec step 5: the snapshot, on the readonly datasource under the tenant, into {@code out} — read (#2485) under its
+     * Entity's shared definition lock, held to the read's end on the run lock's connection. An Entity's apply after this
+     * run was claimed waits for the read, or the read sees what it did: the suspension it wrote, or a definition other
+     * than the one this run resolved its columns against — a unit moved, the suspension already lifted by a re-apply of
+     * the Export. Either way it delivers nothing.
+     *
+     * <p>#2516: a metric's apply moving the unit of a column the Entity joins is not held off: it would wait, with the
+     * metric-join graph it holds, for the whole snapshot. Its figures in the new unit reach the rows only through a
+     * generation of its new definition, published after the apply committed the suspension: the unit's standing is
+     * read again once the snapshot is taken, so a snapshot holding them always sees it. Against {@code claimed}, the
+     * unit revision of the row this run was claimed against: a suspension lifted since by a re-apply of the Export is
+     * the new definition's acknowledgement, never this run's (#2516 review).
+     */
+    private SnapshotStats generate(long tenantId, Definition definition, OutputStream out, RunLock lock, long claimed) {
+        String export = definition.manifest().name();
+        return lock.transaction("ExportRunner.generate", held -> {
+            boolean asRead = ExportManifestStore.entityAsRead(held, tenantId, definition.entity());   // takes the lock
+            Runnable notSuspended = () -> ExportManifestStore.unitStanding(held, tenantId, export, claimed)
+                .ifPresent(why -> {
+                    throw new ExportRunFailure(ExportFailureCode.DEFINITION, why);
+                });
+            notSuspended.run();
+            if (!asRead)
+                throw new ExportRunFailure(ExportFailureCode.DEFINITION, "entity " + definition.entity().name()
+                    + " was applied while this run started: run it again");
+            return read(tenantId, definition, out, notSuspended);
+        });
+    }
+
+    /** The snapshot; {@code notSuspended} asked once the snapshot of a joined metric's result is taken (#2516). */
+    private SnapshotStats read(long tenantId, Definition definition, OutputStream out, Runnable notSuspended) {
         ExportManifest manifest = definition.manifest();
         return TenantScope.get(tenantId, () ->
             QuarkusTransaction.requiringNew().timeout(timeoutSeconds).call(() -> {
@@ -556,6 +606,7 @@ public class ExportRunner {
                     // a joined metric with no result would leave its columns empty, said by nothing
                     Optional<String> none = EntitySnapshotStreamer.metricWithNoResult(c, tenantId, joined);
                     if (none.isPresent()) throw ExportRunFailure.joinedMetricNotComputed(none.get());
+                    if (!joined.isEmpty()) notSuspended.run();   // after the snapshot: a result it holds, its suspension
                     return streamer.stream(c, definition.entity(), definition.shape(),
                         manifest.order(), manifest.format(), out);
                 }

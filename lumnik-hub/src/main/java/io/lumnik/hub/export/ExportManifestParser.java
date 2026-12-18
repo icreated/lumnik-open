@@ -40,7 +40,7 @@ public class ExportManifestParser {
     private static final Set<String> DECISIONS_KEYS = Set.of("processes");
     private static final String DECISIONS_SOURCE = "spec.source.decisions";
     private static final Set<String> FORMAT_KEYS = Set.of("kind", "delimiter", "encoding", "header");
-    private static final Set<String> COLUMN_KEYS = Set.of("name", "as", "format");
+    private static final Set<String> COLUMN_KEYS = Set.of("name", "as", "format", "unit");
     private static final Set<String> FILTER_KEYS = Set.of("column", "equals", "in");
 
     /** SFTP's own fields — never read by parseS3, so an s3 destination carrying one is refused. */
@@ -81,7 +81,7 @@ public class ExportManifestParser {
         .group("spec.destination", "spec.destination", DESTINATION_KEYS)
         .build();
 
-    private static final Set<String> RESERVED_COLUMNS = Set.of("_conflicts", "_entity_id", "_resolution", "_handle");
+    private static final Set<String> RESERVED_COLUMNS = Set.of("_conflicts", "_units", "_entity_id", "_resolution", "_handle");
 
     /** field name -> the *_env name a caller should use instead, in the order checked. Never added
      *  to DESTINATION_KEYS — these names are refused, not accepted. */
@@ -287,7 +287,7 @@ public class ExportManifestParser {
 
     /**
      * {@code spec.columns} of an Export of decisions: absent, all of {@link DecisionColumns#ALL}; else a non-empty list
-     * of those names, in the declared order. A column is a name: no {@code as}, no {@code format}. Each once: the
+     * of those names, in the declared order. A column is a name: no {@code as}, no {@code format}, no {@code unit}. Each once: the
      * shared check of every source refuses a duplicate.
      */
     private static List<ExportManifest.Column> readDecisionColumns(JsonNode spec) {
@@ -296,7 +296,7 @@ public class ExportManifestParser {
             return DecisionColumns.ALL.stream().map(c -> new ExportManifest.Column(c, c, List.of())).toList();
         List<ExportManifest.Column> output = readColumns(spec);
         for (int i = 0; i < output.size(); i++) {
-            for (String key : List.of("as", "format"))
+            for (String key : List.of("as", "format", "unit"))
                 if (arr.get(i).has(key))
                     throw new IllegalArgumentException("spec.columns[" + i + "]." + key + ": not accepted with "
                         + DECISIONS_SOURCE);
@@ -378,8 +378,8 @@ public class ExportManifestParser {
     }
 
     /**
-     * spec.columns: each element a bare canonical name, or a mapping {@code {name, as?, format?}}
-     * (#1090). A bare name {@code x} is exactly {@code {name: x}}, so every manifest written before
+     * spec.columns: each element a bare canonical name, or a mapping {@code {name, as?, format?, unit?}}
+     * (#1090, #2508: the receiver's unit, judged against the source's at resolution, {@link ExportUnits}). A bare name {@code x} is exactly {@code {name: x}}, so every manifest written before
      * the mapping form keeps its meaning. The steps stay raw here: compiling them needs the
      * formatter beans, which this plain class does not have.
      */
@@ -404,10 +404,12 @@ public class ExportManifestParser {
                 } else if (header.indexOf('\n') >= 0 || header.indexOf('\r') >= 0) {
                     throw new IllegalArgumentException(path + ".as must not contain a line break");
                 }
-                out.add(new ExportManifest.Column(name, header, readFormat(n.path("format"), path + ".format")));
+                String unit = optionalText(n, "unit", path + ".unit");
+                if (unit != null && unit.isBlank()) throw new IllegalArgumentException(path + ".unit must not be blank");
+                out.add(new ExportManifest.Column(name, header, readFormat(n.path("format"), path + ".format"), unit));
             } else {
                 throw new IllegalArgumentException(
-                    path + " must be a column name or a mapping {name, as, format}");
+                    path + " must be a column name or a mapping {name, as, format, unit}");
             }
         }
         return out;

@@ -66,6 +66,7 @@ class MetricSchemaBuilderTest {
         assertThat(t.columns().get(0).description()).isEqualTo("Sales region");
         assertThat(t.columns().get(1).description()).isEqualTo("month of ordered_at (Europe/Paris)");
         assertThat(t.columns().get(2).description()).isEqualTo("sum(amount) (EUR)");
+        assertThat(t.columns().get(2).unit()).as("#2509: the guard reads it").isEqualTo("EUR");
         assertThat(t.columns().get(3).description()).isEqualTo("count(rows)");
         assertThat(t.oneRow()).as("grouped").isFalse();
         assertThat(t.measures()).as("what an answer cites it for").containsExactly("revenue", "orders");
@@ -575,6 +576,7 @@ class MetricSchemaBuilderTest {
         assertThat(column(t, "trimestre_ca_current").description())
             .isEqualTo(TO_DATE + ": ca over the current window (EUR)");
         assertThat(column(t, "trimestre_ca_previous").description()).isEqualTo("ca over the previous window (EUR)");
+        assertThat(column(t, "trimestre_ca_previous").unit()).isEqualTo("EUR");
         // per group, as its refusal says (JoinedSumGuard.Refusal.Period): a metric's row is a group, never a row
         assertThat(column(t, "trimestre_croissance_ca").description()).isEqualTo(FORMULA
             + " — computed for each group from its two windows; never added or averaged over groups");

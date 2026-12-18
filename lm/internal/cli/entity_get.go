@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
@@ -46,18 +47,27 @@ func newEntityGetCmd() *cobra.Command {
 			if len(rows) > 0 {
 				// A filter naming no column never gets here: the hub refuses it and names the
 				// filterable columns.
-				cols = rows[0].Columns()
-				for _, col := range cols {
+				for _, col := range rows[0].Columns() {
+					if col == client.DisplayKey { // #2525: the row's display is no column; -o json keeps it
+						continue
+					}
+					cols = append(cols, col)
 					headers = append(headers, strings.ToUpper(col))
 				}
 			}
-			return printPage(cmd, headers, rows, func(r client.EntityRow) []string {
+			if err := printPage(cmd, headers, rows, func(r client.EntityRow) []string {
 				cells := make([]string, 0, len(cols))
 				for _, col := range cols { // the first row's columns, the ones the headers came from
-					cells = append(cells, r.Cell(col))
+					cells = append(cells, r.ShownCell(col))
 				}
 				return cells
-			})
+			}); err != nil {
+				return err
+			}
+			if outputFormat(cmd) == "table" && slices.ContainsFunc(rows, client.EntityRow.Converted) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: %s\n", displayNote)
+			}
+			return nil
 		},
 	}
 	addPageLimitFlag(cmd, 100, client.EntityRowsPageCap, fmt.Sprintf("max rows to return (1..%d)", client.EntityRowsPageCap))

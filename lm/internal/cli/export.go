@@ -99,6 +99,11 @@ func newExportApplyCmd() *cobra.Command {
 			if applied.Resumed != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "The queue was %s: it resumes with this definition.\n", applied.Resumed)
 			}
+			// #2485: the apply acknowledged the unit that moved under it
+			if applied.UnitSuspension != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "It was suspended: %s. It runs again with this definition.\n",
+					applied.UnitSuspension)
+			}
 			return nil
 		},
 	}
@@ -129,6 +134,8 @@ func newExportListCmd() *cobra.Command {
 						on = e.On
 					}
 					switch {
+					case e.UnitSuspended != "": // #2485: applying it again releases it, never resume
+						state = "suspended: " + e.UnitSuspended + " — apply it again"
 					case e.Queue != nil:
 						state = queueState(e.Name, e.Queue)
 					case e.Waiting != "":
@@ -675,7 +682,8 @@ func newExportResumeCmd() *cobra.Command {
 		Long: "An export that delivers on its own (on a Workflow entry, or on each publication of a metric) pauses\n" +
 			"while its destination cannot be reached, and is suspended while the destination refuses its\n" +
 			"configuration (a host key, credentials, a directory). Fix the cause\n" +
-			"(lm secret set, or apply the export again), then resume: the oldest waiting delivery leaves now.",
+			"(lm secret set, or apply the export again), then resume: the oldest waiting delivery leaves now.\n" +
+			"An export a unit moved under (lm export list says why) is released by applying it again only.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := ClientFromCmd(cmd)

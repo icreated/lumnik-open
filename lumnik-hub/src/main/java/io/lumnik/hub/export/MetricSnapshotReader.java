@@ -58,10 +58,12 @@ public class MetricSnapshotReader {
 
     /**
      * The current generation of {@code metric} for {@code tenant}, rendered in {@code shape} and {@code order}, with
-     * {@code keys} (the result's dimensions, then its grain) as the tie-break; empty when there is none.
+     * {@code keys} (the result's dimensions, then its grain) as the tie-break; empty when there is none. {@code version}
+     * is the definition the shape was resolved against: a view compiled from another one — the metric applied after
+     * the run read it, a unit it converts from moved (#2508) — fails the run, which delivers nothing.
      */
-    public Optional<MetricSnapshot> read(long tenant, String metric, SnapshotShape shape, List<String> order,
-                                         List<String> keys, ExportManifest.Format format) {
+    public Optional<MetricSnapshot> read(long tenant, String metric, int version, SnapshotShape shape,
+                                         List<String> order, List<String> keys, ExportManifest.Format format) {
         String view = MetricCompiler.viewName(metric);
         return Jdbc.transaction(readonlyDs, "MetricSnapshotReader.read", (Jdbc.TxFunction<Optional<MetricSnapshot>>) c -> {
             Jdbc.repeatableRead(c);
@@ -73,11 +75,13 @@ public class MetricSnapshotReader {
             String comment = Jdbc.queryOne(c, "MetricSnapshotReader.version",
                 "SELECT pg_catalog.obj_description(pg_catalog.to_regclass(?), 'pg_class')", ps -> ps.setString(1, view),
                 rs -> rs.getString(1)).orElse(null);
-            Optional<MetricReader.Generation> generation =
-                MetricReader.currentGeneration(c, tenant, metric, MetricReader.version(comment, view));
+            int compiled = MetricReader.version(comment, view);
+            if (compiled != version) throw new ExportRunFailure(ExportFailureCode.DEFINITION, "metric " + metric
+                + " was applied while this run started: run it again");
+            Optional<MetricReader.Generation> generation = MetricReader.currentGeneration(c, tenant, metric, compiled);
             if (generation.isEmpty()) return Optional.empty();
             betweenReads.run(c);
-            String sql = EntitySnapshotStreamer.snapshotSql(view, shape.columns(), List.of(), order, keys, shape.filter(),
+            String sql = EntitySnapshotStreamer.snapshotSql(view, shape, List.of(), order, keys,
                 EntityViewCompiler.columnKindsOf(c, view));
             Bounded out = new Bounded("the file of metric " + metric);
             SnapshotStats stats;

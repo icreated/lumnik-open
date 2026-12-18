@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.mapping;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.api.ItemWriter;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ScriptVersion;
@@ -18,6 +19,8 @@ import io.lumnik.hub.connector.mapping.spec.ErrorPolicy;
 import io.lumnik.hub.connector.mapping.spec.HookInvocation;
 import io.lumnik.hub.connector.mapping.spec.MappingSpec;
 import io.lumnik.hub.connector.mapping.writer.MultiTargetWriter;
+import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.unit.UnitsStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -30,6 +33,7 @@ import java.util.SequencedSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Executes a MappingSpec pipeline: Dataset hooks (one-shot) → Row hooks (streaming) → Cell hooks (per cell).
@@ -60,6 +64,7 @@ public class MappingEngine {
 
   @Inject HookCatalog catalog;
   @Inject MultiTargetWriter multiWriter;
+  @Inject UnitsStore units;
 
   /**
    * Transform a chunk of rows through the mapping pipeline.
@@ -75,7 +80,7 @@ public class MappingEngine {
       MappingState state,
       boolean endOfStream) {
 
-    validateHookParams(spec);
+    validateHookParams(spec, state);
 
     List<Map<String, Object>> rows = new ArrayList<>(input);
     state.counters().rowsIn().addAndGet(rows.size());
@@ -97,7 +102,7 @@ public class MappingEngine {
    */
   public List<Map<String, Object>> transformEach(MappingSpec spec, List<Map<String, Object>> input,
                                                  MappingState state) {
-    validateHookParams(spec);
+    validateHookParams(spec, state);
     if (spec.row().stream().anyMatch(inv -> "aggregator".equals(inv.name()))) {
       throw new MappingValidationException("aggregator merges rows, and each row here lands beside its own payload");
     }
@@ -120,12 +125,14 @@ public class MappingEngine {
    * chunk, so a param-shape refusal that hooks used to run per row — and that slipped through
    * entirely on an empty chunk, since {@code apply()} never fired — now fires here, exactly once.
    * An UNKNOWN hook is refused here too, for the same reason: refused inside the per-row loop, it
-   * would slip past an empty chunk.
+   * would slip past an empty chunk. A unit a cell hook names is read in the tenant's units the chunk's cells are read
+   * in ({@link MappingState#vocabulary}), as at the connector's apply (#2547 review).
    */
-  private void validateHookParams(MappingSpec spec) {
-    for (HookInvocation inv : spec.dataset()) catalog.validate(Tier.DATASET, inv.name(), inv.params());
-    for (HookInvocation inv : spec.row()) catalog.validate(Tier.ROW, inv.name(), inv.params());
-    for (HookInvocation inv : spec.cell()) catalog.validate(Tier.CELL, inv.name(), inv.params());
+  private void validateHookParams(MappingSpec spec, MappingState state) {
+    Supplier<Vocabulary> units = state::vocabulary;
+    for (HookInvocation inv : spec.dataset()) catalog.validate(Tier.DATASET, inv.name(), inv.params(), units);
+    for (HookInvocation inv : spec.row()) catalog.validate(Tier.ROW, inv.name(), inv.params(), units);
+    for (HookInvocation inv : spec.cell()) catalog.validate(Tier.CELL, inv.name(), inv.params(), units);
   }
 
   /** Tier 1: dataset hooks (one-shot, may rewrite the whole chunk). */
@@ -318,7 +325,7 @@ public class MappingEngine {
                                 Long tenantId, UUID runId, boolean endOfStream,
                                 UUID connectorId, List<String> tags,
                                 Map<String, String> sourceTypeHints) {
-    MappingState state = new MappingState();
+    MappingState state = state(tenantId);
     var transformed = transform(spec, input, state, endOfStream);
     return write(spec, input.size(), transformed, state, tenantId, runId, connectorId, tags,
         sourceTypeHints, null);
@@ -328,14 +335,15 @@ public class MappingEngine {
    * The {@code ItemWriter.prepare} half of a chunk, called OUTSIDE the write transaction: runs the
    * chunk's one transform — fresh {@link MappingState}, {@code endOfStream=false} like every
    * {@link #itemWriter} write — and, when the spec has a RAG target, renders and embeds the chunk
-   * texts ahead of time: the one network call ({@code embedAll}), no JDBC, no tenant-scoped
-   * connection. {@link #writePrepared} then writes these rows without transforming them again;
+   * texts ahead of time: the one network call ({@code embedAll}), no JDBC but the tenant's units — read once, on a
+   * connection of their own, when a cell first asks ({@link #state}) — no tenant-scoped connection.
+   * {@link #writePrepared} then writes these rows without transforming them again;
    * {@link PreparedChunk} says why the chunk is never transformed twice.
    */
   /** @param carryIn what the mapping's carrying hooks held after the previous chunk of this file; null: start empty. */
   public PreparedChunk prepare(MappingSpec spec, List<Map<String, Object>> input, Long tenantId, UUID runId,
                                Map<String, Map<String, Object>> carryIn) {
-    MappingState state = new MappingState();
+    MappingState state = state(tenantId);
     if (carryIn != null) state.seedCarry(carryIn);
     var transformed = transform(spec, input, state, false);
     Map<String, float[]> vectors = multiWriter.prepare(spec.targets(), transformed, tenantId, runId,
@@ -386,6 +394,15 @@ public class MappingEngine {
    */
   public ItemWriter<Map<String, Object>> itemWriter(MappingSpec spec) {
     return itemWriter(spec, ctx -> Map.of());
+  }
+
+  /**
+   * A chunk's state: its rows read in {@code tenantId}'s units, the catalogue's and its own (#2542), read once when a
+   * cell first asks — parse-quantity — on a connection of their own; the catalogue's alone for a chunk with no tenant.
+   */
+  public MappingState state(Long tenantId) {
+    return new MappingState(() -> tenantId == null ? Vocabulary.CATALOGUE
+        : units.vocabulary(ManifestOwner.of(tenantId)));
   }
 
   /** @param sourceTypeHints per-chunk source-declared column types (jdbc-generic; csv-file has none). */

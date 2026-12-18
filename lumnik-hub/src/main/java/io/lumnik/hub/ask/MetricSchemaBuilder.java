@@ -146,7 +146,7 @@ public class MetricSchemaBuilder {
         for (StoredCitation.Measure measure : citation.measures()) {
             String column = measure.column();
             columns.add(new SchemaCard.Column(column, viewTypes.getOrDefault(column, "numeric"), column,
-                words(citation, measure), null, List.of()));
+                words(citation, measure), null, List.of(), measure.unit()));
         }
         List<SchemaCard.Distribution> distributions = new ArrayList<>();
         for (StoredCitation.AcrossEntry across : citation.across()) acrossColumns(across, viewTypes, columns, distributions);
@@ -184,7 +184,7 @@ public class MetricSchemaBuilder {
                 words += AskSentences.GROUP_FORMULA;
             }
             columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(), "numeric"), c.column(),
-                words, null, List.of()));
+                words, null, List.of(), c.unit()));
         }
     }
 
@@ -201,7 +201,7 @@ public class MetricSchemaBuilder {
             String words = StoredCitation.CitedColumn.words(i == 0 ? series.definition() : null, c.meaning());
             if (words != null && Text.present(c.unit())) words += " (" + c.unit() + ")";
             columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(), isClass ? "text" : "numeric"),
-                c.column(), words, null, isClass ? series.labels() : List.of()));
+                c.column(), words, null, isClass ? series.labels() : List.of(), c.unit()));
         }
     }
 
@@ -235,7 +235,7 @@ public class MetricSchemaBuilder {
                 words = words == null ? reading : (words.endsWith(".") ? words : words + ".") + " " + reading;
             }
             columns.add(new SchemaCard.Column(c.column(), viewTypes.getOrDefault(c.column(),
-                c.role() == AcrossColumns.Role.LABEL ? "text" : "numeric"), c.column(), words, null, allowed));
+                c.role() == AcrossColumns.Role.LABEL ? "text" : "numeric"), c.column(), words, null, allowed, c.unit()));
         }
     }
 

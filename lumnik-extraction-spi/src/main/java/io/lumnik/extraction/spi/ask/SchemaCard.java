@@ -1,6 +1,8 @@
 package io.lumnik.extraction.spi.ask;
 
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -15,12 +17,19 @@ public record SchemaCard(String scope, List<Table> tables) {
      * grounding reduces hallucination: a {@code description} (business meaning), an {@code example}
      * value, and the {@code allowedValues} domain (the DomainGuard refuses a filter on a value not
      * in this set). The grounding fields are nullable for backward compatibility (old cards / connector
-     * tables carry none); the 3-arg constructor preserves all existing call sites.
+     * tables carry none); the 3-arg constructor preserves all existing call sites. {@code unit} (#2509): the unit of
+     * its values as its Entity declares it, {@code {column}} when each row says its own in that column; null when it
+     * declares none, and on a card stored before the field existed, which Jackson reads with the field absent.
      */
     public record Column(String name, String pgType, String label,
-                         String description, String example, List<String> allowedValues) {
+                         String description, String example, List<String> allowedValues, String unit) {
         public Column {
             requireName(name, "column name");
+        }
+
+        public Column(String name, String pgType, String label,
+                      String description, String example, List<String> allowedValues) {
+            this(name, pgType, label, description, example, allowedValues, null);
         }
 
         public Column(String name, String pgType, String label) {
@@ -215,18 +224,30 @@ public record SchemaCard(String scope, List<Table> tables) {
         sb.append("  ").append(quoted(c.name())).append(' ').append(c.pgType());
         String meaning = present(c.description()) ? c.description() : c.label();
         if (present(meaning)) sb.append("  -- ").append(meaning);
+        // one unit after the meaning, once: a measure's, a formula's or a joined column's meaning already says it
+        // (#2509); a unit read per row is no unit of the column, said in the brackets
+        String unit = present(c.unit()) && !PER_ROW.matcher(c.unit()).matches() ? "(" + c.unit() + ")" : null;
+        if (unit != null && !(present(meaning) && meaning.contains(unit))) sb.append(present(meaning) ? " " : "  -- ").append(unit);
         String grounding = grounding(c);
         if (!grounding.isEmpty()) sb.append(" [").append(grounding).append(']');
         sb.append('\n');
     }
 
-    /** The bracketed hints: an example, the declared value domain, or both. */
+    /** A unit read per row, {@code {column}}, as {@code UnitCatalogue.PER_ROW} reads it (this module cannot see it). */
+    private static final Pattern PER_ROW = Pattern.compile("\\{([^{}\\s]+)}");
+
+    /** The bracketed hints: an example, the declared value domain, the column a unit is read from on each row (#2509). */
     private static String grounding(Column c) {
         StringBuilder extra = new StringBuilder();
         if (present(c.example())) extra.append("e.g. ").append(c.example());
         if (c.allowedValues() != null && !c.allowedValues().isEmpty()) {
             if (extra.length() > 0) extra.append("; ");
             extra.append("allowed: ").append(String.join(", ", c.allowedValues()));
+        }
+        Matcher perRow = present(c.unit()) ? PER_ROW.matcher(c.unit()) : null;
+        if (perRow != null && perRow.matches()) {
+            if (extra.length() > 0) extra.append("; ");
+            extra.append("unit read from ").append(quoted(perRow.group(1))).append(" on each row");
         }
         return extra.toString();
     }

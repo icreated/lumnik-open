@@ -51,6 +51,9 @@ func newVitalApplyCmd() *cobra.Command {
 				return output.PrintObject(cmd.OutOrStdout(), format, applied)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Applied vital %q (revision %d)\n", applied.Name, applied.Revision)
+			for _, w := range applied.Warnings { // #2476: applied, so the exit stays 0
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+			}
 			return nil
 		},
 	}

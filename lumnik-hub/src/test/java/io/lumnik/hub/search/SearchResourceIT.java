@@ -1,11 +1,14 @@
 package io.lumnik.hub.search;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.search.FacetCount;
 import io.lumnik.extraction.spi.search.IndexedSearchHit;
 import io.lumnik.extraction.spi.search.IndexedSearchQuery;
 import io.lumnik.extraction.spi.search.IndexedSearchResult;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.unit.UnitsManifestParser;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusMock;
@@ -43,6 +46,7 @@ class SearchResourceIT {
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject SearchGate realSearchGate;
     @Inject SearchIndexStore realIndexStore;
+    @Inject UnitsStore units;
 
     private static RequestSpecification as(long tenant) {
         return given().headers(TestIdentity.tenantAndUser(tenant));
@@ -438,13 +442,94 @@ class SearchResourceIT {
             .body("fieldLabels", not(hasKey(other)));
     }
 
+    /** #2509: the units of the columns of the entities it hits, as declared — absent when none declares one. */
+    @Test
+    void theAnswerCarriesTheUnitsOfTheEntitiesItHits() throws Exception {
+        String weighed = unique("weighed");
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(14)).contentType("application/yaml; charset=UTF-8")
+            .body(SearchIndexItSupport.entity(adminDs, 14, weighed, "t_" + weighed, List.of(), "code", "weight")
+                + "columns:\n  weight:\n    unit: kg\n")
+            .post("/api/entities/apply").then().statusCode(200);
+        mockGate(new SearchOutcome.Hits(new IndexedSearchResult(
+            List.of(hitOf(unique("idx-weighed"), weighed, Map.of("code", "A1", "weight", "12.5"))), Map.of(), null, null)));
+
+        as(14).get("/api/search?q=pompe").then().statusCode(200)
+            .body("fieldUnits." + weighed + ".weight", equalTo("kg"))
+            .body("fieldUnits." + weighed, not(hasKey("code")));
+    }
+
+    /**
+     * #2523: a tenant reading in us units. Each hit shows the fields its display moves, beside the fields as stored; so
+     * does the Entity's read a hit opens, row by row. No display, no key.
+     */
+    @Test
+    void aTenantsDisplayShowsAHitsFiguresAndItsEntitysRowsBesideTheStoredOnes() throws Exception {
+        String weighed = unique("shown");
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(14)).contentType("application/yaml; charset=UTF-8")
+            .body(SearchIndexItSupport.entity(adminDs, 14, weighed, "t_" + weighed, List.of(), "code", "weight")
+                + "columns:\n  weight:\n    unit: kg\n")
+            .post("/api/entities/apply").then().statusCode(200);
+        Jdbc.update(adminDs, "SearchResourceIT.row", "INSERT INTO connector.t_" + weighed + " VALUES (14, 'A1', '12.5')",
+            ps -> {});
+        mockGate(new SearchOutcome.Hits(new IndexedSearchResult(
+            List.of(hitOf(unique("idx-shown"), weighed, Map.of("code", "A1", "weight", "12.5"))), Map.of(), null, null)));
+        as(14).get("/api/search?q=pompe").then().statusCode(200).body("hits[0]", not(hasKey("display")));
+        as(14).get("/api/entities/" + weighed).then().statusCode(200).body("[0]", not(hasKey("_display")));
+
+        String us = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: us }\nspec: { display: { system: us } }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(us), us, 14, null);
+        try {
+            as(14).get("/api/search?q=pompe").then().statusCode(200)
+                .body("hits[0].fields.weight", equalTo("12.5")).body("fieldUnits." + weighed + ".weight", equalTo("kg"))
+                .body("hits[0].display.values.weight", equalTo(27.6f))
+                .body("hits[0].display.units.weight", equalTo("lb"))
+                .body("hits[0].display.values", not(hasKey("code")));
+            as(14).get("/api/entities/" + weighed).then().statusCode(200).body("[0].weight", equalTo("12.5"))
+                .body("[0]._display.values.weight", equalTo(27.6f)).body("[0]._display.units.weight", equalTo("lb"));
+        } finally {
+            Jdbc.update(adminDs, "SearchResourceIT.units", "DELETE FROM core.units_manifest WHERE owner_tenant_id = 14",
+                ps -> {});
+        }
+    }
+
+    /**
+     * #2542: a tenant's own unit is read as its own — 2 of its sacks of 25 kg show as 50 kg under its display in kg, in
+     * a hit and in the Entity's read it opens.
+     */
+    @Test
+    void aTenantsOwnUnitIsShownInItsDisplay() throws Exception {
+        String depot = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n"
+            + "  units: { sac: { is: 25 kg } }\n  display: { mass: kg }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(depot), depot, 14, null);
+        try {
+            String sacked = unique("sacked");
+            given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(14))
+                .contentType("application/yaml; charset=UTF-8")
+                .body(SearchIndexItSupport.entity(adminDs, 14, sacked, "t_" + sacked, List.of(), "code", "weight")
+                    + "columns:\n  weight:\n    unit: sac\n")
+                .post("/api/entities/apply").then().statusCode(200);
+            Jdbc.update(adminDs, "SearchResourceIT.row",
+                "INSERT INTO connector.t_" + sacked + " VALUES (14, 'A1', '2')", ps -> {});
+            mockGate(new SearchOutcome.Hits(new IndexedSearchResult(List.of(
+                hitOf(unique("idx-sacked"), sacked, Map.of("code", "A1", "weight", "2"))), Map.of(), null, null)));
+            as(14).get("/api/search?q=pompe").then().statusCode(200)
+                .body("hits[0].display.values.weight", equalTo(50)).body("hits[0].display.units.weight", equalTo("kg"));
+            as(14).get("/api/entities/" + sacked).then().statusCode(200)
+                .body("[0]._display.values.weight", equalTo(50)).body("[0]._display.units.weight", equalTo("kg"));
+        } finally {
+            Jdbc.update(adminDs, "SearchResourceIT.units", "DELETE FROM core.units_manifest WHERE owner_tenant_id = 14",
+                ps -> {});
+        }
+    }
+
     @Test
     void noLabelAnywhereLeavesTheKeyAbsent() throws Exception {
         String entity = applyEntity(15, unique("nolabels"));
         mockGate(new SearchOutcome.Hits(new IndexedSearchResult(
             List.of(hitOf("idx", entity, Map.of("code", "A1"))), Map.of(), null, null)));
 
-        as(15).get("/api/search?q=pompe").then().statusCode(200).body("$", not(hasKey("fieldLabels")));
+        as(15).get("/api/search?q=pompe").then().statusCode(200).body("$", not(hasKey("fieldLabels")))
+            .body("$", not(hasKey("fieldUnits")));
     }
 
     @Test

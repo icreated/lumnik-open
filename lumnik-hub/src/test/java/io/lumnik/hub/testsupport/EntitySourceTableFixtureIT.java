@@ -1,6 +1,7 @@
 package io.lumnik.hub.testsupport;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.sql.TableLock;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -62,6 +63,36 @@ class EntitySourceTableFixtureIT {
             }
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    /** #2531: a build an earlier apply left running on the table is waited for, never dropped under. */
+    @Test
+    void setupWaitsForTheBuildOnItsTable() throws Exception {
+        EntitySourceTableFixture.create(adminDs, TABLE, VIEW, "cust_id");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection builder = adminDs.getConnection()) {
+            assertThat(TableLock.tryBuilding(builder, "connector", TABLE)).isTrue();   // a build pass on the table
+            Future<?> setup;
+            try {
+                setup = pool.submit(() -> {
+                    EntitySourceTableFixture.create(adminDs, TABLE, VIEW, "cust_id", "amount numeric");
+                    return null;
+                });
+                Thread.sleep(1_000);
+                assertThat(setup.isDone()).as("the setup waits while the build runs").isFalse();
+            } finally {
+                TableLock.releaseBuilding(builder, "connector", TABLE);
+            }
+            setup.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_attribute WHERE attrelid = 'connector." + TABLE
+                 + "'::regclass AND attname = 'amount'")) {
+            rs.next();
+            assertThat(rs.getInt(1)).as("the table made again, once the build ended").isEqualTo(1);
         }
     }
 

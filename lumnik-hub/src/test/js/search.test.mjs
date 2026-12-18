@@ -1,10 +1,13 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   availability, checkQuery, queryString, classify, stableKey, segments, hitView, facetChips, asOfLine,
-  recordToDetail, probeSearch, clearedSearch, canClear, labelOf, facetLabel, mergeLabels,
+  recordToDetail, probeSearch, clearedSearch, canClear, labelOf, facetLabel, mergeLabels, unitOf,
 } from '../../main/resources/META-INF/resources/app/src/search.mjs';
+import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
+
+afterEach(() => setLocale(null));
 
 // ── availability: the probe decides PRESENCE only ────────────────────────────────────────────────
 test('availability: no index at all hides the tab, whatever the capability says', () => {
@@ -142,6 +145,12 @@ test('facetChips: one chip per value, the active one marked', () => {
   assert.deepEqual(chips, [{ field: 'segment', values: [
     { value: 'GOLD', count: 2, active: true }, { value: 'SILVER', count: 1, active: false }] }]);
   assert.deepEqual(facetChips({}, {}), []);
+});
+
+test('asOfLine: in the tenant\'s locale (#2524)', () => {
+  assert.match(asOfLine('2026-10-13T08:00:00Z'), /^Index à jour au 13\/10\/2026 /);
+  setLocale('en-US');
+  assert.match(asOfLine('2026-10-13T08:00:00Z'), /^Index à jour au 10\/13\/2026, /);
 });
 
 test('asOfLine: says how fresh the index is, or nothing', () => {
@@ -362,6 +371,29 @@ test('hitView: each chip carries its label, the raw name stays as the field name
   assert.deepEqual(v.fields.map((f) => [f.name, f.label]), [['reference', 'Référence'], ['family', 'family']]);
 });
 
+// ── the entity's column units (#2509) ────────────────────────────────────────────────────────────
+const UNITS = { Parcel: { weight: 'kg', amount: '{currency}' } };
+
+test('hitView: a chip carries its column\'s unit; a unit read per row comes from the hit\'s own fields', () => {
+  const v = hitView({ entity: 'Parcel', key: { id: '1' }, canonicalLink: '/x',
+    fields: { weight: '12.5', amount: '40', currency: 'EUR', code: 'P-1' }, highlights: {} }, {}, UNITS);
+  assert.deepEqual(v.fields.map((f) => [f.name, f.unit]),
+    [['weight', 'kg'], ['amount', 'EUR'], ['currency', null], ['code', null]]);
+});
+
+test('unitOf: a unit read per row whose column the hit does not return, or returns empty, shows no unit', () => {
+  assert.equal(unitOf(UNITS, 'Parcel', 'amount', { amount: '40' }), null);
+  assert.equal(unitOf(UNITS, 'Parcel', 'amount', { amount: '40', currency: '  ' }), null);
+  assert.equal(unitOf(UNITS, 'Other', 'weight', {}), null);
+  assert.equal(unitOf(undefined, 'Parcel', 'weight', {}), null);
+});
+
+test('recordToDetail: the sheet says each field\'s unit as the hit\'s chip does', () => {
+  const d = recordToDetail('Parcel', { id: '1' }, [{ code: 'P-1', weight: 12.5, amount: 40, currency: 'EUR' }], {}, UNITS);
+  assert.deepEqual(d.payload.fields.map((f) => [f.name, f.unit]),
+    [['code', null], ['weight', 'kg'], ['amount', 'EUR'], ['currency', null]]);
+});
+
 test('hitView without labels is exactly as before: label = name', () => {
   const v = hitView({ entity: 'Product', key: { id: '1' }, canonicalLink: '/x', fields: { reference: 'A1' }, highlights: {} });
   assert.equal(v.fields[0].label, 'reference');
@@ -392,7 +424,7 @@ test('the Search tab draws labels on chips, facets and the sheet — raw names s
   const src = await readFile(new URL('../../main/resources/META-INF/resources/app/src/components/search.mjs', import.meta.url), 'utf8');
   assert.match(src, /\$\{f\.label \+ ' '\}/);
   assert.match(src, /facetLabel\(/);
-  assert.match(src, /recordToDetail\(hit\.entity, hit\.rawKey, rows, labels\)/);
+  assert.match(src, /recordToDetail\(hit\.entity, hit\.rawKey, rows, labels, units\)/);   // #2509: and the units
   assert.match(src, /mergeLabels\(/);
 });
 

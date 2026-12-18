@@ -10,6 +10,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -150,8 +151,7 @@ class FusedReadPlanIT {
         };
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             st.execute("DROP VIEW IF EXISTS " + view);
-            st.execute("DROP TABLE IF EXISTS connector." + erp);
-            st.execute("DROP TABLE IF EXISTS connector." + crm);
+            TestTables.dropHeld(adminDs, "connector", erp, crm);
             st.execute("CREATE TABLE connector." + erp + " (" + (latestBy ? "id bigserial, seen timestamptz, " : "")
                 + "tenant_id bigint NOT NULL, code " + erpType + ", credit_limit text)");
             st.execute("CREATE TABLE connector." + crm + " (tenant_id bigint NOT NULL, customer " + crmType + ", segment text)");

@@ -1,5 +1,6 @@
 package io.lumnik.hub.view;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.entity.EntityViewCompiler;
@@ -7,6 +8,7 @@ import io.lumnik.hub.sql.TemporalText;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A kind:View resolved against a SchemaCard: the title, the backing table FQN, and the labelled columns to render.
@@ -33,6 +35,15 @@ public record ResolvedView(String title, String table, List<Column> columns, Sch
     }
 
     /**
+     * These columns, each with the unit {@code units} names for it as written (#2523), absent for the others: the unit
+     * a door serving the view reads now, the card's being rebuilt only after a change.
+     */
+    public ResolvedView withUnits(Map<String, String> units) {
+        return new ResolvedView(title, table, columns.stream()
+            .map(c -> new Column(c.name(), c.label(), c.pgType(), c.allowedValues(), units.get(c.name()))).toList(), map);
+    }
+
+    /**
      * A row value as JSON writes it for this view: a timestamp as its UTC instant (#1314), and over an entity a
      * number as its text too, as every entity read says it (#1338) — a table's numbers stay JSON numbers.
      */
@@ -45,9 +56,14 @@ public record ResolvedView(String title, String table, List<Column> columns, Sch
      * ({@link ColumnKind}); they are derived on the way out, so nothing can announce what the
      * engine cannot evaluate.
      */
-    public record Column(String name, String label, String pgType, List<String> allowedValues) {
+    public record Column(String name, String label, String pgType, List<String> allowedValues,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String unit) {
         public Column {
             allowedValues = allowedValues == null ? List.of() : List.copyOf(allowedValues);
+        }
+
+        public Column(String name, String label, String pgType, List<String> allowedValues) {
+            this(name, label, pgType, allowedValues, null);
         }
 
         public Column(String name, String label, String pgType) {

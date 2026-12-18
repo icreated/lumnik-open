@@ -11,6 +11,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.NoSchemaException;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.metric.MetricCompiler;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -152,13 +153,36 @@ public class SchemaCardStore {
      * and are not asked: the table's kind is its name's prefix. Addresses only, as {@link #cardsListingAnyOrIn}.
      */
     public List<Held> cardsWithoutAFormula() {
+        return cardsWithout("SchemaCardStore.cardsWithoutAFormula", List.of(EntityViewCompiler.VIEW_PREFIX), "composed",
+            "formula");
+    }
+
+    /**
+     * #2509: the cards stored before a column kept its unit — an Entity's or a metric's column without the key, which
+     * every card written since carries (null when it declares none); rebuilt once by {@link StaleCardSweep}. A card of
+     * connector tables alone has no unit to gain: never rebuilt for it.
+     */
+    public List<Held> cardsWithoutAUnit() {
+        return cardsWithout("SchemaCardStore.cardsWithoutAUnit",
+            List.of(EntityViewCompiler.VIEW_PREFIX, MetricCompiler.VIEW_PREFIX), "columns", "unit");
+    }
+
+    /**
+     * The cards with a table named from one of {@code prefixes} one of whose {@code array} entries has no {@code key}: a
+     * card stored before that key was kept. A key written null is kept — an entry has it, saying nothing.
+     */
+    private List<Held> cardsWithout(String name, List<String> prefixes, String array, String key) {
         String sql = "SELECT c.tenant_id, c.scope FROM connector.schema_card c "
                    + "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.card -> 'tables') tb, "
-                   + "                  jsonb_array_elements(COALESCE(tb -> 'composed', '[]'::jsonb)) cp "
-                   + "              WHERE starts_with(tb ->> 'name', ?) AND cp -> 'formula' IS NULL) "
+                   + "                  jsonb_array_elements(COALESCE(tb -> ?, '[]'::jsonb)) x "
+                   + "              WHERE EXISTS (SELECT 1 FROM unnest(?::text[]) p WHERE starts_with(tb ->> 'name', p)) "
+                   + "                AND x -> ? IS NULL) "
                    + "ORDER BY c.tenant_id, c.scope";
-        return Jdbc.query(adminDs, "SchemaCardStore.cardsWithoutAFormula", sql,
-            ps -> ps.setString(1, EntityViewCompiler.VIEW_PREFIX), rs -> new Held(rs.getLong(1), rs.getString(2)));
+        return Jdbc.query(adminDs, name, sql, ps -> {
+            ps.setString(1, array);
+            ps.setArray(2, ps.getConnection().createArrayOf("text", prefixes.toArray()));
+            ps.setString(3, key);
+        }, rs -> new Held(rs.getLong(1), rs.getString(2)));
     }
 
     /**

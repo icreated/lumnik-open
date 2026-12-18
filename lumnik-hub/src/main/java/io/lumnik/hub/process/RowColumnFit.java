@@ -1,19 +1,13 @@
 package io.lumnik.hub.process;
 
 import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityViewCompiler;
-import io.lumnik.hub.entity.WatcherRefusal;
-import io.lumnik.hub.process.ProcessManifestStore.OfTenant;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
 import io.lumnik.hub.process.RowRollFit.Elsewhere;
 import io.lumnik.hub.process.RowRollFit.Judged;
-import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
@@ -65,25 +59,13 @@ public final class RowColumnFit {
      * {@link Elsewhere}, disabled by the apply ({@link #disable}). A disabled Process is not judged: its enable is.
      */
     public static Judged judge(Connection c, EntityManifest entity, long caller, Set<String> callerScopes) {
-        String view = EntityViewCompiler.VIEW_PREFIX + entity.name().toLowerCase(Locale.ROOT);
         Set<String> held = entity.viewColumnSet();
-        List<String> named = new ArrayList<>();
-        boolean unseen = false;
-        List<Elsewhere> elsewhere = new ArrayList<>();
-        for (OfTenant p : ProcessManifestStore.enabledOn(c, view, ManifestOwner.of(caller))) {
-            Optional<Gone> gone = of(p.process(), held);
-            if (gone.isEmpty()) continue;
-            if (p.tenant() != caller)
-                elsewhere.add(new Elsewhere(p.tenant(), p.process().name(), p.process().scope(), p.process().revision(),
-                    "an apply of entity "
-                    + entity.name() + " disabled it: " + gone.get().sentence(p.process().onTable()) + GESTURE));
-            else if (callerScopes == null || callerScopes.contains(p.process().scope()))
-                named.add("process " + p.process().name() + " reads '" + gone.get().column() + "' in " + gone.get().path());
-            else unseen = true;
-        }
-        return new Judged(WatcherRefusal.of(RowRollFit.UNSEEN, new WatcherRefusal.Kind("entity " + entity.name()
-            + " would not hold a column a row process reads", named, unseen, it -> " — keep the column in the entity, "
-            + "or first apply " + it + " again without it, or disable " + it)), elsewhere);
+        return RowRollFit.judgeEach(c, entity, caller, callerScopes, p -> of(p.process(), held).map(gone ->
+                new RowRollFit.Unfit("process " + p.process().name() + " reads '" + gone.column() + "' in " + gone.path(),
+                    "an apply of entity " + entity.name() + " disabled it: " + gone.sentence(p.process().onTable())
+                        + GESTURE)),
+            "entity " + entity.name() + " would not hold a column a row process reads", it -> " — keep the column in the "
+            + "entity, or first apply " + it + " again without it, or disable " + it);
     }
 
     /**

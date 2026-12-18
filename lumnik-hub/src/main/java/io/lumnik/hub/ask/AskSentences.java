@@ -330,6 +330,16 @@ final class AskSentences {
                 + " ou sur ce total. Pour chaque ligne, demandez son " + column + " ; pour le total, ajoutez « au total ».");
     }
 
+    /** #2509: a column the query converts from the unit its card shows, with a factor of the model's own. */
+    static String unitConverted(String lang, String column, String unit) {
+        return pick(lang,
+            "I won't run this: '" + column + "' is in " + unit + ", and the query converts it with a factor it wrote. "
+                + "lumnik converts no unit in the chat: ask in " + unit + ".",
+            "Je n'exécuterai pas cette requête : « " + column + " » est en " + unit + ", et elle le convertit avec un "
+                + "facteur qu'elle a écrit. lumnik ne convertit aucune unité dans le chat : posez la question en " + unit
+                + ".");
+    }
+
     /** #2288: a column joined from a metric, added or averaged over rows that are not its groups. */
     static String joinedSum(String lang, String column, String metric, List<String> columns) {
         String by = String.join(", ", columns);

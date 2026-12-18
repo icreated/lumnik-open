@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -92,8 +93,7 @@ class EntityLatestByIT {
         exec("DROP VIEW IF EXISTS connector.v_lbroom");
         exec("DROP VIEW IF EXISTS connector.v_lbroomtext");
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_lb_co2', 't_lb_occupancy')");
-        exec("DROP TABLE IF EXISTS connector.t_lb_co2");
-        exec("DROP TABLE IF EXISTS connector.t_lb_occupancy");
+        TestTables.dropHeld(adminDs, "connector", "t_lb_co2", "t_lb_occupancy");
     }
 
     /** A dynamic table as a connector makes it: its id, its hash, RLS, registered. */

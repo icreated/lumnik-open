@@ -7,6 +7,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -137,7 +138,7 @@ class ParentHoldIT {
         exec("DELETE FROM connector.entity_manifest WHERE name IN ('phsite', 'phzone')");   // shared
         for (String v : List.of("phsite", "phzone")) exec("DROP VIEW IF EXISTS connector.v_" + v);
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_ph_sites', 't_ph_zones')");
-        for (String t : List.of("t_ph_sites", "t_ph_zones")) exec("DROP TABLE IF EXISTS connector." + t);
+        TestTables.dropHeld(adminDs, "connector", "t_ph_sites", "t_ph_zones");
     }
 
     /** A dynamic table as a connector makes it: its id, its hash, RLS, registered. */

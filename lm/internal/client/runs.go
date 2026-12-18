@@ -49,6 +49,32 @@ func (c *Client) RunGet(id string) (types.Run, error) {
 	return out, nil
 }
 
+// RunAcceptLoss records that the caller accepts as missing the values run id emptied (#2470), via
+// POST /api/platform/runs/{id}/accept-loss: how many runs it accepted — 0 for a run that owes nothing (it emptied no
+// cell, was accepted already, or its source was read again whole since). The values are not delivered or corrected.
+func (c *Client) RunAcceptLoss(id string) (int, error) {
+	var out struct {
+		Accepted int `json:"accepted"`
+	}
+	err := c.POST("/api/platform/runs/"+id+"/accept-loss", map[string]any{}, &out)
+	return out.Accepted, err
+}
+
+// RunAcceptLossAll is RunAcceptLoss over every run of connectorID — of endpointID when not empty — still owing values
+// it emptied, via POST /api/platform/runs/accept-loss.
+func (c *Client) RunAcceptLossAll(connectorID, endpointID string) (int, error) {
+	q := url.Values{}
+	q.Set("connector", connectorID)
+	if endpointID != "" {
+		q.Set("endpoint", endpointID)
+	}
+	var out struct {
+		Accepted int `json:"accepted"`
+	}
+	err := c.POST("/api/platform/runs/accept-loss?"+q.Encode(), map[string]any{}, &out)
+	return out.Accepted, err
+}
+
 // RunCancel asks the hub to cancel a run via POST /api/platform/runs/{id}/cancel and returns the hub's
 // status word: "cancelled" for a run that had not started (it is already ended), "cancellation
 // requested" for one in flight. For the latter a 202 only means the request was

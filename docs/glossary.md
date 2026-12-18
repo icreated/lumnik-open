@@ -126,6 +126,11 @@ and `critical`, in the direction the figure gets worse. It gives the business an
 `watch`, `critical`, or `unknown` with its reason. `lm vital apply -f`.
 [Vitals and Lux](apps/lux.md).
 
+**Units (`kind: Units`)** — how a tenant reads figures: the locale numbers are written in, a unit
+system, the unit a dimension is shown in. Presentation only, one per tenant. It may also define
+the units of the tenant's trade, each a factor of a unit the hub knows: a `tonneau` is 900 L.
+[Units](units.md#how-a-tenant-reads-figures-kind-units).
+
 **Lux** — the hub's answer to "can I trust this figure?": per vital, the business answer and
 the trust in its data, side by side, never one state. `lm status`, or `GET /api/platform/lux`.
 [Vitals and Lux](apps/lux.md).

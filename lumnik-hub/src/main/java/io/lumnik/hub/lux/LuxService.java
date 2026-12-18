@@ -2,6 +2,7 @@ package io.lumnik.hub.lux;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.lux.AttestationPaths.Bounded;
 import io.lumnik.hub.lux.LuxAnswer.Business;
@@ -20,6 +21,7 @@ import io.lumnik.hub.metric.MetricReader.MetricRows;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.scheduler.TenantScope;
+import io.lumnik.hub.unit.UnitsStore;
 import io.quarkus.agroal.DataSource;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -68,6 +70,7 @@ public class LuxService {
     @Inject MetricReader reader;
     @Inject LuxTrustReader trust;
     @Inject EntityRegistry entities;
+    @Inject UnitsStore units;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     /** The pool {@link MetricReader} reads on: its size bounds {@link #readers}, nothing here reads on it. */
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
@@ -144,13 +147,16 @@ public class LuxService {
     /** The verdicts of the vitals {@code found} the caller may read, in name order. */
     public LuxAnswer answer(long tenant, Found found) {
         Map<String, Optional<StoredMetric>> known = new HashMap<>();
+        Map<Long, Vocabulary> unitsOf = new HashMap<>();   // each vital's owner's (#2541), read once
         List<Shown> shown = new ArrayList<>();
         for (StoredVital v : found.vitals()) {
             Optional<StoredMetric> m = found.metricOf(v);
             if (!VitalStore.visible(m)) continue;
             known.put(v.metric(), m);
             boolean fit = v.valid() && m.isPresent() && VitalFit.unfit(m.get(), v.owner(),
-                manifests.of(m.get().name(), m.get().yaml()), v.manifest().measure()).isEmpty();
+                manifests.of(m.get().name(), m.get().yaml()), v.manifest().measure(), v.manifest().unit(),
+                v.measureUnit(), unitsOf.computeIfAbsent(v.owner(), units::vocabulary))
+                .isEmpty();
             shown.add(new Shown(v, m, fit));
         }
         if (shown.isEmpty()) return new LuxAnswer(Instant.now(), List.of());

@@ -10,15 +10,20 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.ProcessColumnGoneException;
 import io.lumnik.hub.entity.ProcessRollUnfitException;
+import io.lumnik.hub.metric.MetricDefinitionLock;
 import io.lumnik.hub.metric.MetricManifestParser;
+import io.lumnik.hub.metric.MetricMaterializer;
+import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
@@ -32,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -61,6 +67,8 @@ class ProcessApplyResourceIT {
     @Inject MatchIndexes matchIndexes;
     @Inject RowBaseline baseline;
     @Inject MetricStore metricStore;
+    @Inject MetricRefreshStore refreshes;
+    @Inject MetricMaterializer materializer;
 
     @Inject
     @DataSource("admin")
@@ -268,7 +276,7 @@ class ProcessApplyResourceIT {
         store.delete(hub, "credit");
         exec("DROP VIEW IF EXISTS connector.v_prafacture");
         exec("DELETE FROM connector.entity_manifest WHERE name = 'prafacture'");
-        exec("DROP TABLE IF EXISTS connector.t_pra_factures, connector.t_pra_commandes");
+        TestTables.dropHeld(adminDs, "connector", "t_pra_factures", "t_pra_commandes");
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_pra_factures', 't_pra_commandes')");
         exec("DELETE FROM connector.connector WHERE id = '" + CREDIT_WRITER + "'");
         store.delete(1L, "audit");
@@ -803,6 +811,403 @@ class ProcessApplyResourceIT {
         Assertions.assertEquals(view, ordersView(), "the view is as it was");
         Assertions.assertTrue(view.containsKey("montant"), view.toString());
         listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    // #2484: a row Process's thresholds were written in the units its columns held when it was applied.
+
+    private static String ordersIn(String unit) {
+        return RAW_ORDERS + "columns:\n  montant: { unit: " + unit + " }\n";
+    }
+
+    private static final String MONTANT_PROCESS = WINDOW_PROCESS.replace("echu > 100", "montant > 100");
+
+    private static final String EUR_TO_USD = "montant: written against EUR, now USD";
+
+    /** An Entity changing the unit of a column an enabled Process compares is refused, 409; nothing is applied. */
+    @Test
+    void aUnitChangeUnderAnEnabledProcessIsRefusedAndNothingIsApplied() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        applyWindow(MONTANT_PROCESS).statusCode(200);
+        applyEntity(1L, ordersIn("USD")).statusCode(409).body("error", is("entity PraLecture would change the unit of a "
+            + "column a row process compares: process pra-window compares " + EUR_TO_USD + " — disable it, apply the "
+            + "entity, apply it again with its thresholds in the new unit, then enable it"));
+        Assertions.assertEquals(ordersIn("EUR"), storedOrders(), "the stored Entity is as it was");
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /** #2489: a formula's unit is a column's: moved under an enabled Process comparing it, the apply is refused. */
+    @Test
+    void aFormulasUnitChangeUnderAnEnabledProcessIsRefused() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "croissance_ca > 10")   // a joined period's figure: a roll
+            .replace("  scope: credit\n", "  scope: credit\n  roll: continue\n")).log().ifValidationFails().statusCode(200);
+        applyEntity(1L, RAW_ORDERS.replace("unit: \"%\" }", "unit: \"1\" }")).statusCode(409)
+            .body("error", containsString("process pra-window compares croissance_ca: written against %, now 1"));
+    }
+
+    /**
+     * #2489 review: a Process applied before formulas had units recorded none for one; an Entity's apply fills it with
+     * the unit it held, so moving it while the Process is disabled is judged at its enable.
+     */
+    @Test
+    void aFormulaRecordedWithNoUnitIsFilledAndItsMoveJudgedAtTheEnable() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "croissance_ca > 10")
+            .replace("  scope: credit\n", "  scope: credit\n  roll: continue\n")).statusCode(200);
+        exec("UPDATE core.process_manifest SET read_units = '{\"croissance_ca\": null}' WHERE tenant_id = 1 "
+            + "AND name = 'pra-window'");   // as recorded before #2489
+        enable("pra-window", false).statusCode(200);
+        applyEntity(1L, RAW_ORDERS.replace("unit: \"%\" }", "unit: \"1\" }")).statusCode(200);
+        enable("pra-window", true).statusCode(409)
+            .body("error", containsString("croissance_ca: written against %, now 1"));
+    }
+
+    /** The gesture, played: disabled, the Entity moves; its enable is refused until it is applied again. */
+    @Test
+    void theGestureMovesTheUnitAndTheEnableWaitsForTheProcessAppliedAgain() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        applyWindow(MONTANT_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        applyEntity(1L, ordersIn("USD")).statusCode(200);
+        enable("pra-window", true).statusCode(409).body("error", is("process pra-window cannot be enabled: its "
+            + "condition compares " + EUR_TO_USD + " — apply it again with its thresholds in the new unit, then enable it"));
+        applyWindow(MONTANT_PROCESS.replace("montant > 100", "montant > 110")).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /** By meaning: another name of the same unit changes nothing; nor does a unit given to a column that had none. */
+    @Test
+    void anotherNameOfTheSameUnitOrAUnitWhereThereWasNoneIsNoChange() throws Exception {
+        aWindowedEntity();
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against no unit
+        applyEntity(1L, ordersIn("lb")).statusCode(200);
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against lb
+        applyEntity(1L, ordersIn("lbs")).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /** A unit given where there was none changes no number; changing it afterwards does, though the Process recorded none. */
+    @Test
+    void aUnitGivenThenChangedUnderAnEnabledProcessIsRefused() throws Exception {
+        aWindowedEntity();
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against no unit
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        applyEntity(1L, ordersIn("USD")).statusCode(409).body("error", containsString(EUR_TO_USD));
+    }
+
+    /** Disabled while a unit is given, then changed: its enable is refused, as the apply is for an enabled one. */
+    @Test
+    void aUnitGivenThenChangedWhileDisabledRefusesTheEnable() throws Exception {
+        aWindowedEntity();
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against no unit
+        enable("pra-window", false).statusCode(200);
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        applyEntity(1L, ordersIn("USD")).statusCode(200);
+        enable("pra-window", true).statusCode(409).body("error", containsString(EUR_TO_USD));
+    }
+
+    /** A unit given is filled into the Processes of the tenants that read the Entity only: another's is not its to write. */
+    @Test
+    void aUnitGivenIsFilledIntoTheOwnersProcessesOnly() throws Exception {
+        aWindowedEntity();
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against no unit
+        // a Process of another tenant on the same view, left from before the Entity was tenant 1's
+        exec("INSERT INTO core.process_manifest SELECT (jsonb_populate_record(NULL::core.process_manifest, to_jsonb(p) "
+            + "|| jsonb_build_object('id', gen_random_uuid(), 'tenant_id', 2, 'name', 'pra-other'))).* "
+            + "FROM core.process_manifest p WHERE tenant_id = 1 AND name = 'pra-window'");
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        Assertions.assertEquals(List.of("1 {\"montant\": \"EUR\"}", "2 {\"montant\": null}"),
+            Jdbc.query(adminDs, "ProcessApplyResourceIT.readUnits", "SELECT tenant_id || ' ' || read_units::text FROM "
+                + "core.process_manifest WHERE name IN ('pra-window', 'pra-other') ORDER BY tenant_id", ps -> {},
+                rs -> rs.getString(1)));
+    }
+
+    /** On a shared Entity, every tenant reads it: the hub's apply fills the unit it gives into each one's Process. */
+    @Test
+    void aUnitTheHubGivesASharedEntityIsFilledIntoEveryTenantsProcess() throws Exception {
+        long hub = DeploymentTenancy.HUBADMIN_TENANT;
+        aWindowedEntity(hub);
+        RegisteredTables.register(adminDs, 1L, "t_pra_factures");
+        RegisteredTables.register(adminDs, 1L, "t_pra_commandes");
+        applyWindow(MONTANT_PROCESS).statusCode(200);   // written against no unit
+        applyEntity(hub, ordersIn("EUR")).statusCode(200);
+        Assertions.assertEquals("{\"montant\": \"EUR\"}", Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.readUnits",
+            "SELECT read_units::text FROM core.process_manifest WHERE tenant_id = 1 AND name = 'pra-window'", ps -> {},
+            rs -> rs.getString(1)).orElseThrow());
+    }
+
+    /**
+     * A Process applied before V151 recorded nothing: the Entity's apply judges it against the stored definition it was
+     * applied over; its enable is free — the migration blocks nothing that exists.
+     */
+    @Test
+    void aProcessFromBeforeV151IsJudgedAgainstTheStoredDefinitionAndEnabledFreely() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, ordersIn("EUR")).statusCode(200);
+        applyWindow(MONTANT_PROCESS).statusCode(200);
+        exec("UPDATE core.process_manifest SET read_units = NULL WHERE tenant_id = 1 AND name = 'pra-window'");
+        applyEntity(1L, ordersIn("USD")).statusCode(409).body("error", containsString(EUR_TO_USD));
+
+        enable("pra-window", false).statusCode(200);
+        applyEntity(1L, ordersIn("USD")).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+    }
+
+    /** On a shared Entity, another tenant's Process never vetoes the hub's apply: it is disabled, with why, audited. */
+    @Test
+    void aSharedEntitysUnitChangeDisablesAnotherTenantsProcess() throws Exception {
+        long hub = DeploymentTenancy.HUBADMIN_TENANT;
+        aWindowedEntity(hub);
+        RegisteredTables.register(adminDs, 1L, "t_pra_factures");
+        RegisteredTables.register(adminDs, 1L, "t_pra_commandes");
+        applyEntity(hub, ordersIn("EUR")).statusCode(200);
+        applyWindow(MONTANT_PROCESS).statusCode(200);
+        Timestamp since = now();
+        String reason = "an apply of entity PraLecture changed a unit it compares: " + EUR_TO_USD
+            + " — apply it again with its thresholds in the new unit, then enable it";
+        applyEntity(hub, ordersIn("USD")).statusCode(200);
+        Assertions.assertEquals(List.of("false credit " + reason), disablesAudited(since));
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is(reason));
+    }
+
+    // #2515: a column an Entity joins from a metric holds its measure's unit; the metric's apply moves it.
+
+    private static final String ECHU_IN_USD = RAW_METRIC.replace("unit: EUR", "unit: USD");
+
+    private static final String ECHU_EUR_TO_USD = "echu: written against EUR, now USD";
+
+    private ValidatableResponse applyMetric(long tenant, String yaml) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(tenant))
+            .contentType("application/yaml").body(yaml).when().post("/api/metrics/apply").then();
+    }
+
+    /** What tenant 1's {@code pra-window} recorded of its columns' units. */
+    private String praWindowUnits() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.praWindowUnits", "SELECT read_units::text FROM "
+            + "core.process_manifest WHERE tenant_id = 1 AND name = 'pra-window'", ps -> {}, rs -> rs.getString(1))
+            .orElseThrow();
+    }
+
+    private int praEchuVersion() {
+        return Jdbc.queryOne(adminDs, "ProcessApplyResourceIT.praEchuVersion", "SELECT definition_version FROM "
+            + "core.metric_manifest WHERE name = 'pra_echu'", ps -> {}, rs -> rs.getInt(1)).orElseThrow();
+    }
+
+    /** A Process comparing a joined column records the unit of the measure it is joined from. */
+    @Test
+    void aJoinedColumnIsRecordedInItsMeasuresUnit() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        Assertions.assertEquals("{\"echu\": \"EUR\"}", praWindowUnits());
+    }
+
+    /** The metric moving the unit of a joined column an enabled Process compares is refused, 409; nothing is applied. */
+    @Test
+    void aMetricMovingAJoinedUnitUnderAnEnabledProcessIsRefusedAndNothingIsApplied() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        int version = praEchuVersion();
+        applyMetric(1L, ECHU_IN_USD).statusCode(409).body("error", is("metric pra_echu would change the unit of a column "
+            + "a row process compares: process pra-window compares " + ECHU_EUR_TO_USD + " — disable it, apply the "
+            + "metric, apply it again with its thresholds in the new unit, then enable it"));
+        Assertions.assertEquals(version, praEchuVersion(), "the stored metric is as it was");
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /** The gesture, played on the metric: disabled, the measure moves; its enable waits for the Process applied again. */
+    @Test
+    void theGestureOnAMetricMovesTheUnitAndTheEnableWaitsForTheProcessAppliedAgain() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        applyMetric(1L, ECHU_IN_USD).statusCode(200);
+        enable("pra-window", true).statusCode(409).body("error", is("process pra-window cannot be enabled: its "
+            + "condition compares " + ECHU_EUR_TO_USD + " — apply it again with its thresholds in the new unit, then "
+            + "enable it"));
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu > 110")).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /** By meaning: another name of the measure's unit changes nothing. */
+    @Test
+    void anotherNameOfAJoinedMeasuresUnitIsNoChange() throws Exception {
+        aWindowedEntity();
+        applyMetric(1L, RAW_METRIC.replace("unit: EUR", "unit: lb")).statusCode(200);
+        applyWindow(WINDOW_PROCESS).statusCode(200);   // written against lb
+        applyMetric(1L, RAW_METRIC.replace("unit: EUR", "unit: lbs")).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+    }
+
+    /**
+     * A Process applied before #2515 recorded no unit for a joined column: enabled, the metric's apply judges it against
+     * the definition it rewrites.
+     */
+    @Test
+    void aProcessThatRecordedNoJoinedUnitIsJudgedAgainstTheDefinitionTheMetricRewrites() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        exec("UPDATE core.process_manifest SET read_units = '{\"echu\": null}' WHERE tenant_id = 1 AND name = 'pra-window'");
+        applyMetric(1L, ECHU_IN_USD).statusCode(409).body("error", containsString(ECHU_EUR_TO_USD));
+    }
+
+    /** Disabled, it is filled in with the unit the metric's apply moves away from: its enable is refused. */
+    @Test
+    void aProcessThatRecordedNoJoinedUnitIsFilledInAndItsEnableJudged() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        exec("UPDATE core.process_manifest SET read_units = '{\"echu\": null}' WHERE tenant_id = 1 AND name = 'pra-window'");
+        enable("pra-window", false).statusCode(200);
+        applyMetric(1L, ECHU_IN_USD).statusCode(200);
+        Assertions.assertEquals("{\"echu\": \"EUR\"}", praWindowUnits());
+        enable("pra-window", true).statusCode(409).body("error", containsString(ECHU_EUR_TO_USD));
+    }
+
+    /** The Entity's apply fills it in too, with the unit of the measure it joins. */
+    @Test
+    void aProcessThatRecordedNoJoinedUnitIsFilledInByTheEntitysApply() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        exec("UPDATE core.process_manifest SET read_units = '{\"echu\": null}' WHERE tenant_id = 1 AND name = 'pra-window'");
+        applyEntity(1L, RAW_ORDERS).statusCode(200);
+        Assertions.assertEquals("{\"echu\": \"EUR\"}", praWindowUnits());
+    }
+
+    /** On a shared metric, another tenant's Process never vetoes the hub's apply: it is disabled, with why, audited. */
+    @Test
+    void aSharedMetricsUnitMoveDisablesAnotherTenantsProcess() throws Exception {
+        long hub = DeploymentTenancy.HUBADMIN_TENANT;
+        aWindowedEntity(hub);
+        RegisteredTables.register(adminDs, 1L, "t_pra_factures");
+        RegisteredTables.register(adminDs, 1L, "t_pra_commandes");
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        Timestamp since = now();
+        String reason = "an apply of metric pra_echu changed a unit it compares: " + ECHU_EUR_TO_USD
+            + " — apply it again with its thresholds in the new unit, then enable it";
+        applyMetric(hub, ECHU_IN_USD).statusCode(200);
+        Assertions.assertEquals(List.of("false credit " + reason), disablesAudited(since));
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is(reason));
+    }
+
+    /** The Entity mapping a joined column from a measure in another unit moves it, as a unit it declares would. */
+    @Test
+    void anEntityJoiningAColumnFromAMeasureInAnotherUnitIsRefused() throws Exception {
+        aWindowedEntity();
+        applyMetric(1L, RAW_METRIC.replace("echu: { sum: solde, unit: EUR }",
+            "echu: { sum: solde, unit: EUR }\n    echu_usd: { sum: solde, unit: USD }")).statusCode(200);
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        applyEntity(1L, RAW_ORDERS.replace("map: { echu: echu,", "map: { echu_usd: echu,")).statusCode(409)
+            .body("error", is("entity PraLecture would change the unit of a column a row process compares: process "
+                + "pra-window compares " + ECHU_EUR_TO_USD + " — disable it, apply the entity, apply it again with its "
+                + "thresholds in the new unit, then enable it"));
+    }
+
+    /** A condition comparing a joined column with a column of another known unit is refused, as two declared ones are. */
+    @Test
+    void aConditionComparingAJoinedColumnWithAColumnInAnotherUnitIsRefused() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, ordersIn("USD")).statusCode(200);
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu > {montant}")).statusCode(400).body("error", is("when: "
+            + "'echu > {montant}' compares echu (EUR) with montant (USD); the hub converts no condition: compare two "
+            + "columns of one unit"));
+    }
+
+    /** A unit the Entity writes for a column it joins is the measure's to say: another one is warned about, not its own. */
+    @Test
+    void anEntityWritingAnotherUnitForAJoinedColumnIsWarned() throws Exception {
+        aWindowedEntity();
+        applyEntity(1L, RAW_ORDERS + "columns:\n  echu: { unit: USD }\n").statusCode(200)
+            .body("warnings", hasItem("columns.echu.unit: USD, but echu is joined from measure echu of metric "
+                + "pra_echu, in EUR: the column holds EUR — remove the unit, or write EUR"));
+        applyEntity(1L, RAW_ORDERS + "columns:\n  echu: { unit: EUR }\n").statusCode(200)
+            .body("warnings", anyOf(nullValue(), not(hasItem(containsString("is joined from")))));
+    }
+
+    /**
+     * A metric applied between the apply's read of the units — its conditions are checked against them — and its
+     * transaction: the apply is refused, as an Entity applied meanwhile refuses it; nothing is recorded unchecked.
+     */
+    @Test
+    void aMetricAppliedWhileAProcessIsAppliedRefusesTheApply() throws Exception {
+        aWindowedEntity();
+        CompletableFuture<ValidatableResponse> apply;
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            MetricDefinitionLock.exclusive(holder, "pra_echu");
+            try (Statement st = holder.createStatement()) {   // the next definition, as a metric's apply writes it
+                st.executeUpdate("INSERT INTO core.metric_definition (name, version, citation, owner_tenant_id) SELECT "
+                    + "name, version + 1, replace(citation::text, '\"EUR\"', '\"USD\"')::jsonb, owner_tenant_id FROM "
+                    + "core.metric_definition WHERE name = 'pra_echu' ORDER BY version DESC LIMIT 1");
+            }
+            apply = CompletableFuture.supplyAsync(() -> applyWindow(WINDOW_PROCESS));
+            LockWaits.awaitBlockedBy(adminDs, holder);
+            holder.commit();
+        }
+        apply.get(30, TimeUnit.SECONDS).statusCode(409).body("error", is("a metric Entity PraLecture joins was applied "
+            + "while this process was: apply the process again"));
+        Assertions.assertEquals(0, storedWindowProcesses(), "nothing stored");
+    }
+
+    /**
+     * A metric's apply that stores it invalid forgets its generations. It takes a Process's row only after: a join watch
+     * holding a generation it deletes, then a Process's row, never waits on it in a cycle (#2515 review).
+     */
+    @Test
+    void aMetricStoredInvalidTakesNoProcessRowBeforeItForgetsItsGenerations() throws Exception {
+        aWindowedEntity();
+        String eurInvoices = RAW_INVOICES + "columns:\n  solde: { unit: EUR }\n";
+        entityViews.apply(new EntityManifestParser().parse(eurInvoices), eurInvoices, null, 1L);
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "pra_echu");
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        // recorded before #2515: the apply below fills it in, and so takes its row
+        exec("UPDATE core.process_manifest SET read_units = '{\"echu\": null}' WHERE tenant_id = 1 AND name = 'pra-window'");
+        CompletableFuture<ValidatableResponse> apply;
+        try (Connection join = adminDs.getConnection()) {
+            join.setAutoCommit(false);
+            try (Statement st = join.createStatement()) {   // as a join watch holds the generation it reads
+                st.executeQuery("SELECT id FROM core.metric_generation WHERE tenant_id = 1 AND metric = 'pra_echu' "
+                    + "AND current FOR SHARE").close();
+            }
+            // kg, which a column in EUR cannot become: stored invalid, its generations forgotten
+            apply = CompletableFuture.supplyAsync(() -> applyMetric(1L, RAW_METRIC.replace("unit: EUR", "unit: kg")));
+            LockWaits.awaitBlockedBy(adminDs, join);
+            try (Statement st = join.createStatement()) {   // then the Process's row, as its roll takes it
+                st.execute("SET LOCAL lock_timeout = '20s'");
+                st.executeQuery("SELECT 1 FROM core.process_manifest WHERE tenant_id = 1 AND name = 'pra-window' "
+                    + "FOR UPDATE").close();
+            }
+            join.commit();
+        }
+        apply.get(30, TimeUnit.SECONDS).statusCode(200).body("status", is("invalid"));
+        Assertions.assertEquals("{\"echu\": \"EUR\"}", praWindowUnits());
+    }
+
+    /**
+     * The doors of a row Process hold the definition of each metric its Entity joins, shared, as the Entity's apply
+     * does: a metric apply moving a unit is waited for, and never judges the Process as it was while the door records
+     * the unit before.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"apply", "enable"})
+    void aRowProcessDoorHoldsTheMetricsItsEntityJoins(String door) throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            MetricDefinitionLock.exclusive(holder, "pra_echu");
+            CompletableFuture<Integer> waiting = CompletableFuture.supplyAsync(() -> (door.equals("apply")
+                ? applyWindow(WINDOW_PROCESS) : enable("pra-window", true)).extract().statusCode());
+            LockWaits.awaitBlockedBy(adminDs, holder);
+            holder.rollback();
+            Assertions.assertEquals(200, waiting.get(30, TimeUnit.SECONDS));
+        }
     }
 
     /** A re-apply that drops a column no Process reads is applied: only what a Process reads is judged. */

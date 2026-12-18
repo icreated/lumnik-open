@@ -12,6 +12,7 @@ import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -112,9 +113,7 @@ class EntityJoinedEntityFanOutIT {
         exec("DROP VIEW IF EXISTS connector.\"v_jvlabellot\"");
         exec("DROP VIEW IF EXISTS connector.\"v_jvlot\"");
         exec("DROP VIEW IF EXISTS connector.\"v_jvasset\"");
-        exec("DROP TABLE IF EXISTS connector.t_jv_lots");
-        exec("DROP TABLE IF EXISTS connector.t_jv_assets");
-        exec("DROP TABLE IF EXISTS connector.t_jv_links");
+        TestTables.dropHeld(adminDs, "connector", "t_jv_lots", "t_jv_assets", "t_jv_links");
         cards.delete(1L, "jv");
         exec("DELETE FROM connector.entity_manifest WHERE lower(name) IN ('jvasset', 'jvlot', 'jvlabellot', 'jvpair', "
            + "'jvpairlot')");

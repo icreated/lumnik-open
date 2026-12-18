@@ -33,10 +33,11 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Instant;
-import java.util.UUID;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -209,7 +210,7 @@ class EntitySnapshotOnAMetricJoinIT {
     private Read snapshot(String entityYaml, List<String> columns, List<ExportManifest.Filter> filter) {
         EntityManifest entity = new EntityManifestParser().parse(entityYaml);
         SnapshotShape shape = new SnapshotShape(columns, columns,
-            Collections.nCopies(columns.size(), ColumnFormatter.IDENTITY), filter);
+            Collections.nCopies(columns.size(), ColumnFormatter.IDENTITY), filter, Map.of());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         SnapshotStats stats = QuarkusTransaction.requiringNew().call(() -> {
             try (Connection c = readonlyDs.getConnection()) {
@@ -282,7 +283,8 @@ class EntitySnapshotOnAMetricJoinIT {
     }
 
     private static SnapshotShape shape(List<String> columns) {
-        return new SnapshotShape(columns, columns, Collections.nCopies(columns.size(), ColumnFormatter.IDENTITY), List.of());
+        return new SnapshotShape(columns, columns, Collections.nCopies(columns.size(), ColumnFormatter.IDENTITY), List.of(),
+            Map.of());
     }
 
     @Test

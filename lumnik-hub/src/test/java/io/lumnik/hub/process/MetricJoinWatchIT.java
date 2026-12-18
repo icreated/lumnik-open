@@ -28,6 +28,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -160,7 +161,7 @@ class MetricJoinWatchIT {
         MetricBuilds.drop(adminDs, METRIC);
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_mjwfacture");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'mjwfacture'");
-        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_mjw_factures, connector.t_mjw_commandes");
+        TestTables.dropHeld(adminDs, "connector", "t_mjw_factures", "t_mjw_commandes");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name IN ('t_mjw_factures', 't_mjw_commandes')");
     }
 
@@ -443,7 +444,7 @@ class MetricJoinWatchIT {
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_mjwligne");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name = 'mjwligne'");
         MetricBuilds.drop(adminDs, "mjw_echu2");
-        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_mjw_lignes");
+        TestTables.dropHeld(adminDs, "connector", "t_mjw_lignes");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name = 't_mjw_lignes'");
     }
 

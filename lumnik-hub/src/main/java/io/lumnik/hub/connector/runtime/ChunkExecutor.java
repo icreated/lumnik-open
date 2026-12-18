@@ -195,6 +195,8 @@ public class ChunkExecutor {
               case StreamEnd.Removed removed -> {
                 r.setRecordsRemoved(r.getRecordsRemoved() + removed.rows());
                 if (removed.declared()) r.setContentEncoding(ConnectorRun.CONTENT_DECLARED);
+                // #2470: read whole and published with no cell emptied, it replaced what an earlier run emptied
+                if (removed.whole() && r.getCellErrors() == 0) r.setContentCells(ConnectorRun.CELLS_WHOLE);
               }
               case StreamEnd.Unchanged unchanged -> r.setFilesUnchanged(r.getFilesUnchanged() + unchanged.files());
               case StreamEnd.NotArchived left -> r.setFilesNotArchived(r.getFilesNotArchived() + left.files());
@@ -328,7 +330,10 @@ public class ChunkExecutor {
         + outcomeSkipped(outcome, deadLetter, r, mapper)
         + malformed);
     if (writer != null) {
-      r.setCellErrors(r.getCellErrors() + writer.drainCellErrors());
+      long cells = writer.drainCellErrors();
+      r.setCellErrors(r.getCellErrors() + cells);
+      // #2470: a value the source carried is missing in the hub, whatever on-error let the run go on
+      if (cells > 0) r.setContentCells(ConnectorRun.CELLS_LOST);
       r.recordScripts(writer.drainScripts());
     }
     r.setChunkCount(r.getChunkCount() + 1);

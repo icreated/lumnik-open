@@ -112,6 +112,14 @@ A vital names a metric, one of its measures, and two thresholds:
   `critical`, else `watch` past `watch`, else `healthy`. A figure equal to a threshold stays in the
   better state. With `below`, the same, downwards.
 - `owner` is optional: the role that owns the thresholds, never a person.
+- `unit` is optional: the unit `watch` and `critical` are written in. The hub compares the
+  thresholds with the measure's number and converts none. A known unit the measure does not hold
+  is refused; a unit the hub cannot judge is warned about
+  ([Units](../units.md#two-units-the-hub-knows-that-differ)).
+- With `unit` or without, a vital keeps the unit its measure held when it was applied: its
+  thresholds were written in it. When the metric later declares its measure in another unit, the
+  vital no longer fits (`policy.invalid`) until it is applied again, its thresholds read in the new
+  unit.
 - A vital has no scope of its own. Whoever may read its metric may read it.
 
 Apply it, then list the vitals:
@@ -356,7 +364,7 @@ business answer, `trust.reasons[].code` for the trust.
 
 | `lm status` says | TRUST | What it means | What to do | Code |
 |---|---|---|---|---|
-| no reason | `attested` | Every source delivered as declared, its last run read it to the end, no row it lost waits in the dead letters, and the figure is computed on what it delivered. | Nothing. | none: `reasons` is empty |
+| no reason | `attested` | Every source delivered as declared, its last run read it to the end, no row it lost waits in the dead letters, no cell a run did not deliver as declared is unaccepted, and the figure is computed on what it delivered. | Nothing. | none: `reasons` is empty |
 | `no expected delivery declared` | `unwatched` | The source declares no delivery. A database, REST or Kafka source cannot declare one. | On a file source, declare `expects`. | `expectation.none` |
 | `expected delivery suspended` | `unwatched` | The connector or the endpoint is paused. | `lm connector resume`, or `lm endpoint enable`. | `delivery.suspended` |
 | `deadline passed, not judged yet` | `unknown` | The deadline passed, and no completed run has looked for the file since. | Schedule the connector after its deadline, or run it. | `delivery.unchecked` |
@@ -370,6 +378,7 @@ business answer, `trust.reasons[].code` for the trust.
 | `last run cancelled` | `unknown` | The source's last run was cancelled while it read. A run skipped because another one was running does not count. | Run the connector again. | `run.cancelled` |
 | `rows in the dead letters, not replayed or discarded` | `unknown` | Some rows of the source wait in the dead letters. The figure is computed without them. | [Rows in the dead letters](#rows-in-the-dead-letters). | `content.rows-lost` |
 | `encoding guessed, not read again under a declared one` | `unknown` | A run read a file of the source under an encoding it guessed. Its rows may hold wrong letters. | [Rows read under a guessed encoding](#rows-read-under-a-guessed-encoding). | `content.encoding-unproven` |
+| `cells not delivered as declared, not read again whole or accepted lost` | `unknown` | A run did not deliver cells of the source as declared: most often a value a hook could not read, emptied. The figure is computed without those values. | [Values a run emptied](#values-a-run-emptied). | `content.cells-lost` |
 | `could not be evaluated` | `unknown` | The hub could not read the sources of the figure. | The hub's log has a `lux:` line naming the part that failed. | `evaluation.error` |
 | `expected by HH:MM, not delivered` | `late` | The declared delivery did not come. The time is in the zone the source declares. The inbox has its decision. | Get the file sent. The next run reads it. | `delivery.missed` |
 | `last run failed` | `failed` | The source's last run failed. | `lm run list --connector <name>`, then `lm run get <id>`. Fix it and run again. | `run.failed` |
@@ -526,6 +535,92 @@ right rows beside the wrong ones. Start the connector over:
 3. Apply the connector again with `parser.encoding`, and run it over the files still in the folder.
 4. Apply the entities again. The metric is computed again, and the vital follows.
 
+### Values a run emptied
+
+The 06:57 export carries an amount the hub cannot read, `4200.OO`. The source reads `amount` with
+`parse-number` and declares no `on-error`. The run writes the row and empties the cell
+([`on-error`](../connectors/transformers-reference.md#when-a-hook-cannot-deliver-cell_errors-and-on-error)).
+The figure is computed without that amount, and Lux does not confirm it:
+
+```text
+$ sed 's/F-24003,C-103,4200.00/F-24003,C-103,4200.OO/' docs/apps/demo/data/accounting-open-items.csv > "$DROP/accounting/open-items.csv"
+$ touch -t 202612130657 "$DROP/accounting/open-items.csv"
+$ sed -n 4p "$DROP/accounting/open-items.csv"
+F-24003,C-103,4200.OO,0
+$ lm connector run accounting
+run scheduled: 817cfe67-05af-47fc-a7c0-8eaf19229c6e
+$ lm status overdue-share
+RULE           BUSINESS  TRUST    CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   unknown  no         2026-12-13 06:57  accounting/default: cells not delivered as declared, not read again whole or accepted lost
+
+overdue-share
+  accounting/default: cells not delivered as declared, not read again whole or accepted lost
+    path: vital:overdue-share > metric:overdue_share > entity:OpenItem > table:connector.t_accounting > endpoint:accounting/default
+$ lm run get 817cfe67
+ID        CONNECTOR   ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+817cfe67  accounting  default   Completed  10  10   0        0             2026-12-13 20:04  2026-12-13 20:04  2026-12-13 06:57
+⚠ 1 cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written
+```
+
+The same holds for every cell `lm run get` counts as not delivered as declared: emptied, left as it
+arrived, replaced or overwritten
+([`cell_errors`](../connectors/transformers-reference.md#when-a-hook-cannot-deliver-cell_errors-and-on-error)).
+The value stays missing until one of two things happens.
+
+**The source is read again whole,** from its first row, with every cell delivered. For one file, the
+next export with the right amount is enough (here at 06:58):
+
+```text
+$ lm connector run accounting
+run scheduled: 09060588-83a6-44f8-bd92-41ffae6f2b54
+$ lm status overdue-share
+RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   attested  yes        2026-12-13 06:58
+
+overdue-share
+  no trust reason: every source attests this result
+```
+
+A run that reads only new rows does not replace the value: a folder of files, or a database or REST
+source read incrementally.
+
+**You accept the value as lost.** The 06:59 export carries `4200.OO` again. `lm run accept-loss`
+records who accepted the loss, and when. It does not deliver or correct the value, and the run keeps
+its count. A run still going is refused: accept it once it ends.
+
+```text
+$ lm connector run accounting
+run scheduled: ec81c55c-ab96-4990-b14c-e994df1b3db2
+$ lm status overdue-share
+RULE           BUSINESS  TRUST    CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   unknown  no         2026-12-13 06:59  accounting/default: cells not delivered as declared, not read again whole or accepted lost
+
+overdue-share
+  accounting/default: cells not delivered as declared, not read again whole or accepted lost
+    path: vital:overdue-share > metric:overdue_share > entity:OpenItem > table:connector.t_accounting > endpoint:accounting/default
+$ lm run accept-loss ec81c55c
+accepted: 1 run(s) with emptied cells
+$ lm status overdue-share
+RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   attested  yes        2026-12-13 06:59
+
+overdue-share
+  no trust reason: every source attests this result
+$ lm run get ec81c55c
+ID        CONNECTOR   ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+ec81c55c  accounting  default   Completed  10  10   0        0             2026-12-13 20:04  2026-12-13 20:04  2026-12-13 06:59
+⚠ 1 cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written
+• loss accepted 2026-12-13 20:04 by user 1 — the cells stay as written
+```
+
+Without an ID, `--connector` (and `--endpoint`) accepts every ended run of the source that still owes
+values. A run accepted already, or whose source was read again whole since, counts none:
+
+```text
+$ lm run accept-loss --connector accounting
+accepted: 0 run(s) with emptied cells
+```
+
 ## In a monitoring tool
 
 `lm status --check` prints one line and exits with the code monitoring tools read: Nagios,
@@ -664,6 +759,8 @@ Each reason also carries its `component`, its `path`, and, for a delivery, `sinc
   `lm status` are the CLI's. The answer carries no figure: no amount, no customer.
 - **A tool accepts fields and codes it does not know.** New ones may be added under `"lux": "1"`.
   Removing or renaming one, or changing its meaning, is `"lux": "2"`.
+- **The schema** of the answer, JSON Schema draft-07, is served at its `$id`:
+  <https://lumnik.io/schemas/lux-v1.schema.json>. A tool validates against it.
 
 ## What Lux does not claim
 
@@ -685,7 +782,7 @@ Each reason also carries its `component`, its `path`, and, for a delivery, `sinc
 |---|---|
 | **Kind** | `Vital` — `apps.lumnik.io/v1` |
 | **Over** | one measure of a metric with `materialize: true` and one row of result |
-| **Declares** | `metric`, `measure`, `above` or `below` with `watch` and `critical`, an optional `owner` |
+| **Declares** | `metric`, `measure`, `above` or `below` with `watch` and `critical`, an optional `owner`, an optional `unit` |
 | **Commands** | `lm vital apply -f` · `lm vital rm` · `lm status` — `lm_integrator`. `lm vital list` · `lm vital get` — `lm_user`, the vitals of the metrics you may read |
 | **HTTP** | `POST /api/vitals/apply`, `GET /api/vitals`, `GET` and `DELETE /api/vitals/{name}`; `GET /api/platform/lux` and `/api/platform/lux/{name}` |
 | **Edition** | Open |

@@ -19,18 +19,26 @@ class CanonicalColumnsConsumersInventoryTest {
 
   /**
    * The consumers reviewed in #846 that see joined columns on purpose. #2399: {@code EntityFormulaSql} asks it for the
-   * type of a column the row holds, a looked-up one included ({@code EntityViewCompiler.rowColumnType}).
+   * type of a column the row holds, a looked-up one included ({@code EntityViewCompiler.rowColumnType}). #2523:
+   * {@code ReadUnits} asks it for the columns holding a row's readings, a looked-up one included: a reading of the row it
+   * was looked up from.
    */
   private static final Set<String> REVIEWED = Set.of(
       "ask/EntitySchemaBuilder.java", "entity/EntityFormulaSql.java", "entity/EntityManifest.java",
       "entity/EntityManifestParser.java",
       "entity/EntityReadResource.java", "export/EntitySnapshotDownloadResource.java",
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java",
-      "export/ExportManifestParser.java", "metric/MetricViewCompiler.java", "search/SearchIndexDefinitionCheck.java");
+      "export/ExportManifestParser.java", "metric/MetricViewCompiler.java", "search/SearchIndexDefinitionCheck.java",
+      "unit/ReadUnits.java");
 
-  /** #2288: what shows a metric's joined values as they stand, generation unsaid. Anything else reads canonicalColumns(). */
+  /**
+   * #2288: what shows a metric's joined values as they stand, generation unsaid. Anything else reads canonicalColumns().
+   * #2523: {@code ReadUnits} orders the units of the values a read shows, a joined metric's in its newest citation's —
+   * the generation the read shows.
+   */
   private static final Set<String> SHOWS_METRIC_VALUES = Set.of(
-      "entity/EntityManifest.java", "entity/EntityManifestParser.java", "entity/EntityReadResource.java");
+      "entity/EntityManifest.java", "entity/EntityManifestParser.java", "entity/EntityReadResource.java",
+      "unit/ReadUnits.java");
 
   /** #2288: what writes a metric's joined values in a file, and records the result it read with the run. */
   private static final Set<String> RECORDS_THE_RESULT = Set.of(

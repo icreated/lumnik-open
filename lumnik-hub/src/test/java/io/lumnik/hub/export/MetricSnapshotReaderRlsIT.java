@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -65,7 +66,8 @@ class MetricSnapshotReaderRlsIT {
               mode: snapshot
             """;
         ExportManifest m = new ExportManifestParser().parse(yaml);
-        return new String(reader.read(tenant, MetricExportFixture.METRIC, SnapshotShape.of(m, formatters.compile(m)),
+        return new String(reader.read(tenant, MetricExportFixture.METRIC, fixture.version(),
+            SnapshotShape.of(m, formatters.compile(m), Map.of()),
             m.order(), List.of("supplier", "article", "warehouse"), m.format()).orElseThrow().bytes(),
             StandardCharsets.UTF_8);
     }

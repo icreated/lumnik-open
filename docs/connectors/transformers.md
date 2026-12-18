@@ -395,6 +395,21 @@ cell:
 It removes currency signs and spaces. A new column is a decimal column (`NUMERIC`): each value
 keeps the decimals it was written with, `3250.00` stays `3250.00`.
 
+#### Without `decimal-separator`
+
+Without `decimal-separator`, the transformer reads a number only when it can mean one thing:
+
+| In | Out |
+|---|---|
+| `1,234.56` · `1.234,56` | `1234.56`: the last separator is the decimal one |
+| `1,234,567` · `1.234.567` | `1234567`: a repeated separator groups thousands |
+| `12,5` · `0,125` · `1234,567` | `12.5` · `0.125` · `1234.567` |
+| `1,234` · `1.234` | *(empty)*, +1 `cell_errors` |
+
+`1,234` is 1234 in a US export and 1.234 in a French one. The transformer does not guess. The dead
+letter says why: `one separator before three digits reads two ways: declare decimal-separator`.
+Say which separator the source writes, and every value reads one way.
+
 #### An integer column: `integer: true`
 
 An identifier or a count is a whole number. Say so:
@@ -409,6 +424,50 @@ cell:
 | `1024944` | `1024944`: an **integer** |
 | `7.0000` | `7` |
 | `7.1` | *(empty)*, +1 `cell_errors`: not a whole number |
+
+### `parse-quantity` — a number and its unit in one cell, `12,5 kg`
+
+A goods receipt typed by hand writes the quantity and its unit together. `parse-quantity` splits
+them: the number into `value`, the unit into `unit`. The cell it reads, `column`, stays as typed.
+
+```yaml
+cell:
+  - parse-quantity: { column: quantity, value: qty, unit: unit, decimal-separator: "," }
+```
+
+| `quantity` | `qty` | `unit` |
+|---|---|---|
+| `12,5 kg` · `12,5kg` | `12.5` | `kg` |
+| `3 pce` | `3` | `pce`: a unit the hub does not know, written as typed |
+| `12 €` · `20 degC` | `12` · `20` | `EUR` · `°C`: as [the hub writes them](../units.md#the-units-the-hub-knows) |
+| `env. 4 kg` · `kg 4` · `4` | *(empty)* | *(empty)*, +1 `cell_errors` |
+| `12 Kg` | *(empty)* | *(empty)*, +1 `cell_errors`: nearly `kg`, and the hub does not guess |
+| `3 gal` | *(empty)* | *(empty)*, +1 `cell_errors`: US or UK gallon |
+| `1 kg 500 g` · `4 kg env.` | *(empty)* | *(empty)*, +1 `cell_errors`: a word after the unit is no unit |
+
+- The number follows [`parse-number`](#parse-number-numbers-are-1-23456-or-123)'s rules:
+  `decimal-separator`, and without it, `1,234 kg` reads two ways and is refused. A space may be a
+  no-break one, as a spreadsheet writes `12,50 €` in French.
+- A unit of several words is one the hub knows (`US gal`). Any other word after the unit makes
+  the cell unreadable.
+- A number with no unit is refused: a quantity has one. For a column with no unit, use
+  `parse-number`.
+- `units: [kg, pce]` lists the units the source may write. Any other is refused. `value` may be
+  `column` itself: the text is then replaced by its number.
+- A unit the tenant defines in [its `kind: Units`](../units.md#a-tenants-own-units-specunits) reads
+  as that unit: `12 tonneaux` is `12` and `tonneau`. `units:` reads it the same way.
+- A name in `units:` that is nearly one of the tenant's units, such as `Tonneau`, is refused when
+  the connector is applied. It is refused again before each run: the tenant may name `tonneau`
+  after the connector was applied.
+- A refused cell empties both `value` and `unit`, and counts once. With `on-error: dlq`, the row
+  goes to the dead letters as it was read, and the message says why without quoting the value:
+  `quantity: parse-quantity could not read the value: not a number followed by its unit`. An empty
+  cell is not counted, and writes nothing over `value` or `unit`.
+- `on-error.fields` names the `column` it reads, `quantity` here. Naming `qty` or `unit` decides
+  nothing.
+
+An Entity then converts each row's quantity into its column's unit, with
+[`units: { qty: "{unit}" }`](../entities.md#two-sources-two-units-units).
 
 ### `parse-boolean` — flags are `0/1`, `O/N` or `Oui/Non`
 
@@ -437,7 +496,7 @@ A word in both lists is refused when the manifest is checked.
 **A column is typed when the table is created.** Two consequences:
 
 - If the first rows leave the column empty, it is created as text, and stays text.
-- Adding `parse-date`, `parse-number`, `parse-boolean` or `parse-coordinates` to a connector that already ran does not change its
+- Adding `parse-date`, `parse-number`, `parse-boolean`, `parse-coordinates` or `parse-quantity` to a connector that already ran does not change its
   column. `lm apply` tells you, with a warning naming the column and its type. Create the table again:
   [the four steps](../entities-types.md#type-it-at-the-door-four-steps). The next run reads the files again.
 

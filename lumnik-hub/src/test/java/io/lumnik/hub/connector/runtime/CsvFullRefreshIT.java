@@ -599,10 +599,54 @@ class CsvFullRefreshIT {
         assertThat(contentEncoding(id)).isNull();
     }
 
+    // ── #2470: whether a run left cells of its stream emptied, which Lux reads ────────────────
+
+    /** {@code label} read as an amount: a value that does not read as one is emptied, the row still written. */
+    private static final Map<String, Object> AMOUNT = Map.of("mapping",
+        Map.of("cell", List.of(Map.of("parse-number", Map.of("column", "label", "decimal-separator", ".")))));
+
+    @Test
+    void a_run_that_emptied_a_cell_leaves_its_content_lost_until_read_again_whole(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("amounts.csv");
+        write(file, "C01,4200.00", "C02,4200.OO");
+        UUID id = seed(file.toString(), "cells_lost", null, AMOUNT);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(contentCells(id)).isEqualTo("lost");
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(contentCells(id)).as("a run that found the file unchanged read nothing: it says nothing").isNull();
+
+        write(file, "C01,4200.00", "C02,4200.10");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(contentCells(id)).as("read again whole from its first row, no cell emptied").isEqualTo("whole");
+    }
+
+    /** A drop folder only adds: no read of it replaces what an earlier run emptied. */
+    @Test
+    void a_drop_folder_never_leaves_its_content_whole(@TempDir Path dir) throws Exception {
+        write(dir.resolve("a.csv"), "C01,4200.00");
+        UUID id = seed(dir.resolve("*.csv").toString(), "cells_glob", null, AMOUNT);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(contentCells(id)).isNull();
+    }
+
+    /** content_cells of the connector's latest run. */
+    private String contentCells(UUID id) {
+        return latest(id, "content_cells");
+    }
+
     /** content_encoding of the connector's latest run. */
     private String contentEncoding(UUID id) {
+        return latest(id, "content_encoding");
+    }
+
+    /** {@code column} of the connector's latest run. */
+    private String latest(UUID id, String column) {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery("SELECT content_encoding FROM connector.connector_run "
+             ResultSet rs = st.executeQuery("SELECT " + column + " FROM connector.connector_run "
                  + "WHERE connector_id = '" + id + "' ORDER BY ended_at DESC NULLS LAST, started_at DESC LIMIT 1")) {
             rs.next();
             return rs.getString(1);

@@ -13,6 +13,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -88,7 +89,7 @@ class RowEntryIT {
         exec("DELETE FROM core.event_outbox WHERE source = 'it-ree' OR event_type IN ('" + ON_ENTITY + "', '" + ON_TABLE + "')");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id = 'ree-orders'");
         exec("DROP VIEW IF EXISTS connector.\"v_reeorder\"");
-        exec("DROP TABLE IF EXISTS connector.t_ree_orders");
+        TestTables.dropHeld(adminDs, "connector", "t_ree_orders");
         // as a dynamic table is: its own id, its hash; amount numeric so the condition compares a number
         exec("CREATE TABLE connector.t_ree_orders (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, _row_hash text, "
            + "num text, status text, amount numeric)");

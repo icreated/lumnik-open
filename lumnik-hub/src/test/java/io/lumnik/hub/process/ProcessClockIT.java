@@ -7,6 +7,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -152,10 +153,9 @@ class ProcessClockIT {
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id IN ('ck-reading', 'ck-config')");
         exec("DELETE FROM connector.entity_manifest WHERE name = 'ckbasin'");   // shared: never left over dropped relations
         exec("DROP VIEW IF EXISTS connector.v_ckbasin");
-        exec("DROP TABLE IF EXISTS connector.t_ck_reading");
-        exec("DROP TABLE IF EXISTS connector.t_ck_config");
+        TestTables.dropHeld(adminDs, "connector", "t_ck_reading", "t_ck_config");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id = 'ck-basin'");
-        exec("DROP TABLE IF EXISTS " + TABLE);
+        TestTables.dropHeld(adminDs, "connector", "t_ck_basin");
     }
 
     private void row(String basin, String observedAt, int validHours) {

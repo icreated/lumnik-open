@@ -3,12 +3,14 @@ package io.lumnik.hub.entity;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.export.ExportUnitFit;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
@@ -17,6 +19,8 @@ import io.lumnik.hub.search.SearchIndexRevalidator;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.hub.unit.UnitWarnings;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.workflow.WorkflowChunks;
 import io.lumnik.hub.workflow.WorkflowColumnFit;
 import jakarta.inject.Inject;
@@ -28,6 +32,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,6 +53,7 @@ public class EntityApplyResource {
   @Inject MatchIndexes matchIndexes;
   @Inject AuditRecorder audit;
   @Inject MetricStore metrics;
+  @Inject UnitsStore units;
   @Inject WorkflowChunks workflowChunks;
 
   /** {@code metricsInvalidated}: the metrics over the entity this apply left invalid that the caller reads (#2150). */
@@ -136,10 +142,11 @@ public class EntityApplyResource {
       LOG.infof("entity %s not applied: %s", m.name(), e.getMessage());   // the door answers the uniform 403 only
       throw new WebApplicationException(ApiErrors.scopeNotGranted());
     } catch (MissingSourceTableException | SourceEntityNotAppliedException | ProcessRollUnfitException
-             | ProcessColumnGoneException | WorkflowWatchUnfitException e) {
+             | ProcessColumnGoneException | ProcessUnitChangedException | WorkflowWatchUnfitException e) {
       // Predictable state (a fresh install, a Process to apply again first) — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
-    } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException
+    } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException | UnitNotANumberException
+             | SourceUnitRefusedException
              | LatestByUnorderedException | PreviousReadingRefusedException | SourceNotIngestedException | SourceEntityScopesException
              | RunProvenanceMappedException
              | MetricJoinRefusedException | FormulaRefusedException e) {
@@ -157,6 +164,10 @@ public class EntityApplyResource {
     for (RowRollFit.Elsewhere p : report.processesDisabled())
       audit.record(p.tenant(), TenantContextFilter.currentUser(), "Process", p.process(), "UPDATE",
           Map.of("scope", p.scope(), "enabled", false, "reason", p.reason()));
+    // #2485: an Export it suspended, in its own tenant's trail, with why and what releases it
+    for (ExportUnitFit.Suspended e : report.exportsSuspended())
+      audit.record(e.tenant(), TenantContextFilter.currentUser(), "Export", e.export(), "UPDATE",
+          Map.of("scope", e.scope(), "suspended", true, "reason", e.cause() + ExportUnitFit.GESTURE));
     audit.record("Entity", m.name(), "APPLY", Map.of(
         "scopes", m.scopes(), "manifest_sha256", AuditRecorder.sha256(body)));
     // #669: a column this re-apply dropped turns every tenant's SearchIndex that used it invalid.
@@ -169,8 +180,15 @@ public class EntityApplyResource {
     // committed, so a discovery failure must NOT fail the apply. The metrics over the entity it recompiled or invalidated
     // follow in the same pass (#2150), their cards with the entity's: one listing, one rebuild per card.
     cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), report.metrics());
+    // #2474: a unit the catalogue reads as a near miss or two ways is said, never refused; it is stored as written.
+    Vocabulary vocabulary = units.vocabulary(ManifestOwner.of(tenant));   // its own: it is applied by its owner
+    List<String> warnings = new ArrayList<>(UnitWarnings.of(m, vocabulary));
+    // #2515: and one written for a column it joins from a metric, other than the measure's: the measure's is read
+    warnings.addAll(UnitWarnings.joinedApart(m, metric -> metrics.latestCitation(tenant, metric), vocabulary));
     // #1838: a changed key expression may need an index no Process apply will ever ask for.
-    return new ApplyResult(m.name(), EntityViewCompiler.viewName(m.name()), matchIndexes.afterEntityApplied(m),
+    warnings.addAll(matchIndexes.afterEntityApplied(m));
+    warnings.addAll(ExportUnitFit.said(report.exportsSuspended(), tenant, ScopeGrants.granted().orElse(null)));
+    return new ApplyResult(m.name(), EntityViewCompiler.viewName(m.name()), warnings,
         readable(tenant, report.metricsInvalidated()));
   }
 

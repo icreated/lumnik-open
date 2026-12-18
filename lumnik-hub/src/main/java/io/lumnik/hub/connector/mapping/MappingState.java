@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.mapping;
 
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.api.types.ScriptVersion;
 import io.lumnik.hub.connector.api.types.SkipReason;
 
@@ -63,6 +64,25 @@ public class MappingState {
   private final Map<String, Map<String, Object>> carry = new LinkedHashMap<>();
   private int cellHook = -1;
   private String cellRefusal;
+  /** The units of the tenant whose rows these are (#2542), read the first time a cell asks — parse-quantity. */
+  private final Supplier<Vocabulary> vocabulary;
+  private Vocabulary read;
+
+  /** With no tenant around it — a normalizer, a test: the catalogue's units alone. */
+  public MappingState() {
+    this(() -> Vocabulary.CATALOGUE);
+  }
+
+  /** {@code vocabulary}: the tenant's, read once, when a cell first asks ({@link #vocabulary()}). */
+  public MappingState(Supplier<Vocabulary> vocabulary) {
+    this.vocabulary = vocabulary;
+  }
+
+  /** The units the rows are read in: the catalogue and their tenant's own (#2542). */
+  public Vocabulary vocabulary() {
+    if (read == null) read = vocabulary.get();
+    return read;
+  }
 
   public AggregatorState aggregator(String key) {
     return aggregators.computeIfAbsent(key, k -> new AggregatorState());

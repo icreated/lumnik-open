@@ -8,6 +8,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -63,6 +64,35 @@ class VitalManifestParserTest {
         assertThat(v.watch()).isEqualByComparingTo("0.05");
         assertThat(v.critical()).isEqualByComparingTo("0.10");
         assertThat(v.owner()).isEqualTo("Credit management");
+    }
+
+    /** #2476: the unit the thresholds are written in, kept as written; absent, none. */
+    @Test
+    void aUnitIsKeptAsWritten() {
+        assertThat(PARSER.parse(rule("unit: m3/h\nabove: {watch: 1, critical: 2}")).unit()).isEqualTo("m3/h");
+        assertThat(PARSER.parse(SPEC_EXAMPLE).unit()).isNull();
+    }
+
+    /** A unit has a measure's shape: not blank, not padded, a text, at most 16 characters. */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', textBlock = """
+        'unit: ""'                  | spec.unit
+        'unit: "  "'                | spec.unit
+        'unit: " kg"'               | spec.unit
+        'unit: 12'                  | spec.unit
+        'unit: [kg]'                | spec.unit
+        'unit: abcdefghijklmnopq'   | spec.unit is longer than 16 characters
+        """)
+    void aUnitOfAnotherShapeIsRefused(String line, String message) {
+        assertThatThrownBy(() -> PARSER.parse(rule(line + "\nabove: {watch: 1, critical: 2}")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith(message);
+    }
+
+    /** #2489 review: a unit read per row is VitalFit's to judge — a vital stored with one still reads. */
+    @Test
+    void aUnitReadPerRowReads() {
+        assertThat(PARSER.parse(rule("unit: \"{stock_unit}\"\nabove: {watch: 1, critical: 2}")).unit())
+            .isEqualTo("{stock_unit}");
     }
 
     @Test
@@ -263,7 +293,7 @@ class VitalManifestParserTest {
     @Test
     void honoredSurfaceNamesTheDeclaredKeys() {
         assertThat(VitalManifestParser.honoredSurface())
-            .contains("spec {above, below, measure, metric, owner}", "spec.above {critical, watch}",
+            .contains("spec {above, below, measure, metric, owner, unit}", "spec.above {critical, watch}",
                 "spec.below {critical, watch}")
             .doesNotContain("colour");
     }

@@ -79,7 +79,9 @@ public class ExportRegistryResource {
                          @JsonInclude(JsonInclude.Include.NON_NULL) List<String> processes,
                          String destinationKind, String schedule,
                          String on, String waiting,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) ExportQueueHold.Hold queue) {}
+                         @JsonInclude(JsonInclude.Include.NON_NULL) ExportQueueHold.Hold queue,
+                         // #2485: why a unit moved under it; it runs again once applied again
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String unitSuspended) {}
 
     @GET
     @Transactional
@@ -107,11 +109,12 @@ public class ExportRegistryResource {
                           Map<String, MetricNow> metricsNow) {
         if (e.onMetric() != null)
             return new Listed(e.name(), e.scope(), null, e.sourceMetric(), null, e.destinationKind(), null,
-                "newest result of " + e.onMetric(), metricWaiting(tenant, e, metricsNow).orElse(null), holds.get(e.name()));
+                "newest result of " + e.onMetric(), metricWaiting(tenant, e, metricsNow).orElse(null), holds.get(e.name()),
+                e.unitSuspended());
         ExportManifest.On on = e.on();
         if (on == null)
             return new Listed(e.name(), e.scope(), e.entityName(), e.sourceMetric(), e.sourceDecisions(),
-                e.destinationKind(), e.schedule(), null, null, holds.get(e.name()));
+                e.destinationKind(), e.schedule(), null, null, holds.get(e.name()), e.unitSuspended());
         EntityManifest entity = entities.findReloadingIfMissing(tenant, e.entityName());
         String waiting = ExportSubscription.waiting(on, e.scope(),
                 graphs.computeIfAbsent(on.workflow(), name -> ExportSubscription.workflow(workflows, tenant, name)),
@@ -124,7 +127,7 @@ public class ExportRegistryResource {
                 && writing.computeIfAbsent(entity.name(), name -> writers.writing(tenant, entity)))
             waiting = "a run is writing a table of entity " + entity.name();
         return new Listed(e.name(), e.scope(), e.entityName(), null, null, e.destinationKind(), e.schedule(), on.label(),
-            waiting, held);
+            waiting, held, e.unitSuspended());
     }
 
     /** A metric as the list reads it once per request: as stored, its view's columns, and whether a result is current. */
@@ -184,6 +187,9 @@ public class ExportRegistryResource {
         Object outcome = QuarkusTransaction.requiringNew().call(() -> {
             Object authorized = ExportRunResource.authorize(store, tenant, name);
             if (!(authorized instanceof ExportManifestStore.Row row)) return authorized;
+            // #2485: a unit moved under it — a resume acknowledges no new contract, its re-apply does
+            if (row.unitSuspended() != null)
+                return ApiErrors.conflict(ExportUnitFit.sentence(row.name(), row.unitSuspended()));
             Optional<ExportQueueHold.Released> released = store.release(tenant, row.name());
             if (released.isEmpty())
                 return ApiErrors.conflict("export '" + row.name() + "' is not paused or suspended: nothing to resume");

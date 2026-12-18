@@ -1,5 +1,7 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
 import io.lumnik.hub.metric.MetricColumns.Kind;
@@ -25,6 +27,7 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
 import java.util.function.Predicate;
@@ -105,9 +108,28 @@ public class MetricProcessFit {
     /** It does not: why, as a refusal or a suspension says it. */
     public record Unfit(String reason) implements Fit {}
 
-    /** The check of an evaluation, which has no caller: it reads every scope of the tenant. */
+    /**
+     * The check of an evaluation, an enable or a period's capture, which has no caller: it reads every scope of the
+     * tenant. #2512: and the units the Process was written against — a column it compares whose unit moved since, the
+     * metric applied again in another one, makes it unfit until the Process is applied again; its apply records them
+     * anew, so never asks. A unit given since to a column it recorded none for moves no number: filled in, so its next
+     * move is judged (as an Entity's apply fills a row Process's, #2484). A Process applied before it recorded nothing
+     * of its metric's units: not judged. An unfit Process suspends its evaluation, an enable, and a period's capture.
+     */
     public Fit check(Connection c, long tenant, StoredProcess p) {
-        return check(c, tenant, p, scope -> true);
+        Fit fit = check(c, tenant, p, scope -> true);
+        if (!(fit instanceof Fits fits)) return fit;
+        Vocabulary units = fits.v().e().vocabulary();   // its metric's owner's (#2541), as it is read
+        Optional<Map<String, UnitRef>> recorded = ProcessUnits.recorded(c, tenant, p.name(), units);
+        if (recorded.isEmpty()) return fits;
+        List<ViewFilter> conds = fits.rule().conds();
+        Map<String, UnitRef> now = ProcessUnits.snapshot(conds, fits.v());
+        Optional<ProcessUnits.Changed> moved = ProcessUnits.changed(conds, recorded.get(), now, units);
+        if (moved.isPresent())
+            return new Unfit("spec.on.metric: " + p.onMetric() + " changed the unit of a column the Process compares: "
+                + moved.get().sentence() + " — apply the Process again with its thresholds in the new unit");
+        ProcessUnits.fill(c, tenant, p.name(), recorded.get(), now);
+        return fits;
     }
 
     /**
@@ -117,7 +139,7 @@ public class MetricProcessFit {
     public Fit check(Connection c, long tenant, StoredProcess p, Predicate<String> reads) {
         StoredMetric m = metrics.find(c, tenant, p.onMetric()).orElse(null);
         return fit(m, () -> MetricValidator.validate(MetricManifestParser.INSTANCE.parse(m.yaml()),
-            compiler.columnsOf(c, tenant, m.entity())), p, reads);
+            compiler.columnsOf(c, tenant, m.entity(), m.owner())), p, reads);   // its owner's units (#2541)
     }
 
     /**

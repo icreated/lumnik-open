@@ -81,7 +81,7 @@ class LuxRlsIT {
         MetricBuilds.publish(adminDs, refreshes, materializer, 2L, SHARED_METRIC);
         String shared = vital(SHARED, SHARED_METRIC);
         assertThat(vitals.upsert(VitalManifestParser.INSTANCE.parse(shared), shared, DeploymentTenancy.HUBADMIN_TENANT,
-            null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
+            null, null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
     }
 
     @AfterEach
@@ -128,7 +128,7 @@ class LuxRlsIT {
         metric(OWN_METRIC, 1L);
         String stray = vital(STRAY, OWN_METRIC);
         assertThat(vitals.upsert(VitalManifestParser.INSTANCE.parse(stray), stray, DeploymentTenancy.HUBADMIN_TENANT,
-            null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
+            null, null, null).outcome()).isInstanceOf(ScopeGuardedUpsert.Applied.class);
 
         JsonNode r = rule(integrator(1L), STRAY);
 

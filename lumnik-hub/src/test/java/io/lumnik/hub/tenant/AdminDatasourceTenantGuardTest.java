@@ -111,9 +111,11 @@ class AdminDatasourceTenantGuardTest {
       e("ConnectorRunDispatcher:select:connector.connector_endpoint,connector.connector_run",
           "the expiry sweep (#952): ends every run queued past lumnik.run-queue.max-age, all tenants, by status "
           + "and age alone, in one statement; the endpoint stamp joins on the ended run's own tenant_id"),
-      e("ExportEntryDrainer:select:connector.export_obligation,connector.export_queue_hold,connector.export_run",
-          "the entry drainer (#2233): the oldest waiting delivery of ANY tenant whose Export has no run in flight "
-              + "and no queue held (#2234); every write after it binds that delivery's tenant_id"),
+      e("ExportEntryDrainer:select:connector.export_manifest,connector.export_obligation,connector.export_queue_hold,"
+              + "connector.export_run",
+          "the entry drainer (#2233): the oldest waiting delivery of ANY tenant whose Export has no run in flight, "
+              + "no queue held (#2234) and no unit moved under it (#2485); every write after it binds that delivery's "
+              + "tenant_id"),
       e("ExportRunDispatcher:select:connector.export_run",
           "the queue dispatcher (#952): the oldest queued export run of ANY tenant; its writes are scoped by tenant_id"),
       e("ExportRunDispatcher:update:connector.export_run",

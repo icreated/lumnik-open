@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
@@ -12,12 +14,18 @@ import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.EntityViewCompiler.ConnectionWork;
+import io.lumnik.hub.export.ExportUnitFit;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricValidator.Validated;
+import io.lumnik.hub.process.RowRollFit;
+import io.lumnik.hub.process.RowUnitFit;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.UnitWarnings;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.FilterSql;
 import io.quarkus.agroal.DataSource;
@@ -103,8 +111,28 @@ public class MetricViewCompiler {
     /** What {@link #apply} did: only a write has a version. */
     public sealed interface MetricApplyResult {
 
-        /** Written and committed, at the definition version it compiled, over the scope the name held before, if any. */
-        record Applied(int version, Optional<String> previousScope) implements MetricApplyResult {}
+        /**
+         * Written and committed, at the definition version it compiled, over the scope the name held before, if any;
+         * {@code warnings}, what its units say against the entity's (#2476), none refusing it; {@code invalid}, why it
+         * was stored invalid instead — a unit its column holds that the hub cannot convert into the one it declares
+         * (#2483, #2507) — or empty: compiled; {@code processesDisabled}, another tenant's row Processes it disabled,
+         * a column one compares joined from it in a unit it moved (#2515), and {@code exportsSuspended}, every tenant's
+         * Exports it suspended for such a column (#2516), for what the door says and their tenants' trails.
+         */
+        record Applied(int version, Optional<String> previousScope, List<String> warnings, Optional<String> invalid,
+                       List<RowRollFit.Elsewhere> processesDisabled, List<ExportUnitFit.Suspended> exportsSuspended)
+            implements MetricApplyResult {
+
+            public Applied {
+                warnings = List.copyOf(warnings);
+                processesDisabled = List.copyOf(processesDisabled);
+                exportsSuspended = List.copyOf(exportsSuspended);
+            }
+
+            public Applied(int version, Optional<String> previousScope) {
+                this(version, previousScope, List.of(), Optional.empty(), List.of(), List.of());
+            }
+        }
 
         /** Nothing written: another tenant's metric holds the name ({@link ScopeGuardedUpsert.NameTaken}). */
         record NameTaken() implements MetricApplyResult {}
@@ -131,6 +159,9 @@ public class MetricViewCompiler {
         if (!joiners.isEmpty() && !graphHeld) throw new MovedWhileWaiting();
         Optional<MetricManifest> joinedDefinition = joiners.isEmpty() ? Optional.empty()
             : store.find(c, tenant, m.name()).map(s -> MetricManifestParser.INSTANCE.parse(s.yaml()));
+        // #2515: and the units the columns they join hold, before it compiles again
+        Optional<StoredCitation> joinedCitation = joiners.isEmpty() ? Optional.empty()
+            : MetricStore.latestCitation(c, tenant, m.name());
         // Only a row now over an entity this attempt does not hold starts over: one another apply just wrote over
         // a held entity (two fresh applies of one name) is simply re-applied, as the next version.
         Optional<String> now = storedEntity(c, m.name());
@@ -173,14 +204,39 @@ public class MetricViewCompiler {
         // A bound caller holding none of the entity's scopes learns nothing of it, not even that it exists: the 404 of
         // an entity this tenant does not read, before any message about its scopes or columns. ScopeGrants.allowsAny's rule.
         if (callerScopes != null && Collections.disjoint(callerScopes, columns.scopes())) throw notFound(m.entity());
-        compileOn(c, MetricValidator.validate(m, columns), version.get());
+        Validated validated = MetricValidator.validate(m, columns);
+        compileOn(c, validated, version.get());
         JoinedMetricGuard.requireKept(c, tenant, store, m, joinedDefinition, joiners);
+        // #2483: the preparation state — a measure in a known unit its column does not hold, and that the hub cannot
+        // convert into (#2507), is stored, never served: invalid, its views dropped, until its Entity holds that unit
+        // (whose apply then compiles it). #2489: compiled whole first — its definition written, the database's checks
+        // run — and a metric an Entity joins waits as any other: its Entity applied first invalidates it just the same
+        // (#2150).
+        Optional<String> waits = validated.waits();
+        if (waits.isPresent()) {
+            try (Statement st = c.createStatement()) {
+                dropViews(st, m.name());
+            }
+            store.markInvalid(c, m.name(), waits.get());
+            refreshes.forget(c, m.name());
+        }
         // a metric that does not materialise keeps no generation and no obligation: a re-apply from true drops them;
         // one that does owes a build to its universe, written in this transaction so a failed apply leaves none.
         // A shared metric's tenancy hold ends before this commit: a tenant created in that gap is caught by the sweep.
-        if (m.materialize()) refreshes.requestUniverse(c, m.name(), owner, version.get(), "apply");
+        else if (m.materialize()) refreshes.requestUniverse(c, m.name(), owner, version.get(), "apply");
         else refreshes.forget(c, m.name());
-        return new MetricApplyResult.Applied(version.get(), previous);
+        // #2515: a row Process on a joining Entity comparing a column whose unit this moves — the caller's tenant's
+        // refuses it, another tenant's is disabled. Last: its writes take Processes' rows, then their watches, which a
+        // join watch takes while it holds a generation the forget above deletes (MetricJoinWatch) — never before it
+        List<EntityManifest> joining = joiners.stream().map(MetricJoiners.Joiner::manifest).distinct().toList();
+        List<RowRollFit.Elsewhere> processesDisabled = joinedCitation.isEmpty() ? List.of()
+            : RowUnitFit.judgeMetric(c, m.name(), joinedCitation.get(), joining, tenant, callerScopes);
+        // #2516: and every Export over a joining Entity delivering or filtering on such a column is suspended, after the
+        // Processes as an Entity's apply does, until it is applied again
+        List<ExportUnitFit.Suspended> exportsSuspended = joinedCitation.isEmpty() ? List.of()
+            : ExportUnitFit.suspendForMetric(c, m.name(), joinedCitation.get(), joining, tenant);
+        return new MetricApplyResult.Applied(version.get(), previous, UnitWarnings.of(m, columns), waits,
+            processesDisabled, exportsSuspended);
     }
 
     /**
@@ -411,7 +467,12 @@ public class MetricViewCompiler {
      * card. An entity this tenant does not read, its own or a shared one, is a {@link NotFoundException}.
      */
     public EntityColumns columnsOf(Connection c, long tenant, String entity) {
-        return columnsOf(c, entityOf(c, tenant, entity));
+        return columnsOf(c, tenant, entity, ManifestOwner.of(tenant));
+    }
+
+    /** {@link #columnsOf(Connection, long, String)} for a metric {@code owner} holds: its measures in its units. */
+    public EntityColumns columnsOf(Connection c, long tenant, String entity, Long owner) {
+        return columnsOf(c, entityOf(c, tenant, entity), UnitsStore.vocabulary(c, owner));
     }
 
     /** The stored manifest of an entity this tenant reads, read on {@code c}; any other is a {@link NotFoundException}. */
@@ -426,8 +487,12 @@ public class MetricViewCompiler {
         return entityParser.parse(yaml);
     }
 
-    /** {@link #columnsOf(Connection, long, String)} of a manifest in hand, with the types of its view as {@code c} sees it. */
-    static EntityColumns columnsOf(Connection c, EntityManifest m) {
+    /**
+     * {@link #columnsOf(Connection, long, String)} of a manifest in hand, with the types of its view as {@code c} sees
+     * it, its measures read in {@code vocabulary}: those of the metric's owner (#2541); the Entity's own units, in its
+     * owner's.
+     */
+    static EntityColumns columnsOf(Connection c, EntityManifest m, Vocabulary vocabulary) {
         Set<String> canonical = Set.copyOf(m.canonicalColumns());
         Map<String, String> view = EntityViewCompiler.viewColumnTypes(c, m.name());
         Map<String, String> types = new HashMap<>(view);
@@ -436,8 +501,12 @@ public class MetricViewCompiler {
         m.columns().forEach((column, meta) -> {
             if (canonical.contains(column) && !meta.values().isEmpty()) domains.put(column, meta.values());
         });
+        Vocabulary entityVocabulary = EntityUnits.vocabulary(c, m);
+        Map<String, UnitRef> units = UnitWarnings.unitsOf(m, entityVocabulary);   // a metric reads canonical columns
+        units.keySet().retainAll(canonical);
         return new EntityColumns(m.name(), Set.copyOf(m.scopes()), types, domains,
-            m.match() == null ? Set.of() : Set.copyOf(m.match()), m.sqlZone(), view.keySet());
+            m.match() == null ? Set.of() : Set.copyOf(m.match()), m.sqlZone(), view.keySet(), units, vocabulary,
+            entityVocabulary);
     }
 
     /** What an entity event did to one metric over it, for its caller to act on once it has committed. */
@@ -510,10 +579,14 @@ public class MetricViewCompiler {
         Recompilation kind) throws SQLException {
         Objects.requireNonNull(entity, "entity");
         if (over.isEmpty()) return List.of();
-        EntityColumns columns = columnsOf(c, entity);
-        Long entityOwner = entityOwner(c, entity.name());
+        Long entityOwner = EntityViewCompiler.owner(c, entity.name());
+        Map<Long, EntityColumns> columns = new HashMap<>();   // in each metric's owner's units: a shared entity's vary
         List<MetricOutcome> outcomes = new ArrayList<>();
-        for (StoredMetric s : over) outcomes.add(recompile(c, s, columns, entityOwner, kind));
+        for (StoredMetric s : over) {
+            EntityColumns e = columns.computeIfAbsent(s.owner(),
+                owner -> columnsOf(c, entity, UnitsStore.vocabulary(c, owner)));
+            outcomes.add(recompile(c, s, e, entityOwner, kind));
+        }
         return outcomes;
     }
 
@@ -532,6 +605,11 @@ public class MetricViewCompiler {
         Savepoint savepoint = c.setSavepoint();
         try {
             Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(s.yaml()), columns);
+            // #2483: a measure whose column now holds a known unit it cannot convert from (#2507) is invalid, its reason
+            // the metric's to read
+            v.waits().ifPresent(why -> {
+                throw new IllegalArgumentException(why);
+            });
             if (semantic) compileOn(c, v, version);
             else compileViews(c, v, version);
             requireJoinsKept(c, s, v.m());
@@ -611,18 +689,6 @@ public class MetricViewCompiler {
         List<StoredMetric> over = store.overEntity(c, entity);
         for (StoredMetric s : over) MetricDefinitionLock.exclusive(c, s.name());
         return over;
-    }
-
-    /**
-     * The owner of the stored entity, none when it is shared; read on {@code c}, under the caller's lock. The row was
-     * just written by the entity's apply: none is a broken caller, never a shared entity.
-     */
-    private static Long entityOwner(Connection c, String entity) {
-        return Jdbc.queryOne(c, "MetricViewCompiler.entityOwner", "SELECT owner_tenant_id FROM connector.entity_manifest "
-            + "WHERE name = ?", ps -> ps.setString(1, entity.toLowerCase(Locale.ROOT)),
-            rs -> Optional.ofNullable(rs.getObject(1, Long.class)))
-            .orElseThrow(() -> new IllegalStateException("entity " + entity + " has no stored manifest to recompile over"))
-            .orElse(null);
     }
 
     private static NotFoundException notFound(String entity) {

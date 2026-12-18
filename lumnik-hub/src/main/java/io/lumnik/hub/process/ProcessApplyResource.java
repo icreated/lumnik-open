@@ -6,6 +6,8 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
@@ -19,6 +21,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.JoinedWindows.WindowRead;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import io.lumnik.hub.metric.MetricDefinitionLock;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
@@ -29,6 +32,8 @@ import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.sql.ManagedIndex.Spec;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.UnitWarnings;
 import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
@@ -160,6 +165,16 @@ public class ProcessApplyResource {
             return ApiErrors.badRequest(cannotFire);
         }
         EntityManifest entity = matchIndexes.storedEntity(tenant, m.onTable()).orElse(null);
+        // the units its columns hold, a column joined from a metric in its measure's (#2515); a table declares none.
+        // #2541: in its Entity's owner's — a shared one's, the catalogue only: a row Process writes no unit of its own
+        record Read(Vocabulary vocabulary, Map<String, UnitRef> units) {}
+        Read read = entity == null ? new Read(Vocabulary.CATALOGUE, Map.of())
+            : Jdbc.transaction(adminDs, "ProcessApplyResource.units", c -> {
+                Vocabulary own = EntityUnits.vocabulary(c, entity);
+                return new Read(own, EntityUnits.of(c, tenant, entity, own));
+            });
+        Vocabulary vocabulary = read.vocabulary();
+        Map<String, UnitRef> units = read.units();
         SchemaCard.Table table = withComputedColumns(onCard, entity);
         List<Spec> wantedIndexes = entity == null ? List.of() : matchIndexes.wanted(entity);
         Optional<String> unindexable = matchIndexes.refusal(wantedIndexes)
@@ -189,6 +204,11 @@ public class ProcessApplyResource {
                 String fields = bands.declared() ? "spec.bands[" + i + "].fields" : "spec.emit.fields";
                 inBand(band, () -> {
                     ProcessConditionResolver.resolve(band.when(), table);
+                    // #2483: two columns of known, different units — the numbers would be compared as they are
+                    // its band's name locates it, as every other refusal of a band's lines (#2489)
+                    UnitWarnings.refusal("when", band.when(), units, vocabulary).ifPresent(why -> {
+                        throw new IllegalArgumentException(why);
+                    });
                     ProcessConditionResolver.validateMessage(band.message(), spoken);
                     ProcessConditionResolver.validateFields(band.fields(), fields, table);
                 });
@@ -227,7 +247,7 @@ public class ProcessApplyResource {
         // taken under, a new silent baseline otherwise. granted().orElse(null): an empty Optional means unscoped.
         OnRows applied = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnRows", c -> {
             if (entity != null) {
-                refuseAnEntityWrittenMeanwhile(c, tenant, entity);
+                refuseAnEntityWrittenMeanwhile(c, tenant, entity, units, vocabulary);
                 // #2412: judged against the stored definition, held: the card it was checked against above is refreshed
                 // only after an Entity's apply commits, and may still list a column the view no longer returns
                 RowColumnFit.of(p, entity.viewColumnSet()).ifPresent(gone -> {
@@ -235,6 +255,10 @@ public class ProcessApplyResource {
                 });
             }
             ApplyScopeBoundary.refuseUnlessApplied(store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+            // #2484: the units its conditions are written against, as its Entity declares them now — renewed by each apply;
+            // a column it joins from a metric, in its measure's (#2515): the units it was checked against, held
+            ProcessUnits.record(c, tenant, m.name(),
+                entity == null ? Map.of() : ProcessUnits.snapshot(ProcessUnits.conditions(p), units, vocabulary));
             UUID id = store.idOf(c, tenant, m.name());
             ProcessWatchStore.drop(c, tenant, id);
             Optional<RowWatchStore.Watch> w = RowWatchStore.lock(c, tenant, id);
@@ -253,6 +277,10 @@ public class ProcessApplyResource {
         List<String> warnings = new ArrayList<>();
         if (keyless) warnings.add(RowIdentity.NO_KEY_WARNING);
         if (entity != null) warnings.addAll(matchIndexes.pendingAndBuild(entity, wantedIndexes));
+        // #2476: a condition over a unit read per row and held to none, or over two units that differ, never refused
+        for (int i = 0; i < bands.bands().size(); i++)
+            warnings.addAll(UnitWarnings.of(bands.declared() ? "band " + bands.bands().get(i).name() + ": when" : "when",
+                bands.bands().get(i).when(), units, vocabulary));   // as its refusal locates it (#2489)
         return Response.ok(new ApplyResult(m.name(), m.onTable(), null, m.emitType(), warnings)).build();
     }
 
@@ -293,12 +321,20 @@ public class ProcessApplyResource {
      * exclusive until its commit, so a Process is never written over an Entity other than the one it was validated
      * against — its columns, its indexes, the joins its fan-out follows. A 409: applying again validates the new one.
      */
-    private static void refuseAnEntityWrittenMeanwhile(Connection c, long tenant, EntityManifest read) {
+    private static void refuseAnEntityWrittenMeanwhile(Connection c, long tenant, EntityManifest read,
+                                                       Map<String, UnitRef> units, Vocabulary vocabulary) {
         String name = read.name().toLowerCase(Locale.ROOT);
         EntityDefinitionLock.shared(c, name);
         if (!MetricJoiners.storedEntity(c, tenant, name).equals(Optional.of(read)))
             throw new WebApplicationException(ApiErrors.conflict("Entity " + read.name()
                 + " was applied while this process was: apply the process again"));
+        // #2515: and the metrics it joins, whose measures give their units to the columns joined: a metric's apply moving
+        // one judges this Process once it is recorded, never before. One applied since its units were read (its
+        // conditions were checked against them) is the Entity's case
+        MetricDefinitionLock.sharedJoinedBy(c, read);
+        if (!EntityUnits.of(c, tenant, read, vocabulary).equals(units))
+            throw new WebApplicationException(ApiErrors.conflict("a metric Entity " + read.name()
+                + " joins was applied while this process was: apply the process again"));
     }
 
     /** How deep a chain of parents is followed before it is taken for a cycle (#2425). */
@@ -384,11 +420,20 @@ public class ProcessApplyResource {
             fit.check(c, tenant, p, ScopeGrants::allows)) {
             case Unfit u -> throw new WebApplicationException(ApiErrors.badRequest(u.reason()));
             case Fits fits -> {
+                // #2512: the units of the measures it compares, as its thresholds are written against them; ones that
+                // moved since it last recorded them — it was suspended for it — start its watch again from a baseline,
+                // never a comparison across the unit, whatever else changed
+                List<ViewFilter> conds = fits.rule().conds();
+                Map<String, UnitRef> units = ProcessUnits.snapshot(conds, fits.v());
+                Vocabulary vocabulary = fits.v().e().vocabulary();   // its metric's owner's (#2541), as it is read
+                boolean moved = ProcessUnits.recorded(c, tenant, m.name(), vocabulary)
+                    .flatMap(was -> ProcessUnits.changed(conds, was, units, vocabulary)).isPresent();
                 ApplyScopeBoundary.refuseUnlessApplied(
                     store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+                ProcessUnits.record(c, tenant, m.name(), units);
                 UUID id = store.idOf(c, tenant, m.name());
                 RowWatchStore.drop(c, tenant, id);   // on a metric, a Process reads no rows (#2287)
-                yield evaluator.reset(c, tenant, new Watching(id, p), fits, null) ? id : null;
+                yield evaluator.reset(c, tenant, new Watching(id, p), fits, moved ? UNITS_MOVED : null) ? id : null;
             }
         });
         audit.record("Process", m.name(), "APPLY", Map.of(
@@ -451,12 +496,16 @@ public class ProcessApplyResource {
     /** What a baseline taken at an enable says caused it. */
     private static final String ENABLED_AGAIN = "the process was enabled again";
 
+    /** The cause of a watch started again by an apply over a measure whose unit moved (#2512). */
+    private static final String UNITS_MOVED = "the unit of a column it compares changed";
+
     /**
      * #2304: the windows a row Process reads of its Entity as stored now, in the order it cites them, its roll judged to
      * fit them ({@link RowRollFit}) — one judgment, whose windows the enable's anchors start from. An Entity applied
      * while it was off may have made a column it reads a window, or taken its last one: a 409 with the apply door's
      * sentence, applying it again fits it. An Entity applied without a column it reads refuses it too, 409, until either
-     * side brings them together again ({@link RowColumnFit}, #2412). The definition is held shared first, as the apply
+     * side brings them together again ({@link RowColumnFit}, #2412); and one that changed the unit of a column it
+     * compares, until it is applied again in the new unit ({@link ProcessUnits}, #2484). The definition is held shared first, as the apply
      * door holds it, so an Entity apply never judges the Process disabled while this enables it over the definition before.
      *
      * <p>Empty for a Process on a table, which joins no window (its apply refused a roll), or on an Entity none stored
@@ -484,11 +533,22 @@ public class ProcessApplyResource {
             throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: the Entity "
                 + "under its view is not one this tenant reads"));
         return stored.map(m -> {
+            // #2515: the metrics it joins held too, as the apply door holds them: a column joined from one is in its
+            // measure's unit, which a metric's apply judges this Process by once it is enabled, never before
+            MetricDefinitionLock.sharedJoinedBy(c, m);
             // #2412: a column it reads that the view no longer returns, first: its roll is judged on what it reads
             RowColumnFit.of(p, m.viewColumnSet()).ifPresent(gone -> {
                 throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: "
                     + gone.sentence(p.onTable()) + RowColumnFit.GESTURE));
             });
+            // #2484: a unit its conditions compare that changed while it was off; one applied before V151 has no record
+            Vocabulary units = EntityUnits.vocabulary(c, m);   // its Entity's owner's (#2541)
+            ProcessUnits.recorded(c, tenant, p.name(), units)
+                .flatMap(recorded -> ProcessUnits.changed(p, recorded, EntityUnits.of(c, tenant, m, units), units))
+                .ifPresent(changed -> {
+                    throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: "
+                        + "its condition compares " + changed.sentence() + RowUnitFit.GESTURE));
+                });
             RowRollFit.Fit fit = RowRollFit.of(c, metricStore, tenant, p, m);
             fit.misfit().ifPresent(misfit -> {
                 throw new WebApplicationException(ApiErrors.conflict("process " + p.name()

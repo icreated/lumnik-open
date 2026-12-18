@@ -296,9 +296,19 @@ func emitList(out io.Writer, format string, res *client.ViewResult, filters []st
 	for i, col := range res.Columns {
 		headers[i] = col.Label
 	}
-	if err := output.Print(out, "table", headers, res.Rows,
+	cells := make([][]string, len(res.Rows))
+	for r := range res.Rows {
+		cells[r] = make([]string, len(res.Columns))
+		for j := range res.Columns {
+			cells[r][j] = res.Cell(r, j) // #2525: in the tenant's display, else as stored with its unit
+		}
+	}
+	if err := output.Print(out, "table", headers, cells,
 		func(row []string) []string { return row }); err != nil {
 		return err
+	}
+	if res.Converted() {
+		fmt.Fprintf(out, "\n%s\n", displayNote)
 	}
 	if res.Truncated {
 		fmt.Fprintf(out, "\nfirst %d rows shown; more match — narrow with --filter\n", len(res.Rows))
@@ -330,10 +340,15 @@ func emitDetail(out io.Writer, format string, res *client.ViewDetailResult) erro
 func formatDetail(out io.Writer, res *client.ViewDetailResult) {
 	fmt.Fprintf(out, "%s / %s\n\n", res.Title, res.Key)
 	tw := newPadWriter()
+	converted := false
 	for _, f := range res.Fields {
-		tw.line("  "+f.Label, f.Value)
+		tw.line("  "+f.Label, f.Shown()) // #2525: in the tenant's display, else as stored with its unit
+		converted = converted || f.Display != nil
 	}
 	tw.flush(out)
+	if converted {
+		fmt.Fprintf(out, "\n  %s\n", displayNote)
+	}
 	if res.ConflictLedger {
 		fmt.Fprintln(out)
 		if len(res.Conflicts) == 0 {

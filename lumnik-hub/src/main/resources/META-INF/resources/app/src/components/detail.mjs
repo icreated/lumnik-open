@@ -55,7 +55,7 @@ function recordBody(d) {
       ${(d.fields || []).map(f => html`
         <div class="field">
           <div class="lbl">${f.label || f.name}</div>
-          <div class="val">${cell(f.value)}</div>
+          <div class="val" title=${f.title}>${cell(f.value)}${f.unit ? ' ' + f.unit : ''}</div>
         </div>
       `)}
       ${d.conflicts && d.conflicts.length

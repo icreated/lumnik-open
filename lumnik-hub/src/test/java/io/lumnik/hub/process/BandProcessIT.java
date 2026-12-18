@@ -25,6 +25,7 @@ import io.lumnik.hub.process.RowBaseline.Step;
 import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
@@ -146,7 +147,7 @@ class BandProcessIT {
         exec("DELETE FROM core.event_outbox WHERE source = 'it-bp' OR event_type IN ('" + TYPE + "', '" + ENTITY_TYPE
            + "') OR (event_type = 'metric.published' AND entity_key IN ('" + SALES + "', '" + PAYMENTS + "'))");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id = 'bp-commerciaux'");
-        exec("DROP TABLE IF EXISTS " + TABLE);
+        TestTables.dropHeld(adminDs, "connector", "t_bp_commerciaux");
         if (fixture != null) {
             exec("DELETE FROM core.metric_join_memory WHERE metric IN ('" + SALES + "', '" + PAYMENTS + "')");
             fixture.drop();

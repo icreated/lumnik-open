@@ -120,6 +120,7 @@ func TestStatusWordsEveryCodeAndHiddenSources(t *testing.T) {
 		`{"code":"content.rows-lost","component":"endpoint:a/b","path":[]}`:                                                    "a/b: rows in the dead letters, not replayed or discarded",
 		`{"code":"content.rows-lost","path":[]}`:                                                                               "a source: rows in the dead letters, not replayed or discarded",
 		`{"code":"content.encoding-unproven","component":"endpoint:a/b","path":[]}`:                                            "a/b: encoding guessed, not read again under a declared one",
+		`{"code":"content.cells-lost","component":"endpoint:a/b","path":[]}`:                                                   "a/b: cells not delivered as declared, not read again whole or accepted lost",
 		`{"code":"metric.computation-failed","component":"metric:m","path":[]}`:                                                "m: last computation failed",
 		`{"code":"evaluation.error","path":[]}`:                                                                                "could not be evaluated",
 		`{"code":"brand.new","path":[]}`:                                                                                       "brand.new",

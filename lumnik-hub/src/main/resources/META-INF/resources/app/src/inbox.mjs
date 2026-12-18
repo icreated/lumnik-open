@@ -2,6 +2,7 @@
 // detail (#2222). The hub narrows to the scope; this client never widens.
 import { amount, measure } from './metrics.mjs';
 import { cell, withHeldBy } from './format.mjs';
+import { dateFormat, numberFormat } from './locale.mjs';
 import { WORDS } from './filters.mjs';
 
 export function listInbox(api, scope) {
@@ -53,7 +54,7 @@ export function settleExplanation(opened, token, explanation) {
   return opened && opened.token === token ? { ...opened, explanation } : opened;
 }
 
-const PLAIN = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 20 });
+const PLAIN = () => numberFormat({ maximumFractionDigits: 20 });   // in the tenant's locale (#2524)
 
 /**
  * A decision's detail in French (#2222, spec §7): labelled sections, every word from the door's answer. The why and the
@@ -218,7 +219,7 @@ function end(c) {
 // A column operand by its name; a numeric literal read from a copy for French digits; any other as the hub wrote it.
 function operand(o) {
   if (o.kind === 'column') return o.column;
-  if (o.kind === 'numeric' && heldByANumber(String(o.value))) return PLAIN.format(Number(o.value));
+  if (o.kind === 'numeric' && heldByANumber(String(o.value))) return PLAIN().format(Number(o.value));
   return String(o.value);
 }
 
@@ -371,8 +372,8 @@ function when(iso, zone) {
 }
 
 function dayAndTime(t, timeZone) {
-  const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', timeZone }).format(t);
-  const time = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone }).format(t);
+  const day = dateFormat({ day: 'numeric', month: 'short', timeZone }).format(t);
+  const time = dateFormat({ hour: '2-digit', minute: '2-digit', timeZone }).format(t);
   return `${day} à ${time}`;
 }
 
@@ -383,7 +384,7 @@ function deadline(ev) {
   if (typeof ev.due !== 'string' || ev.due === '') return null;
   const at = when(ev.due_at, ev.zone);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(ev.due)) return [at || ev.due];
-  const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  const day = dateFormat({ day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
     .format(new Date(`${ev.due}T00:00:00Z`));
   return [at ? `${day} · passée le ${at}` : day];
 }

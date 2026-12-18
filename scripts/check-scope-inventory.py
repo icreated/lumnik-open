@@ -44,6 +44,12 @@ def names_any(tokens, stripped: str) -> bool:
     return any(t in stripped for t in tokens)
 
 
+def asks_the_stored_scope(spec: dict, stripped: str) -> bool:
+    """ScopeBoundaryInventoryTest.consultsTheStoredScope: the call, in code; or @TenantWide — a door no caller bound to a
+    scope reaches overwrites no stored scope unseen (#2522: kind: Units has none)."""
+    return spec["stored_scope_call"] in stripped or "@TenantWide" in stripped
+
+
 def path_of(src: str) -> str:
     at = src.find('@Path("')
     if at < 0:
@@ -136,7 +142,7 @@ def check(root: Path, edit=lambda src: src) -> list:
     if not apply_doors:
         problems.append("apply doors: none found — an empty sweep is not a clean one")
     for p, c in apply_doors:
-        if spec["stored_scope_call"] not in c:
+        if not asks_the_stored_scope(spec, c):
             problems.append(f"apply doors: {p.name} applies a manifest but never asks ApplyScopeBoundary about the "
                             "STORED scope it is about to overwrite")
     takes_a_manifest = [p for p, (_, c) in hub.items()
@@ -238,6 +244,15 @@ def selftest(root: Path) -> list:
         (is_door(code('class R { int at = src.indexOf("@Path(\\""); }')), False, "nor one in a string literal"),
         (is_door(code('@jakarta.ws.rs.Path("/x") class R {}')), True, "the qualified annotation makes a door"),
         (is_door(code('@Path ("/x") class R {}')), True, "so does a space before the parenthesis"),
+    ]
+    stored = {"stored_scope_call": "ApplyScopeBoundary.refuseUnless"}
+    cases += [
+        (asks_the_stored_scope(stored, code("class R { void f() { ApplyScopeBoundary.refuseUnlessApplied(o); } }")),
+         True, "the call asks the stored scope"),
+        (asks_the_stored_scope(stored, code("@TenantWide\nclass R { Response apply(String body) {} }")), True,
+         "a door no bound caller reaches overwrites no stored scope unseen"),
+        (asks_the_stored_scope(stored, code("class R { /* @TenantWide would do */ }")), False,
+         "a comment naming the marker is not the marker"),
     ]
     failed = [f"selftest: {why}" for got, want, why in cases if got != want]
     # Every decision taken out, deciders and their callers alike: each sweep must report what it would then miss.

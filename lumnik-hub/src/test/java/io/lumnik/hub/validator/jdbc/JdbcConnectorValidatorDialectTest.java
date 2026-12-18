@@ -2,6 +2,7 @@ package io.lumnik.hub.validator.jdbc;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
 import io.lumnik.hub.validator.ValidationError;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
@@ -59,7 +60,7 @@ class JdbcConnectorValidatorDialectTest {
     v.dialectRegistry = registry;
     String d = dialect == null ? "" : ", \"dialect\": \"" + dialect + "\"";
     JsonNode spec = MAPPER.readTree("{\"connection\": {\"url\": \"" + url + "\"" + d + "}}");
-    return v.validateCrossField(spec).stream().filter(e -> e.path().startsWith("spec.connection")).toList();
+    return v.validateCrossField(spec, () -> Vocabulary.CATALOGUE).stream().filter(e -> e.path().startsWith("spec.connection")).toList();
   }
 
   /** What the registry itself says — the validator must surface exactly this, never retype it. */

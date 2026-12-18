@@ -1,5 +1,7 @@
 package io.lumnik.hub.metric;
 
+import io.lumnik.common.unit.Vocabulary;
+
 import java.util.Map;
 import java.util.Set;
 
@@ -7,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static io.lumnik.hub.testsupport.TestUnits.DEPOT;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MetricUnitsTest {
@@ -16,7 +19,7 @@ class MetricUnitsTest {
 
     /** The formula of measure {@code f}, declared in {@code unit}. */
     private static void check(String formula, String unit) {
-        MetricUnits.checkDeclared(MetricExprParser.parse(formula, true), unit, UNITS, "f");
+        MetricUnits.checkDeclared(MetricExprParser.parse(formula, true), unit, UNITS, "f", Vocabulary.CATALOGUE);
     }
 
     /** It comes out in {@code unit}: that unit is accepted, any other refused naming it. */
@@ -42,6 +45,60 @@ class MetricUnitsTest {
     })
     void keepsTheUnit(String formula, String unit) {
         comesOutIn(formula, unit);
+    }
+
+    /**
+     * #2476: two units are compared by their meaning, the written text kept — an alias of the declared unit, or another
+     * alias on the other side, is the same unit; a near miss is not.
+     */
+    @ParameterizedTest(name = "{0} in {1}")
+    @CsvSource(delimiter = '|', value = {
+        "flow_a + flow_b | m³/h",
+        "flow_a + flow_b | m3/h",
+        "cash_a - cash_b | EUR",
+        "cash_a - cash_b | €",
+        "stock_u + stock_pcs | pièces",
+    })
+    void unitsOfOneMeaningAgree(String formula, String unit) {
+        Map<String, String> units = Map.of("flow_a", "m3/h", "flow_b", "m³/h", "cash_a", "€", "cash_b", "EUR",
+            "stock_u", "u", "stock_pcs", "pcs");
+        MetricUnits.checkDeclared(MetricExprParser.parse(formula, true), unit, units, "f", Vocabulary.CATALOGUE);
+        MetricUnits.checkStrict(MetricExprParser.parse(formula, true), unit, units, Set.of(), "f",
+            Vocabulary.CATALOGUE);
+    }
+
+    /**
+     * #2477 review: two measures both declared in the unit each row gives, {@code {currency}}, were one text before units
+     * were compared by meaning, and agree still; another column's unit does not.
+     */
+    @Test
+    void twoMeasuresOfOneUnitReadPerRowAgree() {
+        Map<String, String> units = Map.of("open", "{currency}", "paid", "{currency}", "billed", "{billing_currency}");
+        MetricUnits.checkDeclared(MetricExprParser.parse("open - paid", true), "{currency}", units, "f",
+            Vocabulary.CATALOGUE);
+        assertThatThrownBy(() -> MetricUnits.checkDeclared(MetricExprParser.parse("open - billed", true), "{currency}",
+            units, "f", Vocabulary.CATALOGUE)).hasMessageStartingWith("f.formula: '-' needs one unit on every side");
+    }
+
+    /** #2541: in its owner's units, a sack and its alias are one unit; the catalogue alone reads two labels. */
+    @Test
+    void anOwnersUnitAndItsAliasAgreeInItsVocabulary() {
+        Map<String, String> units = Map.of("a", "sac", "b", "sacs");
+        MetricUnits.checkDeclared(MetricExprParser.parse("a + b", true), "sacs", units, "f", DEPOT);
+        MetricUnits.checkStrict(MetricExprParser.parse("a + b", true), "sacs", units, Set.of(), "f", DEPOT);
+        assertThatThrownBy(() -> MetricUnits.checkDeclared(MetricExprParser.parse("a + b", true), "sacs", units, "f",
+            Vocabulary.CATALOGUE)).hasMessageStartingWith("f.formula: '+' needs one unit on every side");
+    }
+
+    @Test
+    void aNearMissIsNotTheUnitItMisses() {
+        Map<String, String> units = Map.of("w", "kg", "v", "Kg");
+        assertThatThrownBy(() -> MetricUnits.checkDeclared(MetricExprParser.parse("w + v", true), "kg", units, "f",
+            Vocabulary.CATALOGUE))
+            .hasMessageStartingWith("f.formula: '+' needs one unit on every side");
+        assertThatThrownBy(() -> MetricUnits.checkDeclared(MetricExprParser.parse("w", true), "Kg", units, "f",
+            Vocabulary.CATALOGUE))
+            .hasMessageStartingWith("f.unit: the unit is Kg, but w is kg");
     }
 
     @Test
@@ -87,9 +144,9 @@ class MetricUnitsTest {
     @Test
     void declaredMustMatchPropagated() {
         MetricExpr e = MetricExprParser.parse("open_amount", true);
-        assertThatThrownBy(() -> MetricUnits.checkDeclared(e, "kg", UNITS, "f"))
+        assertThatThrownBy(() -> MetricUnits.checkDeclared(e, "kg", UNITS, "f", Vocabulary.CATALOGUE))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("open_amount is EUR");
-        MetricUnits.checkDeclared(e, "EUR", UNITS, "f");
+        MetricUnits.checkDeclared(e, "EUR", UNITS, "f", Vocabulary.CATALOGUE);
     }
 
     @Test
@@ -105,7 +162,8 @@ class MetricUnitsTest {
     }
 
     private static void strict(String formula, String declared, Map<String, String> units, Set<String> unitless) {
-        MetricUnits.checkStrict(MetricExprParser.parse(formula, true), declared, units, unitless, "formulas.x");
+        MetricUnits.checkStrict(MetricExprParser.parse(formula, true), declared, units, unitless, "formulas.x",
+            Vocabulary.CATALOGUE);
     }
 
     @Test

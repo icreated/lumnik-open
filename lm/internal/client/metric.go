@@ -12,8 +12,12 @@ import (
 
 // MetricApplied is the hub's answer to a kind:Metric apply: the stored name and the version the apply compiled.
 type MetricApplied struct {
-	Name              string `json:"name" yaml:"name"`
-	DefinitionVersion int    `json:"definitionVersion" yaml:"definitionVersion"`
+	Name              string   `json:"name" yaml:"name"`
+	DefinitionVersion int      `json:"definitionVersion" yaml:"definitionVersion"`
+	Warnings          []string `json:"warnings,omitempty" yaml:"warnings,omitempty"` // #2474: a unit read as a near miss or two ways
+	// #2483: "invalid" when stored but served by nothing — a unit its column's unit does not convert into — and why
+	Status        string `json:"status,omitempty" yaml:"status,omitempty"`
+	InvalidReason string `json:"invalidReason,omitempty" yaml:"invalidReason,omitempty"`
 }
 
 // MetricSummary is one row of GET /api/metrics; InvalidReason is empty while the metric is valid.
@@ -164,6 +168,16 @@ type MetricResult struct {
 	DefinitionVersion int              `json:"definitionVersion" yaml:"definitionVersion"`
 
 	Materialization *MetricMaterialization `json:"materialization,omitempty" yaml:"materialization,omitempty"`
+	// Display is what the tenant's display converts of the rows (#2523); absent when it moves nothing.
+	Display *MetricShown `json:"display,omitempty" yaml:"display,omitempty"`
+}
+
+// ShownCell is row r's col as a table shows it: its figure in the tenant's display, with the unit shown, else Cell.
+func (m *MetricResult) ShownCell(r int, col string) string {
+	if f, ok := m.Display.Row(r).Figure(col); ok {
+		return f
+	}
+	return m.Cell(r, col)
 }
 
 // Cell renders one column of row r for a table as EntityRow.Cell does: null is empty, a string is itself, anything

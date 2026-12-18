@@ -38,6 +38,7 @@ var manifestDoors = []manifestDoor{
 	{[]string{"export", "apply"}, "apiVersion: apps.lumnik.io/v1\nkind: Export\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
 	{[]string{"metric", "apply"}, "apiVersion: apps.lumnik.io/v1\nkind: Metric\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
 	{[]string{"vital", "apply"}, "apiVersion: apps.lumnik.io/v1\nkind: Vital\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
+	{[]string{"units", "apply"}, "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
 	{[]string{"workflow", "apply"}, "apiVersion: apps.lumnik.io/v1\nkind: Workflow\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
 	{[]string{"search", "apply"}, "apiVersion: search.lumnik.io/v1\nkind: SearchIndex\nmetadata:\n  name: " + marker + "\nspec: {}\n"},
 	{[]string{"view"}, "apiVersion: apps.lumnik.io/v1\nkind: View\nmetadata:\n  name: " + marker + "\nspec: {}\n"},

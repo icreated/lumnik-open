@@ -93,6 +93,40 @@ func TestMetricApplyAndDelete(t *testing.T) {
 	assert.Equal(t, []string{"POST /api/metrics/apply", "DELETE /api/metrics/revenue"}, reqs)
 }
 
+// #2474: a unit the hub reads as a near miss is said on stderr, one warning: line each; the apply is done. Under
+// -o json nothing is said twice: the body a script reads carries them.
+func TestMetricApply_saysTheHubsWarnings(t *testing.T) {
+	var reqs []string
+	warning := `spec.measures.weight.unit: unit \"Kg\" is not one the hub knows; did you mean \"kg\"?`
+	srv := metricHub(t, 200, `{"name":"stock","definitionVersion":1,"warnings":["`+warning+`"]}`, &reqs)
+	f := filepath.Join(t.TempDir(), "m.yaml")
+	require.NoError(t, os.WriteFile(f, []byte("kind: Metric\n"), 0o600))
+
+	out, errOut, err := runLm(t, srv, "metric", "apply", "-f", f)
+	require.NoError(t, err)
+	assert.Equal(t, "Applied metric \"stock\" (definition version 1)\n", out)
+	assert.Equal(t, "warning: spec.measures.weight.unit: unit \"Kg\" is not one the hub knows; did you mean \"kg\"?\n", errOut)
+
+	out, errOut, err = runLm(t, srv, "metric", "apply", "-f", f, "-o", "json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"warnings"`)
+	assert.Empty(t, errOut)
+}
+
+// #2483: a metric declared in a unit its column does not hold, and the hub cannot convert into (#2507), is stored
+// invalid — applied, served by nothing.
+func TestMetricApply_saysAMetricStoredInvalid(t *testing.T) {
+	var reqs []string
+	reason := "spec.measures.w.unit: the measure declares L, and its column weight holds kg — kg is a mass and L a volume: one cannot become the other; the metric waits, invalid, until they agree"
+	srv := metricHub(t, 200, `{"name":"stock","definitionVersion":2,"status":"invalid","invalidReason":"`+reason+`"}`, &reqs)
+	f := filepath.Join(t.TempDir(), "m.yaml")
+	require.NoError(t, os.WriteFile(f, []byte("kind: Metric\n"), 0o600))
+
+	out, _, err := runLm(t, srv, "metric", "apply", "-f", f)
+	require.NoError(t, err)
+	assert.Equal(t, "Applied metric \"stock\" (definition version 2), stored invalid: "+reason+"\n", out)
+}
+
 func TestMetric_refusesBlankOrPaddedArgumentsBeforeAnyRequest(t *testing.T) {
 	var reqs []string
 	srv := metricHub(t, 200, `{}`, &reqs)

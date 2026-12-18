@@ -23,6 +23,12 @@ public class ParseNumberHook implements CellHook {
 
   private static final List<String> SEPARATORS = List.of("auto", ".", ",");
 
+  /** #2472: one separator before exactly three digits, after a group that is not a lone 0 — 1,234 is 1234 or 1.234. */
+  private static final Pattern AMBIGUOUS = Pattern.compile("[+-]?[1-9]\\d{0,2}[.,]\\d{3}");
+
+  /** #2472: one separator repeated between groups of three digits can only group thousands — 1,234,567. */
+  private static final Pattern GROUPED = Pattern.compile("[+-]?[1-9]\\d{0,2}([.,])\\d{3}(?:\\1\\d{3})+");
+
   /**
    * {@code integer} is a boolean, or absent (a bare {@code integer:} too, the house convention): asBoolean() would
    * read "yes" as false and the manifest would quietly mean a decimal column (#1338). So is
@@ -52,14 +58,23 @@ public class ParseNumberHook implements CellHook {
     try {
       BigDecimal n = v instanceof Number num ? new BigDecimal(num.toString()) : decimal(v.toString(), params);
       row.put(col, integer ? n.longValueExact() : n);
+    } catch (AmbiguousSeparator e) {
+      s.refuseCell(AMBIGUOUS_SEPARATOR);
+      row.put(col, null);
     } catch (NumberFormatException | ArithmeticException e) {
       s.refuseCell();
       row.put(col, null);
     }
   }
 
-  /** The text as a decimal: separators resolved, currency and spaces stripped, (123) negative when asked. */
-  private static BigDecimal decimal(String raw, JsonNode params) {
+  /** Why {@code auto} refuses a number it could read two ways (#2472): parse-quantity's too (#2520). */
+  static final String AMBIGUOUS_SEPARATOR = "one separator before three digits reads two ways: declare decimal-separator";
+
+  /**
+   * The text as a decimal: separators resolved, currency and spaces stripped, (123) negative when asked. A number
+   * {@code auto} reads two ways throws {@link AmbiguousSeparator}; parse-quantity reads its numbers so too (#2520).
+   */
+  static BigDecimal decimal(String raw, JsonNode params) {
     String str = raw.trim();
     String decimalSep = params.path("decimal-separator").asText("auto");
     boolean parensNeg = params.path("negatives-in-parens").asBoolean(false);
@@ -70,17 +85,12 @@ public class ParseNumberHook implements CellHook {
       negative = true;
     }
 
+    // Strip currency symbols, spaces
+    str = NOISE.matcher(str).replaceAll("");
+
     // Normalize decimal separator
     if ("auto".equals(decimalSep)) {
-      int lastDot = str.lastIndexOf('.');
-      int lastComma = str.lastIndexOf(',');
-      if (lastComma > lastDot) {
-        // comma is the decimal separator
-        str = str.replace(".", "").replace(",", ".");
-      } else {
-        // dot is the decimal separator (or no separator at all)
-        str = str.replace(",", "");
-      }
+      str = auto(str);
     } else if (",".equals(decimalSep)) {
       str = str.replace(".", "").replace(",", ".");
     } else {
@@ -88,11 +98,30 @@ public class ParseNumberHook implements CellHook {
       str = str.replace(",", "");
     }
 
-    // Strip currency symbols, spaces
-    str = NOISE.matcher(str).replaceAll("");
-
     BigDecimal n = new BigDecimal(str);
     return negative ? n.negate() : n;
+  }
+
+  /**
+   * The separators resolved without being told (#2472): one repeated between groups of three digits groups thousands;
+   * one alone before exactly three digits reads two ways and is refused; otherwise the last one is the decimal one.
+   */
+  private static String auto(String str) {
+    if (GROUPED.matcher(str).matches()) return str.replace(",", "").replace(".", "");
+    if (AMBIGUOUS.matcher(str).matches()) throw new AmbiguousSeparator();
+    if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+      // comma is the decimal separator
+      return str.replace(".", "").replace(",", ".");
+    }
+    // dot is the decimal separator (or no separator at all)
+    return str.replace(",", "");
+  }
+
+  /** {@code auto} met a number it could read two ways; the cell is refused with that reason (#2472). */
+  static final class AmbiguousSeparator extends RuntimeException {
+    AmbiguousSeparator() {
+      super(null, null, false, false);
+    }
   }
 
   @Override

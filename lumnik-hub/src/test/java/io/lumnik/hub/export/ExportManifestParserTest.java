@@ -373,7 +373,7 @@ class ExportManifestParserTest {
         assertThatThrownBy(() -> parser.parse(
             VALID.replace("columns: [code, name, city, email]", "columns: [code, 123]")))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("spec.columns[1] must be a column name or a mapping {name, as, format}");
+            .hasMessageContaining("spec.columns[1] must be a column name or a mapping {name, as, format, unit}");
     }
 
     @Test
@@ -816,6 +816,9 @@ class ExportManifestParserTest {
         assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [band, {name: subject, format: [{upper: {}}]}]")))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessage("spec.columns[1].format: not accepted with spec.source.decisions");
+        assertThatThrownBy(() -> parser.parse(decisionsWithSpec("  columns: [{name: subject, unit: kg}]")))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("spec.columns[0].unit: not accepted with spec.source.decisions");
     }
 
     @Test

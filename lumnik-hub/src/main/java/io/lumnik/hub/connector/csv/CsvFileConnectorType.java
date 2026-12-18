@@ -336,13 +336,14 @@ public class CsvFileConnectorType implements ConnectorType {
       return new StreamEnd.Removed(0);
     }
     RefreshStage.Count n = stage.count(spec, ctx.tenantId(), source, ctx.runId());
-    // #2442: read whole from its first row and published, under a declared encoding, it replaced what a guess read
+    // read whole from its first row and published, it replaced what an earlier run emptied (#2470) and, under a
+    // declared encoding, what a guess read (#2442)
     boolean declared = parserOverrides(ctx).encoding() != null;
     // The guards speak only when rows would go: a first run, or one that met every row, has
     // nothing to remove and nothing to refuse.
     if (n.unseen() == 0) {
       stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), false);
-      return new StreamEnd.Removed(0, declared);
+      return new StreamEnd.Removed(0, true, declared);
     }
     StreamEnd refusal = refusal(ctx, pass, n);
     if (refusal != null) {
@@ -351,7 +352,7 @@ public class CsvFileConnectorType implements ConnectorType {
     }
     // Every unseen version goes; the run reports the rows the source lost, not the versions replaced (#1544).
     long deleted = stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), true).removed();
-    return new StreamEnd.Removed(Math.min(deleted, n.lost()), declared);
+    return new StreamEnd.Removed(Math.min(deleted, n.lost()), true, declared);
   }
 
   /** The connector's {@code parser:} block as the reader reads it — the encoding #2442 asks included. */

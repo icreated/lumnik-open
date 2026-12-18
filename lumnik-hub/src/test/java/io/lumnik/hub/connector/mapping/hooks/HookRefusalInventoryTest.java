@@ -187,7 +187,8 @@ class HookRefusalInventoryTest {
     JsonNode node = JSON.readTree("{\"column\":\"c\",\"columns\":[\"c\"],\"length\":8,\"to\":\"d\","
         + "\"pattern\":\"(.*)\",\"groups\":{\"1\":\"g\"},\"replacement\":\"x\",\"table\":{\"k\":\"v\"},"
         + "\"formats\":[\"yyyy-MM-dd\"],\"mask-char\":\"*\",\"on-invalid\":\"keep\","
-        + "\"lat\":\"c\",\"lon\":\"e\",\"reason\":\"g\"}");   // parse-coordinates: a pair, c and e (#1966)
+        + "\"lat\":\"c\",\"lon\":\"e\",\"reason\":\"g\","   // parse-coordinates: a pair, c and e (#1966)
+        + "\"value\":\"d\",\"unit\":\"f\"}");   // parse-quantity: c read into d and f (#2520)
 
     // kotlin runs an arbitrary classpath script; generic params cannot make it execute, so it
     // cannot be swept for a mutation invariant here. Named, not silently skipped.

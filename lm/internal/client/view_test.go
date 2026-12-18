@@ -32,7 +32,7 @@ func TestViewRender_parsesTitleColumnsRows(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "Clients", res.Title)
-	assert.Equal(t, []ViewColumn{{"customer_code", "Code", "text"}, {"name", "Name", "text"}}, res.Columns)
+	assert.Equal(t, []ViewColumn{{Name: "customer_code", Label: "Code", PgType: "text"}, {Name: "name", Label: "Name", PgType: "text"}}, res.Columns)
 	assert.Equal(t, [][]string{{"C-1", "Alice"}, {"C-2", "Bob"}}, res.Rows)
 	assert.False(t, res.Truncated)
 }

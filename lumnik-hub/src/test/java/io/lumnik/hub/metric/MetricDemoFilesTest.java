@@ -1,6 +1,7 @@
 package io.lumnik.hub.metric;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.testsupport.ValidationWarnings;
@@ -246,7 +247,7 @@ public class MetricDemoFilesTest {
         assertThat(share.withFormulaOperands(List.of("part_en_cours")))
             .containsExactly("part_en_cours", "open_amount", "ordered_amount");
         MetricUnits.checkStrict(f.expr(), f.unit(), Map.of("open_amount", "EUR", "ordered_amount", "EUR"), Set.of(),
-            "formulas.part_en_cours");
+            "formulas.part_en_cours", Vocabulary.CATALOGUE);
         assertThat(f.unit()).isEqualTo("%");
 
         assertThat(read("docs/entities-metric-joins.md")).contains("--8<-- \"" + ORDERED_METRIC + "\"")

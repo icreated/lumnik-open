@@ -15,7 +15,9 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.manifest.HubYaml;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.validator.ConnectorValidationService;
 import io.lumnik.hub.validator.ValidationResult;
 import jakarta.enterprise.inject.Instance;
@@ -38,6 +40,7 @@ public class ConnectorApplyResource {
     private static final String TENANT = "tenant";
 
     @Inject ConnectorValidationService validationService;
+    @Inject UnitsStore units;   // a hook's unit, read as the tenant's runs read cells (#2547 review)
     @Inject Instance<ConnectorApplyHandler> handlers;
     @Inject ConnectorRepository connectors;
     @Inject SchemaCardRefresher cardRefresher;
@@ -80,7 +83,7 @@ public class ConnectorApplyResource {
         var storedScopes = connectors.lockedScopesOf(tenant, doc.path(METADATA).path("name").asText());
         ApplyScopeBoundary.refuseUnlessCallerHolds(storedScopes);
 
-        ValidationResult vr = validationService.validate(doc);
+        ValidationResult vr = validationService.validate(doc, () -> units.vocabulary(ManifestOwner.of(tenant)));
         if (!vr.isValid()) return Response.status(400).entity(vr).build();
 
         String kind = doc.path(METADATA).path("connector_type").asText();

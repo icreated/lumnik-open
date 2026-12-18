@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.unit.UnitsStore;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -59,6 +60,7 @@ class EntityReadAuditTest {
   AgroalDataSource adminDs;
 
   @Inject EntityManager em;
+  @Inject UnitsStore units;
   @Inject EntityRegistry registry;
   @Inject UserTransaction utx;
 
@@ -147,6 +149,7 @@ class EntityReadAuditTest {
     res.registry = registry;
     res.em = em;
     res.adminDs = poisonedDataSource();
+    res.units = units;
 
     Response r = inTx(() -> {
       TenantContextFilter.CURRENT_TENANT.set(tenantId);

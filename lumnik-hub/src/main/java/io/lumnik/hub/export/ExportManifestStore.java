@@ -2,6 +2,11 @@ package io.lumnik.hub.export;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityDefinitionLock;
+import io.lumnik.hub.metric.MetricDefinitionLock;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.export.run.ExportObligations;
 import io.lumnik.hub.export.run.ExportQueueHold;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,7 +65,7 @@ public class ExportManifestStore {
     public record Row(UUID id, long tenantId, String name, String scope, String entityName,
                        String destinationKind, String schedule, String yaml,
                        Instant createdAt, String onWorkflow, String onEntry, Long onXact, String sourceMetric,
-                       String onMetric, List<String> sourceDecisions) {
+                       String onMetric, List<String> sourceDecisions, String unitSuspended, long unitRevision) {
 
         /** The subscription, null when the Export has none. */
         public ExportManifest.On on() {
@@ -70,7 +75,7 @@ public class ExportManifestStore {
 
     public record Summary(String name, String scope, String entityName, String destinationKind,
                            String schedule, String onWorkflow, String onEntry, String sourceMetric,
-                           String onMetric, List<String> sourceDecisions) {
+                           String onMetric, List<String> sourceDecisions, String unitSuspended) {
 
         public ExportManifest.On on() {
             return onWorkflow == null ? null : new ExportManifest.On(onWorkflow, onEntry);
@@ -78,12 +83,14 @@ public class ExportManifestStore {
     }
 
     private static final String ROW_COLUMNS = "id, tenant_id, name, scope, entity_name, destination_kind, schedule, "
-        + "yaml_text, created_at, on_workflow, on_entry, on_xact, source_metric, on_metric, source_decisions";
+        + "yaml_text, created_at, on_workflow, on_entry, on_xact, source_metric, on_metric, source_decisions, "
+        + "unit_suspended, unit_revision";
 
     private static Row row(ResultSet rs) throws SQLException {
         return new Row(rs.getObject(1, UUID.class), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5),
             rs.getString(6), rs.getString(7), rs.getString(8), Jdbc.instant(rs, 9), rs.getString(10),
-            rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14), processes(rs, 15));
+            rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14), processes(rs, 15),
+            rs.getString(16), rs.getLong(17));
     }
 
     /** {@code source_decisions} at {@code col}: null for an Export of another source, never an empty list. */
@@ -150,7 +157,9 @@ public class ExportManifestStore {
               + "AND connector.export_manifest.on_metric IS NOT DISTINCT FROM excluded.on_metric "
               + "THEN connector.export_manifest.on_xact ELSE excluded.on_xact END, "
               + "source_metric = excluded.source_metric, on_metric = excluded.on_metric, "
-              + "source_decisions = excluded.source_decisions, updated_at = now() "
+              + "source_decisions = excluded.source_decisions, updated_at = now(), "
+              // #2485: applied again, it acknowledges the units it now delivers
+              + "unit_suspended = NULL "
               + "WHERE (?::text[] IS NULL OR connector.export_manifest.scope = ANY (?::text[]))",
                 ps -> {
                     ps.setLong(1, tenantId);
@@ -239,19 +248,119 @@ public class ExportManifestStore {
         return id(conn, "ExportManifestStore.lockId", tenantId, name, " FOR SHARE");
     }
 
-    /** Where the Export a caller read stands now (#2394): still stored, removed, or removed and applied again. */
-    public enum Standing { STORED, GONE, CHANGED }
+    /**
+     * Where the Export a caller read stands now (#2394): still stored, removed, or removed and applied again — or (#2485)
+     * stored and suspended, a unit having moved under it: nothing runs it until it is applied again.
+     */
+    public enum Standing { STORED, GONE, CHANGED, SUSPENDED }
 
     /**
      * Whether {@code id} is still the Export stored under {@code name}, asked under {@link #lockId}'s share lock and
      * holding it to the caller's commit: a removal waits for whatever the caller then writes for that Export.
      */
     public static Standing standing(Connection conn, long tenantId, String name, UUID id) {
-        Optional<UUID> stored = lockId(conn, tenantId, name);
+        // the id and (#2485) the suspension, in the one statement that takes the share lock
+        record Held(UUID id, boolean suspended) {}
+        Optional<Held> held = Jdbc.queryOne(conn, "ExportManifestStore.standing", "SELECT id, unit_suspended IS NOT NULL "
+                + "FROM connector.export_manifest WHERE tenant_id = ? AND name = ? FOR SHARE", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
+            }, rs -> new Held(rs.getObject(1, UUID.class), rs.getBoolean(2)));
         // the row this statement waited on was deleted: whether the name was applied again is the next one's to see
-        if (stored.isEmpty()) stored = idOf(conn, tenantId, name);
+        Optional<UUID> stored = held.isPresent() ? held.map(Held::id) : idOf(conn, tenantId, name);
         if (stored.isEmpty()) return Standing.GONE;
-        return stored.get().equals(id) ? Standing.STORED : Standing.CHANGED;
+        if (!stored.get().equals(id)) return Standing.CHANGED;
+        return held.isPresent() && held.get().suspended() ? Standing.SUSPENDED : Standing.STORED;
+    }
+
+    /**
+     * #2485: whether {@code read} is still the definition stored for its Entity, asked under the Entity's shared
+     * definition lock and holding it to the caller's commit — an Entity's apply moving a unit waits for this write, or
+     * this one sees it and refuses: an Export's re-apply never acknowledges a unit it was not checked against, nor does
+     * a run read a view rebuilt from a definition it did not resolve.
+     */
+    public static boolean entityAsRead(Connection conn, long tenantId, EntityManifest read) {
+        String entity = read.name().toLowerCase(Locale.ROOT);
+        EntityDefinitionLock.shared(conn, entity);
+        return MetricJoiners.storedEntity(conn, tenantId, entity).equals(Optional.of(read));
+    }
+
+    /** #2485: {@link #entityAsRead(Connection, long, EntityManifest)}, on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean entityAsRead(long tenantId, EntityManifest read) {
+        return session().doReturningWork(conn -> entityAsRead(conn, tenantId, read));
+    }
+
+    /**
+     * #2516: each metric {@code read} joins, held shared to the request's commit, after its Entity's lock
+     * ({@link #entityAsRead}), as a row Process's doors hold them: a metric's apply moving the unit of a joined column
+     * waits for this Export's apply, then suspends it — or committed before, and the suspension this apply lifts is read
+     * and said ({@link #unitSuspended}). A run does not hold them: a metric's apply, and the metric-join graph it holds,
+     * would wait for a whole snapshot (ExportRunner reads the suspension again once its snapshot is taken).
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public void holdJoinedMetrics(EntityManifest read) {
+        session().doWork(conn -> MetricDefinitionLock.sharedJoinedBy(conn, read));
+    }
+
+    /** #2485: why the Export {@code name} is suspended, a unit having moved under it; empty when it is not. */
+    public static Optional<String> unitSuspended(Connection conn, long tenantId, String name) {
+        return Jdbc.queryOne(conn, "ExportManifestStore.unitSuspended", "SELECT unit_suspended FROM "
+            + "connector.export_manifest WHERE tenant_id = ? AND name = ? AND unit_suspended IS NOT NULL", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
+            }, rs -> rs.getString(1));
+    }
+
+    /**
+     * #2516 review: why a run claimed against unit revision {@code claimed} of the Export {@code name} delivers nothing —
+     * suspended now ({@link ExportUnitFit#sentence}), or suspended and applied again since it was claimed; empty when
+     * neither. A run asks it under its Entity's lock, and again once its snapshot is taken.
+     */
+    public static Optional<String> unitStanding(Connection conn, long tenantId, String name, long claimed) {
+        Optional<String> suspended = unitSuspended(conn, tenantId, name);
+        if (suspended.isPresent()) return suspended.map(cause -> ExportUnitFit.sentence(name, cause));
+        boolean moved = Jdbc.exists(conn, "ExportManifestStore.unitMoved", "SELECT 1 FROM connector.export_manifest "
+            + "WHERE tenant_id = ? AND name = ? AND unit_revision <> ?", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
+                ps.setLong(3, claimed);
+            });
+        return moved ? Optional.of("export '" + name + "' was suspended and applied again while this run started: run it "
+            + "again") : Optional.empty();
+    }
+
+    /** #2485: {@link #unitSuspended(Connection, long, String)}, on the request's connection. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Optional<String> unitSuspended(long tenantId, String name) {
+        return session().doReturningWork(conn -> unitSuspended(conn, tenantId, name));
+    }
+
+    /**
+     * #2485: suspends the Export {@code name}, {@code cause} saying which unit moved under it, until it is applied again;
+     * #2516 review: its unit revision moves, for good ({@link #unitStanding}).
+     */
+    public static void suspendForUnit(Connection conn, long tenantId, String name, String cause) {
+        Jdbc.update(conn, "ExportManifestStore.suspendForUnit", "UPDATE connector.export_manifest SET unit_suspended = ?, "
+            + "unit_revision = unit_revision + 1 WHERE tenant_id = ? AND name = ?", ps -> {
+                ps.setString(1, cause);
+                ps.setLong(2, tenantId);
+                ps.setString(3, name.toLowerCase(Locale.ROOT));
+            });
+    }
+
+    /**
+     * #2485: each Export over {@code entity} of a tenant that reads it — {@code owner}'s, every tenant's for a shared one
+     * (null) — by tenant, then name. Case set aside: {@code entity_name} keeps the spelling the Entity had when the Export
+     * was applied, and an Entity applied again may spell its one name otherwise; a missed Export would deliver on.
+     */
+    public static List<Row> over(Connection conn, String entity, Long owner) {
+        return Jdbc.query(conn, "ExportManifestStore.over", "SELECT " + ROW_COLUMNS + " FROM connector.export_manifest "
+            + "WHERE lower(entity_name) = lower(?) AND (?::bigint IS NULL OR tenant_id = ?) ORDER BY tenant_id, name", ps -> {
+                ps.setString(1, entity);
+                ManifestOwner.bind(ps, 2, owner);
+                ManifestOwner.bind(ps, 3, owner);
+            }, ExportManifestStore::row);
     }
 
     /** The id stored under {@code name} now, with no lock: whether a row the caller waited on was replaced (#2394). */
@@ -333,7 +442,7 @@ public class ExportManifestStore {
         if (scopes != null && scopes.isEmpty()) return List.of();
         return session().doReturningWork(conn -> {
             String sql = "SELECT name, scope, entity_name, destination_kind, schedule, on_workflow, on_entry, source_metric, "
-                + "on_metric, source_decisions "
+                + "on_metric, source_decisions, unit_suspended "
                 + "FROM connector.export_manifest WHERE tenant_id = ?"
                 + (scopes == null ? "" : " AND scope = ANY (?)")
                 + " ORDER BY name";
@@ -344,7 +453,7 @@ public class ExportManifestStore {
                 },
                 rs -> new Summary(rs.getString(1), rs.getString(2), rs.getString(3),
                     rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
-                    processes(rs, 10)));
+                    processes(rs, 10), rs.getString(11)));
         });
     }
 }

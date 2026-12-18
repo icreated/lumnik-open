@@ -66,16 +66,8 @@ public class EntitySchemaBuilder {
                 // so a view filters it and Ask writes SQL for it as on a table. Text before compiling.
                 Map<String, String> types = EntityViewCompiler.viewColumnTypes(cx, name);
                 List<SchemaCard.Column> cols = new ArrayList<>();
-                for (String c : m.canonicalColumns()) {
-                    EntityManifest.ColumnMeta meta = m.columns().get(c);
-                    String type = types.getOrDefault(c, "text");
-                    if (meta == null) {
-                        cols.add(new SchemaCard.Column(c, type, c));
-                    } else {
-                        cols.add(new SchemaCard.Column(c, type, or(meta.label(), c),
-                            meta.description(), meta.example(), meta.values()));
-                    }
-                }
+                for (String c : m.canonicalColumns())
+                    cols.add(column(c, m.columns().get(c), types.getOrDefault(c, "text")));
                 Map<String, StoredCitation> byMetric = citations(cx, tenantId, m);
                 List<SchemaCard.Joined> joined = joinedColumns(m, byMetric, types, cols);
                 List<SchemaCard.Composed> composed = formulaColumns(m, byMetric, types, cols);
@@ -94,6 +86,13 @@ public class EntitySchemaBuilder {
         } catch (SQLException e) {
             throw new RuntimeException(Jdbc.failureText("EntitySchemaBuilder.resolve", e), e);
         }
+    }
+
+    /** A canonical column of the card: its label, its grounding and, #2509, the unit its Entity declares. */
+    static SchemaCard.Column column(String name, EntityManifest.ColumnMeta meta, String type) {
+        if (meta == null) return new SchemaCard.Column(name, type, name);
+        return new SchemaCard.Column(name, type, or(meta.label(), name), meta.description(), meta.example(),
+            meta.values(), meta.unit());
     }
 
     /**
@@ -134,7 +133,8 @@ public class EntitySchemaBuilder {
                     .orElse(c == null ? null : c.definition() + suffix);
                 cols.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column, title + ", by "
                     + String.join(", ", keys) + ": " + (c == null ? measure : c.definition()) + suffix
-                    + " — the figure of the row's group, the same on each of its rows, not the row's own", null, List.of()));
+                    + " — the figure of the row's group, the same on each of its rows, not the row's own", null, List.of(),
+                    c == null ? null : c.unit()));
                 joined.add(new SchemaCard.Joined(column, j.metric(), title, keys, on, words, rowPerGroup));
             });
         }
@@ -171,7 +171,8 @@ public class EntitySchemaBuilder {
             if (!byMetric.keySet().containsAll(metrics)) continue;
             String words = EntityFormulaCitation.definitionWithUnit(m, column, byMetric);
             cols.add(new SchemaCard.Column(column, types.getOrDefault(column, "numeric"), column, "a figure declared on "
-                + m.name() + ": " + words + AskSentences.ROW_FORMULA, null, List.of()));
+                + m.name() + ": " + words + AskSentences.ROW_FORMULA, null, List.of(),
+                m.formulaOf(column).map(EntityManifest.Formula::unit).orElse(null)));
             String written = m.formulaOf(column).map(EntityManifest.Formula::formula).orElse(null);
             composed.add(new SchemaCard.Composed(column, words, metrics, written));
         }
@@ -197,7 +198,7 @@ public class EntitySchemaBuilder {
                 : rule;
             cols.add(new SchemaCard.Column(name, types.getOrDefault(name, "integer"), or(meta == null ? null
                 : meta.label(), name), description, meta == null ? null : meta.example(),
-                meta == null ? List.of() : meta.values()));
+                meta == null ? List.of() : meta.values(), meta == null ? null : meta.unit()));
         });
         return durations;
     }

@@ -26,7 +26,7 @@
       "io.lumnik.hub.screen.ScreenResource": "describes this hub's build, the same for every tenant: no tenant's row — a module's declared screen",
       "io.lumnik.hub.security.roles.RoleResource": "describes this hub's build, the same for every tenant: no tenant's row — the roles the modules declare",
       "io.lumnik.hub.hook.HookScriptResource": "describes this hub's build, the same for every tenant: no tenant's row — the operator's hooks directory, by name and digest: what a bound integrator's own manifest may name as hooks:",
-      "io.lumnik.hub.api.validator.ConnectorValidatorResource": "judges the manifest in the request and describes a kind's fields: it reads and stores nothing of the tenant; lm apply then judges the scopes",
+      "io.lumnik.hub.api.validator.ConnectorValidatorResource": "judges the manifest in the request and describes a kind's fields: it stores nothing, and reads of the tenant only its units, every caller's (#2547 review); lm apply then judges the scopes",
       "io.lumnik.hub.rag.RagResource": "the index status: storedChunks counts only the chunks of the caller's scopes (StoredChunks asks ScopeAccess, #1895); the rest describes the build",
       "io.lumnik.hub.bff.user.UserScopeResource": "reads and sets the caller's own default scope, on the caller's own user row; the chat judges that scope with ScopeAccess when it uses it",
       "io.lumnik.hub.app.AppRedirectResource": "redirects /app to /app/ for every caller: the PWA's shell is static, no tenant's data",

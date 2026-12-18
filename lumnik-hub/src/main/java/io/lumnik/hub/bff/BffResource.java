@@ -10,6 +10,8 @@ import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.view.MapTiles;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.hub.unit.DisplayView;
+import io.lumnik.hub.unit.UnitsStore;
 import jakarta.enterprise.inject.Instance;
 import jakarta.transaction.Transactional;
 import jakarta.inject.Inject;
@@ -33,6 +35,7 @@ public class BffResource {
     @Inject Instance<EditionMarker> editionMarker;
     @Inject MapTiles mapTiles;
     @Inject DecisionExplainer explainer;
+    @Inject UnitsStore units;
 
     @GET
     @Path("/me")
@@ -68,7 +71,9 @@ public class BffResource {
             editionOf(editionMarker),
             manifests.offeredTabs(),
             explainer.available(),
-            mapTiles.background().orElse(null)
+            mapTiles.background().orElse(null),
+            // #2522: how this tenant reads figures — its own display, else the shared one, else today's
+            DisplayView.of(units.display(tenantId))
         );
     }
 

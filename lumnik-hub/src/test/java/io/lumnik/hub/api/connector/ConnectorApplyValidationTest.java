@@ -1,13 +1,22 @@
 package io.lumnik.hub.api.connector;
 
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.unit.UnitsManifestParser;
+import io.lumnik.hub.unit.UnitsStore;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
 class ConnectorApplyValidationTest {
+
+    @Inject UnitsStore units;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     @Test void applyInvalidManifest_returns400_withValidationResult() {
         String yaml = """
@@ -89,6 +98,51 @@ class ConnectorApplyValidationTest {
             .then().statusCode(400)
                   .body("errors.size()", equalTo(1))
                   .body("errors[0].path", equalTo("spec.auth"));
+    }
+
+    /**
+     * #2547 review: the units parse-quantity lists are judged in the units its tenant reads cells in, by the apply door
+     * and the validator alike. Sac, a near miss of tenant 1's sac, would match no cell; tenant 2 defines none, and Sac is
+     * a word there.
+     */
+    @Test void aListedUnitIsJudgedInTheTenantsUnits() {
+        String depot = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n"
+            + "  units: { sac: { is: 25 kg } }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(depot), depot, 1, null);
+        try {
+            String yaml = """
+                apiVersion: connectors.lumnik.io/v1
+                kind: Connector
+                metadata:
+                  name: listed-sacks
+                  connector_type: csv-file
+                  scopes: [crm]
+                spec:
+                  transport: { kind: local, path: export/sacks.csv }
+                  after_process: none
+                  mapping:
+                    cell:
+                      - parse-quantity: { column: quantity, value: qty, unit: unit, units: [Sac] }
+                """;
+            String refusal = "parse-quantity hook: 'units': Sac is not as the hub writes it — did you mean sac?";
+            given().config(YamlBody.CONFIG).contentType("application/yaml").body(yaml)
+                .header("X-Tenant-Id", "1")
+                .when().post("/api/platform/connectors/apply")
+                .then().statusCode(400)
+                      .body("errors.path", hasItem("spec.mapping.cell[0].parse-quantity"))
+                      .body("errors.message", hasItem(refusal));
+            given().config(YamlBody.CONFIG).contentType("application/yaml").body(yaml)
+                .header("X-Tenant-Id", "1")
+                .when().post("/api/platform/validator/validate")
+                .then().statusCode(200).body("errors.message", hasItem(refusal));
+            given().config(YamlBody.CONFIG).contentType("application/yaml").body(yaml)
+                .header("X-Tenant-Id", "2")
+                .when().post("/api/platform/validator/validate")
+                .then().statusCode(200).body("errors", empty());
+        } finally {
+            Jdbc.update(adminDs, "ConnectorApplyValidationTest.units",
+                "DELETE FROM core.units_manifest WHERE owner_tenant_id = 1", ps -> {});
+        }
     }
 
     @Test void applyJdbcTableNameThatCannotBecomeAHubTable_isRefusedByTheDeclarativeValidator() {

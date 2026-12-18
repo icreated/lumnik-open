@@ -1,6 +1,7 @@
 import { html, useState, useEffect, useRef } from '../html.mjs';
 import { splitRows, bounds, graticule, escapeText, tileOptions } from '../map.mjs';
 import { Refusal } from './refusal.mjs';
+import { titleCell } from '../views.mjs';
 
 // A view on a map (#2057): draws what map.mjs decided, nothing more. Leaflet is loaded the first time a
 // map is opened, never with the shell: a user who never opens a map never downloads it. The dots are
@@ -41,11 +42,10 @@ export function MapView({ rows, columns, background, onOpen }) {
       const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#7c5cff';
       const { placed } = splitRows(rows);
       const keyCol = columns[0].name;
-      const titleCol = (columns[1] || columns[0]).name;
       for (const p of placed) {
         const key = String(p.row[keyCol] ?? '');
         L.circleMarker([p.lat, p.lon], { radius: 6, weight: 2, color: accent, fillColor: accent, fillOpacity: 0.75 })
-          .bindTooltip(escapeText(p.row[titleCol] ?? key))
+          .bindTooltip(escapeText(titleCell(p.row, columns).text))   // #2533 review: converted as its cell would be
           .on('click', () => onOpen(key))
           .addTo(map);
       }

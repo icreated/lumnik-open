@@ -13,10 +13,12 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * #2242: one generation of a metric, read in one snapshot with its id, and rendered as the Export's CSV. The order is
@@ -68,7 +70,8 @@ class MetricSnapshotReaderIT {
               mode: snapshot
             """.formatted(columns, order, filter == null ? "" : "  filter: [" + filter + "]\n");
         ExportManifest m = new ExportManifestParser().parse(yaml);
-        return reader.read(tenant, MetricExportFixture.METRIC, SnapshotShape.of(m, formatters.compile(m)), m.order(),
+        return reader.read(tenant, MetricExportFixture.METRIC, fixture.version(),
+            SnapshotShape.of(m, formatters.compile(m), Map.of()), m.order(),
             KEYS, m.format());
     }
 
@@ -88,6 +91,41 @@ class MetricSnapshotReaderIT {
             + "\"A-2\",\"LYON\",\"5\"\r\n");
         assertThat(s.stats().rowCount()).isEqualTo(2);
         assertThat(s.stats().byteCount()).isEqualTo(s.bytes().length);
+    }
+
+    /**
+     * #2508: the shape was resolved against one definition of the metric, the view compiled from another — the metric
+     * applied after the run read it. Its conversions would read the new figures in the old unit: nothing is read.
+     */
+    @Test
+    void aViewCompiledFromAnotherDefinitionThanTheShapesIsNeverRead() {
+        fixture.rows(1, "('1', 'SUP-A', 'A-2', 'LYON', 5)");
+        fixture.publish(1);
+        ExportManifest m = new ExportManifestParser().parse("""
+            apiVersion: apps.lumnik.io/v1
+            kind: Export
+            metadata:
+              name: exp2242-read
+            spec:
+              scope: purchasing
+              source:
+                metric: exp2242_coverage
+              columns: [article]
+              order: [article]
+              format:
+                kind: csv
+              destination:
+                kind: sftp
+                host: sftp.example
+                user: lumnik
+                path: /inbound/c-${generation}.csv
+                key_env: K
+                host_key_fingerprint: "SHA256:AAAA"
+              mode: snapshot
+            """);
+        assertThatThrownBy(() -> reader.read(1, MetricExportFixture.METRIC, fixture.version() + 1,
+            SnapshotShape.of(m, formatters.compile(m), Map.of()), m.order(), KEYS, m.format()))
+            .hasMessage("metric exp2242_coverage was applied while this run started: run it again");
     }
 
     @Test

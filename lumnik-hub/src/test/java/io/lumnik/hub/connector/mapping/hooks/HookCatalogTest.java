@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.mapping.hooks;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.hooks.HookDescriptor.Tier;
 import io.quarkus.test.junit.QuarkusTest;
@@ -26,6 +27,11 @@ class HookCatalogTest {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   @Inject HookCatalog catalog;
+
+  /** The catalog's check, a unit read in the catalogue's units alone. */
+  private void validate(Tier tier, String name, JsonNode params) {
+    catalog.validate(tier, name, params, () -> Vocabulary.CATALOGUE);
+  }
 
   @Test
   void empty_catalog_returns_empty_lists() {
@@ -54,7 +60,7 @@ class HookCatalogTest {
       "DATASET|filter-where|{\"column\": \"c\", \"equal\": \"x\"}|equal|column, equals, in, regex"})
   void a_key_the_hook_does_not_read_is_refused_by_name(Tier tier, String hook, String params, String key,
                                                       String accepted) throws Exception {
-    assertThatThrownBy(() -> catalog.validate(tier, hook, JSON.readTree(params)))
+    assertThatThrownBy(() -> validate(tier, hook, JSON.readTree(params)))
         .isInstanceOf(UnknownHookParameterException.class)
         .hasMessage(hook + " hook: unknown parameter '" + key + "' — accepted: " + accepted)
         .extracting(e -> ((UnknownHookParameterException) e).key()).isEqualTo(key);
@@ -62,7 +68,7 @@ class HookCatalogTest {
 
   @Test
   void a_hook_that_reads_no_key_says_so() throws Exception {
-    assertThatThrownBy(() -> catalog.validate(Tier.DATASET, "skip-empty-rows", JSON.readTree("{\"strict\": true}")))
+    assertThatThrownBy(() -> validate(Tier.DATASET, "skip-empty-rows", JSON.readTree("{\"strict\": true}")))
         .isInstanceOf(UnknownHookParameterException.class)
         .hasMessage("skip-empty-rows hook: unknown parameter 'strict' — it reads none");
   }
@@ -82,7 +88,7 @@ class HookCatalogTest {
       "DATASET|enrich-context|[\"source\"]|array",
       "ROW|defaults|\"FR\"|string"})
   void a_parameter_block_that_is_not_a_map_is_refused(Tier tier, String hook, String params, String shape) {
-    assertThatThrownBy(() -> catalog.validate(tier, hook, JSON.readTree(params)))
+    assertThatThrownBy(() -> validate(tier, hook, JSON.readTree(params)))
         .isInstanceOf(MappingValidationException.class)
         .hasMessage(hook + " hook: its parameters must be a map of name to value (got " + shape + ")");
   }
@@ -100,7 +106,7 @@ class HookCatalogTest {
       "ROW|aggregator|{\"emit-on-change\": \"k\", \"merge\": {\"t\": {\"collect\": \"v\", \"into\": \"csv\", "
           + "\"dedup\": true, \"sep\": \";\"}}}"})
   void the_keys_a_hook_reads_are_accepted(Tier tier, String hook, String params) {
-    assertThatCode(() -> catalog.validate(tier, hook, JSON.readTree(params))).doesNotThrowAnyException();
+    assertThatCode(() -> validate(tier, hook, JSON.readTree(params))).doesNotThrowAnyException();
   }
 
   /**
@@ -142,6 +148,7 @@ class HookCatalogTest {
         Map.entry("cell/parse-boolean", Set.of("column", "true", "false")),
         Map.entry("cell/parse-coordinates", Set.of("lat", "lon", "within", "swapped", "reason")),
         Map.entry("cell/parse-number", Set.of("column", "integer", "decimal-separator", "negatives-in-parens")),
+        Map.entry("cell/parse-quantity", Set.of("column", "value", "unit", "decimal-separator", "units")),
         Map.entry("cell/parse-phone", Set.of("column", "default-region")),
         Map.entry("cell/regex-extract", Set.of("column", "pattern", "groups", "required")),
         Map.entry("cell/regex-replace", Set.of("column", "pattern", "replacement")),
@@ -169,7 +176,7 @@ class HookCatalogTest {
    */
   @Test
   void a_misspelt_required_key_is_named_as_unknown() {
-    assertThatThrownBy(() -> catalog.validate(Tier.ROW, "aggregator", JSON.readTree("{\"emit_on_change\": \"key\"}")))
+    assertThatThrownBy(() -> validate(Tier.ROW, "aggregator", JSON.readTree("{\"emit_on_change\": \"key\"}")))
         .isInstanceOfSatisfying(UnknownHookParameterException.class,
             e -> assertThat(e.key()).isEqualTo("emit_on_change"))
         .hasMessage("aggregator hook: unknown parameter 'emit_on_change' — accepted: emit-on-change, keep-first, merge");
@@ -181,14 +188,14 @@ class HookCatalogTest {
    */
   @Test
   void a_column_map_hook_fills_columns_named_column_and_columns() throws Exception {
-    catalog.validate(Tier.ROW, "defaults", JSON.readTree("{\"columns\": 0, \"column\": \"\"}"));
-    catalog.validate(Tier.DATASET, "enrich-context", JSON.readTree("{\"columns\": \"x\", \"column\": 1}"));
+    validate(Tier.ROW, "defaults", JSON.readTree("{\"columns\": 0, \"column\": \"\"}"));
+    validate(Tier.DATASET, "enrich-context", JSON.readTree("{\"columns\": \"x\", \"column\": 1}"));
   }
 
   /** So does a key the hook knows not to read: kotlin's `column` is named as a parameter a script does not have. */
   @Test
   void a_key_a_hook_does_not_read_is_named_before_its_own_checks() {
-    assertThatThrownBy(() -> catalog.validate(Tier.CELL, "kotlin", JSON.readTree("{\"script\": \"classpath:x.kts\", "
+    assertThatThrownBy(() -> validate(Tier.CELL, "kotlin", JSON.readTree("{\"script\": \"classpath:x.kts\", "
         + "\"column\": \"c\"}")))
         .isInstanceOfSatisfying(UnknownHookParameterException.class, e -> assertThat(e.key()).isEqualTo("column"));
   }
@@ -237,6 +244,7 @@ class HookCatalogTest {
       "CELL|parse-boolean|{\"column\":\"c\"}|[read column:c] unknown=false",
       "CELL|parse-coordinates|{\"lat\":\"la\",\"lon\":\"lo\",\"reason\":\"why\"}|[read lat:la, read lon:lo, add why] unknown=false",
       "CELL|parse-number|{\"column\":\"c\"}|[read column:c] unknown=false",
+      "CELL|parse-quantity|{\"column\":\"c\",\"value\":\"v\",\"unit\":\"u\"}|[read column:c, add v, add u] unknown=false",
       "CELL|parse-phone|{\"column\":\"c\"}|[read column:c] unknown=false",
       "CELL|regex-replace|{\"column\":\"c\"}|[read column:c] unknown=false",
       "CELL|truncate|{\"column\":\"c\"}|[read column:c] unknown=false"})

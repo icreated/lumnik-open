@@ -94,6 +94,26 @@ public class ConnectorRun extends TenantedEntity {
   public static final String CONTENT_DECLARED = "declared";
 
   /**
+   * #2470: whether this run left cells of its stream emptied — {@link #CELLS_LOST} or {@link #CELLS_WHOLE} (V149) — or
+   * null, saying nothing. Lux reads the stream's newest run that is whole, or lost and not accepted.
+   */
+  @Column(name = "content_cells")
+  private String contentCells;
+
+  /** It wrote rows with cells not delivered as declared ({@link #cellErrors} above zero). */
+  public static final String CELLS_LOST = "lost";
+  /** A full refresh, it read its file whole from the first row with no such cell, and published it. */
+  public static final String CELLS_WHOLE = "whole";
+
+  /** #2470: when a person accepted that this lost run's values are missing; {@link #cellErrors} stays as counted. */
+  @Column(name = "loss_accepted_at")
+  private Instant lossAcceptedAt;
+
+  /** #2470: who accepted it ({@code lm run accept-loss}). */
+  @Column(name = "loss_accepted_by")
+  private Long lossAcceptedBy;
+
+  /**
    * What a run that read its source to the end attests of it (#2248, V116), Completed or Partial (#2351): the instant up
    * to which it observed it, never after its start. Null on any other ending (a Partial run stopped short included), and
    * when the run saw nothing new (a file found as last read, no file).

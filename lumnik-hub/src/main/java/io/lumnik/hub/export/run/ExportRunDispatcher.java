@@ -175,6 +175,13 @@ public class ExportRunDispatcher {
                 end(claim, verdict.problem());
                 return false;
             }
+            // #2485: a unit moved under it while it waited — asked under the share lock its suspension waits on
+            if (ExportManifestStore.standing(claim.connection(), q.tenantId(), q.name(), q.exportId())
+                    == ExportManifestStore.Standing.SUSPENDED) {
+                end(claim, "the export was suspended while it waited: " + ExportManifestStore
+                    .unitSuspended(claim.connection(), q.tenantId(), q.name()).orElseThrow());
+                return false;
+            }
             if (!start(claim, Instant.now())) return false;   // no longer Queued: someone else ended it
             claim.commit();
             afterCommit.run();

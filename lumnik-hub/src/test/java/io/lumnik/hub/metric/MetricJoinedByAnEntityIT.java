@@ -3,9 +3,14 @@ package io.lumnik.hub.metric;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.extraction.spi.ask.SchemaCard;
+import io.lumnik.hub.ask.MetricSchemaBuilder;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.entity.EntityFormulaCitation;
 import io.lumnik.hub.entity.EntityManifest;
@@ -20,6 +25,8 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.unit.UnitsManifestParser;
+import io.lumnik.hub.unit.UnitsStore;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -52,6 +59,8 @@ class MetricJoinedByAnEntityIT {
     @Inject MetricViewCompiler metrics;
     @Inject MetricRefreshStore refreshes;
     @Inject MetricMaterializer materializer;
+    @Inject UnitsStore units;
+    @Inject MetricSchemaBuilder metricCards;
     @Inject EntityRegistry registry;
     @Inject SchemaCardStore cards;
 
@@ -124,6 +133,8 @@ class MetricJoinedByAnEntityIT {
     @AfterEach
     void clean() {
         if (formulas != null) formulas.drop();
+        execSql(adminDs, "DELETE FROM core.units_manifest WHERE owner_tenant_id = " + T);
+        execSql(adminDs, "DELETE FROM connector.schema_card WHERE tenant_id = " + T + " AND scope = 'credit'");
         execSql(adminDs, "DELETE FROM connector.connector WHERE name = 'mjbe_w'");   // cascades to its runs
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_mjbecommande, connector.v_mjbelecture");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name IN ('mjbecommande', 'mjbelecture')");
@@ -526,6 +537,36 @@ class MetricJoinedByAnEntityIT {
         build();
         assertThat(readLecture(WINDOW_COLUMNS, "O-1")).containsExactly("150", "100", "50", "100.0", "2026-10-01", "55");
         assertThat(readLecture("_mjbe_echu_windows::text", "O-1")).containsExactly(storedWindows());
+    }
+
+    /**
+     * #2523 review: a window's days are its length, no figure. Under a display naming hours they move neither where an
+     * Entity joins them nor on a view over the metric, whose column still says them in days.
+     */
+    @Test
+    void aWindowsDaysNeverMoveUnderADisplay() {
+        aLecture("2026-11-25T10:00:00Z");
+        build();
+        String hours = "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: hours }\n"
+            + "spec: { display: { duration: h } }\n";
+        units.apply(UnitsManifestParser.INSTANCE.parse(hours), hours, T, null);
+        given().header("X-Tenant-Id", String.valueOf(T)).get("/api/entities/mjbelecture?commande=O-1").then()
+            .statusCode(200).body("[0].jours_trim", equalTo("55")).body("[0]", not(hasKey("_display")));
+
+        cards.save(T, "registry", new SchemaCard("credit", metricCards.resolve(T, "credit")));
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body("""
+                apiVersion: apps.lumnik.io/v1
+                kind: View
+                metadata: { name: mjbe-days }
+                spec:
+                  scope: credit
+                  table: %s
+                  columns: [client, trimestre_days]
+                """.formatted(MetricSchemaBuilder.cardTableName(METRIC)))
+            .post("/api/views/render").then().log().ifValidationFails().statusCode(200)
+            .body("columns.find { it.name == 'trimestre_days' }.unit", equalTo("days"))
+            .body("rows.find { it.client == 'C-1' }", not(hasKey("_display")));
     }
 
     @Test

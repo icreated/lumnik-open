@@ -10,9 +10,13 @@ import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.entity.ProcessUnitChangedException;
+import io.lumnik.hub.export.ExportUnitFit;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
+import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.tenant.TenantContextFilter;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -21,6 +25,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,21 +76,38 @@ public class MetricApplyResource {
     ApplyScopeBoundary.refuseUnlessCallerHoldsScope(store.find(tenant, manifest.name()).map(StoredMetric::scope));
 
     // a ChangedMeanwhile is ChangedMeanwhileMapper's 409; each refusal has ApplyScopeBoundary.refuseUnlessApplied's words
-    return switch (ApiErrors.orBadRequest(
-        () -> compiler.apply(manifest, body, ScopeGrants.granted().orElse(null), tenant))) {
+    MetricApplyResult result;
+    try {
+      result = ApiErrors.orBadRequest(() -> compiler.apply(manifest, body, ScopeGrants.granted().orElse(null), tenant));
+    } catch (ProcessUnitChangedException e) {
+      // #2515: a row Process of the caller's tenant compares a column joined from it whose unit it moves — nothing applied
+      return ApiErrors.conflict(e.getMessage());
+    }
+    return switch (result) {
       case MetricApplyResult.Applied applied -> {
         // Committed: the cards follow, the scope the metric left and the one it entered. Best-effort, never failing.
         Set<String> scopes = new TreeSet<>(applied.previousScope().stream().toList());
         scopes.add(manifest.scope());
         cardRefresher.afterMetricsChanged(List.of(manifest.name()), tenant, scopes);
-        yield applied(manifest, body, applied.version());
+        // #2515: a Process it disabled, as the Process's own disable records it, with why
+        for (RowRollFit.Elsewhere p : applied.processesDisabled())
+          audit.record(p.tenant(), TenantContextFilter.currentUser(), "Process", p.process(), "UPDATE",
+              Map.of("scope", p.scope(), "enabled", false, "reason", p.reason()));
+        // #2516: an Export it suspended, in its own tenant's trail, with why and what releases it, as an Entity's apply
+        for (ExportUnitFit.Suspended e : applied.exportsSuspended())
+          audit.record(e.tenant(), TenantContextFilter.currentUser(), "Export", e.export(), "UPDATE",
+              Map.of("scope", e.scope(), "suspended", true, "reason", e.cause() + ExportUnitFit.GESTURE));
+        List<String> warnings = new ArrayList<>(applied.warnings());
+        warnings.addAll(ExportUnitFit.said(applied.exportsSuspended(), tenant, ScopeGrants.granted().orElse(null)));
+        yield applied(manifest, body, applied.version(), warnings, applied.invalid());
       }
       case MetricApplyResult.NameTaken ignored -> ApiErrors.conflict(ScopeGuardedUpsert.NAME_TAKEN);
       case MetricApplyResult.NameHeldOutOfScope ignored -> ApiErrors.scopeNotGranted();
     };
   }
 
-  private Response applied(MetricManifest manifest, String body, int version) {
+  private Response applied(MetricManifest manifest, String body, int version, List<String> warnings,
+                           Optional<String> invalid) {
     // The compiler writes raw JDBC on the admin datasource: this is the only record of who changed the metric when.
     audit.record("Metric", manifest.name(), "APPLY", Map.of(
         "scope", manifest.scope(),
@@ -94,6 +116,13 @@ public class MetricApplyResource {
     result.put("name", manifest.name());
     // the version this apply compiled, as it committed: a read-back could see a later apply's
     result.put("definitionVersion", version);
+    // #2474, #2476: what the units say — a near miss, two readings, a unit its column contradicts — never refuses it
+    if (!warnings.isEmpty()) result.put("warnings", warnings);
+    // #2483: stored, and served by nothing until its column holds a unit the hub converts into the one it declares
+    invalid.ifPresent(why -> {
+      result.put("status", "invalid");
+      result.put("invalidReason", why);
+    });
     return Response.ok(result).build();
   }
 }

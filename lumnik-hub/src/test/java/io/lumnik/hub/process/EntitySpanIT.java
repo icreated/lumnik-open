@@ -6,6 +6,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.sql.TenantRlsScope;
@@ -130,7 +131,7 @@ class EntitySpanIT {
         exec("DELETE FROM connector.entity_manifest WHERE name IN ('splot', 'splottext')");   // shared
         for (String v : List.of("splot", "splottext")) exec("DROP VIEW IF EXISTS connector.v_" + v);
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_sp_lots', 't_sp_readings', 't_sp_rooms')");
-        for (String t : List.of("t_sp_lots", "t_sp_readings", "t_sp_rooms")) exec("DROP TABLE IF EXISTS connector." + t);
+        TestTables.dropHeld(adminDs, "connector", "t_sp_lots", "t_sp_readings", "t_sp_rooms");
     }
 
     /** A dynamic table as a connector makes it: its id, its hash, RLS, registered. */

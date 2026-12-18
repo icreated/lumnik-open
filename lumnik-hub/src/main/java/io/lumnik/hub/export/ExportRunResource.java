@@ -204,6 +204,10 @@ public class ExportRunResource {
                 return ApiErrors.conflict("export '" + row.name() + "' was removed and applied again: "
                     + "this run cannot be redone");
             }
+            case SUSPENDED -> {   // #2485
+                return ApiErrors.conflict(ExportUnitFit.sentence(row.name(),
+                    store.unitSuspended(tenant, row.name()).orElseThrow()));
+            }
             case STORED -> { }
         }
         Optional<ExportObligations.Obligation> found = ledger.delivery(row, seed.eventId());
@@ -284,6 +288,7 @@ public class ExportRunResource {
             case StartResult.NotFound n -> ApiErrors.notFound("no export named '" + name + "'");
             case StartResult.Changed c -> ApiErrors.conflict("export '" + name + "' changed while the run was starting: "
                 + "run it again");
+            case StartResult.Suspended u -> ApiErrors.conflict(ExportUnitFit.sentence(name, u.cause()));   // #2485
         };
     }
 }

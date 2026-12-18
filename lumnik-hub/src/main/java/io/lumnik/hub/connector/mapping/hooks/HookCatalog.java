@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.mapping.hooks;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.ScalarParams;
 import jakarta.annotation.PostConstruct;
@@ -10,6 +11,7 @@ import jakarta.inject.Inject;
 
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 public class HookCatalog {
@@ -63,12 +65,13 @@ public class HookCatalog {
    * Refuses a hook this tier does not have, then a key the hook does not read (#1487), then lets the hook refuse its
    * parameters: what a run checks before its first row, and what a csv-file apply checks (#1403) — one owner, so the
    * two cannot disagree. The unknown key speaks first: a misspelt required key is a typo to name, not a key missing.
+   * {@code units}: the connector's tenant's, which a cell hook's parameters naming a unit are read in (#2547 review).
    */
-  public void validate(HookDescriptor.Tier tier, String name, JsonNode params) {
+  public void validate(HookDescriptor.Tier tier, String name, JsonNode params, Supplier<Vocabulary> units) {
     Consumer<JsonNode> check = switch (tier) {
       case DATASET -> { DatasetHook h = dataset(name); yield h == null ? null : h::validateParams; }
       case ROW -> { RowHook h = row(name); yield h == null ? null : h::validateParams; }
-      case CELL -> { CellHook h = cell(name); yield h == null ? null : h::validateParams; }
+      case CELL -> { CellHook h = cell(name); yield h == null ? null : p -> h.validateParams(p, units); }
     };
     if (check == null) throw unknownHook(tier, name);
     // #1487: a key the hook does not read speaks first — a misspelt required key (`emit_on_change`) is named as the

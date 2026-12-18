@@ -4,6 +4,7 @@ import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
@@ -23,6 +24,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -102,6 +105,56 @@ class DisputedProbeEquivalenceIT {
             map: { customer: code, day: due }
         """;
 
+    /** #2480: one source weighs in lb, the other in kg; the view and the probe compare in kg. */
+    static final String WEIGHT = """
+        kind: Entity
+        name: EqvWeight
+        match: [code]
+        scopes: [eqv]
+        columns:
+          weight: { unit: kg }
+        sources:
+          - table: t_eqv_wa
+            map: { code: code, weight_lb: weight }
+            units: { weight: lb }
+          - table: t_eqv_wb
+            map: { customer: code, kg: weight }
+        """;
+
+    /**
+     * #2540: one source counts in the tenant's own tonneau, the other in litres; the view and the probe compare in L. In
+     * the catalogue's units alone the first source would fuse as none, and the second's value pass as the one kept.
+     */
+    static final String CASK = """
+        kind: Entity
+        name: EqvCask
+        match: [code]
+        scopes: [eqv]
+        columns:
+          volume: { unit: L }
+        sources:
+          - table: t_eqv_ca
+            map: { code: code, n: volume }
+            units: { volume: tonneau }
+          - table: t_eqv_cb
+            map: { customer: code, litres: volume }
+        """;
+
+    /** Tenant 1's units, there for every test and gone after: no other class reads a tenant with units of its own. */
+    @BeforeEach
+    void cellar() {
+        Jdbc.update(adminDs, "DisputedProbeEquivalenceIT.cellar", "INSERT INTO core.units_manifest (name, yaml_text, "
+            + "owner_tenant_id) VALUES ('cellar', ?, 1) ON CONFLICT (owner_tenant_id) DO UPDATE SET yaml_text = EXCLUDED.yaml_text",
+            ps -> ps.setString(1, "apiVersion: apps.lumnik.io/v1\nkind: Units\nmetadata: { name: cellar }\nspec:\n"
+                + "  units:\n    tonneau: { is: 900 L }\n"));
+    }
+
+    @AfterEach
+    void noCellar() {
+        Jdbc.update(adminDs, "DisputedProbeEquivalenceIT.noCellar", "DELETE FROM core.units_manifest WHERE owner_tenant_id = 1",
+            ps -> {});
+    }
+
     private boolean seeded;
 
     private synchronized void seed() throws Exception {
@@ -147,12 +200,25 @@ class DisputedProbeEquivalenceIT {
              "CREATE TABLE connector.t_eqv_cat (ck text, title text)",
              "INSERT INTO connector.t_eqv_pa VALUES ('X1','c1','Bolt'), ('X2','c2','Nut'), ('X3','c1','Bolt')",
              "INSERT INTO connector.t_eqv_pb VALUES ('X1','Bolt M8'), ('X2','Nut'), ('X3','Bolt')",
-             "INSERT INTO connector.t_eqv_cat VALUES ('c1','Fasteners'), ('c2','Fasteners'), ('c2','Hardware')");
+             "INSERT INTO connector.t_eqv_cat VALUES ('c1','Fasteners'), ('c2','Fasteners'), ('c2','Hardware')",
+             "DROP VIEW IF EXISTS connector.v_eqvweight", "DROP TABLE IF EXISTS connector.t_eqv_wa, connector.t_eqv_wb",
+             "CREATE TABLE connector.t_eqv_wa (code text, weight_lb numeric)",
+             "CREATE TABLE connector.t_eqv_wb (customer text, kg numeric)",
+             // W1: 150 lb is 68.0388555 kg, the other source wrote 68.04 — a dispute; W2: 2 lb is 0.90718474 kg, as
+             // written by the other — none; W3: one source only
+             "INSERT INTO connector.t_eqv_wa VALUES ('W1', 150), ('W2', 2), ('W3', 10)",
+             "INSERT INTO connector.t_eqv_wb VALUES ('W1', 68.04), ('W2', 0.90718474)",
+             "DROP VIEW IF EXISTS connector.v_eqvcask", "DROP TABLE IF EXISTS connector.t_eqv_ca, connector.t_eqv_cb",
+             "CREATE TABLE connector.t_eqv_ca (code text, n numeric)",
+             "CREATE TABLE connector.t_eqv_cb (customer text, litres numeric)",
+             // C1: 1 tonneau is 900 L, as the other wrote — no dispute; C2: 900 L kept (the first source) against 850
+             "INSERT INTO connector.t_eqv_ca VALUES ('C1', 1), ('C2', 1)",
+             "INSERT INTO connector.t_eqv_cb VALUES ('C1', 900), ('C2', 850)");
         for (String t : List.of("t_eqv_da", "t_eqv_db", "t_eqv_a", "t_eqv_b", "t_eqv_c", "t_eqv_sa", "t_eqv_sb", "t_eqv_pa",
-                "t_eqv_pb", "t_eqv_cat")) {
+                "t_eqv_pb", "t_eqv_cat", "t_eqv_wa", "t_eqv_wb", "t_eqv_ca", "t_eqv_cb")) {
             RegisteredTables.register(adminDs, 1L, t);
         }
-        for (String m : List.of(CUSTOMER, CUSTOMER_PREFER, SITE, PRODUCT, DUE)) {
+        for (String m : List.of(CUSTOMER, CUSTOMER_PREFER, SITE, PRODUCT, DUE, WEIGHT, CASK)) {
             given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
                 .contentType("application/yaml").body(m).post("/api/entities/apply").then().statusCode(200);
         }
@@ -171,7 +237,12 @@ class DisputedProbeEquivalenceIT {
     static Stream<Arguments> cases() {
         var cust = "connector.v_eqvcust";
         var key = List.of("code");
+        var weight = "connector.v_eqvweight";
         List<Case> all = List.of(
+            new Case("weight = 68.0388555, one source in lb", weight, "eqvweight", key, List.of(f("weight", "68.0388555")), 0),
+            new Case("weight = 0.90718474, one source in lb", weight, "eqvweight", key, List.of(f("weight", "0.90718474")), 0),
+            new Case("volume = 900, one source in the tenant's tonneau", "connector.v_eqvcask", "eqvcask", key,
+                List.of(f("volume", "900")), 0),
             new Case("city = Lyon", cust, "eqvcust", key, List.of(f("city", "Lyon")), 0),
             new Case("city IN (Lyon, Paris)", cust, "eqvcust", key, List.of(f("city", "Lyon", "Paris")), 0),
             new Case("segment = GOLD", cust, "eqvcust", key, List.of(f("segment", "GOLD")), 0),
@@ -220,6 +291,19 @@ class DisputedProbeEquivalenceIT {
                 .as("the excluded candidates: a source holds the 5th, the record kept another day (D4 kept that day: no dispute)")
                 .containsExactly("D1", "D3");
         }
+        if (c.name().startsWith("weight = 68.0388555")) {
+            assertThat(rel).as("a converted column is probed through the compiled relation, in kg").isPresent();
+            // W1 kept 68.0388555 (150 lb, the first source) while the other wrote 68.04: a counted record, disputed
+            if (countedAdmissible)
+                assertThat(viaView.stream().map(r -> r.get(0)).toList()).as("150 lb against 68.04 kg").containsExactly("W1");
+        }
+        if (c.name().startsWith("volume = 900") && countedAdmissible) {
+            assertThat(rel).as("an owner's unit is probed through the compiled relation, in L").isPresent();
+            assertThat(viaView.stream().map(r -> r.get(0)).toList()).as("1 tonneau kept against 850 L").containsExactly("C2");
+        }
+        if (c.name().startsWith("weight = 0.90718474")) {
+            assertThat(viaView).as("2 lb is the other source's kg: no dispute").isEmpty();
+        }
         if (c.name().startsWith("city = Lyon") && c.probed() == 0 && rel.isPresent()) {
             assertThat(viaView).as("the case must read something, or the comparison proves nothing").isNotEmpty();
         }
@@ -246,10 +330,10 @@ class DisputedProbeEquivalenceIT {
         assertThat(rows.get(0).get(0)).isNotNull();
     }
 
-    /** The view's own catalog answer (#1185, #1325), as the ask path reads it before a probe. */
+    /** The view's own catalog answer (#1185, #1325), in its owner's units (#2540), as the ask path reads it before a probe. */
     private EntityViewCompiler.Sources sources(EntityManifest m) throws SQLException {
         try (Connection c = adminDs.getConnection()) {
-            return EntityViewCompiler.sources(c, m);
+            return compiler.probeSources(c, m);
         }
     }
 

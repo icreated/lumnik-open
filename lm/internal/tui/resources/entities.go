@@ -137,14 +137,15 @@ func (p *Entities) renderList() {
 }
 
 // shownColumns are the canonical columns, then the resolution state; the identity columns and
-// the ledger stay in describe, where they are read in full.
+// the ledger stay in describe, where they are read in full. The row's display (#2525) is no column:
+// its figures are the cells'.
 func shownColumns(rows []client.EntityRow) []string {
 	if len(rows) == 0 {
 		return nil
 	}
 	var cols []string
 	for _, c := range rows[0].Columns() {
-		if c == "_entity_id" || c == "_handle" || c == "_conflicts" {
+		if c == "_entity_id" || c == "_handle" || c == "_conflicts" || c == client.DisplayKey {
 			continue
 		}
 		cols = append(cols, c)
@@ -162,7 +163,7 @@ func rowKey(r client.EntityRow) string {
 func cellsOf(r client.EntityRow, cols []string) []string {
 	out := make([]string, len(cols))
 	for i, c := range cols {
-		out[i] = r.Cell(c)
+		out[i] = r.ShownCell(c) // #2525: in the tenant's display, with the unit shown
 	}
 	return out
 }
@@ -450,10 +451,21 @@ func (p *Entities) SelectedDescribe() (string, string, bool) {
 	if !ok {
 		return "", "", false
 	}
+	return p.entity, rowDescribe(r), true
+}
+
+// rowDescribe is one row in full: every column, its figures in the tenant's display (#2525) — the display itself is
+// no column.
+func rowDescribe(r client.EntityRow) string {
+	esc := tview.Escape
+	var b strings.Builder
 	for _, c := range r.Columns() {
-		fmt.Fprintf(&b, "%-14s %s\n", esc(c)+":", esc(r.Cell(c)))
+		if c == client.DisplayKey {
+			continue
+		}
+		fmt.Fprintf(&b, "%-14s %s\n", esc(c)+":", esc(r.ShownCell(c)))
 	}
-	return p.entity, b.String(), true
+	return b.String()
 }
 
 func (p *Entities) OnSelectionChange(cb func()) { p.onSelect = cb }

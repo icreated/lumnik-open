@@ -285,6 +285,26 @@ class LuxResourceIT {
     }
 
     /**
+     * #2483 review: a vital without spec.unit wrote its thresholds in the unit its measure held then. The metric applied
+     * again in another unit, its thresholds would change meaning in silence: the rule no longer fits until the vital is
+     * applied again, read in the new unit.
+     */
+    @Test
+    void aVitalWhoseMeasureMovedToAnotherUnitNoLongerFitsUntilAppliedAgain() {
+        Chain c = chains.csv(1L, name(), dir, null, null, AS);
+        chains.publish(c);
+        vital(c, c.name());
+        assertThat(Jdbc.queryOne(admin, "LuxResourceIT.measureUnit", "SELECT measure_unit FROM core.vital_manifest "
+            + "WHERE name = ?", ps -> ps.setString(1, c.name()), rs -> rs.getString(1))).contains("ratio");
+
+        metric(c, "", "{ count: rows }", "%");
+        assertUnknown(rule(integrator(1L), c.name()), "policy.invalid");
+
+        vital(c, c.name());   // applied again: its thresholds read in %
+        assertThat(rule(integrator(1L), c.name()).at("/business/reason").asText()).isNotEqualTo("policy.invalid");
+    }
+
+    /**
      * The metric turns invalid — its Entity applied again without the column it reads — and its views are dropped: the
      * rule no longer fits it, said without a read, so without a WARN on every poll. A vital is refused over it.
      */
@@ -510,6 +530,11 @@ class LuxResourceIT {
 
     /** The chain's metric applied again, its {@code lines} as given, grouped by {@code by} (a spec line, or empty). */
     private void metric(Chain c, String by, String lines) {
+        metric(c, by, lines, "ratio");
+    }
+
+    /** {@link #metric(Chain, String, String)}, its {@code share} declared in {@code shareUnit}. */
+    private void metric(Chain c, String by, String lines, String shareUnit) {
         AS.apply(given().config(YamlBody.CONFIG)).contentType("application/yaml").body("""
             apiVersion: apps.lumnik.io/v1
             kind: Metric
@@ -524,8 +549,8 @@ class LuxResourceIT {
             %s  measures:
                 lines: %s
                 overdue: { count: rows, where: [status=overdue] }
-                share: { formula: "overdue / lines", unit: ratio }
-            """.formatted(c.metric(), c.scope(), c.entity(), by, lines)).post("/api/metrics/apply")
+                share: { formula: "overdue / lines", unit: "%s" }
+            """.formatted(c.metric(), c.scope(), c.entity(), by, lines, shareUnit)).post("/api/metrics/apply")
             .then().statusCode(200);
     }
 

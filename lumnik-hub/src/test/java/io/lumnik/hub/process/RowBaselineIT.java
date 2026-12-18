@@ -15,8 +15,8 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.process.RowBaseline.Step;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.sql.TableLock;
-import io.lumnik.hub.sql.TableLock.Ref;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -29,7 +29,6 @@ import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -97,25 +96,6 @@ class RowBaselineIT {
         } catch (Exception e) { throw new RuntimeException(e); }
     }
 
-    /**
-     * #2329, #2337: {@code ddl} with the table's build key held exclusively, taken as a connector delete takes it: by polling.
-     * A previous test's apply may leave a CREATE INDEX CONCURRENTLY running in the background; a DROP TABLE during its
-     * last transaction fails with « tuple concurrently updated », a DDL during its build may deadlock with it. The
-     * builders hold the table's build key shared for the whole build, so the seed waits for one in flight, and a build
-     * that starts meanwhile gives up until its next pass. Whatever Entity the table was watched through, however its key.
-     */
-    private void withTableHeld(Runnable ddl) {
-        try (Connection c = adminDs.getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                TableLock.pollBuildsOver(c, polled -> List.of(new Ref("connector", TABLE_NAME)), Duration.ofSeconds(60));
-                ddl.run();
-            } finally {
-                c.rollback();   // nothing is written on this connection: it only holds the lock
-            }
-        } catch (SQLException e) { throw new RuntimeException(e); }
-    }
-
     private long scalar(String sql) {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();
@@ -132,7 +112,7 @@ class RowBaselineIT {
         exec("DELETE FROM core.process_manifest WHERE name = 'rbl'");
         exec("DELETE FROM core.event_outbox WHERE source = 'it-rbl' OR event_type = '" + TYPE + "'");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id = 'rbl-orders'");
-        withTableHeld(() -> {
+        TestTables.withTablesHeld(adminDs, "connector", List.of(TABLE_NAME), () -> {
             exec("DROP VIEW IF EXISTS connector.\"v_rblorder\"");
             exec("DROP TABLE IF EXISTS " + TABLE);
             exec("CREATE TABLE " + TABLE + " (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, _row_hash text, "

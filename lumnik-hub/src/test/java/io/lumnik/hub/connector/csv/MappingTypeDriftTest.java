@@ -56,6 +56,18 @@ class MappingTypeDriftTest {
     if (said == 1) assertThat(w.get(0).message()).contains("text".equals(lat) ? "\"latitude\"" : "\"longitude\"");
   }
 
+  /** #2520: parse-quantity types the column its `value` names, a number; its `unit` is text, and `column` is left. */
+  @Test
+  void aQuantityTypesItsValueColumnOnly() {
+    Map<String, Object> mapping = Map.of("cell",
+        List.of(Map.of("parse-quantity", Map.of("column", "quantity", "value", "qty", "unit", "unit"))));
+    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", mapping,
+        Map.of("quantity", "text", "qty", "text", "unit", "text"));
+    assertThat(w).singleElement().satisfies(e -> assertThat(e.message()).contains("\"qty\"", "parse-quantity"));
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", mapping, Map.of("quantity", "text", "qty", "numeric",
+        "unit", "text"))).isEmpty();
+  }
+
   @Test
   void aColumnTheTableDoesNotHoldYetIsNotDrift() {
     assertThat(MappingTypeDrift.warnings("connector.t_probe", mapping("parse-date", "delivered"), Map.of())).isEmpty();

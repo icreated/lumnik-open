@@ -357,8 +357,27 @@ class MetricMaterializerIT {
         assertThat(materializer.materialize(due(1L))).isEqualTo(ERROR);
         assertThat(generations(1L)).as("the build rolled back whole").containsExactly(published);
         assertThat(read(1L)).containsExactly(List.of("retail", "1", "10"));
-        assertThat(obligation(1L)).isEqualTo("1 MetricMaterializer.build failed (SQLSTATE 22012)");
+        assertThat(obligation(1L)).isEqualTo("1 a database statement failed (SQLSTATE 22012)");
         assertThat(secondsUntilDue(1L)).isCloseTo(60, within(10.0));
+    }
+
+    /** #2464: what {@code lm metric get} shows of a failure is words, never a code label or a Java class. */
+    @Test
+    void a_failure_outside_the_database_is_stored_in_words() {
+        applied(METRIC, 1L);
+        materializer.hookForTest(Stage.BUILD, c -> { throw new IllegalArgumentException("share over an average"); });
+
+        assertThat(materializer.materialize(due(1L))).isEqualTo(ERROR);
+        assertThat(obligation(1L)).isEqualTo("1 an internal step failed");
+    }
+
+    @Test
+    void a_failed_publish_is_stored_in_words() {
+        applied(METRIC, 1L);
+        materializer.hookForTest(Stage.PUBLISH, c -> { throw new IllegalStateException("publish broke"); });
+
+        assertThat(materializer.materialize(due(1L))).isEqualTo(ERROR);
+        assertThat(obligation(1L)).isEqualTo("1 an internal step failed");
     }
 
     @Test

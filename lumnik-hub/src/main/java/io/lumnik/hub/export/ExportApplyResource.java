@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -15,7 +16,10 @@ import io.lumnik.hub.export.run.ExportEntryDrainer;
 import io.lumnik.hub.export.run.ExportObligations;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.ProcessManifestStore;
+import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.EntityUnits;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowRegistry;
 import io.quarkus.agroal.DataSource;
@@ -57,6 +61,7 @@ public class ExportApplyResource {
     @Inject MetricStore metrics;
     @Inject ProcessManifestStore processes;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject UnitsStore units;
 
     private final ExportManifestParser parser = new ExportManifestParser();
 
@@ -107,7 +112,11 @@ public class ExportApplyResource {
         if (manifest.decisions() != null) return appliedDecisions(tenant, name, manifest, body);
 
         EntityManifest entity = entities.findReloadingIfMissing(tenant, manifest.entity());
-        if (ExportDefinitionCheck.resolve(manifest, entity, formatters)
+        if (ExportDefinitionCheck.resolve(manifest, entity, ExportDefinitionCheck.kinds(adminDs, manifest, entity),
+                formatters, () -> Jdbc.transaction(adminDs, "ExportApplyResource.units", c -> {
+                    return new ExportDefinitionCheck.Vocabularies(EntityUnits.vocabulary(c, entity),
+                        UnitsStore.vocabulary(c, ManifestOwner.of(tenant)));
+                }))
                 instanceof ExportDefinitionCheck.Problem problem) {
             return ApiErrors.badRequest(problem.sentence());
         }
@@ -124,6 +133,16 @@ public class ExportApplyResource {
         // entity.name(), not manifest.entity(): EntityRegistry resolves case-insensitively, so
         // storing the raw spelling would let `AcmeCustomer` and `acmecustomer` sit in two rows
         // naming one entity — a later ticket querying entity_name would see two.
+        // #2485: checked against the Entity as stored, held shared: an Entity's apply moving a unit meanwhile waits for
+        // this one, or this one sees it — never a unit it was not checked against acknowledged unseen
+        if (!store.entityAsRead(tenant, entity))
+            return ApiErrors.conflict("Entity " + entity.name() + " was applied while this export was: apply the export "
+                + "again");
+        // #2516: and the metrics it joins: one moving the unit of a joined column waits for this apply, or committed
+        // before, and the suspension it wrote is lifted below, said
+        store.holdJoinedMetrics(entity);
+        // a unit moved under it: this apply, rewriting the row, acknowledges the units it now delivers
+        Optional<String> unitSuspended = store.unitSuspended(tenant, name);
         ApplyScopeBoundary.refuseUnlessApplied(store.upsert(tenant, name, manifest.scope(),
             entity.name(), null, null, manifest.destination().kind(), manifest.schedule(), manifest.on(), null, body,
             ScopeGrants.granted().orElse(null)));
@@ -147,6 +166,7 @@ public class ExportApplyResource {
         if (waiting.failing() > 0) answer.put("failing", waiting.failing());
         // Every apply releases a held queue, an identical one too: the apply is the gesture (#2234, spec §10).
         store.release(tenant, name).ifPresent(r -> answer.put("resumed", r.state()));
+        unitSuspended.ifPresent(cause -> answer.put("unitSuspension", cause));   // lifted: what it was
         return Response.ok(answer).build();
     }
 
@@ -158,7 +178,8 @@ public class ExportApplyResource {
     private Response appliedMetric(long tenant, String name, ExportManifest manifest, String body) {
         Optional<MetricStore.StoredMetric> metric = metrics.find(tenant, manifest.metric());
         if (MetricSource.resolve(manifest, metric, metric.isEmpty() ? Set.of()
-                    : MetricSource.viewColumns(adminDs, metric.get().name()), formatters)
+                    : MetricSource.viewColumns(adminDs, metric.get().name()), formatters,
+                () -> units.vocabulary(ManifestOwner.of(tenant)))
                 instanceof ExportDefinitionCheck.Problem problem)
             return ApiErrors.badRequest(problem.sentence());
         String metricName = metric.orElseThrow().name();

@@ -68,6 +68,91 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### Values a run emptied keep a vital unconfirmed { #values-a-run-emptied-keep-a-vital-unconfirmed }
+
+**Who is concerned:** a hub that declares vitals, over a source whose runs counted `cell_errors`
+([Values a run emptied](../apps/lux.md#values-a-run-emptied)).
+
+The upgrade marks every run that counted a cell it did not deliver as declared. Lux reads such a source as
+`unknown` until it is read again whole, or until someone accepts the values as lost:
+
+```text
+overdue-share  healthy   unknown  no         2026-12-13 06:57  accounting/default: cells not delivered as declared, not read again whole or accepted lost
+```
+
+**The gesture:** run `lm status`. For each source it names, run the connector once the file is right, or accept the
+loss for every ended run of the source: `lm run accept-loss --connector <name>`. A folder of files, or a database or
+REST source read incrementally, is never read again whole: accept the loss.
+
+### `parse-number` refuses `1,234` without `decimal-separator` { #parse-number-refuses-1234-without-decimal-separator }
+
+**Who is concerned:** a connector whose `parse-number` declares no `decimal-separator`
+([Without `decimal-separator`](../connectors/transformers.md#without-decimal-separator)).
+
+`1,234` is 1234 in a US export and 1.234 in a French one. `parse-number` no longer guesses:
+
+- `1,234` and `1.234` are refused: the cell is emptied, counted in `cell_errors`, and `on-error` decides;
+- so is `12.500`, three decimals after a dot;
+- `1,234,567` now reads as 1234567.
+
+**The gesture:** declare the separator the source writes, `decimal-separator: ","` or `"."`, on each `parse-number`
+without one, then apply the connector again.
+
+**How you know:** `lm run get` counts the cells, and the dead letter says
+`one separator before three digits reads two ways: declare decimal-separator`.
+
+### A metric measure in another unit than its column { #a-metric-measure-in-another-unit-than-its-column }
+
+**Who is concerned:** a metric whose measure declares a `unit` other than the `unit` of the Entity column it reads
+([A measure in another unit](../units.md#a-measure-in-another-unit)).
+
+The hub now converts a measure into the unit it declares. A `sum: weight, unit: t` over a column in `kg` gave the sum in
+kg, labelled t: it now gives tonnes. A unit it cannot convert into waits: another kind (`m` over `kg`), another currency,
+or a `sum` of temperatures. The metric is then stored invalid, served by nothing, until the two agree.
+
+A metric keeps its figures until it is applied again, or its Entity is.
+
+**The gesture:** apply each such metric again, `lm metric apply -f <file>`, and read the answer: its definition says
+`converted from kg to t`, or the metric is `stored invalid` with the reason. A Process watching it starts a new
+baseline. A vital over it compares its thresholds with the converted figure: check them.
+
+### Apply each Process again to record its units { #apply-each-process-again-to-record-its-units }
+
+**Who is concerned:** every Process applied before the upgrade, on rows or watching a metric
+([Change a column's unit](../units.md#change-a-columns-unit)).
+
+A Process now records, at its apply, the unit of each column or measure its conditions compare: its thresholds are
+written in it. When that unit changes later, the hub refuses the change, disables the Process or suspends it, and says
+why. A Process applied before the upgrade recorded nothing:
+
+- an enabled one on rows is still judged when its Entity changes a unit;
+- a disabled one is enabled without being judged;
+- one watching a metric is not suspended when the measure's unit changes: its thresholds would read the new unit.
+
+**The gesture:** apply each Process again, unchanged, `lm process apply -f <file>`. It records its units.
+
+### An Entity column named `_units` or `_display` { #an-entity-column-named-units-or-display }
+
+**Who is concerned:** an Entity that maps a source column to the canonical name `_units` or `_display`.
+
+Both names are now the hub's: `_units` names the units a row could not read, and `_display` holds the figures a
+tenant's display converts. An Entity that maps a column to one of them is refused at apply, and a stored one can no
+longer be read.
+
+**The gesture:** before you upgrade, search your Entity files for `_units` and `_display` as canonical names. Rename
+the column, and apply the Entity. After the upgrade, apply it again with the column renamed.
+
+### With several hub replicas, stop them, then start the new one { #with-several-hub-replicas-stop-then-start-v1-22 }
+
+**Who is concerned:** a hub run with more than one replica (Helm `hub.replicas` above 1).
+
+While an old replica runs beside the new database:
+
+- it runs an Export that a unit change suspended: it does not read the suspension;
+- it applies a Process without recording its units.
+
+**The gesture:** as for v1.21.0, scale to zero, upgrade, then scale back, rather than a rolling update.
+
 ### A share of a total reads only a measure that adds up { #a-share-reads-only-a-measure-that-adds-up }
 
 **Who is concerned:** a metric whose `across` declares `share`, `pareto` or `preset: abc` over an `avg`, a `min`, a

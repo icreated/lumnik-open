@@ -43,6 +43,25 @@ func TestVitalApplySendsTheFile(t *testing.T) {
 	assert.Equal(t, []string{"kind: Vital\n|application/yaml"}, bodies)
 }
 
+// #2476: the unit its thresholds are written in, against the measure's, is said on stderr; the apply is done.
+func TestVitalApply_saysTheHubsWarnings(t *testing.T) {
+	var reqs, bodies []string
+	warning := `spec.unit: the vital reads °F, and the measure holds °C. The thresholds are compared with the measure's number.`
+	srv := vitalHub(t, 200, `{"name":"cold","revision":1,"warnings":["`+warning+`"]}`, &reqs, &bodies)
+	f := filepath.Join(t.TempDir(), "v.yaml")
+	require.NoError(t, os.WriteFile(f, []byte("kind: Vital\n"), 0o600))
+
+	out, errOut, err := runLm(t, srv, "vital", "apply", "-f", f)
+	require.NoError(t, err)
+	assert.Equal(t, "Applied vital \"cold\" (revision 1)\n", out)
+	assert.Equal(t, "warning: "+warning+"\n", errOut)
+
+	out, errOut, err = runLm(t, srv, "vital", "apply", "-f", f, "-o", "json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"warnings"`)
+	assert.Empty(t, errOut)
+}
+
 func TestVitalListPrintsTheTable(t *testing.T) {
 	var reqs []string
 	srv := vitalHub(t, 200, `[

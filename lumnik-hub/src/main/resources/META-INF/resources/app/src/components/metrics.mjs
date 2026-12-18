@@ -52,7 +52,9 @@ export function Metrics({ api, scope }) {
     try {
       const data = await api.json('/api/metrics/' + encodeURIComponent(metric.name) + '?'
         + classQuery({ entry, label, selector }), { method: 'GET' });
-      if (mine === classTicket.current) setOpen({ label, count, status: 'ready', rows: data.rows || [], columns: data.columns || [] });
+      if (mine === classTicket.current) {
+        setOpen({ label, count, status: 'ready', rows: data.rows || [], columns: data.columns || [], display: data.display });
+      }
     } catch (e) {
       if (mine === classTicket.current && !lostAuth(e)) setOpen({ label, count, ...failed(e) });
     }
@@ -104,10 +106,12 @@ export function Metrics({ api, scope }) {
       <div class="metric-groups" onClick=${(e) => e.stopPropagation()}>
         ${open.status === 'loading' ? html`<div class="center">…</div>` : null}
         ${open.status === 'error' ? html`<${Refusal} kind=${open.kind} message=${open.message} />` : null}
-        ${groups ? groups.map((row) => {
-          const g = groupLine(row, open.columns, data.definition, Object.keys(p.within || {}), c.measure);
+        ${groups ? groups.map((row, i) => {
+          // #2524: the hub's display of the class, row by row as the rows (#2523)
+          const shown = open.display ? { values: open.display.rows[i], units: open.display.units } : null;
+          const g = groupLine(row, open.columns, data.definition, Object.keys(p.within || {}), c.measure, shown);
           return html`<div class="metric-group"><span class="metric-keys">${g.keys}</span>
-            <span class="metric-values">${g.values.map((v) => html`<span>${v}</span>`)}</span></div>`;
+            <span class="metric-values">${g.values.map((v, j) => html`<span title=${g.titles ? g.titles[j] : null}>${v}</span>`)}</span></div>`;
         }) : null}
         ${groups && groups.length === 0 ? html`<div class="center">Aucun groupe dans cette classe.</div>` : null}
         ${cap ? html`<div class="data-asof">${cap}</div>` : null}

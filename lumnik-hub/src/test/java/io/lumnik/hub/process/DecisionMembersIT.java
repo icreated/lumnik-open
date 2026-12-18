@@ -9,6 +9,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -137,7 +138,7 @@ class DecisionMembersIT {
         exec("DELETE FROM connector.entity_manifest WHERE name IN ('mbzone', 'mbdetector')");   // shared
         for (String v : List.of("mbzone", "mbdetector")) exec("DROP VIEW IF EXISTS connector.v_" + v);
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_mb_zones', 't_mb_detectors')");
-        for (String t : List.of("t_mb_zones", "t_mb_detectors")) exec("DROP TABLE IF EXISTS connector." + t);
+        TestTables.dropHeld(adminDs, "connector", "t_mb_zones", "t_mb_detectors");
     }
 
     private static List<SchemaCard.Column> columns(String... names) {

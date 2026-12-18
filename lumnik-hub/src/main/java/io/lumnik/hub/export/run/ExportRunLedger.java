@@ -87,7 +87,7 @@ public class ExportRunLedger {
     }
 
     /** The outcome of {@link #claim}: only {@link Claimed} means this caller now owns a run. */
-    public sealed interface Claim permits Claimed, AlreadyRunning, OccurrenceTaken, Gone, Changed {}
+    public sealed interface Claim permits Claimed, AlreadyRunning, OccurrenceTaken, Gone, Changed, Suspended {}
 
     public record Claimed(UUID runId) implements Claim {}
 
@@ -102,6 +102,9 @@ public class ExportRunLedger {
 
     /** The export was removed and applied again since the caller read it (#2394): another id holds its name. */
     public record Changed() implements Claim {}
+
+    /** #2485: a unit moved under the Export, {@code cause} says which; nothing runs it until it is applied again. */
+    public record Suspended(String cause) implements Claim {}
 
     @Inject EntityManager em;
 
@@ -132,6 +135,8 @@ public class ExportRunLedger {
         return switch (ExportManifestStore.standing(conn, run.tenantId(), run.exportName(), run.exportId())) {
             case GONE -> new Gone();
             case CHANGED -> new Changed();
+            case SUSPENDED -> new Suspended(
+                ExportManifestStore.unitSuspended(conn, run.tenantId(), run.exportName()).orElseThrow());
             case STORED -> insert(conn, run, queued);
         };
     }

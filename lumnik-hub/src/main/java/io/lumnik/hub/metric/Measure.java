@@ -8,6 +8,11 @@ import java.util.Set;
 /** One declared measure; its name is the key in {@link MetricManifest#measures()}. */
 public sealed interface Measure {
 
+    /** The unit the measure declares (#2483); null for a count, or a min/max of a date column. */
+    default String unit() {
+        return null;
+    }
+
     /** A count or an aggregate over the group's rows: what a {@code where} of its own can narrow (#2299). */
     sealed interface Plain extends Measure {}
 
@@ -48,6 +53,13 @@ public sealed interface Measure {
      * filtered twice.
      */
     record Filtered(Plain measure, List<ViewFilter> where) implements Measure {
+
+        /** The unit of the measure it narrows. */
+        @Override
+        public String unit() {
+            return measure.unit();
+        }
+
         public Filtered {
             if (measure == null) throw new IllegalArgumentException("a filtered measure's measure is required");
             if (where == null || where.isEmpty())

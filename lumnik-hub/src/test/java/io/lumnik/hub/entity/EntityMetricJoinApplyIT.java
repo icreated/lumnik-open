@@ -18,6 +18,7 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -145,7 +146,7 @@ class EntityMetricJoinApplyIT {
         }
         execSql(adminDs, "DROP VIEW IF EXISTS connector.v_emjapartage");
         execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name IN ('emjacommande', 'emjafacture', 'emjapartage')");
-        execSql(adminDs, "DROP TABLE IF EXISTS connector.t_emja_factures, connector.t_emja_commandes");
+        TestTables.dropHeld(adminDs, "connector", "t_emja_factures", "t_emja_commandes");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name IN ('t_emja_factures', 't_emja_commandes')");
     }
 
@@ -171,6 +172,25 @@ class EntityMetricJoinApplyIT {
     @Test
     void aJoinThatHoldsIsApplied() {
         apply(orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }"))).statusCode(200);
+    }
+
+    /**
+     * #2489: applied first in a unit its column does not hold yet, a metric an Entity joins waits invalid as any other —
+     * its Entity applied first would invalidate it just the same, so a refusal protected nothing (#2483 review).
+     */
+    @Test
+    void aJoinedMetricInAUnitItsColumnDoesNotHoldWaitsInvalidAsAnyOther() {
+        applyHere(invoices("") + "columns:\n  solde: { unit: EUR }\n");
+        apply(orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }"))).statusCode(200);
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T)).contentType("application/yaml")
+            .body(metric("emja_echu", "EmjaFacture", "credit", "[client]", true).replace("unit: EUR", "unit: USD"))
+            .post("/api/metrics/apply").then().statusCode(200).body("status", Matchers.equalTo("invalid"))
+            .body("invalidReason", Matchers.equalTo("spec.measures.echu.unit: the measure declares USD, and its column "
+                + "solde holds EUR — EUR and USD are two currencies: converting needs a dated rate, which the hub does "
+                + "not hold; the metric waits, invalid, until they agree"));
+        // #2489 review: its joiner, applied again meanwhile, is refused with why — not « apply it again first »
+        refused(orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }")),
+            "joins: metric 'emja_echu' is invalid: spec.measures.echu.unit: the measure declares USD");
     }
 
     @Test

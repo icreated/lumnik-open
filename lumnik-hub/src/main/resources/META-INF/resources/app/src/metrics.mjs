@@ -2,37 +2,35 @@
 // partition, and every word and bar of a distribution. Pure, so the decisions are tested here and the
 // component only lays them out. The hub serves every figure: nothing here sums or rebuilds a distribution.
 
-import { cell } from './format.mjs';
+import { cell, figure, moved, storedTitle } from './format.mjs';
+import { dateFormat, numberFormat } from './locale.mjs';
 
 /** Past this many partitions, a select replaces the chips. */
 export const MAX_CHIPS = 12;
 
-const PERCENT = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
-const COUNT = new Intl.NumberFormat('fr-FR');
-// a series statistic with no unit (a cv) to the 4 decimals the hub classes it at (#2249)
-const RATIO = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
+// In the tenant's locale (#2524): a share with its percent sign as the locale writes it, a count, and a series
+// statistic with no unit (a cv) to the 4 decimals the hub classes it at (#2249)
+const PERCENT = () => numberFormat({ style: 'unit', unit: 'percent', maximumFractionDigits: 1 });
+const COUNT = () => numberFormat();
+const RATIO = () => numberFormat({ maximumFractionDigits: 4 });
 // The ISO 4217 codes the runtime knows (none where Intl.supportedValuesOf is missing: amounts print as before)
 const CURRENCIES = new Set(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : []);
-const AMOUNTS = new Map();   // one formatter per currency met
 
 /**
  * A measure's number. In a currency, at least that currency's decimals (#2199: "315 383,70 EUR", "1 200 JPY"), and
  * never fewer digits than any other number: an average price of 1,859 EUR stays 1,859.
  */
 export function amount(n, unit) {
-  if (!CURRENCIES.has(unit)) return COUNT.format(n);
-  if (!AMOUNTS.has(unit)) {
-    const digits = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits;
-    const most = COUNT.resolvedOptions().maximumFractionDigits;
-    AMOUNTS.set(unit, new Intl.NumberFormat('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, most) }));
-  }
-  return AMOUNTS.get(unit).format(n);
+  if (!CURRENCIES.has(unit)) return COUNT().format(n);
+  const digits = numberFormat({ style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits;
+  const most = COUNT().resolvedOptions().maximumFractionDigits;
+  return numberFormat({ minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, most) }).format(n);
 }
 
 /** A measure as the app writes it: its number and its unit, "—" when it has none (the Métriques card, a decision's detail). */
 export function measure(n, unit) {
   if (!Number.isFinite(n)) return '—';
-  return unit ? `${amount(n, unit)} ${unit}` : COUNT.format(n);
+  return unit ? `${amount(n, unit)} ${unit}` : COUNT().format(n);
 }
 
 /** The app scope's metrics that have a cut, in the hub's order; an invalid one is kept, the screen greys it. */
@@ -75,17 +73,17 @@ export function bar(share) {
 /** A share in percentage points, one decimal, a French comma; a dash when there is none. */
 export function shareText(share) {
   const n = number(share);
-  return Number.isFinite(n) ? `${PERCENT.format(n)} %` : '—';
+  return Number.isFinite(n) ? PERCENT().format(n) : '—';
 }
 
 /** One class as a sentence with no noun: its size, its share of the groups, its share of the value. */
 export function classSentence(c) {
-  return `${COUNT.format(c.count)} · ${shareText(c.countShare)} du nombre → ${shareText(c.share)} de la valeur`;
+  return `${COUNT().format(c.count)} · ${shareText(c.countShare)} du nombre → ${shareText(c.share)} de la valeur`;
 }
 
 /** How many of an open class are shown, when the hub cut its rows; null otherwise. */
 export function capSentence(shown, count) {
-  return shown < count ? `${COUNT.format(shown)} premiers sur ${COUNT.format(count)}` : null;
+  return shown < count ? `${COUNT().format(shown)} premiers sur ${COUNT().format(count)}` : null;
 }
 
 /** A partition's name on its chip: its keys' values joined, null as a dash, the empty string named. */
@@ -100,9 +98,10 @@ export function partitionLabel(within) {
  * not `_disputed`, nor one of the partition keys `omit` its chip already says), then each measure with its
  * unit, then each over_time class (#2249) and statistic (#2248). With more than one value each says its column's name
  * (#2195: "48 lots · 2 400 lots" read as nothing), the measure the cut reads (`first`) leading. `columns`
- * are the hub's, in view order.
+ * are the hub's, in view order. #2524: `display`, the `{values, units}` the hub converted of this row: a value it moves
+ * reads converted, and `titles` holds, beside each value, the value as stored (null for one it does not move).
  */
-export function groupLine(row, columns, definition, omit = [], first = null) {
+export function groupLine(row, columns, definition, omit = [], first = null, display = null) {
   const measures = [...((definition && definition.measures) || [])]
     .sort((a, b) => (b.column === first) - (a.column === first));
   const across = new Set(((definition && definition.across) || []).flatMap((a) => (a.columns || []).map((c) => c.column)));
@@ -130,15 +129,19 @@ export function groupLine(row, columns, definition, omit = [], first = null) {
   // mark on any column already shown never shows it twice
   const once = shown.filter((m, i) => shown.findIndex((o) => o.column === m.column) === i);
   const named = once.length > 1;
+  const titles = [];
   const values = once.map((m) => {
     const n = number(row[m.column]);
-    const text = m.role === 'class'
+    const shownAs = m.role === 'class' ? null : moved(display, m.column);
+    const stored = m.role === 'class'
       ? (row[m.column] == null ? 'non classé' : cell(row[m.column]))
-      : m.role === 'statistic' && !m.unit && Number.isFinite(n) ? RATIO.format(n) : measure(n, m.unit);
+      : m.role === 'statistic' && !m.unit && Number.isFinite(n) ? RATIO().format(n) : measure(n, m.unit);
+    const text = shownAs ? `${figure(shownAs.value)} ${shownAs.unit}` : stored;
+    titles.push(shownAs ? storedTitle(stored) : null);
     // one piece: name, number and unit held together by no-break spaces, so a value never wraps inside
     return (named ? `${m.column} ${text}` : text).replace(/ /g, '\u00a0');
   });
-  return { keys: keys.join(' · '), values };
+  return display ? { keys: keys.join(' · '), values, titles } : { keys: keys.join(' · '), values };
 }
 
 // An over_time period's unit in French: the singular, and the plural with its agreement (#2248)
@@ -170,8 +173,7 @@ export function windowSentence(definition, coverageAsOf, firstRow) {
     const [one, many] = PERIODS[period.unit] || [period.unit, period.unit];
     const window = (e.horizon === 1 ? one : `${e.horizon} ${many}`) + seasonWords(e.season);
     if (!coverageAsOf) return `${e.entry} : ${window} avant la couverture, aucune encore`;
-    const day = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeZone: period.zone || 'UTC' })
-      .format(new Date(coverageAsOf));
+    const day = dateFormat({ dateStyle: 'short', timeZone: period.zone || 'UTC' }).format(new Date(coverageAsOf));
     return `${e.entry} : ${window} avant la couverture du ${day}`;
   });
   return [...series, ...periodsSentences(definition, coverageAsOf, firstRow)];
@@ -191,5 +193,5 @@ function periodsSentences(definition, coverageAsOf, row) {
 
 /** The groups a cut leaves out of its population, counted. */
 export function unclassifiedText(n) {
-  return `${COUNT.format(n)} non classé${n > 1 ? 's' : ''}`;
+  return `${COUNT().format(n)} non classé${n > 1 ? 's' : ''}`;
 }

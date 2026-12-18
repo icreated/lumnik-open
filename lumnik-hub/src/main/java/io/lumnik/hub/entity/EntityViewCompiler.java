@@ -4,12 +4,15 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
+import io.lumnik.hub.export.ExportUnitFit;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricRefreshStore;
@@ -20,10 +23,12 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MetricJoinWatch;
 import io.lumnik.hub.process.RowColumnFit;
 import io.lumnik.hub.process.RowRollFit;
+import io.lumnik.hub.process.RowUnitFit;
 import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
 import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.workflow.WorkflowColumnFit;
 import io.quarkus.agroal.DataSource;
@@ -52,7 +57,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -134,7 +138,8 @@ public class EntityViewCompiler {
    */
   public record ApplyReport(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics,
                             List<WorkflowColumnFit.Elsewhere> workflowsDisabled,
-                            List<RowRollFit.Elsewhere> processesDisabled) {
+                            List<RowRollFit.Elsewhere> processesDisabled,
+                            List<ExportUnitFit.Suspended> exportsSuspended) {
 
     /** The metrics it turned invalid: valid before it, invalid after; one already invalid that stays so is not here. */
     public List<MetricOutcome.Invalidated> metricsInvalidated() {
@@ -152,16 +157,19 @@ public class EntityViewCompiler {
     Long owner = ManifestOwner.of(tenant);
     // what the transaction did, and to the metrics over the entity: returned with its commit, never collected aside
     record Done(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics, List<WorkflowColumnFit.Elsewhere> disabled,
-                List<RowRollFit.Elsewhere> processesDisabled) {}
+                List<RowRollFit.Elsewhere> processesDisabled, List<ExportUnitFit.Suspended> exportsSuspended) {}
     Done done;
     try {
       done = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
+        // #2545 review: first, the owner's units turn — an in-flight kind: Units apply commits before this compiles
+        UnitsStore.readTurn(c, owner);
         // #669: a SearchIndex write validated against this definition holds the shared side until its
         // commit; rewriting the definition waits for it, so the re-check after this apply sees it.
         // #2288: an apply that draws an edge of the metric-join graph walks it under the graph's lock, taken first
         if (!m.metricJoins().isEmpty() || readsAnEntityView(m)) MetricJoiners.lockGraph(c);
         lockDefinitions(c, m);
-        Changes changes = changes(c, m);
+        String stored = storedYaml(c, List.of(m.name())).values().stream().findFirst().orElse(null);
+        EntityManifest before = readable(stored);   // the definition this apply rewrites, read once before it does
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
         // table name, `excluded` being the row we proposed.
         int upserted = Jdbc.update(c, "EntityViewCompiler.apply upsert",
@@ -186,7 +194,7 @@ public class EntityViewCompiler {
                 ps.setString(1, m.name().toLowerCase(Locale.ROOT));
                 ManifestOwner.bind(ps, 2, owner);
               }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of(), List.of(),
-              List.of());
+              List.of(), List.of());
         }
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
@@ -197,7 +205,11 @@ public class EntityViewCompiler {
         // Entity, so none is joined by it (a cycle, refused above) nor its source (an Entity reads no metric's view);
         // the rest writes rows only. The preflight refused a joined metric without a compute view: nothing to keep.
         Sources sources = compileSources(c, m, Map.of(), Map.of());
+        SourceUnits.requireConvertible(m, sources.vocabulary());   // #2540: in its owner's units, before any judgment
+        // the sources' units compared in the owner's, as the compile reads them: the upsert above moved no owner
+        Changes changes = changes(m, stored != null, before, sources.vocabulary());
         requireLatestByOrders(m, sources);   // #2410: before any judgment or reset — a refusal changes nothing
+        requireConvertedAreNumbers(m, sources);   // #2480: the same
         EntityPreviousSql.preflight(m, sources);   // #2436: the same
         EntitySpanSql.preflight(m, sources);   // #2439: the same
         if (!m.formulas().isEmpty() || !m.durations().isEmpty()) EntityFormulaSql.preflight(c, tenant, m, sources);
@@ -206,13 +218,19 @@ public class EntityViewCompiler {
         // may change — the metric joins, the formulas, the durations (#2399; a metric's re-apply never changes a joined
         // column's nature) — or no Entity is stored: a Process outlives the Entity's delete
         boolean columnsMayMove = !changes.stored() || changes.metricJoins() || changes.formulas() || changes.durations()
-            || changes.spans();
+            || changes.spans() || changes.sourceUnits();
         // #2412: the same rule for a column a row Process reads that the view would not return, judged first (its roll is
         // judged on what it reads), at every apply: one left blind before is refused too, and judging costs the watchers
         // of one view, no row
         RowRollFit.Judged reads = RowColumnFit.judge(c, m, tenant, callerScopes);
         reads.refusal().ifPresent(why -> {
           throw new ProcessColumnGoneException(why);
+        });
+        // #2484: and for a column a row Process compares whose unit this definition changes — its thresholds were written
+        // in the old one, the unit the stored definition declares
+        RowRollFit.Judged units = RowUnitFit.judge(c, m, before, tenant, callerScopes);
+        units.refusal().ifPresent(why -> {
+          throw new ProcessUnitChangedException(why);
         });
         RowRollFit.Judged rolls = columnsMayMove ? RowRollFit.judge(c, metricStore, m, tenant, callerScopes)
             : RowRollFit.Judged.NONE;
@@ -231,26 +249,16 @@ public class EntityViewCompiler {
         // resets below leave a disabled Process's watch, and its reason. One both judgments left unfit is disabled by the
         // first, with its reason: the second finds it no longer at the revision it judged, and skips it
         List<RowRollFit.Elsewhere> processesDisabled = new ArrayList<>(RowColumnFit.disable(c, reads.elsewhere()));
+        processesDisabled.addAll(RowUnitFit.disable(c, units.elsewhere()));
         processesDisabled.addAll(RowRollFit.disable(c, rolls.elsewhere()));
+        // #2485: and every Export reading a column whose unit it moved is suspended, until applied again
+        List<ExportUnitFit.Suspended> exportsSuspended = ExportUnitFit.suspend(c, m, before, tenant);
         List<WorkflowColumnFit.Elsewhere> disabled = WorkflowColumnFit.disable(c, watches.elsewhere());
         requestJoinableResults(c, m, tenant);
         if (changes.metricJoins()) metricJoinsChanged(c, m, sources,
             changes.stored() ? "the Entity's metric join changed" : "the Entity was applied again");
-        // #2292: another match key changes what every subject of the view is, a baseline's read position included
-        else if (changes.match()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
-            changes.stored() ? "the Entity's match key changed" : "the Entity was applied again");
-        // #2300: another formula changes what a row reads, as another metric join does (a new Entity is reset above)
-        else if (changes.formulas()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
-            "the Entity's formula changed");
-        // #2399: so does another duration
-        else if (changes.durations()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
-            "the Entity's duration changed");
-        // #2439: so does another span
-        else if (changes.spans()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
-            "the Entity's span changed");
-        // #2410: and so does another latest_by: another row of a source is the subject's; #2436: or another previous
-        else if (changes.latestBy()) RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT),
-            "the Entity's latest_by or previous changed");
+        else changes.restart().ifPresent(cause ->
+            RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT), cause));
         List<StoredMetric> over = metrics.dropOver(c, m.name());
         for (String sql : buildStatements(m, sources)) {
           try (Statement st = c.createStatement()) {
@@ -259,7 +267,7 @@ public class EntityViewCompiler {
         }
         requirePointsAreNumbers(c, m);
         return new Done(new ScopeGuardedUpsert.Applied(), metrics.recompileOver(c, m, over,
-            MetricViewCompiler.Recompilation.SEMANTIC), disabled, processesDisabled);
+            MetricViewCompiler.Recompilation.SEMANTIC), disabled, processesDisabled, exportsSuspended);
       });
     } catch (RuntimeException e) {
       // 42P01 (undefined_table) naming one of the manifest's OWN source tables is the
@@ -280,7 +288,8 @@ public class EntityViewCompiler {
       planCaches.afterEntityApplied(m.name());
       logMetrics(done.metrics(), "entity " + m.name() + " applied");
     }
-    return new ApplyReport(done.outcome(), done.metrics(), done.disabled(), done.processesDisabled());
+    return new ApplyReport(done.outcome(), done.metrics(), done.disabled(), done.processesDisabled(),
+        done.exportsSuspended());
   }
 
   /**
@@ -301,26 +310,65 @@ public class EntityViewCompiler {
    * stored, and which row of a source takes part (#2410: {@code latest_by}).
    */
   private record Changes(boolean metricJoins, boolean formulas, boolean durations, boolean match, boolean stored,
-                         boolean latestBy, boolean spans) {}
+                         boolean latestBy, boolean spans, boolean sourceUnits) {
+
+    /** Why each row Process on the view starts again, silently: the first change that moves what a row reads; or none. */
+    Optional<String> restart() {
+      // #2292: another match key changes what every subject of the view is, a baseline's read position included
+      if (match) return Optional.of(stored ? "the Entity's match key changed" : "the Entity was applied again");
+      // #2300: another formula changes what a row reads, as another metric join does (a new Entity is reset above)
+      if (formulas) return Optional.of("the Entity's formula changed");
+      if (durations) return Optional.of("the Entity's duration changed");   // #2399
+      if (spans) return Optional.of("the Entity's span changed");   // #2439
+      // #2410: another latest_by: another row of a source is the subject's; #2436: or another previous
+      if (latestBy) return Optional.of("the Entity's latest_by or previous changed");
+      // #2488: a source's other unit rescales every value of a column it converts
+      if (sourceUnits) return Optional.of("the Entity's source units changed");
+      return Optional.empty();
+    }
+  }
 
   /**
-   * What {@code m} changes of the stored Entity, before this apply rewrites it. An Entity not stored (new, or deleted
-   * and applied again) changes its match key: a row Process left on its view watches subjects of another one.
+   * What {@code m} changes of the stored Entity ({@code before}, read before this apply rewrites it; null when it cannot
+   * be read). An Entity not {@code stored} (new, or deleted and applied again) changes its match key: a row Process left
+   * on its view watches subjects of another one.
    */
-  private Changes changes(Connection c, EntityManifest m) {
-    String name = m.name().toLowerCase(Locale.ROOT);
-    String yaml = storedYaml(c, List.of(name)).get(name);
-    if (yaml == null)
+  private Changes changes(EntityManifest m, boolean stored, EntityManifest before, Vocabulary units) {
+    if (!stored)
       return new Changes(!m.metricJoins().isEmpty(), !m.formulas().isEmpty(), !m.durations().isEmpty(), true, false,
-          !latestBys(m).isEmpty(), !m.spans().isEmpty());
+          !latestBys(m).isEmpty(), !m.spans().isEmpty(), m.sources().stream().anyMatch(s -> !s.units().isEmpty()));
+    if (before == null)
+      return new Changes(true, true, true, true, true, true, true, true);   // a definition this hub cannot read: whatever it held, the apply changes it
+    // a resolution: entity has no match (null): two of them change no match key
+    return new Changes(!m.metricJoins().equals(before.metricJoins()), !writtenFormulas(m).equals(writtenFormulas(before)),
+        !m.durations().equals(before.durations()), !Objects.equals(m.match(), before.match()), true,
+        !latestBys(m).equals(latestBys(before)), !m.spans().equals(before.spans()),
+        !sameSourceUnits(m, before, units));
+  }
+
+  /**
+   * #2488: whether each source of {@code m} declares the units {@code before}'s did, source by source and by meaning
+   * ({@code lb} and {@code lbs} are one, and an owner's {@code tonneau} and {@code tonneaux}, #2540) — another one
+   * rescales every value of a column it converts.
+   */
+  private static boolean sameSourceUnits(EntityManifest m, EntityManifest before, Vocabulary units) {
+    if (m.sources().size() != before.sources().size()) return false;
+    for (int i = 0; i < m.sources().size(); i++) {
+      Map<String, String> now = m.sources().get(i).units(), was = before.sources().get(i).units();
+      if (!now.keySet().equals(was.keySet())) return false;
+      for (Map.Entry<String, String> e : now.entrySet())
+        if (!UnitRef.same(e.getValue(), was.get(e.getKey()), units)) return false;
+    }
+    return true;
+  }
+
+  /** {@code yaml}, a stored definition, as this hub reads it; null when none is stored, or it cannot be read. */
+  private EntityManifest readable(String yaml) {
+    if (yaml == null) return null;
     try {
-      EntityManifest before = parser.parse(yaml);
-      // a resolution: entity has no match (null): two of them change no match key
-      return new Changes(!m.metricJoins().equals(before.metricJoins()), !writtenFormulas(m).equals(writtenFormulas(before)),
-          !m.durations().equals(before.durations()), !Objects.equals(m.match(), before.match()), true,
-          !latestBys(m).equals(latestBys(before)), !m.spans().equals(before.spans()));
+      return parser.parse(yaml);
     } catch (IllegalArgumentException unreadable) {
-      return new Changes(true, true, true, true, true, true, true);   // a definition this hub cannot read: whatever it held, the apply changes it
+      return null;
     }
   }
 
@@ -365,15 +413,24 @@ public class EntityViewCompiler {
    * name order — the order {@link #reshape} takes them in, so the two never wait on each other in a cycle.
    */
   private static void lockDefinitions(Connection c, EntityManifest m) {
-    String self = m.name().toLowerCase(Locale.ROOT);
-    TreeSet<String> names = new TreeSet<>(List.of(self));
+    takeDefinitions(c, definitionLocks(m));
+  }
+
+  /** {@link #lockDefinitions}'s locks, by name — true for exclusive — in name order. */
+  private static TreeMap<String, Boolean> definitionLocks(EntityManifest m) {
+    TreeMap<String, Boolean> locks = new TreeMap<>();
     Stream.concat(m.sources().stream().map(EntityManifest.Source::table), m.joins().stream().map(EntityManifest.Join::table))
         .map(t -> entityNameFromView(SCHEMA + "." + t)).filter(Objects::nonNull)
-        .forEach(n -> names.add(n.toLowerCase(Locale.ROOT)));
-    for (String name : names) {
-      if (name.equals(self)) EntityDefinitionLock.exclusive(c, name);
+        .forEach(n -> locks.put(n.toLowerCase(Locale.ROOT), false));
+    locks.put(m.name().toLowerCase(Locale.ROOT), true);
+    return locks;
+  }
+
+  private static void takeDefinitions(Connection c, Map<String, Boolean> locks) {
+    locks.forEach((name, exclusive) -> {
+      if (exclusive) EntityDefinitionLock.exclusive(c, name);
       else EntityDefinitionLock.shared(c, name);
-    }
+    });
   }
 
   /** The first line of the first {@code 42P01} (undefined_table) in the cause chain, or null. */
@@ -862,16 +919,24 @@ public class EntityViewCompiler {
    * table → column → type name.
    */
   public record Sources(Set<String> history, Map<String, Map<String, String>> types,
-      Map<String, MetricJoinSql.JoinedMetric> metrics) {
+      Map<String, MetricJoinSql.JoinedMetric> metrics, Vocabulary vocabulary) {
 
-    /** No metric joined (#2288). */
+    /**
+     * No metric joined (#2288), the catalogue's units only: a reader that is no compile (#2540: the owner's come to the
+     * readers with steps 3–4 of #2526).
+     */
     public Sources(Set<String> history, Map<String, Map<String, String>> types) {
-      this(history, types, Map.of());
+      this(history, types, Map.of(), Vocabulary.CATALOGUE);
     }
 
     /** No column typed: every canonical column fused as text, the shape before #1325. */
     public static Sources of(Set<String> history) {
       return new Sources(history, Map.of());
+    }
+
+    /** These, read in {@code vocabulary}: a reader's, once it holds its Entity's owner's units (#2540). */
+    public Sources withVocabulary(Vocabulary vocabulary) {
+      return new Sources(history, types, metrics, vocabulary);
     }
 
     public String typeOf(String table, String column) {
@@ -892,14 +957,45 @@ public class EntityViewCompiler {
   }
 
   /**
-   * {@link #sources}, and what a compile needs of its joined metrics (#2288): asked by the two compiles only, on the admin
-   * pool — a reader on another role (Ask's probe on {@code ask}) does not read the metrics' definitions.
+   * {@link #sources}, what a compile needs of its joined metrics (#2288), and the units of the Entity's owner (#2540):
+   * asked by the two compiles only, on the admin pool — a reader on another role (Ask's probe on {@code ask}) reads
+   * neither the metrics' definitions nor a tenant's units.
    */
   static Sources compileSources(Connection c, EntityManifest m, Map<String, String> previousView,
       Map<String, Map<String, String>> metricTypes) {
     Sources s = sources(c, m);
-    return m.metricJoins().isEmpty() ? s
-        : new Sources(s.history(), s.types(), MetricJoinSql.read(c, m, previousView, metricTypes));
+    return new Sources(s.history(), s.types(),
+        m.metricJoins().isEmpty() ? Map.of() : MetricJoinSql.read(c, m, previousView, metricTypes),
+        ownerUnits(c, m.name()));
+  }
+
+  /**
+   * #2540: {@link #sources} on {@code c}, a reader's connection, in the units of the Entity's owner — read on the admin
+   * pool, as the ask role reads no tenant's units. What Ask's disputed-rows probe compiles from: in the catalogue's alone
+   * a source writing an owner's unit would fuse as none, and the next source's value pass as the one retained.
+   */
+  public Sources probeSources(Connection c, EntityManifest m) {
+    return sources(c, m).withVocabulary(Jdbc.transaction(adminDs, "EntityViewCompiler.probeSources", admin -> {
+      return ownerUnits(admin, m.name());
+    }));
+  }
+
+  /** The units the Entity {@code name} reads: its owner's ({@link UnitsStore#vocabulary(Connection, Long)}), on {@code c}. */
+  private static Vocabulary ownerUnits(Connection c, String name) {
+    return UnitsStore.vocabulary(c, owner(c, name));
+  }
+
+  /**
+   * The owner of the stored Entity {@code entity}, none when it is shared; read on {@code c}, under the caller's lock or
+   * transaction. Its callers read a stored Entity — a metric judged over it, its compile, a probe of it: none stored is
+   * a broken caller, never a shared Entity.
+   */
+  public static Long owner(Connection c, String entity) {
+    return Jdbc.queryOne(c, "EntityViewCompiler.owner", "SELECT owner_tenant_id FROM connector.entity_manifest "
+        + "WHERE name = ?", ps -> ps.setString(1, entity.toLowerCase(Locale.ROOT)),
+        rs -> Optional.ofNullable(rs.getObject(1, Long.class)))
+        .orElseThrow(() -> new IllegalStateException("entity " + entity + " has no stored manifest"))
+        .orElse(null);
   }
 
   private static Map<String, Map<String, String>> typedColumns(Connection c, EntityManifest m) {
@@ -954,6 +1050,8 @@ public class EntityViewCompiler {
       if (type == null) return null;
       fused.add(type);
     }
+    // #2480: a converted number is a decimal, whatever its source wrote (the apply refused any other)
+    if (SourceUnits.converts(m, canon) && fused.stream().allMatch(EntityViewCompiler::decimal)) return "numeric";
     if (fused.size() <= 1) return fused.stream().findFirst().orElse(null);
     if (fused.equals(Set.of("date", "timestamptz"))) return "timestamptz";
     if (fused.equals(Set.of("bigint", "numeric"))) return "numeric";
@@ -1142,6 +1240,30 @@ public class EntityViewCompiler {
         throw new LatestByUnorderedException(s.table(), s.latestBy());
   }
 
+  /**
+   * #2480: a source declaring a column's unit writes it as a number; #2488: so does every other source feeding that
+   * column — the view holds a converted column as a decimal. A text, a date or a boolean refuses the apply.
+   */
+  private static void requireConvertedAreNumbers(EntityManifest m, Sources sources) {
+    Map<String, EntityManifest.Source> converters = new HashMap<>();   // column → the first source converting it
+    for (EntityManifest.Source s : m.sources()) for (String column : s.units().keySet()) converters.putIfAbsent(column, s);
+    if (converters.isEmpty()) return;
+    for (EntityManifest.Source s : m.sources())
+      for (Map.Entry<String, String> mapped : validatedCanonToSrc(m, s).entrySet()) {
+        String column = mapped.getKey(), phys = mapped.getValue();
+        EntityManifest.Source converter = converters.get(column);
+        if (converter == null || decimal(fusedTypeOf(sources.typeOf(s.table(), phys)))) continue;
+        // its own declaration first: the source to repair is the one that says it converts
+        throw s.units().containsKey(column) ? UnitNotANumberException.declared(s.table(), phys, column)
+            : UnitNotANumberException.fed(s.table(), phys, column, converter.table());
+      }
+  }
+
+  /** A fused type a converted column takes as it is: a whole number or a decimal ({@link #fusedType}, #2480). */
+  private static boolean decimal(String fused) {
+    return "bigint".equals(fused) || "numeric".equals(fused);
+  }
+
   /** #1974: each point's columns, as the view just compiled types them; a text one refuses the apply. */
   private static void requirePointsAreNumbers(Connection c, EntityManifest m) {
     if (m.points().isEmpty()) return;
@@ -1228,8 +1350,16 @@ public class EntityViewCompiler {
   }
 
   List<String> buildStatements(EntityManifest m, Sources sources) {
-    requireCompilable(m);
+    requireCompilable(m);   // first: what a malformed manifest fails on, before its name makes a view's
     String view = viewName(m.name());
+    String create = "CREATE VIEW " + view + " WITH (security_invoker = true) AS " + viewBody(m, sources);
+    List<String> statements = new ArrayList<>(List.of("DROP VIEW IF EXISTS " + view, create));
+    statements.addAll(grantStatements(view, GRANT_TAG));
+    return List.copyOf(statements);
+  }
+
+  /** What the view of {@code m}, checked compilable, selects, read in {@code sources}. */
+  private String viewBody(EntityManifest m, Sources sources) {
     List<String> canon = m.fusedColumns();
     boolean resolved = m.resolution() != null;
 
@@ -1239,8 +1369,8 @@ public class EntityViewCompiler {
     for (String c : canon) fusions.put(c, fusion(m, sources, c));
     String cte = resolved ? unifiedCteResolved(m, canon, sources) : unifiedCte(m, canon, sources);
     String outer = resolved
-        ? outerSelectResolved(canon, fusions)
-        : outerSelect(canon, new LinkedHashSet<>(m.match()), m.match(), fusions);
+        ? outerSelectResolved(m, canon, fusions)
+        : outerSelect(m, canon, new LinkedHashSet<>(m.match()), m.match(), fusions);
 
     String fused = "WITH unified AS (\n" + cte + "\n) " + outer;
     String body = m.joins().isEmpty() ? fused : joinedBody(m, fused, sources);
@@ -1248,11 +1378,41 @@ public class EntityViewCompiler {
     if (EntityPreviousSql.any(m)) body = EntityPreviousSql.wrap(m, body, sources);
     if (!m.formulas().isEmpty() || !m.durations().isEmpty()) body = EntityFormulaSql.wrap(m, body, sources);
     if (!m.spans().isEmpty()) body = EntitySpanSql.wrap(m, body, sources);
-    String create = "CREATE VIEW " + view + " WITH (security_invoker = true) AS " + body;
+    return body;
+  }
 
-    List<String> statements = new ArrayList<>(List.of("DROP VIEW IF EXISTS " + view, create));
-    statements.addAll(grantStatements(view, GRANT_TAG));
-    return List.copyOf(statements);
+  /**
+   * #2545 review: the views of {@code owner}'s Entities that read a unit per row, compiled again on {@code c} in the
+   * owner's units as {@code c} reads them — a kind: Units naming a new unit, in its apply's transaction. Only their
+   * per-row CASE moves, which lists the owner's names: the same columns of the same types, so each view is replaced in
+   * place, and every view and metric built on it, and its grants, stay. Taken in the hub's one lock order (#2545
+   * review): the metric-join graph — a metric's apply holds it with its view's DDL lock, then waits for the Entity it
+   * is over — then every definition the views read, in name order, as an apply and {@link #reshape} take them. The
+   * manifests are read again once locked, and the locked ones compiled: one deleted meanwhile is gone, never rebuilt.
+   * None became per-row meanwhile: an Entity's apply waits for the Units apply's turn ({@link UnitsStore#readTurn}).
+   * Returns the Entities replaced, in name order.
+   */
+  public List<String> recompilePerRowUnits(Connection c, Long owner) {
+    List<EntityManifest> perRow = Jdbc.query(c, "EntityViewCompiler.ownedEntities", "SELECT yaml_text FROM "
+        + "connector.entity_manifest WHERE " + ManifestOwner.OWNED_BY + " ORDER BY name",
+        ps -> ManifestOwner.bind(ps, 1, owner), rs -> readable(rs.getString(1))).stream()
+        .filter(m -> m != null && !SourceUnits.perRow(m).isEmpty()).toList();
+    if (perRow.isEmpty()) return List.of();
+    perRow.forEach(EntityViewCompiler::requireCompilable);
+    MetricJoiners.lockGraph(c);
+    TreeMap<String, Boolean> locks = new TreeMap<>();
+    for (EntityManifest m : perRow) definitionLocks(m).forEach((name, exclusive) -> locks.merge(name, exclusive, Boolean::logicalOr));
+    takeDefinitions(c, locks);
+    List<String> replaced = new ArrayList<>();
+    Map<String, String> locked = storedYaml(c, perRow.stream().map(EntityManifest::name).toList());
+    for (EntityManifest selected : perRow) {
+      EntityManifest m = readable(locked.get(selected.name().toLowerCase(Locale.ROOT)));
+      if (m == null || SourceUnits.perRow(m).isEmpty()) continue;   // deleted, or no longer per-row, meanwhile
+      Jdbc.update(c, "EntityViewCompiler.replace per-row view", "CREATE OR REPLACE VIEW " + viewName(m.name())
+          + " WITH (security_invoker = true) AS " + viewBody(m, compileSources(c, m, Map.of(), Map.of())), ps -> {});
+      replaced.add(m.name());
+    }
+    return replaced;
   }
 
   /**
@@ -1288,7 +1448,9 @@ public class EntityViewCompiler {
       sb.append(" || (CASE WHEN lk").append(k).append('.').append(n).append(" > 1 THEN lk").append(k)
         .append('.').append(quoteIdent(LOOKUP_AMBIGUITY)).append(" ELSE '{}'::jsonb END)");
     }
-    sb.append(" AS ").append(quoteIdent("_conflicts")).append("\nFROM fused f");
+    sb.append(" AS ").append(quoteIdent("_conflicts"));
+    if (!SourceUnits.perRow(m).isEmpty()) sb.append(", f.").append(quoteIdent(SourceUnits.UNITS));
+    sb.append("\nFROM fused f");
     for (int k = 0; k < joins.size(); k++) {
       sb.append("\nLEFT JOIN lk").append(k).append(" ON ")
         .append(JoinKeys.compared("f." + quoteIdent(joins.get(k).from()), fusedType(m, sources, joins.get(k).from()),
@@ -1435,12 +1597,18 @@ public class EntityViewCompiler {
       if (physProbed == null) continue;   // this source holds no value for the column: nothing for h or k
       String table = SCHEMA + "." + quoteIdent(s.table());
       // The probed value as the view fuses it (#1325): a date read as its timestamp when the column mixes them.
-      String probedText = probedFused == null ? quoteIdent(physProbed) + "::text"
-          : "(" + typed(quoteIdent(physProbed), sources.typeOf(s.table(), physProbed), probedFused, m.sqlZone()) + ")::text";
+      String probedValue = probedFused == null ? null
+          : typed(quoteIdent(physProbed), sources.typeOf(s.table(), physProbed), probedFused, m.sqlZone());
+      // #2480: in the column's unit, as the view fuses it: a value a source writes in lb is compared in kg
+      String probedConverted = probedValue == null ? null
+          : SourceUnits.converted(sources.vocabulary(), m, s, probed, probedValue, "");
+      String probedText = probedFused == null ? quoteIdent(physProbed) + "::text" : "(" + probedConverted + ")::text";
       String keySelect = IntStream.range(0, keyCols.size())
           .mapToObj(j -> keyCols.get(j) + " AS " + quoteIdent("_k" + j)).collect(Collectors.joining(", "));
       StringBuilder holder = new StringBuilder("SELECT ").append(keySelect).append(" FROM ").append(table)
-          .append(" WHERE ").append(anyOf(quoteIdent(physProbed), sources.typeOf(s.table(), physProbed), probedFused, m.sqlZone()));
+          .append(" WHERE ").append(probedConverted != null && !probedConverted.equals(probedValue)
+              ? "(" + probedConverted + ")::numeric = ANY(?::numeric[])"
+              : anyOf(quoteIdent(physProbed), sources.typeOf(s.table(), physProbed), probedFused, m.sqlZone()));
       params.add(probed);
       for (String kf : keyFilters) {
         String physKey = canonToSrc.get(kf);
@@ -1606,7 +1774,9 @@ public class EntityViewCompiler {
     String phys = validatedCanonToSrc(m, s).get(canonical);
     if (phys == null) return null;
     String fused = fusedType(m, sources, canonical);
-    return new Aligned(aligned(quoteIdent(phys), sources.typeOf(s.table(), phys), fused, m.sqlZone()), fused);
+    // unqualified, as a reading before reads the source's own row (#2436); in the column's unit (#2480)
+    return new Aligned(SourceUnits.converted(sources.vocabulary(), m, s, canonical,
+        aligned(quoteIdent(phys), sources.typeOf(s.table(), phys), fused, m.sqlZone()), ""), fused);
   }
 
   /** Shared null/blank guards, same defensive posture for both the match and the resolved branch. */
@@ -1635,10 +1805,50 @@ public class EntityViewCompiler {
       cte.append(", ");
       String fused = fusedType(m, sources, c);
       String srcCol = canonToSrc.get(c);
-      if (srcCol != null) cte.append(typed(qualifier + quoteIdent(srcCol), sources.typeOf(s.table(), srcCol), fused, m.sqlZone()));
+      if (srcCol != null) cte.append(SourceUnits.converted(sources.vocabulary(), m, s, c,
+          typed(qualifier + quoteIdent(srcCol), sources.typeOf(s.table(), srcCol), fused, m.sqlZone()), qualifier));
       else cte.append("NULL::").append(fused == null ? "text" : fused);
       cte.append(" AS ").append(quoteIdent(c));
     }
+    // #2480: per column whose unit some source reads per row, this row's unit when it converts into none
+    List<String> perRow = SourceUnits.perRow(m);
+    List<String> slots = unitsSlots(m, perRow.size());
+    for (int i = 0; i < perRow.size(); i++)
+      cte.append(", ").append(SourceUnits.unconvertible(sources.vocabulary(), m, s, perRow.get(i), qualifier)).append(" AS ")
+          .append(quoteIdent(slots.get(i)));
+  }
+
+  /**
+   * The {@code unified} columns holding each per-row column's unconverted unit: positional, never a name — and none a
+   * canonical column of {@code m} takes (#2488: a source may map {@code _u0}, so the prefix takes one more {@code _}).
+   */
+  private static List<String> unitsSlots(EntityManifest m, int count) {
+    Set<String> canonical = new HashSet<>(m.fusedColumns());
+    String prefix = "_u";
+    while (true) {
+      String p = prefix;
+      List<String> slots = IntStream.range(0, count).mapToObj(i -> p + i).toList();
+      if (slots.stream().noneMatch(canonical::contains)) return slots;
+      prefix = "_" + prefix;
+    }
+  }
+
+  /**
+   * #2480: {@code _units}, per column whose unit a source reads per row, the units as written that converted into none,
+   * {@code {}} when every one did. Appended only to the view of an Entity that reads a unit per row.
+   */
+  private static void appendUnitsLedger(StringBuilder sel, EntityManifest m) {
+    List<String> perRow = SourceUnits.perRow(m);
+    if (perRow.isEmpty()) return;
+    List<String> slots = unitsSlots(m, perRow.size());
+    sel.append(", jsonb_strip_nulls(jsonb_build_object(");
+    for (int i = 0; i < perRow.size(); i++) {
+      String slot = quoteIdent(slots.get(i));
+      if (i > 0) sel.append(", ");
+      sel.append(quoteLiteral(perRow.get(i))).append(", to_jsonb(array_agg(DISTINCT ").append(slot)
+          .append(") FILTER (WHERE ").append(slot).append(" IS NOT NULL))");
+    }
+    sel.append(")) AS ").append(quoteIdent(SourceUnits.UNITS));
   }
 
   /**
@@ -1716,7 +1926,7 @@ public class EntityViewCompiler {
    * unresolved row (a bare {@code GROUP BY _entity_id} would fold every NULL together — the same
    * defect {@link #matchKey} already guards against for a NULL match key).
    */
-  private String outerSelectResolved(List<String> canon, Map<String, Fusion> fusions) {
+  private String outerSelectResolved(EntityManifest m, List<String> canon, Map<String, Fusion> fusions) {
     StringBuilder sel = new StringBuilder("SELECT ");
     // Postgres has no built-in MAX/MIN aggregate for uuid, and this reuses the exact same
     // representative pattern as every canonical column below rather than a second mechanism —
@@ -1733,13 +1943,15 @@ public class EntityViewCompiler {
       sel.append(", ").append(fusions.get(c).representative(c)).append(" AS ").append(quoteIdent(c));
     }
     appendConflictsLedger(sel, canon, Set.of(), fusions);
+    appendUnitsLedger(sel, m);
     sel.append(" FROM unified GROUP BY coalesce(").append(quoteIdent("_entity_id")).append("::text, ")
        .append(SOURCE_HANDLE).append(")");
     return sel.toString();
   }
 
   /** Match keys as-is, one representative per other column, the conflicts ledger, then the GROUP BY. */
-  private String outerSelect(List<String> canon, Set<String> matchSet, List<String> match, Map<String, Fusion> fusions) {
+  private String outerSelect(EntityManifest m, List<String> canon, Set<String> matchSet, List<String> match,
+                             Map<String, Fusion> fusions) {
     StringBuilder sel = new StringBuilder("SELECT ");
     boolean first = true;
     for (String c : canon) {
@@ -1753,6 +1965,7 @@ public class EntityViewCompiler {
     }
     sel.append(", ").append(canonicalKeyExpression(match));
     appendConflictsLedger(sel, canon, matchSet, fusions);
+    appendUnitsLedger(sel, m);
     sel.append(" FROM unified GROUP BY ");
     for (int i = 0; i < match.size(); i++) {
       if (i > 0) sel.append(", ");

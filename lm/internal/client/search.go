@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,8 @@ type SearchHit struct {
 	Fields        map[string]string   `json:"fields" yaml:"fields"`
 	Highlights    map[string][]string `json:"highlights" yaml:"highlights"`
 	CanonicalLink string              `json:"canonicalLink" yaml:"canonicalLink"`
+	// Display is what the tenant's display converts of Fields (#2523); absent when it moves nothing.
+	Display *Shown `json:"display,omitempty" yaml:"display,omitempty"`
 }
 
 // SearchFacetCount is one value of a declared facet field and how many matches carry it.
@@ -163,8 +166,15 @@ func (c *Client) SearchQuery(p SearchQueryParams) (*SearchResult, error) {
 	for _, f := range p.Facets {
 		v.Add("facet."+f[0], f[1])
 	}
+	data, err := c.doRaw("GET", "/api/search?"+v.Encode(), "", "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	// a displayed figure is printed as the hub rounded it: json.Number, never a float64 (#2535 review)
 	var out SearchResult
-	if err := c.GET("/api/search?"+v.Encode(), &out); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}
 	if out.Hits == nil {

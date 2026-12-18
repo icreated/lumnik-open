@@ -346,6 +346,8 @@ func reasonWords(r client.LuxReason) string {
 		return c + ": rows in the dead letters, not replayed or discarded"
 	case "content.encoding-unproven":
 		return c + ": encoding guessed, not read again under a declared one"
+	case "content.cells-lost":
+		return c + ": cells not delivered as declared, not read again whole or accepted lost"
 	case "metric.computation-failed":
 		// raised whether or not an older result is served: the first computation may have failed too
 		return c + ": last computation failed"

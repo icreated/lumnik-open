@@ -9,6 +9,7 @@ import static org.awaitility.Awaitility.await;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.sql.IndexBuilds;
 import io.lumnik.hub.sql.ManagedIndex;
@@ -103,9 +104,7 @@ class LookupFanOutIT {
         exec("DELETE FROM core.event_outbox WHERE source = 'it-lf' OR event_type = '" + TYPE + "'");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id IN ('lf-results', 'lf-results2', 'lf-instruments')");
         exec("DROP VIEW IF EXISTS connector.\"v_lfresult\"");
-        exec("DROP TABLE IF EXISTS connector.t_lf_results2");
-        exec("DROP TABLE IF EXISTS connector.t_lf_results");
-        exec("DROP TABLE IF EXISTS connector.t_lf_instruments");
+        TestTables.dropHeld(adminDs, "connector", "t_lf_results2", "t_lf_results", "t_lf_instruments");
         exec("CREATE TABLE connector.t_lf_results (tenant_id bigint NOT NULL, _row_hash text, result_id text, instrument_id text, measured_at timestamptz)");
         exec("CREATE TABLE connector.t_lf_instruments (tenant_id bigint NOT NULL, _row_hash text, instrument text, calib_valid_until timestamptz)");
         // tenant 1: five results on INST-1, two on INST-2, one with no instrument; tenant 2 holds a result of its own on INST-1
@@ -366,7 +365,7 @@ class LookupFanOutIT {
     @Test
     void aLookupReadFromTwoSourcesIsTwoTargets() {
         exec("DELETE FROM core.process_manifest WHERE name = 'lf-expired'");
-        exec("DROP TABLE IF EXISTS connector.t_lf_results2");
+        TestTables.dropHeld(adminDs, "connector", "t_lf_results2");
         exec("CREATE TABLE connector.t_lf_results2 (tenant_id bigint NOT NULL, _row_hash text, result_id text, instrument_id text, measured_at timestamptz)");
         exec("INSERT INTO connector.t_lf_results2 VALUES (1, 'q1', 'R-1', 'INST-1', '2026-06-01Z'), (1, 'q9', 'R-9', 'INST-1', '2026-06-01Z')");
         exec("ALTER TABLE connector.t_lf_results2 ENABLE ROW LEVEL SECURITY");

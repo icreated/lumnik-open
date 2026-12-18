@@ -34,6 +34,8 @@ public final class TrustRules {
         if (f.rowsLost()) out.add(plain(f, ReasonCodes.CONTENT_ROWS_LOST, TrustState.UNKNOWN));
         // #2442: rows read under a guessed encoding may hold wrong letters until the source is read again whole
         if (f.encodingGuessed()) out.add(plain(f, ReasonCodes.CONTENT_ENCODING_UNPROVEN, TrustState.UNKNOWN));
+        // #2470: a value the source carried is missing until the source is read again whole or a person accepts it
+        if (f.cellsLost()) out.add(plain(f, ReasonCodes.CONTENT_CELLS_LOST, TrustState.UNKNOWN));
         out.add(switch (f.delivery()) {
             case MISSED -> judged(f, ReasonCodes.DELIVERY_MISSED, TrustState.LATE);
             case UNCHECKED -> judged(f, ReasonCodes.DELIVERY_UNCHECKED, TrustState.UNKNOWN);

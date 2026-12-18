@@ -30,7 +30,7 @@ func detailBody(d client.ViewDetailResult) string {
 	}
 	for _, f := range d.Fields {
 		pad := strings.Repeat(" ", width-utf8.RuneCountInString(f.Label))
-		fmt.Fprintf(&b, "%s%s  %s\n", esc(f.Label), pad, esc(f.Value))
+		fmt.Fprintf(&b, "%s%s  %s\n", esc(f.Label), pad, esc(f.Shown()))
 	}
 	b.WriteString("\n[yellow]conflicts[white]\n")
 	if len(d.Conflicts) == 0 {
@@ -302,8 +302,8 @@ func (v *ViewPage) fill(res *client.ViewResult) {
 			SetSelectable(false).SetTextColor(tcell.ColorYellow))
 	}
 	for r, row := range res.Rows {
-		for c, cell := range row {
-			v.list.SetCell(r+1, c, dataCell(cell))
+		for c := range row {
+			v.list.SetCell(r+1, c, dataCell(res.Cell(r, c))) // #2525: in the tenant's display, else with its unit
 		}
 	}
 }

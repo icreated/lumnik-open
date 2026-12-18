@@ -23,4 +23,7 @@ public sealed interface StartResult {
      * Nothing was claimed; the gesture is to start it again.
      */
     record Changed() implements StartResult {}
+
+    /** #2485: a unit moved under the export, {@code cause} says which; it runs again once applied again. */
+    record Suspended(String cause) implements StartResult {}
 }

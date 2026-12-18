@@ -1,7 +1,10 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
   from '../../main/resources/META-INF/resources/app/src/inbox.mjs';
+import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
+
+afterEach(() => setLocale(null));
 
 const NNBSP = '\u202f'; // fr-FR's thousands separator, as metrics.test.mjs declares it
 
@@ -333,6 +336,17 @@ test('a missed delivery reads in four sections, in the expectation zone', () => 
     'Dernier fichier': ['2 déc. à 06:58'],
     'Constaté par': ['le passage du 3 déc. à 07:10 · fichiers inchangés : 1'],
   });
+});
+
+// #2524: in the tenant's locale, the figures and the days; the words stay the app's, and a decision is never converted
+test('en-US: a decision\'s figures and days as the tenant reads them', () => {
+  setLocale('en-US');
+  const s = sections(productOver4500);
+  assert.deepEqual(s['Pourquoi'], ['order_value > 4,500 : 5,090.00 EUR, 590.00 au-dessus du seuil', 'sum(amount), by code']);
+  assert.deepEqual(s['Prendrait fin'], ['si order_value ≤ 4,500']);
+  const d = sections(missedDelivery);
+  assert.deepEqual(d['Échéance'], ['Dec 3 à 07:00 AM']);
+  assert.deepEqual(d['Dernier fichier'], ['Dec 2 à 06:58 AM']);
 });
 
 test('a missed delivery with no file read yet says so, and every day reads as such', () => {

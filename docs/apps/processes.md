@@ -592,7 +592,9 @@ unit, when the probe measured it, and the operator's minimum.
 ```
 
 The Entity says which unit and which instant go with the reading
-([`unit`, `observed_at`](../entities.md#a-value-its-unit-and-when-it-was-measured-unit-observed_at)):
+([`unit`, `observed_at`](../entities.md#a-value-its-unit-and-when-it-was-measured-unit-observed_at)).
+The probe writes its unit in each row: the source says so, and each reading is held in mg/L, the
+operator's minimum's unit ([Two sources, two units](../entities.md#two-sources-two-units-units)):
 
 ```yaml
 --8<-- "docs/apps/demo/entities/99-basin.yaml"
@@ -606,48 +608,47 @@ The first file (its times are UTC):
 
 ```text
 basin,free_chlorine,free_chlorine_unit,measured_at,chlorine_min
-B-1,1.2,mg/L,2026-12-11 22:15:51,1.0
-B-2,0.9,mg/L,2026-12-11 22:16:51,0.5
+B-1,1.2,mg/L,2026-12-16 21:49:29,1.0
+B-2,0.9,mg/L,2026-12-16 21:50:29,0.5
 ```
 
 A quarter of an hour later, B-2 reads 0.3 mg/L:
 
 ```text
 basin,free_chlorine,free_chlorine_unit,measured_at,chlorine_min
-B-1,1.1,mg/L,2026-12-11 22:30:56,1.0
-B-2,0.3,mg/L,2026-12-11 22:31:56,0.5
+B-1,1.1,mg/L,2026-12-16 22:04:31,1.0
+B-2,0.3,mg/L,2026-12-16 22:05:31,0.5
 ```
 
 ```
 $ lm connector run acme-desk-basins
-run scheduled: 2d0dd280-7b0a-490c-8f71-2fea535e7b40
+run scheduled: 31a310e0-0883-4f3b-895d-16a13046bc6f
 $ lm inbox --process basin-low-chlorine
-ID  WHEN      PROCESS             MESSAGE                                                  ENTITY_KEY
-7   just now  basin-low-chlorine  Bassin B-2 : chlore libre 0.3 mg/L, sous le minimum 0.5  B-2
-$ lm inbox get 7
-DECISION   7 · basin-low-chlorine · 2026-12-11 23:35 · open
+ID     WHEN      PROCESS             MESSAGE                                                  ENTITY_KEY
+49326  just now  basin-low-chlorine  Bassin B-2 : chlore libre 0.3 mg/L, sous le minimum 0.5  B-2
+$ lm inbox get 49326
+DECISION   49326 · basin-low-chlorine · 2026-12-16 23:09 · open
 MESSAGE    Bassin B-2 : chlore libre 0.3 mg/L, sous le minimum 0.5
 KEY        B-2
-READ       free_chlorine: 0.3 mg/L · observed 2026-12-11 23:31
+READ       free_chlorine: 0.3 mg/L · observed 2026-12-16 23:05
            chlorine_min: 0.5 mg/L
            basin: B-2
-           free_chlorine_unit: mg/L
-DATA AS OF 2026-12-11 23:35 (held by acme-desk-basins/default)
+DATA AS OF 2026-12-16 23:09 (held by acme-desk-basins/default)
 ```
 
 `-o json` holds the same as data, under `evidence.row`:
 
 ```
-$ lm inbox get 7 -o json | jq .evidence
+$ lm inbox get 49326 -o json | jq .evidence
 {
   "row": {
-    "as_of": "2026-12-11T22:35:56.787109Z",
+    "as_of": "2026-12-16T22:09:31Z",
     "values": [
       {
         "unit": "mg/L",
         "value": 0.3,
         "column": "free_chlorine",
-        "observed_at": "2026-12-11T22:31:56Z"
+        "observed_at": "2026-12-16T22:05:31Z"
       },
       {
         "unit": "mg/L",
@@ -660,17 +661,11 @@ $ lm inbox get 7 -o json | jq .evidence
         "value": "B-2",
         "column": "basin",
         "observed_at": null
-      },
-      {
-        "unit": null,
-        "value": "mg/L",
-        "column": "free_chlorine_unit",
-        "observed_at": null
       }
     ],
     "as_of_held_by": {
-      "endpoint": "12647a25-73eb-4166-b495-d187d765443d",
-      "connector": "fbb47c6b-03d6-4d76-848a-b32edb7f303c"
+      "endpoint": "1a611096-23d6-4b6e-a1f4-5d30008b136e",
+      "connector": "a0021438-d6f4-42cf-8464-5563663b3098"
     }
   }
 }
@@ -888,7 +883,7 @@ valid, counted from when it was measured — `valid_for` in
 [the basin's Entity](#what-a-decision-on-a-row-cites):
 
 ```yaml
-free_chlorine: { label: "Chlore libre", unit: "{free_chlorine_unit}", observed_at: measured_at, valid_for: 12h }
+free_chlorine: { label: "Chlore libre", unit: mg/L, observed_at: measured_at, valid_for: 12h }
 ```
 
 Past 12 hours, no process line reads B-1's free chlorine: the line says nothing, and the basin
@@ -2196,7 +2191,7 @@ process litige-ouvert enabled=false
 $ lm process list
 NAME             ON                     EMIT                      ENABLED  STATE
 grosse-commande  connector.v_deskorder  decision.grosse-commande  true     observing
-litige-ouvert    connector.v_deskorder  decision.litige-ouvert    false    observing
+litige-ouvert    connector.v_deskorder  decision.litige-ouvert    false    disabled
 $ lm process enable litige-ouvert
 process litige-ouvert enabled=true
 $ lm process list

@@ -248,7 +248,8 @@ class WorkflowSourceHealthIT {
         DeliveryJudgment real = ClientProxy.unwrap(realJudgment);   // the bean itself: the proxy would call the mock
         QuarkusMock.installMockForType(new DeliveryJudgment() {
             @Override public Judged bringUpToDate(long tenant, UUID connector, Instant now) {
-                judged.incrementAndGet();
+                // this test's writer only: a run another test ended is judged too, after its commit (DeliveryRunHook)
+                if (connector.equals(ledgerId)) judged.incrementAndGet();
                 return real.bringUpToDate(tenant, connector, now);
             }
         }, DeliveryJudgment.class);

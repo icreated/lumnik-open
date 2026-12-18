@@ -20,6 +20,8 @@ import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.metric.PeriodColumns.Role;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.unit.UnitSql;
+import io.lumnik.hub.unit.UnitWarnings.Converted;
 import io.lumnik.hub.view.ColumnKind;
 import io.lumnik.hub.view.FilterSql;
 import io.lumnik.hub.view.ViewFilter;
@@ -237,7 +239,7 @@ public final class MetricCompiler {
             Map<String, Object> cited = new LinkedHashMap<>();
             cited.put("column", name);
             cited.put("unit", v.unitByMeasure().get(name));
-            cited.put("expression", definition(measure));
+            cited.put("expression", definition(measure) + converted(v, name));
             cited.put("definition", measureDefinition(v, name));
             if (measure instanceof Measure.Formula f) cited.put("reads", reads(f));
             List<String> durations = durationsRead(v, List.of(name));
@@ -575,7 +577,7 @@ public final class MetricCompiler {
      * drift apart.
      */
     static String measureDefinition(Validated v, String name) {
-        return definition(v.m().measures().get(name)) + over(v.m(), v.e())
+        return definition(v.m().measures().get(name)) + converted(v, name) + over(v.m(), v.e())
             + durationClauses(v, durationsOf(v, List.of(name)));
     }
 
@@ -658,7 +660,7 @@ public final class MetricCompiler {
             grainSql = expression + " AS " + quoteIdent(m.grain().unit());
             groupBy.add(expression);
         }
-        return new MetricSelect(dimensions, grainSql, measureSql(m, e), disputedSql(m, e), fromView(m, e),
+        return new MetricSelect(dimensions, grainSql, measureSql(v), disputedSql(m, e), fromView(m, e),
             inlined(m.where(), e), groupBy);
     }
 
@@ -802,7 +804,7 @@ public final class MetricCompiler {
         List<String> joins = new ArrayList<>();
         int i = 0;
         for (Periods.Entry e : v.m().periods().entries().values()) {
-            for (String cte : PeriodsSql.ctes(select, e, i, v.m(), v.e())) with.append(", ").append(cte);
+            for (String cte : PeriodsSql.ctes(select, e, i, v)) with.append(", ").append(cte);
             columns.addAll(PeriodsSql.columns(e, i, v));
             formulas.addAll(PeriodsSql.formulas(e, v));
             joins.add(PeriodsSql.join(i, keys));
@@ -969,28 +971,49 @@ public final class MetricCompiler {
     }
 
     /** Each measure's SQL; a formula is expanded inline from the SQL of the measures it names, never by alias. */
-    private static LinkedHashMap<String, String> measureSql(MetricManifest m, EntityColumns e) {
+    private static LinkedHashMap<String, String> measureSql(Validated v) {
         Map<String, String> done = new HashMap<>();
         LinkedHashMap<String, String> out = new LinkedHashMap<>();
-        for (String name : m.measures().keySet()) out.put(name, measureSql(m, e, name, done));
+        for (String name : v.m().measures().keySet()) out.put(name, measureSql(v, name, done));
         return out;
     }
 
-    private static String measureSql(MetricManifest m, EntityColumns e, String name, Map<String, String> done) {
+    private static String measureSql(Validated v, String name, Map<String, String> done) {
         String known = done.get(name);
         if (known != null) return known;
-        String sql = switch (m.measures().get(name)) {
+        MetricManifest m = v.m();
+        String sql = inDeclaredUnit(v, name, switch (m.measures().get(name)) {
             case Measure.Formula f -> sql(f.expr(), ref ->
                 m.measures().get(ref) instanceof Measure.Formula
-                    ? "(" + measureSql(m, e, ref, done) + ")" : measureSql(m, e, ref, done));
-            case Measure.Filtered f -> filteredSql(f, e);
+                    ? "(" + measureSql(v, ref, done) + ")" : measureSql(v, ref, done));
+            case Measure.Filtered f -> filteredSql(f, v.e());
             case Measure.Plain p -> aggregateSql(p);
-        };
+        });
         if (sql.length() > MAX_SQL)
             throw new IllegalArgumentException("spec.measures." + name
                 + ": the formula expands past 64 KiB of SQL; reference fewer measures");
         done.put(name, sql);
         return sql;
+    }
+
+    /**
+     * #2507: {@code sql}, measure {@code name}'s figure over the column's unit, in the unit the measure declares — the
+     * result converted, so its expression's numbers stay in the column's unit; as it is when there is nothing to convert
+     * (a formula's measures are converted already).
+     */
+    private static String inDeclaredUnit(Validated v, String name, String sql) {
+        Converted c = v.conversionByMeasure().get(name);
+        return c == null ? sql : UnitSql.fixed(sql, c.conversion());
+    }
+
+    /**
+     * #2507: how measure {@code name}'s figure is converted, as its definition says it — {@code " converted from kg to
+     * t"}, empty when it is not: what the Ask cites and a watch compares changes with the conversion, so a figure moved
+     * by a unit is never compared with one before it (#2211).
+     */
+    private static String converted(Validated v, String name) {
+        Converted c = v.conversionByMeasure().get(name);
+        return c == null ? "" : " converted from " + c.from() + " to " + c.to();
     }
 
     /**
@@ -1017,18 +1040,18 @@ public final class MetricCompiler {
     /**
      * A periods entry's measure (#2304), a count or a sum, filtered or not, over the group's rows inside a window: the
      * {@code window} condition, then the measure's own filters, as {@link #filteredSql} writes a filtered measure — 0
-     * over no such row, a sum of empty values null.
+     * over no such row, a sum of empty values null — in the unit the measure declares (#2507).
      */
-    static String windowSql(Measure measure, String window, EntityColumns e) {
-        return switch (measure) {
+    static String windowSql(Validated v, String name, String window) {
+        return inDeclaredUnit(v, name, switch (v.m().measures().get(name)) {
             case Measure.Filtered f -> {
                 List<String> conditions = new ArrayList<>(List.of(window));
-                conditions.addAll(inlined(f.where(), e));
+                conditions.addAll(inlined(f.where(), v.e()));
                 yield filteredSql(f.measure(), conditions);
             }
             case Measure.Plain p -> filteredSql(p, List.of(window));
             case Measure.Formula f -> throw new IllegalStateException("a formula is never read over a window");
-        };
+        });
     }
 
     /** A count or an aggregate over the group's rows. */

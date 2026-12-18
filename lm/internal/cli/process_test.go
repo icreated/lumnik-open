@@ -140,7 +140,8 @@ func TestProcessList_showsWhatEachProcessWatchesAndItsState(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`[{"name":"late","table":"connector.t_cmd","emit":"decision.late","enabled":true},` +
 			`{"name":"low","metric":"watch2212","emit":"decision.low","enabled":true,"state":"suspended",` +
-			`"reason":"spec.when: stock is not a column of watch2212"}]`))
+			`"reason":"spec.when: stock is not a column of watch2212"},` +
+			`{"name":"off","table":"connector.t_cmd","emit":"decision.off","enabled":false,"state":"baselining"}]`))
 	}))
 	defer srv.Close()
 
@@ -154,6 +155,7 @@ func TestProcessList_showsWhatEachProcessWatchesAndItsState(t *testing.T) {
 		"NAME ON EMIT ENABLED STATE",
 		"late connector.t_cmd decision.late true",
 		"low metric watch2212 decision.low true suspended: spec.when: stock is not a column of watch2212",
+		"off connector.t_cmd decision.off false disabled",
 	}, lines)
 }
 

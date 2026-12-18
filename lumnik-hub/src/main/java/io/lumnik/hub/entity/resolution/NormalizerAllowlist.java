@@ -71,7 +71,9 @@ public final class NormalizerAllowlist {
       // Carries a value from one row to the next (#1452): what it writes depends on the rows before, not on the value.
       "fill-down",
       // Reads two columns as one point (#1966): a normalizer takes one value, and a coordinate is no identity key.
-      "parse-coordinates");
+      "parse-coordinates",
+      // Writes two columns from one, a number and its unit (#2520): a normalizer returns one value.
+      "parse-quantity");
 
   public static boolean isAdmitted(String hookId) {
     return ADMITTED.containsKey(hookId);

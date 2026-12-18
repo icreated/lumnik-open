@@ -1,9 +1,12 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   scopeMetrics, probeMetrics, classQuery, bar, shareText, classSentence, capSentence, partitionLabel, MAX_CHIPS,
-  groupLine, unclassifiedText, windowSentence,
+  groupLine, unclassifiedText, windowSentence, amount, measure,
 } from '../../main/resources/META-INF/resources/app/src/metrics.mjs';
+import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
+
+afterEach(() => setLocale(null));
 
 const NNBSP = ' '; // fr-FR's thousands separator
 const NBSP = '\u00a0'; // what holds a group line's value in one piece
@@ -54,19 +57,19 @@ test('bar: a width only for a finite share in [0, 100], never a clamped lie', ()
 });
 
 test('shareText: one decimal with a French comma, a dash for none', () => {
-  assert.equal(shareText(86.55), '86,6 %');
-  assert.equal(shareText(36), '36 %');
-  assert.equal(shareText('0'), '0 %');
-  assert.equal(shareText(-12.5), '-12,5 %');
+  assert.equal(shareText(86.55), `86,6${NBSP}%`);
+  assert.equal(shareText(36), `36${NBSP}%`);
+  assert.equal(shareText('0'), `0${NBSP}%`);
+  assert.equal(shareText(-12.5), `-12,5${NBSP}%`);
   assert.equal(shareText(null), '—');
   assert.equal(shareText(undefined), '—');
 });
 
 test('classSentence: the class size, its share of the groups and of the value, with no noun', () => {
   assert.equal(classSentence({ count: 4, countShare: 36.36, share: 86.55 }),
-    '4 · 36,4 % du nombre → 86,6 % de la valeur');
+    `4 · 36,4${NBSP}% du nombre → 86,6${NBSP}% de la valeur`);
   assert.equal(classSentence({ count: 1480, countShare: 64.81, share: null }),
-    `1${NNBSP}480 · 64,8 % du nombre → — de la valeur`);
+    `1${NNBSP}480 · 64,8${NBSP}% du nombre → — de la valeur`);
 });
 
 test('capSentence: says how many of the class are shown, only when cut', () => {
@@ -169,6 +172,17 @@ test('groupLine: never keys an over_time column; its statistics follow the measu
     keys: 'A-1',
     values: [`quantite${NBSP}30${NBSP}u`, `demande_mean${NBSP}7,5${NBSP}u`, `demande_stddev${NBSP}4,33${NBSP}u`],
   });
+});
+
+// #2524: the tenant's locale writes each figure and each day; the words stay the app's
+test('en-US: a measure, an amount, a share and a day, as the tenant reads them', () => {
+  setLocale('en-US');
+  assert.equal(measure(1234.5, 'kg'), '1,234.5 kg');
+  assert.equal(amount(315383.7, 'EUR'), '315,383.70');
+  assert.equal(amount(1200, 'JPY'), '1,200');
+  assert.equal(shareText(86.55), '86.6%');
+  assert.deepEqual(windowSentence(SERIES, '2026-11-22T23:30:00Z'),
+    ['demande : 12 semaines complètes avant la couverture du 11/23/26']);
 });
 
 test('windowSentence: each entry\'s window, the coverage read in its zone', () => {

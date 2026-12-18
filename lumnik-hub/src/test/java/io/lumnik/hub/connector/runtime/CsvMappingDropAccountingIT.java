@@ -73,6 +73,126 @@ class CsvMappingDropAccountingIT {
         execSql("DELETE FROM connector.dynamic_table WHERE table_name = 't_drop_acct_validate'");
         execSql("DELETE FROM connector.dynamic_table WHERE table_name = 't_drop_acct_filter'");
         execSql("DELETE FROM connector.dynamic_table WHERE table_name = 't_drop_acct_split'");
+        execSql("DROP TABLE IF EXISTS connector.t_drop_acct_quantity");
+        execSql("DELETE FROM connector.dynamic_table WHERE table_name = 't_drop_acct_quantity'");
+    }
+
+    /**
+     * #2520: the goods receipt of the quantity-script-one-in-500 scenario, without its script. 500 lines typed "12,5 kg"
+     * or "3 pce"; line 317 says "env. 4 kg". parse-quantity reads 499 into a number and a unit, and with
+     * {@code on-error.default: dlq} line 317 goes to the dead letters as it was read, named by the hook with its reason.
+     */
+    @Test
+    void parseQuantity_dead_letters_the_one_line_in_no_shape_and_writes_the_499_others() throws Exception {
+        Path csv = Files.createTempFile("drop_acct_quantity_", ".csv");
+        csv.toFile().deleteOnExit();
+        StringBuilder lines = new StringBuilder("line_no,item,quantity\n");
+        for (int i = 1; i <= 500; i++)
+            lines.append(String.format("L%04d,ITEM-%03d,\"%s\"%n", i, i % 50,
+                i == 317 ? "env. 4 kg" : i % 2 == 0 ? (i % 20) + ",5 kg" : (i % 9 + 1) + " pce"));
+        Files.writeString(csv, lines.toString());
+
+        Map<String, Object> mapping = Map.of(
+            "on-error", Map.of("default", "dlq"),
+            "cell", List.of(Map.of("parse-quantity",
+                Map.of("column", "quantity", "value", "qty", "unit", "unit", "decimal-separator", ","))));
+
+        UUID connectorId = persistCsvConnector(
+            "drop-acct-quantity", csv.toAbsolutePath().toString(), mapping, "drop_acct_quantity");
+
+        RunStatus status = engine.runSync(connectorId, new RunTrigger.Manual(1L));
+        assertThat(status).as("run must reach a terminal status, not Failed")
+            .isNotInstanceOf(RunStatus.Failed.class);
+
+        ConnectorRun run = latestRun(connectorId);
+        assertThat(run.getRecordsIn()).isEqualTo(500L);
+        assertThat(run.getRecordsOut()).isEqualTo(499L);
+        assertThat(run.getRecordsSkipped()).isEqualTo(1L);
+        assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_quantity WHERE qty IS NOT NULL "
+            + "AND unit IN ('kg', 'pce')")).as("each written line holds a number and its unit").isEqualTo(499L);
+        assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_quantity WHERE line_no = 'L0002' AND qty = 2.5"))
+            .isEqualTo(1L);
+
+        List<ConnectorDeadLetter> dlq = TenantContext.callAsSystem(() -> dlqRepo.findByRun(run.getId(), 10));
+        assertThat(dlq).singleElement().satisfies(entry -> {
+            assertThat(entry.getSkipReason()).isEqualTo("MappingFailed");
+            assertThat(entry.getPayload().path("line_no").asText()).isEqualTo("L0317");
+            assertThat(entry.getPayload().path("quantity").asText()).as("as it was read").isEqualTo("env. 4 kg");
+            assertThat(entry.getErrorMessage())
+                .isEqualTo("quantity: parse-quantity could not read the value: not a number followed by its unit");
+        });
+    }
+
+    /**
+     * #2542: a unit of the connector's tenant reads as its own — "12,5 sacs" is 12.5 of its sac, the symbol written —
+     * and a word it does not define stays as typed; so does its sac for another tenant's connector.
+     */
+    @Test
+    void parseQuantity_reads_a_unit_of_the_connectors_tenant() throws Exception {
+        execSql("INSERT INTO core.units_manifest (name, yaml_text, owner_tenant_id) VALUES ('depot', 'apiVersion: "
+            + "apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n  units:\n"
+            + "    sac: { is: 25 kg, aliases: [sacs] }\n', 1)");
+        try {
+            Path csv = Files.createTempFile("drop_acct_sacks_", ".csv");
+            csv.toFile().deleteOnExit();
+            Files.writeString(csv, "line_no,quantity\nL0001,\"12,5 sacs\"\nL0002,4 colis\n");
+            Map<String, Object> mapping = Map.of("cell", List.of(Map.of("parse-quantity",
+                Map.of("column", "quantity", "value", "qty", "unit", "unit", "decimal-separator", ","))));
+            UUID connectorId = persistCsvConnector("drop-acct-sacks", csv.toAbsolutePath().toString(), mapping,
+                "drop_acct_quantity");
+
+            assertThat(engine.runSync(connectorId, new RunTrigger.Manual(1L))).isNotInstanceOf(RunStatus.Failed.class);
+            assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_quantity WHERE unit = 'sac' AND qty = 12.5"))
+                .isEqualTo(1L);
+            assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_quantity WHERE unit = 'colis' AND qty = 4"))
+                .isEqualTo(1L);
+
+            UUID elsewhere = persistCsvConnector(2L, "drop-acct-sacks-2", csv.toAbsolutePath().toString(), mapping,
+                "drop_acct_quantity");
+            assertThat(engine.runSync(elsewhere, new RunTrigger.Manual(1L))).isNotInstanceOf(RunStatus.Failed.class);
+            assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_quantity WHERE tenant_id = 2 "
+                + "AND unit = 'sacs' AND qty = 12.5")).as("another tenant's: the word as typed").isEqualTo(1L);
+        } finally {
+            execSql("DELETE FROM core.units_manifest WHERE owner_tenant_id = 1");
+        }
+    }
+
+    /**
+     * #2547 review: the units parse-quantity lists are judged in the connector's tenant's before each run, as at its
+     * apply — a tenant that came to define sac after its connector listed Sac: the list would match no cell, so the run
+     * is refused before its first row, naming it, whatever its cells hold (here none). Another tenant's connector
+     * listing Sac, a word, lands its rows.
+     */
+    @Test
+    void parseQuantity_judges_its_listed_units_in_the_connectors_tenants_before_a_run() throws Exception {
+        execSql("INSERT INTO core.units_manifest (name, yaml_text, owner_tenant_id) VALUES ('depot', 'apiVersion: "
+            + "apps.lumnik.io/v1\nkind: Units\nmetadata: { name: depot }\nspec:\n  units:\n"
+            + "    sac: { is: 25 kg, aliases: [sacs] }\n', 1)");
+        try {
+            Path empty = Files.createTempFile("drop_acct_listed_", ".csv");
+            empty.toFile().deleteOnExit();
+            Files.writeString(empty, "line_no,quantity\nL0001,\n");
+            Path csv = Files.createTempFile("drop_acct_listed_", ".csv");
+            csv.toFile().deleteOnExit();
+            Files.writeString(csv, "line_no,quantity\nL0001,3 Sac\n");
+            Map<String, Object> mapping = Map.of("cell", List.of(Map.of("parse-quantity",
+                Map.of("column", "quantity", "value", "qty", "unit", "unit", "units", List.of("Sac")))));
+            UUID connectorId = persistCsvConnector("drop-acct-listed", empty.toAbsolutePath().toString(), mapping,
+                "drop_acct_listed");
+
+            RunStatus status = engine.runSync(connectorId, new RunTrigger.Manual(1L));
+            assertThat(status).isInstanceOf(RunStatus.Failed.class);
+            assertThat(((RunStatus.Failed) status).message())
+                .contains("'units': Sac is not as the hub writes it — did you mean sac?");
+
+            UUID elsewhere = persistCsvConnector(2L, "drop-acct-listed-2", csv.toAbsolutePath().toString(), mapping,
+                "drop_acct_listed");
+            assertThat(engine.runSync(elsewhere, new RunTrigger.Manual(1L))).isNotInstanceOf(RunStatus.Failed.class);
+            assertThat(scalar("SELECT count(*) FROM connector.t_drop_acct_listed WHERE tenant_id = 2 "
+                + "AND unit = 'Sac' AND qty = 3")).as("another tenant's: the word as typed").isEqualTo(1L);
+        } finally {
+            execSql("DELETE FROM core.units_manifest WHERE owner_tenant_id = 1");
+        }
     }
 
     @Test
@@ -182,6 +302,12 @@ class CsvMappingDropAccountingIT {
     private UUID persistCsvConnector(
         String connectorName, String filePath, Map<String, Object> mapping, String table
     ) {
+        return persistCsvConnector(1L, connectorName, filePath, mapping, table);
+    }
+
+    private UUID persistCsvConnector(
+        long tenant, String connectorName, String filePath, Map<String, Object> mapping, String table
+    ) {
         return TenantContext.callAsSystem(() -> {
             try {
                 utx.begin();
@@ -193,7 +319,7 @@ class CsvMappingDropAccountingIT {
                 cfg.put("mapping", mapping);
 
                 Connector c = new Connector();
-                c.setTenantId(1L);
+                c.setTenantId(tenant);
                 c.setName(connectorName + "-" + System.nanoTime());
                 c.setTypeId("csv-file");
                 c.setConfig(cfg);
@@ -201,7 +327,7 @@ class CsvMappingDropAccountingIT {
                 connectors.flush();
 
                 ConnectorEndpoint ep = new ConnectorEndpoint();
-                ep.setTenantId(1L);
+                ep.setTenantId(tenant);
                 ep.setConnectorId(c.getId());
                 ep.setName("default");
                 ep.setMethod("GET");

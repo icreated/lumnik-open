@@ -43,7 +43,7 @@ public final class VitalManifestParser {
     private static final ManifestSurface SURFACE = ManifestSurface.builder()
         .group("", "root", Set.of("apiVersion", "kind", "metadata", SPEC))
         .group("metadata", "metadata", Set.of("name"))
-        .group(SPEC, SPEC, Set.of("metric", "measure", "owner", "above", "below"))
+        .group(SPEC, SPEC, Set.of("metric", "measure", "owner", "unit", "above", "below"))
         .group("spec.above", "spec.above", THRESHOLD_KEYS)
         .group("spec.below", "spec.below", THRESHOLD_KEYS)
         .build();
@@ -83,6 +83,9 @@ public final class VitalManifestParser {
         String metric = MetricManifestParser.metricName(text(spec, "metric", "spec.metric"), "spec.metric");
         String measure = MetricManifestParser.identifier(text(spec, "measure", "spec.measure"), "spec.measure");
         String owner = owner(spec);
+        // #2476: what the thresholds are written in; a unit's shape is a measure's, its meaning the apply door's to judge
+        String unit = ManifestKeys.strictText(spec, "unit", "spec.unit");
+        if (unit != null) MetricManifestParser.requireUnit(unit, SPEC);   // its meaning is VitalFit's (#2489)
 
         boolean above = spec.has("above");
         boolean below = spec.has("below");
@@ -98,7 +101,7 @@ public final class VitalManifestParser {
         int order = critical.compareTo(watch);
         if (above ? order <= 0 : order >= 0)
             throw new IllegalArgumentException(path + ": critical must be past watch");
-        return new VitalManifest(name, metric, measure, direction, watch, critical, owner);
+        return new VitalManifest(name, metric, measure, direction, watch, critical, owner, unit);
     }
 
     private static String owner(JsonNode spec) {

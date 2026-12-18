@@ -22,6 +22,8 @@ import java.util.Optional;
 import java.util.SequencedMap;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * #2304: whether a row Process's {@code roll} fits what it reads of its Entity — required when it reads a window joined
@@ -141,26 +143,45 @@ public final class RowRollFit {
      */
     public static Judged judge(Connection c, MetricStore store, EntityManifest entity, long caller,
                                Set<String> callerScopes) {
-        String view = EntityViewCompiler.VIEW_PREFIX + entity.name().toLowerCase(Locale.ROOT);
         Map<Long, Map<String, MetricManifest>> joinedBy = new HashMap<>();
+        return judgeEach(c, entity, caller, callerScopes, p -> of(p.process(), entity, joinedBy.computeIfAbsent(
+                p.tenant(), tenant -> MetricJoinWatch.manifests(c, store, tenant, entity.metricJoins()))).misfit()
+            .map(misfit -> new Unfit(clause(p.process().name(), misfit), disabledBecause(entity, misfit))),
+            "entity " + entity.name() + " would leave the roll of a row process unfit", it -> " — disable " + it
+            + ", apply the entity, apply " + it + " again with roll (or without it where it reads no column of a periods "
+            + "entry), then enable it");
+    }
+
+    /** {@code entity}'s view, as a row Process names the table it watches. */
+    static String viewOf(EntityManifest entity) {
+        return EntityViewCompiler.VIEW_PREFIX + entity.name().toLowerCase(Locale.ROOT);
+    }
+
+    /** A Process an Entity's apply leaves unfit: the clause naming it to its own tenant, the reason another tenant reads. */
+    record Unfit(String named, String reason) {}
+
+    /**
+     * The rule {@link #judge}, {@link RowColumnFit#judge} and {@link RowUnitFit#judge} share: each enabled row Process on
+     * {@code entity}'s view, {@code unfit} asked of it on the apply's transaction. One of the caller's tenant refuses
+     * the apply, named when the caller holds its scope ({@code callerScopes}, null: all), said once in structure when
+     * not ({@code refused}, {@code gesture}); another tenant's — on a shared Entity, applied by the hub — never refuses
+     * it: it is {@link Elsewhere}, disabled by the apply, with its reason.
+     */
+    static Judged judgeEach(Connection c, EntityManifest entity, long caller, Set<String> callerScopes,
+                            Function<OfTenant, Optional<Unfit>> unfit, String refused, UnaryOperator<String> gesture) {
         List<String> named = new ArrayList<>();
         boolean unseen = false;
         List<Elsewhere> elsewhere = new ArrayList<>();
-        for (OfTenant p : ProcessManifestStore.enabledOn(c, view, ManifestOwner.of(caller))) {
-            Map<String, MetricManifest> joined = joinedBy.computeIfAbsent(p.tenant(),
-                tenant -> MetricJoinWatch.manifests(c, store, tenant, entity.metricJoins()));
-            Optional<Misfit> misfit = of(p.process(), entity, joined).misfit();
-            if (misfit.isEmpty()) continue;
+        for (OfTenant p : ProcessManifestStore.enabledOn(c, viewOf(entity), ManifestOwner.of(caller))) {
+            Optional<Unfit> u = unfit.apply(p);
+            if (u.isEmpty()) continue;
             if (p.tenant() != caller)
                 elsewhere.add(new Elsewhere(p.tenant(), p.process().name(), p.process().scope(), p.process().revision(),
-                    disabledBecause(entity, misfit.get())));
-            else if (callerScopes == null || callerScopes.contains(p.process().scope()))
-                named.add(clause(p.process().name(), misfit.get()));
+                    u.get().reason()));
+            else if (callerScopes == null || callerScopes.contains(p.process().scope())) named.add(u.get().named());
             else unseen = true;
         }
-        return new Judged(WatcherRefusal.of(UNSEEN, new WatcherRefusal.Kind("entity " + entity.name() + " would leave the "
-            + "roll of a row process unfit", named, unseen, it -> " — disable " + it + ", apply the entity, apply " + it
-            + " again with roll (or without it where it reads no column of a periods entry), then enable it")), elsewhere);
+        return new Judged(WatcherRefusal.of(UNSEEN, new WatcherRefusal.Kind(refused, named, unseen, gesture)), elsewhere);
     }
 
     /**

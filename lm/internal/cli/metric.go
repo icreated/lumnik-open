@@ -49,7 +49,15 @@ func newMetricApplyCmd() *cobra.Command {
 			if format := outputFormat(cmd); format != "table" {
 				return output.PrintObject(cmd.OutOrStdout(), format, applied)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied metric %q (definition version %d)\n", applied.Name, applied.DefinitionVersion)
+			if applied.Status == "invalid" { // #2483: applied, waiting until its column's unit converts into its own
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied metric %q (definition version %d), stored invalid: %s\n",
+					applied.Name, applied.DefinitionVersion, applied.InvalidReason)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Applied metric %q (definition version %d)\n", applied.Name, applied.DefinitionVersion)
+			}
+			for _, w := range applied.Warnings { // #2474: applied, so the exit stays 0
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+			}
 			return nil
 		},
 	}
@@ -125,13 +133,23 @@ func newMetricGetCmd() *cobra.Command {
 	}
 }
 
-// printUnits prints each column that has a unit as `column: unit`.
-func printUnits(out io.Writer, columns []client.MetricColumn) {
+// printUnits prints each column that has a unit as `column: unit` — `column: shown (stored in unit)` when the
+// tenant's display moves it (#2525).
+func printUnits(out io.Writer, columns []client.MetricColumn, display *client.MetricShown) {
 	for _, c := range columns {
-		if c.Unit != "" {
-			fmt.Fprintf(out, "  %s: %s\n", output.Cell(c.Column), output.Cell(c.Unit))
-		}
+		printUnit(out, c.Column, c.Unit, display)
 	}
+}
+
+func printUnit(out io.Writer, column, unit string, display *client.MetricShown) {
+	if unit == "" {
+		return
+	}
+	if display != nil && display.Units[column] != "" {
+		fmt.Fprintf(out, "  %s: %s (stored in %s)\n", output.Cell(column), output.Cell(display.Units[column]), output.Cell(unit))
+		return
+	}
+	fmt.Fprintf(out, "  %s: %s\n", output.Cell(column), output.Cell(unit))
 }
 
 // printMetric renders the rows, then what qualifies them: each measure's unit and definition, the age of the data
@@ -144,24 +162,25 @@ func printMetric(out io.Writer, res *client.MetricResult) {
 	for r := range res.Rows {
 		rows[r] = make([]string, len(res.Columns))
 		for i, col := range res.Columns {
-			rows[r][i] = res.Cell(r, col)
+			rows[r][i] = res.ShownCell(r, col)   // #2525: in the tenant's display, with the unit shown
 		}
 	}
 	printTable(out, "", res.Columns, rows)
 	fmt.Fprintln(out)
 	for _, m := range res.Definition.Measures {
-		if m.Unit != "" {
-			fmt.Fprintf(out, "  %s: %s\n", output.Cell(m.Column), output.Cell(m.Unit))
-		}
+		printUnit(out, m.Column, m.Unit, res.Display)
 	}
 	for _, a := range res.Definition.Across {
-		printUnits(out, a.Columns)
+		printUnits(out, a.Columns, res.Display)
 	}
 	for _, o := range res.Definition.OverTime {
-		printUnits(out, o.Columns)
+		printUnits(out, o.Columns, res.Display)
 	}
 	for _, p := range res.Definition.Periods {
-		printUnits(out, p.Columns)
+		printUnits(out, p.Columns, res.Display)
+	}
+	if res.Display != nil && len(res.Display.Units) > 0 {
+		fmt.Fprintf(out, "  %s\n", displayNote)
 	}
 	for _, m := range res.Definition.Measures {
 		fmt.Fprintf(out, "  %s = %s\n", output.Cell(m.Column), output.Cell(m.Definition))

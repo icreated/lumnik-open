@@ -42,7 +42,8 @@ final class PeriodsSql {
     private PeriodsSql() {}
 
     /** The CTE definitions (each {@code name AS (…)}), in order. */
-    static List<String> ctes(MetricSelect select, Periods.Entry e, int index, MetricManifest m, EntityColumns entity) {
+    static List<String> ctes(MetricSelect select, Periods.Entry e, int index, Validated validated) {
+        EntityColumns entity = validated.e();
         String p = "pe" + index;
         String b = "pb" + index;
         String bounds = bounds(e, entity.zone());
@@ -55,9 +56,9 @@ final class PeriodsSql {
         List<String> values = new ArrayList<>();
         values.add(OverTimeSql.key(keys, null) + " AS _k");
         for (int j = 0; j < e.measures().size(); j++) {
-            Measure measure = m.measures().get(e.measures().get(j));
-            values.add(MetricCompiler.windowSql(measure, current, entity) + " AS _c" + j);
-            values.add(MetricCompiler.windowSql(measure, previous, entity) + " AS _p" + j);
+            String measure = e.measures().get(j);
+            values.add(MetricCompiler.windowSql(validated, measure, current) + " AS _c" + j);
+            values.add(MetricCompiler.windowSql(validated, measure, previous) + " AS _p" + j);
         }
         List<String> where = new ArrayList<>(select.whereSql());
         where.add("(" + current + " OR " + previous + ")");

@@ -378,6 +378,34 @@ A date the question writes is a filter, and the column's type decides how:
 - The model may count where you asked for the list (*« Quelles commandes… »* answered with `COUNT(*)`): the range is
   right, the SQL shows the shape.
 
+## Asking in another unit
+
+The card the model reads says each column's unit after its meaning, `"weight" numeric  -- Poids (kg)`, as it says a
+metric measure's and an Entity formula's. The model never converts it: lumnik converts units in one place only, its
+[catalogue](../units.md). Measured on `qwen2.5-coder:7b`:
+
+| You ask, over a column in `kg` | What happens |
+|---|---|
+| *« Quel est le poids total des colis ? »* | `SUM("weight") AS "total (kg)"` |
+| *« Quel est le poids total des colis en tonnes ? »* | the same SQL, and *« Le poids total des colis est de 2000 kilogrammes. »* |
+| *« Quel est le poids moyen d'un colis en grammes ? »* | the model still writes `AVG("weight") * 1000`: refused, below |
+
+```text
+Je n'exécuterai pas cette requête : « weight » est en kg, et elle le convertit avec un facteur qu'elle a écrit. lumnik ne convertit aucune unité dans le chat : posez la question en kg.
+```
+
+- **The prompt asks for it, a guard holds it.** A column of a unit the catalogue knows, multiplied or divided by
+  one of the catalogue's factors from that unit to another (1000, 0.001, 2.2046, 0.4536, 1.8…), is refused before
+  it runs. So is a temperature plus or minus one of its offsets: `+ 273.15` turns °C into K with no factor at all.
+- **A unit the tenant defines counts too** ([its own units](../units.md#a-tenants-own-units-specunits)). A column in
+  its `tonneau` multiplied by 900, or one in `L` divided by 900, is refused. Each table's unit is read as its owner
+  wrote it: in an Entity every tenant shares, `tonneau` is a word.
+- **The guard is coarse on purpose.** A number beside such a column that happens to equal a factor is refused too.
+  Ask in the column's unit.
+- **A unit the hub does not know** (`lots`), or none, is left to the model: there is nothing to check it against.
+- **A unit read from each row** (`unit: "{currency}"`) is said as such on the card: « unit read from "currency"
+  on each row ».
+
 ## A question that follows the previous one
 
 *« Et HAWARD ? »* means nothing on its own. The PWA chat sends the previous question with it, and so

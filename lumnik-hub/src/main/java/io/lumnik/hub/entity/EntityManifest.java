@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.UnitRef;
 import io.lumnik.hub.metric.MetricValidator;
 import io.lumnik.hub.metric.MetricExpr;
 import io.lumnik.hub.metric.MetricExprParser;
@@ -238,10 +239,24 @@ public record EntityManifest(String kind, String name, String label,
   public record Source(String table,
       @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map,
       @JsonProperty("latest_by") String latestBy,
-      String previous) {
+      String previous,
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> units) {
 
     /** The suffix of a column's reading a window before its latest (#2436). */
     public static final String BEFORE = "_before";
+
+    /**
+     * {@code units} (#2480): the unit this source writes each canonical column it maps in, as written — a text of the
+     * catalogue, or {@code {column}}, a canonical column this source maps that gives it per row. Absent: the column's.
+     */
+    public Source {
+      units = units == null ? new LinkedHashMap<>() : units;
+    }
+
+    /** A source writing every column in the column's own unit. */
+    public Source(String table, Map<String, String> map, String latestBy, String previous) {
+      this(table, map, latestBy, previous, null);
+    }
 
     /** A source whose every row takes part in the fusion. */
     public Source(String table, Map<String, String> map) {
@@ -341,14 +356,9 @@ public record EntityManifest(String kind, String name, String label,
       values = values == null ? List.of() : values;
     }
 
-    /** #2411: a unit read from the row, written as one column in braces. */
-    private static final Pattern UNIT_COLUMN = Pattern.compile("\\{([^{}\\s]+)}");
-
-    /** The column {@code unit} is read from, when it is written {@code {column}}; null for a text, or no unit. */
+    /** The column {@code unit} is read from, when it is written {@code {column}} (#2411); null for a text, or no unit. */
     public String unitColumn() {
-      if (unit == null) return null;
-      Matcher read = UNIT_COLUMN.matcher(unit);
-      return read.matches() ? read.group(1) : null;
+      return unit != null && UnitRef.of(unit) instanceof UnitRef.PerRow p ? p.column() : null;
     }
   }
 
@@ -552,6 +562,7 @@ public record EntityManifest(String kind, String name, String label,
     }
     held.addAll(EntityViewCompiler.keyColumns(this));
     held.add(EntityViewCompiler.CONFLICTS);
+    if (!SourceUnits.perRow(this).isEmpty()) held.add(SourceUnits.UNITS);   // #2480
     return Collections.unmodifiableSet(held);
   }
 

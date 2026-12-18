@@ -9,6 +9,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -68,7 +69,7 @@ class ProcessConsumerIsolationIT {
         entities.remove("isogood");
         exec("DELETE FROM core.process_manifest WHERE tenant_id = 4301");
         exec("DELETE FROM core.event_outbox WHERE tenant_id = 4301");
-        exec("DROP TABLE IF EXISTS connector.t_iso");
+        TestTables.dropHeld(adminDs, "connector", "t_iso");
     }
 
     private void changeAndSweep() {

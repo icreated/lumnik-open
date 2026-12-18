@@ -4,6 +4,8 @@ import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.search.FacetCount;
 import io.lumnik.extraction.spi.search.IndexedSearchHit;
 import io.lumnik.extraction.spi.search.IndexedSearchQuery;
@@ -14,6 +16,9 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.search.SearchIndexStore.HitPresentation;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.DisplayUnits;
+import io.lumnik.hub.unit.UnitsManifest;
+import io.lumnik.hub.unit.UnitsStore;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
@@ -27,6 +32,8 @@ import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +67,8 @@ public class SearchResource {
     private static final String FACET_PREFIX = "facet.";
 
     @Inject SearchGate gate;
+
+    @Inject UnitsStore unitsStore;
     @Inject EntityRegistry registry;
     @Inject AuditRecorder audit;
     @Inject SearchIndexStore indexes;
@@ -139,16 +148,39 @@ public class SearchResource {
     private Response ok(IndexedSearchResult result, String auditKey, long tenant) {
         recordAudit(result, auditKey);
         Map<String, HitPresentation> presentations = presentationsOf(result, tenant);
+        List<String> entities = result.hits().stream().map(IndexedSearchHit::entity).distinct().toList();
+        Function<String, EntityManifest> find = e -> registry.find(tenant, e);
+        Map<String, Set<String>> returned = new HashMap<>();
+        result.hits().forEach(h -> returned.computeIfAbsent(h.entity(), e -> new HashSet<>()).addAll(h.fields().keySet()));
+        Map<String, Map<String, String>> units = fieldUnits(entities, find, returned);
+        // #2523: what the tenant's display shows of each hit, beside its fields as stored: every field is a column the
+        // Entity's sources map, a reading
+        UnitsManifest.Display display = units.isEmpty() ? UnitsManifest.DEFAULT : unitsStore.display(tenant);
+        // each Entity's fields in its owner's units (#2542), read in one go when the display moves a figure
+        Map<String, Vocabulary> written = display.moves() ? writtenIn(units.keySet()) : Map.of();
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("hits", result.hits().stream()
-            .map(h -> hitBody(h, presentations.get(h.searchIndex()))).toList());
-        Map<String, Map<String, String>> labels = fieldLabels(
-            result.hits().stream().map(IndexedSearchHit::entity).distinct().toList(), e -> registry.find(tenant, e));
+        body.put("hits", result.hits().stream().map(h -> hitBody(h, presentations.get(h.searchIndex()),
+            DisplayUnits.row(h.fields(), units.getOrDefault(h.entity(), Map.of()), h.fields().keySet(), display,
+                written.getOrDefault(h.entity(), Vocabulary.CATALOGUE)).orElse(null))).toList());
+        Map<String, Map<String, String>> labels = fieldLabels(entities, find);
         if (!labels.isEmpty()) body.put("fieldLabels", labels); // #1055: absent when no entity names a column
+        if (!units.isEmpty()) body.put("fieldUnits", units); // #2509: absent when no entity declares a unit
         body.put("facets", facetsBody(result.facets()));
         body.put("nextCursor", result.nextCursor());
         body.put("asOf", result.asOf() == null ? null : result.asOf().toString());
         return Response.ok(body).build();
+    }
+
+    /**
+     * The units each Entity's fields are written in: cosmetic, as the titles are — a failed read shows them as stored.
+     */
+    private Map<String, Vocabulary> writtenIn(Set<String> entities) {
+        try {
+            return unitsStore.ofEntities(entities);
+        } catch (RuntimeException e) {
+            LOG.warn("search units unavailable, answering with the fields as stored", e);
+            return Map.of();
+        }
     }
 
     /** Titles and links are cosmetic: if their lookup fails, the search that already succeeded answers without them. */
@@ -170,15 +202,44 @@ public class SearchResource {
      * asked, so a caller learns no column name of an entity the search did not return.
      */
     static Map<String, Map<String, String>> fieldLabels(Collection<String> entityNames, Function<String, EntityManifest> find) {
+        return byColumn(entityNames, find, meta -> Text.present(meta.label()) ? meta.label().strip() : null);
+    }
+
+    /**
+     * #2509: the unit of the columns of each named entity that declares one, as declared — {@code {column}} when each
+     * row says its own in that column, which the client reads from the hit's own fields. Only a column the hits return
+     * ({@code returned}, per entity), and a unit read per row only when its column is returned too: the answer names no
+     * column the index withholds. Keyed as {@link #fieldLabels}; an entity with none has no entry.
+     */
+    static Map<String, Map<String, String>> fieldUnits(Collection<String> entityNames, Function<String, EntityManifest> find,
+                                                       Map<String, Set<String>> returned) {
+        Map<String, Map<String, String>> out = new LinkedHashMap<>();
+        byColumn(entityNames, find, meta -> Text.present(meta.unit()) ? meta.unit() : null).forEach((entity, units) -> {
+            Set<String> fields = returned.getOrDefault(entity, Set.of());
+            Map<String, String> kept = new LinkedHashMap<>();
+            units.forEach((column, unit) -> {
+                if (fields.contains(column) && (!(UnitRef.of(unit) instanceof UnitRef.PerRow p) || fields.contains(p.column())))
+                    kept.put(column, unit);
+            });
+            if (!kept.isEmpty()) out.put(entity, kept);
+        });
+        return out;
+    }
+
+    /** What {@code of} says of each column of each named entity, keyed by entity then column; none says nothing. */
+    private static Map<String, Map<String, String>> byColumn(Collection<String> entityNames,
+                                                             Function<String, EntityManifest> find,
+                                                             Function<EntityManifest.ColumnMeta, String> of) {
         Map<String, Map<String, String>> out = new LinkedHashMap<>();
         for (String entity : entityNames) {
             EntityManifest m = find.apply(entity);
             if (m == null || out.containsKey(entity)) continue;
-            Map<String, String> labels = new LinkedHashMap<>();
+            Map<String, String> said = new LinkedHashMap<>();
             m.columns().forEach((column, meta) -> {
-                if (meta != null && Text.present(meta.label())) labels.put(column, meta.label().strip());
+                String value = meta == null ? null : of.apply(meta);
+                if (value != null) said.put(column, value);
             });
-            if (!labels.isEmpty()) out.put(entity, labels);
+            if (!said.isEmpty()) out.put(entity, said);
         }
         return out;
     }
@@ -216,7 +277,8 @@ public class SearchResource {
         return Text.blank(value) ? null : value.strip();
     }
 
-    private static Map<String, Object> hitBody(IndexedSearchHit hit, HitPresentation presentation) {
+    private static Map<String, Object> hitBody(IndexedSearchHit hit, HitPresentation presentation,
+                                               DisplayUnits.Row display) {
         String titleField = presentation == null ? null : presentation.titleField();
         String title = titleOf(hit, titleField);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -230,6 +292,7 @@ public class SearchResource {
         body.put("canonicalLink", canonicalLink(hit));
         // #1051: the templates as declared; the client fills them from `fields` (absent when none)
         if (presentation != null && !presentation.links().isEmpty()) body.put("links", presentation.links());
+        if (display != null) body.put("display", display);   // #2523: absent when the tenant's display moves nothing
         return body;
     }
 

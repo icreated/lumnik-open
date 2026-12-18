@@ -11,6 +11,7 @@ import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
 import io.lumnik.hub.connector.runtime.ConnectorRunDispatcher;
 import io.lumnik.hub.process.RunEvaluation;
+import io.lumnik.hub.tenant.RequireUser;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -24,6 +25,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.transaction.Transactional;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -173,5 +175,52 @@ public class RunAdminResource {
 
     return Response.status(202).type(MediaType.APPLICATION_JSON)
         .entity(Map.of("status", "cancellation requested", "runId", id.toString())).build();
+  }
+  /**
+   * #2470: a person accepts that the values run {@code id} emptied are missing — never that they were delivered or
+   * corrected. Its cell_errors stay as counted; who accepted, and when, is written beside them, and Lux stops counting
+   * the run against its stream. {@code {"accepted": 0}} for a run that owes nothing: it emptied no cell, was accepted
+   * already, or its stream was read again whole since. A run still going is refused, 409: it may empty more.
+   */
+  @POST
+  @Path("{id}/accept-loss")
+  @Consumes(MediaType.WILDCARD)
+  @Transactional
+  public Response acceptLoss(@PathParam("id") UUID id) {
+    var r = held(id);
+    if (r == null) return ApiErrors.notFound("run " + id + " not found");
+    ConnectorScope.heldForUpdate(connectors, r.getConnectorId());   // held until the acceptance commits (#1217)
+    if (!ConnectorRunStatus.fromSql(r.getStatus()).isTerminal()) {
+      return ApiErrors.conflict("run " + id + " has not ended (" + r.getStatus() + "): accept its loss once it ends");
+    }
+    return accepted(repo.acceptLoss(TenantContextFilter.current(), id, null, null, RequireUser.current(),
+        Instant.now()));
+  }
+
+  /**
+   * #2470: the same acceptance over every ended run of {@code connector} — of {@code endpoint} when named — that still
+   * owes values it emptied; a run still going is left to owe its own. How many it accepted; none again on a second
+   * call.
+   */
+  @POST
+  @Path("accept-loss")
+  @Consumes(MediaType.WILDCARD)
+  @Transactional
+  public Response acceptLossAll(@QueryParam("connector") String connectorId,
+                                @QueryParam("endpoint") String endpointId) {
+    if (connectorId == null) {
+      return ApiErrors.badRequest("name the run, or the connector (connector) whose emptied values to accept missing");
+    }
+    UUID cid = ApiErrors.uuidOrRefuse(connectorId);
+    UUID eid = filterId(endpointId);
+    if (ConnectorScope.heldForUpdate(connectors, cid) == null) {
+      return ApiErrors.notFound("connector " + cid + " not found");
+    }
+    return accepted(repo.acceptLoss(TenantContextFilter.current(), null, cid, eid, RequireUser.current(),
+        Instant.now()));
+  }
+
+  private static Response accepted(int runs) {
+    return Response.ok(Map.of("accepted", runs)).type(MediaType.APPLICATION_JSON).build();
   }
 }

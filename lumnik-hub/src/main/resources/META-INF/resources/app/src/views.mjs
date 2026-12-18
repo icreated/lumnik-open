@@ -4,6 +4,8 @@
 // client-side validation. The hub is the one honest referee for what a filter means; this
 // module never second-guesses it.
 
+import { figure, moved, rowUnit, shownCell, storedTitle, withUnit } from './format.mjs';
+
 export function createViews(api, scope) {
   function list() {
     return api.json(`/api/views?scope=${encodeURIComponent(scope)}`, { method: 'GET' });
@@ -28,4 +30,39 @@ export function createViews(api, scope) {
   }
 
   return { list, yaml, render, detail, scope };
+}
+
+/**
+ * #2524: a view's cell as the app shows it, `{text, title}`: the figure the tenant's display moves in its row's
+ * `_display`, the value as stored in the title; else the value as stored with the column's unit — its row's when read
+ * per row (#2523).
+ */
+export function viewCell(row, column) {
+  return shownCell(row[column.name], rowUnit(column.unit, row), moved(row._display, column.name));
+}
+
+/** #2524: one record of a view as the app shows it: each field the display moves converted, the stored one in its title. */
+export function shownDetail(payload) {
+  return {
+    ...payload,
+    fields: (payload.fields || []).map((f) => {
+      const shown = f.display ? moved({ values: { v: f.display.value }, units: { v: f.display.unit } }, 'v') : null;
+      const { display, ...field } = f;
+      return shown
+        ? { ...field, value: figure(shown.value), unit: shown.unit, title: storedTitle(withUnit(f.value, f.unit)) }
+        : { ...field, title: null };
+    }),
+  };
+}
+
+/**
+ * #2533 review: the title a card or a map point shows — its row's second column as its cell reads, converted when the
+ * display moves it; its key, as stored, when it has none. The key itself is never converted.
+ */
+export function titleCell(row, columns) {
+  const second = columns[1];
+  if (!second || row[second.name] === null || row[second.name] === undefined) {
+    return { text: String(row[columns[0].name] ?? ''), title: null };
+  }
+  return viewCell(row, second);
 }

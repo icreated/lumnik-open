@@ -13,6 +13,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricMaterializer;
 import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.metric.MetricViewCompiler;
@@ -242,6 +243,122 @@ class EntityFormulaIT {
         applyByTheDoor(commercial("  x: { formula: \"encaisse - plafond\", unit: EUR }\n")).statusCode(400)
             .body("error", Matchers.containsString("formulas.x.formula: '-' needs operands of a known unit: plafond"));
         applyByTheDoor(commercial("  x: { formula: \"encaisse / plafond\", unit: \"%\" }\n")).statusCode(200);
+    }
+
+    /** #2474: a near miss of a known unit is said, never refused, and the unit is stored as written. */
+    @Test
+    void aNearMissUnitIsSaidAndKeptAsWritten() {
+        applyByTheDoor(commercial("  x: { formula: \"encaisse / plafond\", unit: Kg }\n")).statusCode(200)
+            .body("warnings", Matchers.hasItem("formulas.x.unit: unit \"Kg\" is not one the hub knows; did you mean "
+                + "\"kg\"? It is compared as written and will never be converted."));
+        assertThat(storedYaml()).contains("unit: Kg");
+
+        applyByTheDoor(commercial("  x: { formula: \"encaisse / plafond\", unit: lots }\n")).statusCode(200)
+            .body("warnings", Matchers.nullValue());
+    }
+
+    /** #2474: a metric's door says it too, beside the metric it applied. */
+    @Test
+    void aMetricSaysANearMissUnit() {
+        apply(commercial(TAUX));
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T2)).contentType("application/yaml")
+            .body("""
+                apiVersion: apps.lumnik.io/v1
+                kind: Metric
+                metadata:
+                  name: %s
+                spec:
+                  scope: ventes
+                  title: Plafond
+                  source:
+                    entity: EfCommercial
+                  measures:
+                    plafond: { sum: plafond, unit: Kg }
+                """.formatted(OVER_THE_ENTITY)).post("/api/metrics/apply").then().statusCode(200)
+            .body("warnings", Matchers.contains("spec.measures.plafond.unit: unit \"Kg\" is not one the hub knows; "
+                + "did you mean \"kg\"? It is compared as written and will never be converted."));
+    }
+
+    /** #2476: a measure declared in another unit than its column holds, or over a unit read per row, is said. */
+    @Test
+    void aMetricSaysWhatItsColumnsUnitMeans() {
+        applyByTheDoor(commercial(TAUX) + "columns:\n  plafond: { unit: \"{commercial}\" }\n").statusCode(200);
+        metricByTheDoor("plafond: { sum: plafond, unit: EUR }").statusCode(200)
+            .body("warnings", Matchers.contains("spec.measures.plafond.sum: plafond's unit is read from each row "
+                + "(commercial), and a sum adds the numbers whatever their unit. Pin it with where: [commercial=…], "
+                + "or add commercial to by. Or let the Entity convert it: one unit in columns.plafond.unit, each source's in its units."));
+        metricByTheDoor("plafond: { sum: plafond, unit: EUR, where: [commercial=EUR] }").statusCode(200)
+            .body("warnings", Matchers.nullValue());
+        // #2489: a value the hub does not know (a code) pins, and says nothing, as it did
+        metricByTheDoor("plafond: { sum: plafond, unit: EUR, where: [commercial=V-01] }").statusCode(200)
+            .body("warnings", Matchers.nullValue());
+    }
+
+    /**
+     * #2483: the preparation state, both ways. A metric in the unit its Entity is about to hold waits invalid, its views
+     * dropped, served by nothing, and the Entity's apply makes it valid; an Entity moving under a metric invalidates it,
+     * whoever owns it, and the metric's re-apply makes it valid. No figure in one unit is served under another's label.
+     */
+    @Test
+    void aMetricAndItsEntityMoveToANewUnitInEitherOrderWithoutALie() {
+        String waits = "spec.measures.plafond.unit: the measure declares USD, and its column plafond holds EUR — EUR and "
+            + "USD are two currencies: converting needs a dated rate, which the hub does not hold; the metric waits, "
+            + "invalid, until they agree";
+        applyByTheDoor(commercial(TAUX) + "columns:\n  plafond: { unit: EUR }\n").statusCode(200);
+
+        // the metric first: stored, invalid, no view
+        metricByTheDoor("plafond: { sum: plafond, unit: USD }").statusCode(200)
+            .body("status", Matchers.equalTo("invalid")).body("invalidReason", Matchers.equalTo(waits));
+        assertThat(metricState()).isEqualTo("invalid: " + waits);
+        assertThat(metricViewExists()).isFalse();
+        assertThat(definitionOfItsVersion()).as("#2489: compiled whole, its definition kept, before it waits")
+            .contains("\"unit\": \"USD\"");
+        // then its Entity: compiled, valid
+        applyByTheDoor(commercial(TAUX) + "columns:\n  plafond: { unit: USD }\n").statusCode(200);
+        assertThat(metricState()).isEqualTo("valid: ");
+        assertThat(metricViewExists()).isTrue();
+
+        // the Entity first: the metric, another tenant's, is invalidated
+        applyByTheDoor(commercial(TAUX) + "columns:\n  plafond: { unit: EUR }\n").statusCode(200);
+        assertThat(metricState()).isEqualTo("invalid: " + waits);
+        // then the metric, in the Entity's unit: valid
+        metricByTheDoor("plafond: { sum: plafond, unit: EUR }").statusCode(200).body("status", Matchers.nullValue());
+        assertThat(metricState()).isEqualTo("valid: ");
+    }
+
+    /** The citation of the definition the manifest's version names; "" when none (#2489: the preparation path compiles). */
+    private String definitionOfItsVersion() {
+        return Jdbc.queryOne(adminDs, "EntityFormulaIT.definition", "SELECT coalesce((SELECT d.citation::text FROM "
+            + "core.metric_definition d JOIN core.metric_manifest m ON d.name = m.name AND d.version = m.definition_version "
+            + "WHERE m.name = ?), '')", ps -> ps.setString(1, OVER_THE_ENTITY), rs -> rs.getString(1)).orElseThrow();
+    }
+
+    private String metricState() {
+        return Jdbc.queryOne(adminDs, "EntityFormulaIT.metricState", "SELECT status || ': ' || coalesce(invalid_reason, '') "
+            + "FROM core.metric_manifest WHERE name = ?", ps -> ps.setString(1, OVER_THE_ENTITY), rs -> rs.getString(1))
+            .orElseThrow();
+    }
+
+    private boolean metricViewExists() {
+        return Jdbc.queryOne(adminDs, "EntityFormulaIT.metricView", "SELECT to_regclass(?) IS NOT NULL",
+            ps -> ps.setString(1, MetricCompiler.viewName(OVER_THE_ENTITY)), rs -> rs.getBoolean(1)).orElseThrow();
+    }
+
+    private ValidatableResponse metricByTheDoor(String measure) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(T2)).contentType("application/yaml")
+            .body("""
+                apiVersion: apps.lumnik.io/v1
+                kind: Metric
+                metadata:
+                  name: %s
+                spec:
+                  scope: ventes
+                  title: Plafond
+                  source:
+                    entity: EfCommercial
+                  measures:
+                    %s
+                """.formatted(OVER_THE_ENTITY, measure)).post("/api/metrics/apply").then();
     }
 
     /** #2436: a mapped column holds the unit its {@code columns.<name>.unit} declares as a text; one read per row does not. */

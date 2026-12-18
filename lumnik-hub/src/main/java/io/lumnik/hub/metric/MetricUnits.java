@@ -1,5 +1,7 @@
 package io.lumnik.hub.metric;
 
+import io.lumnik.common.unit.UnitRef;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.metric.MetricExpr.Binary;
 import io.lumnik.hub.metric.MetricExpr.Call;
 import io.lumnik.hub.metric.MetricExpr.Column;
@@ -8,13 +10,14 @@ import io.lumnik.hub.metric.MetricExpr.MeasureRef;
 import io.lumnik.hub.metric.MetricExpr.Neg;
 
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
  * How a unit travels through a formula, minimally, so a citation never lends authority to a wrong unit: a measure
  * reference, unary minus, {@code abs} and {@code round} keep their operand's unit; {@code + - coalesce least greatest}
- * need one unit across their operands (a literal fits any) and keep it; {@code * /} leave it unknown. Pure.
+ * need one unit across their operands (a literal fits any) and keep it; {@code * /} leave it unknown. Two units agree
+ * by their meaning, as {@link UnitRef#same} reads them in the owner's vocabulary: {@code m3/h} is {@code m³/h}
+ * (#2476), a tenant's {@code sac} its {@code sacs} (#2541). Pure.
  */
 public final class MetricUnits {
 
@@ -43,9 +46,10 @@ public final class MetricUnits {
      * the one the formula comes out in, when that is known (not under {@code *} or {@code /}, nor without a unit),
      * at {@code <path>.unit}.
      */
-    public static void checkDeclared(MetricExpr expr, String declared, Map<String, String> measureUnits, String path) {
-        Res r = evalAt(expr, new Ctx(measureUnits, Set.of(), false), path);
-        if (r.shape == Shape.UNIT && !r.unit.equals(declared)) {
+    public static void checkDeclared(MetricExpr expr, String declared, Map<String, String> measureUnits, String path,
+                                     Vocabulary vocabulary) {
+        Res r = evalAt(expr, new Ctx(measureUnits, Set.of(), false, vocabulary), path);
+        if (r.shape == Shape.UNIT && !UnitRef.same(r.unit, declared, vocabulary)) {
             String what = expr instanceof MeasureRef ref ? ref.name() + " is " + r.unit
                 : "the formula comes out in " + r.unit;
             throw new IllegalArgumentException(path + ".unit: the unit is " + declared + ", but " + what);
@@ -62,13 +66,13 @@ public final class MetricUnits {
      * declared unit is taken as written.
      */
     public static void checkStrict(MetricExpr expr, String declared, Map<String, String> units,
-                                   Set<String> unitless, String path) {
-        Res r = evalAt(expr, new Ctx(units, unitless, true), path);
+                                   Set<String> unitless, String path, Vocabulary vocabulary) {
+        Res r = evalAt(expr, new Ctx(units, unitless, true, vocabulary), path);
         switch (r.shape) {
             case NONE -> throw new IllegalArgumentException(path + ".formula: a formula over counts alone has no unit "
                 + "and cannot be declared yet; a rate can: write it as a / b * 100 with unit %");
             case UNIT -> {
-                if (!r.unit.equals(declared)) {
+                if (!UnitRef.same(r.unit, declared, vocabulary)) {
                     throw new IllegalArgumentException(path + ".unit: the unit is " + declared
                         + ", but the formula comes out in " + r.unit);
                 }
@@ -78,7 +82,7 @@ public final class MetricUnits {
     }
 
     /** What a reference is known as; {@code strict} refuses an unknown operand where the lenient check lets it pass. */
-    private record Ctx(Map<String, String> units, Set<String> unitless, boolean strict) {}
+    private record Ctx(Map<String, String> units, Set<String> unitless, boolean strict, Vocabulary vocabulary) {}
 
     private static Res evalAt(MetricExpr expr, Ctx ctx, String path) {
         try {
@@ -129,7 +133,7 @@ public final class MetricUnits {
         if (l.shape == Shape.NEUTRAL) return r;
         if (r.shape == Shape.NEUTRAL) return l;
         if (l.shape == Shape.UNKNOWN || r.shape == Shape.UNKNOWN) return Res.UNKNOWN;
-        if (l.shape == r.shape && Objects.equals(l.unit, r.unit)) return l;
+        if (l.shape == r.shape && UnitRef.same(l.unit, r.unit, ctx.vocabulary)) return l;   // by meaning: m3/h is m³/h
         throw new IllegalArgumentException(op + " needs one unit on every side, not " + describe(le, l)
             + " and " + describe(re, r));
     }

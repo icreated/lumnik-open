@@ -91,6 +91,19 @@ class ExportManifestShapeParserTest {
         assertThat(parser.unknownKeys(root)).containsExactly("spec.columns[1].alias", "spec.filter[0].like");
     }
 
+    /** #2508: a column may say its receiver's unit; a bare name, or a mapping without one, says none. */
+    @Test
+    void a_column_carries_the_unit_its_receiver_expects() {
+        ExportManifest m = parser.parse(manifest("""
+            columns:
+              - code
+              - { name: weight, unit: lb }
+              - { name: label, as: LABEL }
+            """));
+
+        assertThat(m.output()).extracting(ExportManifest.Column::unit).containsExactly(null, "lb", null);
+    }
+
     @Test
     void a_step_without_params_compiles_to_empty_params() {
         ExportManifest m = parser.parse(manifest("""
@@ -106,7 +119,9 @@ class ExportManifestShapeParserTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', textBlock = """
-        a number is neither a name nor a mapping | 'columns: [code, 7]'                                       | spec.columns[1] must be a column name or a mapping {name, as, format}
+        a number is neither a name nor a mapping | 'columns: [code, 7]'                                       | spec.columns[1] must be a column name or a mapping {name, as, format, unit}
+        a blank unit                             | 'columns: [code, {name: n, unit: " "}]'                     | spec.columns[1].unit must not be blank
+        a unit that is no text                   | 'columns: [code, {name: n, unit: 5}]'                       | spec.columns[1].unit
         a mapping needs a name                   | 'columns: [code, {as: X}]'                                  | spec.columns[1].name is required
         a blank header                           | 'columns: [code, {name: n, as: " "}]'                       | spec.columns[1].as must not be blank
         a header with a line break               | 'columns: [code, {name: n, as: "A\\nB"}]'                   | spec.columns[1].as must not contain a line break

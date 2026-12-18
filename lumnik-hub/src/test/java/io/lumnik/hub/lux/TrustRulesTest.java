@@ -31,8 +31,30 @@ class TrustRulesTest {
 
     private static EndpointFacts facts(State delivery, boolean everAttested, String lastRunStatus, boolean rowsLost,
                                        boolean encodingGuessed) {
+        return facts(delivery, everAttested, lastRunStatus, rowsLost, encodingGuessed, false);
+    }
+
+    private static EndpointFacts facts(State delivery, boolean everAttested, String lastRunStatus, boolean rowsLost,
+                                       boolean encodingGuessed, boolean cellsLost) {
         return new EndpointFacts("endpoint:c/e", WRITER, List.of("metric:m", "endpoint:c/e"), delivery, STREAK,
-                "Europe/Paris", JUDGED, lastRunStatus, RUN_END, everAttested, rowsLost, encodingGuessed);
+                "Europe/Paris", JUDGED, lastRunStatus, RUN_END, everAttested, rowsLost, encodingGuessed, cellsLost);
+    }
+
+    /**
+     * #2470: a value the source carried and a run emptied stays missing until the source is read again whole or a person
+     * accepts it, whatever ran since: unknown, never attested, after the guessed encoding and before the delivery.
+     */
+    @Test
+    void aStreamWithEmptiedCellsIsNeverAttested() {
+        List<TrustReason> reasons = TrustRules.reasons(facts(State.HEALTHY, true, "Completed", false, true, true));
+        assertThat(reasons).extracting(TrustReason::code)
+                .containsExactly("content.encoding-unproven", "content.cells-lost", "delivery.healthy");
+        assertThat(reasons.get(1).state()).isEqualTo(TrustState.UNKNOWN);
+        assertThat(reasons.get(1).component()).isEqualTo("endpoint:c/e");
+        assertThat(TrustRules.state(TrustRules.reasons(facts(State.HEALTHY, true, "Completed", false, false, true)), 1))
+                .isEqualTo(TrustState.UNKNOWN);
+        assertThat(TrustRules.state(TrustRules.reasons(facts(State.MISSED, true, "Failed", false, false, true)), 1))
+                .as("never hides a failed run").isEqualTo(TrustState.FAILED);
     }
 
     /**

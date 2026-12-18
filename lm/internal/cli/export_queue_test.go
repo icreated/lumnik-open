@@ -55,6 +55,21 @@ func TestExportList_showsASuspendedQueue(t *testing.T) {
 	}
 }
 
+// #2485: a unit moved under an Export suspends it until it is applied again — never resume, which the hub refuses.
+func TestExportList_showsAUnitSuspension(t *testing.T) {
+	out, _, err := runLm(t, exportListServer(t, `"queue":null,"unitSuspended":"the unit of weight changed, from kg to t"`),
+		"export", "list")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if want := "suspended: the unit of weight changed, from kg to t — apply it again"; !strings.Contains(out, want) {
+		t.Errorf("table lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "lm export resume") {
+		t.Errorf("a unit suspension names no resume:\n%s", out)
+	}
+}
+
 // statusHub answers the latest run from the list, then its detail carrying queue.
 func statusHub(queue string) *exportHub {
 	extra := failedExtra
@@ -213,6 +228,27 @@ func TestExportApplySaysTheQueueResumes(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 	if want := "The queue was suspended: it resumes with this definition.\n"; !strings.HasSuffix(out, want) {
+		t.Errorf("out = %q, want it to end with %q", out, want)
+	}
+}
+
+// #2485: an apply lifting a unit suspension says what it acknowledges: the new unit it now delivers.
+func TestExportApplySaysTheUnitSuspensionIsLifted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"name":"carrier-weights","scope":"logistics","entity":"Parcel",`+
+			`"unitSuspension":"the unit of weight changed, from kg to t"}`)
+	}))
+	t.Cleanup(srv.Close)
+	f := filepath.Join(t.TempDir(), "e.yaml")
+	if err := os.WriteFile(f, []byte("kind: Export\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runLm(t, srv, "export", "apply", "-f", f)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	want := "It was suspended: the unit of weight changed, from kg to t. It runs again with this definition.\n"
+	if !strings.HasSuffix(out, want) {
 		t.Errorf("out = %q, want it to end with %q", out, want)
 	}
 }

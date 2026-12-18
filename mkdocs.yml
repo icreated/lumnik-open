@@ -125,6 +125,7 @@ nav:
   - Entities:
     - Fuse: entities.md
     - Dates and numbers: entities-types.md
+    - Units: units.md
     - Joins: entities-joins.md
     - Join a metric: entities-metric-joins.md
     - Resolve: entities-resolution.md

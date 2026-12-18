@@ -1,12 +1,20 @@
 package io.lumnik.hub.view;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.ask.SchemaCardStore;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.tenant.RequireTenant;
+import io.lumnik.hub.unit.DisplayUnits;
+import io.lumnik.hub.unit.ReadUnits;
+import io.lumnik.hub.unit.UnitsManifest;
+import io.lumnik.hub.unit.UnitsStore;
+import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.Consumes;
@@ -18,7 +26,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -33,11 +43,23 @@ public class ViewDetailResource {
 
     @Inject SchemaCardStore cards;
     @Inject ViewDetailReader reader;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject EntityRegistry registry;
+    @Inject UnitsStore units;
 
     private final ViewManifestParser parser = new ViewManifestParser();
     private final ViewResolver resolver = new ViewResolver();
 
-    public record Field(String name, String label, Object value) {}
+    /**
+     * One field of the record: its value as stored and (#2523) the unit it is stored in — for a unit read per row, its
+     * row's — and its figure in the unit the tenant's display shows it in when the display moves it.
+     */
+    public record Field(String name, String label, Object value,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String unit,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Displayed display) {}
+
+    /** A field's figure in the unit the tenant's display shows it in. */
+    public record Displayed(Object value, String unit) {}
     public record DetailResponse(String title, String key, List<Field> fields,
                                  boolean conflictLedger, List<ConflictLedger.Conflict> conflicts) {}
 
@@ -75,10 +97,19 @@ public class ViewDetailResource {
         }
 
         ViewDetailReader.DetailRow row = read.rows().get(0);
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (int i = 0; i < rv.columns().size(); i++) values.put(rv.columns().get(i).name(), rv.wire(row.values().get(i)));
+        ReadUnits held = ViewUnits.of(adminDs, registry, tenant, rv);
+        UnitsManifest.Display tenants = held.moving().isEmpty() ? UnitsManifest.DEFAULT : units.display(tenant);
+        DisplayUnits.Row shown = !tenants.moves() ? null : DisplayUnits.row(values, held.moving(), held.levels(),
+            tenants, units.vocabulary(held.owner())).orElse(null);   // its source's owner's units (#2542)
         List<Field> fields = new ArrayList<>();
-        for (int i = 0; i < rv.columns().size(); i++) {
-            ResolvedView.Column col = rv.columns().get(i);
-            fields.add(new Field(col.name(), col.label(), rv.wire(row.values().get(i))));
+        for (ResolvedView.Column col : rv.columns()) {
+            String name = col.name();
+            Displayed display = shown == null || !shown.values().containsKey(name) ? null
+                : new Displayed(shown.values().get(name), shown.units().get(name));
+            fields.add(new Field(name, col.label(), values.get(name), DisplayUnits.stored(held.declared().get(name), values),
+                display));
         }
         List<ConflictLedger.Conflict> conflicts = read.ledgerPresent()
             ? ConflictLedger.parse(row.conflictsJson(), rv) : List.of();

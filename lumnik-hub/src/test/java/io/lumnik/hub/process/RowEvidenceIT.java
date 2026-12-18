@@ -7,6 +7,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -114,8 +115,7 @@ class RowEvidenceIT {
         exec("DELETE FROM connector.connector WHERE name IN ('re-platform', 're-config')");
         exec("DELETE FROM connector.entity_manifest WHERE name = 'rebasin'");   // shared: never left over dropped relations
         exec("DROP VIEW IF EXISTS connector.v_rebasin");
-        exec("DROP TABLE IF EXISTS connector.t_re_reading");
-        exec("DROP TABLE IF EXISTS connector.t_re_config");
+        TestTables.dropHeld(adminDs, "connector", "t_re_reading", "t_re_config");
     }
 
     /** A dynamic table as a connector makes it: its id, its hash, RLS. */

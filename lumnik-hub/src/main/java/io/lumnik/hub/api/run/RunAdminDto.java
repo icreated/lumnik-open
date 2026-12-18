@@ -21,6 +21,12 @@ public record RunAdminDto(
     long recordsSkipped,
     long cellErrors,
     /**
+     * When a person accepted that the values this run emptied are missing (#2470), and who; null when none did.
+     * {@code cellErrors} stays as counted.
+     */
+    Instant lossAcceptedAt,
+    Long lossAcceptedBy,
+    /**
      * Rows removed because the source no longer holds them (#1195), or older versions of a key (#1196):
      * outside the conservation identity.
      */
@@ -65,6 +71,7 @@ public record RunAdminDto(
         r.getEndpointId(), endpointName, r.getStatus(),
         r.getStartedAt(), r.getEndedAt(),
         r.getRecordsIn(), r.getRecordsOut(), r.getRecordsSkipped(), r.getCellErrors(),
+        r.getLossAcceptedAt(), r.getLossAcceptedBy(),
         r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived(), r.getSourceCoverageAt(),
         r.scriptVersions(), r.getTriggeredBy(), r.getChunkCount(),
         r.getErrorMessage(), deadLetterCount,

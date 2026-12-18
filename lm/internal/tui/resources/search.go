@@ -308,7 +308,7 @@ func (p *Search) SelectedDescribe() (string, string, bool) {
 	if h, ok := p.selectedHit(); ok {
 		fmt.Fprintf(&b, "entity: %s\nkey:    %s\nscore:  %.2f\n\n", esc(h.Entity), esc(output.JoinPairs(h.Key, ",")), h.Score)
 		for _, n := range slices.Sorted(maps.Keys(h.Fields)) {
-			fmt.Fprintf(&b, "%s: %s\n", esc(n), esc(h.Fields[n]))
+			fmt.Fprintf(&b, "%s: %s\n", esc(n), esc(hitFieldValue(h, n)))
 		}
 		if h.CanonicalLink != "" {
 			fmt.Fprintf(&b, "\nlink: %s\n", esc(h.CanonicalLink))
@@ -329,3 +329,12 @@ func (p *Search) SelectedDescribe() (string, string, bool) {
 }
 
 func (p *Search) OnSelectionChange(cb func()) { p.onSelect = cb }
+
+// hitFieldValue is a hit's field as the describe shows it: its figure in the tenant's display, with the unit shown
+// (#2525), else as the index returned it.
+func hitFieldValue(h client.SearchHit, name string) string {
+	if f, ok := h.Display.Figure(name); ok {
+		return f
+	}
+	return h.Fields[name]
+}

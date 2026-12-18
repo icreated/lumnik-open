@@ -2,13 +2,22 @@ package io.lumnik.hub.export;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.unit.Conversion;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.format.ColumnFormatterRegistry;
 import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricManifest;
+import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.unit.UnitWarnings;
+import io.lumnik.hub.unit.UnitsStore;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The checks an Export of a metric holds against the metric as it is now (#2242, spec 2026-12-01 §5): it exists in the
@@ -20,16 +29,40 @@ public final class MetricSource {
 
     private MetricSource() {}
 
-    /** The first problem, worded as the apply door's 400, or the shape the snapshot reads and writes. */
+    /**
+     * The first problem, worded as the apply door's 400, or the shape the snapshot reads and writes. {@code units}, the
+     * Export's tenant's (#2541), is read only when a column says its receiver's unit, as the metric's definition is.
+     */
     public static ExportDefinitionCheck.Verdict resolve(ExportManifest manifest, Optional<StoredMetric> metric,
-                                                        Set<String> viewColumns, ColumnFormatterRegistry formatters) {
+                                                        Set<String> viewColumns, ColumnFormatterRegistry formatters,
+                                                        Supplier<Vocabulary> units) {
         Optional<String> problem = problem(manifest, metric, viewColumns);
         if (problem.isPresent()) return new ExportDefinitionCheck.Problem(problem.get());
         try {
-            return new ExportDefinitionCheck.Holds(SnapshotShape.of(manifest, formatters.compile(manifest)));
+            // the metric's definition is read only when a column says its receiver's unit (#2508): a delivery waiting
+            // for its first result asks this every tick
+            Map<String, Conversion> conversions = manifest.output().stream().noneMatch(c -> c.unit() != null) ? Map.of()
+                : conversions(manifest, MetricManifestParser.INSTANCE.parse(metric.orElseThrow().yaml()), viewColumns,
+                    metric.orElseThrow().owner(), units.get());
+            return new ExportDefinitionCheck.Holds(SnapshotShape.of(manifest, formatters.compile(manifest), conversions));
         } catch (IllegalArgumentException e) {
             return new ExportDefinitionCheck.Problem(e.getMessage());
         }
+    }
+
+    /**
+     * #2508: each measure's column converted from the unit {@code metric} declares into its receiver's. A column of its
+     * view that is no measure nor a key — one of a periods, over_time or across entry — holds a unit an Export does not
+     * read: refused as such, never as a column with none.
+     */
+    private static Map<String, Conversion> conversions(ExportManifest manifest, MetricManifest metric,
+                                                       Set<String> viewColumns, Long owner, Vocabulary units) {
+        Vocabulary source = UnitsStore.ofSource(owner, units);   // its measures in the metric's owner's units (#2541)
+        Map<String, String> unread = new HashMap<>();
+        for (String column : viewColumns)
+            if (!metric.measures().containsKey(column) && !MetricCompiler.groupKeys(metric).contains(column))
+                unread.put(column, "a column of a periods, over_time or across entry of metric " + metric.name());
+        return ExportUnits.conversions(manifest, UnitWarnings.unitsOf(metric, source), unread, source, units);
     }
 
     /**

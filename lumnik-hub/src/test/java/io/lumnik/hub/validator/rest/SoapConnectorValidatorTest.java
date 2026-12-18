@@ -2,6 +2,7 @@ package io.lumnik.hub.validator.rest;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.validator.ValidationError;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -20,7 +21,7 @@ class SoapConnectorValidatorTest {
 
     private List<ValidationError> validate(String specJson) throws Exception {
         JsonNode spec = M.readTree(specJson);
-        return validator.validateCrossField(spec);
+        return validator.validateCrossField(spec, () -> Vocabulary.CATALOGUE);
     }
 
     private static final String VALID = """

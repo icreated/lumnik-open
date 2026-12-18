@@ -22,7 +22,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -97,8 +96,7 @@ public final class MetricJoinSql {
      * {@link MetricJoiners#mismatch} finds nothing against, whose keys meet the Entity's columns.
      */
     static void preflight(Connection c, EntityManifest m, long tenant, MetricStore store, Set<String> callerScopes) {
-        new TreeSet<>(m.metricJoins().stream().map(EntityManifest.MetricJoin::metric).toList())
-            .forEach(name -> MetricDefinitionLock.shared(c, name));
+        MetricDefinitionLock.sharedJoinedBy(c, m);
         // first of all: a metric of a scope a bound caller does not hold is answered as one that does not exist, before
         // any other answer could say something of it
         Map<String, StoredMetric> joined = new HashMap<>();
@@ -121,7 +119,9 @@ public final class MetricJoinSql {
                 throw new MetricJoinRefusedException(at + " is shared: an Entity joins a metric of its own owner, a shared "
                     + "Entity a shared metric");
             if (stored.materialize() && !"valid".equals(stored.status()))
-                throw new MetricJoinRefusedException(at + " is invalid: apply it again first");
+                // #2489: a metric waiting for its Entity's unit is not repaired by applying it again: say why
+                throw new MetricJoinRefusedException(at + " is invalid: " + (stored.invalidReason() == null
+                    ? "apply it again first" : stored.invalidReason()));
             MetricManifest metric = MetricManifestParser.INSTANCE.parse(stored.yaml());
             Map<String, String> types = EntityViewCompiler.columnTypesOf(c, MetricCompiler.computeViewName(j.metric()));
             MetricJoiners.mismatch(metric, types, m.scopes(), j).ifPresent(why -> {
