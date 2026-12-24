@@ -6,6 +6,7 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -223,7 +224,7 @@ class HybridJsonbWriterIT {
         try (Connection inFlight = adminDs.getConnection()) {
             DynamicTableWriter.writeLock(inFlight, "ext", bare);
             try {
-                CompletableFuture.runAsync(() -> writeOne(spec, Map.of("id", "c", "amount", 4))).get(10, TimeUnit.SECONDS);
+                CompletableFuture.runAsync(() -> writeOne(spec, Map.of("id", "c", "amount", 4)), TestThreads.OWN).get(10, TimeUnit.SECONDS);
             } finally {
                 DynamicTableWriter.releaseWriteLock(inFlight, "ext", bare);
             }
@@ -272,7 +273,7 @@ class HybridJsonbWriterIT {
             try (var st = other.createStatement()) {
                 st.execute("LOCK TABLE connector.hybrid_table IN EXCLUSIVE MODE");
             }
-            CompletableFuture<Void> write = CompletableFuture.runAsync(() -> writeOne("ext." + bare));
+            CompletableFuture<Void> write = CompletableFuture.runAsync(() -> writeOne("ext." + bare), TestThreads.OWN);
             int waiting = LockWaits.awaitBlockedBy(adminDs, other);
             Jdbc.queryOne(adminDs, "kill", "SELECT pg_terminate_backend(?)", ps -> ps.setInt(1, waiting),
                 rs -> rs.getBoolean(1));
@@ -312,9 +313,9 @@ class HybridJsonbWriterIT {
     /** A first write into each table, both at once, as two replicas make them. */
     private void writeAtOnce(String first, String second) throws Exception {
         CompletableFuture<Void> a = CompletableFuture.runAsync(() -> writeAsSystem(new HybridJsonbSpec(first, "$.id",
-            List.of()), Map.of("id", "a"), null, UUID.randomUUID(), UUID.randomUUID()));
+            List.of()), Map.of("id", "a"), null, UUID.randomUUID(), UUID.randomUUID()), TestThreads.OWN);
         CompletableFuture<Void> b = CompletableFuture.runAsync(() -> writeAsSystem(new HybridJsonbSpec(second, "$.id",
-            List.of()), Map.of("id", "b"), null, UUID.randomUUID(), UUID.randomUUID()));
+            List.of()), Map.of("id", "b"), null, UUID.randomUUID(), UUID.randomUUID()), TestThreads.OWN);
         CompletableFuture.allOf(a, b).get(30, TimeUnit.SECONDS);
     }
 
@@ -439,7 +440,7 @@ class HybridJsonbWriterIT {
                 writer.write(spec, List.of(item), 1L, UUID.randomUUID(), UUID.randomUUID());
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* no transaction left to roll back */ }
+                try { utx.rollback(); } catch (Exception _) { /* no transaction left to roll back */ }
                 throw new RuntimeException(e);
             }
         });
@@ -736,7 +737,8 @@ class HybridJsonbWriterIT {
             delete.setAutoCommit(false);
             DynamicTableWriter.firstWriteLock(delete, "ext", bare);   // what the purge holds while it decides
             CompletableFuture<Void> write = CompletableFuture.runAsync(() ->
-                writeAsSystem(spec, Map.of("id", "second"), null, UUID.randomUUID(), UUID.randomUUID()));
+                writeAsSystem(spec, Map.of("id", "second"), null, UUID.randomUUID(), UUID.randomUUID()),
+                    TestThreads.OWN);
             Thread.sleep(1000);
             assertFalse(write.isDone(), "the write must wait for the delete's decision");
             delete.commit();
@@ -763,7 +765,7 @@ class HybridJsonbWriterIT {
                 st.execute("DELETE FROM connector.dynamic_table WHERE connector_id = '" + writer + "'");
             }
             CompletableFuture<Void> write = CompletableFuture.runAsync(() ->
-                writeAsSystem(spec, Map.of("id", "a"), null, writer, UUID.randomUUID()));
+                writeAsSystem(spec, Map.of("id", "a"), null, writer, UUID.randomUUID()), TestThreads.OWN);
             Thread.sleep(1000);   // the write now holds the lock and waits on the deleted registry row
             long start = System.nanoTime();
             try {
@@ -772,7 +774,12 @@ class HybridJsonbWriterIT {
             } catch (SQLException deadlockOrTimeout) {
                 delete.rollback();
             }
-            write.get(15, TimeUnit.SECONDS);
+            try {
+                write.get(15, TimeUnit.SECONDS);
+            } catch (ExecutionException victim) {
+                // The write may be the cycle's victim: it then writes no row its connector's record would not find (#2635).
+                assertEquals("40P01", Jdbc.sqlStateOf(victim));
+            }
             assertTrue(Duration.ofNanos(System.nanoTime() - start).toSeconds() < 5,
                 "Postgres resolved the cycle (deadlock_timeout), rather than the 8s lock_timeout");
         }

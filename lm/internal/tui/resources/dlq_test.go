@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/config"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/icreated/lumnik-open/lm/internal/types"
 	"github.com/rivo/tview"
@@ -61,6 +62,27 @@ func TestDLQ_connectorNameInCellAndDescribe(t *testing.T) {
 	for _, want := range []string{"orders-csv", "11111111-2222-3333-4444-555555555555"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("describe must carry %q (name for the reader, id for the script):\n%s", want, body)
+		}
+	}
+}
+
+// #2570: describe says how, when and by whom an entry was closed, as `lm dlq get` does — Lux's drill-down lands here.
+func TestDLQDescribe_saysWhoClosedIt(t *testing.T) {
+	at := time.Date(2026, 12, 19, 1, 6, 0, 0, time.UTC)
+	by := int64(7)
+	d := &DLQ{table: tview.NewTable(), sortCol: style.NewColumnSort([]string{"CONNECTOR", "CAPTURED", "REASON"}),
+		items: []types.DeadLetter{
+			{ID: "dl1", RunID: "r1", Resolution: "DISCARDED", ResolvedAt: &at, ResolvedBy: &by},
+			{ID: "dl2", RunID: "r1"},
+		}}
+	d.render()
+	for row, want := range map[int]string{
+		1: "resolution:  DISCARDED, " + output.HumanTime(&at) + " by user 7\n",
+		2: "resolution:  open\n",
+	} {
+		d.table.Select(row, 0)
+		if _, body, _ := d.SelectedDescribe(); !strings.Contains(body, want) {
+			t.Errorf("describe missing %q:\n%s", want, body)
 		}
 	}
 }

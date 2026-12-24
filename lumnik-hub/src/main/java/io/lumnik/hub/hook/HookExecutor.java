@@ -33,7 +33,7 @@ public class HookExecutor implements HookSpi {
 
     public <T> void fire(LifecycleEvent event, T entity) {
         if (entity == null) return;
-        Long tenantId = TenantContextFilter.CURRENT_TENANT.get();
+        Long tenantId = TenantContextFilter.current();
         List<HookBinding> bindings = registry.findFor(entity.getClass(), event, tenantId);
         for (HookBinding b : bindings) {
             if (!overrides.isEnabled(tenantId, b.id(), b.enabled())) {
@@ -45,7 +45,7 @@ public class HookExecutor implements HookSpi {
     }
 
     public void fireAction(String action, LifecycleEvent.Phase phase, Object payload) {
-        Long tenantId = TenantContextFilter.CURRENT_TENANT.get();
+        Long tenantId = TenantContextFilter.current();
         List<HookBinding> bindings = registry.findForAction(action, phase, tenantId);
         for (HookBinding b : bindings) {
             if (!overrides.isEnabled(tenantId, b.id(), b.enabled())) {

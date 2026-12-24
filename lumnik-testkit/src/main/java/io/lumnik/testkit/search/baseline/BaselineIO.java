@@ -1,6 +1,7 @@
 package io.lumnik.testkit.search.baseline;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +18,7 @@ import java.util.Optional;
  */
 public final class BaselineIO {
 
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper JSON_MAPPER = Mappers.reading().build();
 
     private BaselineIO() {
     }

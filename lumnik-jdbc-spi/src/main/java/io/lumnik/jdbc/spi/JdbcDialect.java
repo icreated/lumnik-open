@@ -57,6 +57,14 @@ public interface JdbcDialect {
    */
   Map<String, String> isolationProperties();
 
+  /**
+   * The driver properties {@link #readColumn} needs to read every value whole, set on every connection like the
+   * others: PostgreSQL's driver cannot read a {@code timetz} at 24:00 in its binary format (#2607). Default: none.
+   */
+  default Map<String, String> readProperties() {
+    return Map.of();
+  }
+
   /** Quote an identifier for safe SQL composition. */
   String quoteIdentifier(String identifier);
 
@@ -86,6 +94,13 @@ public interface JdbcDialect {
    * {@code getObject}. A provider overrides it for types whose {@code getObject} is not a plain Java
    * value (a LOB locator, a driver-specific timestamp class), and may refuse a type it cannot read by
    * throwing {@link SQLException} (it is wrapped with the table's name by the reader).
+   *
+   * <p>A time of day keeps every digit when it is read as a {@code LocalTime} (a time without a
+   * zone; {@code LocalTime.MAX} is 24:00, as pgJDBC reads it) or an {@code OffsetTime} (a time with
+   * one): the reader hands either over as the {@code java.sql.Time} the driver would have
+   * built, its fraction of a second kept for the row hash and the stored text (#2601), and for a
+   * key: its equality, the cursor and the binding (#2607). A plain {@code java.sql.Time} keeps
+   * milliseconds only. The run's ceiling is read through this method too, so it is the rows' own value.
    */
   default Object readColumn(ResultSet rs, int index) throws SQLException {
     return rs.getObject(index);

@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.BatchProcessor;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowRegistry;
@@ -380,7 +381,7 @@ class WorkflowEntryBaselineIT {
             held.setAutoCommit(false);
             try (Statement st = held.createStatement()) {
                 st.execute("SELECT 1 FROM core.workflow_entry_watch WHERE tenant_id = " + TENANT + " FOR UPDATE");
-                CompletableFuture.runAsync(consumer::tick).get(20, TimeUnit.SECONDS);
+                CompletableFuture.runAsync(consumer::tick, TestThreads.OWN).get(20, TimeUnit.SECONDS);
             } finally {
                 held.rollback();
             }

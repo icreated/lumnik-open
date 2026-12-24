@@ -8,6 +8,7 @@ import io.lumnik.hub.export.run.ExportObligations.Obligation;
 import io.lumnik.hub.export.run.ExportRunLedger.NewRun;
 import io.lumnik.hub.scheduler.TenantScope;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -313,7 +314,7 @@ class ExportRemoveIT extends ExportEntryITSupport {
         holding(holder -> {
             assertThat(ExportManifestStore.lockForRemoval(holder, TENANT, EXPORT)).isPresent();
             ExportManifestStore.delete(holder, TENANT, row.id());
-            return CompletableFuture.supplyAsync(() -> runner.start(ExportRunRequest.manual(TENANT, EXPORT, null), row));
+            return CompletableFuture.supplyAsync(() -> runner.start(ExportRunRequest.manual(TENANT, EXPORT, null), row), TestThreads.OWN);
         }, start -> assertThat(start.get(30, TimeUnit.SECONDS)).isInstanceOf(StartResult.NotFound.class));
         assertThat(kept()).isEmpty();
     }
@@ -324,7 +325,7 @@ class ExportRemoveIT extends ExportEntryITSupport {
         Row row = stored();
         holding(holder -> {
             removedAndAppliedAgain(holder, row);
-            return CompletableFuture.supplyAsync(() -> runner.start(ExportRunRequest.manual(TENANT, EXPORT, null), row));
+            return CompletableFuture.supplyAsync(() -> runner.start(ExportRunRequest.manual(TENANT, EXPORT, null), row), TestThreads.OWN);
         }, start -> assertThat(start.get(30, TimeUnit.SECONDS)).isInstanceOf(StartResult.Changed.class));
         assertThat(kept()).isEmpty();
     }
@@ -341,7 +342,7 @@ class ExportRemoveIT extends ExportEntryITSupport {
     /** {@code lm export retry} of {@code run}, started now on another thread: its answer. */
     private static CompletableFuture<ExtractableResponse<?>> retrying(UUID run) {
         return CompletableFuture.supplyAsync(() -> given().headers(TestIdentity.tenantAndUser(TENANT))
-            .post("/api/exports/{name}/runs/{id}/retry", EXPORT, run).then().extract());
+            .post("/api/exports/{name}/runs/{id}/retry", EXPORT, run).then().extract(), TestThreads.OWN);
     }
 
     private long waiting() {
@@ -389,7 +390,7 @@ class ExportRemoveIT extends ExportEntryITSupport {
         Row row = stored();
         holding(holder -> {
             assertThat(ExportRunLedger.claim(holder, manual(row), false)).isInstanceOf(ExportRunLedger.Claimed.class);
-            return CompletableFuture.supplyAsync(() -> remove(EXPORT).extract().statusCode());
+            return CompletableFuture.supplyAsync(() -> remove(EXPORT).extract().statusCode(), TestThreads.OWN);
         }, removal -> assertThat(removal.get(30, TimeUnit.SECONDS)).isEqualTo(409));
         read("/api/exports/{name}", EXPORT).statusCode(200);
     }
@@ -400,7 +401,7 @@ class ExportRemoveIT extends ExportEntryITSupport {
         Row row = stored();
         holding(holder -> {
             removedAndAppliedAgain(holder, row);
-            return CompletableFuture.supplyAsync(() -> remove(EXPORT).extract());
+            return CompletableFuture.supplyAsync(() -> remove(EXPORT).extract(), TestThreads.OWN);
         }, removal -> {
             var answer = (ExtractableResponse<?>) removal.get(30, TimeUnit.SECONDS);
             assertThat(answer.statusCode()).isEqualTo(409);

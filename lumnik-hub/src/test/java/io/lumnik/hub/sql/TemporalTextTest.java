@@ -3,10 +3,16 @@ package io.lumnik.hub.sql;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.postgresql.util.PGobject;
 
 import java.sql.Date;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.AbstractMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,6 +88,45 @@ class TemporalTextTest {
         } finally {
             TimeZone.setDefault(hubZone);
         }
+    }
+
+    /** #2499: see {@link TemporalText#wire}. */
+    @Test
+    void wiresADateAsItsCalendarDate_whateverTheHubsZone() {
+        TimeZone hubZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Paris"));
+        try {
+            assertThat(TemporalText.wire(Date.valueOf("2024-01-15"))).isEqualTo("2024-01-15");
+        } finally {
+            TimeZone.setDefault(hubZone);
+        }
+    }
+
+    /** #2555: see {@link TemporalText#wire}. */
+    @Test
+    void wiresADriverObjectAsItsText() throws SQLException {
+        String text = "{\"a\": 1.50, \"b\": [1, 2]}";
+        PGobject jsonb = new PGobject();
+        jsonb.setType("jsonb");
+        jsonb.setValue(text);
+
+        assertThat(TemporalText.wire(jsonb)).isEqualTo(text);
+    }
+
+    /** #2556: the served rows are a copy, so a reader that needs the cells' own types reads the rows untouched. */
+    @Test
+    void wiredRowsAreACopyEachCellWiredInItsColumnOrder() {
+        Date day = Date.valueOf("2024-01-15");
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("on_day", day);
+        row.put("amount", 42L);
+        row.put("note", null);
+
+        List<Map<String, Object>> served = TemporalText.wired(List.of(row));
+
+        assertThat(served.get(0)).containsExactly(Map.entry("on_day", "2024-01-15"), Map.entry("amount", 42L),
+            new AbstractMap.SimpleEntry<>("note", null));
+        assertThat(row.get("on_day")).as("the rows themselves keep their cells").isSameAs(day);
     }
 
     /** #1303, #1310: see {@link TemporalText#render}. */

@@ -2,6 +2,7 @@ package io.lumnik.hub.api.sources;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
@@ -22,7 +23,7 @@ import java.util.Map;
  */
 public class CsvIngestForm {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.reading().build();
 
     @RestForm("file")
     public FileUpload fileUpload;

@@ -4,16 +4,21 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.event.RunTableStats;
+import io.lumnik.hub.connector.event.RunTableStats.HashTransition;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -52,6 +57,8 @@ class HybridJsonbWriterEventsIT {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Inject HybridJsonbWriter writer;
+    @Inject RowHasher hasher;
+    @Inject RunTableStats stats;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -104,6 +111,96 @@ class HybridJsonbWriterEventsIT {
         assertEquals(2, events.size());
         assertEquals(Map.of("entity", table, "entity_key", "h2", "op", "update", "row_id", idOf(table, "A")),
             events.get(1).payload(), "an update names the same row");
+    }
+
+    /**
+     * #2603: a row rewritten for its hash alone, its data and promoted columns the same, is no business event. The
+     * corrected hash is written, the row's run and indexed_at stay those of its last change. The run counts it when the
+     * row's hash form moved (#2552): a hook's {@code java.sql.Timestamp} with microseconds, which its data writes to the
+     * millisecond. Counted subscribed or not: the chunk takes the returning path either way.
+     */
+    @ParameterizedTest(name = "subscribed {0}")
+    @ValueSource(booleans = {true, false})
+    void aRowRewrittenForItsHashAloneStagesNothingAndIsCounted(boolean subscribed) {
+        String table = table();
+        if (subscribed) subscribe(table);
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        Map<String, Object> item = movedItem("A", 10);
+        write(spec(table), List.of(item), List.of(sys(RowHasher.hashFormOne(item), first)));
+        String indexedAt = cell(table, "indexed_at");
+
+        write(spec(table), List.of(item), List.of(sys(hasher.hash(item), second)));
+
+        assertEquals(subscribed ? 1 : 0, events(table).size(), "the insert only");
+        assertEquals(hasher.hash(item), cell(table, "row_hash"));
+        assertEquals(first.toString(), cell(table, HybridJsonbSpec.RUN_COLUMN), "the run that last changed the row");
+        assertEquals(indexedAt, cell(table, "indexed_at"));
+        assertThat(stats.takeHashTransition(second)).containsExactly(Map.entry(table, new HashTransition(1, 0)));
+    }
+
+    /**
+     * Without a subscription, a chunk holding a moved value keeps the plain path's order: every item is written in
+     * turn, a key met twice included, and the run counts each write. Only B, a moved row whose hash alone is rewritten,
+     * is a migration: not C, its hash rewritten alone and its form unmoved, nor D, moved and its content changed.
+     */
+    @Test
+    void anUnsubscribedChunkHoldingAMovedValueWritesEveryItemInTurn() {
+        String table = table();
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        Map<String, Object> b = movedItem("B", 10);
+        Map<String, Object> dBefore = movedItem("D", 40);
+        Map<String, Object> dAfter = movedItem("D", 41);
+        write(spec(table), List.of(b, item("C", 30), dBefore), List.of(sys(RowHasher.hashFormOne(b), first),
+            sys("c1", first), sys(RowHasher.hashFormOne(dBefore), first)));
+
+        write(spec(table), List.of(item("A", 10), item("A", 20), b, item("C", 30), dAfter),
+            List.of(sys("a1", second), sys("a2", second), sys(hasher.hash(b), second), sys("c2", second),
+                sys(hasher.hash(dAfter), second)));
+
+        assertEquals("20", cell(table, "amount"), "A's second version, written after its first");
+        assertThat(stats.takeHashTransition(second)).containsExactly(Map.entry(table, new HashTransition(1, 0)));
+        assertThat(stats.drain(second)).containsExactly(Map.entry(table, Map.of("written", 5L, "skipped", 0L)));
+    }
+
+    /** An item whose time value has microseconds: its hash form moved (#2552). */
+    private static Map<String, Object> movedItem(String id, int amount) {
+        return Map.of("id", id, "amount", amount, "currency", "usd", "at", RowHashTransitionIT.at(123_456_000));
+    }
+
+    /** A hash rewritten alone on a row whose form did not move: still no event, and no migration. */
+    @Test
+    void aHashAloneRewriteOfAnUnmovedRowStagesNothingAndIsNotCounted() {
+        String table = table();
+        subscribe(table);
+        UUID second = UUID.randomUUID();
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null)));
+
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h2", second)));
+
+        assertEquals(1, events(table).size(), "the insert only");
+        assertThat(stats.takeHashTransition(second)).isEmpty();
+    }
+
+    /** Its data, or a promoted column, differing with the hash: an update, and no hash-only migration. */
+    @Test
+    void aRowWhoseContentChangedWithItsHashIsAnUpdateAndNotCounted() {
+        String table = table();
+        subscribe(table);
+        HybridJsonbSpec wider = new HybridJsonbSpec(table, "$.id", List.of(
+            new PromotedColumn("amount", "$.amount", SqlType.BIGINT, Optional.empty()),
+            new PromotedColumn("currency", "$.currency", SqlType.TEXT, Optional.empty())));
+        UUID dataChanged = UUID.randomUUID();
+        UUID promotedChanged = UUID.randomUUID();
+        write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null)));
+
+        write(spec(table), List.of(item("A", 11)), List.of(sys("h2", dataChanged)));
+        write(wider, List.of(item("A", 11)), List.of(sys("h3", promotedChanged)));
+
+        assertThat(events(table)).extracting(e -> e.payload().get("op")).containsExactly("insert", "update", "update");
+        assertThat(stats.takeHashTransition(dataChanged)).isEmpty();
+        assertThat(stats.takeHashTransition(promotedChanged)).isEmpty();
     }
 
     @Test
@@ -256,7 +353,7 @@ class HybridJsonbWriterEventsIT {
         CompletableFuture<Long> waiting;
         try {
             waiting = CompletableFuture.supplyAsync(() ->
-                write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))));
+                write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))), TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             assertFalse(waiting.isDone(), "the write waits while another event write of its table and tenant runs");
         } finally {
@@ -298,7 +395,7 @@ class HybridJsonbWriterEventsIT {
             Jdbc.update(other, "other", "UPDATE " + table + " SET row_hash = 'h2', amount = 20 WHERE external_id = 'A'",
                 ps -> {});
             waiting = CompletableFuture.supplyAsync(() ->
-                write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))));
+                write(spec(table), List.of(item("A", 10)), List.of(sys("h1", null))), TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, other);
             other.commit();
         }
@@ -320,8 +417,8 @@ class HybridJsonbWriterEventsIT {
         execSql(adminDs, "CREATE TRIGGER it_1816_log AFTER UPDATE ON " + table
             + " FOR EACH ROW EXECUTE FUNCTION " + logger + "()");
         try {
-            CompletableFuture<Void> first = CompletableFuture.runAsync(() -> alternate(table, 0));
-            CompletableFuture<Void> second = CompletableFuture.runAsync(() -> alternate(table, 1));
+            CompletableFuture<Void> first = CompletableFuture.runAsync(() -> alternate(table, 0), TestThreads.OWN);
+            CompletableFuture<Void> second = CompletableFuture.runAsync(() -> alternate(table, 1), TestThreads.OWN);
             CompletableFuture.allOf(first, second).get(120, TimeUnit.SECONDS);
 
             long changes = scalar(adminDs, "SELECT count(*) FROM " + log);
@@ -410,6 +507,11 @@ class HybridJsonbWriterEventsIT {
     /** The stored row's id, as the event carries it: a string. */
     private String idOf(String table, String externalId) {
         return scalarText("SELECT id::text FROM " + table + " WHERE external_id = '" + externalId + "'");
+    }
+
+    /** Row A's {@code column} of {@code table}, as text. */
+    private String cell(String table, String column) {
+        return scalarText("SELECT " + column + "::text FROM " + table + " WHERE external_id = 'A'");
     }
 
     private String scalarText(String sql) {

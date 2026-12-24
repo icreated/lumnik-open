@@ -3,6 +3,7 @@ package io.lumnik.hub.search;
 import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.common.unit.Vocabulary;
@@ -52,6 +53,7 @@ import java.util.function.Function;
  * provider (its own javadoc says so); everything downstream of that set — absence/degraded/
  * rejected semantics, ranking, pagination — is theirs, not this class's.
  */
+@CallerBound
 @Path("/api/search")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

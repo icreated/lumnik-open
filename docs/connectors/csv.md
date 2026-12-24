@@ -756,7 +756,8 @@ $ lm connector get erp-open-items
 - **A file read again is not a delivery.** A re-run that reads an old file again changes nothing.
 - **The decision stays in the inbox** until it is treated (`lm inbox ack`). The next delivery does not remove it.
 - **A disabled connector or endpoint expects nothing.** `lm connector pause` suspends the expectation; `resume`
-  starts it again from now. Deadlines in between are not judged.
+  starts it again from now. Deadlines in between are not judged. A miss judged before the pause is kept: after
+  `resume` the endpoint is still `MISSED`, under the same decision, until a new file ends the streak.
 - **A changed expectation starts again from now.** Applying the same expectation again keeps an open streak.
 - **Files only.** `lm validate` refuses `expects` on a database, REST or Kafka connector: their runs say when lumnik
   asked, not when the source produced its data.

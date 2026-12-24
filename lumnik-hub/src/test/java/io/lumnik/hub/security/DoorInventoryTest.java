@@ -191,16 +191,13 @@ class DoorInventoryTest {
   private static List<Path> roots;
 
   /**
-   * Each {@code lumnik-*} module's {@code src/main/java}, listed rather than named: a module added later is swept
-   * without editing this test. Not {@code SourceTree.find(module, …)}: from a module's cwd its first candidate is
-   * that module's own tree, whichever module is asked for.
+   * Each {@code lumnik-*} module's {@code src/main/java} ({@link SourceTree#reactorMainRoots}), read once. Not
+   * {@code SourceTree.find(module, …)}: from a module's cwd its first candidate is that module's own tree, whichever
+   * module is asked for.
    */
   private static List<Path> mainSourceRoots() throws IOException {
-    if (roots != null) return roots;
-    try (Stream<Path> modules = Files.list(SourceTree.reactorRoot())) {
-      return roots = modules.filter(m -> m.getFileName().toString().startsWith("lumnik-"))
-          .map(m -> m.resolve("src/main/java")).filter(Files::isDirectory).sorted().toList();
-    }
+    if (roots == null) roots = SourceTree.reactorMainRoots();
+    return roots;
   }
 
   private static String className(Path sourceRoot, Path file) {

@@ -203,7 +203,8 @@ OpenTelemetry is off in the shipped stacks:
   ```
 - Only traces are exported — no OTel metrics or logs.
 
-To send traces, run a collector (OTLP/gRPC) and set on the hub container:
+To send traces, run a collector that takes OTLP over gRPC. Point the hub at its gRPC port, 4317 by default: its
+HTTP port, 4318, does not take gRPC. Set on the hub container:
 
 ```bash
 QUARKUS_OTEL_SDK_DISABLED=false

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
@@ -40,6 +41,7 @@ import java.util.TreeMap;
  * an unknown column is refused), read the rows read-only under the caller's tenant. The first
  * per-scope app surface. Tenant comes only from the auth context (never a client header).
  */
+@CallerBound
 @Path("/api/views")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

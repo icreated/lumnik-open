@@ -1,8 +1,12 @@
 package io.lumnik.hub.sql;
 
+import org.postgresql.util.PGobject;
+
 import java.math.BigDecimal;
 
+import java.sql.Array;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -12,10 +16,14 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * How this platform reads a timestamp written as text — one rule, for every door that has to —
- * and how it writes one ({@link #render}).
+ * and how it writes one ({@link #render}), with every row cell a door serves as JSON ({@link #wire}).
  *
  * <p>It was written for the view filter, where the reason to accept everything was that the SQL
  * guard and the in-memory evaluator must never disagree on a row. The ingestion side needs the
@@ -51,17 +59,42 @@ public final class TemporalText {
     }
 
     /**
-     * The value a row cell is written into JSON as: a timestamp is the text {@link #render} gives it,
-     * every other value is left for the serializer, so numbers and booleans stay JSON scalars.
+     * The value a row cell is written into JSON as: a timestamp, a date, a {@link PGobject} or an array is the text
+     * {@link #render} gives it, every other value is left for the serializer, so numbers and booleans stay JSON
+     * scalars.
      * Jackson would write a timestamp as {@code 2026-07-01T00:00:00.000+00:00}, milliseconds only,
-     * or as epoch millis without the Quarkus defaults (#1314).
+     * or as epoch millis without the Quarkus defaults (#1314); and a date, which the driver builds at
+     * midnight in the hub JVM's zone, as epoch millis or, by Jackson 3's defaults, as that midnight's
+     * instant: the day before on a hub east of Greenwich (#2499). A {@code PGobject} (a {@code jsonb} or {@code json}
+     * as PostgreSQL writes it, an {@code interval}, an {@code inet}) it would write as its properties, and an array's
+     * getters reach into its connection: a 500 (#2555).
      */
     public static Object wire(Object value) {
-        return value instanceof Timestamp t ? render(t) : value;
+        return switch (value) {
+            case Timestamp t -> render(t);
+            case Date d -> render(d);
+            case PGobject o -> render(o);
+            case Array a -> render(a);
+            case null, default -> value;
+        };
     }
 
     /**
-     * The value an entity's cell is written into JSON as (#1338): a timestamp as {@link #wire}, and a number as
+     * {@code rows} as JSON writes them, each cell by {@link #wire}: a copy, in the rows' column order, so a reader that
+     * still needs the cells' own types (a unit conversion, a guard) reads the rows untouched (#2556).
+     */
+    public static List<Map<String, Object>> wired(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            row.forEach((column, cell) -> copy.put(column, wire(cell)));
+            out.add(copy);
+        }
+        return out;
+    }
+
+    /**
+     * The value an entity's cell is written into JSON as (#1338): a timestamp or a date as {@link #wire}, and a number as
      * its text too — an entity says every value as a string (docs/entities.md), and a fused number now keeps its
      * type in the view only so that it orders and compares as one. A decimal is fused without trailing zeros, so
      * its plain text is {@code 999.5}, never {@code 9.995E+2}; a bigint past 2^53 keeps every digit.

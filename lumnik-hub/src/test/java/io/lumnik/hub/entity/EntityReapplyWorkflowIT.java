@@ -14,6 +14,7 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -425,7 +426,7 @@ class EntityReapplyWorkflowIT {
             Jdbc.update(holder, "EntityReapplyWorkflowIT.rewrite", "UPDATE connector.entity_manifest SET yaml_text = ? "
                 + "WHERE name = 'efcommercial'", ps -> ps.setString(1, joined));
             CompletableFuture<ValidatableResponse> apply =
-                CompletableFuture.supplyAsync(() -> applyWorkflow(HUB, "statut", "ventes", ""));
+                CompletableFuture.supplyAsync(() -> applyWorkflow(HUB, "statut", "ventes", ""), TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("efcommercial"), 1);
             holder.commit();
             apply.get(30, TimeUnit.SECONDS).statusCode(400)

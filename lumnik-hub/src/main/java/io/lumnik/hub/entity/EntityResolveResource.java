@@ -1,6 +1,7 @@
 package io.lumnik.hub.entity;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.entity.resolution.EntityResolutionPass;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
@@ -19,6 +20,7 @@ import java.util.Map;
  * next connector run. Same posture as {@link EntityApplyResource}: {@code lm_admin}, {@code
  * allowsAll} (a replay writes into the crosswalk, the same authority apply already requires).
  */
+@CallerBound
 @Path("/api/entities/{name}/resolve")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")

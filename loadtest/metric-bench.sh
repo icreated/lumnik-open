@@ -16,12 +16,12 @@
 #   TIERS       comma-separated row counts, default 100000,1000000,3000000
 #   MUTATIONS   the mutations arm's ledger rows on one table, default 500000
 #   TMPFS_SIZE  the database's memory, default 6g (3 M rows in two sources take about 1.5 GB)
-#   JAVA_HOME   must be Java 21 (see CLAUDE.md)
+#   JAVA_HOME   must be Java 25 (see CLAUDE.md)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-. scripts/lib/java21.sh
+. scripts/lib/java25.sh
 
 NAME=metric-bench-pg
 TIERS="${TIERS:-100000,1000000,3000000}"

@@ -109,7 +109,7 @@ public class PgcryptoSecretResolver implements SecretResolver {
         if (tenantId == null) {
             throw new IllegalStateException(
                 "SecretResolver.resolve() called without an active tenant context. " +
-                "Set a tenant via CurrentTenantHolder.set(tenantId) or TenantContext.callAs(...).");
+                "Bind a tenant with TenantContext.callAs(tenantId, ...).");
         }
 
         List<String> audience = SecretAudience.current();

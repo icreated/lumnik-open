@@ -102,14 +102,19 @@ public class DeliveryObservations {
         Instant consumed = stored.map(s -> s.observation().consumedAt()).orElse(null);
         String reason = !conn.enabled() ? "the connector is disabled" : !ep.enabled() ? "the endpoint is disabled" : null;
         if (stored.isPresent() && reconciled(stored.get(), reason == null, expects, conn.epoch(), ep.epoch())) return;
+        // a streak opened under this very expectation: a pause keeps it, a resume gives it back — a miss judged before
+        // the pause is still one after (#2574); a changed expectation drops it, as it does while running
+        Optional<Observation> streak = stored.map(DeliveryObservationStore.Stored::observation)
+            .filter(o -> o.streakSince() != null && expects.fingerprint().equals(o.fingerprint()));
         Observation next;
         if (reason != null) {
-            next = new Observation(DeliveryState.SUSPENDED, reason, expects.fingerprint(), null, null, null, consumed,
-                null, null, null);
+            next = streak.map(o -> o.suspended(reason)).orElseGet(() -> new Observation(DeliveryState.SUSPENDED, reason,
+                expects.fingerprint(), null, null, null, consumed, null, null, null));
         } else {
-            next = new Observation(DeliveryState.HEALTHY, null, expects.fingerprint(), now,
-                expects.lastDeadlineAtOrBefore(now), DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), now),
-                consumed, null, null, null);
+            next = streak.map(o -> o.resumed(now, expects.lastDeadlineAtOrBefore(now))).orElseGet(() ->
+                new Observation(DeliveryState.HEALTHY, null, expects.fingerprint(), now,
+                    expects.lastDeadlineAtOrBefore(now), DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), now),
+                    consumed, null, null, null));
         }
         DeliveryObservationStore.save(c, tenant, connectorId, ep.id(), next, conn.epoch(), ep.epoch());
     }
@@ -161,13 +166,15 @@ public class DeliveryObservations {
 
     /** {@link #row(ResultSet, Expects, Instant)} of a row whose stored state is {@code stored}. */
     private static Row row(ResultSet rs, DeliveryState stored, Expects expects, Instant now) throws SQLException {
-        Instant judged = Jdbc.instant(rs, 5);
+        // what a suspension keeps for the resume (#2574) is not said while suspended: nothing is judged, no streak runs
+        boolean suspended = stored == DeliveryState.SUSPENDED;
+        Instant judged = suspended ? null : Jdbc.instant(rs, 5);
+        Instant streak = suspended ? null : Jdbc.instant(rs, 6);
         Instant unchecked = uncheckedSince(stored, judged, Jdbc.instant(rs, 7), expects, now);
         UUID id = rs.getObject(8, UUID.class);
         return unchecked != null
             ? new Row(id, rs.getString(1), SourceDelivery.UNCHECKED, null, Jdbc.instant(rs, 4), unchecked, judged, true)
-            : new Row(id, rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4), Jdbc.instant(rs, 6),
-                judged, false);
+            : new Row(id, rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4), streak, judged, false);
     }
 
     /**

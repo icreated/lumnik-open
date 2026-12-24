@@ -20,7 +20,8 @@ import static lombok.AccessLevel.PROTECTED;
 @Setter
 @NoArgsConstructor(access = PROTECTED)
 @Entity
-@Auditable(fields = {"login", "email", "locked", "defaultScope"})
+// archivedAt and deletedAt: a deprovisioning (SCIM archives, deletes) reads as what it did, not as an empty UPDATE
+@Auditable(fields = {"login", "email", "locked", "defaultScope", "archivedAt", "deletedAt"})
 @Table(schema = "identity", name = "app_user", uniqueConstraints = {
     @UniqueConstraint(name = "uq_user_login", columnNames = {"tenant_id", "login"})
 })

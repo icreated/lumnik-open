@@ -1,9 +1,12 @@
 package io.lumnik.hub.workflow;
 
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static io.restassured.RestAssured.given;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -12,6 +15,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -66,6 +70,7 @@ class ViewSweepBenchmark {
         int n = Integer.getInteger("bench.keys", 100_000);
         sql("DROP VIEW IF EXISTS connector.v_viewbenchevent",
             "DROP TABLE IF EXISTS " + EVENTS,
+            "DELETE FROM connector.dynamic_table WHERE table_name = 't_viewbench_events'",
             "CREATE TABLE " + EVENTS + " (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, event_id text, "
                 + "door text, door_state text, occurred_at text, _ingested_at timestamptz NOT NULL DEFAULT now())",
             "INSERT INTO " + EVENTS + " (tenant_id, event_id, door, door_state, occurred_at) "
@@ -76,17 +81,33 @@ class ViewSweepBenchmark {
             "ALTER TABLE " + EVENTS + " FORCE ROW LEVEL SECURITY",
             "CREATE POLICY tenant_isolation ON " + EVENTS
                 + " USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint)",
-            "GRANT SELECT ON " + EVENTS + " TO lumnik_app",
+            // the sweep reads the entity's view on the readonly role: no default privilege hands it a table (V93)
+            "GRANT SELECT ON " + EVENTS + " TO lumnik_app, lumnik_readonly",
             "DELETE FROM core.workflow_observation WHERE workflow_name = 'wf-view-bench'",
             "DELETE FROM core.workflow_manifest WHERE name = 'wf-view-bench'");
+        // an Entity's sources are the tables its tenant ingests: recorded as the hub's writer records one (#2563)
+        RegisteredTables.register(adminDs, 1L, "t_viewbench_events");
         given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
             .contentType("application/yaml").body(ENTITY).post("/api/entities/apply").then().statusCode(200);
         manifests.upsert(1L, new WorkflowManifestParser().parse(WORKFLOW), WORKFLOW, null);
 
-        for (int run = 1; run <= 2; run++) {
-            long t0 = System.nanoTime();
-            sweep.sweepNow();
-            System.out.printf("BENCH keys=%d sweep#%d %d ms%n", n, run, (System.nanoTime() - t0) / 1_000_000);
+        // a sweep that fails is logged and skipped: a time is printed only for one that read the view and observed
+        // every document (the observations stay from the first sweep, so the pages read are each sweep's own proof)
+        AtomicInteger pages = new AtomicInteger();
+        sweep.afterRead(pages::incrementAndGet);
+        try {
+            for (int run = 1; run <= 2; run++) {
+                pages.set(0);
+                long t0 = System.nanoTime();
+                sweep.sweepNow();
+                long ms = (System.nanoTime() - t0) / 1_000_000;
+                assertThat(pages.get()).as("pages sweep #%d read", run).isPositive();
+                assertThat(scalar(adminDs, "SELECT count(*) FROM core.workflow_observation WHERE tenant_id = 1"
+                    + " AND workflow_name = 'wf-view-bench'")).as("documents observed").isEqualTo(n);
+                System.out.printf("BENCH keys=%d sweep#%d %d ms%n", n, run, ms);
+            }
+        } finally {
+            sweep.afterRead(() -> {});
         }
     }
 }

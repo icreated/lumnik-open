@@ -129,7 +129,7 @@ public class DeadLetterCapture {
   }
 
   /**
-   * Resolves tenant ID from the thread-local context when available (normal request path),
+   * Resolves tenant ID from the bound context when available (normal request path),
    * or falls back to looking up the connector's own tenantId (system / scheduler mode).
    */
   private Long resolveTenantId(UUID connectorId) {

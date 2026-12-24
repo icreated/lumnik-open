@@ -3,12 +3,14 @@ package io.lumnik.hub.app;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -37,6 +39,7 @@ import java.util.Set;
  * loses the default flag when this one takes it.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/apps/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -64,7 +67,7 @@ public class AppApplyResource {
     @Consumes({"application/yaml", "text/yaml", MediaType.APPLICATION_JSON})
     public Response apply(String body) {
         long tenant = RequireTenant.current();
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         AppManifest manifest = ApiErrors.orBadRequest(() -> parser.parse(root));
 
         // A key the parser does not honour would otherwise be accepted and stored, so a misspelled

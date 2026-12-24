@@ -58,7 +58,7 @@ class EntityResolutionSchemaRlsIT {
         // before the try-with-resources close() returns it to the pool.
         try {
           st.execute("ROLLBACK");
-        } catch (Exception ignored) {
+        } catch (Exception _) {
           // best effort — the connection may already be unusable.
         }
         throw e;

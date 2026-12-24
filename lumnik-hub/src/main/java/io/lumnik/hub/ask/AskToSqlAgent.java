@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.UnitRef;
@@ -411,6 +412,8 @@ public class AskToSqlAgent implements AskPort {
         Optional<String> computing = computing(tenantId, card, materialised, lang)
             .or(() -> joinedComputing(tenantId, card, joinedResults, lang));
         if (computing.isPresent()) return new AskResult(computing.get(), safeSql, List.of(), 0).withAbstained();
+        // the rows as the answer serves them, each cell by the hub's rule (#2556); the guards below read the rows' own
+        List<Map<String, Object>> served = TemporalText.wired(rows);
 
         // Honesty over a deceptive "none": never let a 0-row result be phrased as a confident negative —
         // nor a count of 0, the same miss told as one row (#1982). That row is kept: it is what the query returned.
@@ -418,7 +421,8 @@ public class AskToSqlAgent implements AskPort {
         if (rows.isEmpty() || ZeroRowGuard.foundNothing(safeSql, rows)) {
             String caveat = rows.isEmpty() ? AskSentences.zeroRows(lang) : AskSentences.nothingCounted(lang);
             var abstention = abstentionGuard.signpost(caveat, lang, lifecycleDoorIsRelevant, conflictsDoorIsRelevant);
-            return dated(new AskResult(abstention.answer(), safeSql, rows, rows.size(), null, abstention.otherDoors()),
+            return dated(new AskResult(abstention.answer(), safeSql, served, rows.size(), null,
+                    abstention.otherDoors()),
                 tenantId, safeSql, card, materialised, joined)
                 .withDisputed(disputed.disputed(), disputed.truncated()).withAbstained();
         }
@@ -437,7 +441,7 @@ public class AskToSqlAgent implements AskPort {
             // runtime error, output limit) is said so, once — the analytic client makes a single attempt
             // (AnalyticSingleAttempt), and this agent does not replay it.
             LOG.warn("AskToSqlAgent phrasing failed for scope " + scope + " (" + rows.size() + " rows)", e);
-            return dated(new AskResult(AskSentences.phrasingFailed(lang), safeSql, rows, rows.size()),
+            return dated(new AskResult(AskSentences.phrasingFailed(lang), safeSql, served, rows.size()),
                 tenantId, safeSql, card, materialised, joined)
                 .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised))
                 .withAbstained();
@@ -466,7 +470,7 @@ public class AskToSqlAgent implements AskPort {
         // P5: successful asks leave a trace too — counts and timing only, never the
         // question or the SQL (both can carry user values; same posture as chat logging).
         LOG.infof("ask answered: scope=%s rows=%d", scope, rows.size());
-        AskResult result = dated(new AskResult(answer, safeSql, rows, rows.size()),
+        AskResult result = dated(new AskResult(answer, safeSql, served, rows.size()),
             tenantId, safeSql, card, materialised, joined)
             .withDisputed(disputed.disputed(), disputed.truncated()).withMetrics(citations.of(tenantId, metrics, materialised));
         return withheld ? result.withAbstained() : result;
@@ -843,7 +847,7 @@ public class AskToSqlAgent implements AskPort {
             + "Do not list the rows: answer in at most three sentences.\n";
     }
 
-    private static final ObjectMapper PROMPT_JSON = new ObjectMapper();
+    private static final ObjectMapper PROMPT_JSON = Mappers.writing().build();
 
     static String fenced(Object value) {
         try {

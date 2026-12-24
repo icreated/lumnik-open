@@ -1,6 +1,7 @@
 package io.lumnik.hub.hook;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+@CallerBound
 @Path("/api/platform/hooks")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")
@@ -50,7 +52,7 @@ public class HookResource {
                            ToggleRequest body) {
         Long tenantId = queryTenantId != null
             ? queryTenantId
-            : TenantContextFilter.CURRENT_TENANT.get();
+            : TenantContextFilter.current();
         if (tenantId == null) throw new BadRequestException("Tenant required");
         // Same gate, same reason as HookOverrideResource: the switch this reaches is effective
         // now, and lm_admin says nothing about which tenant.

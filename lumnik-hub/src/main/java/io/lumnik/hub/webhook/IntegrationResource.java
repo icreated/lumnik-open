@@ -1,5 +1,6 @@
 package io.lumnik.hub.webhook;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.identity.KnownKeysOnly;
 import io.lumnik.identity.Require;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 
 @TenantWide
+@CallerBound
 @Path("/api/tenants/{tid}/integrations")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

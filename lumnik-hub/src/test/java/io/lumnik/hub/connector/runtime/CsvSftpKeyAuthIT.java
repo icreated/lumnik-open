@@ -19,7 +19,6 @@ import org.junit.jupiter.api.*;
 import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import org.junit.jupiter.api.BeforeEach;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.MountableFile;
 
@@ -77,15 +76,9 @@ class CsvSftpKeyAuthIT {
 
         // No password set → key-only auth. The .pub is copied into the atmoz key dir before the
         // entrypoint runs, so it is appended to authorized_keys on startup.
-        sftp = new GenericContainer<>(SftpTestImage.PINNED).withExposedPorts(22)
+        sftp = SftpTestImage.container(USER + "::::upload")
             .withCopyToContainer(Transferable.of(pubLine + "\n"),
-                "/home/" + USER + "/.ssh/keys/id_test_rsa.pub")
-            .withCommand(USER + "::::upload")
-            // Wait for sshd to LISTEN, not merely for the published port to accept: the
-            // docker-proxy binds that port at container start, while the entrypoint is still
-            // generating host keys — a connection landing in that window is accepted and then
-            // dropped, which is what a bare withExposedPorts(22) races against.
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+                "/home/" + USER + "/.ssh/keys/id_test_rsa.pub");
         sftp.start();
         sftp.copyFileToContainer(MountableFile.forClasspathResource("/csv/customers-simple.csv"),
             "/home/" + USER + "/upload/customers.csv");

@@ -42,6 +42,12 @@ public final class MetricCoverage {
     public record Coverage(Instant asOf, String fingerprint) {}
 
     /**
+     * One stream of a source table, as the coverage counts it: its writer, its endpoint (null: the writer's own runs,
+     * which carry none) and {@code coveredAt}, the newest coverage its {@code Completed} runs attest (null: none).
+     */
+    public record Covered(String table, UUID writer, UUID endpoint, Instant coveredAt) {}
+
+    /**
      * The tables of the text array bound first ({@code schema.name}), {@code q}, and the streams that write them,
      * {@code streams}, as SQL reads them ({@code connector.table_streams}, V147, #2455): each live writer and each
      * endpoint of it that wrote the table (#2350), the writer itself when no endpoint counts. Each with its connector's
@@ -51,7 +57,7 @@ public final class MetricCoverage {
      * The function is inlined: each stream is probed from the head of its own index, once whatever the number of its
      * tables. A query that reads {@code streams} once ({@link #SQL}) probes for the instant it reads only; one that
      * reads it twice ({@link #AS_OF}, Lux) has it materialised whole, so its {@code Completed} coverage is probed once
-     * more per stream, for nothing: four probes instead of three.
+     * more per stream: four probes instead of three, for nothing in {@link #AS_OF}, read by Lux (#2643).
      */
     private static final String STREAMS = "q AS (SELECT DISTINCT u.t FROM unnest(?::text[]) u(t)), "
         + "streams AS (SELECT * FROM connector.table_streams(?::text[], ?::bigint))";
@@ -133,21 +139,39 @@ public final class MetricCoverage {
      */
     public static Coverage walk(Connection c, long tenant, String entity) {
         List<String> tables = MetricWatermark.sourceTables(c, tenant, entity);
-        record Stream(String table, UUID writer, UUID endpoint, Instant attested) {}
-        List<Stream> streams = tables.isEmpty() ? List.of() : Jdbc.query(c, "MetricCoverage.walk", SQL,
-            ps -> bindStreams(ps, 1, tables, tenant), rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class),
+        List<Covered> streams = tables.isEmpty() ? List.of() : Jdbc.query(c, "MetricCoverage.walk", SQL,
+            ps -> bindStreams(ps, 1, tables, tenant), rs -> new Covered(rs.getString(1), rs.getObject(2, UUID.class),
                 rs.getObject(3, UUID.class), Jdbc.instant(rs, 4)));
+        return of(tables, streams);
+    }
+
+    /**
+     * The coverage of {@code tables} over the streams that write them ({@link #streams}): the oldest {@code coveredAt},
+     * null when a stream has none or a table no stream; the fingerprint names each participant, a table no stream
+     * writes too.
+     */
+    public static Coverage of(Collection<String> tables, Collection<Covered> streams) {
         TreeMap<String, Instant> attested = new TreeMap<>();
         Set<String> written = new HashSet<>();
-        for (Stream s : streams) {
+        for (Covered s : streams) {
             attested.put(s.table() + "|" + s.writer() + "|" + (s.endpoint() == null ? "-" : s.endpoint()),
-                s.attested());
+                s.coveredAt());
             written.add(s.table());
         }
         for (String table : tables)
             if (!written.contains(table)) attested.put(table + "|-|-", null);
         Instant asOf = attested.isEmpty() || attested.containsValue(null) ? null : Collections.min(attested.values());
         return new Coverage(asOf, AuditRecorder.sha256(String.join("\n", attested.keySet())));
+    }
+
+    /**
+     * Whether a generation cut at the coverage {@code fingerprint} names, owed a build from {@code rebuildAt} on
+     * ({@link #rebuildAt}; null: from any coverage), is owed one now that its sources' coverage is {@code now}: other
+     * participants, or a coverage at or past that instant.
+     */
+    public static boolean owes(Coverage now, String fingerprint, Instant rebuildAt) {
+        if (!now.fingerprint().equals(fingerprint)) return true;
+        return now.asOf() != null && (rebuildAt == null || !now.asOf().isBefore(rebuildAt));
     }
 
     /**

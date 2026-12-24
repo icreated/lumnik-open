@@ -1,10 +1,7 @@
 package io.lumnik.hub.entity;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import jakarta.ws.rs.WebApplicationException;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -38,14 +35,10 @@ class EntityApplyScopeBindingUnitTest {
               NAME: name
         """;
 
-    @BeforeEach void tenant() { CurrentTenantHolder.set(1L); }
-
-    @AfterEach void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
-
-    private static void bindTo(String... scopes) {
+    private static Caller bindTo(String... scopes) {
         var roles = new HashSet<>(Set.of("lm_admin"));
         for (String s : scopes) roles.add("scope:" + s);
-        CurrentRolesHolder.set(roles);
+        return new Caller(1L, null, roles);
     }
 
     private static EntityApplyResource resource() {
@@ -71,9 +64,9 @@ class EntityApplyScopeBindingUnitTest {
 
     @Test
     void apply_into_a_foreign_scope_is_refused_before_any_view_is_written() {
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
-        assertThatThrownBy(() -> resource().apply(CLIENTS_ENTITY))
+        assertThatThrownBy(() -> caller.call(() -> resource().apply(CLIENTS_ENTITY)))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e)).isEqualTo("scope not granted");
@@ -84,9 +77,10 @@ class EntityApplyScopeBindingUnitTest {
     void a_scopeless_entity_is_refused_for_a_bound_user() {
         // The same rule EntityReadResource already applies: a scopeless resource is invisible to a
         // bound user, so a bound admin must not be able to create one either.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource().apply(CLIENTS_ENTITY.replace("scopes: [clients]\n", "")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_ENTITY.replace("scopes: [clients]\n", ""))))
             .isInstanceOfSatisfying(WebApplicationException.class,
                 e -> assertThat(e.getResponse().getStatus()).isEqualTo(403));
     }
@@ -96,10 +90,10 @@ class EntityApplyScopeBindingUnitTest {
         // granted = {clients}, manifest = [clients, magasin]. An overlap is enough to READ a
         // resource, never enough to CREATE one: applying this would make the fused entity askable
         // in 'magasin', a scope this user does not hold. Scope escalation by partial overlap.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource()
-            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [clients, magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [clients, magasin]"))))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e)).isEqualTo("scope not granted");
@@ -108,28 +102,28 @@ class EntityApplyScopeBindingUnitTest {
 
     @Test
     void apply_into_every_held_scope_passes_the_gate() {
-        bindTo("clients", "magasin");
+        Caller caller = bindTo("clients", "magasin");
 
-        assertThatThrownBy(() -> resource()
-            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [clients, magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [clients, magasin]"))))
             .as("holding both, the gate lets it through to the unwired compiler")
             .isInstanceOf(NullPointerException.class);
     }
 
     @Test
     void apply_into_a_granted_scope_passes_the_gate() {
-        bindTo("clients");
+        Caller caller = bindTo("clients");
         // Past the gate it reaches the compiler, which is not wired here — an NPE means the gate
         // let it through, which is exactly what this row asserts.
-        assertThatThrownBy(() -> resource().apply(CLIENTS_ENTITY))
+        assertThatThrownBy(() -> caller.call(() -> resource().apply(CLIENTS_ENTITY)))
             .isInstanceOf(NullPointerException.class);
     }
 
     @Test
     void an_unscoped_user_is_untouched() {
-        CurrentRolesHolder.set(Set.of("lm_admin"));
+        Caller caller = new Caller(1L, null, Set.of("lm_admin"));
 
-        assertThatThrownBy(() -> resource().apply(CLIENTS_ENTITY))
+        assertThatThrownBy(() -> caller.call(() -> resource().apply(CLIENTS_ENTITY)))
             .isInstanceOf(NullPointerException.class);
     }
 
@@ -140,10 +134,10 @@ class EntityApplyScopeBindingUnitTest {
         // Holding magasin passes the incoming check. `customer` is already fused for clients, and
         // EntityViewCompiler.apply conflicts on (name) setting scopes = EXCLUDED.scopes: the clients
         // entity would be re-homed into magasin and its view recompiled under someone else's scope.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients")))
-            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients")))
+            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [magasin]"))))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e)).isEqualTo("scope not granted");
@@ -155,29 +149,29 @@ class EntityApplyScopeBindingUnitTest {
         // The subtler half: the incoming list is a SUBSET the caller fully holds, so allowsAll
         // passes on it. The stored row says [clients, magasin]; re-applying as [clients] drops
         // magasin, and the entity vanishes from a scope this user was never granted.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients", "magasin")))
-            .apply(CLIENTS_ENTITY))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients", "magasin")))
+            .apply(CLIENTS_ENTITY)))
             .isInstanceOfSatisfying(WebApplicationException.class,
                 e -> assertThat(e.getResponse().getStatus()).isEqualTo(403));
     }
 
     @Test
     void apply_updates_an_entity_of_scopes_the_caller_does_hold() {
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients"))).apply(CLIENTS_ENTITY))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients"))).apply(CLIENTS_ENTITY)))
             .as("its own entity: past both gates, into the unwired compiler")
             .isInstanceOf(NullPointerException.class);
     }
 
     @Test
     void apply_of_a_free_name_is_not_refused() {
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
-        assertThatThrownBy(() -> resource()
-            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_ENTITY.replace("scopes: [clients]", "scopes: [magasin]"))))
             .as("nothing is stored under this name — creating it is not re-homing")
             .isInstanceOf(NullPointerException.class);
     }

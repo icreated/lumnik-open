@@ -776,7 +776,7 @@ public class ConnectorEngine {
      */
     private RunStatus runLoadedEndpoint(Connector c, ConnectorEndpoint endpoint, UUID runId, RunLock lock) {
         // Everything this run does happens under its tenant AND under its identity in the log.
-        // TenantScope sets both ThreadLocals — the Hibernate filter's and the RLS GUC's — plus the
+        // TenantScope binds the tenant — the Hibernate filter's and the RLS GUC's — plus the
         // tenantId MDC, and RESTORES what was there; the hand-rolled pair this replaces removed
         // instead, which lost a synchronous caller's tenant on the way out. runId rides alongside so
         // every line raised mid-run says which run raised it: the sixteen reader/writer WARNs named
@@ -977,7 +977,35 @@ public class ConnectorEngine {
                 runId, status.sqlValue(), endpointLabel, r.getRecordsIn(), r.getRecordsOut(),
                 r.getRecordsSkipped(), r.getCellErrors(), r.getChunkCount(),
                 Duration.between(r.getStartedAt(), endedAt).toMillis(), reason);
+        Map<String, RunTableStats.HashTransition> transition = stats.takeHashTransition(runId);
+        if (!transition.isEmpty()) {
+            Connector connector = connectors.findById(r.getConnectorId());
+            Object connectorLabel = connector != null ? connector.getName() : r.getConnectorId();
+            transition.forEach((table, t) -> logHashTransition(runId, connectorLabel, endpointLabel, table, t));
+        }
         return true;
+    }
+
+    /**
+     * #2552's line, at a run's end, for a table whose rows met the transition, so the operator sees what the events
+     * do not say. INFO for rows whose hash changed while no business column did, which sends no event: a keyed
+     * rewrite, a full refresh's replacement, a hybrid upsert (#2603). WARN for
+     * keyless rows the run stored under their corrected hash while their form-1 hash is still there: shown by the
+     * write's probe, so the line is a fact, said once. It does not know the endpoint's transport, so it names both
+     * cases: a full refresh for a single-file endpoint, the operator's reconciliation for the others.
+     */
+    static void logHashTransition(UUID runId, Object connector, Object endpoint, String table,
+                                  RunTableStats.HashTransition t) {
+        if (t.keylessMovements() > 0) {
+            LOG.warnf("run %s: connector %s, endpoint %s, table %s: hash_only_migrations=%d keyless_hash_movements=%d "
+                + "— %d row(s) of %s are stored under both their legacy and corrected row hashes. A full refresh replaces "
+                + "them for a single-file endpoint. Other transports require operator reconciliation.",
+                runId, connector, endpoint, table, t.hashOnlyMigrations(), t.keylessMovements(), t.keylessMovements(), table);
+        } else {
+            LOG.infof("run %s: connector %s, endpoint %s, table %s: hash_only_migrations=%d keyless_hash_movements=%d "
+                + "— their row hash changed, their content did not: no data.row.changed",
+                runId, connector, endpoint, table, t.hashOnlyMigrations(), t.keylessMovements());
+        }
     }
 
     /**

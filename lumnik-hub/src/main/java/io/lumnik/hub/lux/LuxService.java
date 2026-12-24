@@ -202,7 +202,7 @@ public class LuxService {
     /**
      * {@link #read} of {@code m} on a worker thread, holding a permit of {@link #readers}, under its tenant as a request
      * runs ({@link TenantScope}: the tenant's id — never the system mode — for the Hibernate filter, for the RLS binding
-     * of the default pool, and in the log's MDC, so a failed read's WARN names it), all three unset once it ends.
+     * of the default pool, and in the log's MDC, so a failed read's WARN names it), all three as they were once it ends.
      */
     private Read readAside(long tenant, StoredMetric m) throws InterruptedException {
         readers.acquire();

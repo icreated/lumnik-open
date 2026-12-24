@@ -5,6 +5,7 @@ import static io.lumnik.hub.connector.domain.ConnectorRunStatus.PARTIAL;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
@@ -40,7 +41,7 @@ import java.util.function.Function;
  */
 public final class MetricWatermark {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     /**
      * Per table: the newest Completed or Partial run with an end time, of a live connector of this tenant registered as
@@ -154,7 +155,7 @@ public final class MetricWatermark {
      * The tables beneath {@code entity}'s {@code sources} only, each view followed as {@link #reads} follows it, never
      * a {@code joins} table: what an {@code over_time} series counts (#2248). Empty when the tenant reads no such entity.
      */
-    static List<String> sourceTables(Connection c, long tenant, String entity) {
+    public static List<String> sourceTables(Connection c, long tenant, String entity) {
         Set<String> tables = new LinkedHashSet<>();
         collect(c, tenant, entity.toLowerCase(Locale.ROOT), m -> m.sources().stream().map(EntityManifest.Source::fqn)
             .toList(), new LinkedHashSet<>(), tables, new TreeSet<>());

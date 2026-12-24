@@ -34,7 +34,7 @@ import jakarta.ws.rs.ext.Provider;
  * {@code UnknownConnectorTypeException} only from {@code ConnectorEngine}, {@code
  * CredentialNotFoundException} only through {@code ChunkExecutor} — all run tier — and {@code
  * TransientFailureException} is retried by {@code RetryExecutor} or already dressed by {@code
- * RestDiscoveryResource}. Mapping the {@code ConnectorException} base would buy nothing and would turn
+ * RestDiscoveryResource} (a 502) or {@code CsvIngestResource} (a 503, #2627). Mapping the {@code ConnectorException} base would buy nothing and would turn
  * an honest 5xx into a 400. {@code ConnectorExceptionReachInventoryTest} keeps that reasoning from
  * going stale.
  *

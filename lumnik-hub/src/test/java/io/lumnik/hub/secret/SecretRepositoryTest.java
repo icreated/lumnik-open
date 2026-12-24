@@ -29,7 +29,7 @@ class SecretRepositoryTest {
                 ).executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) {}
+                try { utx.rollback(); } catch (Exception _) {}
                 throw new RuntimeException(e);
             }
         });
@@ -55,7 +55,7 @@ class SecretRepositoryTest {
                 ).executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) {}
+                try { utx.rollback(); } catch (Exception _) {}
                 throw new RuntimeException(e);
             }
         });

@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.mapping.writer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
+import java.util.stream.Gatherers;
 
 /**
  * Writes one RAG chunk per data row into {@code rag.chunk}.
@@ -51,7 +53,7 @@ import java.util.function.Function;
 public class RagWriter {
 
   private static final Logger LOG = Logger.getLogger(RagWriter.class);
-  private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final ObjectMapper MAPPER = Mappers.writing().build();
 
   // Texts per embedAll request. A modest constant on purpose: provider-friendly (local
   // Ollama and hosted APIs both take it comfortably) and it bounds a single request's
@@ -296,8 +298,7 @@ public class RagWriter {
   private EmbeddedBatch embedInSubBatches(List<PendingChunk> fresh, String source) {
     List<PendingChunk> embedded = new ArrayList<>(fresh.size());
     List<float[]> vectors = new ArrayList<>(fresh.size());
-    for (int from = 0; from < fresh.size(); from += SUB_BATCH) {
-      List<PendingChunk> sub = fresh.subList(from, Math.min(from + SUB_BATCH, fresh.size()));
+    for (List<PendingChunk> sub : fresh.stream().gather(Gatherers.windowFixed(SUB_BATCH)).toList()) {
       List<String> texts = sub.stream().map(PendingChunk::chunkText).toList();
       try {
         List<float[]> vecs = embeddings.embedAll(texts);

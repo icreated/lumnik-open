@@ -3,6 +3,7 @@ package io.lumnik.hub.api.connector.handler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.MappingTypeDrift;
 import io.lumnik.hub.connector.domain.Connector;
@@ -26,7 +27,7 @@ import java.util.Objects;
 @ConnectorTypeId("csv-file")
 public class CsvFileConnectorApplyHandler implements ConnectorApplyHandler {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     private static final String KIND_CSV_FILE = "csv-file";
     private static final String TRANSPORT = "transport";

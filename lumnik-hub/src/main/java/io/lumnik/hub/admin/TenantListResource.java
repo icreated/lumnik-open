@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -33,6 +34,7 @@ import java.util.List;
  * that read tenant-scoped data as the tenant; this one is not one of them.
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/admin/tenants")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_superadmin")

@@ -1,6 +1,7 @@
 package io.lumnik.hub.rag;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -11,6 +12,7 @@ import jakarta.ws.rs.core.MediaType;
  * scopes it holds ({@link StoredChunks}, #1895). The reindex, which rebuilds the corpus every tenant shares, is
  * {@link RagReindexResource}'s.
  */
+@CallerBound
 @Path("/api/platform/rag")
 @Produces(MediaType.APPLICATION_JSON)
 @ApplicationScoped

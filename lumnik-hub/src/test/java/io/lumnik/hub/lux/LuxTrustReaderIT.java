@@ -105,6 +105,27 @@ class LuxTrustReaderIT {
             "table:connector." + c.table(), endpoint(c, "default"));
     }
 
+    /** #2574: a pause and a resume do not deliver the file — the miss judged before them is still late. */
+    @Test
+    void aMissIsStillLateAfterAPauseAndAResume() {
+        Chain c = chain("07:00", "Europe/Paris");
+        chains.publish(c);
+        chains.judgedLastOnMonday(c.endpoint(), "2026-11-30T06:00:00Z", true);
+        chains.sweep(Instant.now());
+        for (String door : List.of("pause", "resume")) {
+            AS.apply(given()).when().post("/api/platform/connectors/" + c.connector() + "/" + door)
+                .then().statusCode(200);
+        }
+        chains.sweep(Instant.now());
+
+        TrustRead r = read(1L, target(c));
+
+        assertThat(r.state()).isEqualTo(TrustState.LATE);
+        TrustReason missed = only(r, endpoint(c, "default"));
+        assertThat(missed.code()).isEqualTo("delivery.missed");
+        assertThat(missed.since()).isEqualTo(Instant.parse("2026-12-01T06:00:00Z"));
+    }
+
     @Test
     void aDisabledEndpointIsUnwatched() {
         Chain c = chain("07:00", null);
@@ -663,6 +684,35 @@ class LuxTrustReaderIT {
 
         execSql(admin, "UPDATE core.metric_generation SET mutations = NULL WHERE id = " + g.generation());
         assertFailedBeneath(read(1L, g), "its result from before V107", path);
+    }
+
+    /**
+     * #2645: an Entity reads the current generation of a metric it joins, whatever its version. Applied again, that
+     * metric owes a build, and until it is built the Entity reads the result of its old definition:
+     * {@code result.behind} on its path. The test profile runs no metric drain: nothing builds behind the test's back.
+     */
+    @Test
+    void aJoinedResultOfAnOlderDefinitionIsBehindUntilItIsBuilt() {
+        Chain j = chains.joinable(1L, name(), dir, null, null, null, AS);
+        chains.publish(j);
+        Chain m = chains.joinable(1L, name(), dir, null, null, j, AS);
+        chains.publish(m);
+        TrustRead built = read(1L, target(m));
+        assertThat(codes(built)).as("built over the current definition").doesNotContain("result.behind");
+
+        chains.applyMetric(j, true, AS);   // a new definition version, not built yet
+
+        TrustRead behind = read(1L, target(m));
+        assertThat(behind.state()).isEqualTo(TrustState.UNKNOWN);
+        assertThat(behind.reasons()).filteredOn(r -> "result.behind".equals(r.code())).singleElement()
+            .satisfies(r -> assertThat(r.path())
+                .containsExactly("metric:" + m.metric(), "entity:" + m.entity(), "metric:" + j.metric()));
+
+        chains.publish(j);
+        chains.publish(m);
+        TrustRead rebuilt = read(1L, target(m));
+        assertThat(rebuilt.state()).as("as when it was built").isEqualTo(built.state());
+        assertThat(codes(rebuilt)).doesNotContain("result.behind");
     }
 
     /**

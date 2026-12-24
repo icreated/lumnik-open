@@ -62,6 +62,18 @@ class DynamicTableSystemColumnsTest {
   }
 
   /**
+   * The full refresh stage's own column (#2603), reserved on every table: a t_* table is shared, and a column of that
+   * name, once in it, would be taken over by any full refresh of it.
+   */
+  @Test
+  void aSourceColumnNamedAsTheStagesFormOneHash_isRefusedOnEveryTable() {
+    assertThatThrownBy(() -> DynamicTableWriter.refuseSystemColumnCollisions(List.of(Map.of("_row_hash_form_one", "x"))))
+        .isInstanceOf(ConfigValidationException.class)
+        .hasMessageContaining("_row_hash_form_one")
+        .hasMessageContaining("jdbc").hasMessageContaining("csv").hasMessageContaining("kafka");
+  }
+
+  /**
    * The names a {@code CREATE TABLE} body declares, in the order it declares them.
    *
    * <p>Package-visible because {@code SourceFieldOrderTest} asks the same DDL a different

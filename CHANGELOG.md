@@ -7,6 +7,80 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.23.0 — 2026-12-24
+
+The hub runs on Java 25 and Quarkus 3.40 LTS. A manifest value the YAML readers read apart is refused, by line and
+key, and `lm` sends what is written. A row's hash reads every digit of a timestamp and of a time, and a JDBC watermark
+resumes in its own type. A write whose events cannot be decided fails instead of landing silent rows. Lux says when a
+result needs recomputing because a coverage moved or a joined metric has a new definition, and a vital reads a delay
+between two dates. No database migration. `lm` 1.19.0. Read **Before you upgrade** first: the upgrade guide
+(`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Quote each manifest value the readers read apart, before you apply it again:** an unquoted number with a leading
+  zero (`010`), a leading dot (`.5`), a `+`, a `_` or a `0x` prefix; `True`, `~`, `Null` and their kin; an alias
+  (`*name`) or a merge key (`<<`). The hub and `lm` now refuse them, by line and key. A manifest already applied keeps
+  working.
+- **Reset the cursor of a JDBC connector whose watermark is a number, a date or a time of day** and is not the table's
+  primary key: `lm endpoint reset-cursor <connector>/<endpoint>`. Its runs failed from the second chunk.
+- **A table read again gets its corrected row hash.** A table with a key needs nothing. A table without one may hold a
+  row twice: the run's warning names it.
+- **Bring a column named `_row_hash_form_one` under another name.** The name is now the hub's: a run whose rows
+  carry it is refused.
+- **Build from source on Java 25.** A host build, or a jar started by hand, needs it. `up.sh --build` builds in Docker
+  and needs nothing.
+- **Install the new `lm` with the hub.** Its refusals before sending, the dates it sends as written and who closed a
+  dead letter need it.
+- **Readers of the JSON and of `lm status`:** a metric's rows write an instant in UTC to the microsecond
+  (`2026-08-01T10:00:00.123456Z`); a `jsonb`, `json`, `interval`, `inet` or array cell is a string; a dead letter
+  carries `resolvedBy`; a `User` audit row carries `archivedAt` and `deletedAt`. `lm status` says
+  `result needs recomputing` where it said `new data since the result, not computed yet`.
+- **A Process fan-out given up before the upgrade** keeps no dead letter: its rows are not taken up again.
+- **The compose file no longer passes `RAG_EMBEDDING_DIM`.** It set nothing; remove it from `.env` if you set it.
+
+### Added
+- **A vital over two dates.** A metric with `durations` is read when each has `open: empty`: the share of the orders
+  delivered after their promise, for instance. One with `open: coverage` is refused, naming it.
+- **Who closed a dead letter.** `lm dlq get` ends its `Resolution:` line with `by user <id>`, the TUI's `:dlq` detail
+  has a `resolution:` line, and its JSON carries `resolvedBy`.
+
+### Changed
+- **Java 25 and Quarkus 3.40 LTS.** The image runs on Java 25, the sources are at release 25. Quarkus 3.40 is supported
+  until 2027-09-30. A `.kt` hook compiles under Kotlin 2.4's K2, and its compile error names its line in its own file.
+- **A value the YAML readers read apart is refused** at apply, and by `lm` before it sends. The refusal names the line
+  and the key, never the value.
+- **`lm` sends what is written:** a date as its text, a number past Go's types unrounded. `.inf` and `.nan` are refused
+  by line and key.
+- **A metric's rows** write an instant as a view does, in UTC to the microsecond, and a date as its day.
+- **Two currencies never convert,** and the refusal says what to do instead.
+- **A row whose hash alone changed** raises no `data.row.changed` on a full refresh or a REST endpoint. The run counts
+  it as `hash_only_migrations`. This transition is removed in v1.25.
+- **`lm status` says `result needs recomputing`** for any change beneath a figure: new data, a moved coverage or a
+  joined metric's new definition.
+- **A hooks manifest's failed `not`** names the hook and the broken rule.
+
+### Fixed
+- **A row's hash reads every digit** of a timestamp, and a date hashes the same in every JVM zone. A PostgreSQL `time`
+  or `timetz` keeps every digit, in the hash and in the stored text; `24:00` is no longer stored as midnight.
+- **A JDBC watermark** on a number, a date or a time of day no longer fails from the second chunk. A key keeps every
+  digit between the run's ceiling, the rows, the cursor and the resume.
+- **A `jsonb`, `json`, `interval` or `inet` cell** is served as its text: the app's record detail showed
+  `[object Object]`. An array cell no longer answers `500`.
+- **A pause and a resume keep a missed delivery** judged before them. Lux said `attested`.
+- **Lux says `result.behind`** beneath a joined metric cut at a coverage once that coverage owes it a build, and on a
+  joined metric serving the result of its older definition. It confirmed both on content alone.
+- **A write whose event subscriptions cannot be read fails,** instead of landing rows with no `data.row.changed`. The
+  run is `Failed`; the one-shot CSV door answers `503`.
+- **Two runs publishing a full refresh at once** on a busy pool no longer land their rows without `data.row.changed`.
+- **A Process that cannot be looked up for an Entity's event** keeps the event as a dead letter, and its replay does the
+  work.
+- **A Process fan-out given up** after its last failed page keeps a dead letter, and its replay takes the rows up again.
+- **A one-shot CSV ingest** commits its connector before its first batch: a load that fails halfway leaves rows
+  `lm connector delete` finds, and a delete during a load waits for the batch being written, then stops the load with
+  `409`.
+- **A webhook whose receiver stalls its body** is closed at its deadline, even when the hub is busy.
+- **A secret write's audit row** is written once the write commits, never before.
+
 ## v1.22.0 — 2026-12-18
 
 A number carries its unit. The hub knows a catalogue of units: an Entity converts each source into its column's unit,

@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.mapping.writer;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ExtractionSink;
 import io.lumnik.hub.sql.SqlIdentifiers;
@@ -40,7 +41,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 @ApplicationScoped
 public class DynamicTableRegistry {
 
-  private static final ObjectMapper M = new ObjectMapper();
+  private static final ObjectMapper M = Mappers.reading().build();
   private static final Logger LOG = Logger.getLogger(DynamicTableRegistry.class);
 
   /** Hub dynamic tables are created by every built-in connector type as
@@ -365,7 +366,10 @@ public class DynamicTableRegistry {
     // A dropped table's in-memory schema caches must not outlive it, or a re-ingest under the same name skips its
     // CREATE TABLE and fails with "relation … does not exist": RefreshStage's for a connector.t_* table's stage
     // (#2413; forgetting a table that had no stage does nothing), HybridJsonbWriter's for a hybrid one. A hybrid table also carries the one-shot corpus descriptor keyed
-    // oneshot:<schema.table> (no connector_id on the sink seam, so no fk cascade reaches it). The caches are
+    // oneshot:<schema.table>. One written since #2635 carries the connector's id: the fk cascade takes it with the
+    // connector's delete, the table dropped or kept for another writer. One written before carries none, and is cleared
+    // here with a dropped table. A successor of the name cannot have one yet: it waits on the connector's row, which the
+    // delete holds until it commits. The caches are
     // forgotten FIRST, before the corpus clear's try/catch, so a corpus-clear failure can never skip them.
     for (Dropped t : dropped) {
       stage.forget(t.schema(), t.table());

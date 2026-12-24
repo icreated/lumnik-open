@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -32,14 +31,7 @@ class SftpHostKeyVerificationIT {
 
     @BeforeAll
     static void startSftp() throws Exception {
-        sftp = new GenericContainer<>(SftpTestImage.PINNED)
-            .withCommand(USER + ":" + PASS + ":1001::upload")
-            .withExposedPorts(22)
-            // Wait for sshd to LISTEN, not merely for the published port to accept: the
-            // docker-proxy binds that port at container start, while the entrypoint is still
-            // generating host keys — a connection landing in that window is accepted and then
-            // dropped, which is what a bare withExposedPorts(22) races against.
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+        sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::upload");
         sftp.start();
         port = sftp.getMappedPort(22);
         try (var helper = new SftpTestHelper("localhost", port, USER, PASS)) {

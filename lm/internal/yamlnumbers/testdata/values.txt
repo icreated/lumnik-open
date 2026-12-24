@@ -1,0 +1,194 @@
+# #2594, #2615: the values both doors judge, one per line: "refuse" or "pass", a space, then the value as written
+# after "code: " in a manifest. The hub's HubYamlTest and lm's yamlnumbers tests read this file: the two never drift.
+# Each verdict is measured, not ruled: the hub today (HubYaml, SnakeYAML 2.6), the hub on Jackson 3 (a Jackson 3.1.10
+# YAMLMapper, which reads as the rewritten HubYaml does) and lm (yaml.v3) read the line. Refused where two of them
+# read it apart; passed where all three read it the same. Not here: what lm loses in its own re-encoding, a date or a
+# number past 64 bits or a double (#2616). A negative zero counts as zero (-0.0 to the hub, 0 to lm).
+#
+# The words of a refusal after its line and key, the same for every value, read by both suites; an alias and an
+# unquoted merge key << have their own (#2618):
+refusal : this value is not read the same by every YAML reader lumnik uses: write a typed value as 31, 7, 0.5, 1, true or null; to keep the spelling, quote it with no tag, for example "007"
+refusal-alias : this alias is not read the same by every YAML reader lumnik uses: write the value out in full where it is used
+refusal-merge : this merge key is not read the same by every YAML reader lumnik uses: write the merged keys out in the mapping
+
+# A leading zero: octal to the hub today and to lm, text to the hub on Jackson 3; 08 and 09 are 8 and 9 to lm only.
+refuse 010
+refuse 0010
+refuse -010
+refuse +010
+refuse 08
+refuse 09
+refuse 01000
+refuse 05432
+refuse 00
+refuse 007
+refuse 010.5
+refuse 08.5
+refuse 00.5
+refuse ! 010
+
+# A _: the hub today and lm drop it, the hub on Jackson 3 reads text; lm drops it in an exponent too.
+refuse 1_000
+refuse 1__0
+refuse 1_
+refuse 010_000
+refuse 1_000.5
+refuse 1_0.5
+refuse 1.000_5
+refuse 0.5_0
+refuse .5_0
+refuse ._5
+refuse 1_0e3
+refuse 1e1_0
+refuse 1.2e1_0
+refuse 1E1_0
+refuse 1e-1_0
+refuse 1e_10
+refuse 1e10_
+refuse .5e1_0
+refuse 1_e5
+refuse 1._5
+refuse 1.5_e3
+
+# A prefix: 0x, 0b and 0o, in capitals, signed, or signed after it (lm only).
+refuse 0x1F
+refuse 0x1f
+refuse 0xFF
+refuse 0x0
+refuse -0x1F
+refuse +0x1F
+refuse 0x_1
+refuse 0x1_F
+refuse 0X1F
+refuse -0X1F
+refuse 0b101
+refuse -0b101
+refuse 0b_1
+refuse 0B101
+refuse 0o10
+refuse -0o10
+refuse +0o10
+refuse 0O10
+refuse 0b-1
+refuse 0o+7
+refuse 0_o-1
+
+# A leading dot or a plus sign: a number to the hub today and to lm, text to the hub on Jackson 3.
+refuse .5
+refuse -.5
+refuse +.5
+refuse -.5e-3
+refuse +1
+refuse +0
+refuse +1.5
+
+# Words: True, TRUE, False, FALSE, ~, Null and NULL are booleans and null to the hub today and to lm, text on Jackson 3.
+refuse True
+refuse TRUE
+refuse False
+refuse FALSE
+refuse ~
+refuse Null
+refuse NULL
+pass true
+pass false
+pass null
+pass tRue
+pass nUll
+pass yes
+pass No
+pass on
+pass OFF
+pass y
+
+# Infinity and NaN: a parse error to the hub today, refused or text on Jackson 3, a number to lm, which JSON cannot
+# carry: refused in our words (#2616).
+refuse .inf
+refuse .Inf
+refuse .INF
+refuse +.inf
+refuse -.inf
+refuse -.INF
+refuse .nan
+refuse .NaN
+refuse .NAN
+refuse !!float .inf
+refuse !!float -.Inf
+refuse !!float .nan
+pass .info
+pass inf
+pass nan
+
+# A number in JSON's form reads the same in all three.
+pass 0
+pass 10
+pass -10
+pass -0
+pass 0.5
+pass -0.5
+pass 0.
+pass 1.
+pass 1.0
+pass 12.50
+pass 1e3
+pass 1E3
+pass 1e+3
+pass 1e010
+pass 1.5e010
+
+# Tagged: kept where the three read it the same; !!int 0o10 is text to the hub today, !!float 010 octal to lm, an
+# empty !!null text to the hub, !!binary decoded by lm only.
+pass !!int 010
+pass !!int 05432
+pass !!int 10
+pass !!int 0x1F
+pass !!float 1_0.5
+pass !!float 01
+pass !!float -0
+pass !!null ~
+pass !!bool True
+pass !!str 010
+pass !foo 010
+refuse !!binary aGk=
+refuse !!int 0o10
+refuse !!int 0O17
+refuse !!float 010
+refuse !!float 011
+refuse !!null
+
+# Text to all three: quoted, a block, or a text that only looks numeric.
+pass "010"
+pass '010'
+pass 1:30
+pass text 010
+pass _1
+pass _
+pass __
+pass 0b_
+pass 0o_
+pass 0x_
+pass 1e_
+
+# #2618: structure, a whole document per line ("\n" a line break). "refuse-doc", then " => " and what is refused, in
+# order: line,path,form (form: value, alias or merge); "pass-doc" reads the same. A key that is an alias is named "*",
+# never by its anchor, whose name may say what it holds. An alias wherever it stands and a <<
+# key yaml.v3 merges (plain with no tag or "!", or tagged !!merge, quoted included) read apart; an anchor alone, a
+# quoted <<, ! "<<" (yaml.v3 reads it !!str) and a !!merge tag on another key read the same.
+refuse-doc a: &x foo\nb: *x => 2,b,alias
+refuse-doc a: &x foo\nlist:\n  - *x => 3,list[0],alias
+refuse-doc a: &x foo\nm: {*x : 1} => 2,m.*,alias
+refuse-doc a: &private_name foo\n*private_name : {b: 010} => 2,*,alias 2,*.b,value
+refuse-doc a: &x foo\nl: [1, *x] => 2,l[1],alias
+refuse-doc a: &x foo\n? [*x]\n: 1 => 2,?[0],alias
+refuse-doc a: 1\n<<: {b: x} => 2,<<,merge
+refuse-doc a: 1\n! <<: {b: x} => 2,<<,merge
+refuse-doc a: 1\n!!merge <<: {b: x} => 2,<<,merge
+refuse-doc a: 1\n!!merge "<<": {b: x} => 2,<<,merge
+refuse-doc m: {a: 1, <<: {b: x}} => 1,m.<<,merge
+refuse-doc l:\n  - a: 1\n    <<: {b: x} => 3,l[0].<<,merge
+refuse-doc a: &m {b: x}\n<<: *m => 2,<<,merge 2,<<,alias
+refuse-doc l: [010, 1] => 1,l[0],value
+pass-doc a: &x foo\nb: bar
+pass-doc a: 1\n"<<": {b: x}
+pass-doc a: 1\n! "<<": {b: x}
+pass-doc a: 1\n!!merge foo: x

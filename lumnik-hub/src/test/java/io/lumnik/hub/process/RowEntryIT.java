@@ -14,6 +14,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.TestTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -507,7 +508,8 @@ class RowEntryIT {
                 st.execute("SELECT 1 FROM core.process_row_watch WHERE process_id = '" + process("ree-entity") + "' FOR UPDATE");
                 long holder = pid(st);
                 CompletableFuture<Void> batch = CompletableFuture.runAsync(() ->
-                    evaluate(List.of(on("ree-other", "O-1"), on("ree-entity", "O-1")), fused.rows(FUSED, 1)));
+                    evaluate(List.of(on("ree-other", "O-1"), on("ree-entity", "O-1")), fused.rows(FUSED, 1)),
+                        TestThreads.OWN);
                 awaitBlockedBy(holder);
                 RowWatchStore.resetAllOn(reset, 1L, VIEW, "it");   // takes ree-entity (held), then ree-other
                 reset.commit();
@@ -558,7 +560,7 @@ class RowEntryIT {
                 CompletableFuture<Void> reset = CompletableFuture.runAsync(() ->
                     Jdbc.transaction(adminDs, "RowEntryIT.reset", c -> {
                         RowWatchStore.resetAllOn(c, 1L, VIEW, "it");
-                    }));
+                    }), TestThreads.OWN);
                 awaitBlockedBy(holder);
                 assertThat(scalar("SELECT count(*) FROM (SELECT 1 FROM core.process_row_watch WHERE process_id = '"
                     + process("ree-z") + "' FOR UPDATE SKIP LOCKED) free")).as("'ree-z' comes first in bytes: held").isZero();

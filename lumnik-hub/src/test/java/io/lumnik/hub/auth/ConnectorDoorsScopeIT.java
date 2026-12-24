@@ -2,6 +2,7 @@ package io.lumnik.hub.auth;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.testsupport.RivalConnectorWrite;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -309,7 +310,7 @@ class ConnectorDoorsScopeIT {
       try (Statement st = retag.createStatement()) {
         st.executeUpdate("UPDATE connector.connector SET tags = ARRAY['magasin'] WHERE id = '" + id + "'");
       }
-      CompletableFuture<Response> request = CompletableFuture.supplyAsync(door);
+      CompletableFuture<Response> request = CompletableFuture.supplyAsync(door, TestThreads.OWN);
       Thread.sleep(1500);   // the door reaches the row the retag holds
       assertThat(request).as("the door waits for the retag in flight").isNotDone();
       retag.commit();

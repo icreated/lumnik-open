@@ -2,6 +2,7 @@ package io.lumnik.hub.audit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import io.quarkus.agroal.DataSource;
@@ -19,18 +20,18 @@ import java.util.HexFormat;
 import java.util.Map;
 
 /**
- * Explicit audit capture for writes that bypass Hibernate's listeners — the third call site
- * of the shape {@code SecretResource.recordAudit} and {@code EntityReadResource.recordRead}
- * established, extracted as a bean so view/workflow applies (audit P4) don't copy the block
- * a third time. Same contract: a separate admin-datasource connection (never the caller's JTA
- * connection), fail-soft — a broken audit insert is logged with its stack and never poisons
- * the write it records.
+ * Explicit audit capture for writes that bypass Hibernate's listeners — the shape
+ * {@code SecretResource.recordAudit} and {@code EntityReadResource.recordRead} established,
+ * extracted as a bean so view/workflow applies (audit P4) don't copy the block a third time;
+ * {@code SecretResource} records through it since #2614. Same contract: a separate
+ * admin-datasource connection (never the caller's JTA connection), fail-soft — a broken audit
+ * insert is logged with its stack and never poisons the write it records.
  */
 @ApplicationScoped
 public class AuditRecorder {
 
     private static final Logger LOG = Logger.getLogger(AuditRecorder.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.writing().build();
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject TransactionSynchronizationRegistry txSync;
@@ -45,7 +46,7 @@ public class AuditRecorder {
      * {@link #record(String, String, String, Map)} once the caller's transaction has COMMITTED — for a
      * door whose write Hibernate flushes at commit, where a constraint can still refuse it after the
      * door returned (#1193): the trail never shows a write that did not happen. Without a transaction
-     * it records at once. Tenant and actor are read now, while the request's ThreadLocals hold them.
+     * it records at once. Tenant and actor are read now, while the request's caller is bound.
      */
     public void recordAfterCommit(String entityType, String entityKey, String operation, Map<String, Object> snapshot) {
         if (txSync.getTransactionKey() == null) {
@@ -64,10 +65,10 @@ public class AuditRecorder {
     }
 
     /**
-     * Explicit-identity variant for a caller that cannot rely on request ThreadLocals — a
-     * {@code StreamingOutput} callback (the container's response filter clears them before that
-     * callback runs; see {@code EntitySnapshotDownloadResource}) or a future scheduled run with no
-     * request context at all. Same insert, same fail-soft contract; the only difference is where
+     * Explicit-identity variant for a caller that cannot rely on the request's binding — a
+     * {@code StreamingOutput} callback (it runs after the door's method returned, where the caller
+     * is no longer bound; see {@code EntitySnapshotDownloadResource}) or a future scheduled run with
+     * no request context at all. Same insert, same fail-soft contract; the only difference is where
      * tenant/actor come from.
      */
     public void record(long tenantId, Long actorId, String entityType, String entityKey,

@@ -2,6 +2,7 @@ package io.lumnik.hub.unit;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -25,6 +26,7 @@ import java.util.Optional;
  * bound to a scope is refused it — the PWA reads it from {@code /api/bff/v1/me}, whoever calls.
  */
 @TenantWide
+@CallerBound
 @Path("/api/units")
 @Produces(MediaType.APPLICATION_JSON)
 public class UnitsResource {

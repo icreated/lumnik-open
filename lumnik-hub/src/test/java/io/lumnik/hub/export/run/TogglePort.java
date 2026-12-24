@@ -82,7 +82,7 @@ final class TogglePort implements AutoCloseable {
             try {
                 from.close();
                 to.close();
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // already closed
             }
         }

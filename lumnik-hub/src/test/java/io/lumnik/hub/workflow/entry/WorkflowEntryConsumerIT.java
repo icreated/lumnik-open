@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.OutboxKey;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowManifest;
 import io.lumnik.hub.workflow.WorkflowManifestParser;
@@ -312,7 +313,7 @@ class WorkflowEntryConsumerIT {
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
-        });
+        }, TestThreads.OWN);
         write(t, 42L, "READY");
         write(t, 44L, "READY");
         tick();

@@ -3,13 +3,14 @@ package io.lumnik.hub.json;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 
 /**
  * Jackson helpers: the null/blank tests of optional config fields read as nodes (the NullNode.asText()=="null" trap),
  * and the reader of the JSON the hub keeps in its own columns.
  */
 public final class JsonNodes {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     private JsonNodes() {}
 

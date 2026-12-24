@@ -126,7 +126,7 @@ final class ExplanationCheck {
     static Corpus corpus(JsonNode evidence, BandDescent descent) {
         BigDecimal disputed = disputed(evidence);
         if (disputed == null) return null;
-        ObjectNode tree = evidence.deepCopy();
+        ObjectNode tree = (ObjectNode) evidence.deepCopy();
         if (descent != null) {
             // a descent has no condition: its lines stand for it, and DecisionReading.of reads the key "condition"
             tree.set("condition", descent.conditions());

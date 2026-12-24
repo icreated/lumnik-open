@@ -11,6 +11,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -45,13 +46,18 @@ class WallClockTimestampTest {
         return Timestamp.valueOf(LocalDateTime.parse("2026-08-02T23:30:00"));
     }
 
+    /**
+     * In UTC, however written, the row hash is the one a UTC hub stored: the wall-clock time read as UTC.
+     * It used to be the plain Timestamp's own, which follows the JVM's zone, so a hub in New York stored
+     * another (#2553).
+     */
     @ParameterizedTest
     @ValueSource(strings = {"Z", "UTC", "Etc/UTC"})
-    void in_utc_however_written_the_row_hash_is_the_one_a_plain_timestamp_had(String utc) {
+    void in_utc_however_written_the_row_hash_is_the_one_a_utc_hub_stored(String utc) {
         RowHasher hasher = new RowHasher();
-        Timestamp plain = asTheDriverReadsIt();
-        assertThat(hasher.hash(Map.of("t", WallClockTimestamp.of(plain, ZoneId.of(utc)))))
-            .isEqualTo(hasher.hash(Map.of("t", plain)));
+        Timestamp readOnAUtcHub = Timestamp.from(Instant.parse("2026-08-02T23:30:00Z"));
+        assertThat(hasher.hash(Map.of("t", WallClockTimestamp.of(asTheDriverReadsIt(), ZoneId.of(utc)))))
+            .isEqualTo(hasher.hash(Map.of("t", readOnAUtcHub)));
     }
 
     @Test

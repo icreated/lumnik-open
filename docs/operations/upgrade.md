@@ -68,6 +68,204 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Each section below says what you see after
 upgrading and what to do.
 
+### An unquoted value the readers read apart is refused { #an-unquoted-value-the-readers-read-apart-is-refused }
+
+**Who is concerned:** a manifest that writes one of these without quotes:
+- a number with a leading zero (`010`, `007`, `01000`, `010.5`), a leading dot (`.5`) or a `+` (`+1`);
+- a number with a `_` (`1_000`, `1e1_0`), or with a `0x`, `0b` or `0o` prefix (`0x1F`), in any case;
+- `True`, `TRUE`, `False`, `FALSE`, `~`, `Null` or `NULL`;
+- `.inf`, `-.inf`, `.nan` in any spelling, plain or tagged `!!float`: the hub refused them already, now in these words;
+- with an explicit tag: `!!int` on a `0o` prefix, `!!float` on `010`, an empty `!!null`, `!!binary`;
+- an alias (`*name`), as a value or as a key, and a merge key `<<`: unquoted, or tagged `!!merge` even in quotes.
+
+Three readers read a manifest: the hub today, the hub once it reads YAML through Jackson 3 (a coming release), and
+`lm`, which decodes the payloads of `lm connector apply` and of the TUI's source edit before sending them. They read
+these values apart:
+
+| Unquoted | The hub today | The hub on Jackson 3 | `lm` |
+|---|---|---|---|
+| `010` | 8 | text | 8 |
+| `007` | 7 | text | 7 |
+| `08` | text | text | 8 |
+| `0x1F` | 31 | text | 31 |
+| `.5`, `+1` | 0.5, 1 | text | 0.5, 1 |
+| `True` | `true` | text | `true` |
+| `~`, `Null` | null | text | null |
+| `.inf`, `.nan` | refused | refused, or text (`.Inf`, `+.inf`, `.NaN`) | infinity, NaN: JSON cannot carry it |
+| `b: *x` (after `a: &x foo`) | `"x"`, the anchor's name | `"x"` | `"foo"` |
+| `<<: {b: x}` | a key named `<<` | a key named `<<` | `b: x`, merged |
+
+The same manifest would mean two things, so the hub refuses it at apply, and `lm` refuses it before it sends. The
+refusal names the line and the key, never the value, which may be a secret:
+
+```text
+line 7, spec.filter.postcode: this value is not read the same by every YAML reader lumnik uses: write a typed value as 31, 7, 0.5, 1, true or null; to keep the spelling, quote it with no tag, for example "007"
+```
+
+**The gesture:**
+- **A typed value:** write it as JSON does: `31`, `7`, `0.5`, `1`, `true` or `null`.
+- **A code, a postcode, any spelling you mean:** quote it, `postcode: "01000"`. It is then text everywhere.
+- **A tagged value** (`!!float 010`): drop the tag, then write it as above. Quotes do not lift a tag.
+- **An alias or a merge key:** write the value, or the merged keys, out in full where they are used.
+- **A manifest already applied keeps working.** The hub reads it again as it was applied. Apply it again before the
+  hub moves to Jackson 3: the refusal names each such value by its line and key, and a manifest the hub accepts reads
+  the same on both.
+
+### `lm` sends a date as written { #lm-sends-a-date-as-written }
+
+**Who is concerned:** a connector applied with `lm connector apply`, or edited with the TUI's `e`, whose config
+holds an unquoted date, a date-time, or a number past what Go holds.
+
+`lm` decoded the payload into Go types before sending it. It changed what was written:
+
+| Written | Sent before | Sent now |
+|---|---|---|
+| `since: 2026-12-21` | `"2026-12-21T00:00:00Z"` | `"2026-12-21"` |
+| `at: 2026-12-21 10:30:00` | `"2026-12-21T10:30:00Z"`, a local time made UTC | `"2026-12-21 10:30:00"` |
+| `id: 18446744073709551616` | `18446744073709552000`, rounded | `18446744073709551616` |
+| `limit: 1e309` | `"1e309"`, text | `1e309`, a number |
+| `id: !!int +18_446_744_073_709_551_616` | refused | `18446744073709551616` |
+| `limit: !!float .5e310` | refused | `0.5e310`, which the hub reads as Infinity |
+| `port: !!int 54.32` | refused, quoting the value | refused by its line: the value does not fit its tag |
+
+What is sent now is what the hub reads from the same text at its own doors (`lm apply`).
+
+**The gesture:** none. A connector applied again holds the text written: a REST endpoint's `params:` holding a
+date sends that date upstream, with no time or zone added.
+
+### A JDBC watermark resumes in its own type { #a-jdbc-watermark-resumes-in-its-own-type }
+
+**Who is concerned:** a JDBC connector on PostgreSQL whose watermark is a number, a date or a time of day, whatever
+the size of its table.
+
+Its cursor kept the watermark's last value as text. From the first read after a chunk, PostgreSQL refused to compare
+it with the column, and the run failed:
+
+```text
+JDBC read on public.orders failed (SQLSTATE 42883) — ERROR: operator does not exist: bigint > character varying
+```
+
+The stored cursor held the same text, so every later run failed the same way. The cursor now keeps the value's type,
+and a key keeps every digit: a `time`, a `timetz`, a `numeric`, a `real`. A key used to lose its digits below the
+millisecond on the way to the run's ceiling and the cursor: such a row was skipped, or read again for ever.
+
+**The gesture:**
+- **When the watermark is also the table's primary key** (what the hub proposes for a table without a timestamp), the
+  next run resumes on its own.
+- **Otherwise**, reset its cursor once: `lm endpoint reset-cursor <connector>/<endpoint>`. The next run reads the
+  table again from the start. A table with a key rewrites nothing that did not change; a table without one inserts
+  only rows it does not hold.
+
+### A row read again gets its corrected row hash { #a-row-read-again-gets-its-corrected-row-hash }
+
+**Who is concerned:**
+- a JDBC connector whose rows hold a timestamp with microseconds (a PostgreSQL `now()`, an Oracle `TIMESTAMP(6)` read
+  without a declared `zone`), when it reads its rows again: `mode: full`, or after `lm endpoint reset-cursor`;
+- the same for a PostgreSQL `time` or `timetz` with a fraction of a second, or a `time` at `24:00`;
+- a hub whose JVM did not run in UTC, for its dates, its timestamps without a zone, its `time` and its `timetz`;
+- a CSV hook that writes a `java.sql` timestamp itself.
+
+A row's `_row_hash` now reads every digit of a timestamp: two rows a microsecond apart were one row, they are two. A
+date, and a timestamp without a zone, hash the same in every JVM zone. A timestamp without microseconds keeps its hash;
+so do the dates and the timestamps without a zone of a hub that ran in UTC.
+
+A `time` and a `timetz` are read with every digit too. The table stores their text, which keeps its shape:
+`12:34:56.123+00`, a `timetz` in UTC. It gets back what the driver lost: the digits below the millisecond, and a
+`time` at `24:00`, which was stored as midnight. A value without those, on a hub that ran in UTC, stores the same text
+and keeps its hash; one with milliseconds changes its hash only. A hub that did not run in UTC stored its own offset,
+`12:34:56+01`, and a `timetz` moved into its zone: what it writes now is in UTC, `+00`. A row whose hash moved is
+written again with that text: with a key, its `update` goes out; without one, it is stored a second time, not counted.
+A `time` without a fraction keeps its hash, and its older text until its row changes.
+
+**A table with a key (JDBC):** a row read again is rewritten once, with its corrected hash. Its data did not change,
+so no `data.row.changed` goes out: no webhook, no decision. The run's end counts these rows in the hub's log:
+
+```text
+run a97e7633-c3d3-43f6-8aac-a3dd0711aed7: connector erp, endpoint orders, table connector.t_orders: hash_only_migrations=1200 keyless_hash_movements=0 — their row hash changed, their content did not: no data.row.changed
+```
+
+A row whose data changed below the millisecond was never written. Read again, it is, and its `update` goes out. So
+does a row whose `time` gets back its digits or its `24:00`: its stored text changes.
+
+**A table without a key:** a row read again is inserted under its corrected hash. lumnik never removes the older one.
+When the table still holds the same row under its older hash, the row is now there twice, and the run says so, once:
+
+```text
+run 5c1e09d2-7b44-4f0a-9d3e-2f8b1c6a7e10: connector files, endpoint daily, table connector.t_daily: hash_only_migrations=0 keyless_hash_movements=2 — 2 row(s) of connector.t_daily are stored under both their legacy and corrected row hashes. A full refresh replaces them for a single-file endpoint. Other transports require operator reconciliation.
+```
+
+Two rows a microsecond apart were stored as one, the first one read. Read again, that first one is counted: it is
+there twice. The second is not: it was lost, and comes back.
+
+A row whose `time` gets back its digits or its `24:00` is not counted either: the row stored before holds the shorter
+text, so it is no copy of it. Both stay.
+
+**The gesture:** none for a table with a key. For a table the warning names: when its endpoint reads one file, run a
+[full refresh](../connectors/csv.md#one-file-is-the-table-full-refresh), which replaces the whole set. A row it
+replaces by itself under its corrected hash, its content the same, raises no `insert`: the run counts it on its line,
+`hash_only_migrations`. Otherwise both rows stay, and you reconcile them: `lm data row <hash>` shows each one.
+
+**A REST endpoint or a one-shot CSV ingest** whose hook writes a `java.sql` timestamp itself: a row read again is
+rewritten once, with its corrected hash. Its data and its promoted columns did not change, so no `update` goes out.
+A REST endpoint's run counts it on its line, as for a table with a key; a one-shot ingest has no run, so no line.
+
+**How long:** this transition, the warning included, is gone from v1.25 on (#2604). Upgrade through a release before
+it, and let every connector run once, before going further.
+
+### Building from source needs Java 25 { #building-from-source-needs-java-25 }
+
+**Who is concerned:** a hub built on the host with `mvn`, or a jar started by hand. The image needs nothing, and
+neither does `up.sh --build`, which builds in Docker.
+
+The hub runs on Java 25, and its sources are at release 25. Java 21 stops at the first module:
+
+```text
+release version 25 not supported
+```
+
+**The gesture:** install a Java 25 JDK, point `JAVA_HOME` at it, then build.
+
+### A column named `_row_hash_form_one` { #a-column-named-row-hash-form-one }
+
+**Who is concerned:** a source whose rows carry a column named `_row_hash_form_one`, or a table that already holds
+one.
+
+The name is now the hub's: a full refresh stages its rows' hashes under it. Like a system column, it is reserved on
+every table. A run whose rows carry it is refused. So is a full refresh of a table that already holds it.
+
+**The gesture:** before you upgrade, bring the column to the hub under another name. On JDBC, use
+`source.tables[].rename`; on a CSV, use a `map-columns` row hook under `spec.mapping`. For a table that already holds
+the column, write the source to another table, or rename the column in the table.
+
+### Readers of the JSON see some cells as text { #readers-of-the-json-see-some-cells-as-text }
+
+**Who is concerned:** a script that reads a metric's rows, a view's or an Entity's cells, a dead letter, a `User` audit
+row, or the words of `lm status`.
+
+| Where | Before | Now |
+|---|---|---|
+| a metric's rows, an instant | `2026-08-01T10:00:00.123+00:00` | `2026-08-01T10:00:00.123456Z`: UTC, to the microsecond |
+| a `jsonb`, `json`, `interval` or `inet` cell | an object (`type`, `value`, `null`) | its text, as a string |
+| an array cell | `500` | its text, as a string |
+| a dead letter closed | no `resolvedBy` | `resolvedBy`, the user who closed it |
+| a `User` audit row | without them | `archivedAt` and `deletedAt` |
+| `lm status`, a figure behind its sources | `new data since the result, not computed yet` | `result needs recomputing` |
+
+A decision stored before the upgrade keeps, for a `jsonb` field, the object's properties.
+
+**The gesture:** read an instant as ISO 8601 with its fraction, and a `jsonb` cell as a string you parse. A script
+that matches `lm status`'s words matches `result needs recomputing`.
+
+### `RAG_EMBEDDING_DIM` sets nothing { #rag-embedding-dim-sets-nothing }
+
+**Who is concerned:** an `.env` that sets `RAG_EMBEDDING_DIM`, or Helm values that set `llm.embeddingDim`.
+
+The hub never read either. Its only reader was a key no extension of the build reads. The dimension is the index's
+column, `VECTOR(768)`. Both are gone from compose and from the chart, and a value left behind is ignored.
+
+**The gesture:** remove them. A model with another dimension is a migration of the index:
+[model and dimension travel together](../rag/models.md#embeddings-model-and-dimension-travel-together).
+
 ### Values a run emptied keep a vital unconfirmed { #values-a-run-emptied-keep-a-vital-unconfirmed }
 
 **Who is concerned:** a hub that declares vitals, over a source whose runs counted `cell_errors`

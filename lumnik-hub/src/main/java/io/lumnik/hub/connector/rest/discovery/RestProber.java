@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.discovery;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.EffectiveConfig;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
@@ -29,7 +30,7 @@ import java.util.Map;
 @ApplicationScoped
 public class RestProber {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.writing().build();
 
     @Inject RestHttpClient http;
     @Inject JsonStructureInference inference;

@@ -181,7 +181,7 @@ class RestMappingHooksIT {
                     .executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* rollback best-effort: original exception propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* rollback best-effort: original exception propagates */ }
                 throw new RuntimeException(e);
             }
         });
@@ -197,7 +197,7 @@ class RestMappingHooksIT {
                 utx.commit();
                 return found;
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* rollback best-effort: original exception propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* rollback best-effort: original exception propagates */ }
                 throw e;
             }
         });

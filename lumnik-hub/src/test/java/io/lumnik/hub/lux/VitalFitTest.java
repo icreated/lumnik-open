@@ -43,6 +43,20 @@ class VitalFitTest {
         assertThat(refusal(metric(true, ""), "share", null, null)).isEmpty();
     }
 
+    /**
+     * #2578: a duration that leaves an open line empty is a number of each row, which only the rows' content moves; one
+     * that counts an open line to the sources' coverage moves the result each day the content stays the same.
+     */
+    @Test
+    void aDurationFitsWhenItLeavesAnOpenLineEmpty() {
+        assertThat(refusal(metric(true, "  durations: {late: {from: promised, to: delivered, open: empty}}\n"), "share",
+            null, null)).isEmpty();
+        assertThat(refusal(metric(true, "  durations:\n    late: {from: promised, to: delivered, open: empty}\n"
+            + "    waiting: {from: ordered, to: delivered, open: coverage}\n"), "share", null, null))
+            .contains("spec.metric: the metric's spec.durations.waiting.open is coverage: its result is cut at the "
+                + "sources' coverage, which a vital does not read yet");
+    }
+
     /** #2483: thresholds in a known unit the measure does not hold do not fit; the same unit, or none, does. */
     /**
      * #2483: the unit the measure held when the vital was applied — a vital without spec.unit wrote its thresholds in
@@ -124,8 +138,6 @@ class VitalFitTest {
                 "spec.metric: the metric has over_time; a vital reads one measure"),
             Arguments.of(true, "  across: {a: {share: total}}\n", "share",
                 "spec.metric: the metric has across; a vital reads one measure"),
-            Arguments.of(true, "  durations: {d: {from: opened, to: closed, open: empty}}\n", "share",
-                "spec.metric: the metric has durations; a vital reads one measure"),
             Arguments.of(true, "", "missing", "spec.measure: not a measure of the metric"),
             Arguments.of(true, "", "", "spec.measure: not a measure of the metric"),
             Arguments.of(true, "", " share ", "spec.measure: not a measure of the metric"));

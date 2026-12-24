@@ -143,7 +143,12 @@ discarded: da3dc703-b1b7-4a84-a2e1-6ee8ed241cf1
   connector and endpoint, started after the row was set aside. Another run is refused, and the
   message says why.
 - A row no run carried again is closed with `discard`.
-- An entry is closed once. `lm dlq get ID` shows how, on its `Resolution:` line.
+- An entry is closed once. `lm dlq get ID` shows how, when and by whom, on its `Resolution:` line.
+  For example, an entry user 1 discarded:
+
+```text
+Resolution: DISCARDED, 2026-12-22 17:24 by user 1
+```
 
 **Many rows at once.** A broken mapping sets aside every row of a run. Leave out the ID, and name
 the rows instead: a run's, a connector's, or one endpoint's.

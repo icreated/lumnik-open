@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.audit.AuditRecorder;
 
 import java.util.ArrayList;
@@ -21,7 +22,7 @@ import java.util.OptionalLong;
  */
 public record RowSubject(String json, String digest) {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.canonical().build();
     private static final String MATCH = "match";
     private static final String ID = "id";
 

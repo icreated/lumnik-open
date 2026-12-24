@@ -1,6 +1,5 @@
 package io.lumnik.hub.source.csv;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.api.sources.CsvIngestForm;
 import io.lumnik.hub.api.sources.CsvIngestResult;
@@ -9,7 +8,6 @@ import io.lumnik.hub.connector.transport.hook.FileSourceHookRunner;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedWriter;
@@ -47,11 +45,6 @@ class CsvIngestServiceArchiveAfterCommitTest {
     /** Spied, not mocked: the real hook runner still runs — we only need to witness the calls. */
     @InjectSpy FileSourceHookRunner hooks;
 
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
-
     @Test
     void a_failing_file_leaves_every_source_file_in_place() throws Exception {
         Path dir   = Files.createTempDirectory("a8_twin_fail_");
@@ -71,8 +64,8 @@ class CsvIngestServiceArchiveAfterCommitTest {
             "the oversized second file must abort the ingest");
 
         assertTrue(Files.exists(first),
-            "A8 twin: the transaction rolled back, so the first file's rows were never committed — "
-            + "its source file must still be there to replay");
+            "A8 twin: the ingest failed, so nothing was archived — the first file must still be there to replay "
+            + "(its rows are kept with its dormant connector, #2635)");
     }
 
     @Test

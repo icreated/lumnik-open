@@ -486,7 +486,7 @@ spec:
 ## The units the hub knows
 
 **Currencies:** every ISO 4217 code is a unit, and `€` is `EUR`. Two currencies never convert
-into each other: that needs a dated rate.
+into each other: see [Several currencies](#several-currencies).
 
 **Other units**, then the symbols the hub warns about because they read several ways:
 
@@ -527,6 +527,26 @@ into each other: that needs a dated rate.
 | `$` | USD, CAD, AUD or another ISO 4217 code |
 | `£` | GBP, GIP, FKP or another ISO 4217 code |
 <!-- units:end -->
+
+## Several currencies
+
+The hub never converts a currency. A rate changes every day. The amount a business booked was
+converted once, by its bank or its bookkeeping, at that day's rate. The hub does not compute it
+again.
+
+- **One figure per currency.** A column whose currency is read from each row
+  (`unit: "{currency}"`) is summed per currency: `by: [currency]` on the metric. Or hold it to
+  one: `where: [currency=EUR]`.
+- **The amount your source already converted.** A bank statement is in its account's currency. A
+  ledger books every amount in the company's currency: a FEC's `Debit` and `Credit` are in euros,
+  the original amount beside them in `Montantdevise` and `Idevise`. Read that column and declare
+  its currency: `debit: { unit: EUR }`.
+- **A document stays in its own currency.** An order or an invoice is in its transaction's
+  currency. A total across currencies comes from the ledger, not from the documents.
+
+An Entity's source, a metric's measure and an export's column that would turn one currency into
+another give the same remedy: « read the amount your source already converted, or keep each
+currency apart ».
 
 ## Left out on purpose
 

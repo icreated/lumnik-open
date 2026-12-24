@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.rest.pagination.preset;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class PaginationPresetRegistry {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.writing().build();
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([a-z0-9_]+)}");
 
     @Inject Instance<PaginationPreset> beans;

@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
@@ -59,7 +60,7 @@ class SoapConnectorIT {
                     .setParameter("cfg", epJson).executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* rollback best-effort: original exception propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* rollback best-effort: original exception propagates */ }
                 throw new RuntimeException(e);
             }
         });
@@ -75,7 +76,7 @@ class SoapConnectorIT {
                 utx.commit();
                 return result;
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* rollback best-effort: original exception propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* rollback best-effort: original exception propagates */ }
                 throw new RuntimeException(e);
             }
         });
@@ -265,7 +266,7 @@ class SoapConnectorIT {
         UUID id = seed(connJson(), "/eai", epJson(table));
 
         CompletableFuture<RunStatus> running = CompletableFuture.supplyAsync(() ->
-            TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L))));
+            TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L))), TestThreads.OWN);
         await().atMost(Duration.ofSeconds(30)).until(() -> !wm.findAll(postRequestedFor(urlPathEqualTo("/eai"))
             .withRequestBody(containing("<StartRowNum>2</StartRowNum>"))).isEmpty());
         UUID runId = runInTxAsSystem(utx, () -> runs.findLatestActiveByConnector(id).orElseThrow().getId());

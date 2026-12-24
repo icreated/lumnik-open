@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.delivery;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.json.JsonNodes;
@@ -102,7 +103,7 @@ public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on, String m
             .map(p -> "message: {" + p + "} is not one of " + MESSAGE_NAMES);
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     /**
      * The fingerprint of a stored {@code config.expects} value, null when there is none. A value that is not a

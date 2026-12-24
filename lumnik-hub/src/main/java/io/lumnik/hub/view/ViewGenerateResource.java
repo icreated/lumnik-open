@@ -3,6 +3,7 @@ package io.lumnik.hub.view;
 import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
@@ -24,6 +25,7 @@ import java.util.Optional;
  * keeps (`application/yaml`, ready for `lm view -f`); an abstention or a post-retry failure is
  * an honest 400. Tenant comes only from the auth context (never a client header).
  */
+@CallerBound
 @Path("/api/views")
 // Declares BOTH: negotiation checks Accept against @Produces BEFORE invoking the method —
 // JSON-only 406'd the real client's `Accept: application/yaml` (caught live). Every response

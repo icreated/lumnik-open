@@ -2,16 +2,12 @@ package io.lumnik.hub.lux;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
-import com.networknt.schema.ValidationMessage;
+import io.lumnik.hub.json.ClasspathSchema;
 import io.restassured.specification.RequestSpecification;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.util.Set;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,24 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class LuxContract {
 
     static final String SCHEMA = "lux/lux-v1.schema.json";
+    private static final ClasspathSchema LUX = ClasspathSchema.load(SCHEMA);
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private LuxContract() {}
 
-    /** The schema, read from the classpath. */
-    static JsonSchema schema() {
-        try (InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(SCHEMA)) {
-            assertThat(in).as(SCHEMA + " on the classpath").isNotNull();
-            return JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V7).getSchema(JSON.readTree(in));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    /** What the schema refuses in {@code answer}; empty when it holds. */
-    static Set<ValidationMessage> refusals(JsonNode answer) {
-        return schema().validate(answer);
+    /** What the schema refuses in {@code answer}, each at its place; empty when it holds. */
+    static List<String> refusals(JsonNode answer) {
+        return LUX.errors(answer);
     }
 
     /** The answer of {@code path}, a {@code 200}, checked against the schema. */

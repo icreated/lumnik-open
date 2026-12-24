@@ -1,17 +1,15 @@
 package io.lumnik.hub.api.secret;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.secret.SecretEvents;
 import io.lumnik.hub.secret.SecretRepository;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.hub.tenant.RequireTenant;
-import io.lumnik.hub.tenant.TenantContextFilter;
-import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -19,11 +17,7 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jboss.logging.Logger;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.Types;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,16 +26,14 @@ import java.util.UUID;
 
 @ApplicationScoped
 @TenantWide
+@CallerBound
 @Path("/api/platform/secrets")
 public class SecretResource {
-
-    private static final Logger LOG = Logger.getLogger(SecretResource.class);
 
     @Inject SecretRepository repo;
     @Inject EntityManager em;
     @Inject SecretEvents events;
-    @Inject ObjectMapper mapper;
-    @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject AuditRecorder audit;
 
     @ConfigProperty(name = "lumnik.secret.master-key") String masterKey;
 
@@ -110,7 +102,7 @@ public class SecretResource {
             .executeUpdate();
 
         events.emitCreated(tid, req.name(), null);
-        recordAudit(tid, "CREATE", id.toString(), snapshot(req.name(), req.description(), null));
+        recordAudit("CREATE", id.toString(), snapshot(req.name(), req.description(), null));
         return Response.status(Response.Status.CREATED)
             .entity(Map.of("name", req.name())).build();
     }
@@ -150,7 +142,7 @@ public class SecretResource {
         if (rows == 0) return Response.status(Response.Status.NOT_FOUND).build();
 
         events.emitUpdated(tid, name, null, previousRotatedAt);
-        recordAudit(tid, "UPDATE", existing.get().getId().toString(),
+        recordAudit("UPDATE", existing.get().getId().toString(),
             snapshot(name, newDescription, rotatedAt));
         return Response.noContent().build();
     }
@@ -178,7 +170,7 @@ public class SecretResource {
         // observable side effect of a 404.
         if (rows > 0) {
             events.emitDeleted(tid, name, null);
-            recordAudit(tid, "DELETE", existing.get().getId().toString(),
+            recordAudit("DELETE", existing.get().getId().toString(),
                 snapshot(name, existing.get().getDescription(), existing.get().getRotatedAt()));
         }
         return rows == 0
@@ -225,7 +217,7 @@ public class SecretResource {
         Map<String, Object> changes = snapshot(name, existing.get().getDescription(), existing.get().getRotatedAt());
         changes.put("previousScopes", previous);
         changes.put("scopes", given);
-        recordAudit(tid, "UPDATE", existing.get().getId().toString(), changes);
+        recordAudit("UPDATE", existing.get().getId().toString(), changes);
         return Response.ok(given).build();
     }
 
@@ -241,34 +233,12 @@ public class SecretResource {
     }
 
     /**
-     * Records CREATE/UPDATE/DELETE for {@code platform.secret} into {@code core.audit_outbox}.
-     * Every write here goes through {@code em.createNativeQuery(...)} to keep the encryption
-     * inside PostgreSQL ({@code pgp_sym_encrypt}), which bypasses Hibernate's persistence
-     * context — {@code @PostPersist}/{@code @PostUpdate} on {@link io.lumnik.hub.secret.Secret}
-     * can never fire on this route, so this is the explicit call site that fills that gap. Same
-     * shape as {@code EntityReadResource.recordRead()}: a separate admin-datasource connection,
-     * never the caller's own JTA connection, so a broken audit insert cannot poison the secret
-     * write it is recording — fail-soft, logged only, never rethrown.
+     * Records CREATE/UPDATE/DELETE of {@code platform.secret} through {@link AuditRecorder}: the writes here are native
+     * SQL, to keep the encryption inside PostgreSQL ({@code pgp_sym_encrypt}), so no listener on
+     * {@link io.lumnik.hub.secret.Secret} fires. Once the write's transaction has committed (#1193): the trail never
+     * shows a write that did not happen.
      */
-    private void recordAudit(long tenantId, String operation, String entityKey, Map<String, Object> snapshot) {
-        try (Connection c = adminDs.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                 "INSERT INTO core.audit_outbox "
-               + "(tenant_id, actor_id, entity_type, entity_key, operation, changes, created_at) "
-               + "VALUES (?, ?, 'Secret', ?, ?, cast(? as jsonb), now())")) {
-            ps.setLong(1, tenantId);
-            Long actorId = TenantContextFilter.currentUser();
-            if (actorId != null) ps.setLong(2, actorId); else ps.setNull(2, Types.BIGINT);
-            ps.setString(3, entityKey);
-            ps.setString(4, operation);
-            ps.setString(5, mapper.writeValueAsString(snapshot));
-            ps.executeUpdate();
-        } catch (Exception e) {
-            // Never let audit failure break the secret write — same rule as AuditEntityListener.
-            // The throwable goes to the logger, not just its message: this path is silent by
-            // design, so this line is the ONLY diagnostic anyone will ever get. A wrapped cause
-            // without its stack is an audit that stopped recording for reasons nobody can find.
-            LOG.warnf(e, "Audit capture skipped for Secret#%s", operation);
-        }
+    private void recordAudit(String operation, String entityKey, Map<String, Object> snapshot) {
+        audit.recordAfterCommit("Secret", entityKey, operation, snapshot);
     }
 }

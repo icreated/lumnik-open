@@ -1,5 +1,6 @@
 package io.lumnik.hub.bff;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.identity.tenant.Tenant;
 import io.lumnik.identity.tenant.TenantRepository;
 import io.lumnik.identity.user.User;
@@ -23,6 +24,7 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import java.util.List;
 import java.util.Set;
 
+@CallerBound
 @Path("/api/bff/v1")
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "BFF")

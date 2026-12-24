@@ -19,7 +19,7 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
  * <p>A slot also remembers the grant its token was issued for: a re-apply that changes the grant finds the old
  * token and drops it, so the map holds one slot per connector however often it is re-applied. One lock per slot
  * covers the first fetch and the renewal after a 401, so concurrent reads of one connector ask once — a
- * {@link ReentrantLock}, not {@code synchronized}: runs read on virtual threads.
+ * {@link ReentrantLock}, not {@code synchronized}: the sweep must pass a slot whose lock is held ({@code tryLock}).
  *
  * <p>A slot nobody asked for in {@link #IDLE_TTL} — a deleted connector's, or one that stopped running — is dropped
  * by a sweep, and never while its lock is held: the next ask fetches a token again, as after a restart.

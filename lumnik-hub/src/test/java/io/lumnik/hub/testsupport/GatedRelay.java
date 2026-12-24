@@ -154,7 +154,7 @@ public final class GatedRelay implements AutoCloseable {
     private static void closeQuietly(Socket s) {
         try {
             s.close();
-        } catch (IOException ignored) {
+        } catch (IOException _) {
             // already gone
         }
     }

@@ -1,6 +1,7 @@
 package io.lumnik.hub.sql;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import jakarta.transaction.Status;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -20,8 +21,10 @@ import java.sql.Statement;
  * previously ruled out tested {@code getAutoCommit()}, which is unusable here because the
  * {@code %test} profile pins {@code readonly.jdbc.transactions=DISABLED} and so makes every
  * test connection autoCommit — including correct {@code @Transactional} paths.
- * {@link QuarkusTransaction#isActive()} asks the transaction manager instead of the
+ * {@link QuarkusTransaction#getStatus()} asks the transaction manager instead of the
  * connection, so it is independent of datasource enlistment and works under {@code %test}.
+ * The guard refuses only a thread with no transaction at all ({@code STATUS_NO_TRANSACTION}):
+ * any other status passes, exactly what the deprecated {@code isActive()} answered (#2562).
  *
  * <p>Why it earns its keep: the precondition was broken twice on 2026-08-11, in ways no test
  * could see. Removing {@code @Transactional} from the RAG chat door left the ask path without
@@ -55,7 +58,7 @@ public final class TenantRlsScope {
      * (#1304, #1325).
      */
     public static void applyTo(Connection c, long tenantId) throws SQLException {
-        if (!QuarkusTransaction.isActive()) {
+        if (QuarkusTransaction.getStatus() == Status.STATUS_NO_TRANSACTION) {
             throw new IllegalStateException(
                 "TenantRlsScope.applyTo requires an active transaction: SET LOCAL is "
                 + "transaction-scoped, so without one the tenant binding and the empty "

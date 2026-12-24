@@ -9,14 +9,15 @@ import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.mapping.writer.SchemaInferrer;
+import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 import io.lumnik.hub.connector.mapping.writer.WallClockTimestamp;
 
 import org.jboss.logging.Logger;
 import java.sql.*;
 import java.util.*;
-import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetTime;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 
 /**
  * Executes paginated JDBC reads against an external source database.
@@ -28,8 +29,8 @@ import java.time.format.DateTimeFormatter;
  *   <li>FULL — reads all rows ordered by the whole primary key, enabling chunked full scans</li>
  * </ul>
  *
- * <p>The watermark value is stored as a String in the cursor so that Jackson round-trips
- * through JSON remain type-safe (avoids Timestamp→Long coercion in ObjectMapper.convertValue).
+ * <p>The cursor keeps every key and the watermark in its type and with every digit, from the ceiling to the resume
+ * ({@link JdbcCursor}, #2607).
  */
 public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
 
@@ -151,11 +152,17 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
           Map<String, Object> row = new LinkedHashMap<>();
           for (int i = 1; i <= colCount; i++) {
             Object value = dialect.readColumn(rs, i);
-            // A source time with no zone, read in the JVM's zone: marked, so the writer stores the
-            // wall-clock time in the connection's zone (#1093, #1328). Same time and nanos, so the
-            // cursor is unmoved.
-            if (wallClock[i] && value instanceof Timestamp read) value = WallClockTimestamp.of(read, zone);
-            row.put(md.getColumnLabel(i), value);
+            boolean marked = wallClock[i];
+            row.put(md.getColumnLabel(i), switch (value) {
+              // A source time with no zone, read in the JVM's zone: marked, so the writer stores the
+              // wall-clock time in the connection's zone (#1093, #1328). Same time and nanos, so the
+              // cursor is unmoved.
+              case Timestamp read when marked -> WallClockTimestamp.of(read, zone);
+              // A time of day with every digit (#2601), the driver's java.sql.Time still; a key from its exact value (#2607).
+              case LocalTime time -> TimeOfDay.of(time);
+              case OffsetTime time -> TimeOfDay.of(time);
+              case null, default -> value;
+            });
           }
           rows.add(row);
         }
@@ -216,7 +223,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     }
     try {
       ctx.config().put(SOURCE_COLUMN_TYPES_KEY, colTypes);
-    } catch (UnsupportedOperationException ignored) {
+    } catch (UnsupportedOperationException _) {
       // Immutable config (tests) — hints are an optimization; value inference remains the fallback.
     }
   }
@@ -224,11 +231,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
   /**
    * The cursor's value for each key column, in the very order {@link JdbcQueryBuilder#keyColumns} gave
    * the SELECT — so a change to the key layout moves the plan's targets and their values together.
-   * Empty when the cursor carries nothing (a first read).
-   *
-   * <p>The watermark value is stored as a String (from Timestamp.toString()) to survive
-   * Jackson JSON round-trips. We parse it back to a {@link Timestamp} so that PostgreSQL can compare it
-   * against a TIMESTAMP column without an explicit cast.
+   * Empty when the cursor carries nothing (a first read). Each value comes back in its type ({@link JdbcCursor}).
    */
   private List<Object> cursorKeyValues(JdbcCursor jc, JdbcQueryBuilder.Mode m) {
     if (jc == null || jc.pk().isEmpty()) return List.of();
@@ -238,12 +241,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     for (int i = 0; i < keys.size(); i++) {
       // keyColumns puts the watermark first in WATERMARK mode; every other key is a pk column,
       // read by name so it cannot drift with the order the store returned the cursor in.
-      if (i == 0 && m == JdbcQueryBuilder.Mode.WATERMARK) {
-        Timestamp wmTs = toTimestamp(jc.value());
-        values.add(wmTs != null ? wmTs : jc.value());
-      } else {
-        values.add(jc.pk().get(keys.get(i)));
-      }
+      values.add(i == 0 && m == JdbcQueryBuilder.Mode.WATERMARK ? jc.value() : jc.pk().get(keys.get(i)));
     }
     return values;
   }
@@ -275,38 +273,6 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
   }
 
   /**
-   * Convert a cursor watermark value to {@link Timestamp} for JDBC binding.
-   *
-   * <p>The value may be:
-   * <ul>
-   *   <li>A String from Timestamp.toString() — format {@code "yyyy-MM-dd HH:mm:ss.n"}</li>
-   *   <li>A String from a numeric watermark — returned as-is (null from this method)</li>
-   *   <li>Already a Timestamp — returned as-is</li>
-   * </ul>
-   */
-  private static Timestamp toTimestamp(Object value) {
-    if (value == null) return null;
-    if (value instanceof Timestamp ts) return ts;
-    if (value instanceof String s) {
-      try {
-        return Timestamp.valueOf(LocalDateTime.parse(s, TIMESTAMP_FORMATTER));
-      } catch (Exception ignored) {
-        // Not a timestamp string — fall through
-      }
-      try {
-        // Fallback: Timestamp.valueOf accepts "yyyy-MM-dd HH:mm:ss[.nanos]"
-        return Timestamp.valueOf(s);
-      } catch (Exception ignored) {
-        return null;
-      }
-    }
-    return null;
-  }
-
-  private static final DateTimeFormatter TIMESTAMP_FORMATTER =
-      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSS][.SSS][.S]");
-
-  /**
    * The row the next read resumes after. A row with no watermark cannot be one: it sorts last, its
    * cursor would hold no value, and {@code (wm, pk) > (NULL, …)} is unknown for every row, so every
    * later run would read nothing (#1921). The last row that HAS a watermark is the resume point;
@@ -322,18 +288,11 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
   }
 
   /**
-   * Build the next cursor from the last row read.
-   *
-   * <p>The watermark value is normalized to String via {@code Object.toString()} so that
-   * Jackson's ObjectMapper round-trip through JSON does not coerce it to Long. The PostgreSQL
-   * JDBC driver accepts a String for TIMESTAMP parameters via {@code setObject}.
+   * Build the next cursor from the last row read, the watermark's value as read: {@link JdbcCursor} keeps its type.
    */
   private JdbcCursor buildNextCursor(Map<String, Object> lastRow) {
     String col = cursorColumn();
-    Object rawWm = col.isEmpty() ? null : lastRow.get(col);
-
-    // Normalize to String so Jackson round-trips are stable (Timestamp → String, not Long)
-    Object wmValue = (rawWm != null) ? rawWm.toString() : null;
+    Object wmValue = col.isEmpty() ? null : lastRow.get(col);
 
     // Every primary-key column, in declaration order: a cursor holding only the first one resumes
     // at the next distinct value of that column and skips the rest of the group it stopped inside.

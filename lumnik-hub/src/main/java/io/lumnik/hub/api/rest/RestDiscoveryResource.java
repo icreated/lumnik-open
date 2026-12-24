@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.rest;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.hub.api.connector.ConnectorScope;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+@CallerBound
 @Path("/api/platform/sources/rest")
 @Produces(MediaType.TEXT_PLAIN)
 @Consumes(MediaType.APPLICATION_JSON)

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/icreated/lumnik-open/lm/internal/yamlnumbers"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -78,40 +79,55 @@ func rerunCommand(path string) string {
 // call site while the two shared one decoder; now there is only the one caller this hardcodes
 // for, honestly.
 //
-// The parse is the detector, deliberately: yaml.Unmarshal into a map fails exactly when the file
-// is not a mapping, and it is the same step that would have consumed the manifest. A peek at the
-// first line would be a second judge able to disagree with it — refusing a manifest that opens on
-// a comment, or waving through a file whose first line is fine and whose body is broken.
+// The parse is the detector, deliberately: the document yaml.v3 reads is a mapping exactly when the file can be a
+// manifest, and it is the same text that would be sent. A peek at the first line would be a second judge able to
+// disagree with it — refusing a manifest that opens on a comment, or waving through a file whose first line is fine
+// and whose body is broken.
 //
-// But only a SHAPE failure means "wrong file". yaml.v3 separates the two exactly, so this does
-// too (measured, not assumed):
+// But only a SHAPE failure means "wrong file". The parse separates the two exactly (measured, not assumed):
 //
-//	CSV, or a top-level list  -> *yaml.TypeError  ("cannot unmarshal !!str … into map")
-//	missing colon, bad indent -> plain error      ("yaml: line 2: could not find expected ':'")
+//	CSV, or a top-level list  -> a document that is a scalar or a list
+//	missing colon, bad indent -> a parse error ("yaml: line 2: could not find expected ':'")
 //
 // The first is someone pointing -f at the wrong file and deserves the friendly refusal. The
 // second is a REAL manifest with a typo, and the reader wants the line number, not advice about
 // CSVs — so that error is handed back untouched. Swallowing it would have traded one unhelpful
 // message for another.
 //
+// The document is judged as written, never as yaml.v3's Go values (#2616): a merge that empties a mapping (<<: {})
+// is not an empty file, and a number under its tag that Go cannot hold is not a wrong file. Once the shape and the
+// envelope are judged, yamlnumbers.DecodeNode reads the payload as the hub reads it, and refuses by line what it
+// cannot.
+//
 // The bytes are read by the caller (readManifest) rather than here: a decoder that also opens the
 // file cannot be handed a manifest that arrived on stdin.
 func decodeManifest(data []byte, path string) (map[string]any, error) {
-	var payload map[string]any
-	if err := yaml.Unmarshal(data, &payload); err != nil {
-		var shape *yaml.TypeError
-		if !errors.As(err, &shape) {
-			return nil, err // a syntax error in a real manifest: its line number is the message
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		// #2618: an alias with no anchor before it stops the parse in words that name the anchor; the hub refuses it
+		if refused := yamlnumbers.Refuse(data); refused != nil {
+			return nil, fmt.Errorf("%s: %w", manifestLabel(path), refused)
 		}
-		return nil, notAManifest(path, data, "YAML expects `key: value` lines")
+		return nil, err // a syntax error in a real manifest: its line number is the message
 	}
-	if len(payload) == 0 {
+	if len(doc.Content) == 0 || doc.Content[0].ShortTag() == "!!null" ||
+		doc.Content[0].Kind == yaml.MappingNode && len(doc.Content[0].Content) == 0 {
 		return nil, notAManifest(path, data, "it is empty")
 	}
-	if err := refuseManifestEnvelope(path, payload); err != nil {
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil, notAManifest(path, data, "YAML expects `key: value` lines")
+	}
+	if err := refuseManifestEnvelope(path, root); err != nil {
 		return nil, err
 	}
-	return payload, nil
+	// #2594, #2618: yaml.v3 would read 05432 as 2842, resolve an alias and merge a <<, and the hub, reading the same
+	// text at its own doors, refuses each. #2616: what is sent is the text as the hub reads it, a date as written.
+	sent, err := yamlnumbers.DecodeNode(&doc)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestLabel(path), err)
+	}
+	return sent, nil
 }
 
 // refuseManifestEnvelope catches the opposite mistake to the CSV one: a perfectly good manifest
@@ -124,10 +140,21 @@ func decodeManifest(data []byte, path string) (map[string]any, error) {
 //
 // An envelope (apiVersion or kind) is what tells the two apart: the flat payload has neither.
 // `lm apply` posts the YAML untouched to the endpoint that parses manifests, so the redirect
-// names it directly.
-func refuseManifestEnvelope(path string, payload map[string]any) error {
-	envelope, _ := payload["kind"].(string)
-	if envelope == "" && payload["apiVersion"] == nil {
+// names it directly. root is the document's mapping: a kind is named when it is text, an apiVersion
+// counts unless null.
+func refuseManifestEnvelope(path string, root *yaml.Node) error {
+	envelope, versioned := "", false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+		switch {
+		case key.Kind != yaml.ScalarNode || value.Kind == yaml.AliasNode:
+		case key.Value == "kind" && value.ShortTag() == "!!str":
+			envelope = value.Value
+		case key.Value == "apiVersion" && value.ShortTag() != "!!null":
+			versioned = true
+		}
+	}
+	if envelope == "" && !versioned {
 		return nil
 	}
 	msg := fmt.Sprintf("%s is a manifest", manifestLabel(path))

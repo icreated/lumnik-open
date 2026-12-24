@@ -2,12 +2,13 @@ package io.lumnik.hub.secret;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.TenantContext;
-import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
@@ -16,8 +17,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 
 @QuarkusTest
 class PgcryptoSecretResolverIT {
@@ -27,6 +33,7 @@ class PgcryptoSecretResolverIT {
     @Inject UserTransaction utx;
     @Inject TestSecrets testSecrets;
     @Inject @DataSource("admin") AgroalDataSource admin;
+    @InjectSpy SecretEvents events;
     @ConfigProperty(name = "lumnik.secret.master-key") String masterKey;
 
     @Test
@@ -43,7 +50,7 @@ class PgcryptoSecretResolverIT {
                 ).executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) {}
+                try { utx.rollback(); } catch (Exception _) {}
                 throw new RuntimeException(e);
             }
         });
@@ -84,7 +91,7 @@ class PgcryptoSecretResolverIT {
                     .executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) {}
+                try { utx.rollback(); } catch (Exception _) {}
                 throw new RuntimeException(e);
             }
         });
@@ -199,42 +206,51 @@ class PgcryptoSecretResolverIT {
     void each_readers_read_is_recorded() {
         String name = "AUDITED_TWICE_" + Math.abs(System.nanoTime());
         testSecrets.put(1L, name, "v", List.of("ventes"));
-        TenantContextFilter.CURRENT_TENANT.set(1L);
-        try {
+        new Caller(1L, null, Set.of()).run(() -> {
             assertEquals(Optional.of("v"), resolveAs(List.of("ventes"), name));
             assertEquals(Optional.of("v"), resolveAs(List.of("achats", "ventes"), name));
-        } finally {
-            TenantContextFilter.CURRENT_TENANT.remove();
-        }
+        });
         assertEquals(2L, readEvents(name));
     }
 
     /**
      * A reader is audited once per value it reads and per {@code KEPT_TTL}, scoped or not: a run reads under
      * TenantScope, whose tenant the outbox records under, and one event per secret per chunk would drown the trail. A
-     * value rotated on any replica is a new one: its first read is recorded. A read the outbox did not record (no
-     * tenant to record it under) leaves no mark: the next read that can be recorded is.
+     * value rotated on any replica is a new one: its first read is recorded. A read under the tenant alone is recorded
+     * too: there is one tenant (#2572), the one the read is made under.
      */
     @Test
-    void a_reader_is_audited_once_per_value_and_only_when_recorded() {
+    void a_reader_is_audited_once_per_value() {
         for (List<String> audience : List.of(List.<String>of(), List.of("ventes"))) {
             String name = "AUDITED_" + audience.size() + "_" + Math.abs(System.nanoTime());
             testSecrets.put(1L, name, "v1", audience);
 
-            assertEquals(Optional.of("v1"), resolveAs(audience, name));   // nothing to record it under
-            assertEquals(0L, readEvents(name));
+            assertEquals(Optional.of("v1"), resolveAs(audience, name));
+            assertEquals(1L, readEvents(name), "a read under the tenant alone, recorded");
 
-            TenantContextFilter.CURRENT_TENANT.set(1L);
-            try {
+            new Caller(1L, null, Set.of()).run(() -> {
                 for (int i = 0; i < 3; i++) assertEquals(Optional.of("v1"), resolveAs(audience, name));
                 assertEquals(1L, readEvents(name), "audience " + audience);
                 rotateBehindTheApi(name, "v2");
                 assertEquals(Optional.of("v2"), resolveAs(audience, name));
-            } finally {
-                TenantContextFilter.CURRENT_TENANT.remove();
-            }
+            });
             assertEquals(2L, readEvents(name), "audience " + audience);
         }
+    }
+
+    /** A read the outbox did not record leaves no mark: the next read is recorded, not skipped as audited already. */
+    @Test
+    void a_read_the_outbox_did_not_record_leaves_the_next_one_to_record() {
+        String name = "UNRECORDED_" + Math.abs(System.nanoTime());
+        testSecrets.put(1L, name, "v1", List.of());
+
+        doReturn(false).when(events).emitRead(eq(1L), eq(name), isNull());
+        assertEquals(Optional.of("v1"), resolveAs(List.of(), name));
+        assertEquals(0L, readEvents(name), "the outbox refused it");
+
+        doCallRealMethod().when(events).emitRead(eq(1L), eq(name), isNull());
+        assertEquals(Optional.of("v1"), resolveAs(List.of(), name));
+        assertEquals(1L, readEvents(name), "not marked as audited: this one records");
     }
 
     private void rotateBehindTheApi(String name, String value) {

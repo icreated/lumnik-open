@@ -7,7 +7,7 @@
 # role naming a permission no module declares fails at STARTUP. A build-only guard would have
 # reported green on the second one — which is exactly how it stayed hidden.
 #
-# Needs Docker and Java 21. Uses its own container and port, and removes them, so it never
+# Needs Docker and Java 25. Uses its own container and port, and removes them, so it never
 # touches a running dev stack. Run from the repo root.
 
 set -euo pipefail

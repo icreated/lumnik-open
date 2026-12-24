@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.transport.sftp.SftpTestImage;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.TestSecrets;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -70,13 +70,10 @@ class ExportRunResourceIT {
 
     @BeforeAll
     static void startSftp() throws Exception {
-        sftp = new GenericContainer<>(SftpTestImage.PINNED)
-            .withCommand(USER + ":" + PASS + ":1001::out")
-            .withExposedPorts(22)
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+        sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
         port = sftp.getMappedPort(22);
-        fingerprint = SftpTestHelper.readHostKeyFingerprint("localhost", port, USER, PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
     }
 
     @AfterAll
@@ -427,7 +424,7 @@ class ExportRunResourceIT {
                     + "FOR UPDATE", ps -> ps.setString(1, name), rs -> rs.getObject(1, UUID.class)).orElseThrow();
                 CompletableFuture<Integer> refused = CompletableFuture.supplyAsync(() -> given()
                     .header("Authorization", "Bearer " + integratorMagasin()).delete("/api/exports/" + name)
-                    .then().extract().statusCode());
+                    .then().extract().statusCode(), TestThreads.OWN);
                 assertThat(refused.get(10, TimeUnit.SECONDS)).as("refused at once, not after the holder").isEqualTo(403);
             } finally {
                 holder.rollback();
@@ -452,7 +449,7 @@ class ExportRunResourceIT {
                     + "WHERE tenant_id = 1 AND name = ?", ps -> ps.setString(1, name));
                 CompletableFuture<ExtractableResponse<Response>> removal = CompletableFuture.supplyAsync(() -> given()
                     .header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/" + name)
-                    .then().extract());
+                    .then().extract(), TestThreads.OWN);
                 LockWaits.awaitBlockedBy(adminDs, holder);
                 holder.commit();
                 committed = true;
@@ -488,7 +485,7 @@ class ExportRunResourceIT {
                     });
                 CompletableFuture<ExtractableResponse<Response>> removal = CompletableFuture.supplyAsync(() -> given()
                     .header("Authorization", "Bearer " + integratorSales()).delete("/api/exports/" + name)
-                    .then().extract());
+                    .then().extract(), TestThreads.OWN);
                 LockWaits.awaitBlockedBy(adminDs, holder);
                 holder.commit();
                 committed = true;

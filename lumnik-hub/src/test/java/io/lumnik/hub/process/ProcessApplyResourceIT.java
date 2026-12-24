@@ -24,6 +24,7 @@ import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.TestTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
@@ -1144,7 +1145,7 @@ class ProcessApplyResourceIT {
                     + "name, version + 1, replace(citation::text, '\"EUR\"', '\"USD\"')::jsonb, owner_tenant_id FROM "
                     + "core.metric_definition WHERE name = 'pra_echu' ORDER BY version DESC LIMIT 1");
             }
-            apply = CompletableFuture.supplyAsync(() -> applyWindow(WINDOW_PROCESS));
+            apply = CompletableFuture.supplyAsync(() -> applyWindow(WINDOW_PROCESS), TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             holder.commit();
         }
@@ -1175,7 +1176,8 @@ class ProcessApplyResourceIT {
                     + "AND current FOR SHARE").close();
             }
             // kg, which a column in EUR cannot become: stored invalid, its generations forgotten
-            apply = CompletableFuture.supplyAsync(() -> applyMetric(1L, RAW_METRIC.replace("unit: EUR", "unit: kg")));
+            apply = CompletableFuture.supplyAsync(() -> applyMetric(1L, RAW_METRIC.replace("unit: EUR", "unit: kg")),
+                TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, join);
             try (Statement st = join.createStatement()) {   // then the Process's row, as its roll takes it
                 st.execute("SET LOCAL lock_timeout = '20s'");
@@ -1203,7 +1205,7 @@ class ProcessApplyResourceIT {
             holder.setAutoCommit(false);
             MetricDefinitionLock.exclusive(holder, "pra_echu");
             CompletableFuture<Integer> waiting = CompletableFuture.supplyAsync(() -> (door.equals("apply")
-                ? applyWindow(WINDOW_PROCESS) : enable("pra-window", true)).extract().statusCode());
+                ? applyWindow(WINDOW_PROCESS) : enable("pra-window", true)).extract().statusCode(), TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             holder.rollback();
             Assertions.assertEquals(200, waiting.get(30, TimeUnit.SECONDS));
@@ -1401,7 +1403,7 @@ class ProcessApplyResourceIT {
                 st.executeUpdate("UPDATE core.process_manifest SET updated_at = now() WHERE tenant_id = 1 "
                     + "AND name = 'pra-window'");
             }
-            apply = CompletableFuture.supplyAsync(() -> entityViews.applyReporting(next, ORDERS_ECHU_WINDOW, null, hub));
+            apply = CompletableFuture.supplyAsync(() -> entityViews.applyReporting(next, ORDERS_ECHU_WINDOW, null, hub), TestThreads.OWN);
             awaitBlockedBy(pid(door), apply);
             try (Statement st = door.createStatement()) {
                 st.executeQuery("SELECT 1 FROM core.process_row_watch WHERE tenant_id = 1 AND process_id = '" + id
@@ -1435,7 +1437,7 @@ class ProcessApplyResourceIT {
             }
             reset = CompletableFuture.runAsync(() -> Jdbc.transaction(adminDs, "ProcessApplyResourceIT.reset", c -> {
                 RowWatchStore.resetAllOn(c, null, "connector.v_pralecture", cause);
-            }));
+            }), TestThreads.OWN);
             awaitBlockedBy(pid(enabling), reset);
             enabling.commit();
         }
@@ -1484,7 +1486,7 @@ class ProcessApplyResourceIT {
             }
             reset = CompletableFuture.runAsync(() -> Jdbc.transaction(adminDs, "ProcessApplyResourceIT.reset", c -> {
                 RowWatchStore.resetAllOn(c, null, "connector.v_pralecture", cause);
-            }));
+            }), TestThreads.OWN);
             awaitBlockedBy(pid(moving), reset);
             moving.commit();
         }

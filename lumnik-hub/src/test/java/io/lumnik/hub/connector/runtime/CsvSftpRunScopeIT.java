@@ -107,7 +107,7 @@ class CsvSftpRunScopeIT {
                 utx.commit();
                 return c.getId();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* no transaction to roll back */ }
+                try { utx.rollback(); } catch (Exception _) { /* no transaction to roll back */ }
                 throw new RuntimeException(e);
             }
         });

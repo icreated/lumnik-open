@@ -125,7 +125,7 @@ class SecretResourceAuditTest {
 
     /** Reads the real {@code value_encrypted} bytes back from the database — pgcrypto generates
      *  them in-DB, so this is the only way the test can know what ciphertext to check for. Uses
-     *  the {@code admin} datasource the same way {@link SecretResource#recordAudit} does. */
+     *  the {@code admin} datasource, as {@link io.lumnik.hub.audit.AuditRecorder} does. */
     private byte[] fetchCiphertext(String name) {
         try (Connection c = adminDs.getConnection();
              PreparedStatement ps = c.prepareStatement(

@@ -100,7 +100,7 @@ class VocabularyTest {
         assertThatThrownBy(() -> Vocabulary.define("x", List.of(), BigDecimal.ONE, known("°C")))
             .hasMessageContaining("°C has a shifted zero");
         assertThatThrownBy(() -> Vocabulary.define("x", List.of(), BigDecimal.ONE, known("EUR")))
-            .hasMessageContaining("EUR is a currency");
+            .hasMessageContaining("EUR is a currency: the hub never converts one");
         assertThatThrownBy(() -> Vocabulary.define("x", List.of(), BigDecimal.ZERO, known("L")))
             .hasMessageContaining("a factor above zero");
     }

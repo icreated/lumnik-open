@@ -2,6 +2,7 @@ package io.lumnik.hub.entity.resolution;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.entity.CandidateProvider;
 import io.lumnik.extraction.spi.entity.CandidateProviderException;
@@ -70,7 +71,7 @@ import java.util.UUID;
 @ApplicationScoped
 public class CascadeResolver {
 
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = Mappers.writing().build();
   private static final String AUTOMATIC = "automatic";
   private static final String ASSERTED = "asserted";
 

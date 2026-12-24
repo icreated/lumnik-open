@@ -290,7 +290,7 @@ class JdbcBoundedRunIT {
             utx.commit();
             return r;
         } catch (Exception e) {
-            try { utx.rollback(); } catch (Exception ignored) {}
+            try { utx.rollback(); } catch (Exception _) {}
             throw e;
         }
     }

@@ -1,6 +1,7 @@
 package io.lumnik.hub.security;
 
 import io.lumnik.common.ratelimit.RateLimited;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -80,6 +81,10 @@ public class RateLimitFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
+        Caller.runFor(ctx, () -> limit(ctx));
+    }
+
+    private void limit(ContainerRequestContext ctx) {
         if (resourceInfo == null || resourceInfo.getResourceClass() == null) return;
         RateLimited ann = resourceInfo.getResourceMethod() != null
             ? resourceInfo.getResourceMethod().getAnnotation(RateLimited.class) : null;

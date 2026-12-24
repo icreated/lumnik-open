@@ -1,5 +1,6 @@
 package io.lumnik.hub.screen;
 
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
@@ -9,6 +10,7 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import java.util.List;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/screens")
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "Screen Registry")

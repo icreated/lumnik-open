@@ -332,20 +332,60 @@ class DeliveryObservationsIT {
         assertThat(row()).isNull();
     }
 
+    /**
+     * #2574: a pause suspends the expectation, and keeps the streak it found open; the resume starts a new epoch and
+     * gives that streak back with its decision — a miss judged before the pause is still a miss.
+     */
     @Test
-    void disable_suspends_and_enable_starts_a_new_epoch() {
+    void a_pause_keeps_the_open_streak_and_the_resume_gives_it_back() {
         missed();
 
         given().headers(TestIdentity.tenantAndUser(1))
             .when().post("/api/platform/connectors/" + connector + "/pause").then().statusCode(200);
         assertThat(row().get("state")).isEqualTo("SUSPENDED");
         assertThat(row().get("reason")).isEqualTo("the connector is disabled");
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].state", equalTo("SUSPENDED"))
+            .body("delivery[0].streakSince", nullValue())   // the kept streak is not the suspension's
+            .body("delivery[0].nextDeadline", nullValue());
+        Object expects = Jdbc.queryOne(admin, "it", "SELECT config->'expects' FROM connector.connector WHERE id = ?",
+            ps -> ps.setObject(1, connector), rs -> rs.getString(1)).orElseThrow();
+        List<DeliveryFact> paused = Jdbc.transaction(admin, "test", c -> {
+            return observations.facts(c, TENANT, connector, expects);
+        });
+        assertThat(paused).singleElement().satisfies(f -> {
+            assertThat(f.state()).isEqualTo(DeliveryFact.State.SUSPENDED);
+            assertThat(f.streakSince()).isNull();
+            assertThat(f.lastJudged()).as("nothing is judged while paused").isNull();
+        });
 
         given().headers(TestIdentity.tenantAndUser(1))
             .when().post("/api/platform/connectors/" + connector + "/resume").then().statusCode(200);
         Map<String, Object> r = row();
+        assertThat(r.get("state")).isEqualTo("MISSED");
+        assertThat(r.get("reason")).isNull();
+        assertThat(r.get("streak_since")).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        assertThat(r.get("decision_key")).isEqualTo("k");
+        assertThat(r.get("consumed_at")).isEqualTo(Instant.parse("2026-11-30T06:58:00Z"));
+    }
+
+    /** #2574: an expectation changed while paused is a new baseline, as it is while running: the streak goes. */
+    @Test
+    void an_expectation_changed_while_paused_drops_the_streak() {
+        missed();
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().post("/api/platform/connectors/" + connector + "/pause").then().statusCode(200);
+
+        applyCsv("  expects: { every: day, by: '08:00' }\n");
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().post("/api/platform/connectors/" + connector + "/resume").then().statusCode(200);
+
+        Map<String, Object> r = row();
         assertThat(r.get("state")).isEqualTo("HEALTHY");
         assertThat(r.get("streak_since")).isNull();
+        assertThat(r.get("decision_key")).isNull();
         assertThat(r.get("consumed_at")).isEqualTo(Instant.parse("2026-11-30T06:58:00Z"));
     }
 
@@ -371,6 +411,7 @@ class DeliveryObservationsIT {
         assertThat(row().get("reason")).isEqualTo("the endpoint is disabled");
     }
 
+    /** A disable and an enable whose prompt reconciles were lost: a new epoch all the same, the streak kept (#2574). */
     @Test
     void a_disable_and_enable_whose_reconcile_was_lost_still_take_a_baseline() {
         missed();
@@ -380,10 +421,11 @@ class DeliveryObservationsIT {
         observations.reconcile(TENANT, connector, NOW);
 
         Map<String, Object> r = row();
-        assertThat(r.get("state")).isEqualTo("HEALTHY");
+        assertThat(r.get("state")).isEqualTo("MISSED");
         assertThat(r.get("baseline_at")).isEqualTo(NOW);
-        assertThat(r.get("streak_since")).isNull();
-        assertThat(r.get("decision_key")).isNull();
+        assertThat(r.get("last_judged")).isEqualTo(Instant.parse("2026-12-02T07:00:00Z"));
+        assertThat(r.get("streak_since")).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        assertThat(r.get("decision_key")).isEqualTo("k");
         assertThat(r.get("consumed_at")).isEqualTo(Instant.parse("2026-11-30T06:58:00Z"));
     }
 

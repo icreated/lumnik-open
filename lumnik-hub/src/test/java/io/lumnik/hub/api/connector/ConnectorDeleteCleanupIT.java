@@ -216,7 +216,7 @@ class ConnectorDeleteCleanupIT {
     void purge_drops_registered_ext_tables_with_the_connector() throws Exception {
         // C4/P18 PR1 registered hybrid ext.* tables in the registry; connector delete must
         // drop them like connector.t_* — same erasure gesture, same symmetry (the one-shot
-        // CSV path never registers, so it is naturally out of reach of this purge).
+        // CSV path registers its table at its first batch, #2635).
         execSql("DROP TABLE IF EXISTS ext.purge_probe");
         execSql("CREATE TABLE ext.purge_probe (id bigint)");
         record("purge_probe");

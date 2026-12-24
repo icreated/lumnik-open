@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow.entry;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.CsvFullRefresh;
 import io.lumnik.hub.connector.domain.Connector;
@@ -42,7 +43,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class EntryWriters {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
     private static final String T = "connector.t_";
 

@@ -14,21 +14,32 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 import io.lumnik.common.security.CurrentRolesHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.CurrentTenantHolder;
 
 /** Unit test of the filter's JWT routing: short-circuit on user_id, external resolution otherwise, 401 on gaps. */
 class TenantContextFilterJwtTest {
 
+  private final RequestCaller requestCaller = new RequestCaller();
+
+  /** The user of the caller the filter claimed the request for; {@code null} when it claimed none. */
+  private Long claimedUser() {
+    return requestCaller.get().map(Caller::user).orElse(null);
+  }
+
   private TenantContextFilter newFilter(JsonWebToken token, ExternalIdentityResolver resolver) {
     TenantContextFilter f = new TenantContextFilter();
     f.devBypass = false;
+    f.requestCaller = requestCaller;
     f.subjectClaim = "sub";
     @SuppressWarnings("unchecked")
     Instance<JsonWebToken> inst = mock(Instance.class);
@@ -53,13 +64,9 @@ class TenantContextFilterJwtTest {
 
   @AfterEach
   void clear() {
-    // The unit tests invoke only the REQUEST filter (which sets CurrentTenantHolder + MDC),
-    // not the response filter that clears them — so clear everything here to stop state
-    // leaking across tests and causing order-dependent failures.
-    TenantContextFilter.CURRENT_TENANT.remove();
-    TenantContextFilter.CURRENT_USER.remove();
-    CurrentRolesHolder.clear();
-    CurrentTenantHolder.clear();
+    // The unit tests invoke only the REQUEST filter (which puts the MDC), not the response filter
+    // that removes it — so remove it here, or it follows the next test on this thread. The caller
+    // itself is never left on the thread: there is nothing else to clear.
     MDC.clear();
   }
 
@@ -75,7 +82,7 @@ class TenantContextFilterJwtTest {
     newFilter(t, resolver).filter(ctx);
 
     verifyNoInteractions(resolver);
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(99L);
+    assertThat(claimedUser()).isEqualTo(99L);
     verify(ctx, never()).abortWith(any());
   }
 
@@ -100,8 +107,8 @@ class TenantContextFilterJwtTest {
     assertThat(cap.getValue().getEntity())
         .as("same refusal shape as the JIT path")
         .isEqualTo(Map.of("error", "user is deactivated"));
-    assertThat(TenantContextFilter.currentUser())
-        .as("no user context may survive a denied login").isNull();
+    assertThat(requestCaller.get()).as("no user context may survive a denied login").isEmpty();
+    assertThat(TenantContextFilter.currentUser()).isNull();
   }
 
   @Test
@@ -118,13 +125,66 @@ class TenantContextFilterJwtTest {
     f.filter(ctx);
 
     verify(ctx, never()).abortWith(any());
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(99L);
+    assertThat(claimedUser()).isEqualTo(99L);
+  }
+
+  /** What the bindings read when the user is resolved: the tenant, the user, the roles. */
+  private static List<Object> holders() {
+    return List.of(String.valueOf(CurrentTenantHolder.get()), String.valueOf(TenantContextFilter.currentUser()),
+        CurrentRolesHolder.get());
+  }
+
+  /**
+   * The deactivation guard runs as the claimed tenant and roles: under enforced RLS an archived user's row is visible
+   * only to its tenant (UserDeactivationGuardRlsIT pins the guard; this pins that the filter binds the tenant for it).
+   */
+  @Test
+  void the_deactivation_guard_runs_as_the_claimed_tenant_and_roles_then_nothing_stays() {
+    JsonWebToken t = mock(JsonWebToken.class);
+    when(t.getClaim("tenant_id")).thenReturn(7L);
+    when(t.getClaim("user_id")).thenReturn(99L);
+    when(t.getGroups()).thenReturn(Set.of("lm_user"));
+    ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+    TenantContextFilter f = newFilter(t, mock(ExternalIdentityResolver.class));
+    AtomicReference<List<Object>> seen = new AtomicReference<>();
+    when(f.loginGuard.isDeactivated(99L)).thenAnswer(call -> {
+      seen.set(holders());
+      return false;
+    });
+
+    f.filter(ctx);
+
+    assertThat(seen.get()).containsExactly("7", "null", Set.of("lm_user"));
+    assertThat(holders()).as("bound for the guard's span alone").containsExactly("null", "null", Set.of());
+  }
+
+  /** A JIT-created user is written as its tenant: RLS, and the audit of the new row, read it. */
+  @Test
+  void an_external_identity_is_resolved_as_the_claimed_tenant() {
+    JsonWebToken t = mock(JsonWebToken.class);
+    when(t.getClaim("tenant_id")).thenReturn(7L);
+    when(t.getClaim("user_id")).thenReturn(null);
+    when(t.getClaim("sub")).thenReturn("sub-XYZ");
+    when(t.getIssuer()).thenReturn("https://idp.test");
+    when(t.getGroups()).thenReturn(Set.of("lm_integrator"));
+    ExternalIdentityResolver resolver = mock(ExternalIdentityResolver.class);
+    AtomicReference<List<Object>> seen = new AtomicReference<>();
+    when(resolver.findOrCreate(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+      seen.set(holders());
+      return 555L;
+    });
+
+    newFilter(t, resolver).filter(mock(ContainerRequestContext.class));
+
+    assertThat(seen.get()).containsExactly("7", "null", Set.of("lm_integrator"));
+    assertThat(claimedUser()).isEqualTo(555L);
   }
 
   @Test
-  void roles_flow_into_the_cross_module_holder_and_clear_on_response() {
+  void roles_flow_into_the_cross_module_holder_around_each_phase_and_never_stay_on_the_thread() {
     // lumnik-rag cannot see this filter at compile time — the roles must land in the
-    // common CurrentRolesHolder (mirror of CurrentTenantHolder) and be cleared with it.
+    // common CurrentRolesHolder (mirror of CurrentTenantHolder): the claimed caller binds them
+    // around each phase (#2572), and nothing is left on the pooled thread between them.
     JsonWebToken t = mock(JsonWebToken.class);
     when(t.getClaim("tenant_id")).thenReturn(7L);
     when(t.getClaim("user_id")).thenReturn(99L);
@@ -134,12 +194,13 @@ class TenantContextFilterJwtTest {
     TenantContextFilter f = newFilter(t, mock(ExternalIdentityResolver.class));
     f.filter(ctx);
 
-    assertThat(CurrentRolesHolder.get())
-        .containsExactlyInAnyOrder("lm_user", "scope:achat");
+    assertThat(CurrentRolesHolder.get()).as("no leak onto the pooled thread").isEmpty();
+    requestCaller.get().orElseThrow().run(() -> assertThat(CurrentRolesHolder.get())
+        .containsExactlyInAnyOrder("lm_user", "scope:achat"));
+    assertThat(CurrentRolesHolder.get()).as("the binding puts back what was there").isEmpty();
 
     f.filter(ctx, mock(ContainerResponseContext.class));
-    assertThat(CurrentRolesHolder.get())
-        .as("response filter clears the holder — no leak onto the pooled thread").isEmpty();
+    assertThat(CurrentRolesHolder.get()).isEmpty();
   }
 
   @Test
@@ -158,7 +219,7 @@ class TenantContextFilterJwtTest {
 
     newFilter(t, resolver).filter(ctx);
 
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(555L);
+    assertThat(claimedUser()).isEqualTo(555L);
     verify(ctx, never()).abortWith(any());
   }
 
@@ -210,7 +271,7 @@ class TenantContextFilterJwtTest {
     f.subjectClaim = "cohab_id";
     f.filter(ctx);
 
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(777L);
+    assertThat(claimedUser()).isEqualTo(777L);
   }
 
   @Test
@@ -230,6 +291,7 @@ class TenantContextFilterJwtTest {
     // swallowed into a 200 with no user — AND the tenant/user context must be cleared so it
     // can't leak (RLS-critical) into the next request on this pooled thread.
     assertThatThrownBy(() -> newFilter(t, resolver).filter(ctx)).isInstanceOf(IllegalStateException.class);
+    assertThat(requestCaller.get()).as("nobody to run as on failure").isEmpty();
     assertThat(TenantContextFilter.currentUser()).as("no user set on failure").isNull();
     assertThat(TenantContextFilter.current()).as("tenant thread-local cleared on failure").isNull();
     assertThat(CurrentTenantHolder.get())
@@ -293,7 +355,7 @@ class TenantContextFilterJwtTest {
     f.subjectClaim = "cohab_id";
     f.filter(ctx);
 
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(888L);
+    assertThat(claimedUser()).isEqualTo(888L);
     verify(ctx, never()).abortWith(any());
   }
 
@@ -303,34 +365,31 @@ class TenantContextFilterJwtTest {
     // request, set the tenant, and said so via the request property. TenantContextFilter must
     // NOT clear the tenant (clearing → null tenant → RLS sees nothing for the operation) and
     // must not run its own JWT path.
-    CurrentTenantHolder.set(99L);
     ContainerRequestContext ctx = mock(ContainerRequestContext.class);
     when(ctx.getProperty(TenantContextFilter.PRE_AUTHENTICATED)).thenReturn(Boolean.TRUE);
 
     TenantContextFilter f = new TenantContextFilter();
     f.devBypass = false;
+    f.requestCaller = requestCaller;   // no JWT instance: reaching the JWT path would throw
     f.filter(ctx);
 
-    assertThat(CurrentTenantHolder.get())
-        .as("pre-authenticated tenant must survive TenantContextFilter").isEqualTo(99L);
+    assertThat(requestCaller.get()).as("the authenticator's claim is not this filter's to make").isEmpty();
     verify(ctx, never()).abortWith(any());
-    CurrentTenantHolder.clear();
   }
 
   @Test
   void pre_authenticated_flag_must_be_true_not_merely_present() {
     // The skip is licensed by an authenticator saying "this request is MINE" — Boolean.TRUE,
-    // not mere presence. Any other value must leave this filter owning (and clearing) the context.
-    CurrentTenantHolder.set(99L);
+    // not mere presence. Any other value must leave this filter owning the request: it claims it.
     ContainerRequestContext ctx = mock(ContainerRequestContext.class);
     when(ctx.getProperty(TenantContextFilter.PRE_AUTHENTICATED)).thenReturn(Boolean.FALSE);
 
     TenantContextFilter f = new TenantContextFilter();
     f.devBypass = true;   // the owning path in its simplest form (no headers → no tenant)
+    f.requestCaller = requestCaller;
     f.filter(ctx);
 
-    assertThat(CurrentTenantHolder.get())
-        .as("a non-TRUE flag must not skip context ownership").isNull();
+    assertThat(requestCaller.get()).as("a non-TRUE flag must not skip context ownership").isPresent();
   }
 
   @Test
@@ -349,7 +408,7 @@ class TenantContextFilterJwtTest {
 
     newFilter(t, resolver).filter(ctx);
 
-    assertThat(TenantContextFilter.currentUser()).as("no user on a null resolution").isNull();
+    assertThat(requestCaller.get()).as("nobody to run as on a null resolution").isEmpty();
     ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
     verify(ctx).abortWith(cap.capture());
     assertThat(cap.getValue().getStatus()).isEqualTo(401);
@@ -385,7 +444,7 @@ class TenantContextFilterJwtTest {
 
     newFilter(t, null).filter(ctx);
 
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(99L);
+    assertThat(claimedUser()).isEqualTo(99L);
     verify(ctx, never()).abortWith(any());
   }
 
@@ -424,7 +483,7 @@ class TenantContextFilterJwtTest {
     ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
     verify(ctx).abortWith(cap.capture());
     assertThat(cap.getValue().getStatus()).isEqualTo(401);
-    assertThat(CurrentTenantHolder.get()).isNull();
+    assertThat(requestCaller.get()).as("nobody to run as on a refused request").isEmpty();
   }
 
   /** 0 is the system sentinel and a negative id is no tenant: a token claiming either is refused at the door. */
@@ -441,7 +500,7 @@ class TenantContextFilterJwtTest {
     ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
     verify(ctx).abortWith(cap.capture());
     assertThat(cap.getValue().getStatus()).isEqualTo(401);
-    assertThat(CurrentTenantHolder.get()).isNull();
+    assertThat(requestCaller.get()).as("nobody to run as on a refused request").isEmpty();
   }
 
   /** Copilot on #1616: an invalid user_id is refused — read as absent, it fell back to external identity resolution. */
@@ -465,7 +524,7 @@ class TenantContextFilterJwtTest {
     ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
     verify(ctx).abortWith(cap.capture());
     assertThat(cap.getValue().getStatus()).isEqualTo(401);
-    assertThat(TenantContextFilter.currentUser()).isNull();
+    assertThat(requestCaller.get()).as("nobody to run as on a refused request").isEmpty();
   }
 
   /** An invalid acting_as_tenant is refused — ignored, a superadmin would believe they act for a tenant they don't. */

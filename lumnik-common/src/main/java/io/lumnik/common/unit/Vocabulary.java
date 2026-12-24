@@ -96,7 +96,7 @@ public final class Vocabulary {
             throw new IllegalArgumentException(base.symbol() + " has a shifted zero: a unit is defined on one whose zero "
                 + "means none of it");
         if (base.dimension() == Dimension.CURRENCY)
-            throw new IllegalArgumentException(base.symbol() + " is a currency: converting one needs a dated rate");
+            throw new IllegalArgumentException(base.symbol() + " is a currency: the hub never converts one");
         if (factor.signum() <= 0) throw new IllegalArgumentException("a unit is a factor above zero of its base");
         Conversion b = base.toBase();
         // written zeros dropped, so one quantity written two ways (900 L, 0.9 m3) is one record

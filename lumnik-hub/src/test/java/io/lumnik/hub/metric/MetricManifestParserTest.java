@@ -423,11 +423,9 @@ class MetricManifestParserTest {
     }
 
     static Stream<Arguments> materializeValues() {
+        // True, TRUE and False read apart on Jackson 3: an apply door refuses them unquoted (#2615), HubYamlTest pins them
         return Stream.of(Arguments.of("  materialize: true\n", true), Arguments.of("  materialize: false\n", false),
-            Arguments.of("", false),
-            // Jackson's YAML reader follows the 1.2 core schema: True/TRUE/False are booleans too (reported, not changed)
-            Arguments.of("  materialize: True\n", true), Arguments.of("  materialize: TRUE\n", true),
-            Arguments.of("  materialize: False\n", false));
+            Arguments.of("", false));
     }
 
     /** #2156: exactly true or false, false when absent. */

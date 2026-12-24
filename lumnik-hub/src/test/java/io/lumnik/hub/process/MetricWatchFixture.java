@@ -3,7 +3,8 @@ package io.lumnik.hub.process;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifestParser;
@@ -55,9 +56,10 @@ public class MetricWatchFixture {
     static final String STOCK = "stock: { sum: stock, unit: u }";
 
     /** Reads a decision as a webhook does: every number as written, so 8.00 keeps its decimals. */
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JsonMapper.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+        .build();
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject EntityViewCompiler entities;

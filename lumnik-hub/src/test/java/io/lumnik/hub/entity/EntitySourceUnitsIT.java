@@ -7,6 +7,7 @@ import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.TestTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.unit.UnitsManifestParser;
 import io.lumnik.hub.unit.UnitsStore;
@@ -501,7 +502,7 @@ class EntitySourceUnitsIT {
         holder.setAutoCommit(false);
         MetricJoiners.lockGraph(holder);   // as a metric's apply holds it
         applying = CompletableFuture.supplyAsync(() -> units.apply(UnitsManifestParser.INSTANCE.parse(CELLAR), CELLAR, 1,
-            null));
+            null), TestThreads.OWN);
         LockWaits.awaitAdvisoryWaiters(adminDs, "metric_join_graph", 1);
         assertThat(LockWaits.advisoryHeld(adminDs, EntityDefinitionLock.key("SuLate"), "ExclusiveLock"))
             .as("no Entity's definition held while the graph is waited for").isZero();
@@ -527,7 +528,7 @@ class EntitySourceUnitsIT {
         holder.setAutoCommit(false);
         MetricJoiners.lockGraph(holder);
         applying = CompletableFuture.supplyAsync(() -> units.apply(UnitsManifestParser.INSTANCE.parse(CELLAR), CELLAR, 1,
-            null));
+            null), TestThreads.OWN);
         LockWaits.awaitAdvisoryWaiters(adminDs, "metric_join_graph", 1);   // SuLate selected, its lock not yet taken
         assertThat(compiler.deleteReporting(1L, "SuLate", null)).isPresent();
         holder.rollback();
@@ -569,9 +570,9 @@ class EntitySourceUnitsIT {
         holder.setAutoCommit(false);
         MetricJoiners.lockGraph(holder);
         applying = CompletableFuture.supplyAsync(() -> units.apply(UnitsManifestParser.INSTANCE.parse(CELLAR), CELLAR, 1,
-            null));
+            null), TestThreads.OWN);
         LockWaits.awaitAdvisoryWaiters(adminDs, "metric_join_graph", 1);
-        madePerRow = CompletableFuture.supplyAsync(() -> apply(perRow).then().extract().statusCode());
+        madePerRow = CompletableFuture.supplyAsync(() -> apply(perRow).then().extract().statusCode(), TestThreads.OWN);
         LockWaits.awaitAdvisoryWaiters(adminDs, "core.units_manifest:1", 1);   // the Entity's apply waits for the turn
         holder.rollback();
       }

@@ -168,7 +168,7 @@ public class RestConnectorValidator implements ConnectorValidator {
 
     private static JsonNode withInherited(JsonNode endpoint, JsonNode defaults, List<String> inherited) {
         if (inherited.isEmpty()) return endpoint;
-        ObjectNode merged = endpoint.deepCopy();
+        ObjectNode merged = (ObjectNode) endpoint.deepCopy();
         inherited.forEach(key -> merged.set(key, defaults.get(key)));
         return merged;
     }
@@ -287,7 +287,7 @@ public class RestConnectorValidator implements ConnectorValidator {
                         + "interpolated into a JSONPath. Got: " + v.asText(), List.of()));
             }
         }
-        ObjectNode expanded = endpoint.deepCopy();
+        ObjectNode expanded = (ObjectNode) endpoint.deepCopy();
         expanded.set(PAGINATION, presets.expand(pagNode));
         return expanded;
     }

@@ -94,7 +94,7 @@ class DeadSourceIsNotAnEmptySyncIT {
                     .executeUpdate();
                 utx.commit();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* best-effort: original propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* best-effort: original propagates */ }
                 throw new RuntimeException(e);
             }
         });

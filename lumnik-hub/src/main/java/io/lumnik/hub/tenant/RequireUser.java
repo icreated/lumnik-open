@@ -11,7 +11,8 @@ import jakarta.ws.rs.WebApplicationException;
  *
  * <p>The plumbing differs from its twin on purpose: the tenant has a cross-module holder
  * ({@code CurrentTenantHolder}) because {@code lumnik-rag} reads it and cannot see this package.
- * Nothing outside {@code lumnik-hub} reads the user, so it stays on the filter's own thread-local.
+ * Nothing outside {@code lumnik-hub} reads the user, so it is read through the filter
+ * ({@link TenantContextFilter#currentUser()}), bound by the request's caller.
  *
  * <p>Where a null user is legitimate — audit attribution on a system-triggered path — call
  * {@link TenantContextFilter#currentUser()} directly and say what null means there.

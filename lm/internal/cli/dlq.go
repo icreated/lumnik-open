@@ -203,7 +203,7 @@ func newDlqCmd() *cobra.Command {
 			fmt.Fprintf(w, "Message:   %s\n", dl.ErrorMessage)
 			fmt.Fprintf(w, "Detail:    %s\n", dl.SkipDetail)
 			fmt.Fprintf(w, "Payload:   %s\n", dl.Payload)
-			fmt.Fprintf(w, "Resolution: %s\n", resolutionLine(dl))
+			fmt.Fprintf(w, "Resolution: %s\n", output.DlqResolution(dl))
 			return nil
 		},
 	})
@@ -212,19 +212,4 @@ func newDlqCmd() *cobra.Command {
 	d.PersistentFlags().String("run", "", "Filter by run ID")
 	d.PersistentFlags().String("endpoint", "", "Filter by endpoint name or ID, within --connector")
 	return d
-}
-
-// resolutionLine says how a letter was closed — by which run and when — or that it is still open (#1375).
-func resolutionLine(dl types.DeadLetter) string {
-	if dl.Resolution == "" {
-		return "open"
-	}
-	line := dl.Resolution
-	if dl.ResolvedRunID != "" {
-		line += " by run " + dl.ResolvedRunID
-	}
-	if dl.ResolvedAt != nil { // absent on hubs older than #1375
-		line += ", " + output.HumanTime(dl.ResolvedAt)
-	}
-	return line
 }

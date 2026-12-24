@@ -2,6 +2,7 @@ package io.lumnik.hub.app;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -25,6 +26,7 @@ import java.util.Optional;
  * reads, this one is a write.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/apps")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")

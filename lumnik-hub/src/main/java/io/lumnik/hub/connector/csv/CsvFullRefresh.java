@@ -106,7 +106,7 @@ public final class CsvFullRefresh {
     try {
       double percent = Double.parseDouble(text.endsWith("%") ? text.substring(0, text.length() - 1).trim() : text);
       if (percent >= 0 && percent <= 100) return Optional.of(percent / 100);
-    } catch (NumberFormatException ignored) {
+    } catch (NumberFormatException _) {
       // not a number: the caller names the accepted forms
     }
     return Optional.empty();

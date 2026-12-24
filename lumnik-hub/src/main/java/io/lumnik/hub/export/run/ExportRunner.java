@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -87,7 +88,7 @@ import java.util.function.UnaryOperator;
 public class ExportRunner {
 
     private static final Logger LOG = Logger.getLogger(ExportRunner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.reading().build();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
 
     @Inject ExportManifestStore store;

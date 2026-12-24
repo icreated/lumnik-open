@@ -5,20 +5,13 @@ import io.agroal.api.AgroalDataSource;
 import io.agroal.api.configuration.AgroalDataSourceConfiguration;
 import io.agroal.api.AgroalDataSourceMetrics;
 import io.agroal.api.AgroalPoolInterceptor;
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.PathSegment;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.core.UriInfo;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.PrintWriter;
-import java.net.URI;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Collection;
@@ -29,6 +22,9 @@ import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 /**
  * The #131 boundary on the fused-entity REST read: a bound user reads only entities
@@ -46,27 +42,12 @@ class EntityScopeBindingUnitTest {
    * {@link #getQueryParameters()}.
    */
   private static UriInfo emptyUriInfo() {
-    return new UriInfo() {
-      @Override public String getPath() { throw new UnsupportedOperationException(); }
-      @Override public String getPath(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public List<PathSegment> getPathSegments() { throw new UnsupportedOperationException(); }
-      @Override public List<PathSegment> getPathSegments(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public URI getRequestUri() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getRequestUriBuilder() { throw new UnsupportedOperationException(); }
-      @Override public URI getAbsolutePath() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getAbsolutePathBuilder() { throw new UnsupportedOperationException(); }
-      @Override public URI getBaseUri() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getBaseUriBuilder() { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getPathParameters() { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getPathParameters(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getQueryParameters() { return new MultivaluedHashMap<>(); }
-      @Override public MultivaluedMap<String, String> getQueryParameters(boolean decode) { return new MultivaluedHashMap<>(); }
-      @Override public List<String> getMatchedURIs() { throw new UnsupportedOperationException(); }
-      @Override public List<String> getMatchedURIs(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public List<Object> getMatchedResources() { throw new UnsupportedOperationException(); }
-      @Override public URI resolve(URI uri) { throw new UnsupportedOperationException(); }
-      @Override public URI relativize(URI uri) { throw new UnsupportedOperationException(); }
-    };
+    UriInfo uri = mock(UriInfo.class, call -> {
+      throw new UnsupportedOperationException(call.getMethod().getName()); // the read under test makes no other call
+    });
+    doReturn(new MultivaluedHashMap<>()).when(uri).getQueryParameters();
+    doReturn(new MultivaluedHashMap<>()).when(uri).getQueryParameters(anyBoolean());
+    return uri;
   }
 
   private static EntityManifest entity(String name, List<String> scopes) {
@@ -83,11 +64,9 @@ class EntityScopeBindingUnitTest {
     return res;                                     // em stays null: the gate must fire first
   }
 
-  @BeforeEach
-  void tenant() { CurrentTenantHolder.set(1L); }
-
-  @AfterEach
-  void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
+  private static Caller callerHolding(String... roles) {
+    return new Caller(1L, null, Set.of(roles));
+  }
 
   @SuppressWarnings("unchecked")
   private static String errorOf(Response r) {
@@ -96,24 +75,24 @@ class EntityScopeBindingUnitTest {
 
   /** #1114: the list follows the read's rule — a bound caller lists only what its scopes reach. */
   @Test
-  void the_list_shows_a_bound_user_only_its_scopes_and_an_unbound_one_everything() {
+  void the_list_shows_a_bound_user_only_its_scopes_and_an_unbound_one_everything() throws Exception {
     EntityReadResource res = new EntityReadResource();
     res.registry = new EntityRegistry() {
       @Override public List<EntityManifest> all(long tenant) {
         return List.of(entity("customer", List.of("clients")), entity("stock", List.of("stock")));
       }
     };
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    assertThat(res.list()).extracting(EntityReadResource.EntitySummary::name).containsExactly("stock");
-    CurrentRolesHolder.set(Set.of("lm_user"));
-    assertThat(res.list()).extracting(EntityReadResource.EntitySummary::name).containsExactly("customer", "stock");
+    assertThat(callerHolding("lm_user", "scope:stock").call(res::list))
+        .extracting(EntityReadResource.EntitySummary::name).containsExactly("stock");
+    assertThat(callerHolding("lm_user").call(res::list))
+        .extracting(EntityReadResource.EntitySummary::name).containsExactly("customer", "stock");
   }
 
   @Test
-  void bound_user_foreign_entity_is_403() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    Response r = resourceServing(entity("customer", List.of("clients")))
-        .read("customer", emptyUriInfo(), 100, 0, false);
+  void bound_user_foreign_entity_is_403() throws Exception {
+    Caller caller = callerHolding("lm_user", "scope:stock");
+    Response r = caller.call(() -> resourceServing(entity("customer", List.of("clients")))
+        .read("customer", emptyUriInfo(), 100, 0, false));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
@@ -126,13 +105,13 @@ class EntityScopeBindingUnitTest {
    * — the poisoned datasource fails the test the instant {@code getConnection()} is called.
    */
   @Test
-  void a_403_refusal_never_opens_an_audit_connection() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
+  void a_403_refusal_never_opens_an_audit_connection() throws Exception {
+    Caller caller = callerHolding("lm_user", "scope:stock");
     EntityReadResource res = resourceServing(entity("customer", List.of("clients")));
     PoisonedAdminDataSource poison = new PoisonedAdminDataSource();
     res.adminDs = poison;
 
-    Response r = res.read("customer", emptyUriInfo(), 100, 0, false);
+    Response r = caller.call(() -> res.read("customer", emptyUriInfo(), 100, 0, false));
 
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(poison.connectionRequested)
@@ -145,13 +124,13 @@ class EntityScopeBindingUnitTest {
    * cannot fire even for that first, simplest refusal.
    */
   @Test
-  void a_404_unknown_entity_never_opens_an_audit_connection() {
-    CurrentRolesHolder.set(Set.of("lm_user"));
+  void a_404_unknown_entity_never_opens_an_audit_connection() throws Exception {
+    Caller caller = callerHolding("lm_user");
     EntityReadResource res = resourceServing(null);
     PoisonedAdminDataSource poison = new PoisonedAdminDataSource();
     res.adminDs = poison;
 
-    Response r = res.read("nope", emptyUriInfo(), 100, 0, false);
+    Response r = caller.call(() -> res.read("nope", emptyUriInfo(), 100, 0, false));
 
     assertThat(r.getStatus()).isEqualTo(404);
     assertThat(poison.connectionRequested)
@@ -199,43 +178,43 @@ class EntityScopeBindingUnitTest {
    */
   @Test
   void the_refusal_wire_contract_is_frozen() throws Exception {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    Response r = resourceServing(entity("customer", List.of("clients")))
-        .read("customer", emptyUriInfo(), 100, 0, false);
+    Caller caller = callerHolding("lm_user", "scope:stock");
+    Response r = caller.call(() -> resourceServing(entity("customer", List.of("clients")))
+        .read("customer", emptyUriInfo(), 100, 0, false));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(new ObjectMapper().writeValueAsString(r.getEntity()))
         .isEqualTo("{\"error\":\"scope not granted\"}");
   }
 
   @Test
-  void bound_user_scopeless_entity_is_403() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    Response r = resourceServing(entity("orphan", List.of()))
-        .read("orphan", emptyUriInfo(), 100, 0, false);
+  void bound_user_scopeless_entity_is_403() throws Exception {
+    Caller caller = callerHolding("lm_user", "scope:stock");
+    Response r = caller.call(() -> resourceServing(entity("orphan", List.of()))
+        .read("orphan", emptyUriInfo(), 100, 0, false));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
 
   @Test
   void bound_user_granted_entity_passes_the_gate() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
+    Caller caller = callerHolding("lm_user", "scope:stock");
     EntityReadResource res = resourceServing(entity("articles", List.of("stock")));
     // past the gate the resource needs its EntityManager, which this test leaves null on
     // purpose — the helpful-NPE naming this.em is the positive proof the gate opened
     // (a wrong 403 would return normally and fail this assertion).
-    assertThatThrownBy(() -> res.read("articles", emptyUriInfo(), 100, 0, false))
+    assertThatThrownBy(() -> caller.call(() -> res.read("articles", emptyUriInfo(), 100, 0, false)))
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("this.em");
   }
 
   @Test
   void unscoped_user_is_untouched() {
-    CurrentRolesHolder.set(Set.of("lm_user"));
+    Caller caller = callerHolding("lm_user");
     EntityReadResource res = resourceServing(entity("customer", List.of("clients")));
     // past the gate the resource needs its EntityManager, which this test leaves null on
     // purpose — the helpful-NPE naming this.em is the positive proof the gate opened
     // (a wrong 403 would return normally and fail this assertion).
-    assertThatThrownBy(() -> res.read("customer", emptyUriInfo(), 100, 0, false))
+    assertThatThrownBy(() -> caller.call(() -> res.read("customer", emptyUriInfo(), 100, 0, false)))
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("this.em");
   }

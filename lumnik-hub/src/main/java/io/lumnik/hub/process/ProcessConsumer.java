@@ -39,6 +39,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -59,6 +61,11 @@ public class ProcessConsumer implements DeadLetterReplayer {
     static final String CONSUMER_NAME = "process";
     /** A dead letter of one Process, and the source of its decisions: {@code process:<name>}. */
     public static final String TARGET_PREFIX = "process:";
+    /**
+     * The dead letter of the processes on an Entity over the event's table, which could not be looked up (#2633): replayed,
+     * those alone are evaluated, the table's own having decided.
+     */
+    static final String ENTITIES_TARGET = "entities";
     /** A table's own row id: a raw table's and a hybrid's primary key, the subject of a Process on it (#2287). */
     private static final String ROW_ID = "id";
     private static final Logger LOG = Logger.getLogger(ProcessConsumer.class);
@@ -221,19 +228,35 @@ public class ProcessConsumer implements DeadLetterReplayer {
      */
     record LookupListening(List<LookupReach> reaches, List<Rule> rules) {}
 
-    /** What listens on a table: the processes on it, those on an Entity fusing or joining it, and its hash column. */
+    /**
+     * What listens on a table: the processes on it, those on an Entity fusing or joining it, and its hash column — and what
+     * could not be resolved (#2633), by the dead letter each event of the table keeps for it: {@link #ENTITIES_TARGET} when
+     * the Entities listening could not be looked up, {@code process:<name>} for each process of an Entity that could not be
+     * set up.
+     */
     private record Listening(List<Rule> rules, List<EntityListening> entities, List<LookupListening> lookups,
-                             String hashColumn) {
+                             String hashColumn, Map<String, RuntimeException> unresolved) {
         boolean none() { return rules.isEmpty() && entities.isEmpty() && lookups.isEmpty(); }
 
-        /** What listens, narrowed to the process {@code name} (a replay redoes one Process). */
+        /**
+         * What listens, narrowed to the process {@code name} (a replay redoes one Process): what could not be resolved about
+         * it — the Entity look-up too, unless {@code name} is one of the table's own.
+         */
         Listening narrowedTo(String name) {
+            Map<String, RuntimeException> still = new LinkedHashMap<>(unresolved);
+            still.keySet().retainAll(named(rules, name).isEmpty() ? List.of(ENTITIES_TARGET, TARGET_PREFIX + name)
+                : List.of(TARGET_PREFIX + name));
             return new Listening(named(rules, name),
                 entities.stream().map(e -> new EntityListening(e.view(), e.keyExprs(), named(e.rules(), name)))
                     .filter(e -> !e.rules().isEmpty()).toList(),
                 lookups.stream().map(l -> new LookupListening(l.reaches(), named(l.rules(), name)))
                     .filter(l -> !l.rules().isEmpty()).toList(),
-                hashColumn);
+                hashColumn, still);
+        }
+
+        /** What listens through an Entity, the table's own processes left out. */
+        Listening overEntities() {
+            return new Listening(List.of(), entities, lookups, hashColumn, unresolved);
         }
 
         private static List<Rule> named(List<Rule> rules, String name) {
@@ -246,7 +269,9 @@ public class ProcessConsumer implements DeadLetterReplayer {
      * YAML parsed) at its first event in the batch and reused for the rest of it, never for the
      * next one: a process applied, disabled or deleted is seen from the next batch on, so at most
      * the rest of the current batch is late. The table's hash column is asked of the registry the
-     * same way, once per batch, and only for a table some process listens on.
+     * same way, once per batch, and only for a table some process listens on. What could not be
+     * resolved is not reused: the table's next event asks again, so a passing failure costs the
+     * letter of one event, not of the rest of the batch (#2633).
      */
     public BatchProcessor batchProcessor() {
         Map<TableOf, Listening> listeningOn = new HashMap<>();
@@ -255,73 +280,71 @@ public class ProcessConsumer implements DeadLetterReplayer {
 
     private Listening listening(TableOf t) {
         List<Rule> rules = rulesOf(store.findEnabledFor(t.tenantId(), t.table()));
-        List<EntityListening> entities = entitiesOf(t);
-        List<LookupListening> lookups = lookupsOf(t);
-        Listening listening = new Listening(rules, entities, lookups, null);
-        return listening.none() ? listening : new Listening(rules, entities, lookups, tables.rowHashColumn(t.tenantId(), t.table()));
+        Map<String, RuntimeException> unresolved = new LinkedHashMap<>();
+        List<EntityListening> entities = entitiesOf(t, unresolved);
+        List<LookupListening> lookups = lookupsOf(t, unresolved);
+        Listening listening = new Listening(rules, entities, lookups, null, unresolved);
+        return listening.none() ? listening
+            : new Listening(rules, entities, lookups, tables.rowHashColumn(t.tenantId(), t.table()), unresolved);
     }
 
-    /**
-     * The processes on the Entities that fuse {@code t}. Whatever goes wrong with an Entity (a stored definition that cannot
-     * be read, a source dropped) is said and leaves THAT Entity out: the sweeper moves its cursor past an event whatever
-     * this throws, so a failure here would lose the event for every process of the table, the ordinary ones too (#1844).
-     */
-    private List<EntityListening> entitiesOf(TableOf t) {
-        Map<String, List<EntityProcessTargets.Target>> byEntity = new LinkedHashMap<>();
-        try {
-            for (EntityProcessTargets.Target target : entityTargets.observing(t.tenantId(), t.table()))
-                byEntity.computeIfAbsent(target.entity().name(), k -> new ArrayList<>()).add(target);
-        } catch (RuntimeException e) {
-            LOG.errorf("processes on an Entity fusing %s: the Entity targets cannot be resolved (%s) — none is evaluated for this batch", t.table(), e.getClass().getSimpleName());
-            LOG.debug("Entity read failure", e);
-            return List.of();
-        }
-        List<EntityListening> entities = new ArrayList<>();
-        for (List<EntityProcessTargets.Target> targets : byEntity.values()) {
-            try {
-                List<Rule> entityRules = rulesOf(targets.stream().map(EntityProcessTargets.Target::process).toList());
-                if (entityRules.isEmpty()) continue;
-                EntityManifest m = targets.get(0).entity();
-                EntityViewCompiler.Sources catalog = fused.catalog(m);
-                String bare = m.sources().stream().filter(src -> t.table().equals(src.fqn())).findFirst().orElseThrow().table();
-                entities.add(new EntityListening(
-                    new FusedRowReader.FusedView(targets.get(0).process().onTable(), m.match(),
-                        EntityViewCompiler.matchColumnTypes(m, catalog)),
-                    EntityViewCompiler.matchKeyExpressions(m, catalog, bare), entityRules));
-            } catch (RuntimeException e) {
-                LOG.errorf("processes on Entity '%s' fusing %s cannot be set up (%s) — it is not evaluated for this batch",
-                    targets.get(0).entity().name(), t.table(), e.getClass().getSimpleName());
-                LOG.debug("Entity set-up failure", e);
-            }
-        }
-        return entities;
+    /** The processes on the Entities that fuse {@code t}: per Entity, its view, the match key of {@code t}'s rows, and the rules. */
+    private List<EntityListening> entitiesOf(TableOf t, Map<String, RuntimeException> unresolved) {
+        return perEntity(t, () -> entityTargets.observing(t.tenantId(), t.table()), unresolved, (targets, rules) -> {
+            EntityManifest m = targets.get(0).entity();
+            EntityViewCompiler.Sources catalog = fused.catalog(m);
+            String bare = m.sources().stream().filter(src -> t.table().equals(src.fqn())).findFirst().orElseThrow().table();
+            return Optional.of(new EntityListening(
+                new FusedRowReader.FusedView(targets.get(0).process().onTable(), m.match(),
+                    EntityViewCompiler.matchColumnTypes(m, catalog)),
+                EntityViewCompiler.matchKeyExpressions(m, catalog, bare), rules));
+        });
     }
 
     /** The processes whose Entity joins {@code t}: per Entity, its reaches through that table and the rules to queue. */
-    private List<LookupListening> lookupsOf(TableOf t) {
+    private List<LookupListening> lookupsOf(TableOf t, Map<String, RuntimeException> unresolved) {
+        return perEntity(t, () -> entityTargets.joining(t.tenantId(), t.table()), unresolved, (targets, rules) -> {
+            EntityManifest m = targets.get(0).entity();
+            EntityViewCompiler.Sources catalog = fused.catalog(m);
+            List<LookupReach> reaches = Stream.concat(LookupReach.of(m, catalog).stream(),
+                    LookupReach.throughEntities(m, catalog, view -> joined(t.tenantId(), view, t.table())).stream())
+                .filter(r -> t.table().equals(r.lookupTable())).toList();
+            return reaches.isEmpty() ? Optional.empty() : Optional.of(new LookupListening(reaches, rules));
+        });
+    }
+
+    /**
+     * The Entity targets {@code read} answers, each Entity set up by {@code setUp} with its processes' rules. What cannot be
+     * resolved goes to {@code unresolved}, never out: the sweeper moves its cursor past an event whatever this throws, so a
+     * throw would cost the event to every process of the table, the ordinary ones too (#1844); nor is it "none listens",
+     * which no later batch would evaluate again (#2633).
+     */
+    private <L> List<L> perEntity(TableOf t, Supplier<List<EntityProcessTargets.Target>> read,
+                                  Map<String, RuntimeException> unresolved,
+                                  BiFunction<List<EntityProcessTargets.Target>, List<Rule>, Optional<L>> setUp) {
+        if (unresolved.containsKey(ENTITIES_TARGET)) return List.of();   // the other read reads the same: it failed already
         Map<String, List<EntityProcessTargets.Target>> byEntity = new LinkedHashMap<>();
         try {
-            for (EntityProcessTargets.Target target : entityTargets.joining(t.tenantId(), t.table()))
+            for (EntityProcessTargets.Target target : read.get())
                 byEntity.computeIfAbsent(target.entity().name(), k -> new ArrayList<>()).add(target);
         } catch (RuntimeException e) {
-            LOG.errorf("processes on an Entity joining %s: the Entity targets cannot be resolved (%s) — none is queued for this batch", t.table(), e.getClass().getSimpleName());
-            LOG.debug("Entity read failure", e);
+            LOG.errorf("the processes on an Entity over %s cannot be looked up (%s) — the event is kept as a dead letter",
+                t.table(), e.getClass().getSimpleName());
+            LOG.debug("Entity look-up failure", e);
+            unresolved.put(ENTITIES_TARGET, e);
             return List.of();
         }
-        List<LookupListening> out = new ArrayList<>();
+        List<L> out = new ArrayList<>();
         for (List<EntityProcessTargets.Target> targets : byEntity.values()) {
+            List<Rule> rules = rulesOf(targets.stream().map(EntityProcessTargets.Target::process).toList());
+            if (rules.isEmpty()) continue;
             try {
-                List<Rule> rules = rulesOf(targets.stream().map(EntityProcessTargets.Target::process).toList());
-                EntityManifest m = targets.get(0).entity();
-                EntityViewCompiler.Sources catalog = fused.catalog(m);
-                List<LookupReach> reaches = Stream.concat(LookupReach.of(m, catalog).stream(),
-                        LookupReach.throughEntities(m, catalog, view -> joined(t.tenantId(), view, t.table())).stream())
-                    .filter(r -> t.table().equals(r.lookupTable())).toList();
-                if (!rules.isEmpty() && !reaches.isEmpty()) out.add(new LookupListening(reaches, rules));
+                setUp.apply(targets, rules).ifPresent(out::add);
             } catch (RuntimeException e) {
-                LOG.errorf("processes on Entity '%s' joining %s cannot be set up (%s) — nothing is queued for this batch",
-                    targets.get(0).entity().name(), t.table(), e.getClass().getSimpleName());
+                LOG.errorf("the processes on Entity '%s' over %s cannot be set up (%s) — the event is kept as a dead letter"
+                    + " of each", targets.get(0).entity().name(), t.table(), e.getClass().getSimpleName());
                 LOG.debug("Entity set-up failure", e);
+                for (Rule r : rules) unresolved.putIfAbsent(target(r), e);
             }
         }
         return out;
@@ -351,10 +374,17 @@ public class ProcessConsumer implements DeadLetterReplayer {
 
     private void process(EventOutboxRow row, Map<TableOf, Listening> listeningOn) {
         if (!RowEventGate.DATA_ROW_CHANGED.equals(row.getEventType())) return;
-        evaluate(row, listeningOn.computeIfAbsent(new TableOf(row.getTenantId(), row.getEntity()), this::listening), toOutbox);
+        TableOf t = new TableOf(row.getTenantId(), row.getEntity());
+        Listening on = listeningOn.computeIfAbsent(t, this::listening);
+        if (!on.unresolved().isEmpty()) listeningOn.remove(t);
+        evaluate(row, on, toOutbox);
+        on.unresolved().forEach((target, e) -> deadLetters.record(CONSUMER_NAME, row.getId(), target, e));
     }
 
-    /** @param sink {@link #toOutbox} swallows a process's failure into a dead letter; any other sink lets it through */
+    /**
+     * @param sink {@link #toOutbox} swallows a process's failure into a dead letter; any other sink lets the first one
+     *             through, once every part has run
+     */
     private void evaluate(EventOutboxRow row, Listening on, DecisionSink sink) {
         if (on.none()) return;
 
@@ -363,9 +393,39 @@ public class ProcessConsumer implements DeadLetterReplayer {
             LOG.debugf("process consumer: event %d on %s carries no row_id — skipped", row.getId(), row.getEntity());
             return;
         }
-        if (!on.rules().isEmpty()) onTable(row, on, rowId, sink);
-        for (EntityListening e : on.entities()) onEntity(row, on, rowId, e, sink);
-        for (LookupListening l : on.lookups()) onLookup(row, on.hashColumn(), rowId, l, sink);
+        FirstFailure failures = new FirstFailure();
+        if (!on.rules().isEmpty()) failures.run(() -> onTable(row, on, rowId, sink));
+        for (EntityListening e : on.entities()) failures.run(() -> onEntity(row, on, rowId, e, sink));
+        for (LookupListening l : on.lookups()) failures.run(() -> onLookup(row, on.hashColumn(), rowId, l, sink));
+        failures.rethrow();
+    }
+
+    /**
+     * The failures of an event's independent parts — the table's own processes, each Entity fusing it, each process queued
+     * for one joining it: a part still runs after another failed, and the first failure comes out once all have run, the
+     * others suppressed in it. A replay then keeps its letter open without holding back what it can do (#2637 review).
+     * An interrupted thread stops at once.
+     */
+    private static final class FirstFailure {
+        private RuntimeException first;
+
+        void run(Runnable part) {
+            try {
+                part.run();
+            } catch (RuntimeException e) {
+                keep(e);
+            }
+        }
+
+        void keep(RuntimeException e) {
+            if (first == null) first = e;
+            else if (e != first) first.addSuppressed(e);
+            if (Thread.currentThread().isInterrupted()) throw first;
+        }
+
+        void rethrow() {
+            if (first != null) throw first;
+        }
     }
 
     /** What a dead letter names when one Process failed on the event: replayed, only that Process is evaluated. */
@@ -385,9 +445,11 @@ public class ProcessConsumer implements DeadLetterReplayer {
     }
 
     /**
-     * Redoes the event for the Process the letter names, or for all of them when it names none (decisions dedup). A failure
-     * is the replay's: it comes out to the caller, who answers it and leaves the letter open, and nothing left to listen
-     * is one too — a replay that did nothing must not close the letter.
+     * Redoes the event for the Process the letter names, those on an Entity for {@link #ENTITIES_TARGET}, or all of them
+     * when it names none (decisions dedup). A failure is the replay's: it comes out to the caller, who answers it and
+     * leaves the letter open, and nothing left to listen is one too — a replay that did nothing must not close the letter.
+     * Two exceptions: what resolves is decided before what does not comes out, and an Entity look-up that answers now
+     * that none listens has nothing left to redo.
      */
     @Override
     public void replay(EventOutboxRow event, String targetKey) {
@@ -395,9 +457,14 @@ public class ProcessConsumer implements DeadLetterReplayer {
         Listening on = listening(new TableOf(event.getTenantId(), event.getEntity()));
         String name = targetKey.startsWith(TARGET_PREFIX) ? targetKey.substring(TARGET_PREFIX.length()) : null;
         if (name != null) on = on.narrowedTo(name);
-        if (on.none()) throw new IllegalStateException(name == null ? "no process listens on the event any more"
-            : "process '" + name + "' no longer listens on the event");
+        else if (ENTITIES_TARGET.equals(targetKey)) on = on.overEntities();
+        if (on.none() && on.unresolved().isEmpty()) {
+            if (ENTITIES_TARGET.equals(targetKey)) return;
+            throw new IllegalStateException(name == null ? "no process listens on the event any more"
+                : "process '" + name + "' no longer listens on the event");
+        }
         evaluate(event, on, replayOutbox);
+        if (!on.unresolved().isEmpty()) throw on.unresolved().values().iterator().next();
     }
 
     private void onTable(EventOutboxRow row, Listening on, Long rowId, DecisionSink sink) {
@@ -441,14 +508,18 @@ public class ProcessConsumer implements DeadLetterReplayer {
     void onLookup(EventOutboxRow row, String hashColumn, Long rowId, LookupListening l, DecisionSink sink) {
         // The sweeper moves its cursor past an event whatever this throws, so nothing here may count on a retry:
         // LookupFanOut.enqueue retries by itself, and a process it gives up on leaves a letter of its own while the
-        // others are still queued. During a replay the failure goes out instead.
+        // others are still queued. During a replay the others are queued too, and the first failure goes out after.
+        FirstFailure failures = new FirstFailure();
         for (LookupReach reach : l.reaches()) {
             Optional<FusedRowReader.FusedKey> key;
             try {
                 key = fused.key(row, List.of(reach.toKey()), hashColumn, rowId);
             } catch (RuntimeException e) {
-                if (!(sink instanceof DecisionSink.Drain)) throw e;
-                for (Rule r : l.rules()) failedOn(r, row.getId(), e);
+                if (sink instanceof DecisionSink.Drain) {
+                    for (Rule r : l.rules()) failedOn(r, row.getId(), e);
+                } else {
+                    failures.keep(e);
+                }
                 continue;
             }
             if (key.isEmpty()) {
@@ -459,11 +530,12 @@ public class ProcessConsumer implements DeadLetterReplayer {
                 try {
                     fanOut.enqueue(row.getTenantId(), r.process().name(), row.getId(), reach.target(), key.get().values().get(0));
                 } catch (RuntimeException e) {
-                    if (!(sink instanceof DecisionSink.Drain)) throw e;
-                    failedOn(r, row.getId(), e);
+                    if (sink instanceof DecisionSink.Drain) failedOn(r, row.getId(), e);
+                    else failures.keep(e);
                 }
             }
         }
+        failures.rethrow();
     }
 
     /**
@@ -515,16 +587,16 @@ public class ProcessConsumer implements DeadLetterReplayer {
                 failedOn(es.get(0).rule(), es.get(0).eventId(), failure);
                 return;
             }
-            RuntimeException first = null;
+            FirstFailure failures = new FirstFailure();
             for (RowEntryWriter.Evaluation e : es) {
                 try {
                     transaction(tenantId, List.of(e), rows);
                 } catch (RuntimeException alone) {
                     if (sink instanceof DecisionSink.Drain) failedOn(e.rule(), e.eventId(), alone);
-                    else if (first == null) first = alone;
+                    else failures.keep(alone);
                 }
             }
-            if (first != null) throw first;   // a replay: the others kept their decisions, the letter stays open
+            failures.rethrow();   // a replay: the others kept their decisions, the letter stays open
         }
     }
 

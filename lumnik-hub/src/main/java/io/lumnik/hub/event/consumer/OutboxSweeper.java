@@ -1,6 +1,5 @@
 package io.lumnik.hub.event.consumer;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
@@ -126,25 +125,27 @@ public class OutboxSweeper {
                 pos.advanceTo(row.getXactId(), row.getId());   // nothing to do, nothing to open
                 continue;
             }
-            try {
-                // The event's database work runs in a transaction of its own (#943): a failed
-                // statement aborts a PostgreSQL transaction, and on the batch's own one that would
-                // roll the cursor back with it and replay the batch every tick, forever.
-                QuarkusTransaction.requiringNew().run(() -> {
-                    em.createNativeQuery("SET LOCAL app.current_tenant = '" + row.getTenantId() + "'")
-                      .executeUpdate();
-                    CurrentTenantHolder.set(row.getTenantId());
-                    processor.accept(row);
-                });
-            } catch (RuntimeException e) {
-                LOG.errorf(e, "Consumer %s failed on event %d (%s) — kept as a dead letter, advancing past it",
-                           consumerName, row.getId(), row.getEventType());
-                // In the batch's transaction, which also moves the cursor: if this write fails the batch fails and the
-                // next tick reads the event again, so a failure is never both unkept and passed.
-                deadLetters.record(consumerName, row.getId(), EventDeadLetters.WHOLE_EVENT, e);
-            } finally {
-                CurrentTenantHolder.clear();
-            }
+            // The event's tenant, bound from before its transaction opens until its dead letter is kept. A sweep runs
+            // in system mode, where the pool interceptor sets '0' at acquire whatever tenant is bound: binding it
+            // before the transaction changes no statement.
+            TenantContext.runAs(row.getTenantId(), () -> {
+                try {
+                    // The event's database work runs in a transaction of its own (#943): a failed
+                    // statement aborts a PostgreSQL transaction, and on the batch's own one that would
+                    // roll the cursor back with it and replay the batch every tick, forever.
+                    QuarkusTransaction.requiringNew().run(() -> {
+                        em.createNativeQuery("SET LOCAL app.current_tenant = '" + row.getTenantId() + "'")
+                          .executeUpdate();
+                        processor.accept(row);
+                    });
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "Consumer %s failed on event %d (%s) — kept as a dead letter, advancing past it",
+                               consumerName, row.getId(), row.getEventType());
+                    // In the batch's transaction, which also moves the cursor: if this write fails the batch fails and
+                    // the next tick reads the event again, so a failure is never both unkept and passed.
+                    deadLetters.record(consumerName, row.getId(), EventDeadLetters.WHOLE_EVENT, e);
+                }
+            });
             pos.advanceTo(row.getXactId(), row.getId());
         }
         return batch.size();

@@ -11,6 +11,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -47,23 +48,39 @@ public class EventDeadLetters {
 
     public record Replay(Status status, String consumer) {}
 
+    private static final String RECORD_SQL = """
+        INSERT INTO core.event_dead_letter (consumer_name, event_id, tenant_id, target_key, error, envelope)
+        SELECT ?, o.id, o.tenant_id, ?, ?, to_jsonb(o) FROM core.event_outbox o WHERE o.id = ?
+        ON CONFLICT (consumer_name, event_id, target_key)
+        DO UPDATE SET error = EXCLUDED.error, failed_at = now(), replayed_at = NULL
+        """;
+
     /**
      * Keeps {@code eventId}'s failure for {@code consumer}. The envelope is copied from the outbox row by the
      * statement itself, so a replay after the outbox's retention still has the event; a failure that comes again
-     * reopens the row.
+     * reopens the row. Returns how many letters it kept: none when the event is no longer in the log (past its retention,
+     * for a consumer that holds no cursor on it).
      */
-    public void record(String consumer, long eventId, String targetKey, Throwable cause) {
-        em.createNativeQuery("""
-            INSERT INTO core.event_dead_letter (consumer_name, event_id, tenant_id, target_key, error, envelope)
-            SELECT :consumer, o.id, o.tenant_id, :target, :failure, to_jsonb(o) FROM core.event_outbox o WHERE o.id = :id
-            ON CONFLICT (consumer_name, event_id, target_key)
-            DO UPDATE SET error = EXCLUDED.error, failed_at = now(), replayed_at = NULL
-            """)
-          .setParameter("consumer", consumer)
-          .setParameter("id", eventId)
-          .setParameter("target", targetKey)
-          .setParameter("failure", describe(cause))
+    public int record(String consumer, long eventId, String targetKey, Throwable cause) {
+        return em.createNativeQuery(RECORD_SQL)
+          .setParameter(1, consumer)
+          .setParameter(2, targetKey)
+          .setParameter(3, describe(cause))
+          .setParameter(4, eventId)
           .executeUpdate();
+    }
+
+    /**
+     * The same, in {@code c}'s transaction: for a consumer whose own state lives on the admin datasource, so its letter
+     * commits with that state (#2636). The connection reads past row-level security: the event is the caller's own.
+     */
+    public int record(Connection c, String consumer, long eventId, String targetKey, Throwable cause) {
+        return Jdbc.update(c, "EventDeadLetters.record", RECORD_SQL, ps -> {
+            ps.setString(1, consumer);
+            ps.setString(2, targetKey);
+            ps.setString(3, describe(cause));
+            ps.setLong(4, eventId);
+        });
     }
 
     /**

@@ -25,7 +25,7 @@ import java.util.List;
  * @param keyColumns the key layout the ceiling was measured over, in order — the very list
  *                   {@link JdbcQueryBuilder#keyColumns} hands the SELECT, so placeholders and values
  *                   cannot drift apart
- * @param values     one value per key column, as the driver returned it
+ * @param values     one value per key column, as the dialect's {@code readColumn} read it, like the rows (#2607)
  */
 public record JdbcRunBound(List<String> keyColumns, List<Object> values) implements RunBound {
 

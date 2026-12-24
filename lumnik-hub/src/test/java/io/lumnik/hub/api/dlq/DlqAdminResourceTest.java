@@ -35,6 +35,7 @@ import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
@@ -331,6 +332,36 @@ class DlqAdminResourceTest {
     replayed(dlqId, seedRun(connectorOf(dlqId), "Completed")).then().statusCode(409);
   }
 
+  /** #2570: a closed letter says who closed it, as a run's accepted loss does; an open one names no one. */
+  @Test
+  void a_closed_letter_says_who_closed_it() throws Exception {
+    UUID discarded = seedRunWithDeadLetterReturnDlqId();
+    UUID replayed = seedRunWithDeadLetterReturnDlqId();
+    given().headers(TestIdentity.tenantAndUser(1)).when().get("/api/platform/dlq/" + discarded)
+      .then().statusCode(200).body("resolvedBy", nullValue());
+
+    discard(discarded, 7).then().statusCode(204);
+    replayed(replayed, seedRun(connectorOf(replayed), "Completed"), 8).then().statusCode(204);
+
+    given().headers(TestIdentity.tenantAndUser(1)).when().get("/api/platform/dlq/" + discarded)
+      .then().statusCode(200).body("resolvedBy", equalTo(7));
+    given().headers(TestIdentity.tenantAndUser(1)).when().get("/api/platform/dlq/" + replayed)
+      .then().statusCode(200).body("resolvedBy", equalTo(8));
+  }
+
+  /** #2570: a letter closed with the others of its run names the person who closed them all. */
+  @Test
+  void a_letter_closed_in_one_gesture_says_who_closed_it() throws Exception {
+    Stream s = seedStream();
+    bulk("discard", Map.of("run", s.runA()), 9).then().statusCode(200).body("discarded", equalTo(3));
+
+    given().headers(TestIdentity.tenantAndUser(1)).queryParam("run", s.runA().toString())
+      .when().get("/api/platform/dlq")
+      .then().statusCode(200)
+        .body("size()", equalTo(3))
+        .body("resolvedBy", everyItem(equalTo(9)));
+  }
+
   // ── #2441: every waiting letter of a run, or of a stream, closed in one gesture ──────────────
 
   @Test
@@ -490,7 +521,11 @@ class DlqAdminResourceTest {
   }
 
   private Response bulk(String verb, Map<String, UUID> query) {
-    var r = given().headers(TestIdentity.tenantAndUser(1));
+    return bulk(verb, query, 1);
+  }
+
+  private Response bulk(String verb, Map<String, UUID> query, long user) {
+    var r = given().headers(TestIdentity.tenantAndUser(1, user));
     for (var e : query.entrySet()) r = r.queryParam(e.getKey(), e.getValue().toString());
     return r.when().post("/api/platform/dlq/" + verb);
   }
@@ -498,13 +533,21 @@ class DlqAdminResourceTest {
   // ── helpers ──────────────────────────────────────────────────────────────────
 
   private Response replayed(UUID dlqId, UUID newRunId) {
-    return given().headers(TestIdentity.tenantAndUser(1))
+    return replayed(dlqId, newRunId, 1);
+  }
+
+  private Response replayed(UUID dlqId, UUID newRunId, long user) {
+    return given().headers(TestIdentity.tenantAndUser(1, user))
       .queryParam("newRunId", newRunId.toString())
       .when().post("/api/platform/dlq/" + dlqId + "/replayed");
   }
 
   private Response discard(UUID dlqId) {
-    return given().headers(TestIdentity.tenantAndUser(1))
+    return discard(dlqId, 1);
+  }
+
+  private Response discard(UUID dlqId, long user) {
+    return given().headers(TestIdentity.tenantAndUser(1, user))
       .when().post("/api/platform/dlq/" + dlqId + "/discard");
   }
 

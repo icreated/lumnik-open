@@ -34,8 +34,8 @@ public final class SftpConnection implements AutoCloseable {
      *  safe to call on a partially-constructed connection and safe to call twice. */
     @Override
     public void close() {
-        try { if (sftp != null) sftp.close(); } catch (Exception ignored) {}
-        try { if (session != null) session.close(); } catch (Exception ignored) {}
-        try { if (sshClient != null) sshClient.stop(); } catch (Exception ignored) {}
+        try { if (sftp != null) sftp.close(); } catch (Exception _) {}
+        try { if (session != null) session.close(); } catch (Exception _) {}
+        try { if (sshClient != null) sshClient.stop(); } catch (Exception _) {}
     }
 }

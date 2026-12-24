@@ -2,6 +2,7 @@ package io.lumnik.hub.api.data;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.CitationLocator;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
@@ -28,6 +29,7 @@ import java.util.Optional;
  * dynamic_table.table_schema+table_name → row. Bounded by scope as the table's rows are
  * ({@link DynamicTableScope}): a hash read from a citation, a log or a colleague does not widen it.
  */
+@CallerBound
 @Path("/api/platform/data/row/{hash}")
 @Produces(MediaType.APPLICATION_JSON)
 public class DataRowResource {

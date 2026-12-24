@@ -11,6 +11,7 @@ import io.lumnik.hub.process.watch.WatchTransition.Action;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -348,7 +349,8 @@ class MetricWatchEvaluatorIT {
             holder.setAutoCommit(false);
             Jdbc.queryOne(holder, "MetricWatchEvaluatorIT.applyHolds", "SELECT 1 FROM core.process_manifest "
                 + "WHERE tenant_id = 1 AND name = ? FOR UPDATE", ps -> ps.setString(1, PROCESS), rs -> rs.getInt(1));
-            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id));
+            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id),
+                TestThreads.OWN);
             assertThat(evaluation.get(15, TimeUnit.SECONDS)).as("never waits on the row an apply holds").isNotNull();
             ProcessWatchStore.lock(holder, 1, id);   // the apply's next lock: free, no cycle
             holder.rollback();
@@ -468,7 +470,8 @@ class MetricWatchEvaluatorIT {
         try (Connection holder = adminDs.getConnection()) {
             holder.setAutoCommit(false);
             ProcessWatchStore.lock(holder, 1, id);   // as a door holds it
-            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id));
+            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id),
+                TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             store.setEnabled(1, PROCESS, false);
             holder.commit();

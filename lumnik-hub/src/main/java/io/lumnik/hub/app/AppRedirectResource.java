@@ -1,5 +1,6 @@
 package io.lumnik.hub.app;
 
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.core.Context;
@@ -16,6 +17,7 @@ import jakarta.ws.rs.core.UriInfo;
  * (built from the caller-supplied Host header) before writing it, reintroducing the very
  * reflection this guards against. A spoofed Host can't turn this into an open redirect.
  */
+@CallerBound
 @Path("/app")
 public class AppRedirectResource {
 

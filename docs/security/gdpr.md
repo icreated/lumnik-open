@@ -124,6 +124,5 @@ ERROR:  relation "connector.t_erp_customers" does not exist
 - **No DSAR export endpoint.** Access is manual.
 - **No deletion propagation** from sources to mirror tables. Erasure is the rebuild above.
 - **No API to erase a dead-letter payload.**
-- **The audit trail is narrow**: no SCIM writes, nothing outside its table, no read surface, no
-  per-row erasure.
+- **The audit trail is narrow**: nothing outside its table, no read surface, no per-row erasure.
   [Not recorded](index.md#not-recorded)

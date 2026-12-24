@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.mapping.writer;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.sql.SqlFailureText;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +47,7 @@ class WriterFailureTextTest {
 
     private static ConnectorException removeFailingWith(SQLException driver) throws SQLException {
         RefreshStage sweeper = new RefreshStage();
+        sweeper.gate = mock(RowEventGate.class);   // asked before the transaction (#2576)
         sweeper.adminDs = mock(AgroalDataSource.class);
         when(sweeper.adminDs.getConnection()).thenThrow(driver);
         return catchThrowableOfType(ConnectorException.class,

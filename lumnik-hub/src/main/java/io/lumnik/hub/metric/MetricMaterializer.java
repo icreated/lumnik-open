@@ -332,7 +332,9 @@ public class MetricMaterializer {
      * The grains whose completion owes a build: every {@code over_time} period, per {@code periods} entry the day
      * ({@code to_date}) or the entry's period ({@code complete}), and per {@code open: coverage} duration (#2330) a
      * measure or the {@code where} reads ({@link MetricCompiler#durationsRead}) the day of its {@code from}: an open
-     * line grows by a day each local midnight, never within one. A metric with one is cut at a coverage.
+     * line grows by a day each local midnight, never within one. A metric with one is cut at a coverage, which moves
+     * its result with no content changing: Lux reads it as {@link MetricCoverage#owes} judges it (#2643), and a vital
+     * refuses each of these for now ({@code VitalFit}).
      */
     private static List<Grain> rebuildGrains(MetricValidator.Validated v) {
         MetricManifest m = v.m();

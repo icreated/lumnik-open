@@ -189,7 +189,7 @@ public class ExportRunDispatcher {
                 q.artifactTime(), q.attempt(), q.retryOf());
             CompletableFuture<?> worker = runner.startClaimed(q.runId(), request, verdict.row(), q.artifactTime(), lock);
             handedOver = true;
-            worker.whenComplete((ignored, failure) -> permits.release());   // after the worker has released the lock
+            worker.whenComplete((_, _) -> permits.release());   // after the worker has released the lock
             return true;
         } finally {
             if (!handedOver) lock.close();

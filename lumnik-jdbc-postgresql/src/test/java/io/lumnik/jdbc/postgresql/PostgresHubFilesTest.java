@@ -97,7 +97,7 @@ class PostgresHubFilesTest {
         } catch (Exception e) {
           throw new IllegalStateException(e);
         }
-      });
+      }, Thread::startVirtualThread);   // its own thread, never the common pool (#2610)
       props.setProperty("user", "erp");
       props.setProperty("password", "");
       props.setProperty("connectTimeout", "5");
@@ -105,7 +105,7 @@ class PostgresHubFilesTest {
       String url = "jdbc:postgresql://127.0.0.1:" + listener.getLocalPort() + "/erp?sslmode=require";
       try {
         new Driver().connect(url, props).close();
-      } catch (SQLException expected) {   // the fake server hangs up after the handshake
+      } catch (SQLException _) {   // the fake server hangs up after the handshake
       }
       return presented.get(10, TimeUnit.SECONDS);
     }

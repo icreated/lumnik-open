@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -310,5 +311,42 @@ func TestSources_eReadsTheConnectorOffTheLoopAndOpensTheEditorOnce(t *testing.T)
 	}
 	if n := gets.Load(); n != 1 {
 		t.Fatalf("%d GETs reached the hub, want 1", n)
+	}
+}
+
+// #2616: an edited date and an integer past 64 bits are sent as written, as the hub reads them: yaml.v3 alone would
+// send a UTC timestamp and a rounded float.
+func TestSources_anEditedDateAndALargeNumberAreSentAsWritten(t *testing.T) {
+	payload, err := editedPayload("name: ad_user\nconfig:\n  since: 2026-12-21\n  id: 18446744073709551616\n" +
+		"  tagged: !!int 18446744073709551616\n  under: !!int 18_446_744_073_709_551_616\n  dot: !!float .5e310\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := payload["config"].(map[string]any)
+	if config["since"] != "2026-12-21" || config["id"] != json.Number("18446744073709551616") ||
+		config["tagged"] != json.Number("18446744073709551616") ||
+		config["under"] != json.Number("18446744073709551616") || config["dot"] != json.Number("0.5e310") {
+		t.Fatalf("got %#v", config)
+	}
+}
+
+// #2618: yaml.v3's own words for an alias with no anchor before it name the anchor; e refuses it in words that do not.
+func TestSources_anEditedAliasWithNoAnchorIsRefusedWithoutItsName(t *testing.T) {
+	_, err := editedPayload("name: ad_user\nconfig: *private_name\n")
+	if err == nil || !strings.Contains(err.Error(), "an alias names no anchor") || strings.Contains(err.Error(), "private_name") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// #2594: e decodes the edited YAML into the payload it sends; yaml.v3 reads an unquoted 05432 as 2842. The edit is
+// refused, by line and key, as the hub's own doors refuse the same text; quoted, it is the text it is.
+func TestSources_anEditedValueTheReadersReadApartIsRefused(t *testing.T) {
+	_, err := editedPayload("name: ad_user\nconfig:\n  port: 05432\n")
+	if err == nil || !strings.Contains(err.Error(), "line 3, config.port: this value is not read the same") {
+		t.Fatalf("got %v", err)
+	}
+	payload, err := editedPayload("name: ad_user\nconfig:\n  port: \"05432\"\n")
+	if err != nil || payload["config"].(map[string]any)["port"] != "05432" {
+		t.Fatalf("got %v, %v", payload, err)
 	}
 }

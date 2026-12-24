@@ -141,7 +141,7 @@ class JdbcSourceResourceIT {
         try {
           while (true) held.add(silent.accept());   // accepted, never read, never answered
         } catch (IOException closed) {
-          held.forEach(sk -> { try { sk.close(); } catch (IOException ignored) { } });
+          held.forEach(sk -> { try { sk.close(); } catch (IOException _) { } });
         }
       });
       long start = System.nanoTime();

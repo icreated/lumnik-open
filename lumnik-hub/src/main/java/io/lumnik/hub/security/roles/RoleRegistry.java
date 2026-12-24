@@ -1,12 +1,8 @@
 package io.lumnik.hub.security.roles;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
-import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
-import com.networknt.schema.ValidationMessage;
+import io.lumnik.hub.json.ClasspathSchema;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ModuleManifest;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
@@ -40,7 +36,6 @@ public class RoleRegistry {
 
     /** The grant/role list key in roles.yaml. */
     private static final String PERMISSIONS = "permissions";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final YAMLMapper YAML_MAPPER = HubYaml.mapper();
 
     @Inject ModuleManifestRegistry manifestRegistry;
@@ -60,7 +55,7 @@ public class RoleRegistry {
 
     // package-visible for unit testing
     void loadFrom(List<URL> urls, Set<String> knownPermissions) {
-        JsonSchema schema = loadSchema();
+        ClasspathSchema schema = ClasspathSchema.load(SCHEMA_PATH);
         YAMLMapper yaml = YAML_MAPPER;
         List<RoleDefinition> all = new ArrayList<>();
         List<Grant> grants = new ArrayList<>();
@@ -69,7 +64,7 @@ public class RoleRegistry {
         for (URL url : urls) {
             try (InputStream in = url.openStream()) {
                 JsonNode doc = yaml.readTree(in);
-                validateAgainstSchema(doc, schema, url);
+                schema.requireValid(doc, "roles.yaml at " + url);
                 if (doc.has("roles")) {
                     for (JsonNode r : doc.get("roles")) {
                         all.add(parseRole(r, url, seenIds, knownPermissions));
@@ -126,14 +121,6 @@ public class RoleRegistry {
         }).toList();
     }
 
-    private void validateAgainstSchema(JsonNode doc, JsonSchema schema, URL url) {
-        Set<ValidationMessage> errors = schema.validate(doc);
-        if (!errors.isEmpty()) {
-            throw new IllegalStateException("Invalid roles.yaml at " + url + ":\n  " +
-                String.join("\n  ", errors.stream().map(ValidationMessage::getMessage).toList()));
-        }
-    }
-
     private RoleDefinition parseRole(JsonNode r, URL url, Set<String> seenIds, Set<String> knownPermissions) {
         String id = r.get("id").asText();
         if (!seenIds.add(id)) {
@@ -174,17 +161,6 @@ public class RoleRegistry {
             throw new IllegalStateException("Failed to scan " + YAML_PATH, e);
         }
         return urls;
-    }
-
-    private JsonSchema loadSchema() {
-        try (InputStream in = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream(SCHEMA_PATH)) {
-            if (in == null) throw new IllegalStateException(SCHEMA_PATH + " not on classpath");
-            JsonNode node = MAPPER.readTree(in);
-            return JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V7).getSchema(node);
-        } catch (IOException e) {
-            throw new IllegalStateException("Cannot load " + SCHEMA_PATH, e);
-        }
     }
 
     static Set<String> collectKnownPermissions(ModuleManifestRegistry reg) {

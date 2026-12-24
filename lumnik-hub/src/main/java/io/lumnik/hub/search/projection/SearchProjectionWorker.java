@@ -532,7 +532,7 @@ public class SearchProjectionWorker {
 
             try {
                 rebuildExecutor.submit(() -> {
-                    try (RunLock ignored = lock) {
+                    try (RunLock _ = lock) {
                         runBuild(tenantId, index, decl.get(), markIds, baseAsOf, run);
                     } finally {
                         rebuildPermits.release();
@@ -663,7 +663,7 @@ public class SearchProjectionWorker {
         if (gen == null) return;
         try {
             sink.abandon(tenantId, index, gen);
-        } catch (RuntimeException ignore) {
+        } catch (RuntimeException _) {
             // best-effort: the sink already failed once this attempt
         }
     }

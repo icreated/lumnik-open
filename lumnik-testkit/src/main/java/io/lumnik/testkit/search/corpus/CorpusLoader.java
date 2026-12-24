@@ -1,7 +1,8 @@
 package io.lumnik.testkit.search.corpus;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,7 +23,7 @@ import java.util.Set;
  */
 public final class CorpusLoader {
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = Mappers.reading(YAMLMapper.builder()).build();
 
     private CorpusLoader() {
     }

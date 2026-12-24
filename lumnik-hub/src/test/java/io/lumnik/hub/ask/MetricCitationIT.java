@@ -24,6 +24,7 @@ import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
@@ -1334,9 +1335,11 @@ class MetricCitationIT {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             st.execute("LOCK TABLE " + MetricCompiler.viewName(MAT) + " IN ACCESS EXCLUSIVE MODE");
-            reapply = CompletableFuture.supplyAsync(() -> metrics.apply(parser.parse(yaml), yaml, null, TENANT));
+            reapply = CompletableFuture.supplyAsync(() -> metrics.apply(parser.parse(yaml), yaml, null, TENANT),
+                TestThreads.OWN);
             awaitWaiters(c, 1);
-            asked = CompletableFuture.supplyAsync(() -> agent.ask(TENANT, SCOPE, "open orders?", "en"));
+            asked = CompletableFuture.supplyAsync(() -> agent.ask(TENANT, SCOPE, "open orders?", "en"),
+                TestThreads.OWN);
             awaitWaiters(c, 2);
             c.rollback();
         }
@@ -1363,7 +1366,8 @@ class MetricCitationIT {
         try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
             c.setAutoCommit(false);
             st.execute("LOCK TABLE " + MetricCompiler.viewName(MAT) + " IN ACCESS EXCLUSIVE MODE");
-            asked = CompletableFuture.supplyAsync(() -> agent.ask(TENANT, SCOPE, "open orders?", "en"));
+            asked = CompletableFuture.supplyAsync(() -> agent.ask(TENANT, SCOPE, "open orders?", "en"),
+                TestThreads.OWN);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             boolean recompiled = false;
             while (!asked.isDone()) {

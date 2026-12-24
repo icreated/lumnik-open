@@ -19,6 +19,7 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
@@ -541,7 +542,7 @@ class MetricMaterializerIT {
         materializer.hookForTest(Stage.BUILD, c -> {
             long pid = Jdbc.queryOne(c, "MetricMaterializerIT.pid", "SELECT pg_backend_pid()", ps -> {},
                 rs -> rs.getLong(1)).orElseThrow();
-            reshape.set(CompletableFuture.runAsync(this::widenQty));
+            reshape.set(CompletableFuture.runAsync(this::widenQty, TestThreads.OWN));
             // committed (nothing holds it back), or waiting behind what the build holds
             await("the reshape committed or waits on the build", () -> reshape.get().isDone() || blocking(pid));
         });
@@ -588,7 +589,7 @@ class MetricMaterializerIT {
         try (Connection c = adminDs.getConnection()) {
             c.setAutoCommit(false);
             refreshes.withdraw(c, 1L, METRIC, 1, "purge");
-            outcome = CompletableFuture.supplyAsync(() -> materializer.materialize(due));
+            outcome = CompletableFuture.supplyAsync(() -> materializer.materialize(due), TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, "metric-publish:1:" + METRIC, 1);
             c.commit();
         }
@@ -604,7 +605,7 @@ class MetricMaterializerIT {
         applied(METRIC, 1L);
         AtomicReference<CompletableFuture<Void>> withdrawal = new AtomicReference<>();
         materializer.hookForTest(Stage.PUBLISH, c -> {
-            withdrawal.set(CompletableFuture.runAsync(() -> withdraw(1L)));
+            withdrawal.set(CompletableFuture.runAsync(() -> withdraw(1L), TestThreads.OWN));
             LockWaits.awaitAdvisoryWaiters(adminDs, "metric-publish:1:" + METRIC, 1);
         });
 

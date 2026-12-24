@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.runtime.ConnectorRunDispatcher;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;
@@ -226,7 +227,8 @@ class RunCancelQueuedIT {
 
     private static CompletableFuture<Response> sendCancel(UUID run) {
         return CompletableFuture.supplyAsync(() ->
-            given().headers(TestIdentity.tenantAndUser(TENANT)).when().post("/api/platform/runs/" + run + "/cancel"));
+            given().headers(TestIdentity.tenantAndUser(TENANT)).when().post("/api/platform/runs/" + run + "/cancel"),
+                TestThreads.OWN);
     }
 
     /** Until the cancel is queued behind {@code holder}'s lock; it must not answer before getting there. */
@@ -253,7 +255,7 @@ class RunCancelQueuedIT {
             cancel.get(ANSWER.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException ignored) {
+        } catch (ExecutionException | TimeoutException _) {
             // the test's own assertion already says what went wrong
         }
     }

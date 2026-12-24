@@ -121,6 +121,6 @@ public final class RunLock implements AutoCloseable {
   }
 
   private static void closeQuietly(Connection conn) {
-    try { conn.close(); } catch (SQLException ignored) { /* returning to pool */ }
+    try { conn.close(); } catch (SQLException _) { /* returning to pool */ }
   }
 }

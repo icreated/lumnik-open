@@ -42,7 +42,7 @@ public final class SftpTestHelper implements AutoCloseable {
             String parent = remotePath.substring(0, slash);
             try {
                 sftpClient.mkdir(parent);
-            } catch (Exception ignored) {}
+            } catch (Exception _) {}
         }
         try (var out = sftpClient.write(remotePath)) {
             out.write(content.getBytes(StandardCharsets.UTF_8));

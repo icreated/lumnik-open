@@ -1,6 +1,7 @@
 package io.lumnik.hub.api.search;
 
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.search.ProjectionSink;
 import io.lumnik.extraction.spi.search.SearchAvailability;
 import io.lumnik.hub.api.ApiErrors;
@@ -54,6 +55,7 @@ import java.util.function.Function;
  * SearchIndexListResource}'s own read door — an operations action is still a read of the
  * declaration, never a write to it.
  */
+@CallerBound
 @Path("/api/platform/search")
 @Produces(MediaType.APPLICATION_JSON)
 public class SearchOperationsResource {
@@ -237,7 +239,7 @@ public class SearchOperationsResource {
     /** The fields every route shares (design doc §4). documentCount is built fresh on every call —
      *  never just echoed from the cache. {@code tenant} travels as a parameter, not read from
      *  {@link TenantContextFilter#current()}, since {@link #list} dispatches this on a worker thread
-     *  (code review finding) where that request-bound {@code ThreadLocal} is never set. */
+     *  (code review finding) where the request's caller is not bound. */
     private Map<String, Object> body(long tenant, String name, String indexStatus, String invalidReason,
                                      boolean withheld, SearchProjectionState state, Instant oldestMark,
                                      boolean providerInstalled) {
@@ -307,7 +309,7 @@ public class SearchOperationsResource {
                 boolean stillCurrentGeneration;
                 try {
                     stillCurrentGeneration = stateStore.updateDocumentCount(tenant, name, fresh, expectedLiveGeneration);
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException _) {
                     stillCurrentGeneration = false;
                 }
                 if (stillCurrentGeneration) {
@@ -315,7 +317,7 @@ public class SearchOperationsResource {
                 }
                 // else: a cutover raced this call, or the check itself could not run — fall through
                 // to the cache/null shape below, exactly like a failed live call.
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException _) {
                 // the live call itself failed — fall through to the cache
             }
         }

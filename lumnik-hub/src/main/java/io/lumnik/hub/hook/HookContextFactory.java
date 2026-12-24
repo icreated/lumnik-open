@@ -23,8 +23,8 @@ public class HookContextFactory {
     @Inject EntityManager em;
 
     public HookContext create(HookBinding binding) {
-        Long tenantId = TenantContextFilter.CURRENT_TENANT.get();
-        Long userId   = TenantContextFilter.CURRENT_USER.get();
+        Long tenantId = TenantContextFilter.current();
+        Long userId   = TenantContextFilter.currentUser();
         Set<String> roles = CurrentRolesHolder.get();
         // TODO: populate name from JWT claim when Keycloak is wired
         UserContext user = new UserContext(userId, "current", roles);

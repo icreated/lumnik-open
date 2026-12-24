@@ -268,7 +268,7 @@ public final class ProviderContractHarness {
             assertThat(ids.containsAll(Set.of("abuse-1", "abuse-2")))
                 .as("hostile query must never match every seeded probe row indiscriminately")
                 .isFalse();
-        } catch (InvalidIndexedSearchQueryException expected) {
+        } catch (InvalidIndexedSearchQueryException _) {
             // a legitimate SPI-level refusal, not the unwrapped provider crash this dimension forbids.
         }
     }

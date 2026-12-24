@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.sources;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.connector.InlineCredentials;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.ratelimit.RateLimited;
@@ -42,6 +43,7 @@ import java.sql.DatabaseMetaData;
 import java.util.*;
 import java.util.stream.Collectors;
 
+@CallerBound
 @Path("/api/platform/sources/jdbc")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

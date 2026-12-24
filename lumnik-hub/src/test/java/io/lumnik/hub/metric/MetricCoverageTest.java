@@ -1,16 +1,21 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.hub.metric.MetricCoverage.Coverage;
+import io.lumnik.hub.metric.MetricCoverage.Covered;
 import io.lumnik.hub.metric.MetricManifest.Grain;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** #2248: the period arithmetic of the coverage, and the floor that holds only for the same participants. */
+/**
+ * #2248: the period arithmetic of the coverage, and the floor that holds only for the same participants; #2643: the
+ * coverage of streams, and when it owes a generation a build.
+ */
 class MetricCoverageTest {
 
     static final ZoneId PARIS = ZoneId.of("Europe/Paris");
@@ -75,5 +80,45 @@ class MetricCoverageTest {
         assertThat(MetricCoverage.floor(otherTopology, old)).isEqualTo(otherTopology);
         assertThat(MetricCoverage.floor(new Coverage(null, "fp-2"), old)).isEqualTo(new Coverage(null, "fp-2"));
         assertThat(MetricCoverage.floor(otherTopology, null)).isEqualTo(otherTopology);
+    }
+
+    /** #2643: the coverage of tables, from their streams: the oldest, none while a stream or a table attests none. */
+    @Test
+    void aCoverageIsTheOldestOfItsStreamsAndNamesThemAll() {
+        UUID writer = new UUID(0, 1);
+        Instant tuesday = Instant.parse("2026-11-24T10:00:00Z");
+        List<String> tables = List.of("connector.t_a", "connector.t_b");
+        List<Covered> streams = List.of(
+            new Covered("connector.t_a", writer, null, Instant.parse("2026-11-25T10:00:00Z")),
+            new Covered("connector.t_b", writer, new UUID(0, 2), tuesday));
+        Coverage both = MetricCoverage.of(tables, streams);
+
+        assertThat(both.asOf()).isEqualTo(tuesday);
+        assertThat(MetricCoverage.of(tables.reversed(), streams.reversed()))
+            .as("the same participants in another order").isEqualTo(both);
+        assertThat(MetricCoverage.of(tables, streams.subList(0, 1))).as("a table no stream writes").satisfies(c -> {
+            assertThat(c.asOf()).isNull();
+            assertThat(c.fingerprint()).isNotEqualTo(both.fingerprint());
+        });
+        Covered attestsNothing = new Covered("connector.t_a", writer, null, null);
+        assertThat(MetricCoverage.of(List.of("connector.t_a"), List.of(attestsNothing)).asOf())
+            .as("a stream that attests nothing").isNull();
+    }
+
+    /** #2643: a generation cut at a coverage owes a build to other participants, or from its rebuild instant on. */
+    @Test
+    void aCoverageOwesABuildToOtherParticipantsOrFromItsRebuildInstant() {
+        Instant rebuildAt = Instant.parse("2026-11-25T23:00:00Z");
+        Instant sameDay = Instant.parse("2026-11-25T15:00:00Z");
+
+        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-1"), "fp-1", rebuildAt)).as("the same day").isFalse();
+        assertThat(MetricCoverage.owes(new Coverage(rebuildAt, "fp-1"), "fp-1", rebuildAt)).as("at the instant")
+            .isTrue();
+        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-2"), "fp-1", rebuildAt)).as("other participants")
+            .isTrue();
+        assertThat(MetricCoverage.owes(new Coverage(null, "fp-1"), "fp-1", rebuildAt)).as("nothing attested now")
+            .isFalse();
+        assertThat(MetricCoverage.owes(new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-1"), "fp-1", null))
+            .as("built at no coverage: any coverage owes one").isTrue();
     }
 }

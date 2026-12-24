@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Gatherers;
 
 /**
  * Writes {@code core.search_projection_mark} rows (V56, design §3/§6): cross-tenant, deployment-wide
@@ -131,8 +132,7 @@ public class SearchProjectionMarkStore {
         // command cannot affect row a second time") -- a hard failure, not a soft one, so this method
         // must never rely on every caller already happening to pass an already-duplicate-free list.
         List<String> distinctKeys = new ArrayList<>(new LinkedHashSet<>(canonicalKeys));
-        for (int offset = 0; offset < distinctKeys.size(); offset += MAX_KEYS_PER_INSERT) {
-            List<String> chunk = distinctKeys.subList(offset, Math.min(offset + MAX_KEYS_PER_INSERT, distinctKeys.size()));
+        for (List<String> chunk : distinctKeys.stream().gather(Gatherers.windowFixed(MAX_KEYS_PER_INSERT)).toList()) {
             Jdbc.update(c, "SearchProjectionMarkStore.markKeys", keysInsertSql(chunk.size(), relabel),
                 ps -> bindKeys(ps, tenantId, searchIndex, entity, chunk, reason));
         }

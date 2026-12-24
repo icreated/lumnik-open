@@ -2,6 +2,7 @@ package io.lumnik.hub.api.connector;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+@CallerBound
 @Path("/api/platform/connectors/{id}/tags")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

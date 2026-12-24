@@ -177,7 +177,7 @@ class UnitsManifestParserTest {
         "    tonneau: { is: 900 Kg }\\n"                       | spec.units.tonneau.is: not a unit as the hub writes it — did you mean kg?
         "    tonneau: { is: 2 gal }\\n"                        | spec.units.tonneau.is: a unit that reads several ways (US gal or UK gal): write one of them
         "    tonneau: { is: 2 °C }\\n"                         | spec.units.tonneau.is: °C has a shifted zero
-        "    tonneau: { is: 2 EUR }\\n"                        | spec.units.tonneau.is: EUR is a currency
+        "    tonneau: { is: 2 EUR }\\n"                        | spec.units.tonneau.is: EUR is a currency: the hub never converts one
         "    tonneau: { is: 900 L }\\n    demi: { is: 0.5 tonneau }\\n" | spec.units.demi.is: a unit this manifest defines: define each on a unit of the catalogue
         "    tonneau: { is: 900 L, aliases: tonneaux }\\n"     | spec.units.tonneau.aliases must be a list of names
         "    tonneau: { is: 900 L, aliases: [demi] }\\n    demi: { is: 450 L }\\n" | spec.units.demi: a name this manifest already gives

@@ -1,9 +1,11 @@
 package io.lumnik.hub.workflow.entry;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowManifest.EntryDef;
@@ -20,7 +22,7 @@ import static io.lumnik.hub.workflow.WorkflowManifestParser.norm;
  */
 public final class EntryFingerprint {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.canonical().build();
 
     private EntryFingerprint() {}
 
@@ -43,6 +45,10 @@ public final class EntryFingerprint {
 
     /** {@code sha256:} and the hex digest of the fingerprint as written: its fields in a fixed order, its lists sorted. */
     public static String digest(JsonNode fingerprint) {
-        return "sha256:" + AuditRecorder.sha256(fingerprint.toString());
+        try {
+            return "sha256:" + AuditRecorder.sha256(JSON.writeValueAsString(fingerprint));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("a fingerprint could not be written", e);   // never for a tree
+        }
     }
 }

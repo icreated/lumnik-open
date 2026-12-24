@@ -3,10 +3,12 @@ package io.lumnik.hub.unit;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import jakarta.inject.Inject;
@@ -28,6 +30,7 @@ import java.util.Optional;
  */
 @TenantWide
 @DeploymentWide
+@CallerBound
 @Path("/api/units/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -41,7 +44,7 @@ public class UnitsApplyResource {
     public Response apply(String body) {
         long tenant = RequireTenant.current();
         UnitsManifestParser parser = UnitsManifestParser.INSTANCE;
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         // before the parse: a key the door does not honor is refused as unknown whatever its value
         Optional<Response> unknown = ApplyDoorSupport.refuseUnknownKeys("Units", parser.unknownKeys(root),
             UnitsManifestParser.honoredSurface());

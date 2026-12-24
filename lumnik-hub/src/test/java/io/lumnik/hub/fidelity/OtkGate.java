@@ -21,7 +21,7 @@ final class OtkGate {
         String s = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
         if (!s.isBlank()) return Tier.valueOf(s.toUpperCase(Locale.ROOT));
       }
-    } catch (IOException ignored) {
+    } catch (IOException _) {
       // missing/unreadable -> default; a present-but-invalid value above/below still fails fast
     }
     return Tier.SILVER;

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.reliability;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -29,7 +30,7 @@ import io.lumnik.hub.connector.rest.Snippets;
  */
 public final class GraphQlResponseValidator implements ResponseValidator {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
 
     @Override
     public void validate(RestResponse response) {

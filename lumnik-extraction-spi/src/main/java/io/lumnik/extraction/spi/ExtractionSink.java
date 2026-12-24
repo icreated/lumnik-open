@@ -1,6 +1,7 @@
 package io.lumnik.extraction.spi;
 
 import java.util.List;
+import java.util.UUID;
 
 public interface ExtractionSink {
 
@@ -18,6 +19,12 @@ public interface ExtractionSink {
      * to all chunks in the batch (scope-level). Implementations must be idempotent.
      */
     void index(long tenantId, String source, List<String> tags, List<ExtractedChunk> chunks);
+
+    /**
+     * {@link #index(long, String, List, List)} for chunks a connector owns (#2635): they carry its id and go with it, under
+     * its tags as they are when written. A connector that is gone owns none: nothing is written for it, nor replaced.
+     */
+    void indexOwned(long tenantId, String source, UUID connectorId, List<ExtractedChunk> chunks);
 
     /** Remove all chunks for (tenantId, source). */
     void clear(long tenantId, String source);

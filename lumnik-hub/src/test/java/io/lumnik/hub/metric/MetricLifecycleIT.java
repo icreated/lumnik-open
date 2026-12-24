@@ -16,6 +16,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -443,9 +444,10 @@ class MetricLifecycleIT {
         CompletableFuture<MetricApplyResult> apply;
         CompletableFuture<Boolean> delete;
         try (Connection metricLock = holdingMetric("metric2150_life_race")) {
-            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L));
+            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L),
+                TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, MetricDefinitionLock.key("metric2150_life_race"), 1);
-            delete = CompletableFuture.supplyAsync(() -> entities.delete(HUB, ENTITY, null));
+            delete = CompletableFuture.supplyAsync(() -> entities.delete(HUB, ENTITY, null), TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
             metricLock.commit();
         }
@@ -469,9 +471,10 @@ class MetricLifecycleIT {
         CompletableFuture<Boolean> delete;
         CompletableFuture<MetricApplyResult> apply;
         try {
-            delete = CompletableFuture.supplyAsync(() -> entities.delete(HUB, ENTITY, null));
+            delete = CompletableFuture.supplyAsync(() -> entities.delete(HUB, ENTITY, null), TestThreads.OWN);
             gate.awaitReached();
-            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L));
+            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L),
+                TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
         } finally {
             gate.release();
@@ -497,9 +500,10 @@ class MetricLifecycleIT {
         CompletableFuture<MetricDelete> delete;
         try {
             reapply = CompletableFuture.supplyAsync(() -> entities.apply(new EntityManifestParser().parse(FULL), FULL,
-                null, HUB));
+                null, HUB), TestThreads.OWN);
             gate.awaitReached();
-            delete = CompletableFuture.supplyAsync(() -> compiler.delete(1L, "metric2150_life_race", null));
+            delete = CompletableFuture.supplyAsync(() -> compiler.delete(1L, "metric2150_life_race", null),
+                TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
         } finally {
             gate.release();

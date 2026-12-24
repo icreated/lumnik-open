@@ -2,7 +2,7 @@ package io.lumnik.hub.lux;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.lumnik.hub.lux.VitalManifest.Direction;
 import io.lumnik.hub.manifest.HubYaml;
@@ -37,7 +37,7 @@ public final class VitalManifestParser {
      */
     private static final YAMLMapper DECIMALS = HubYaml.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .nodeFactory(JsonNodeFactory.withExactBigDecimals(true))
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
         .build();
 
     private static final ManifestSurface SURFACE = ManifestSurface.builder()

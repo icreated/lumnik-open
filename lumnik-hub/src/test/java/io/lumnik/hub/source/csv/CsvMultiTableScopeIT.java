@@ -1,7 +1,6 @@
 package io.lumnik.hub.source.csv;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlGuard;
@@ -101,16 +100,9 @@ class CsvMultiTableScopeIT {
         form.name = name;
         form.scope = SCOPE;
 
-        try {
-            // Committed like a real request: the card is rebuilt after commit, never before.
-            QuarkusTransaction.requiringNew().call(() ->
-                TenantContext.callAsSystem(() -> service.execute(form, 1L)));
-        } finally {
-            // execute() sets the tenant ThreadLocal and never clears it; callAsSystem restores
-            // only SYSTEM_MODE (callAs is the one that saves and restores the holder). Left as is,
-            // tenant 1 rides this JUnit thread out of @BeforeAll and into whatever runs next.
-            CurrentTenantHolder.clear();
-        }
+        // Committed like a real request: the card is rebuilt after commit, never before.
+        QuarkusTransaction.requiringNew().call(() ->
+            TenantContext.callAsSystem(() -> service.execute(form, 1L)));
     }
 
     private SchemaCard card() {

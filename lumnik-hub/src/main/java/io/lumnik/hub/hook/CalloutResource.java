@@ -2,6 +2,7 @@ package io.lumnik.hub.hook;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+@CallerBound
 @Path("/api/callouts/{moduleId}/{entityType}/{field}")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.delivery;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.connector.delivery.DeliveryReplay.Opened;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.process.MessageTemplate;
@@ -23,7 +24,7 @@ final class FreshnessDecision {
         "the file expected by {by} ({zone}) on {day} did not come; last file: {last_file}";
     /** The names a declared sentence may use: the English one's. */
     static final List<String> PLACEHOLDERS = MessageTemplate.placeholders(DEFAULT);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 

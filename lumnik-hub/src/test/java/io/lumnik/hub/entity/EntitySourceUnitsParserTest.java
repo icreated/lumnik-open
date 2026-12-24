@@ -78,7 +78,7 @@ class EntitySourceUnitsParserTest {
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', textBlock = """
         '{ weight: L }'                     | source 't_us', units.weight: L is a volume and kg a mass: one cannot become the other
-        '{ price: USD }'                    | source 't_us', units.price: USD and EUR are two currencies: converting needs a dated rate, which the hub does not hold
+        '{ price: USD }'                    | source 't_us', units.price: USD and EUR are two currencies, and the hub never converts one: read the amount your source already converted, or keep each currency apart
         '{ weight: gal }'                   | source 't_us', units.weight: gal reads several ways (US gal or UK gal): write one of them
         '{ weight: Lb }'                    | source 't_us', units.weight: Lb is not a unit the hub knows; did you mean lb?
         '{ stock: u }'                      | source 't_us', units.stock: the hub does not convert u into lots

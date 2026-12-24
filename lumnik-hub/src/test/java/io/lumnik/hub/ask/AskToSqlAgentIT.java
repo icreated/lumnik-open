@@ -1,8 +1,8 @@
 package io.lumnik.hub.ask;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.lumnik.extraction.spi.ask.AskResult;
@@ -322,6 +322,58 @@ class AskToSqlAgentIT {
                 List.of(new SchemaCard.Point("site", "latitude", "longitude"))))));
     }
 
+    private void seedCells() {
+        agent.seedDdl("CREATE TABLE IF NOT EXISTS connector.t_demo_cells (code text, on_day date, at_ts timestamptz, extra jsonb)");
+        agent.seedDdl("TRUNCATE connector.t_demo_cells");
+        agent.seedDdl("INSERT INTO connector.t_demo_cells VALUES "
+            + "('K-1', DATE '2024-01-15', TIMESTAMPTZ '2024-12-14 09:53:20.123456+00', '{\"a\": 1.50}')");
+        store.save(7L, "cells", new SchemaCard("cells", List.of(
+            new SchemaCard.Table("connector.t_demo_cells", "Cells", List.of(
+                new SchemaCard.Column("code", "text", "Code"),
+                new SchemaCard.Column("on_day", "date", "Day"),
+                new SchemaCard.Column("at_ts", "timestamptz", "At"),
+                new SchemaCard.Column("extra", "jsonb", "Extra"))))));
+    }
+
+    /**
+     * #2556: an answer's rows carry a date and an instant as a view serves them (TemporalText.wire), not as the driver
+     * hands them over: the JSON library would otherwise decide how they read.
+     */
+    @Test
+    void anAnswersRowsCarryADateAndAnInstantAsAViewServesThem() {
+        seedCells();
+        Mockito.when(chatPort.chat(Mockito.anyString()))
+            .thenReturn("SELECT code, on_day, at_ts FROM connector.t_demo_cells")
+            .thenReturn("One.");
+
+        AskResult r = agent.ask(7L, "cells", "Which cells are there?", "en");
+
+        assertThat(r.abstained()).as(r.answer()).isFalse();
+        assertThat(r.rows()).singleElement().satisfies(row -> {
+            assertThat(row.get("on_day")).isEqualTo("2024-01-15");
+            assertThat(row.get("at_ts")).isEqualTo("2024-12-14T09:53:20.123456Z");
+        });
+    }
+
+    /** #2555: a jsonb, an interval and an array are served as their text, never as the driver's object (an array's was a 500). */
+    @Test
+    void anAnswersRowsCarryAJsonbAnIntervalAndAnArrayAsTheirText() {
+        seedCells();
+        Mockito.when(chatPort.chat(Mockito.anyString()))
+            .thenReturn("SELECT extra, at_ts - TIMESTAMPTZ '2024-12-13 07:50:16+00' AS span, ARRAY[code] AS codes "
+                + "FROM connector.t_demo_cells")
+            .thenReturn("One.");
+
+        AskResult r = agent.ask(7L, "cells", "How long did each cell last?", "en");
+
+        assertThat(r.abstained()).as(r.answer()).isFalse();
+        assertThat(r.rows()).singleElement().satisfies(row -> {
+            assertThat(row.get("extra")).isEqualTo("{\"a\": 1.50}");
+            assertThat(row.get("span")).isEqualTo("1 days 2 hours 3 mins 4.123456 secs");   // pgJDBC's text of it
+            assertThat(row.get("codes")).isEqualTo("{K-1}");
+        });
+    }
+
     /**
      * #1974: a query calling connector.distance_m passes every step of the ask path and runs. (In this profile the
      * read-only datasource connects as lumnik_app; lumnik_readonly's EXECUTE grant is proven on the shipped migration.)
@@ -611,7 +663,7 @@ class AskToSqlAgentIT {
      * A plain user's refusal is the doors' role, pinned where the doors are real (MetricsResourceIT, InboxScopeIT).
      */
     @Test
-    void answeredAskNamesTheSourceHoldingItsDateToWhoMayReadIt() {
+    void answeredAskNamesTheSourceHoldingItsDateToWhoMayReadIt() throws Exception {
         agent.seedDdl("DELETE FROM connector.connector_run WHERE tenant_id = 7");
         agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name = 't_demo_order'");
         agent.seedDdl("DELETE FROM connector.connector WHERE tenant_id = 7");
@@ -632,16 +684,15 @@ class AskToSqlAgentIT {
             // %test is dev-bypass: every door is open, the connector's too
             assertThat(agent.ask(7L, "demo", "list them").dataAsOfHeldBy())
                 .isEqualTo(DataAsOfHeldBy.stream("src-held", null));
-            CurrentRolesHolder.set(Set.of("lm_integrator", "lm_user", "scope:demo"));
-            assertThat(agent.ask(7L, "demo", "list them").dataAsOfHeldBy())
-                .isEqualTo(DataAsOfHeldBy.stream("src-held", null));
+            new Caller(null, null, Set.of("lm_integrator", "lm_user", "scope:demo")).run(() ->
+                assertThat(agent.ask(7L, "demo", "list them").dataAsOfHeldBy())
+                    .isEqualTo(DataAsOfHeldBy.stream("src-held", null)));
 
-            CurrentRolesHolder.set(Set.of("lm_user", "scope:elsewhere"));
-            AskResult bound = agent.ask(7L, "demo", "list them");
+            AskResult bound = new Caller(null, null, Set.of("lm_user", "scope:elsewhere"))
+                .call(() -> agent.ask(7L, "demo", "list them"));
             assertThat(bound.dataAsOf()).startsWith("2026-08-20T05:30");
             assertThat(bound.dataAsOfHeldBy()).isNull();
         } finally {
-            CurrentRolesHolder.clear();
             agent.seedDdl("DELETE FROM connector.dynamic_table WHERE tenant_id = 7 AND table_name = 't_demo_order'");
         }
     }

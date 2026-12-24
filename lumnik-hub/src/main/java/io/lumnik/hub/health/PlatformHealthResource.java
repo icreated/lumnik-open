@@ -1,6 +1,7 @@
 package io.lumnik.hub.health;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.ask.ReadonlyHardening;
 import io.lumnik.hub.manifest.ModuleStatus;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+@CallerBound
 @Path("/api/platform/health")
 @Produces(MediaType.APPLICATION_JSON)
 public class PlatformHealthResource {

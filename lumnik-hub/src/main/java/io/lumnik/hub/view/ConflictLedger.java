@@ -3,6 +3,7 @@ package io.lumnik.hub.view;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,7 +15,7 @@ import java.util.List;
  */
 public final class ConflictLedger {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
 
     private ConflictLedger() {}
 

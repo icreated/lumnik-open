@@ -14,6 +14,7 @@ import io.lumnik.hub.process.RowEntry.State;
 import io.lumnik.hub.process.RowWatchStore.Phase;
 import io.lumnik.hub.process.RowWatchStore.Watch;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -239,7 +240,7 @@ class RowWatchStoreIT {
             TenantRlsScope.applyToOwnTransaction(replay, 1);
             assertThat(RowWatchStore.unpark(replay, 1, p1, 10)).hasSize(1);
             CompletableFuture<Void> parker = CompletableFuture.runAsync(
-                () -> as(1, c -> { RowWatchStore.park(c, 1, p1, O2, 42); return null; }));
+                () -> as(1, c -> { RowWatchStore.park(c, 1, p1, O2, 42); return null; }), TestThreads.OWN);
             Thread.sleep(500);
             assertThat(parker).as("waits for the replay's delete").isNotDone();
             replay.commit();

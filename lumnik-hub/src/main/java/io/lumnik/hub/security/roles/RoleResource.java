@@ -1,5 +1,6 @@
 package io.lumnik.hub.security.roles;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.manifest.ModuleManifest;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.common.security.RequiresPermission;
@@ -15,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/roles")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")

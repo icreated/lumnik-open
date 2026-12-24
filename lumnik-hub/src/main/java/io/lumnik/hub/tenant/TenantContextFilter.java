@@ -1,6 +1,7 @@
 package io.lumnik.hub.tenant;
 
 import io.lumnik.common.security.CurrentRolesHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
@@ -26,7 +27,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Populates thread-local security context from every inbound request.
+ * Computes who every inbound request runs as, its {@link Caller}, and claims the request for it ({@link RequestCaller}):
+ * the later filters and the door's method run as it, each bound around its own work. Nothing is left set on the
+ * request's thread (#2572).
  * Dev mode (lumnik.security.dev-bypass=true): reads X-Tenant-ID / X-User-ID headers.
  * Staging/prod: extracts tenant_id + user_id claims from the Bearer JWT (Keycloak).
  */
@@ -36,9 +39,6 @@ import java.util.Set;
 public class TenantContextFilter implements ContainerRequestFilter, ContainerResponseFilter {
 
     private static final Logger LOG = Logger.getLogger(TenantContextFilter.class);
-
-    public static final ThreadLocal<Long>      CURRENT_TENANT = new ThreadLocal<>();
-    public static final ThreadLocal<Long>      CURRENT_USER   = new ThreadLocal<>();
 
     /**
      * Request property set by an AUTHENTICATION-priority filter (e.g. the pro SCIM one) that has
@@ -76,63 +76,51 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
     @Inject
     UserLoginGuard loginGuard;
 
+    @Inject
+    RequestCaller requestCaller;
+
     @Override
     public void filter(ContainerRequestContext ctx) {
-        clearJwtLocals();   // hygiene: never inherit a prior request's JWT context on this pooled thread
+        clearMdc();   // hygiene: never inherit a prior request's log context on this pooled thread
 
         // An earlier AUTHENTICATION-priority filter (SCIM in the pro edition) already
-        // authenticated this request and set CurrentTenantHolder. Skip our JWT/header path AND
-        // leave the RLS holder intact — clearing it here would null that tenant and break RLS
-        // for the operation. Boolean.TRUE, not mere presence: anything else leaves us owning.
+        // authenticated this request and claimed its caller. Skip our JWT/header path: it is not
+        // ours to claim. Boolean.TRUE, not mere presence: anything else leaves us owning.
         if (Boolean.TRUE.equals(ctx.getProperty(PRE_AUTHENTICATED))) return;
 
-        CurrentTenantHolder.clear();   // not pre-authenticated: this filter owns the tenant; start clean
         try {
-            if (devBypass) {
-                fromHeaders(ctx);
-            } else {
-                fromJwt(ctx);
-            }
+            Caller caller = devBypass ? fromHeaders(ctx) : fromJwt(ctx);
+            if (caller == null) return;   // refused (the abort is set), or no token: nobody to run as
 
-            CurrentTenantHolder.set(CURRENT_TENANT.get());
-
-            if (CURRENT_TENANT.get() != null) MDC.put(MDC_TENANT_ID, CURRENT_TENANT.get());
-            if (CURRENT_USER.get()   != null) MDC.put(MDC_USER_ID,   CURRENT_USER.get());
+            requestCaller.claim(ctx, caller);
+            if (caller.tenant() != null) MDC.put(MDC_TENANT_ID, caller.tenant());
+            if (caller.user()   != null) MDC.put(MDC_USER_ID,   caller.user());
         } catch (RuntimeException e) {
             // If resolution throws (e.g. JIT hits a DB outage), the response filter may not run
-            // on this path — clear the tenant/user context so it can't leak (RLS-critical) into
-            // the next request executed on the same pooled thread.
-            clearContext();
+            // on this path — clear the log context so it can't follow the pooled thread.
+            clearMdc();
             throw e;
         }
     }
 
-    /** Clear the JWT-path thread-locals + MDC (NOT the RLS holder — a pre-authenticating
-     *  filter owns that on its path). */
-    private static void clearJwtLocals() {
-        CURRENT_TENANT.remove();
-        CURRENT_USER.remove();
-        CurrentRolesHolder.clear();
+    /** Clear the request's log context. The caller itself is never left on the thread: each phase binds it. */
+    private static void clearMdc() {
         MDC.remove(MDC_TENANT_ID);
         MDC.remove(MDC_USER_ID);
         MDC.remove(MDC_IMPERSONATED_TENANT);
     }
 
-    /** Clear all per-request tenant/user/role state (thread-locals, RLS holder, MDC). */
-    private static void clearContext() {
-        clearJwtLocals();
-        CurrentTenantHolder.clear();
-    }
-
     @Override
     public void filter(ContainerRequestContext req, ContainerResponseContext res) {
-        clearContext();
+        clearMdc();
     }
 
     // ── Static accessors ────────────────────────────────────────────────────
 
-    public static Long current()     { return CURRENT_TENANT.get(); }
-    public static Long currentUser() { return CURRENT_USER.get(); }
+    public static Long current()     { return CurrentTenantHolder.get(); }
+    public static Long currentUser() { return Caller.USER.isBound() ? Caller.USER.get() : null; }
+    /** What a machine caller comes through ({@code scim}), {@code null} for a user or no caller. */
+    public static String currentVia() { return Caller.VIA.isBound() ? Caller.VIA.get() : null; }
     public static Set<String> currentRoles() {
         return CurrentRolesHolder.get();
     }
@@ -142,9 +130,9 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
     /**
      * Dev-bypass identity from headers (#1615): each present header must be a positive id, the rule the JWT path
      * applies to its claims; anything else is refused by its name, before any role. Absent headers pass: dev-bypass
-     * callers reach tenant-less endpoints by sending none.
+     * callers reach tenant-less endpoints by sending none. {@code null} when refused.
      */
-    private void fromHeaders(ContainerRequestContext ctx) {
+    private Caller fromHeaders(ContainerRequestContext ctx) {
         Long tenant;
         Long user;
         Long actingAs;
@@ -155,18 +143,16 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
         } catch (MalformedIdHeader refused) {
             LOG.warnf("dev-bypass request refused: %s", refused.getMessage());   // the header's name, never its value
             ctx.abortWith(ApiErrors.badRequest(refused.getMessage()));
-            return;
+            return null;
         }
-        if (tenant != null) CURRENT_TENANT.set(tenant);
-        if (user != null) CURRENT_USER.set(user);
         // No role check, unlike the JWT path's acting_as_tenant: every dev-bypass request is lm_superadmin below.
         if (actingAs != null) {
             MDC.put(MDC_IMPERSONATED_TENANT, actingAs);
-            CURRENT_TENANT.set(actingAs);
+            tenant = actingAs;
         }
 
         // Dev: grant all roles to simplify local development
-        CurrentRolesHolder.set(Set.of("lm_admin", "lm_user", "lm_superadmin"));
+        return new Caller(tenant, user, Set.of("lm_admin", "lm_user", "lm_superadmin"));
     }
 
     /**
@@ -194,52 +180,50 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
     }
 
     /**
-     * The four bindings a request carries, in the order they must happen: the tenant (RLS must see
+     * The four parts of a request's caller, in the order they must happen: the tenant (RLS must see
      * it before any transaction runs), the roles, the user, then impersonation — which applies AFTER
-     * the user is resolved so it never redirects JIT creation into the impersonated tenant.
+     * the user is resolved so it never redirects JIT creation into the impersonated tenant. The user
+     * is resolved as the tenant and the roles, bound for that span alone. {@code null} when refused,
+     * or when no token is there to read.
      *
      * <p>Each step answers "may the request continue?". Every refusal below is pinned:
      * TenantContextFilterJwtTest covers seven of them, TenantImpersonationAuthIT the eighth.
      */
-    private void fromJwt(ContainerRequestContext ctx) {
-        if (jwtInstance.isUnsatisfied()) return;
+    private Caller fromJwt(ContainerRequestContext ctx) {
+        if (jwtInstance.isUnsatisfied()) return null;
         JsonWebToken token = jwtInstance.get();
 
-        if (!bindTenant(ctx, token)) return;
-        bindRoles(token);
-        if (!bindUser(ctx, token)) return;
-        applyImpersonation(ctx, token);
-    }
-
-    /** The tenant claim, set where RLS can see it BEFORE the JIT provisioner's transaction runs. */
-    private boolean bindTenant(ContainerRequestContext ctx, JsonWebToken token) {
         Optional<Long> tenant = parseLongClaim(token, "tenant_id");
         if (tenant.isEmpty()) {
             abort(ctx, "missing or invalid tenant_id claim");
-            return false;
+            return null;
         }
-        CURRENT_TENANT.set(tenant.get());
-        CurrentTenantHolder.set(tenant.get());
-        return true;
-    }
-
-    private void bindRoles(JsonWebToken token) {
         Set<String> groups = token.getGroups();
-        CurrentRolesHolder.set(groups != null ? groups : Set.of());
+        Caller claimed = new Caller(tenant.get(), null, groups != null ? groups : Set.of());
+        Optional<Long> user;
+        try {
+            user = claimed.call(() -> resolveUser(ctx, token));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("resolving the user threw a checked exception", e);
+        }
+        return user.map(claimed::withUser).map(caller -> applyImpersonation(ctx, token, caller)).orElse(null);
     }
 
     /**
      * Two mutually exclusive paths: the realm emits user_id, or an external identity is resolved. An ABSENT user_id
      * picks the resolver; a present but invalid one is refused — read as absent, it fell back to resolution (#1616).
+     * Empty when refused.
      */
-    private boolean bindUser(ContainerRequestContext ctx, JsonWebToken token) {
+    private Optional<Long> resolveUser(ContainerRequestContext ctx, JsonWebToken token) {
         if (token.getClaim("user_id") == null) return resolveExternalIdentity(ctx, token);
         Optional<Long> userId = parseLongClaim(token, "user_id");
         if (userId.isEmpty()) {
             abort(ctx, "invalid user_id claim");
-            return false;
+            return Optional.empty();
         }
-        return bindUserFromClaim(ctx, userId.get());
+        return userFromClaim(ctx, userId.get());
     }
 
     /**
@@ -251,35 +235,34 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
      * would lose the SET LOCAL tenant GUC and never see the row under enforced RLS
      * (UserDeactivationGuardRlsIT).
      */
-    private boolean bindUserFromClaim(ContainerRequestContext ctx, Long userId) {
+    private Optional<Long> userFromClaim(ContainerRequestContext ctx, Long userId) {
         if (loginGuard != null && loginGuard.isDeactivated(userId)) {
             LOG.warn("login denied: user is deactivated");
             LOG.debugf("  (user_id=%d)", userId);
             denyDeactivated(ctx);
-            return false;
+            return Optional.empty();
         }
-        CURRENT_USER.set(userId);           // back-compat: our realm / any IdP that emits it
-        return true;
+        return Optional.of(userId);           // back-compat: our realm / any IdP that emits it
     }
 
-    private boolean resolveExternalIdentity(ContainerRequestContext ctx, JsonWebToken token) {
+    private Optional<Long> resolveExternalIdentity(ContainerRequestContext ctx, JsonWebToken token) {
         String issuer = token.getIssuer();
         String subject = stringClaim(token, subjectClaim, null);
         if (subject == null || Text.blank(issuer)) {
             abort(ctx, "missing subject/issuer claim");
-            return false;
+            return Optional.empty();
         }
         // The key (issuer, subject) maps to NOT-NULL varchar(255) columns and cannot be truncated
         // without changing identity — reject an oversized one (fail closed) rather than let it
         // become a 500 at persist. (Profile name/email are clamped in the provisioner.)
         if (subject.length() > 255 || issuer.length() > 255) {
             abort(ctx, "subject/issuer claim too long");
-            return false;
+            return Optional.empty();
         }
         if (externalIdentities.isUnsatisfied()) {
             // Open edition: no resolver ships. Refuse honestly rather than continue user-less.
             abort(ctx, "no external identity resolution in this edition (user_id claim required)");
-            return false;
+            return Optional.empty();
         }
         String name  = stringClaim(token, "name", subject);
         String email = stringClaim(token, "email", null);
@@ -288,17 +271,16 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
             if (resolved == null) {
                 // A broken resolver must not yield a user-less authenticated request.
                 abort(ctx, "external identity resolution returned no user");
-                return false;
+                return Optional.empty();
             }
-            CURRENT_USER.set(resolved);
-            return true;
+            return Optional.of(resolved);
         } catch (DeactivatedUserException e) {
             // Generic message — do NOT log the external subject/issuer (PII) at WARN; the 403
             // already communicates the denial to the caller. Details at DEBUG only.
             LOG.warn("login denied: external identity is deactivated");
             LOG.debug(e.getMessage());
             denyDeactivated(ctx);
-            return false;
+            return Optional.empty();
         }
     }
 
@@ -306,25 +288,24 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
      * Impersonation (admin acting_as_tenant). ImpersonationResource already requires lm_superadmin
      * to START an impersonation, but this filter is what actually switches the RLS tenant on every
      * subsequent request — it must require the same role, or enforcement would rest entirely on the
-     * IdP never minting the claim otherwise.
+     * IdP never minting the claim otherwise. {@code null} when refused.
      */
-    private void applyImpersonation(ContainerRequestContext ctx, JsonWebToken token) {
-        if (token.getClaim("acting_as_tenant") == null) return;
+    private Caller applyImpersonation(ContainerRequestContext ctx, JsonWebToken token, Caller caller) {
+        if (token.getClaim("acting_as_tenant") == null) return caller;
         Optional<Long> actingAsTenant = parseLongClaim(token, "acting_as_tenant");
         if (actingAsTenant.isEmpty()) {
             // Refused, not ignored: a superadmin would act in their own tenant believing they act for another (#1616).
             abort(ctx, "invalid acting_as_tenant claim");
-            return;
+            return null;
         }
-        if (!CurrentRolesHolder.get().contains("lm_superadmin")) {
+        if (!caller.roles().contains("lm_superadmin")) {
             LOG.warn("acting_as_tenant claim rejected: bearer lacks lm_superadmin");
             ctx.abortWith(ApiErrors.forbidden("lm_superadmin required to impersonate a tenant"));
-            return;
+            return null;
         }
         Long v = actingAsTenant.get();
         MDC.put(MDC_IMPERSONATED_TENANT, v);
-        CURRENT_TENANT.set(v);
-        CurrentTenantHolder.set(v);
+        return new Caller(v, caller.user(), caller.roles());
     }
 
     /** The same 403 for both deactivation paths — the caller cannot tell which one denied it, by design. */

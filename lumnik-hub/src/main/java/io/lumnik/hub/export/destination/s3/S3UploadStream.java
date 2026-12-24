@@ -175,7 +175,7 @@ class S3UploadStream extends OutputStream {
         if (uploadId == null) return;
         try {
             s3.abortMultipartUpload(r -> r.bucket(bucket).key(key).uploadId(uploadId));
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException _) {
         }
     }
 

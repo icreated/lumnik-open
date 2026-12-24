@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.dlq;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.connector.ConnectorScope;
@@ -34,6 +35,7 @@ import java.util.UUID;
 
 import static io.lumnik.hub.connector.domain.ConnectorRunStatus.COMPLETED;
 
+@CallerBound
 @Path("/api/platform/dlq")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.WILDCARD)

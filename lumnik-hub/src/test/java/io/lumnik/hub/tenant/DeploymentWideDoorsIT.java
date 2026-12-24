@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.auth.NoBypassOidcProfile;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy.Mode;
 import io.lumnik.hub.tenant.DeploymentTenancy.Verdict;
@@ -152,7 +153,7 @@ class DeploymentWideDoorsIT {
         Jdbc.update(creating, "test.insert", "INSERT INTO identity.tenant (id, code, name, created_at, updated_at) "
             + "VALUES (" + EXTRA_TENANT + ", 't1991', 'Second customer', now(), now())", ps -> {});
         write = CompletableFuture.supplyAsync(
-            () -> send(TENANT_ADMIN, "DELETE", "/api/entities/nothing1991", null).statusCode());
+            () -> send(TENANT_ADMIN, "DELETE", "/api/entities/nothing1991", null).statusCode(), TestThreads.OWN);
         LockWaits.awaitBlockedBy(adminDs, creating);
         creating.commit();
       } finally {
@@ -175,7 +176,7 @@ class DeploymentWideDoorsIT {
         create = CompletableFuture.supplyAsync(() -> given()
             .header("Authorization", "Bearer " + NoBypassOidcProfile.token(SUPERADMIN, null))
             .contentType("application/json").body("{\"code\":\"" + CREATED_CODE + "\",\"name\":\"Created\"}")
-            .post("/api/tenants").statusCode());
+            .post("/api/tenants").statusCode(), TestThreads.OWN);
         LockWaits.awaitBlockedBy(adminDs, writing);
       } finally {
         writing.rollback();
@@ -195,6 +196,8 @@ class DeploymentWideDoorsIT {
     send(TENANT_ADMIN, "DELETE", "/api/entities/nothing1991", null);
     send(TENANT_ADMIN, "POST", "/api/entities/apply", "kind: Entity");
     assertNoLockLeftBehind();
+    // Without pool metrics activeCount() is always 0, and this passes whatever is left open (#2497).
+    assertThat(tenancyDs.getConfiguration().metricsEnabled()).as("tenancy pool metrics").isTrue();
     assertThat(tenancyDs.getMetrics().activeCount()).as("held counts still open").isZero();
   }
 

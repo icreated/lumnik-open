@@ -92,7 +92,7 @@ class OAuth2TokensTest {
     void a_failed_fetch_holds_nothing_and_the_next_read_asks_again() throws Exception {
         try {
             tokens.current(OWNER, "grant", now -> { throw new AuthConfigException("refused"); });
-        } catch (AuthConfigException expected) {
+        } catch (AuthConfigException _) {
             // the grant was refused
         }
         assertThat(tokens.current(OWNER, "grant", this::fetch).value()).isEqualTo("t1");

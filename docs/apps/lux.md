@@ -103,8 +103,12 @@ A vital names a metric, one of its measures, and two thresholds:
 
 - `metadata.name` is lower case: letters, digits and `-`, starting with a letter.
 - `metric` names a metric with `materialize: true` and no `by`: its result is one row. A metric
-  with `periods`, `over_time`, `across` or `durations` is refused. So is an invalid metric:
-  `lm metric list` shows its status and why.
+  with `periods`, `over_time` or `across` is refused. So is an invalid metric: `lm metric list`
+  shows its status and why.
+- A metric with [`durations`](metrics-durations.md) is read when each has `open: empty`: two dates
+  of a row then give a share, such as the orders delivered late. One with `open: coverage`, read
+  by a measure or not, is refused: its result is cut at the sources' coverage, which a vital does
+  not read yet.
 - `measure` is one of its measures.
 - `above` says the figure gets worse as it grows; `below`, as it falls. Declare one of them.
 - `watch` and `critical` are two numbers, written without quotes, with at most 64 digits on each
@@ -275,10 +279,10 @@ $ lm connector get accounting >/dev/null
 • delivery default: HEALTHY · last file 2026-12-12 02:21 · next deadline 2026-12-13 02:20
 $ lm status overdue-share
 RULE           BUSINESS  TRUST    CONFIRMED  DATA AS OF        REASON
-overdue-share  healthy   unknown  no         2026-12-11 02:05  connector.t_accounting: new data since the result, not computed yet
+overdue-share  healthy   unknown  no         2026-12-11 02:05  connector.t_accounting: result needs recomputing
 
 overdue-share
-  connector.t_accounting: new data since the result, not computed yet
+  connector.t_accounting: result needs recomputing
     path: vital:overdue-share > metric:overdue_share > entity:OpenItem > table:connector.t_accounting
 $ lm status --check; echo "exit $?"
 LUX WARNING - 1 rule not confirmed (overdue-share: unknown)
@@ -339,6 +343,10 @@ RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
 overdue-share  healthy   attested  yes        2026-12-12 02:21
 ```
 
+A resume does not deliver a file. If a deadline was missed before the pause, the trust is `late`
+again after the resume, under the same decision. It stays `late` until a new file comes. Deadlines
+that pass while the connector is paused are not judged.
+
 ## Every reason, and what to do
 
 `REASON` shows the business reason when the business answer is `unknown`, else the first trust
@@ -357,7 +365,7 @@ business answer, `trust.reasons[].code` for the trust.
 | `critical` | The figure is past `critical`. | Act on it. | `rule.critical` |
 | `unknown` — `not computed yet` | The metric has no result yet: right after its apply, its entity's apply, or `lm endpoint purge` on a table it reads. | Wait. The hub computes it in the background. | `result.none` |
 | `unknown` — `no value` | The result holds no value for this measure: no row, or a division by 0. | Read the figure with `lm metric get`. | `value.unknown` |
-| `unknown` — `the rule no longer fits its metric` | The metric was deleted, lost the measure, is invalid, or was applied again in a form a vital refuses: with a `by`, or without `materialize: true`. Or this hub no longer reads the vital itself: `lm vital list` says `no longer valid on this hub`. | Fix the metric, or apply the vital on another one. `lm metric list` shows why a metric is invalid. A vital no longer valid: apply it again, or remove it. | `policy.invalid` |
+| `unknown` — `the rule no longer fits its metric` | The metric was deleted, lost the measure, is invalid, or was applied again in a form a vital refuses: with a `by`, `periods`, `over_time`, `across` or a duration with `open: coverage`, or without `materialize: true`. Or this hub no longer reads the vital itself: `lm vital list` says `no longer valid on this hub`. | Fix the metric, or apply the vital on another one. `lm metric list` shows why a metric is invalid. A vital no longer valid: apply it again, or remove it. | `policy.invalid` |
 | `unknown` — `could not be evaluated` | The hub could not read the figure. | The hub's log has a `lux:` line naming the vital or the part that failed. | `evaluation.error` |
 
 ### The trust
@@ -371,7 +379,7 @@ business answer, `trust.reasons[].code` for the trust.
 | `<metric>: no date for its data` | `unknown` | The figure has no `DATA AS OF`. The metric has no result yet, the vital no longer fits it, or no source beneath it has ever attested its data. | Read the business answer first. Then the other reasons: they name the source to run. | `attestation.none` |
 | `<connector>/<endpoint>: never attested` | `unknown` | No run of this source has read its data to the end yet. | Run the connector. Check `lm run list`. | `attestation.none` |
 | `<table>: never attested` | `unknown` | No connector of yours writes this table. | Check which connector should feed it, and run it. | `attestation.none` |
-| `new data since the result, not computed yet` | `unknown` | A run changed the data after the figure was computed. | Wait: usually seconds. If it stays, `lm metric get` shows a `last error:` line. | `result.behind` |
+| `result needs recomputing` | `unknown` | Something beneath the figure changed after it was computed: a run changed the data, or a metric it joins was computed again or has a new definition. Beneath a metric cut at its sources' coverage (`periods`, `over_time`, a duration with `open: coverage`), that coverage moved into a new period, or the connectors and endpoints writing those sources changed. | Wait: usually seconds. If it stays, `lm metric get` shows a `last error:` line. | `result.behind` |
 | `computed by an older hub: what it holds cannot be proven yet — wait for the next computation` | `unknown` | The figure was computed by an older version of the hub. | Wait: the hub computes it again on its own. | `result.unproven` |
 | `joined too deep to follow` | `unknown` | The metric reads a chain of more than three metrics, each joining the next. Lux stops there. | Shorten the chain. | `attestation.depth` |
 | `last run incomplete` | `unknown` | The source's last run ended `Partial`: it stopped before the end of its source, the source removed rows it had not read yet, or it read a file under an encoding it guessed. | `lm run list --connector <name>`, then `lm run get <id>`: its `run partial:` line says why. Fix it and run again. | `run.partial` |
@@ -447,7 +455,8 @@ overdue-share
 ```
 
 - Or accept that the rows are missing: `lm dlq discard --connector <name> --endpoint <endpoint>`.
-  The figure is then still computed without them.
+  The figure is then still computed without them. `lm dlq get <id>` shows who accepted the
+  row: its `Resolution:` line ends with `by user` and that person's id.
 - One row at a time: `lm dlq replayed <id>`, `lm dlq discard <id>`.
 - Rows your mapping skips on purpose (`filter-where`, `skip-empty-rows`) and duplicates do not
   count.

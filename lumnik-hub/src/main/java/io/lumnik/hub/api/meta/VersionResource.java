@@ -1,11 +1,13 @@
 package io.lumnik.hub.api.meta;
 
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/version")
 @Produces(MediaType.APPLICATION_JSON)
 public class VersionResource {

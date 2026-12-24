@@ -2,6 +2,7 @@ package io.lumnik.hub.entity;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.ask.SchemaCardRefresher;
@@ -30,6 +31,7 @@ import java.util.Optional;
  * — the compiler, the registry, the card refresher — not the read resource's.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/entities")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")

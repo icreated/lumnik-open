@@ -564,7 +564,7 @@ class CascadeResolverTest {
       public List<ProposedCandidate> propose(CandidateQuery query) {
         try {
           query.rawFieldValues().put("email", "corrupted-by-provider");
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException _) {
           // expected once the map handed to a provider is no longer the resolver's own live copy.
         }
         capturedByProvider.putAll(query.rawFieldValues());

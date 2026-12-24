@@ -4,7 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.inbox.DecisionReading;
 import io.lumnik.hub.metric.EntityColumns;
@@ -59,9 +60,10 @@ class MetricDecisionEvidenceTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     /** Reads a payload as a webhook does: every number as written, so 8.00 keeps its decimals. */
-    private static final ObjectMapper READ = new ObjectMapper()
+    private static final ObjectMapper READ = JsonMapper.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+        .build();
     private static final Instant AS_OF = Instant.parse("2026-11-28T09:00:00Z");
     private static final Instant COMPUTED_AT = Instant.parse("2026-11-28T09:01:12Z");
     private static final StoredMetric VERSION_6 =

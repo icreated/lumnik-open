@@ -3,6 +3,7 @@ package io.lumnik.hub.process.watch;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -19,7 +20,7 @@ import java.util.Map;
  */
 public record WatchSubject(String canonical, String digest) {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.canonical().build();
 
     /**
      * {@code point} holds every key as the published text {@code core.metric_point.group_key} holds, never a typed

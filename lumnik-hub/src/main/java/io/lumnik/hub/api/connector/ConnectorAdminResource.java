@@ -1,6 +1,7 @@
 package io.lumnik.hub.api.connector;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
@@ -58,6 +59,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+@CallerBound
 @Path("/api/platform/connectors")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

@@ -60,4 +60,17 @@ class EntryFingerprintTest {
     void it_reads_as_sha256_hex() {
         assertThat(digest(BASE, E)).matches("sha256:[0-9a-f]{64}");
     }
+
+    /**
+     * #2498: the digest is stored, so the text it hashes never moves: the fields in their fixed order, compact, the
+     * aliases normalized. The expected digest is {@code printf '%s' '<that text>' | shasum -a 256} of
+     * {@code {"table":"connector.t_loading","column":"status","key":"loading_no","states":["READY","SHIPPED"],
+     * "resolver":[{"code":"PREPARING","aliases":[]},{"code":"READY","aliases":["prêt"]},
+     * {"code":"SHIPPED","aliases":[]}]}} (one line).
+     */
+    @Test
+    void it_hashes_the_fingerprint_as_this_exact_text() {
+        assertThat(digest(BASE, E))
+            .isEqualTo("sha256:c34ba0ab2f547e6234c7986e450845ecb0efdd196c7b318b3d618c8aefad971b");
+    }
 }

@@ -13,6 +13,9 @@ import org.postgresql.util.PSQLException;
 
 import java.sql.*;
 import java.time.Duration;
+import java.time.LocalTime;
+import java.time.OffsetTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.stream.IntStream;
 
@@ -284,5 +287,40 @@ public class PostgresDialect implements JdbcDialect {
   @Override
   public boolean isWallClock(ResultSetMetaData md, int index) throws SQLException {
     return "timestamp".equals(md.getColumnTypeName(index));
+  }
+
+  /**
+   * A {@code time} as a {@link LocalTime} and a {@code timetz} as an {@link OffsetTime}, every digit: pgJDBC's
+   * {@code getObject} reads both as a {@code java.sql.Time}, to the millisecond, a timetz moved into the JVM's zone
+   * (#2601). pgJDBC reads 24:00 as {@code LocalTime.MAX}. The type is looked up only for a value the driver read as a
+   * {@code java.sql.Time}: every other cell is read once.
+   */
+  @Override
+  public Object readColumn(ResultSet rs, int index) throws SQLException {
+    Object value = rs.getObject(index);
+    if (!(value instanceof Time)) return value;
+    return switch (rs.getMetaData().getColumnTypeName(index)) {
+      case "time" -> rs.getObject(index, LocalTime.class);
+      case "timetz" -> offsetTime(rs, index);
+      default -> value;
+    };
+  }
+
+  /**
+   * A timetz at 24:00 is {@code LocalTime.MAX} at its own offset: pgJDBC reads it as {@code OffsetTime.MAX}, its
+   * offset lost, which its text keeps ({@code 24:00:00+02}). A key at 24:00+02 is not one at 22:00+00, the same
+   * instant: PostgreSQL orders them by offset (#2607). The text format is the pool's, {@link #readProperties}: in its
+   * binary one, pgJDBC throws on 24:00 (measured with pgJDBC 42.7.14).
+   */
+  private static OffsetTime offsetTime(ResultSet rs, int index) throws SQLException {
+    OffsetTime time = rs.getObject(index, OffsetTime.class);
+    if (!OffsetTime.MAX.equals(time)) return time;
+    return OffsetTime.of(LocalTime.MAX, ZoneOffset.of(rs.getString(index).substring("24:00:00".length())));
+  }
+
+  /** A timetz is read in pgJDBC's text format, which keeps a 24:00's offset: see {@link #offsetTime}. */
+  @Override
+  public Map<String, String> readProperties() {
+    return Map.of(PGProperty.BINARY_TRANSFER_DISABLE.getName(), "TIMETZ");
   }
 }

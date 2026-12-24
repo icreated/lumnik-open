@@ -2,6 +2,7 @@ package io.lumnik.hub.app;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
@@ -27,6 +28,7 @@ import java.util.Optional;
  * skip in {@code TenantContextFilter} — a second auth matcher its own javadoc argues against — and
  * served the deployment's whole inventory of scope tags to anyone who asked.
  */
+@CallerBound
 @Path("/api/apps")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

@@ -86,8 +86,8 @@ class KotlinScriptHostHooksDirTest {
     Files.writeString(dir.resolve("broken.kts"), "val a = 1\nval b: Int = \"text\"\n");
     assertThatThrownBy(() -> host().check("hooks:broken.kts"))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("broken.kts")
-        .hasMessageContaining("2:14");
+        // its line, then a column: which token of the line the compiler points at is its own (K1 said 14, K2 12)
+        .hasMessageContaining("broken.kts:2:");
   }
 
   @Test

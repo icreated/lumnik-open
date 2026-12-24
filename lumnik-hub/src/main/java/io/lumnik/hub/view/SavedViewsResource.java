@@ -2,6 +2,7 @@ package io.lumnik.hub.view;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
@@ -27,6 +28,7 @@ import java.util.Set;
  * (the PWA) discovers its views. Opt-in semantics (#131/#138): unscoped = all,
  * bound = the granted scopes only; the uniform 403 for anything outside them.
  */
+@CallerBound
 @Path("/api/views")
 // JSON + YAML at the class level so get()'s strict-Accept clients never 406 before
 // invocation (the ViewGenerateResource precedent / the #133 shape) — each response

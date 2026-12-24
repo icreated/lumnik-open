@@ -1,8 +1,7 @@
 package io.lumnik.hub.view;
 
-import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.security.RequiresPermission;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardStore;
@@ -10,8 +9,6 @@ import io.lumnik.hub.audit.AuditRecorder;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -59,14 +56,11 @@ class ViewApplyContractUnitTest {
     @Override public Optional<SchemaCard> load(long tenantId, String scope) { return Optional.empty(); }
   };
 
-  @BeforeEach
-  void ctx() {
-    CurrentTenantHolder.set(1L);
-    CurrentRolesHolder.set(Set.of("lm_integrator", "lm_user"));
-  }
+  private final Caller integrator = callerHolding("lm_integrator", "lm_user");
 
-  @AfterEach
-  void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
+  private static Caller callerHolding(String... roles) {
+    return new Caller(1L, null, Set.of(roles));
+  }
 
   @Test
   void door_contract_integrator_and_own_path() {
@@ -82,7 +76,7 @@ class ViewApplyContractUnitTest {
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     // Thrown since #1293 (ApiErrors.orBadRequest); JAX-RS serves the attached response.
-    assertThatThrownBy(() -> res.apply("kind: Nonsense"))
+    assertThatThrownBy(() -> integrator.call(() -> res.apply("kind: Nonsense")))
         .isInstanceOfSatisfying(WebApplicationException.class,
             e -> assertThat(e.getResponse().getStatus()).isEqualTo(400));
     assertThat(store.name).isNull();
@@ -94,13 +88,13 @@ class ViewApplyContractUnitTest {
    * refusal lands BEFORE the card lookup, so it is reachable without a SchemaCard.
    */
   @Test
-  void an_unknown_key_is_400_named_and_nothing_saved() {
+  void an_unknown_key_is_400_named_and_nothing_saved() throws Exception {
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     res.cards = emptyCards;
 
-    Response r = res.apply(GOOD.replace("title: \"Clients\"", "titel: \"Clients\""));
+    Response r = integrator.call(() -> res.apply(GOOD.replace("title: \"Clients\"", "titel: \"Clients\"")));
 
     assertThat(r.getStatus()).isEqualTo(400);
     assertThat(r.getEntity().toString())
@@ -130,7 +124,7 @@ class ViewApplyContractUnitTest {
   };
 
   @Test
-  void a_successful_apply_is_recorded_in_the_audit_trail() {
+  void a_successful_apply_is_recorded_in_the_audit_trail() throws Exception {
     // Audit P4: 'who changed which scope's screen when' was unrecoverable — SavedViewStore
     // upserts through raw JDBC, outside every Hibernate listener, and nothing recorded the
     // apply. The recorder must capture actor-attributable facts: name, scope, manifest hash.
@@ -141,7 +135,7 @@ class ViewApplyContractUnitTest {
     res.cards = CLIENTS_CARD;
     res.audit = audit;
 
-    Response r = res.apply(GOOD);
+    Response r = integrator.call(() -> res.apply(GOOD));
 
     assertThat(r.getStatus()).isEqualTo(200);
     assertThat(audit.entityType).as("the apply must be audited").isEqualTo("SavedView");
@@ -152,7 +146,7 @@ class ViewApplyContractUnitTest {
   }
 
   @Test
-  void the_shipped_apiVersion_envelope_is_still_accepted() {
+  void the_shipped_apiVersion_envelope_is_still_accepted() throws Exception {
     // GOOD already carries `apiVersion: apps.lumnik.io/v1` — the house envelope the parser ignores.
     // If closing the root block ever refuses it, every manifest the project ships stops applying.
     RecordingStore store = new RecordingStore();
@@ -160,60 +154,60 @@ class ViewApplyContractUnitTest {
     res.store = store;
     res.cards = emptyCards;
 
-    Response r = res.apply(GOOD);
+    Response r = integrator.call(() -> res.apply(GOOD));
 
     assertThat(r.getStatus()).as("404 = it got past the key check to the card lookup").isEqualTo(404);
   }
 
   @Test
-  void unknown_scope_card_is_404_and_nothing_saved() {
+  void unknown_scope_card_is_404_and_nothing_saved() throws Exception {
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     res.cards = emptyCards;
-    Response r = res.apply(GOOD);
+    Response r = integrator.call(() -> res.apply(GOOD));
     assertThat(r.getStatus()).isEqualTo(404);
     assertThat(store.name).isNull();
   }
 
   @Test
-  void bound_integrator_foreign_scope_is_403() {
-    CurrentRolesHolder.set(Set.of("lm_integrator", "lm_user", "scope:stock"));
+  void bound_integrator_foreign_scope_is_403() throws Exception {
+    Caller caller = callerHolding("lm_integrator", "lm_user", "scope:stock");
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
-    Response r = res.apply(GOOD);
+    Response r = caller.call(() -> res.apply(GOOD));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(((Map<String,Object>) r.getEntity()).get("error")).isEqualTo("scope not granted");
     assertThat(store.name).isNull();
   }
 
   @Test
-  void unsafe_name_is_400_and_nothing_saved() {
+  void unsafe_name_is_400_and_nothing_saved() throws Exception {
     // the name becomes a URL path segment in GET /api/views/{name} — a slash or space
     // would save a row that can never be fetched. Refuse loudly at the door.
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
-    Response r = res.apply(GOOD.replace("name: Clients-Desk", "name: \"clients/desk\""));
+    Response r = integrator.call(() -> res.apply(GOOD.replace("name: Clients-Desk", "name: \"clients/desk\"")));
     assertThat(r.getStatus()).isEqualTo(400);
     assertThat(store.name).isNull();
   }
 
   @Test
-  void reserved_name_is_400_and_nothing_saved() {
+  void reserved_name_is_400_and_nothing_saved() throws Exception {
     // apply/render/detail/generate are sibling endpoint literals under /api/views —
     // a view named 'apply' would list but never fetch (routing shadows the template).
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
-    Response r = res.apply(GOOD.replace("name: Clients-Desk", "name: Apply"));
+    Response r = integrator.call(() -> res.apply(GOOD.replace("name: Clients-Desk", "name: Apply")));
     assertThat(r.getStatus()).isEqualTo(400);
     assertThat(store.name).isNull();
   }
 
   @Test
-  void valid_view_upserts_lowercased_with_resolved_title() {
+  void valid_view_upserts_lowercased_with_resolved_title() throws Exception {
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
@@ -225,7 +219,7 @@ class ViewApplyContractUnitTest {
             List.of(new SchemaCard.Column("customer_code", "text", "Code client", null, null, null))))));
       }
     };
-    Response r = res.apply(GOOD);
+    Response r = integrator.call(() -> res.apply(GOOD));
     assertThat(r.getStatus()).isEqualTo(200);
     assertThat(store.name).isEqualTo("clients-desk");       // lowercased, entity_manifest rule
     assertThat(store.scope).isEqualTo("clients");
@@ -238,11 +232,11 @@ class ViewApplyContractUnitTest {
   }
 
   @Test
-  void a_bound_integrator_carries_its_grants_into_the_write() {
+  void a_bound_integrator_carries_its_grants_into_the_write() throws Exception {
     // The door passes ScopeGrants.granted() to the store, and the store puts it in the write's own
     // WHERE (#582). Nothing else pins that wiring: the store ITs call upsert directly, so a door
     // that regressed to passing null would disarm the guard for every bound caller and stay green.
-    CurrentRolesHolder.set(Set.of("lm_integrator", "lm_user", "scope:clients"));
+    Caller caller = callerHolding("lm_integrator", "lm_user", "scope:clients");
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
@@ -255,7 +249,7 @@ class ViewApplyContractUnitTest {
       }
     };
 
-    assertThat(res.apply(GOOD).getStatus()).isEqualTo(200);
+    assertThat(caller.call(() -> res.apply(GOOD)).getStatus()).isEqualTo(200);
     assertThat(store.callerScopes).containsExactly("clients");
   }
 
@@ -266,7 +260,7 @@ class ViewApplyContractUnitTest {
     // Holding magasin passes the incoming check. `clients-desk` is taken by clients, and
     // SavedViewStore.upsert conflicts on (name) setting scope = EXCLUDED.scope: the clients desk
     // would become a magasin view, and the scope that owned it would stop seeing its own screen.
-    CurrentRolesHolder.set(Set.of("lm_integrator", "scope:magasin"));
+    Caller caller = callerHolding("lm_integrator", "scope:magasin");
     RecordingStore store = new RecordingStore();
     store.storedScope = "clients";
     ViewApplyResource res = new ViewApplyResource();
@@ -276,7 +270,7 @@ class ViewApplyContractUnitTest {
     // The boundary THROWS rather than handing back a refusal a door could drop; JAX-RS serves the
     // attached response, so the wire is the same 403 (ApplyScopeBoundary's javadoc names where that
     // last claim is measured).
-    assertThatThrownBy(() -> res.apply(GOOD.replace("scope: clients", "scope: magasin")))
+    assertThatThrownBy(() -> caller.call(() -> res.apply(GOOD.replace("scope: clients", "scope: magasin"))))
         .isInstanceOfSatisfying(WebApplicationException.class, e -> {
           assertThat(e.getResponse().getStatus()).isEqualTo(403);
           assertThat(((Map<?, ?>) e.getResponse().getEntity()).get("error")).isEqualTo("scope not granted");
@@ -285,38 +279,38 @@ class ViewApplyContractUnitTest {
   }
 
   @Test
-  void apply_updates_a_view_of_a_scope_the_caller_does_hold() {
-    CurrentRolesHolder.set(Set.of("lm_integrator", "scope:clients"));
+  void apply_updates_a_view_of_a_scope_the_caller_does_hold() throws Exception {
+    Caller caller = callerHolding("lm_integrator", "scope:clients");
     RecordingStore store = new RecordingStore();
     store.storedScope = "clients";
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     res.cards = emptyCards;
 
-    assertThat(res.apply(GOOD).getStatus())
+    assertThat(caller.call(() -> res.apply(GOOD)).getStatus())
         .as("its own view: past both gates, then the honest no-schema").isEqualTo(404);
   }
 
   @Test
-  void apply_of_a_free_name_is_not_refused() {
-    CurrentRolesHolder.set(Set.of("lm_integrator", "scope:magasin"));
+  void apply_of_a_free_name_is_not_refused() throws Exception {
+    Caller caller = callerHolding("lm_integrator", "scope:magasin");
     RecordingStore store = new RecordingStore();   // storedScope stays null: the name is free
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     res.cards = emptyCards;
 
-    assertThat(res.apply(GOOD.replace("scope: clients", "scope: magasin")).getStatus())
+    assertThat(caller.call(() -> res.apply(GOOD.replace("scope: clients", "scope: magasin"))).getStatus())
         .as("nothing is stored under this name — creating it is not re-homing").isEqualTo(404);
   }
 
   @Test
-  void an_unknown_key_refusal_body_matches_the_shared_helper_exactly() {
+  void an_unknown_key_refusal_body_matches_the_shared_helper_exactly() throws Exception {
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
     res.cards = emptyCards;
 
-    Response r = res.apply(GOOD.replace("title: \"Clients\"", "titel: \"Clients\""));
+    Response r = integrator.call(() -> res.apply(GOOD.replace("title: \"Clients\"", "titel: \"Clients\"")));
 
     assertThat(r.getStatus()).isEqualTo(400);
     assertThat(((Map<String, Object>) r.getEntity()).get("error")).isEqualTo(
@@ -325,12 +319,12 @@ class ViewApplyContractUnitTest {
   }
 
   @Test
-  void a_reserved_name_refusal_body_matches_the_shared_helper_exactly() {
+  void a_reserved_name_refusal_body_matches_the_shared_helper_exactly() throws Exception {
     RecordingStore store = new RecordingStore();
     ViewApplyResource res = new ViewApplyResource();
     res.store = store;
 
-    Response r = res.apply(GOOD.replace("name: Clients-Desk", "name: Apply"));
+    Response r = integrator.call(() -> res.apply(GOOD.replace("name: Clients-Desk", "name: Apply")));
 
     assertThat(r.getStatus()).isEqualTo(400);
     assertThat(((Map<String, Object>) r.getEntity()).get("error")).isEqualTo(

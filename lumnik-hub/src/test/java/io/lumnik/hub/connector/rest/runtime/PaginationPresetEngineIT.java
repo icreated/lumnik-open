@@ -89,7 +89,7 @@ class PaginationPresetEngineIT {
                 utx.commit();
                 return res.connectorId();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* rollback best-effort: original exception propagates */ }
+                try { utx.rollback(); } catch (Exception _) { /* rollback best-effort: original exception propagates */ }
                 throw new RuntimeException(e);
             }
         });

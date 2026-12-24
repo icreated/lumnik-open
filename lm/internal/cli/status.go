@@ -331,7 +331,8 @@ func reasonWords(r client.LuxReason) string {
 		}
 		return c + ": never attested"
 	case "result.behind":
-		return c + ": new data since the result, not computed yet"
+		// any change beneath the result (data, a coverage, a joined metric or its definition): the words name none
+		return c + ": result needs recomputing"
 	case "result.unproven":
 		return "computed by an older hub: what it holds cannot be proven yet — wait for the next computation"
 	case "attestation.depth":

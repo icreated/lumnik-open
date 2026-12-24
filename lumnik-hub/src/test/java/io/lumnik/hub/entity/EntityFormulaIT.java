@@ -302,8 +302,8 @@ class EntityFormulaIT {
     @Test
     void aMetricAndItsEntityMoveToANewUnitInEitherOrderWithoutALie() {
         String waits = "spec.measures.plafond.unit: the measure declares USD, and its column plafond holds EUR — EUR and "
-            + "USD are two currencies: converting needs a dated rate, which the hub does not hold; the metric waits, "
-            + "invalid, until they agree";
+            + "USD are two currencies, and the hub never converts one: read the amount your source already converted, "
+            + "or keep each currency apart; the metric waits, invalid, until they agree";
         applyByTheDoor(commercial(TAUX) + "columns:\n  plafond: { unit: EUR }\n").statusCode(200);
 
         // the metric first: stored, invalid, no view

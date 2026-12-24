@@ -3,6 +3,7 @@ package io.lumnik.hub.entity;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -11,6 +12,7 @@ import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.export.ExportUnitFit;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
@@ -39,6 +41,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @DeploymentWide
+@CallerBound
 @Path("/api/entities/apply")
 @RequiresPermission("lm_admin")
 public class EntityApplyResource {
@@ -77,7 +80,7 @@ public class EntityApplyResource {
   public ApplyResult apply(String body) {
     // The message IS the refusal: the twelve docs/entities.md tables promise the exact problem
     // quoted back, and EntityApplyIT asserts it.
-    EntityManifest m = ApiErrors.orBadRequest(() -> parser.parse(body));
+    EntityManifest m = ApiErrors.orBadRequest(() -> parser.parse(HubYaml.unambiguous(body)));
     // C3, for the kind that never got it. Jackson deserializes this manifest with
     // FAIL_ON_UNKNOWN_PROPERTIES=false, so a key the record does not declare is dropped in silence:
     // `scope:` for `scopes:` empties the scope list and the entity becomes invisible to every bound

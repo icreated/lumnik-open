@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.mapping.hooks.cell;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.connector.mapping.MappingState;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.hooks.CellHook;
@@ -55,7 +56,7 @@ import java.util.Set;
 public class KotlinCellHook implements CellHook {
 
   private static final String CONTEXT = "context";
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = Mappers.reading().build();
   private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
 
   @Inject KotlinScriptHost scriptHost;

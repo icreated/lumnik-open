@@ -1,5 +1,6 @@
 package io.lumnik.hub.tenant;
 
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.TenantContext;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,12 +31,14 @@ public class TenantSessionFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
-        if (TenantContext.isSystemMode()) return;
+        Caller.runFor(ctx, () -> {
+            if (TenantContext.isSystemMode()) return;
 
-        Long tenantId = TenantContextFilter.current();
-        if (tenantId == null) return;
+            Long tenantId = TenantContextFilter.current();
+            if (tenantId == null) return;
 
-        Session session = em.unwrap(Session.class);
-        session.enableFilter("tenantFilter").setParameter("tenantId", tenantId);
+            Session session = em.unwrap(Session.class);
+            session.enableFilter("tenantFilter").setParameter("tenantId", tenantId);
+        });
     }
 }

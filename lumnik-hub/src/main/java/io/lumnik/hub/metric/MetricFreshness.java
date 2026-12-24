@@ -1,7 +1,6 @@
 package io.lumnik.hub.metric;
 
 import io.lumnik.common.sql.Jdbc;
-import io.lumnik.hub.metric.MetricCoverage.Coverage;
 import io.lumnik.hub.metric.MetricMutations.Digest;
 import io.lumnik.hub.metric.MetricWatermark.Joined;
 import io.lumnik.hub.metric.MetricWatermark.Reads;
@@ -123,12 +122,8 @@ public final class MetricFreshness {
         if (current.isEmpty() || current.get().version() != definitionVersion || !current.get().sameMutations()) {
             return Verdict.OWED;
         }
-        if (current.get().fingerprint() != null) {
-            Coverage now = MetricCoverage.walk(c, tenant, live.entity());
-            if (!now.fingerprint().equals(current.get().fingerprint())) return Verdict.OWED;
-            Instant rebuildAt = current.get().rebuildAt();
-            if (now.asOf() != null && (rebuildAt == null || !now.asOf().isBefore(rebuildAt))) return Verdict.OWED;
-        }
+        if (current.get().fingerprint() != null && MetricCoverage.owes(MetricCoverage.walk(c, tenant, live.entity()),
+            current.get().fingerprint(), current.get().rebuildAt())) return Verdict.OWED;
         if (current.get().sameWatermark()) return Verdict.NOTHING;
         int advanced = Jdbc.update(c, "MetricFreshness.advance", "UPDATE core.metric_generation SET watermark = ?::jsonb, "
             + "as_of = ?, as_of_held_by = ?::jsonb WHERE id = ? AND tenant_id = ? AND current AND mutations = ?::jsonb "

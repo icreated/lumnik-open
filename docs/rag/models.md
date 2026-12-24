@@ -33,7 +33,6 @@ All are environment variables.
 | `ASK_SQL_NUM_PREDICT` | `1024` | the most tokens the ask model writes per call. Raise it if view generation or wide tables hit it |
 | `LUMNIK_ASK_ANSWER_BUDGET_CHARS` | `6000` | how many characters of rows the answer is written from (about fifty catalogue rows). Every row is still returned |
 | `RAG_EMBEDDING_MODEL` | `nomic-embed-text` | the embeddings |
-| `RAG_EMBEDDING_DIM` | `768` | must match the embedding model — change it only with [the migration](#embeddings-model-and-dimension-travel-together) |
 
 - The ask model runs at temperature 0: the same question gets the same SQL, in practice.
 - A call that takes more than 120 seconds is reported, not retried: [timeouts](#timeouts).
@@ -124,7 +123,7 @@ dimension is a migration, not a variable flip.** No `lm` command does it. Try it
     CREATE INDEX chunk_embedding_idx ON rag.chunk USING hnsw (embedding vector_cosine_ops);
     ```
 
-3. Set `RAG_EMBEDDING_MODEL` and `RAG_EMBEDDING_DIM=<n>` in `.env`, then re-run `up.sh`.
+3. Set `RAG_EMBEDDING_MODEL` in `.env`, then re-run `up.sh`.
 4. Index again: `lm rag reindex`, then run every connector, re-apply every workflow and reload
    every `lm csv ingest` file.
 

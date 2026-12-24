@@ -1,6 +1,7 @@
 package io.lumnik.hub.api.connector;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.domain.Connector;
@@ -28,6 +29,7 @@ import java.util.UUID;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
+@CallerBound
 @Path("/api/platform/connectors/{cid}/endpoints")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

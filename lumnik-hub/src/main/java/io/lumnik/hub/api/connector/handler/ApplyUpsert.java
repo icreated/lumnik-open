@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.connector.handler;
 
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.api.connector.InlineCredentials;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,7 +26,7 @@ import javax.sql.DataSource;
 public final class ApplyUpsert {
     private ApplyUpsert() {}
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
     private static final String SCHEDULE = "schedule";
     private static final String WINDOW = "window";
 

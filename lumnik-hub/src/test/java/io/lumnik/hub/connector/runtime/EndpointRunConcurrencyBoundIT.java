@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
 import io.lumnik.hub.run.RunLock;
 import io.quarkus.agroal.DataSource;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -30,6 +32,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -207,6 +210,36 @@ class EndpointRunConcurrencyBoundIT {
         } finally {
             permits.release(held);
         }
+    }
+
+    /**
+     * #2576: a run holds two {@code admin} slots at most — its lock and one more — as the bound counts them. A full
+     * refresh's publication asked the row-event gate for a third inside its transaction: with the bound's other run
+     * holding its two, the gate waited out the pool's timeout, found no subscription, and the rows went out without
+     * their events.
+     */
+    @Test
+    @Timeout(60)
+    void a_run_left_the_two_slots_the_bound_counts_publishes_every_event() throws Exception {
+        UUID connectorId = csvConnectorWithEndpoints(1);
+        String table = "connector.t_" + Jdbc.query(adminDs, "endpoint table",
+            "SELECT config->>'name' FROM connector.connector_endpoint WHERE connector_id = ?",
+            ps -> ps.setObject(1, connectorId), rs -> rs.getString(1)).get(0);
+        Jdbc.update(adminDs, "subscribe", "INSERT INTO core.notification_rule "
+            + "(tenant_id, event_pattern, recipient, enabled, entity_filter) VALUES (1, ?, 'it@run-bound.local', TRUE, ?)",
+            ps -> {
+                ps.setString(1, RowEventGate.DATA_ROW_CHANGED);
+                ps.setString(2, table);
+            });
+        try (Connection _ = adminDs.getConnection(); Connection _ = adminDs.getConnection()) {   // the other run's two
+            assertThat(engine.runSync(connectorId, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
+        } finally {
+            Jdbc.update(adminDs, "unsubscribe", "DELETE FROM core.notification_rule WHERE entity_filter = ?",
+                ps -> ps.setString(1, table));
+        }
+
+        assertThat(scalar(adminDs, "SELECT count(*) FROM core.event_outbox WHERE entity = '" + table + "'"))
+            .as("one event per row of the file").isEqualTo(3);
     }
 
     private List<String> outcomes(UUID connectorId) {

@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.csv;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
@@ -67,7 +68,7 @@ public class CsvFileConnectorType implements ConnectorType {
 
   public static final String TYPE_ID = "csv-file";
 
-  private static final ObjectMapper M = new ObjectMapper();
+  private static final ObjectMapper M = Mappers.writing().build();
 
   @Inject MappingEngine mappingEngine;
   @Inject FileSourceRegistry fileSourceRegistry;
@@ -837,7 +838,7 @@ public class CsvFileConnectorType implements ConnectorType {
 
     private static void closeQuietly(InputStream in) {
       if (in != null) {
-        try { in.close(); } catch (IOException ignored) { /* best-effort */ }
+        try { in.close(); } catch (IOException _) { /* best-effort */ }
       }
     }
 

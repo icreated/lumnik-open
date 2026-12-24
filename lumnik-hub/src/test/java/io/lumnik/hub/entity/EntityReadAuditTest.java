@@ -4,9 +4,8 @@ import io.agroal.api.AgroalDataSource;
 import io.agroal.api.configuration.AgroalDataSourceConfiguration;
 import io.agroal.api.AgroalDataSourceMetrics;
 import io.agroal.api.AgroalPoolInterceptor;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
-import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.unit.UnitsStore;
@@ -17,18 +16,13 @@ import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
 import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.PathSegment;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.core.UriInfo;
 import org.hamcrest.Matchers;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.PrintWriter;
-import java.net.URI;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -37,11 +31,15 @@ import java.sql.Statement;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.logging.Logger;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 /**
  * An entity read is not a JPA event — no listener can see it — so {@link EntityReadResource#read}
@@ -99,13 +97,6 @@ class EntityReadAuditTest {
         .post("/api/entities/apply").then().statusCode(200);
   }
 
-  @AfterEach
-  void clearThreadLocals() {
-    TenantContextFilter.CURRENT_TENANT.remove();
-    TenantContextFilter.CURRENT_USER.remove();
-    CurrentTenantHolder.clear();
-  }
-
   @Test
   void a_successful_read_writes_one_read_audit_row_keyed_by_the_entity_name() throws Exception {
     long before = countReadRows("AuditProbeEntity");
@@ -151,12 +142,8 @@ class EntityReadAuditTest {
     res.adminDs = poisonedDataSource();
     res.units = units;
 
-    Response r = inTx(() -> {
-      TenantContextFilter.CURRENT_TENANT.set(tenantId);
-      TenantContextFilter.CURRENT_USER.set(555L);
-      CurrentTenantHolder.set(tenantId);   // the tenant the door reads (#2050)
-      return res.read("auditprobeentity", emptyUriInfo(), 100, 0, false);
-    });
+    Response r = inTx(() -> new Caller(tenantId, 555L, Set.of())
+        .call(() -> res.read("auditprobeentity", emptyUriInfo(), 100, 0, false)));
 
     assertThat(r.getStatus()).isEqualTo(200);
     @SuppressWarnings("unchecked")
@@ -186,7 +173,7 @@ class EntityReadAuditTest {
       utx.commit();
       return result;
     } catch (Exception e) {
-      try { utx.rollback(); } catch (Exception ignored) { /* best-effort */ }
+      try { utx.rollback(); } catch (Exception _) { /* best-effort */ }
       throw e;
     }
   }
@@ -221,26 +208,11 @@ class EntityReadAuditTest {
 
   /** Minimal {@link UriInfo} stub — the read under test carries no query-string filters. */
   private static UriInfo emptyUriInfo() {
-    return new UriInfo() {
-      @Override public String getPath() { throw new UnsupportedOperationException(); }
-      @Override public String getPath(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public List<PathSegment> getPathSegments() { throw new UnsupportedOperationException(); }
-      @Override public List<PathSegment> getPathSegments(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public URI getRequestUri() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getRequestUriBuilder() { throw new UnsupportedOperationException(); }
-      @Override public URI getAbsolutePath() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getAbsolutePathBuilder() { throw new UnsupportedOperationException(); }
-      @Override public URI getBaseUri() { throw new UnsupportedOperationException(); }
-      @Override public UriBuilder getBaseUriBuilder() { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getPathParameters() { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getPathParameters(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public MultivaluedMap<String, String> getQueryParameters() { return new MultivaluedHashMap<>(); }
-      @Override public MultivaluedMap<String, String> getQueryParameters(boolean decode) { return new MultivaluedHashMap<>(); }
-      @Override public List<String> getMatchedURIs() { throw new UnsupportedOperationException(); }
-      @Override public List<String> getMatchedURIs(boolean decode) { throw new UnsupportedOperationException(); }
-      @Override public List<Object> getMatchedResources() { throw new UnsupportedOperationException(); }
-      @Override public URI resolve(URI uri) { throw new UnsupportedOperationException(); }
-      @Override public URI relativize(URI uri) { throw new UnsupportedOperationException(); }
-    };
+    UriInfo uri = mock(UriInfo.class, call -> {
+      throw new UnsupportedOperationException(call.getMethod().getName()); // the read under test makes no other call
+    });
+    doReturn(new MultivaluedHashMap<>()).when(uri).getQueryParameters();
+    doReturn(new MultivaluedHashMap<>()).when(uri).getQueryParameters(anyBoolean());
+    return uri;
   }
 }

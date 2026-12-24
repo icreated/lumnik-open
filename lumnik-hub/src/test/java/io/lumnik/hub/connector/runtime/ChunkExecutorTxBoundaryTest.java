@@ -88,7 +88,7 @@ class ChunkExecutorTxBoundaryTest {
     static final class RecordingType implements ConnectorType {
         final AtomicBoolean txDuringRead    = new AtomicBoolean(true);   // fail-closed
         final AtomicBoolean txDuringPrepare = new AtomicBoolean(true);   // fail-closed
-        final AtomicBoolean txDuringWrite   = new AtomicBoolean(true);   // fail-closed
+        final AtomicBoolean txDuringWrite   = new AtomicBoolean(false);  // fail-closed: a write that never ran is no tx
         final AtomicBoolean prepareCalled   = new AtomicBoolean(false);
         final AtomicBoolean writeCalled     = new AtomicBoolean(false);
         /** True only if prepare() ran and returned before write() started. */
@@ -110,7 +110,7 @@ class ChunkExecutorTxBoundaryTest {
 
         @Override public ItemReader<Map<String, Object>> reader(ConnectorContext ctx) {
             return (chunkSize, cursor, c) -> {
-                txDuringRead.set(QuarkusTransaction.isActive());
+                txDuringRead.set(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
                 return new ReadResult.HasMore<>(List.of(Map.of("k", "v")), NEXT);
             };
         }
@@ -118,13 +118,13 @@ class ChunkExecutorTxBoundaryTest {
         @Override public ItemWriter<Map<String, Object>> writer(ConnectorContext ctx) {
             return new ItemWriter<>() {
                 @Override public void prepare(List<Map<String, Object>> records, ConnectorContext c) {
-                    txDuringPrepare.set(QuarkusTransaction.isActive());
+                    txDuringPrepare.set(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
                     prepareCalled.set(true);
                     if (prepareFails) throw new IllegalStateException("prepare blew up");
                 }
 
                 @Override public WriteOutcome write(List<Map<String, Object>> items, ConnectorContext c) {
-                    txDuringWrite.set(QuarkusTransaction.isActive());
+                    txDuringWrite.set(QuarkusTransaction.getStatus() == Status.STATUS_ACTIVE);
                     writeCalled.set(true);
                     prepareBeforeWrite.set(prepareCalled.get());
                     if (writerFails) throw new IllegalStateException("writer blew up");

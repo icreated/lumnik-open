@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.run;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.connector.ConnectorScope;
 import io.lumnik.hub.connector.domain.ConnectorRun;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+@CallerBound
 @Path("/api/platform/runs")
 @Produces(MediaType.APPLICATION_JSON)
 public class RunAdminResource {

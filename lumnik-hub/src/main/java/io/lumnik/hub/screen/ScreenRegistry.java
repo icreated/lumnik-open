@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.List;
@@ -44,8 +45,8 @@ public class ScreenRegistry {
                         manifest.id(), screenId, path);
                     continue;
                 }
-                try {
-                    ScreenDefinition screen = yaml.readValue(url, ScreenDefinition.class);
+                try (InputStream in = url.openStream()) { // Jackson 3 reads no URL (#2614)
+                    ScreenDefinition screen = yaml.readValue(in, ScreenDefinition.class);
                     loaded.put(manifest.id() + "/" + screenId, screen);
                     LOG.debugf("Loaded screen: %s/%s (%s)", manifest.id(), screenId, screen.type());
                 } catch (IOException e) {

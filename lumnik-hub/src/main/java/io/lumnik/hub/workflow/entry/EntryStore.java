@@ -2,6 +2,7 @@ package io.lumnik.hub.workflow.entry;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
@@ -28,7 +29,7 @@ import javax.sql.DataSource;
  */
 public final class EntryStore {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
     private static final String KEY = " WHERE tenant_id = ? AND workflow_name = ? AND entry_name = ?";
 
     private EntryStore() {}

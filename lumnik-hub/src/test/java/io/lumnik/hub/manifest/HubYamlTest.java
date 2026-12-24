@@ -1,24 +1,49 @@
 package io.lumnik.hub.manifest;
 
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.testkit.sources.SourceTree;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * #1489: the hub reads YAML booleans as YAML 1.2 does — only true/false — and reads YAML in one place.
  */
 class HubYamlTest {
 
+  /**
+   * #2615: {@code True}, {@code TRUE}, {@code False} and {@code FALSE} are booleans here and text to Jackson 3's YAML,
+   * so an apply door refuses them unquoted ({@link HubYaml#unambiguous}). On Jackson 3 this goes red, and the day
+   * deletes those four from it: no manifest applied since #2615 carries them.
+   */
   @Test
   void only_true_and_false_are_booleans() throws IOException {
     String yaml = "column: no\nstate: OFF\nin: [yes, NO, On, off, Y, n, true, True, TRUE, false, False, FALSE, tRue]\n";
@@ -40,6 +65,276 @@ class HubYamlTest {
     assertThat(HubYaml.lenientMapper().readValue("name: a\nextra: 1\n", Named.class)).isEqualTo(new Named("a"));
     assertThat(HubYaml.lenientMapper().readTree("column: no\nflag: true\n").toString())
         .isEqualTo("{\"column\":\"no\",\"flag\":true}");
+  }
+
+  record Sized(String unit, int n, List<String> tags) {}
+
+  /**
+   * #2498, #2615: {@code ~} and {@code Null} are null here, {@code 0x1F} is 31. Jackson 3's YAML reads all three as
+   * text (into an {@code int}, a refusal), and handing it snakeyaml-engine's core schema changes nothing (measured on
+   * #2593), so an apply door refuses them unquoted ({@link HubYaml#unambiguous}). On Jackson 3 this goes red, and the
+   * day deletes it: no manifest applied since #2615 carries them, and none stored before did (0 of 653 on a live hub).
+   */
+  @Test
+  void nulls_and_hex_read_as_yaml_1_1_reads_them_today() throws IOException {
+    assertThat(HubYaml.mapper().readValue("unit: ~\nn: 0x1F\ntags: [a, Null, b]\n", Sized.class))
+        .isEqualTo(new Sized(null, 31, Arrays.asList("a", null, "b")));
+  }
+
+  /** #2498: the hub's read rules hold on YAML too ({@code Mappers.reading}): a missing primitive is its default. */
+  @Test
+  void a_missing_primitive_reads_as_its_default() throws IOException {
+    assertThat(HubYaml.mapper().readValue("unit: m\n", Sized.class)).isEqualTo(new Sized("m", 0, null));
+  }
+
+  /** #2594: the values both doors judge, the hub's and lm's: one list, read by both suites, so they never drift. */
+  private static final Path VALUES = Path.of("..", "lm", "internal", "yamlnumbers", "testdata", "values.txt");
+
+  private static Stream<String> values(String verdict) throws IOException {
+    return Files.readAllLines(VALUES).stream()
+        .filter(line -> line.startsWith(verdict + " "))
+        .map(line -> line.substring(verdict.length() + 1));
+  }
+
+  static Stream<String> refused() throws IOException {
+    return values("refuse");
+  }
+
+  static Stream<String> passed() throws IOException {
+    return values("pass");
+  }
+
+  /** What a refusal says after a value's line and key, the same for every value; {@code values.txt} holds it. */
+  static final String READ_APART = words("refusal");
+  static final String ALIAS = words("refusal-alias");
+  static final String MERGE_KEY = words("refusal-merge");
+
+  private static String words(String refusal) {
+    try {
+      return values(refusal).findFirst().orElseThrow();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /**
+   * #2594, #2615: a value the hub reads one way today and another on Jackson 3, or that {@code lm}'s yaml.v3 reads
+   * otherwise, is refused by line and key, with its remedy: the same manifest never means two things. {@code 010} is 8
+   * here and text on Jackson 3; {@code True} a boolean here and text there; {@code 08} text here and 8 to lm. The
+   * message is the same for every value: where it sits, never what it holds.
+   */
+  @ParameterizedTest
+  @MethodSource("refused")
+  void a_value_the_readers_read_apart_is_refused_by_line_and_key(String value) {
+    assertThatThrownBy(() -> HubYaml.unambiguous("kind: Entity\nspec:\n  where:\n    code: " + value + "\n"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("line 4, spec.where.code" + READ_APART);
+  }
+
+  /** An unquoted secret is not echoed back: the refusal says where it sits, never what it holds. */
+  @Test
+  void a_refused_value_is_never_echoed() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("spec:\n  token: 0x5EC12E7\n  pin: 04711\n"))
+        .hasMessageContaining("line 2, spec.token" + READ_APART)
+        .hasMessageContaining("line 3, spec.pin" + READ_APART)
+        .hasMessageNotContaining("5EC12E7")
+        .hasMessageNotContaining("4711");
+  }
+
+  /** Read the same both ways, or quoted, or tagged: text or number alike, the value passes untouched. */
+  @ParameterizedTest
+  @MethodSource("passed")
+  void a_value_read_the_same_both_ways_passes(String value) {
+    String yaml = "spec:\n  code: " + value + "\n";
+    assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
+  }
+
+  @Test
+  void a_value_in_a_block_is_text_and_passes() {
+    String yaml = "spec:\n  code: |\n    010\n";
+    assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
+  }
+
+  /**
+   * A list item is named by its index, a key that is an alias by {@code *}, never its anchor, whose name may say what
+   * it holds; any other plain key is text to the parser whatever it looks like, so not judged.
+   */
+  @Test
+  void a_list_item_is_named_by_its_index_an_alias_key_by_a_star_and_a_plain_key_is_not_judged() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("010: a\nk: &k b\nlist:\n  - 1\n  - [2, 08]\nm:\n  *k : 010\n"))
+        .hasMessageContaining("line 5, list[1][1]" + READ_APART)
+        .hasMessageContaining("line 7, m.*" + READ_APART)
+        .hasMessageNotContaining("*k")
+        .hasMessageNotContaining("line 1");
+  }
+
+  /**
+   * #2618: an alias reads as its anchor's name here and as the anchored value to lm. It is refused wherever it stands:
+   * as a value, as a list item, as a key.
+   */
+  @Test
+  void an_alias_is_refused_as_a_value_an_item_and_a_key() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("a: &x foo\nb: *x\nlist:\n  - *x\nm:\n  *x : 1\n"))
+        .hasMessage("line 2, b" + ALIAS + "; line 4, list[0]" + ALIAS + "; line 6, m.*" + ALIAS);
+  }
+
+  /**
+   * #2618: an alias with no anchor before it is an alias all the same: refused by its line and key, its anchor's name
+   * never said, as a value or as a key.
+   */
+  @Test
+  void an_alias_with_no_anchor_before_it_is_refused_without_its_name() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("a: 1\nb: *private_name\n*private_name : 1\n"))
+        .hasMessage("line 2, b" + ALIAS + "; line 3, *" + ALIAS);
+  }
+
+  /** #2618: an unquoted {@code <<} is a key here and a merge to lm, refused; quoted, it is a key everywhere. */
+  @Test
+  void an_unquoted_merge_key_is_refused_and_a_quoted_one_passes() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("a: 1\n<<: {b: x}\n")).hasMessage("line 2, <<" + MERGE_KEY);
+    String quoted = "a: 1\n\"<<\": {b: x}\n";
+    assertThat(HubYaml.unambiguous(quoted)).isSameAs(quoted);
+  }
+
+  /** Each refused document, and the refusal it gets: {@code line,path,form} entries turned into the hub's words. */
+  static Stream<Arguments> refusedDocs() throws IOException {
+    return values("refuse-doc").map(line -> line.split(" => ")).map(doc -> Arguments.of(
+        doc[0].replace("\\n", "\n"),
+        Arrays.stream(doc[1].split(" ")).map(each -> each.split(","))
+            .map(f -> "line " + f[0] + ", " + f[1] + switch (f[2]) {
+              case "value" -> READ_APART;
+              case "alias" -> ALIAS;
+              case "merge" -> MERGE_KEY;
+              default -> throw new IllegalArgumentException(f[2]);
+            })
+            .collect(Collectors.joining("; "))));
+  }
+
+  static Stream<String> passedDocs() throws IOException {
+    return values("pass-doc").map(doc -> doc.replace("\\n", "\n"));
+  }
+
+  /**
+   * #2618: the shared structural cases, read by lm's suite too: an alias and a {@code <<} yaml.v3 merges are refused,
+   * each by its line, its path and its words, the same on both sides.
+   */
+  @ParameterizedTest
+  @MethodSource("refusedDocs")
+  void a_structure_the_readers_read_apart_is_refused_by_line_and_key(String doc, String refusal) {
+    assertThatThrownBy(() -> HubYaml.unambiguous(doc)).hasMessage(refusal);
+  }
+
+  /** #2618: an anchor alone, a quoted {@code <<} and a {@code !!merge} tag on another key read the same: they pass. */
+  @ParameterizedTest
+  @MethodSource("passedDocs")
+  void a_structure_read_the_same_passes(String doc) {
+    assertThat(HubYaml.unambiguous(doc)).isSameAs(doc);
+  }
+
+  /**
+   * The mapper reads the first document and no further, a malformed later one included: the check judges that one
+   * document, so a later one neither hides its numbers nor refuses it for its own.
+   */
+  @Test
+  void only_the_document_the_mapper_reads_is_judged() throws IOException {
+    String malformedLater = "code: 010\n---\n: bad: [\n";
+    assertThat(HubYaml.mapper().readTree(malformedLater).get("code").asInt()).as("what the mapper reads").isEqualTo(8);
+    assertThatThrownBy(() -> HubYaml.unambiguous(malformedLater))
+        .hasMessageContaining("line 1, code" + READ_APART);
+    String later = "code: ok\n---\ncode: 010\n";
+    assertThat(HubYaml.unambiguous(later)).isSameAs(later);
+  }
+
+  /** Every such value is named, not the first only: an integrator fixes the manifest in one pass. */
+  @Test
+  void every_such_value_is_named() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("a: 010\nb: ok\nc: True\n"))
+        .hasMessageContaining("line 1, a" + READ_APART)
+        .hasMessageContaining("line 3, c" + READ_APART);
+  }
+
+  /** Up to twenty: the rest are counted, so no text makes the refusal grow without bound. */
+  @Test
+  void twenty_values_are_named_and_the_rest_counted() {
+    String yaml = "l: [" + String.join(", ", Collections.nCopies(21, "010")) + "]\n";
+    assertThatThrownBy(() -> HubYaml.unambiguous(yaml))
+        .hasMessageContaining("l[19]" + READ_APART)
+        .hasMessageNotContaining("l[20]")
+        .hasMessageEndingWith("; and 1 more");
+  }
+
+  /** A long scalar is judged in one pass, whatever it repeats: no input makes the pattern backtrack. */
+  @ParameterizedTest
+  @ValueSource(strings = {"1_", "0", "._", "0b_", "0x_", "0o_", "1."})
+  void a_long_scalar_is_judged_without_backtracking(String unit) {
+    String yaml = "a: " + unit.repeat(50_000) + "x\n";
+    assertTimeoutPreemptively(Duration.ofSeconds(1), () -> assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml));
+  }
+
+  /**
+   * #2618: a body full of aliases, deep in its nesting, is judged in one pass: a path is built for the twenty named
+   * only, not for each alias counted after them.
+   */
+  @Test
+  void a_body_full_of_deep_aliases_is_judged_in_one_pass() {
+    String yaml = "a: &a x\nl: " + "[".repeat(1_000) + "*a, ".repeat(200_000) + "*a" + "]".repeat(1_000) + "\n";
+    assertTimeoutPreemptively(Duration.ofSeconds(1), () -> assertThatThrownBy(() -> HubYaml.unambiguous(yaml))
+        .hasMessageEndingWith("; and 199981 more"));
+  }
+
+  /** A text that is no YAML is the parser's to refuse, in its own words. */
+  @Test
+  void a_malformed_text_is_left_to_the_parser() {
+    String yaml = "a: [1,\n";
+    assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
+  }
+
+  private static final Pattern JUDGES =
+      Pattern.compile("HubYaml\\.(unambiguous|versionDependent)\\(|VersionDependentNumbers\\.judged\\(");
+
+  /**
+   * Doors that take a View's YAML and store nothing, a read: the PWA renders a stored View (its {@code yaml_text},
+   * read again as it was applied, #2594), and {@code lm view -f} previews a local file the same way. What stores a
+   * View is its apply, which is judged.
+   */
+  private static final Map<String, String> READS_A_VIEW = Map.of(
+      "ViewRenderResource", "renders a View, stored or previewed; its apply is judged",
+      "ViewDetailResource", "opens a row of a View, stored or previewed; its apply is judged");
+
+  /**
+   * #2594, #2615: every door that takes YAML refuses a value the readers read apart: each POST or PUT method whose
+   * {@code @Consumes}, its own or its class's, names yaml, read by reflection; its class judges as many times.
+   */
+  @Test
+  void every_door_that_takes_yaml_refuses_a_value_the_readers_read_apart() throws Exception {
+    SourceTree tree = SourceTree.of("lumnik-hub", "io/lumnik/hub");
+    List<String> doors = new ArrayList<>();
+    List<String> offenders = new ArrayList<>();
+    Set<String> exempted = new HashSet<>();
+    for (Path p : tree.javaFiles()) {
+      String name = tree.root().relativize(p).toString().replace('/', '.').replaceFirst("\\.java$", "");
+      Class<?> type = Class.forName("io.lumnik.hub." + name, false, getClass().getClassLoader());
+      long takes = Arrays.stream(type.getDeclaredMethods()).filter(HubYamlTest::takesYaml).count();
+      if (takes == 0) continue;
+      doors.add(type.getSimpleName());
+      if (READS_A_VIEW.containsKey(type.getSimpleName())) {
+        exempted.add(type.getSimpleName());
+      } else if (JUDGES.matcher(SourceTree.code(Files.readString(p))).results().count() < takes) {
+        offenders.add(name + ": " + takes + " door(s) taking YAML");
+      }
+    }
+    assertThat(doors).as("the guard sees the doors that take YAML")
+        .contains("EntityApplyResource", "ConnectorApplyResource", "ConnectorValidatorResource");
+    assertThat(offenders).as("judge the body: HubYaml.unambiguous, or VersionDependentNumbers.judged").isEmpty();
+    assertThat(exempted).as("an exemption whose door is gone").isEqualTo(READS_A_VIEW.keySet());
+  }
+
+  private static boolean takesYaml(Method m) {
+    if (!m.isAnnotationPresent(POST.class) && !m.isAnnotationPresent(PUT.class)) return false;
+    Consumes consumes = m.isAnnotationPresent(Consumes.class)
+        ? m.getAnnotation(Consumes.class) : m.getDeclaringClass().getAnnotation(Consumes.class);
+    return consumes != null
+        && Arrays.stream(consumes.value()).anyMatch(type -> type.toLowerCase(Locale.ROOT).contains("yaml"));
   }
 
   private static final Pattern BUILDS_A_READER = Pattern.compile(

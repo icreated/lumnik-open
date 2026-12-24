@@ -10,6 +10,7 @@ import io.lumnik.common.ratelimit.RateLimited;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
@@ -54,6 +55,7 @@ import java.util.Set;
  * to the open app's scope when the PWA names it (#2220). An open decision stays until acked;
  * an acked one goes one outbox retention after its ack (#2294).
  */
+@CallerBound
 @Path("/api/inbox")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

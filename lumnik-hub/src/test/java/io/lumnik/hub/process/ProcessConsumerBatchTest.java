@@ -2,11 +2,11 @@ package io.lumnik.hub.process;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.RowEventGate;
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -49,8 +49,14 @@ class ProcessConsumerBatchTest {
     }
 
     private static EventOutboxRow rowChanged(long tenant, String table) {
-        return EventOutboxRow.ofFull(tenant, null, RowEventGate.DATA_ROW_CHANGED, "connector:test",
-            table, "hash", Map.of(), null, Instant.now());
+        return rowChanged(0, tenant, table);
+    }
+
+    /** Event {@code id}: a row of {@code tenant}'s {@code table} changed. */
+    static EventOutboxRow rowChanged(long id, long tenant, String table) {
+        return EventOutboxRow.restored(Map.of("id", id, "tenant_id", tenant, "event_type", RowEventGate.DATA_ROW_CHANGED,
+            "source", "connector:test", "entity", table, "entity_key", "hash", "payload", Map.of(),
+            "occurred_at", "2026-12-22T00:00:00+00:00", "created_at", "2026-12-22T00:00:00+00:00"));
     }
 
     @Test
@@ -103,5 +109,32 @@ class ProcessConsumerBatchTest {
         listening.batchProcessor().accept(rowChanged(1, "ext.samples"));
         assertThat(hashReads).containsExactly(
             "1:connector.t_orders", "1:ext.samples", "2:connector.t_orders", "1:ext.samples");
+    }
+
+    /** #2633: a look-up that failed is not the batch's answer — the next event of the table asks again. */
+    @Test
+    void a_failed_look_up_is_asked_again_at_the_next_event_and_only_its_event_keeps_a_letter() {
+        List<String> letters = new ArrayList<>();
+        consumer.entityTargets = new EntityProcessTargets() {
+            @Override public List<Target> observing(long tenantId, String sourceTable) {
+                entityReads.add(tenantId + ":" + sourceTable);
+                if (entityReads.size() == 1) throw new IllegalStateException("the Entity targets cannot be read");
+                return List.of();
+            }
+            @Override public List<Target> joining(long tenantId, String lookupTable) { return List.of(); }
+        };
+        consumer.deadLetters = new EventDeadLetters() {
+            @Override public int record(String consumer, long eventId, String targetKey, Throwable cause) {
+                letters.add(consumer + "/" + eventId + "/" + targetKey);
+                return 1;
+            }
+        };
+
+        Consumer<EventOutboxRow> batch = consumer.batchProcessor();
+        batch.accept(rowChanged(7, 1, "connector.t_orders"));
+        batch.accept(rowChanged(8, 1, "connector.t_orders"));
+
+        assertThat(entityReads).containsExactly("1:connector.t_orders", "1:connector.t_orders");
+        assertThat(letters).containsExactly("process/7/entities");
     }
 }

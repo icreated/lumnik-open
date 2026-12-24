@@ -77,8 +77,9 @@ class ConnectorExceptionReachInventoryTest {
       // the connector CredentialResolver is injected into ChunkExecutor only; no resource resolves a
       // connector credential on the request path
       "CredentialNotFoundException", Verdict.NO_GLOBAL_MAPPER,
-      // RetryExecutor replays it inside a run; the one door that can surface it, RestDiscoveryResource,
-      // deliberately answers 502 — a transient upstream failure is not the caller's 400
+      // RetryExecutor replays it inside a run; the doors that can surface it answer it themselves:
+      // RestDiscoveryResource a 502 — a transient upstream failure is not the caller's 400 — and the one-shot
+      // CSV door a 503 for RowEventGate.SubscriptionsUnread, the subscriptions it could not read (#2627)
       "TransientFailureException", Verdict.NO_GLOBAL_MAPPER,
       // RestEndpointReader raises it inside a run, where ChunkExecutor turns it into the run's failure
       // text (#1166); the pre-flight and the probe call the client themselves and never see it

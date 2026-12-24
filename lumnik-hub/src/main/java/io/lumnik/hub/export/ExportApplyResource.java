@@ -5,6 +5,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -14,6 +15,7 @@ import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.export.format.ColumnFormatterRegistry;
 import io.lumnik.hub.export.run.ExportEntryDrainer;
 import io.lumnik.hub.export.run.ExportObligations;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.ProcessManifestStore;
 import io.lumnik.hub.tenant.ManifestOwner;
@@ -45,6 +47,7 @@ import java.util.Set;
  * declared scopes, is every spec.columns[i] one of its canonical columns — is asked here, after
  * the parser hands back a structurally valid manifest.
  */
+@CallerBound
 @Path("/api/exports/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -78,7 +81,7 @@ public class ExportApplyResource {
     }
 
     private Response applied(long tenant, String body) {
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
 
         // Must run BEFORE unknownKeys(): these four names are never in the allowed-keys surface,
         // so the generic refusal below would otherwise reach spec.destination.password first and

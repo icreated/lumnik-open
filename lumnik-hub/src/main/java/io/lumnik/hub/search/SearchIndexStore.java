@@ -2,9 +2,9 @@ package io.lumnik.hub.search;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.search.ProjectionDefinition;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
@@ -255,8 +255,7 @@ public class SearchIndexStore {
      *  and the external links (#1051). Either may be absent; an index with neither has no entry at all. */
     public record HitPresentation(String titleField, List<SearchIndexManifest.Link> links) {}
 
-    private static final ObjectMapper JSON = new ObjectMapper()
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper JSON = Mappers.tolerant().build();
     private static final TypeReference<List<SearchIndexManifest.Link>> LINKS = new TypeReference<>() {};
 
     /**

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.graphql;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.Urls;
@@ -15,7 +16,7 @@ import java.util.Map;
  */
 public final class GraphQlRequestBuilder {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.writing().build();
 
     private GraphQlRequestBuilder() {}
 

@@ -7,8 +7,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardRefresher;
@@ -21,7 +20,6 @@ import io.lumnik.hub.unit.UnitsStore;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -47,8 +45,6 @@ class EntityApplyMetricListUnitTest {
 
     @BeforeEach
     void wired() {
-        CurrentTenantHolder.set(1L);
-        CurrentRolesHolder.set(Set.of("lm_admin"));
         door.parser = new EntityManifestParser();
         door.registry = mock(EntityRegistry.class);
         when(door.registry.storedHubwide(anyString())).thenReturn(Optional.empty());
@@ -67,17 +63,12 @@ class EntityApplyMetricListUnitTest {
         when(door.units.vocabulary(any())).thenReturn(Vocabulary.CATALOGUE);
     }
 
-    @AfterEach
-    void clear() {
-        CurrentTenantHolder.clear();
-        CurrentRolesHolder.clear();
-    }
-
     @Test
-    void aFailedMetricListKeepsTheAnswerTheApplyEarned() {
+    void aFailedMetricListKeepsTheAnswerTheApplyEarned() throws Exception {
         when(metrics.listed(anyLong(), any(), any())).thenThrow(new IllegalStateException("MetricStore.listed: SQLSTATE 08006"));
 
-        EntityApplyResource.ApplyResult r = door.apply(ENTITY);
+        EntityApplyResource.ApplyResult r =
+            new Caller(1L, null, Set.of("lm_admin")).call(() -> door.apply(ENTITY));
 
         assertThat(r.name()).isEqualTo("Customer");
         assertThat(r.metricsInvalidated()).isEmpty();

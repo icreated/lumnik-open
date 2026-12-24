@@ -2,6 +2,7 @@ package io.lumnik.hub.rag;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.DeploymentWide;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,6 +21,7 @@ import java.util.Map;
  */
 @TenantWide
 @DeploymentWide
+@CallerBound
 @Path("/api/platform/rag/reindex")
 @Produces(MediaType.APPLICATION_JSON)
 @ApplicationScoped

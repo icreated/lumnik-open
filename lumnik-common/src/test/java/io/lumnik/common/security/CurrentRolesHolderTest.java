@@ -1,6 +1,6 @@
 package io.lumnik.common.security;
 
-import org.junit.jupiter.api.AfterEach;
+import io.lumnik.common.tenant.Caller;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -8,14 +8,10 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Thread-local holder for the authenticated user's roles — the cross-module
- * mirror of {@code CurrentTenantHolder}: populated by the hub's auth filter,
- * readable from modules (lumnik-rag) that cannot see the hub at compile time.
+ * The authenticated user's roles — the cross-module mirror of {@code CurrentTenantHolder}: bound by the request's
+ * {@link Caller}, readable from modules (lumnik-rag) that cannot see the hub at compile time.
  */
 class CurrentRolesHolderTest {
-
-    @AfterEach
-    void clear() { CurrentRolesHolder.clear(); }
 
     @Test
     void emptyByDefaultNeverNull() {
@@ -23,22 +19,18 @@ class CurrentRolesHolderTest {
     }
 
     @Test
-    void setThenGetRoundTrips() {
-        CurrentRolesHolder.set(Set.of("lm_user", "scope:achat"));
-        assertThat(CurrentRolesHolder.get()).containsExactlyInAnyOrder("lm_user", "scope:achat");
+    void aCallersRolesReadBackForItsSpanOnly() {
+        new Caller(null, null, Set.of("lm_user", "scope:achat")).run(() ->
+            assertThat(CurrentRolesHolder.get()).containsExactlyInAnyOrder("lm_user", "scope:achat"));
+
+        assertThat(CurrentRolesHolder.get()).as("nothing outlives the caller").isEmpty();
     }
 
     @Test
-    void clearResetsToEmpty() {
-        CurrentRolesHolder.set(Set.of("lm_user"));
-        CurrentRolesHolder.clear();
-        assertThat(CurrentRolesHolder.get()).isEmpty();
-    }
-
-    @Test
-    void setNullClearsInsteadOfStoringNull() {
-        CurrentRolesHolder.set(Set.of("lm_user"));
-        CurrentRolesHolder.set(null);
-        assertThat(CurrentRolesHolder.get()).isEmpty();
+    void aNestedCallersRolesThenTheOuterOnes() {
+        new Caller(null, null, Set.of("lm_user")).run(() -> {
+            new Caller(null, null, Set.of()).run(() -> assertThat(CurrentRolesHolder.get()).isEmpty());
+            assertThat(CurrentRolesHolder.get()).containsExactly("lm_user");
+        });
     }
 }

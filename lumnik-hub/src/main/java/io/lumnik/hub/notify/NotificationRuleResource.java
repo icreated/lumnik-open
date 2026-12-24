@@ -1,6 +1,7 @@
 package io.lumnik.hub.notify;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.security.TenantWide;
@@ -43,6 +44,7 @@ import java.util.List;
  * read/write — belt and braces over RLS.
  */
 @TenantWide
+@CallerBound
 @Path("/api/notifications")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

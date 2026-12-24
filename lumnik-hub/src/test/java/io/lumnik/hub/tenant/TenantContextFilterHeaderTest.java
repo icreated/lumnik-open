@@ -1,7 +1,6 @@
 package io.lumnik.hub.tenant;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.MDC;
@@ -26,10 +25,18 @@ class TenantContextFilterHeaderTest {
 
   private static final String IMPERSONATE_HEADER = "X-Impersonate-Tenant";   // TestIdentity has no constant for it
 
-  private static TenantContextFilter devBypass() {
+  private final RequestCaller requestCaller = new RequestCaller();
+
+  private TenantContextFilter devBypass() {
     TenantContextFilter f = new TenantContextFilter();
     f.devBypass = true;
+    f.requestCaller = requestCaller;
     return f;
+  }
+
+  /** The caller the filter claimed the request for. */
+  private Caller claimed() {
+    return requestCaller.get().orElseThrow(() -> new AssertionError("the filter claimed no caller"));
   }
 
   private static ContainerRequestContext request(Map<String, String> headers) {
@@ -40,11 +47,7 @@ class TenantContextFilterHeaderTest {
 
   @AfterEach
   void clear() {
-    TenantContextFilter.CURRENT_TENANT.remove();
-    TenantContextFilter.CURRENT_USER.remove();
-    CurrentRolesHolder.clear();
-    CurrentTenantHolder.clear();
-    MDC.clear();
+    MDC.clear();   // the request filter puts it; the caller itself is never left on the thread
   }
 
   @Test
@@ -54,10 +57,9 @@ class TenantContextFilterHeaderTest {
     devBypass().filter(ctx);
 
     verify(ctx, never()).abortWith(any());
-    assertThat(TenantContextFilter.current()).isEqualTo(7L);
-    assertThat(CurrentTenantHolder.get()).isEqualTo(7L);
-    assertThat(TenantContextFilter.currentUser()).isEqualTo(42L);
-    assertThat(CurrentRolesHolder.get()).contains("lm_user", "lm_admin", "lm_superadmin");
+    assertThat(claimed().tenant()).isEqualTo(7L);
+    assertThat(claimed().user()).isEqualTo(42L);
+    assertThat(claimed().roles()).contains("lm_user", "lm_admin", "lm_superadmin");
   }
 
   /** A valid impersonation replaces the tenant and tags the log context. */
@@ -68,7 +70,7 @@ class TenantContextFilterHeaderTest {
     devBypass().filter(ctx);
 
     verify(ctx, never()).abortWith(any());
-    assertThat(CurrentTenantHolder.get()).isEqualTo(9L);
+    assertThat(claimed().tenant()).isEqualTo(9L);
     assertThat(MDC.get("impersonatedTenant")).isEqualTo(9L);
   }
 
@@ -80,7 +82,7 @@ class TenantContextFilterHeaderTest {
     devBypass().filter(ctx);
 
     verify(ctx, never()).abortWith(any());
-    assertThat(TenantContextFilter.current()).isNull();
+    assertThat(claimed().tenant()).isNull();
   }
 
   static Stream<Arguments> malformed() {
@@ -104,7 +106,6 @@ class TenantContextFilterHeaderTest {
     verify(ctx).abortWith(refused.capture());
     assertThat(refused.getValue().getStatus()).isEqualTo(400);
     assertThat(refused.getValue().getEntity()).isEqualTo(Map.of("error", header + " must be a positive integer"));
-    assertThat(CurrentRolesHolder.get()).as("no role on a refused request").isEmpty();
-    assertThat(CurrentTenantHolder.get()).as("no tenant on a refused request").isNull();
+    assertThat(requestCaller.get()).as("nobody to run as on a refused request").isEmpty();
   }
 }

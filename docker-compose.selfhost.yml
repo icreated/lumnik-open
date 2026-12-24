@@ -119,7 +119,7 @@ services:
       QUARKUS_PROFILE: prod
       # This self-host stack ships no OTLP collector — the exporter stays off so the logs aren't
       # spammed with "Connection refused localhost:4317". To wire tracing, set both in the root .env:
-      # QUARKUS_OTEL_SDK_DISABLED=false and OTEL_EXPORTER_ENDPOINT=http://your-collector:4317.
+      # QUARKUS_OTEL_SDK_DISABLED=false and OTEL_EXPORTER_ENDPOINT=http://your-collector:4317 (its gRPC port).
       QUARKUS_OTEL_SDK_DISABLED: ${QUARKUS_OTEL_SDK_DISABLED:-true}
       OTEL_EXPORTER_ENDPOINT: ${OTEL_EXPORTER_ENDPOINT:-http://localhost:4317}
       DB_URL: jdbc:postgresql://postgres:5432/lumnik
@@ -142,8 +142,6 @@ services:
       LUMNIK_ASK_ANSWER_BUDGET_CHARS: ${LUMNIK_ASK_ANSWER_BUDGET_CHARS:-6000}
       JUDGE_MODEL: ${JUDGE_MODEL:-gemma4}
       RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-nomic-embed-text}
-      # Must match the embedding model, and change only with the migration in docs/rag/models.md.
-      RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-768}
       LUMNIK_EVENTS_RETENTION_DAYS: ${LUMNIK_EVENTS_RETENTION_DAYS:-30}
       LUMNIK_AUDIT_RETENTION_DAYS: ${LUMNIK_AUDIT_RETENTION_DAYS:-365}
       LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS: ${LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS:-90}

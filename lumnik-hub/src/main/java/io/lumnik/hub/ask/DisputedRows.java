@@ -4,6 +4,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.extraction.spi.ask.Disputed;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
@@ -233,7 +234,7 @@ final class DisputedRows {
 
     static final int PROBE_LIMIT = 11;
     static final int CAP = 10;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     record Probe(String sql, List<Object> params) {}
     record ProbeRow(String key, String retained, String ledgerJson) {}

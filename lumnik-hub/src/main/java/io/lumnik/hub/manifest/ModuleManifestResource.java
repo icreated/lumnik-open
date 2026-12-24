@@ -1,5 +1,6 @@
 package io.lumnik.hub.manifest;
 
+import io.lumnik.common.tenant.CallerBound;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -10,6 +11,7 @@ import jakarta.ws.rs.core.MediaType;
 import java.time.Instant;
 import java.util.List;
 
+@CallerBound
 @Path("/api/platform/modules")
 @Produces(MediaType.APPLICATION_JSON)
 public class ModuleManifestResource {

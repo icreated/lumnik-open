@@ -3,6 +3,7 @@ package io.lumnik.hub.api.event;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -34,8 +35,8 @@ import java.util.regex.Pattern;
  * consumers. It reads on the admin datasource (BYPASSRLS) — so the query itself must scope by
  * tenant, exactly as its sibling {@code InboxResource} does on the same datasource. The caller's
  * tenant is resolved ONCE on the request thread ({@link RequireTenant#current()}) and bound into
- * every poll: the tick loop runs on worker threads where the tenant ThreadLocal is not set, so it
- * could not resolve it itself.
+ * every poll: the tick loop runs on worker threads where no tenant is bound, so it could not resolve
+ * it itself.
  *
  * <p>Deliberately tenant-scoped. A cross-tenant, whole-deployment stream is a legitimate future
  * operator capability, but it is the {@code lm_superadmin} shape — the role this product reserves
@@ -49,6 +50,7 @@ import java.util.regex.Pattern;
  * Path: GET /api/platform/events/stream?topic=connector.run.*
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/events/stream")
 public class EventStreamResource {
 
@@ -66,8 +68,8 @@ public class EventStreamResource {
     List<Pattern> patterns = (topics == null ? List.<String>of() : topics).stream()
         .map(EventStreamResource::topicToPattern)
         .toList();
-    // Resolve on the REQUEST thread: the tick lambda below runs on worker threads where the tenant
-    // ThreadLocal is unset, so it cannot resolve it itself. (Why the predicate is the isolation —
+    // Resolve on the REQUEST thread: the tick lambda below runs on worker threads where no tenant
+    // is bound, so it cannot resolve it itself. (Why the predicate is the isolation —
     // BYPASSRLS datasource — is on fetchSince, next to the WHERE.)
     long tenant = RequireTenant.current();
     // Start at the horizon (#1570), resolved eagerly here on the request thread so an event settling

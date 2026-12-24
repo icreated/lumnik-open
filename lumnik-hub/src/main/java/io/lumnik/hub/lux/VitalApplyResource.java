@@ -3,6 +3,7 @@ package io.lumnik.hub.lux;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
@@ -10,6 +11,7 @@ import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.lux.VitalStore.Upserted;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
@@ -37,6 +39,7 @@ import java.util.Optional;
  * tenant does not read is a {@code 400}, as the entity of a metric is.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/vitals/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -56,7 +59,7 @@ public class VitalApplyResource {
         long tenant = RequireTenant.current();
         VitalManifestParser parser = VitalManifestParser.INSTANCE;
 
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         // Before the parse: a key the door does not honor is refused as unknown whatever its value.
         Optional<Response> unknownRefusal = ApplyDoorSupport.refuseUnknownKeys("Vital", parser.unknownKeys(root),
             VitalManifestParser.honoredSurface());

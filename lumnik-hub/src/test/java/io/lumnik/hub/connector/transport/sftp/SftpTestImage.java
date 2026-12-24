@@ -40,6 +40,20 @@ public final class SftpTestImage {
             .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
     }
 
+    /**
+     * The fingerprint of the host key {@code sftp} presents ({@link SftpTestHelper#readHostKeyFingerprint}), probed
+     * with {@code user}'s password. When the probe fails, the failure carries the server's own log: sshd runs with
+     * {@code -e}, so how each connection ended is there. A session the server closed in the middle of authentication
+     * has been seen without a cause twice (#2585); the next one says why.
+     */
+    public static String hostKeyFingerprint(GenericContainer<?> sftp, String user, String password) throws Exception {
+        try {
+            return SftpTestHelper.readHostKeyFingerprint("localhost", sftp.getMappedPort(22), user, password);
+        } catch (Exception e) {
+            throw new IllegalStateException("the SFTP host-key probe failed; the server's log:\n" + sftp.getLogs(), e);
+        }
+    }
+
     private SftpTestImage() {
     }
 }

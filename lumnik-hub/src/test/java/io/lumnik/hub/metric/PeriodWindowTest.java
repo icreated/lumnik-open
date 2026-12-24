@@ -3,7 +3,8 @@ package io.lumnik.hub.metric;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -18,9 +19,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PeriodWindowTest {
 
-    private static final ObjectMapper READ = new ObjectMapper()
+    private static final ObjectMapper READ = JsonMapper.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+        .build();
 
     private static final PeriodWindow WINDOW = new PeriodWindow(LocalDate.parse("2026-10-01"),
         LocalDate.parse("2026-11-10"), LocalDate.parse("2026-07-01"), LocalDate.parse("2026-08-10"), 40,

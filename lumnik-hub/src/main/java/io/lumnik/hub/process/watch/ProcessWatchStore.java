@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.process.watch.WatchTransition.Anchor;
 import io.lumnik.hub.process.watch.WatchTransition.Change;
@@ -34,7 +35,7 @@ public final class ProcessWatchStore {
     private static final String WATCH = "state, reason, fingerprint, baseline_generation, baseline_cause, "
         + "last_generation, last_request_seq, anchors, period_generation, period_started";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     private static final String UPSERT_ROW = "INSERT INTO core.process_watch_subject "
         + "(process_id, tenant_id, subject_digest, subject, state, last_outside_generation, band) "

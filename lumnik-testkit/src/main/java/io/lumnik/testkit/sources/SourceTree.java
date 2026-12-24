@@ -90,6 +90,17 @@ public final class SourceTree {
         throw new IllegalStateException("cannot locate the reactor root from " + Path.of("").toAbsolutePath());
     }
 
+    /**
+     * Each {@code lumnik-*} module's {@code src/main/java}, sorted, listed rather than named: a module added later is
+     * swept without editing the sweep. For an inventory of every main source of the reactor.
+     */
+    public static List<Path> reactorMainRoots() throws IOException {
+        try (Stream<Path> modules = Files.list(reactorRoot())) {
+            return modules.filter(m -> m.getFileName().toString().startsWith("lumnik-"))
+                .map(m -> m.resolve("src/main/java")).filter(Files::isDirectory).sorted().toList();
+        }
+    }
+
     /** Every {@code .java} file under this tree. */
     public List<Path> javaFiles() throws IOException {
         return javaFiles(".java");

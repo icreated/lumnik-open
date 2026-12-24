@@ -3,10 +3,11 @@ package io.lumnik.hub.connector.api.types;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import java.time.Instant;
 
 public final class Cursors {
-  private static final ObjectMapper M = new ObjectMapper().findAndRegisterModules();
+  private static final ObjectMapper M = Mappers.reading().findAndAddModules().build();
 
   private static final String LAST_KEY = "lastKey";
   private static final String PAGE_SIZE = "pageSize";

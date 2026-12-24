@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.List;
@@ -43,8 +44,8 @@ public class EnumRegistry {
                         manifest.id(), enumId, path);
                     continue;
                 }
-                try {
-                    EnumDefinition def = yaml.readValue(url, EnumDefinition.class);
+                try (InputStream in = url.openStream()) { // Jackson 3 reads no URL (#2614)
+                    EnumDefinition def = yaml.readValue(in, EnumDefinition.class);
                     loaded.put(manifest.id() + "/" + enumId, def);
                     LOG.debugf("Loaded enum: %s/%s (%d values)", manifest.id(), enumId,
                         def.values() != null ? def.values().size() : 0);

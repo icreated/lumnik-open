@@ -128,7 +128,7 @@ public class PlatformIndexer {
     void onStop() {
         for (ExtractionSink sink : sinks) {
             if (initializedSinks.contains(sink.name())) {
-                try { sink.close(); } catch (Exception ignored) {}
+                try { sink.close(); } catch (Exception _) {}
             }
         }
     }

@@ -119,7 +119,8 @@ Found the cause? In `:sources`, `e` fixes the connector and `R` runs it again. T
 walk: [Diagnosing a failed run](../recipes/diagnose-a-run.md).
 
 `:dlq` lists the rows a run set aside, with their endpoint, reason and row. `^R` marks one replayed
-(naming the run that carried it again), `^D` discards it.
+(naming the run that carried it again), `^D` discards it. Its detail says how, when and by whom
+a row was closed, as `lm dlq get` does.
 
 A broken mapping sets aside every row of a run. Open its dead letters with `D` from `:runs`,
 `:sources` or `:endpoints`, then:

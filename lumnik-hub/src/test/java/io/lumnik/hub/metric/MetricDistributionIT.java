@@ -10,6 +10,7 @@ import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
@@ -294,7 +295,8 @@ class MetricDistributionIT {
         fivePartitions();
         String without = metric("dist2191_wh", "warehouse, article", "warehouse")
             .replace("    quarter:   { quantile: value, bounds: [50], labels: [TOP, LOW] }\n", "");
-        ClientProxy.unwrap(reader).beforeLock = c -> CompletableFuture.runAsync(() -> applied(without)).join();
+        ClientProxy.unwrap(reader).beforeLock = c -> CompletableFuture.runAsync(() -> applied(without),
+            TestThreads.OWN).join();
 
         user().get("/api/metrics/dist2191_wh").then().statusCode(409).body("error", containsString("changed"));
     }

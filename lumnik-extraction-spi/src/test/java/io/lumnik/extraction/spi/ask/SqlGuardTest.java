@@ -370,7 +370,7 @@ class SqlGuardTest {
     void aDegenerateBoundNeverEscapesAsAnUncheckedCrash(String rule, String sql) {
         try {
             guard.check(sql);
-        } catch (SqlGuard.SqlRejectedException expected) {
+        } catch (SqlGuard.SqlRejectedException _) {
             // the honest exit: the caller turns this into an explained refusal
         } catch (RuntimeException wrong) {
             fail("%s — escaped as %s, so the user sees a 500 instead of a refusal"

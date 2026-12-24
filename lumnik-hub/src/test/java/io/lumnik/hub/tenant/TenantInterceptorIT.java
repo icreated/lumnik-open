@@ -1,13 +1,14 @@
 package io.lumnik.hub.tenant;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.TenantContext;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,36 +26,27 @@ class TenantInterceptorIT {
     @Inject EntityManager em;
     @Inject UserTransaction ut;
 
-    @AfterEach
-    void clearContext() {
-        TenantContextFilter.CURRENT_TENANT.remove();
-        CurrentTenantHolder.clear();
-    }
-
     @Test
     void setLocal_isIssuedOnConnectionAcquire() throws Exception {
         // Set context BEFORE starting the transaction so onConnectionAcquire reads it.
-        TenantContextFilter.CURRENT_TENANT.set(42L);
-        CurrentTenantHolder.set(42L);
-
-        ut.begin();
-        try {
-            Object current = em.createNativeQuery(
-                "SELECT current_setting('app.current_tenant', true)").getSingleResult();
-            assertEquals("42", current);
-        } finally {
-            ut.rollback();
-        }
+        new Caller(42L, null, Set.of()).call(() -> {
+            ut.begin();
+            try {
+                Object current = em.createNativeQuery(
+                    "SELECT current_setting('app.current_tenant', true)").getSingleResult();
+                assertEquals("42", current);
+            } finally {
+                ut.rollback();
+            }
+            return null;
+        });
     }
 
     @Test
     void setLocal_setsSystemSentinelInSystemMode() throws Exception {
         // System mode is active before tx opens — interceptor must see isSystemMode()=true.
-        TenantContextFilter.CURRENT_TENANT.set(42L);
-        CurrentTenantHolder.set(42L);
-
         String[] holder = new String[1];
-        TenantContext.runAsSystem(() -> {
+        new Caller(42L, null, Set.of()).run(() -> TenantContext.runAsSystem(() -> {
             try {
                 ut.begin();
                 holder[0] = (String) em.createNativeQuery(
@@ -63,7 +55,7 @@ class TenantInterceptorIT {
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
-        });
+        }));
 
         // System mode is REAL since C1-RLS: the interceptor sets the cross-tenant sentinel '0'
         // (V22 policies accept it). It used to SKIP the GUC, which made every system read return
@@ -76,17 +68,17 @@ class TenantInterceptorIT {
     void setLocal_isSkippedForNonPositiveTenant() throws Exception {
         // Sentinel spoofing guard: a request CLAIMING tenant 0 must NOT have the GUC set —
         // fail closed (empty GUC → NULLIF → zero rows), never elevate to the system sentinel.
-        TenantContextFilter.CURRENT_TENANT.set(0L);
-        CurrentTenantHolder.set(0L);
-
-        ut.begin();
-        try {
-            Object current = em.createNativeQuery(
-                "SELECT current_setting('app.current_tenant', true)").getSingleResult();
-            assertTrue(current == null || current.toString().isEmpty(),
-                "Expected empty GUC for claimed tenant 0 but got: " + current);
-        } finally {
-            ut.rollback();
-        }
+        new Caller(0L, null, Set.of()).call(() -> {
+            ut.begin();
+            try {
+                Object current = em.createNativeQuery(
+                    "SELECT current_setting('app.current_tenant', true)").getSingleResult();
+                assertTrue(current == null || current.toString().isEmpty(),
+                    "Expected empty GUC for claimed tenant 0 but got: " + current);
+            } finally {
+                ut.rollback();
+            }
+            return null;
+        });
     }
 }

@@ -1,10 +1,12 @@
 package io.lumnik.hub.source.csv;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.tx.SuspendedTransaction;
+import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.api.sources.CsvIngestForm;
 import io.lumnik.hub.api.sources.CsvIngestResult;
 import io.lumnik.hub.api.sources.CsvIngestResult.PromoteColumn;
@@ -20,6 +22,7 @@ import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import io.lumnik.hub.ask.DiscoveryService;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.MultiTargetWriter;
+import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.api.connector.ConnectorScope;
@@ -47,10 +50,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
-import jakarta.transaction.Status;
-import jakarta.transaction.Synchronization;
 import jakarta.transaction.TransactionManager;
-import jakarta.transaction.TransactionSynchronizationRegistry;
 import jakarta.ws.rs.WebApplicationException;
 import org.jboss.logging.Logger;
 
@@ -66,9 +66,11 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -125,21 +127,12 @@ public class CsvIngestService {
     private record PriorOneShot(UUID connectorId, UUID endpointId, List<String> oldTags,
                                 String uniqueKey, List<PromotedColumn> storedPromote) {}
 
-    /** One post-commit move: index under {@code tags}, rediscover {@code tags ∪ oldTags}. */
-    private record AskableMove(UUID connectorId, String tableName, List<String> tags,
-                               List<String> oldTags, List<PromotedColumn> promoted, int rows) {
-        List<String> rediscoverTags() {
-            List<String> all = new ArrayList<>(tags);
-            for (String t : oldTags) if (!all.contains(t)) all.add(t);
-            return all;
-        }
-    }
-
     private static final int DEFAULT_SAMPLE_ROWS = 100;
     private static final int BATCH_SIZE = 500;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     @Inject EntityManager em;
+    @Inject AuditRecorder audit;
     @Inject ConnectorRepository connectors;
     @Inject ConnectorEndpointRepository endpoints;
     @Inject DiscoveryService discovery;
@@ -147,7 +140,6 @@ public class CsvIngestService {
     @Inject @Analytic Instance<ChatPort> analyticChat;
     @Inject DynamicTableRegistry dynamicTables;
     @Inject WorkflowIngestionCheck workflowCheck;
-    @Inject TransactionSynchronizationRegistry txSync;
     @Inject TransactionManager transactionManager;
     @Inject MultiTargetWriter writer;
     @Inject FileSourceRegistry fileSourceRegistry;
@@ -155,21 +147,17 @@ public class CsvIngestService {
     @Inject FileSourceMetrics metrics;
 
     /**
-     * The ingest is transactional, but the boundary is opened <i>inside</i> — not by an
-     * {@code @Transactional} interceptor on this method. The remote path must archive
-     * ({@code after_process}: a real MOVE/DELETE on the source) only once the writes have
-     * <b>committed</b>, which is impossible while the caller's frame still holds the transaction.
-     * See {@link #executeViaFileSource}.
-     *
-     * <p>The local paths keep the old {@code REQUIRED} semantics via {@code joiningExisting()}
-     * ({@code JOIN_EXISTING}: joins an active transaction, and <b>starts one</b> when none is —
-     * it is {@code disallowingExisting()} that refuses to run without one): they drive no
-     * {@code FileSource} at all, so nothing forces them out of a caller's transaction.
+     * The ingest opens its transactions inside, per file — never an {@code @Transactional} interceptor on this method:
+     * a file's owner commits before its first batch, and each batch holds that owner while it is written (#2635), see
+     * {@link #executeLocalFile}. The remote path archives ({@code after_process}: a real MOVE/DELETE on the source) only
+     * once every file's rows have committed, see {@link #executeViaFileSource}.
      */
     public CsvIngestResult execute(CsvIngestForm form, long tenantId) {
         // Ensure the JDBC interceptor sees the correct tenant for native queries.
-        CurrentTenantHolder.set(tenantId);
+        return TenantContext.callAs(tenantId, () -> ingest(form, tenantId));
+    }
 
+    private CsvIngestResult ingest(CsvIngestForm form, long tenantId) {
         // A blank name is an absent name — normalized once here rather than re-checked downstream.
         // Four sites disagreed on blank-vs-null; the sharpest passed the blank through buildSubForm
         // until executeLocalFile fell back to the name of the ephemeral TEMP DOWNLOAD, landing rows
@@ -191,7 +179,7 @@ public class CsvIngestService {
             }
             File file = form.resolveFile();
             if (file == null) throw new IllegalArgumentException("local transport requires a file upload");
-            return QuarkusTransaction.joiningExisting().call(() -> executeLocalFile(form, tenantId, file));
+            return executeLocalFile(form, tenantId, file);
         }
 
         // Remote path (SFTP, S3): iterate files via FileSource, buffer each to a temp file, reuse local pipeline.
@@ -211,7 +199,71 @@ public class CsvIngestService {
             Text.present(form.name) ? form.name : stripExt(callerFile)
         );
         String tableName = "ext." + name;
+        Path path = file.toPath();
+        // Honour caller's format hints, auto-detect the rest, then sample to infer the schema. The whole file is read: a
+        // malformed row refuses the ingest before anything is written, its owner neither.
+        Config cfg = buildConfig(path, form);
+        int sampleLimit = (form.sampleRows != null && form.sampleRows > 0) ? form.sampleRows : DEFAULT_SAMPLE_ROWS;
+        List<Map<String, Object>> sample = new ArrayList<>(sampleLimit);
+        readWithLimit(path, cfg, sampleLimit, sample);
+        List<PromotedColumn> inferred = inferSchema(sample);
 
+        // #2635: the owner first, then the rows. The batches are written on the admin datasource, outside any
+        // transaction: the dormant connector and its endpoint commit before the first one, which the writer records its
+        // table under before any row, so every row written has a living owner that a delete finds. A load that stops
+        // halfway leaves its rows to a resend, which refreshes that connector, or to its delete.
+        Owner owner = QuarkusTransaction.requiringNew()
+            .call(() -> own(form, tenantId, name, tableName, callerFile, inferred));
+        var target = new MappingTarget(null, null, null,
+            new HybridJsonb(tableName, owner.uniqueKey(), owner.promoted(), owner.endpointId()));
+        int rowsRead = readAndWrite(path, cfg, target, owner.promoted(), form, tenantId, name, owner.connectorId());
+        int rowsWritten = rowsRead;  // all rows read are written (no skip logic in v1)
+
+        // The rows are committed: the descriptor follows (#2638 review), under the scopes the connector has now — another
+        // ingest of the name may have retagged it. It is published with no transaction open (the RAG sink writes in one
+        // of its own and refuses a JTA connection) and no lock held across the model's embedding, owned by the connector:
+        // its delete takes it, and for a connector deleted meanwhile none is written — so none of a table that is gone,
+        // nor over the descriptor of the one created again under its name. A connector gone by then is told (409).
+        List<String> tags = QuarkusTransaction.requiringNew().call(() ->
+            Optional.ofNullable(connectors.findByIdForTenant(owner.connectorId(), tenantId))
+                .map(c -> List.copyOf(c.getTags())).orElse(null));
+        if (tags == null) throw deletedDuring(name);
+        SuspendedTransaction.run(transactionManager,
+            () -> publishDescriptor(tenantId, tableName, owner.connectorId(), tags, owner.promoted(), rowsWritten));
+        if (QuarkusTransaction.requiringNew().call(() -> Optional.ofNullable(connectors.findByIdForTenant(owner.connectorId(),
+            tenantId)).filter(c -> !c.isDeleted()).isEmpty())) {
+            throw deletedDuring(name);
+        }
+        // Then the cards and the workflows, which read committed state, with no transaction open: a caller's, around the
+        // ingest, is not theirs, and the credential resolver cannot join one (#938). A failure never fails an ingest
+        // whose rows are durable.
+        Set<String> scopes = new LinkedHashSet<>(tags);
+        scopes.addAll(owner.tags());
+        scopes.addAll(owner.oldTags());
+        SuspendedTransaction.run(transactionManager, () -> refreshAfterImport(tenantId, tableName, scopes));
+
+        List<PromoteColumn> resultCols = owner.promoted().stream()
+            .map(pc -> new PromoteColumn(pc.name(), pc.type().name().toLowerCase(Locale.ROOT), sampleLimit))
+            .toList();
+        return new CsvIngestResult(
+            owner.connectorId(), owner.endpointId(), tableName,
+            rowsRead, rowsWritten, 0,
+            resultCols, List.of(),
+            tags, chatAvailable(), owner.breath(), List.of()
+        );
+    }
+
+    /** The one-shot's owner, committed before its first batch (#2635): its connector, endpoint, tags and columns. */
+    private record Owner(UUID connectorId, UUID endpointId, boolean breath, List<String> tags, List<String> oldTags,
+                         List<PromotedColumn> promoted, String uniqueKey) {}
+
+    /**
+     * Upserts the dormant connector and its endpoint, the file's {@code inferred} columns merged with a prior's, and
+     * audits that connector write when it commits (#1193): before the first batch, so a load that fails after it leaves
+     * no unaudited connector (#2635).
+     */
+    private Owner own(CsvIngestForm form, long tenantId, String name, String tableName, String callerFile,
+                      List<PromotedColumn> inferred) {
         // A taken name forks three ways at the threshold (never as the unique constraint's
         // anonymous 500): free → first breath; a dormant one-shot twin → ONE MORE BREATH
         // (reuse the connector, dedup by key, refresh card and descriptor); a configured
@@ -220,12 +272,6 @@ public class CsvIngestService {
         PriorOneShot prior = findPrior(tenantId, name);
         boolean breath = prior != null;
 
-        // Honour caller's format hints, auto-detect the rest, then sample to infer the schema.
-        Config cfg = buildConfig(file.toPath(), form);
-        int sampleLimit = (form.sampleRows != null && form.sampleRows > 0) ? form.sampleRows : DEFAULT_SAMPLE_ROWS;
-        List<Map<String, Object>> sample = new ArrayList<>(sampleLimit);
-        readWithLimit(file.toPath(), cfg, sampleLimit, sample);
-        List<PromotedColumn> inferred = inferSchema(sample);
         // Stored columns keep their names, order and TYPES (the table's are fixed);
         // genuinely new columns append — the writer's schema evolution adds them.
         List<PromotedColumn> promoted = breath ? mergePromote(prior.storedPromote(), inferred) : inferred;
@@ -251,36 +297,34 @@ public class CsvIngestService {
         String uniqueKey = breath ? prior.uniqueKey()
             : (promoted.isEmpty() ? "$.id" : JsonPaths.member(promoted.get(0).name()));
         upsertDormantEndpoint(endpointId, connectorId, tenantId, name, callerFile, tableName, uniqueKey, promoted);
+        audit.recordAfterCommit("Connector", connectorId.toString(), "APPLY", Map.of(
+            "via", "csv-ingest", "table", tableName, "tags", connectorTags, "refreshed", breath));
+        return new Owner(connectorId, endpointId, breath, connectorTags, breath ? prior.oldTags() : List.of(), promoted,
+            uniqueKey);
+    }
 
-        var target = new MappingTarget(null, null, null,
-            new HybridJsonb(tableName, uniqueKey, promoted, endpointId));
-        int rowsRead = readAndWrite(file.toPath(), cfg, target, promoted, form, tenantId, name, connectorId);
-        int rowsWritten = rowsRead;  // all rows read are written (no skip logic in v1)
+    /**
+     * Holds the one-shot's connector until the caller's transaction ends, its row {@code FOR SHARE} (#2635): a door that
+     * locks it for writing (a delete, a retag) waits for the batch being written, while the registry's foreign key does
+     * not. Before each batch it is read again: gone, or no longer the dormant one-shot, the rest is not written; and the
+     * caller must still hold the scopes it lives in, which a retag since may have moved (#1212).
+     */
+    private void hold(UUID connectorId, long tenantId, String name) {
+        Connector c = connectors.findByIdForTenantForShare(connectorId, tenantId);
+        if (c == null || c.isDeleted()) throw deletedDuring(name);
+        if (!dormantOneShot(c)) throw new DuplicateIngestName(name);
+        ConnectorScope.refuseUnlessHolds(c.getTags());
+    }
 
-        List<PromoteColumn> resultCols = promoted.stream()
-            .map(pc -> new PromoteColumn(pc.name(), pc.type().name().toLowerCase(Locale.ROOT), sampleLimit))
-            .toList();
+    /** A one-shot deleted while its file was written: the delete took what was written, the rest is not. */
+    private static WebApplicationException deletedDuring(String name) {
+        return new WebApplicationException(ApiErrors.conflict("the one-shot '" + name + "' was deleted during this "
+            + "ingest, with all it had written"));
+    }
 
-        // The askable moves ride AFTER the commit (the registry-retry posture): the card
-        // builder and the sink read committed state, and a failure of either must never
-        // fail an ingest whose rows are already durable.
-        AskableMove move = new AskableMove(connectorId, tableName, connectorTags,
-            breath ? prior.oldTags() : List.of(), promoted, rowsWritten);
-        if (txSync.getTransactionKey() != null) {
-            txSync.registerInterposedSynchronization(new Synchronization() {
-                @Override public void beforeCompletion() { /* nothing to flush */ }
-                @Override public void afterCompletion(int status) {
-                    if (status == Status.STATUS_COMMITTED) makeAskableAfterCommit(tenantId, move);
-                }
-            });
-        }
-
-        return new CsvIngestResult(
-            connectorId, endpointId, tableName,
-            rowsRead, rowsWritten, 0,
-            resultCols, List.of(),
-            connectorTags, chatAvailable(), breath, List.of()
-        );
+    /** A one-shot's connector: a {@code csv-file} one that never runs, its config saying so. */
+    private static boolean dormantOneShot(Connector c) {
+        return "csv-file".equals(c.getTypeId()) && !c.isEnabled() && Boolean.TRUE.equals(c.getConfig().get("dormant"));
     }
 
     /**
@@ -290,10 +334,11 @@ public class CsvIngestService {
      * Map, and the target block goes through THE parser, transform preserved).
      */
     private PriorOneShot findPrior(long tenantId, String name) {
-        // Locked until this ingest commits: the scope decision below is taken on this row, and the
-        // ingest that follows is long. Unlocked, a retag committed in between was judged on its old
-        // tags, then overwritten, while the rows landed in the table of the connector's new scope
-        // (#1216 review). The apply door holds the same row the same way (byAddressForUpdate).
+        // Locked until the owner commits: the scope decision below is taken on this row. Unlocked, a
+        // retag committed in between was judged on its old tags, then overwritten, while the rows landed
+        // in the table of the connector's new scope (#1216 review). Each batch is then written under a
+        // hold that takes that decision again (#2635). The apply door holds the same row the same way
+        // (byAddressForUpdate).
         Connector c = connectors.byAddressForUpdate(tenantId, name)
             .filter(found -> !found.isDeleted())
             .orElse(null);
@@ -302,9 +347,7 @@ public class CsvIngestService {
         // caller must hold the scopes it lives in, or they take over another scope's (#1212).
         // Before the 409 below, so a name of another scope answers with the uniform refusal.
         ConnectorScope.refuseUnlessHolds(c.getTags());
-        boolean dormantOneShot = "csv-file".equals(c.getTypeId()) && !c.isEnabled()
-            && Boolean.TRUE.equals(c.getConfig().get("dormant"));
-        if (!dormantOneShot) throw new DuplicateIngestName(name);
+        if (!dormantOneShot(c)) throw new DuplicateIngestName(name);
         var endpoint = endpoints.findByName(c.getId(), name).orElseThrow(() ->
             new IllegalStateException("dormant one-shot '" + name + "' has no endpoint row"));
         @SuppressWarnings("unchecked")
@@ -335,33 +378,14 @@ public class CsvIngestService {
     }
 
     /**
-     * One command, an askable table (spec 2026-09-02): after the ingest commits, register
-     * the descriptor chunk (one per table — per-row indexing stays the configured
-     * connector's territory) and rediscover each tag so the schema card exists. Both
-     * fail soft with the SchemaCardRefresher contract: the rows are durable, and
-     * {@code lm source rediscover} remains the manual recovery. Then the workflows that check
-     * after each import check this table (#2164), failing soft the same way.
+     * One command, an askable table (spec 2026-09-02): the descriptor chunk, one per table under its connector's
+     * tags (which its text names) — per-row indexing stays the configured connector's territory. Owned by that connector
+     * (#2638 review): it goes with it, carries its tags as they are when written, and none is written for a connector that
+     * is gone. Fails soft with the SchemaCardRefresher contract: the rows are durable, and {@code lm source rediscover} remains the
+     * manual recovery.
      */
-    private void makeAskableAfterCommit(long tenantId, AskableMove move) {
-        UUID connectorId = move.connectorId();
-        String tableName = move.tableName();
-        List<String> tags = move.tags();
-        List<PromotedColumn> promoted = move.promoted();
-        int rows = move.rows();
-        // Ensure the registry row exists before rediscovering — the writer schedules its own
-        // after-commit retry, but interposed-synchronization ORDER is not ours to rely on.
-        // register() is an upsert, so meeting the retry is harmless either way. Business
-        // columns only: the registerIfNeeded contract (what the card may advertise).
-        try {
-            String[] parts = tableName.split("\\.", 2);
-            Map<String, String> cols = new LinkedHashMap<>();
-            cols.put("external_id", "TEXT");
-            for (PromotedColumn pc : promoted) cols.put(pc.name(), pc.type().ddl);
-            cols.put("data", "JSONB");
-            dynamicTables.register(tenantId, "hybrid:" + tableName, parts[0], parts[1], cols, connectorId);
-        } catch (RuntimeException e) {
-            LOG.warnf("one-shot registry upsert failed for %s: %s", tableName, e.getMessage());
-        }
+    private void publishDescriptor(long tenantId, String tableName, UUID connectorId, List<String> tags,
+                                   List<PromotedColumn> promoted, int rows) {
         try {
             StringBuilder text = new StringBuilder("Table ").append(tableName)
                 .append(" (one-shot CSV ingest, ").append(rows).append(" rows). Columns: external_id");
@@ -372,31 +396,31 @@ public class CsvIngestService {
             ExtractedChunk chunk = new ExtractedChunk("table", "csv-oneshot", tableName,
                 text.toString(), Map.of("rows", String.valueOf(rows)));
             for (ExtractionSink sink : sinks) {
-                sink.index(tenantId, "oneshot:" + tableName, tags, List.of(chunk));
+                sink.indexOwned(tenantId, "oneshot:" + tableName, connectorId, List.of(chunk));
             }
         } catch (RuntimeException e) {
             LOG.warnf("one-shot descriptor indexing failed for %s (rows are durable): %s",
                 tableName, e.getMessage());
         }
-        for (String tag : move.rediscoverTags()) {
+    }
+
+    /**
+     * Rediscovers each of {@code scopes} so the schema card holds the table, or lets go of it; then the workflows that
+     * check after each import check this table (#2164). Each fails soft, as {@link #publishDescriptor} does.
+     */
+    private void refreshAfterImport(long tenantId, String tableName, Set<String> scopes) {
+        for (String tag : scopes) {
             try {
-                // Runs from afterCompletion: the thread's transaction has committed but is still
-                // associated with it, and the credential resolver cannot join that. Suspend it, so
-                // the resolver opens its own and the reads of the source's AD run with nothing open (#938).
-                TenantContext.callAsSystem(() ->
-                    SuspendedTransaction.call(transactionManager, () -> discovery.rediscover(tenantId, tag)));
+                TenantContext.callAsSystem(() -> discovery.rediscover(tenantId, tag));
             } catch (Exception e) {
                 LOG.warnf("one-shot rediscover failed for scope '%s' — manual `lm source rediscover` remains available: %s",
                     tag, e.getMessage());
             }
         }
-        // An import as much as a run (#2164): the workflows that check after each import check this table. Its own
-        // transactions, with the import's suspended as for rediscover; it swallows its own failure, and so does this.
+        // An import as much as a run (#2164): the workflows that check after each import check this table, in their own
+        // transactions; it swallows its own failure, and so does this.
         try {
-            TenantContext.callAsSystem(() -> SuspendedTransaction.call(transactionManager, () -> {
-                workflowCheck.checkAfterImport(tenantId, tableName);
-                return null;
-            }));
+            TenantContext.runAsSystem(() -> workflowCheck.checkAfterImport(tenantId, tableName));
         } catch (Exception e) {
             LOG.warnf("one-shot workflow check failed for %s (rows are durable): %s", tableName, e.getMessage());
         }
@@ -471,11 +495,17 @@ public class CsvIngestService {
                 batch.add(coerce(row, promoted));
                 counter[0]++;
                 if (batch.size() >= BATCH_SIZE) {
-                    flushBatch(target, batch, tenantId, name, connectorId, scope);
+                    try {
+                        flushBatch(target, batch, tenantId, name, connectorId, scope);
+                    } catch (RuntimeException failure) {
+                        throw new WriteFailed(failure);
+                    }
                 }
             }, CsvIngestService::refuse);
         } catch (MalformedRow e) {
             throw e;
+        } catch (WriteFailed e) {
+            throw e.failure;
         } catch (Exception e) {
             throw new ConnectorException("Failed to read CSV file: " + file, e);
         }
@@ -485,12 +515,32 @@ public class CsvIngestService {
         return counter[0];
     }
 
-    /** Write the buffered batch to the target and clear it. */
+    /**
+     * A batch's write failure on its way through the reader's catch, which wraps the read's own (#2627): written from
+     * inside the reader, a batch failed as itself, not as a "Failed to read CSV file".
+     */
+    private static final class WriteFailed extends RuntimeException {
+        final RuntimeException failure;
+
+        WriteFailed(RuntimeException failure) {
+            super(failure);
+            this.failure = failure;
+        }
+    }
+
+    /**
+     * Write the buffered batch to the target and clear it, in a transaction that holds the one-shot's connector while the
+     * batch is written (#2635): a delete waits for it, then takes it, and the next batch finds the connector gone. The
+     * hold is taken before the writer's own locks, on the admin datasource, so no wait goes round.
+     */
     private void flushBatch(MappingTarget target, List<Map<String, Object>> batch, long tenantId,
                             String name, UUID connectorId, List<String> scope) {
-        // No run: a one-shot ingest is none, and its rows say so (#2164) — never a made-up run id.
-        writer.write(target, new ArrayList<>(batch), tenantId, null,
-            "csv:" + name, 1, "csv-ingest", connectorId, scope);
+        QuarkusTransaction.requiringNew().run(() -> {
+            hold(connectorId, tenantId, name);
+            // No run: a one-shot ingest is none, and its rows say so (#2164) — never a made-up run id.
+            writer.write(target, new ArrayList<>(batch), tenantId, null,
+                "csv:" + name, 1, "csv-ingest", connectorId, scope);
+        });
         batch.clear();
     }
 
@@ -515,15 +565,14 @@ public class CsvIngestService {
     private record Ingested(FileDescriptor descriptor, CsvIngestResult result) {}
 
     /**
-     * Lists the source, writes every file in ONE transaction, and only once that transaction has
-     * committed applies {@code after_process} + {@code post_process} to each ingested file.
+     * Lists the source, writes every file, each its owner and its batches committing as the local path does (#2635), and
+     * only once all of them have committed applies {@code after_process} + {@code post_process} to each ingested file.
      *
      * <p><b>The commit is the proof (A8's twin, tribunal 2026-07-26).</b> {@code markProcessed} is a
-     * real MOVE/DELETE on the source. Running it inside the transaction — as this loop used to —
-     * meant a failure on file <i>k</i> rolled back every row while files 1..<i>k</i>-1 were already
-     * gone: unreplayable loss, and the promise that "nothing is half-written" held for the database
-     * while the source was half-destroyed. Deferring past the commit makes a crash at worst
-     * re-ingestible: the rows are absent and every file is still there.
+     * real MOVE/DELETE on the source. Running it as the files are written — as this loop used to —
+     * meant a failure on file <i>k</i> left files 1..<i>k</i>-1 already gone. Deferring it past the
+     * last file makes a failure at worst re-ingestible: every file is still there. The batches already
+     * written stay, each file's with its dormant connector, and an ingest sent again keeps them once (#2627).
      */
     private CsvIngestResult executeViaFileSource(CsvIngestForm form, long tenantId,
                                                   Map<String, Object> transportCfg) {
@@ -546,11 +595,9 @@ public class CsvIngestService {
             refuseNamedBatch(form, files);
 
             // Reads and writes only — the source is READ here (each file is downloaded), but never
-            // MUTATED: no markProcessed inside the transaction. requiringNew, not joiningExisting:
-            // this path OWNS its commit, because archiving may only follow it.
+            // MUTATED: no markProcessed until every file is written.
             List<Ingested> ingested = new ArrayList<>();
-            CsvIngestResult result = QuarkusTransaction.requiringNew()
-                .call(() -> ingestAll(files, source, form, tenantId, plan, ingested));
+            CsvIngestResult result = ingestAll(files, source, form, tenantId, plan, ingested);
 
             // ── committed: the rows are durable, the source may now be archived ──
             applyAfterProcess(source, ingested, transportCfg, plan);
@@ -658,8 +705,8 @@ public class CsvIngestService {
 
     /**
      * Buffer one remote file to a temp path and run it through the local pipeline. Deliberately does
-     * NOT mark the file processed: this runs inside the write transaction, and archiving before the
-     * commit is exactly the loss A8's twin closed — see {@link #applyAfterProcess}.
+     * NOT mark the file processed: the files after it may still fail, and archiving before they are
+     * written is exactly the loss A8's twin closed — see {@link #applyAfterProcess}.
      */
     @SuppressWarnings("java:S5443") // temp file in system dir is safe: short-lived, immediately processed, backend-only
     private CsvIngestResult ingestRemoteFile(FileDescriptor descriptor, FileSource source, CsvIngestForm form,
@@ -677,16 +724,18 @@ public class CsvIngestService {
 
             CsvIngestForm sub = buildSubForm(form, descriptor, temp);
             return executeLocalFile(sub, tenantId, temp.toFile());
-        } catch (HookScriptRefusedException | WebApplicationException | MalformedRow e) {
-            // A refused pre_process script_ref, a re-ingest of another scope's one-shot (#1212), or a
-            // malformed row (#1248) — preserve as-is so it keeps mapping to a clean 4xx at the HTTP
-            // boundary, instead of being wrapped into an unmapped 500 below.
+        } catch (HookScriptRefusedException | WebApplicationException | DuplicateIngestName | MalformedRow
+                 | RowEventGate.SubscriptionsUnread e) {
+            // A refused pre_process script_ref, a re-ingest of another scope's one-shot (#1212), a one-shot
+            // deleted or taken by a configured connector while written (#2635), a malformed row (#1248), or
+            // subscriptions that could not be read (#2627) — preserve as-is so
+            // it keeps mapping to its own answer at the HTTP boundary, instead of an unmapped 500 below.
             throw e;
         } catch (RuntimeException e) {
             throw new RuntimeException(
                 "CSV ingest failed for " + descriptor.path() + ": " + e.getMessage(), e);
         } finally {
-            try { Files.deleteIfExists(temp); } catch (IOException ignored) { /* best-effort temp cleanup */ }
+            try { Files.deleteIfExists(temp); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
     }
 
@@ -905,7 +954,7 @@ public class CsvIngestService {
                     default          -> raw;  // TEXT, DATE, TIMESTAMPTZ, JSONB stay as string
                 };
                 out.put(col.name(), coerced);
-            } catch (Exception ignored) {
+            } catch (Exception _) {
                 // If coercion fails, leave as string — writer will handle gracefully.
             }
         }

@@ -2,6 +2,7 @@ package io.lumnik.hub.view;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -49,7 +50,7 @@ public final class ViewCursor {
     private static final int TAG_BITS = 128;
     /** What {@link #open} accepts. {@link #seal} refuses to emit more: an issued cursor is always reusable. */
     static final int MAX_TOKEN_CHARS = 4096;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private ViewCursor() {}

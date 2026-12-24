@@ -8,6 +8,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.InjectMock;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.transaction.Status;
 import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,7 @@ class WebhookRetryNoTxIT {
     @Test
     void deliverRunsWithNoTransactionHeld() {
         when(deliveryService.deliver(any(), any(), any(), any())).thenAnswer(inv -> {
-            txActiveAtDelivery.add(QuarkusTransaction.isActive());
+            txActiveAtDelivery.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
             return WebhookDeliveryService.DeliveryResult.failure("stubbed", 0, 1);
         });
         seedEndpointAndRetryableDelivery();

@@ -131,7 +131,7 @@ class UnitCatalogueTest {
     @CsvSource(delimiter = '|', textBlock = """
         kg  | L    | kg is a mass and L a volume: one cannot become the other
         ppm | mg/L | ppm is a ratio and mg/L a concentration: one cannot become the other
-        EUR | USD  | EUR and USD are two currencies: converting needs a dated rate, which the hub does not hold
+        EUR | USD  | EUR and USD are two currencies, and the hub never converts one: read the amount your source already converted, or keep each currency apart
         """)
     void anotherDimensionIsRefusedInWords(String from, String to, String message) {
         assertThatThrownBy(() -> UnitCatalogue.conversion(unit(from), unit(to)))

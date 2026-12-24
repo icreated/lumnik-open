@@ -13,6 +13,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
@@ -194,10 +195,10 @@ class BuildWatchdogIT {
             Backend backend = backend(other);
             CompletableFuture<Void> statement = CompletableFuture.runAsync(() -> Jdbc.queryOne(other,
                 "BuildWatchdogIT.sleep", "SELECT pg_sleep(30), (SELECT count(*) FROM connector." + TABLE + ")",
-                ps -> {}, rs -> true));
+                ps -> {}, rs -> true), TestThreads.OWN);
             await("the statement sleeps", () -> sleeping("another-user"));
             CompletableFuture<Void> ddl = CompletableFuture.runAsync(() ->
-                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"));
+                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"), TestThreads.OWN);
             await("the DDL waits on it", () -> blocking(backend.pid()));
 
             BuildWatchdog.Watch watch = dog.watch(backend.pid(), backend.start(), token);
@@ -233,10 +234,10 @@ class BuildWatchdogIT {
             Backend backend = backend(other);
             CompletableFuture<Void> statement = CompletableFuture.runAsync(() -> Jdbc.queryOne(other,
                 "BuildWatchdogIT.sleep", "SELECT pg_sleep(30), (SELECT count(*) FROM connector." + TABLE + ")",
-                ps -> {}, rs -> true));
+                ps -> {}, rs -> true), TestThreads.OWN);
             await("the statement sleeps", () -> sleeping(token));
             CompletableFuture<Void> ddl = CompletableFuture.runAsync(() ->
-                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"));
+                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"), TestThreads.OWN);
             await("the DDL waits on it", () -> blocking(backend.pid()));
 
             assertThat(watchdog.cancel(look, backend.pid(), backend.start().minusSeconds(1), token)).isFalse();
@@ -261,7 +262,7 @@ class BuildWatchdogIT {
             Jdbc.queryOne(other, "BuildWatchdogIT.read", "SELECT count(*) FROM connector." + TABLE, ps -> {},
                 rs -> true); // holds ACCESS SHARE, then idles in its transaction
             CompletableFuture<Void> ddl = CompletableFuture.runAsync(() ->
-                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"));
+                sql("ALTER TABLE connector." + TABLE + " ADD COLUMN note2156 text"), TestThreads.OWN);
             await("the DDL waits on it", () -> blocking(backend.pid()));
 
             assertThat(watchdog.cancel(look, backend.pid(), backend.start(), token)).isFalse();
@@ -324,7 +325,7 @@ class BuildWatchdogIT {
         materializer.hookForTest(Stage.BUILD, c -> {
             long pid = Jdbc.queryOne(c, "BuildWatchdogIT.pid", "SELECT pg_backend_pid()", ps -> {},
                 rs -> rs.getLong(1)).orElseThrow();
-            delete.set(CompletableFuture.supplyAsync(() -> compiler.delete(1L, METRIC, null)));
+            delete.set(CompletableFuture.supplyAsync(() -> compiler.delete(1L, METRIC, null), TestThreads.OWN));
             await("the delete waits on the build", () -> blocking(pid));
         });
         MaterializeOutcome build;
@@ -351,7 +352,7 @@ class BuildWatchdogIT {
             ddl.setAutoCommit(false);
             execOn(ddl, "LOCK TABLE " + MetricCompiler.computeViewName(METRIC) + " IN ACCESS EXCLUSIVE MODE");
             long started = System.nanoTime();
-            CompletableFuture<MaterializeOutcome> build = CompletableFuture.supplyAsync(() -> materializer.materialize(due));
+            CompletableFuture<MaterializeOutcome> build = CompletableFuture.supplyAsync(() -> materializer.materialize(due), TestThreads.OWN);
 
             assertThat(build.get(10, TimeUnit.SECONDS)).isEqualTo(DDL_PREEMPTED);
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
@@ -411,7 +412,7 @@ class BuildWatchdogIT {
         materializer.hookForTest(Stage.WATCHED, c -> Jdbc.queryOne(c, "BuildWatchdogIT.slow",
             "SELECT (SELECT count(*) FROM " + MetricCompiler.computeViewName(METRIC) + "), pg_sleep(30)", ps -> {},
             rs -> true));
-        CompletableFuture<MaterializeOutcome> build = CompletableFuture.supplyAsync(() -> materializer.materialize(due));
+        CompletableFuture<MaterializeOutcome> build = CompletableFuture.supplyAsync(() -> materializer.materialize(due), TestThreads.OWN);
         await("the build sleeps holding its locks", () -> sleeping("lumnik-metric-build:%"));
         return build;
     }

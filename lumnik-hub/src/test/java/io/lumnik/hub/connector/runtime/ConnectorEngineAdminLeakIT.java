@@ -35,12 +35,17 @@ import static org.assertj.core.api.Assertions.*;
  * instant of a reading shifts it, so without this the assertion is a race — narrow, but this
  * suite's only automated gate is the nightly {@code mvn verify}, where a flaky IT rots for a
  * day before anyone sees it.
+ *
+ * <p>No run comes before the skipped one: the endpoint is resolved directly. A first run used to materialise it, and
+ * its {@code ConnectorRunCompleted} observers, fired asynchronously, borrowed admin connections one after another
+ * after {@code runSync} returned; one held at the baseline read 2 against 1 (#2561). The skipped run fires nothing.
  */
 @QuarkusTest
 @TestProfile(SchedulerPausedProfile.class)
 class ConnectorEngineAdminLeakIT {
 
     @Inject ConnectorEngine engine;
+    @Inject EndpointResolver endpointResolver;
     @Inject ConnectorRepository connectors;
     @Inject ConnectorRunRepository runs;
     @Inject UserTransaction utx;
@@ -61,16 +66,8 @@ class ConnectorEngineAdminLeakIT {
             return c.getId();
         });
 
-        // First run materializes (and completes on) the connector's synthetic endpoint.
-        RunStatus first = engine.runSync(connectorId, new RunTrigger.Manual(1L));
-        assertThat(first).isInstanceOf(RunStatus.Completed.class);
-
-        UUID endpointId = TenantContext.callAsSystem(() -> {
-            utx.begin();
-            var h = runs.findRecentActiveByConnector(connectorId, 1);
-            utx.commit();
-            return h.get(0).getEndpointId();
-        });
+        // The connector's synthetic endpoint, materialised as a first run would, without the run's aftermath.
+        UUID endpointId = TenantContext.callAsSystem(() -> endpointResolver.resolveEnabled(connectorId).get(0));
         long lockKey = endpointId.getMostSignificantBits() ^ endpointId.getLeastSignificantBits();
 
         // Simulate a concurrent run already holding the endpoint's advisory lock, on a
@@ -85,6 +82,8 @@ class ConnectorEngineAdminLeakIT {
                 }
             }
 
+            // Without pool metrics activeCount() is always 0, and this test passes whatever leaks (#2497).
+            assertThat(adminDs.getConfiguration().metricsEnabled()).as("admin pool metrics").isTrue();
             long baselineActive = adminDs.getMetrics().activeCount();
 
             RunStatus skipped = engine.runSync(connectorId, new RunTrigger.Manual(2L));

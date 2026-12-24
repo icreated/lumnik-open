@@ -1,26 +1,28 @@
 package io.lumnik.hub.api.secret;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.secret.Secret;
 import io.lumnik.hub.secret.SecretEvents;
 import io.lumnik.hub.secret.SecretRepository;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.Query;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -40,21 +42,41 @@ import static org.mockito.Mockito.when;
  */
 class SecretResourceUpdateRaceTest {
 
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
-
     @Test
     void update_does_not_emit_or_audit_when_zero_rows_are_affected() {
-        CurrentTenantHolder.set(1L);
+        // The race: another request deleted the row after findByName ran, so the UPDATE matches nothing.
+        SecretResource resource = resource(0);
 
+        Response response = TenantContext.callAs(1L,
+            () -> resource.update("race-secret", new SecretUpdateRequest("new-value", null)));
+
+        assertEquals(404, response.getStatus(),
+            "zero rows changed means the secret was gone by the time the UPDATE ran — that must "
+            + "surface as a 404, not a silent no-op 204");
+        verifyNoInteractions(resource.events);
+        verifyNoInteractions(resource.audit);
+    }
+
+    /** #2614: an update that changed its row is audited once its transaction has committed (#1193), never before. */
+    @Test
+    void an_update_that_changes_its_row_is_audited_after_its_commit() {
+        SecretResource resource = resource(1);
+
+        Response response = TenantContext.callAs(1L,
+            () -> resource.update("race-secret", new SecretUpdateRequest("new-value", null)));
+
+        assertEquals(204, response.getStatus());
+        verify(resource.audit).recordAfterCommit(eq("Secret"), anyString(), eq("UPDATE"), anyMap());
+        verifyNoMoreInteractions(resource.audit);
+    }
+
+    /** The resource over mocks, its secret found and its native UPDATE answering {@code rowsUpdated}. */
+    private static SecretResource resource(int rowsUpdated) {
         SecretResource resource = new SecretResource();
         resource.repo = mock(SecretRepository.class);
         resource.em = mock(EntityManager.class);
         resource.events = mock(SecretEvents.class);
-        resource.mapper = new ObjectMapper();
-        resource.adminDs = mock(AgroalDataSource.class);
+        resource.audit = mock(AuditRecorder.class);
 
         Secret existing = new Secret();
         existing.setId(UUID.randomUUID());
@@ -62,19 +84,10 @@ class SecretResourceUpdateRaceTest {
         existing.setRotatedAt(Instant.now());
         when(resource.repo.findByName(1L, "race-secret")).thenReturn(Optional.of(existing));
 
-        Query query = mock(Query.class);
-        when(resource.em.createNativeQuery(anyString())).thenReturn(query);
-        when(query.setParameter(anyString(), any())).thenReturn(query);
-        // The race: another request deleted the row after findByName ran above, so the UPDATE
-        // matches nothing.
-        when(query.executeUpdate()).thenReturn(0);
-
-        Response response = resource.update("race-secret", new SecretUpdateRequest("new-value", null));
-
-        assertEquals(404, response.getStatus(),
-            "zero rows changed means the secret was gone by the time the UPDATE ran — that must "
-            + "surface as a 404, not a silent no-op 204");
-        verifyNoInteractions(resource.events);
-        verifyNoInteractions(resource.adminDs);
+        // The query of whatever type createNativeQuery declares (Query; StatementOrTypedQuery on Jakarta Persistence 4,
+        // #2614): setParameter returns it, executeUpdate() answers rowsUpdated.
+        when(resource.em.createNativeQuery(anyString())).thenAnswer(call -> mock(call.getMethod().getReturnType(),
+            (Answer<?>) q -> q.getMethod().getName().equals("executeUpdate") ? rowsUpdated : RETURNS_SELF.answer(q)));
+        return resource;
     }
 }

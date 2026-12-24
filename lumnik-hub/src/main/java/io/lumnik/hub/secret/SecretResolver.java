@@ -5,8 +5,8 @@ import java.util.Optional;
 /**
  * Protocol-agnostic entry point for resolving secrets by name within the current tenant context.
  * <p>
- * Callers must establish a tenant context (via {@code CurrentTenantHolder.set(tenantId)} or
- * {@code TenantContext.callAs(tenantId, ...)}) and a {@link SecretAudience} before invoking
+ * Callers must bind a tenant ({@code TenantContext.callAs(tenantId, ...)}, or the request's caller) and a
+ * {@link SecretAudience} before invoking
  * {@link #resolve(String)}.
  */
 public interface SecretResolver {

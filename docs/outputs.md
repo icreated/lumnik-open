@@ -105,6 +105,14 @@ X-Lumnik-Signature: sha256=<hex HMAC-SHA256 of the raw request body, keyed with 
 - A failed delivery is tried 3 times in all, about 30 seconds apart. Then you replay it.
 - An event can arrive twice (a hub stopped mid-send): deduplicate on `X-Lumnik-Event-Id`. The test
   POST carries no event id.
+- If the hub cannot read the subscriptions as it writes (a full database pool, a refused statement),
+  it writes none of that batch rather than rows without their `data.row.changed`. The run stops there
+  and fails: `the event subscriptions of <table> could not be read`. The rows it wrote before keep their
+  events. Run the connector again: the rest lands with its events. Rows of a table nothing subscribes
+  to are written without events, as always.
+- A one-shot `lm csv ingest` answers `503` the same way. Its earlier batches, of this file or an earlier
+  one, may already be written, with their events. Send it again: it keeps those rows, once, and writes
+  the rest with its events. The rows kept belong to the file's dormant connector, registered before them.
 
 Every attempt lands in the journal:
 

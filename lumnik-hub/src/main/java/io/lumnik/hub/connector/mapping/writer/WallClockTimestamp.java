@@ -15,8 +15,8 @@ import java.time.ZoneOffset;
  * {@code toString()}'s text and bound back as a Timestamp, must not move.
  * {@link DynamicTableWriter#bindable} reads the mark: into a TIMESTAMPTZ column the wall-clock time
  * is stored in the zone the connection declares (#1328), UTC when it declares none, as a parse-date
- * time without a zone is (#1092). The row hash reads it too ({@link RowHasher}), and moves only
- * when that zone is not UTC: see {@link #hashed}.
+ * time without a zone is (#1092). The row hash reads it too: its forms, and when they moved
+ * (#2552, #2553), are {@link RowHasher}'s.
  */
 public final class WallClockTimestamp extends Timestamp {
 
@@ -37,13 +37,8 @@ public final class WallClockTimestamp extends Timestamp {
         return toLocalDateTime().atZone(zone).toInstant().atOffset(ZoneOffset.UTC);
     }
 
-    /**
-     * What the row hash reads, and nothing else: every other writer gets the plain Timestamp. In
-     * UTC, the Timestamp's own value, so a table written without a zone keeps every hash (and,
-     * as before, a hub moved to another JVM zone rewrites it). In another zone, the instant: the
-     * value differs, so a re-read rewrites the row where it stood (#1328).
-     */
-    Object hashed() {
-        return zone.equals(ZoneOffset.UTC) ? getTime() : instant().toString();
+    /** Read in UTC, no zone declared: the row hash then reads the wall-clock time (see {@code RowHasher}'s forms). */
+    boolean inUtc() {
+        return zone.equals(ZoneOffset.UTC);
     }
 }

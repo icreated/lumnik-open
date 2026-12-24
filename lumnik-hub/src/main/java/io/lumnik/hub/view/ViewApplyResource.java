@@ -3,6 +3,7 @@ package io.lumnik.hub.view;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
@@ -11,6 +12,7 @@ import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.LinkTemplate;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.validator.ValidationError;
@@ -37,6 +39,7 @@ import java.util.Set;
  * validation tenant-local). Integrator door; the scope: boundary applies here too.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/views/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -57,7 +60,7 @@ public class ViewApplyResource {
   public Response apply(String body) {
     long tenant = RequireTenant.current();
 
-    JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+    JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
     ViewManifest manifest = ApiErrors.orBadRequest(() -> parser.parse(root));
 
     // C3: a key the parser does not honor used to be accepted and saved, so a misspelled `titel:`

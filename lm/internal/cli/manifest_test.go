@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,111 @@ func TestDecodeManifest(t *testing.T) {
 			body:     "apiVersion: connectors.lumnik.io/v1\nkind: Connector\nmetadata:\n  name: x\nspec:\n  parser:\n    has_header: true\n",
 			wantErr:  true,
 			contains: []string{"manifest", "lm apply -f"},
+		},
+		{
+			// #2594: yaml.v3 reads 05432 as the octal 2842 and would send the hub that; the hub, reading the same
+			// text at its own doors, refuses it. This door refuses it too, by line and key, before anything is sent.
+			name:     "an unquoted 05432 is refused, not sent as 2842",
+			file:     "c.yaml",
+			body:     "name: ad_user\ntypeId: jdbc-generic\nconfig:\n  port: 05432\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "line 4, config.port: this value is not read the same", "quote it"},
+			absent:   []string{"05432"}, // never echoed: an unquoted number may be a secret
+		},
+		{
+			// #2618: refused before the decode, so in our words: yaml.v3's decode would stop on this << in its own.
+			name:     "a merge key is refused in the hub's words, before yaml.v3 merges or fails on it",
+			file:     "c.yaml",
+			body:     "name: ad_user\ntypeId: jdbc-generic\nconfig:\n  <<: 1\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "line 4, config.<<: this merge key is not read the same"},
+			absent:   []string{"map merge"},
+		},
+		{
+			// #2618: yaml.v3 merges an empty mapping into an empty map; the document is not empty, and the hub
+			// refuses its merge key by its line.
+			name:     "a merge of an empty mapping is refused, not told it is empty",
+			file:     "c.yaml",
+			body:     "<<: {}\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "line 1, <<: this merge key is not read the same"},
+			absent:   []string{"it is empty"},
+		},
+		{
+			// #2616: judged on the document, as the map decode judged it: a null document or an empty mapping is
+			// empty, a kind that is not text names no envelope, an apiVersion left null is none.
+			name:     "a null document is empty",
+			file:     "c.yaml",
+			body:     "null\n",
+			wantErr:  true,
+			contains: []string{"it is empty"},
+		},
+		{
+			name:     "an empty mapping is empty",
+			file:     "c.yaml",
+			body:     "{}\n",
+			wantErr:  true,
+			contains: []string{"it is empty"},
+		},
+		{
+			name: "a kind that is not text names no envelope",
+			file: "c.yaml",
+			body: "name: ad_user\ntypeId: jdbc-generic\nkind: 5\n",
+		},
+		{
+			name: "an apiVersion left null is no envelope",
+			file: "c.yaml",
+			body: "name: ad_user\ntypeId: jdbc-generic\napiVersion:\n",
+		},
+		{
+			// #2616: the document is judged, not yaml.v3's Go values: a value that does not fit its tag is refused
+			// by its line, never echoed, and never told the file is no manifest.
+			name:     "a value that does not fit its tag is refused by its line",
+			file:     "c.yaml",
+			body:     "name: ad_user\ntypeId: jdbc-generic\nconfig:\n  port: !!int 54.32\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "line 4: this value does not fit its tag"},
+			absent:   []string{"54.32", "not a connector manifest"},
+		},
+		{
+			name:     "a key written twice is refused by its line",
+			file:     "c.yaml",
+			body:     "name: ad_user\ntypeId: jdbc-generic\nname: other\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "line 3: this key is already written above"},
+			absent:   []string{"not a connector manifest"},
+		},
+		{
+			// #2618: yaml.v3 stops on an alias with no anchor before it, naming the anchor, with no line.
+			name:     "an alias with no anchor before it is refused without the anchor's name",
+			file:     "c.yaml",
+			body:     "name: ad_user\ntypeId: jdbc-generic\nconfig: *private_name\n",
+			wantErr:  true,
+			contains: []string{"c.yaml", "an alias names no anchor defined before it"},
+			absent:   []string{"private_name"},
+		},
+		{
+			// #2618: the refusal of what the readers read apart comes after the shape checks: a wrong file keeps its
+			// friendly words, not a refusal of a value inside it.
+			name:     "a list holding 010 is still not a manifest",
+			file:     "c.yaml",
+			body:     "- 010\n",
+			wantErr:  true,
+			contains: []string{"YAML expects `key: value` lines"},
+			absent:   []string{"not read the same"},
+		},
+		{
+			name:     "an envelope manifest holding 010 is still sent to its door",
+			file:     "c.yaml",
+			body:     "kind: Connector\nmetadata:\n  name: n\nspec:\n  port: 010\n",
+			wantErr:  true,
+			contains: []string{"is a manifest", "lm apply -f"},
+			absent:   []string{"not read the same"},
+		},
+		{
+			name: "quoted, it decodes as the text it is",
+			file: "c.yaml",
+			body: "name: ad_user\ntypeId: jdbc-generic\nconfig:\n  port: \"05432\"\n",
 		},
 		{
 			name: "a flat payload opening on a comment decodes — the pre-check I did not write would have refused it",
@@ -302,5 +408,31 @@ func TestRerunCommand(t *testing.T) {
 				t.Errorf("rerunCommand(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// #2616: lm connector apply sends a date and an integer past 64 bits as written, as the hub reads them at its own
+// doors: yaml.v3 alone sent "2026-12-21T00:00:00Z" and a rounded float.
+// A refusal names a piped manifest "stdin", as every other message of this file: never the bare "-".
+func TestDecodeManifestNamesAPipedManifestStdin(t *testing.T) {
+	_, err := decodeManifest([]byte("name: ad_user\nport: !!int 54.32\n"), "-")
+	if err == nil || !strings.HasPrefix(err.Error(), "stdin: line 2: this value does not fit its tag") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDecodeManifestSendsADateAndALargeNumberAsWritten(t *testing.T) {
+	payload, err := decodeManifest([]byte("name: ad_user\ntypeId: rest-generic\nconfig:\n  since: 2026-12-21\n"+
+		"  at: 2026-12-21 10:30:00\n  id: 18446744073709551616\n  tagged: !!int 18446744073709551616\n"+
+		"  limit: !!float 1e309\n  plus: !!int +18446744073709551616\n  under: !!int 18_446_744_073_709_551_616\n"+
+		"  signed: !!float +1e309\n  dot: !!float .5e310\n"), "c.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, _ := json.Marshal(payload["config"])
+	if want := `{"at":"2026-12-21 10:30:00","dot":0.5e310,"id":18446744073709551616,"limit":1e309,` +
+		`"plus":18446744073709551616,"signed":1e309,"since":"2026-12-21","tagged":18446744073709551616,` +
+		`"under":18446744073709551616}`; string(sent) != want {
+		t.Fatalf("sent %s, want %s", sent, want)
 	}
 }

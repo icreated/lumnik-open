@@ -1,8 +1,8 @@
 package io.lumnik.hub.connector.csv;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
@@ -124,8 +124,7 @@ public record CsvCursor(String file, long rowsProcessed,
 
   // Tolerant reads: the persisted node also carries "type":"CsvFile", and a build must never
   // explode on fields added after it shipped — unknown properties are the compatibility seam.
-  private static final ObjectMapper M = new ObjectMapper()
-      .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+  private static final ObjectMapper M = Mappers.tolerant().build();
 
   public String toJson() {
     try {

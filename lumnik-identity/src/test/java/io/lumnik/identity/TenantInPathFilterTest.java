@@ -1,11 +1,10 @@
 package io.lumnik.identity;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.TenantContext;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -16,22 +15,17 @@ import static org.mockito.Mockito.when;
 /** #1292: the tenant a door's URL names is the caller's, or the door is never reached. */
 class TenantInPathFilterTest {
 
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
-
     @Test
     void a_foreign_tenant_is_refused_as_require_refuses_it() {
-        CurrentTenantHolder.set(1L);
-        assertThatThrownBy(() -> new TenantInPathFilter().filter(request("2")))
-            .isInstanceOf(ForbiddenException.class).hasMessage("tenant not granted");
+        TenantContext.runAs(1L, () ->
+            assertThatThrownBy(() -> new TenantInPathFilter().filter(request("2")))
+                .isInstanceOf(ForbiddenException.class).hasMessage("tenant not granted"));
     }
 
     @Test
     void the_callers_own_tenant_passes() {
-        CurrentTenantHolder.set(1L);
-        assertThatCode(() -> new TenantInPathFilter().filter(request("1"))).doesNotThrowAnyException();
+        TenantContext.runAs(1L, () ->
+            assertThatCode(() -> new TenantInPathFilter().filter(request("1"))).doesNotThrowAnyException());
     }
 
     @Test
@@ -41,16 +35,16 @@ class TenantInPathFilterTest {
 
     @Test
     void a_segment_that_is_not_a_number_is_left_to_the_door() {
-        CurrentTenantHolder.set(1L);
-        assertThatCode(() -> new TenantInPathFilter().filter(request("not-a-number"))).doesNotThrowAnyException();
+        TenantContext.runAs(1L, () ->
+            assertThatCode(() -> new TenantInPathFilter().filter(request("not-a-number"))).doesNotThrowAnyException());
     }
 
     /** The marker on a door whose path names no {tenantId} checks nothing: a resource defect, not a pass. */
     @Test
     void a_marked_door_without_a_tenant_in_its_path_is_a_defect_not_a_pass() {
-        CurrentTenantHolder.set(1L);
-        assertThatThrownBy(() -> new TenantInPathFilter().filter(request(null)))
-            .isInstanceOf(IllegalStateException.class).hasMessageContaining("{tenantId}");
+        TenantContext.runAs(1L, () ->
+            assertThatThrownBy(() -> new TenantInPathFilter().filter(request(null)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("{tenantId}"));
     }
 
     private static ContainerRequestContext request(String tenantId) {

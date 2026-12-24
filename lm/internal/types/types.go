@@ -199,6 +199,7 @@ type DeadLetter struct {
 	Resolution    string     `json:"resolution,omitempty"`
 	ResolvedRunID string     `json:"resolvedRunId,omitempty"`
 	ResolvedAt    *time.Time `json:"resolvedAt,omitempty"`
+	ResolvedBy    *int64     `json:"resolvedBy,omitempty"` // who closed it (#2570); absent while open and on older hubs
 	CapturedAt    time.Time  `json:"capturedAt"`
 	Payload       string     `json:"payload,omitempty"`
 	SkipDetail    string     `json:"skipDetail,omitempty"`

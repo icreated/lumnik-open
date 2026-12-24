@@ -2,6 +2,7 @@ package io.lumnik.hub.ask;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.DiscoveryResult;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -45,6 +46,7 @@ import jakarta.ws.rs.core.Response;
  * kind:View, kind:Process and kind:Entity door. An unscoped admin is unaffected — no
  * {@code scope:*} role means tenant-wide.
  */
+@CallerBound
 @Path("/api/platform/rag")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

@@ -3,6 +3,7 @@ package io.lumnik.hub.ask;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.connector.mapping.writer.DriftDetector;
@@ -20,7 +21,7 @@ import java.util.*;
 @ApplicationScoped
 public class RegistrySchemaBuilder {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
 
     @Inject
     @DataSource("admin")

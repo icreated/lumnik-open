@@ -10,6 +10,7 @@ import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -91,8 +92,8 @@ public class ModuleManifestRegistry {
 
             while (resources.hasMoreElements()) {
                 URL url = resources.nextElement();
-                try {
-                    ModuleManifest manifest = yaml.readValue(url, ModuleManifest.class);
+                try (InputStream in = url.openStream()) { // Jackson 3 reads no URL (#2614)
+                    ModuleManifest manifest = yaml.readValue(in, ModuleManifest.class);
                     validate(manifest, url);
                     result.add(manifest);
                     LOG.debugf("Loaded manifest: %s v%s (schema: %s)",

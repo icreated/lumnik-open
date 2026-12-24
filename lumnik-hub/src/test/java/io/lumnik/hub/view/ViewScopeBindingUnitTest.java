@@ -1,12 +1,9 @@
 package io.lumnik.hub.view;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -44,16 +41,10 @@ class ViewScopeBindingUnitTest {
     }
   };
 
-  @BeforeEach
-  void tenant() { CurrentTenantHolder.set(1L); }
-
-  @AfterEach
-  void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
-
-  private static void bindTo(String... scopes) {
+  private static Caller bindTo(String... scopes) {
     var roles = new HashSet<String>(Set.of("lm_user"));
     for (String s : scopes) roles.add("scope:" + s);
-    CurrentRolesHolder.set(roles);
+    return new Caller(1L, null, roles);
   }
 
   @SuppressWarnings("unchecked")
@@ -64,91 +55,94 @@ class ViewScopeBindingUnitTest {
   // ---- render ----
 
   @Test
-  void render_foreign_scope_is_403_for_a_bound_user() {
-    bindTo("stock");
+  void render_foreign_scope_is_403_for_a_bound_user() throws Exception {
+    Caller caller = bindTo("stock");
     ViewRenderResource res = new ViewRenderResource();   // no deps: the gate must fire before the store
-    Response r = res.render(List.of(), null, null, CLIENTS_VIEW);
+    Response r = caller.call(() -> res.render(List.of(), null, null, CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
 
   @Test
-  void render_foreign_scope_is_403_even_with_a_cursor_in_hand() {
+  void render_foreign_scope_is_403_even_with_a_cursor_in_hand() throws Exception {
     // A cursor authorizes nothing: the scope gate fires before the cursor is even opened, so a
     // valid-looking (or garbage) token neither bypasses it nor changes its answer.
-    bindTo("stock");
+    Caller caller = bindTo("stock");
     ViewRenderResource res = new ViewRenderResource();   // no deps: neither store nor cursors are reached
-    Response r = res.render(List.of(), 50, "any-token", CLIENTS_VIEW);
+    Response r = caller.call(() -> res.render(List.of(), 50, "any-token", CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
 
   @Test
-  void render_granted_scope_passes_the_gate() {
-    bindTo("clients");
+  void render_granted_scope_passes_the_gate() throws Exception {
+    Caller caller = bindTo("clients");
     ViewRenderResource res = new ViewRenderResource();
     res.cards = emptyStore;
-    Response r = res.render(List.of(), null, null, CLIENTS_VIEW);
+    Response r = caller.call(() -> res.render(List.of(), null, null, CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(404);            // honest "no schema" — the gate let it through
   }
 
   @Test
-  void render_granted_scope_with_whitespace_is_not_denied() {
+  void render_granted_scope_with_whitespace_is_not_denied() throws Exception {
     // spec.scope with accidental whitespace is normalized at the parser — a bound
     // user granted 'clients' must pass the gate, not get a lying 403.
-    bindTo("clients");
+    Caller caller = bindTo("clients");
     ViewRenderResource res = new ViewRenderResource();
     res.cards = emptyStore;
-    Response r = res.render(List.of(), null, null, CLIENTS_VIEW.replace("scope: clients", "scope: \" clients \""));
+    Response r = caller.call(() ->
+        res.render(List.of(), null, null, CLIENTS_VIEW.replace("scope: clients", "scope: \" clients \"")));
     assertThat(r.getStatus()).isEqualTo(404);            // past the gate, honest no-schema
   }
 
   @Test
-  void render_unscoped_user_is_untouched() {
-    CurrentRolesHolder.set(Set.of("lm_user"));
+  void render_unscoped_user_is_untouched() throws Exception {
+    Caller caller = new Caller(1L, null, Set.of("lm_user"));
     ViewRenderResource res = new ViewRenderResource();
     res.cards = emptyStore;
-    Response r = res.render(List.of(), null, null, CLIENTS_VIEW);
+    Response r = caller.call(() -> res.render(List.of(), null, null, CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(404);
   }
 
   // ---- detail ----
 
   @Test
-  void detail_foreign_scope_is_403_for_a_bound_user() {
-    bindTo("stock");
+  void detail_foreign_scope_is_403_for_a_bound_user() throws Exception {
+    Caller caller = bindTo("stock");
     ViewDetailResource res = new ViewDetailResource();
-    Response r = res.detail("C-100", CLIENTS_VIEW);
+    Response r = caller.call(() -> res.detail("C-100", CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
 
   @Test
-  void detail_granted_scope_passes_the_gate() {
-    bindTo("clients");
+  void detail_granted_scope_passes_the_gate() throws Exception {
+    Caller caller = bindTo("clients");
     ViewDetailResource res = new ViewDetailResource();
     res.cards = emptyStore;
-    Response r = res.detail("C-100", CLIENTS_VIEW);
+    Response r = caller.call(() -> res.detail("C-100", CLIENTS_VIEW));
     assertThat(r.getStatus()).isEqualTo(404);
   }
 
   // ---- generate ----
 
   @Test
-  void generate_foreign_scope_is_403_for_a_bound_user() {
-    bindTo("stock");
+  void generate_foreign_scope_is_403_for_a_bound_user() throws Exception {
+    Caller caller = bindTo("stock");
     ViewGenerateResource res = new ViewGenerateResource();
-    Response r = res.generate(new ViewGenerateResource.GenerateRequest("clients", "les clients gold"));
+    Response r = caller.call(() ->
+        res.generate(new ViewGenerateResource.GenerateRequest("clients", "les clients gold")));
     assertThat(r.getStatus()).isEqualTo(403);
     assertThat(errorOf(r)).isEqualTo("scope not granted");
   }
 
   @Test
-  void generate_granted_scope_passes_the_gate() {
-    bindTo("clients");
+  void generate_granted_scope_passes_the_gate() throws Exception {
+    Caller caller = bindTo("clients");
     ViewGenerateResource res = new ViewGenerateResource();
     res.cards = emptyStore;
-    Response r = res.generate(new ViewGenerateResource.GenerateRequest("clients", "les clients gold"));
+    Response r = caller.call(() ->
+        res.generate(new ViewGenerateResource.GenerateRequest("clients", "les clients gold")));
     assertThat(r.getStatus()).isEqualTo(404);
   }
 }

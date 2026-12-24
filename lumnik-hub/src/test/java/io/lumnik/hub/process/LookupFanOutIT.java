@@ -5,22 +5,28 @@ import static io.restassured.RestAssured.given;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.sql.IndexBuilds;
 import io.lumnik.hub.sql.ManagedIndex;
 import io.lumnik.hub.sql.ManagedIndex.Spec;
 import io.lumnik.hub.sql.ManagedIndex.State;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -28,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +59,7 @@ class LookupFanOutIT {
     @Inject ProcessConsumer consumer;
     @Inject MatchIndexes matchIndexes;
     @Inject ManagedIndex indexes;
+    @Inject EventDeadLetters deadLetters;
 
     private static final String ENTITY = """
         kind: Entity
@@ -101,6 +109,7 @@ class LookupFanOutIT {
     @BeforeEach
     void seed() {
         exec("DELETE FROM core.process_manifest WHERE name = 'lf-expired'");   // cascades to its work rows
+        exec("DELETE FROM core.event_dead_letter WHERE consumer_name = '" + LookupFanOut.CONSUMER_NAME + "'");
         exec("DELETE FROM core.event_outbox WHERE source = 'it-lf' OR event_type = '" + TYPE + "'");
         exec("DELETE FROM connector.dynamic_table WHERE mapping_id IN ('lf-results', 'lf-results2', 'lf-instruments')");
         exec("DROP VIEW IF EXISTS connector.\"v_lfresult\"");
@@ -441,6 +450,124 @@ class LookupFanOutIT {
             exec("DROP FUNCTION IF EXISTS core.it_fanout_fail()");
             exec("DROP SEQUENCE IF EXISTS core.it_fanout_fail");
         }
+    }
+
+    /**
+     * #2636: a work row given up after its last failed page keeps a dead letter of its process on the change that queued
+     * it; the replay takes it up where it stopped, the rows it had not paged are decided, and the letter is closed.
+     */
+    @Test
+    void aFanOutGivenUpKeepsADeadLetterWhoseReplayTakesItUpAgain() {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        try (FailingFanOutPages failing = FailingFanOutPages.on(adminDs)) {
+            failing.failEveryPass(fanOut);
+        }
+        assertThat(status(1)).isEqualTo("failed");
+        assertThat(decidedKeys(1)).isEmpty();
+        int id = openLetters().body("target", contains("process:lf-expired")).extract().path("[0].id");
+
+        replay(id).statusCode(200);
+        fanOut.drain(500);
+
+        assertThat(decidedKeys(1)).as("the rows it had not paged are decided").containsExactly("R-1", "R-2", "R-3", "R-4", "R-5");
+        openLetters().body("$", empty());
+    }
+
+    /** #2636: a dead letter that cannot be kept takes the give-up back: the attempt counts, the row is tried again. */
+    @Test
+    void aGiveUpWhoseLetterCannotBeKeptLeavesTheRowToBeTriedAgain() {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        exec("CREATE OR REPLACE FUNCTION core.it_letter_refused() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN "
+           + "RAISE EXCEPTION 'no letter'; END $f$");
+        exec("CREATE TRIGGER it_letter_refused BEFORE INSERT ON core.event_dead_letter FOR EACH ROW "
+           + "EXECUTE FUNCTION core.it_letter_refused()");
+        try (FailingFanOutPages failing = FailingFanOutPages.on(adminDs)) {
+            failing.failEveryPass(fanOut);
+        } finally {
+            exec("DROP TRIGGER IF EXISTS it_letter_refused ON core.event_dead_letter");
+            exec("DROP FUNCTION IF EXISTS core.it_letter_refused()");
+        }
+        assertThat(status(1)).as("not given up without its letter").isNotEqualTo("failed");
+        assertThat(text("SELECT attempts FROM core.process_fanout WHERE tenant_id = 1"))
+            .as("its attempts counted, one below the limit: tried again after its back-off")
+            .isEqualTo(String.valueOf(LookupFanOut.MAX_ATTEMPTS - 1));
+        assertThat(fanOut.page(500)).as("its back-off restarted: not claimed again at once").isFalse();
+    }
+
+    /**
+     * #2636: a give-up's letter is seen with its row's failure, never before. While the give-up commits (held by the test),
+     * no letter is open for a replay to close in front of the row; once it has committed, the letter is open, and its
+     * replay takes the row up.
+     */
+    @Test
+    void aGiveUpsLetterIsSeenWithTheRowsFailureNeverBefore() throws Exception {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        try (FailingFanOutPages failing = FailingFanOutPages.on(adminDs); HeldGiveUp held = HeldGiveUp.on(adminDs)) {
+            failing.failAllButTheLast(fanOut);
+            CompletableFuture<Boolean> givingUp = CompletableFuture.supplyAsync(() -> fanOut.page(500), TestThreads.OWN);
+            held.awaitHeld();
+            openLetters().body("$", empty());
+            held.release();
+            givingUp.get(30, SECONDS);
+        }
+        assertThat(status(1)).isEqualTo("failed");
+        int letter = openLetters().body("target", contains("process:lf-expired")).extract().path("[0].id");
+        replay(letter).statusCode(200);
+        fanOut.drain(500);
+        assertThat(decidedKeys(1)).containsExactly("R-1", "R-2", "R-3", "R-4", "R-5");
+    }
+
+    /**
+     * #2636: one letter stands for every fan-out of a process on a change. With the letter open for one given up earlier,
+     * its replay waits for a give-up of another still committing (both take the letter first), then takes both rows up:
+     * none is left failed behind the letter it closes.
+     */
+    @Test
+    void aReplayWaitsForAGiveUpHoldingItsLetterAndTakesUpEveryRowBehindIt() throws Exception {
+        recalibrate(1, "INST-1", "i1-v2");
+        awaitSwept();
+        exec("INSERT INTO core.process_fanout (tenant_id, process_id, source_event_id, impact_target, lookup_key, status, "
+           + "attempts) SELECT tenant_id, process_id, source_event_id, impact_target || ' (earlier)', lookup_key, 'failed', "
+           + LookupFanOut.MAX_ATTEMPTS + " FROM core.process_fanout WHERE tenant_id = 1");
+        long event = Long.parseLong(text("SELECT max(source_event_id) FROM core.process_fanout WHERE tenant_id = 1"));
+        Jdbc.transaction(adminDs, "LookupFanOutIT.earlierLetter", c -> {
+            deadLetters.record(c, LookupFanOut.CONSUMER_NAME, event, "process:lf-expired", new IllegalStateException("earlier"));
+        });
+        int letter = openLetters().extract().path("[0].id");
+
+        try (FailingFanOutPages failing = FailingFanOutPages.on(adminDs); HeldGiveUp held = HeldGiveUp.on(adminDs)) {
+            failing.failAllButTheLast(fanOut);
+            // the last attempt alone, one page: no pass after it takes up a row the replay re-arms
+            CompletableFuture<Boolean> givingUp = CompletableFuture.supplyAsync(() -> fanOut.page(500), TestThreads.OWN);
+            held.awaitHeld();
+            CompletableFuture<Integer> replaying =
+                CompletableFuture.supplyAsync(() -> replay(letter).extract().statusCode(), TestThreads.OWN);
+            held.awaitWaiterOnIt();
+            held.release();
+            givingUp.get(30, SECONDS);
+            assertThat(replaying.get(30, SECONDS)).isEqualTo(200);
+        }
+        assertThat(text("SELECT count(*) FROM core.process_fanout WHERE tenant_id = 1 AND status = 'failed'"))
+            .as("both rows taken up").isEqualTo("0");
+        openLetters().body("$", empty());
+    }
+
+    private String status(int tenant) {
+        return text("SELECT status FROM core.process_fanout WHERE tenant_id = " + tenant);
+    }
+
+    /** The open letters of the fan-outs given up, tenant 1's. */
+    private ValidatableResponse openLetters() {
+        return given().headers(TestIdentity.tenantAndUser(1)).get("/api/platform/events/dead-letters?open=true&consumer="
+            + LookupFanOut.CONSUMER_NAME).then().statusCode(200);
+    }
+
+    private ValidatableResponse replay(int letter) {
+        return given().headers(TestIdentity.tenantAndUser(1)).post("/api/platform/events/dead-letters/" + letter + "/replay")
+            .then();
     }
 
     /** The Entity was re-applied without the join: the queued work has no meaning any more, and the row says so — it is not retried for ever. */

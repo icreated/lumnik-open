@@ -3,6 +3,7 @@ package io.lumnik.hub.metric;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.connector.ConnectorScope;
@@ -41,7 +42,7 @@ import java.util.UUID;
 public class HeldByNames {
 
     private static final Logger LOG = Logger.getLogger(HeldByNames.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
     /** The connector doors' role: every one of them is under {@code /api/platform/*} or carries it. */
     private static final String CONNECTOR_DOORS = "lm_integrator";
 

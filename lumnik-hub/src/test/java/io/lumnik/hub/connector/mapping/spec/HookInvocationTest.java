@@ -70,7 +70,7 @@ class HookInvocationTest {
   void an_absent_or_empty_tier_yields_no_hooks() throws Exception {
     assertThat(HookInvocation.parseList(YAML.createObjectNode(), "cell")).isEmpty();
     assertThat(HookInvocation.parseList(MissingNode.getInstance(), "cell")).isEmpty();   // no mapping at all
-    assertThat(parse("~\n")).isEmpty();   // `cell:` written with nothing after it
+    assertThat(HookInvocation.parseList(YAML.readTree("cell:\n"), "cell")).isEmpty();   // `cell:` written with nothing after it
   }
 
   /** #1464: a tier written as a map (or a scalar) was read as no hooks — the manifest applied clean and ran none. */

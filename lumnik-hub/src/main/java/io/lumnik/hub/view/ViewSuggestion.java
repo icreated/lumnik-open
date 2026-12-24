@@ -2,6 +2,7 @@ package io.lumnik.hub.view;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 
 import java.util.List;
 
@@ -14,7 +15,7 @@ import java.util.List;
 public record ViewSuggestion(String table, String title, List<String> columns,
                              List<String> filters, boolean abstain, String reason) {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.reading().build();
 
     /** Fence-tolerant parse: extract the outermost {…} — small models wrap JSON in markdown fences. */
     public static ViewSuggestion parse(String raw) {

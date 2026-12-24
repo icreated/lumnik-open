@@ -21,11 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * "Ext tables die with the connector" (#318) must hold for the one-shot CSV ingest too.
- * The one-shot writes its rows INSIDE the transaction that creates its connector row, so
- * the registry insert (admin datasource, FK on connector) cannot see the row yet and the
+ * The one-shot used to write its rows INSIDE the transaction that created its connector row, so
+ * the registry insert (admin datasource, FK on connector) could not see the row yet and the
  * table stayed unregistered — and the delete purge, which walks the registry, then left
  * the table orphaned. Found by the first real installer: {@code lm connector delete}
- * removed the connector, {@code ext.ad_user} stayed.
+ * removed the connector, {@code ext.ad_user} stayed. The owner and the record now commit
+ * before the first batch (#2635).
  */
 @QuarkusTest
 class CsvIngestConnectorDeleteIT {

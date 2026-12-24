@@ -10,6 +10,7 @@ import io.lumnik.hub.search.mark.MarkRow;
 import io.lumnik.hub.search.mark.MatchKeyEncoding;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -176,7 +177,7 @@ class SearchProjectionCatchupBacklogIT {
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }, TestThreads.OWN);
         assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
 
         CatchUpResult result = worker.catchUp(tenant, index);

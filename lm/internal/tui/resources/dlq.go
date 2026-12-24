@@ -423,6 +423,7 @@ func (d *DLQ) SelectedDescribe() (string, string, bool) {
 	fmt.Fprintf(&b, "reason:      %s\n", esc(it.SkipReason))
 	fmt.Fprintf(&b, "attempts:    %d\n", it.Attempts)
 	fmt.Fprintf(&b, "captured:    %s\n", output.HumanTimeSeconds(&it.CapturedAt))
+	fmt.Fprintf(&b, "resolution:  %s\n", esc(output.DlqResolution(it)))
 	fmt.Fprintf(&b, "\n── error ──\n%s\n", esc(it.ErrorMessage))
 	if it.Payload != "" {
 		payload := it.Payload

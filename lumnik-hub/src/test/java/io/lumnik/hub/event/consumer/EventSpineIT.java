@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventHorizonWatch;
 import io.lumnik.hub.event.EventOutboxRow;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -101,7 +102,7 @@ class EventSpineIT {
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }, TestThreads.OWN);
         assertTrue(holding.await(10, SECONDS));
         seed(1L, "spine.test.behind");
         awaitDecided();

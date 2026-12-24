@@ -31,22 +31,27 @@
     </modules>
 
     <properties>
-        <java.version>21</java.version>
-        <maven.compiler.source>21</maven.compiler.source>
-        <maven.compiler.target>21</maven.compiler.target>
+        <!-- Every test JVM's common pool has ONE worker, as on the 2-vCPU runner on JDK 25 (#2610): a test that leaves
+             its async work to it (library code, a parallel stream) starves here as it does there, not four days later
+             on the nightly. JaCoCo's prepare-agent prepends its agent; every @{argLine} reads this. -->
+        <argLine>-Djava.util.concurrent.ForkJoinPool.common.parallelism=1</argLine>
+        <java.version>25</java.version>
+        <maven.compiler.release>${java.version}</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
         <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
-        <quarkus.platform.version>3.33.5.1</quarkus.platform.version>
+        <quarkus.platform.version>3.40.2.1</quarkus.platform.version>
 
         <compiler-plugin.version>3.13.0</compiler-plugin.version>
         <surefire-plugin.version>3.2.5</surefire-plugin.version>
-        <lombok.version>1.18.36</lombok.version>
-        <jacoco-plugin.version>0.8.12</jacoco-plugin.version>
+        <lombok.version>1.18.48</lombok.version>
+        <jacoco-plugin.version>0.8.16</jacoco-plugin.version>
         <sonar-plugin.version>3.11.0.3922</sonar-plugin.version>
         <assertj.version>3.27.7</assertj.version>
-        <kotlin.version>2.3.10</kotlin.version>
+        <!-- kotlin-maven-plugin only: the Kotlin libraries come from the platform BOM (#2495). Equal to the BOM's
+             Kotlin, which `quarkus update` aligns. -->
+        <kotlin.version>2.4.10</kotlin.version>
         <jandex-plugin.version>3.2.4</jandex-plugin.version>
 
         <!-- Sonar project config -->
@@ -94,10 +99,13 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <!-- The platform's own member, so its version moves with it: a version bumped by hand next to the
+                 platform BOM survives every bump (the testcontainers-bom scar of #359; #2495). A member of a closed
+                 module is imported by that module, so the open edition's root pom names none of it. -->
             <dependency>
-                <groupId>io.quarkiverse.amazonservices</groupId>
+                <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>quarkus-amazon-services-bom</artifactId>
-                <version>3.15.0</version>
+                <version>${quarkus.platform.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -134,11 +142,6 @@
                 <artifactId>assertj-core</artifactId>
                 <version>${assertj.version}</version>
             </dependency>
-            <dependency>
-                <groupId>org.jetbrains.kotlin</groupId>
-                <artifactId>kotlin-stdlib</artifactId>
-                <version>${kotlin.version}</version>
-            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -159,8 +162,8 @@
                     <artifactId>maven-compiler-plugin</artifactId>
                     <version>${compiler-plugin.version}</version>
                     <configuration>
-                        <source>${java.version}</source>
-                        <target>${java.version}</target>
+                        <!-- release, not source/target: a newer JDK still compiles against this release's API, not its own (#2496) -->
+                        <release>${java.version}</release>
                         <parameters>true</parameters>
                         <annotationProcessorPaths>
                             <path>

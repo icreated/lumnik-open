@@ -1,7 +1,6 @@
 package io.lumnik.hub.scheduler;
 
 import io.lumnik.common.tenant.CurrentTenantHolder;
-import io.lumnik.hub.tenant.TenantContextFilter;
 import org.jboss.logging.MDC;
 
 import java.util.concurrent.Callable;
@@ -15,9 +14,9 @@ import java.util.function.Supplier;
  *       TenantScope.run(tenantId, () -> doWorkForTenant(tenantId));
  *   }
  *
- * Sets both TenantContextFilter (Hibernate filter) and CurrentTenantHolder
- * (RLS GUC via TenantConnectionInterceptor) so all data access is properly
- * scoped to the tenant, then restores the previous state.
+ * Binds the tenant for the span of the work — the one tenant RLS (the GUC via TenantConnectionInterceptor), the
+ * Hibernate filter, the audit and the hooks read ({@link CurrentTenantHolder}, #2572) — and names it in the log
+ * context. When the work returns, the outer binding is back, and so is the log context as it was.
  */
 public final class TenantScope {
 
@@ -26,60 +25,41 @@ public final class TenantScope {
     private TenantScope() {}
 
     public static void run(Long tenantId, Runnable work) {
-        Long previous = TenantContextFilter.current();
+        Object previous = MDC.get(MDC_TENANT_ID);
         try {
-            TenantContextFilter.CURRENT_TENANT.set(tenantId);
-            CurrentTenantHolder.set(tenantId);
-            MDC.put(MDC_TENANT_ID,tenantId);
-            work.run();
+            MDC.put(MDC_TENANT_ID, tenantId);
+            ScopedValue.where(CurrentTenantHolder.TENANT, tenantId).run(work);
         } finally {
-            restore(previous);
+            restoreMdc(previous);
         }
     }
 
-    /**
-     * {@link #call} for work that throws nothing — the shape a read has.
-     *
-     * <p>Both ThreadLocals, which is the whole point of coming here instead of setting one by
-     * hand. {@code TenantContextFilter.CURRENT_TENANT} is what Hibernate's {@code tenantFilter}
-     * reads; {@code CurrentTenantHolder} is what {@code TenantConnectionInterceptor} reads to
-     * bind the GUC. Setting only the first works right up until the caller is
-     * {@code @Transactional} — where the Hibernate filter is not enabled at all — and then the
-     * switch is inert and the query silently answers for the CALLER's tenant instead.
-     */
+    /** {@link #call} for work that throws nothing — the shape a read has. */
     public static <T> T get(Long tenantId, Supplier<T> work) {
-        Long previous = TenantContextFilter.current();
+        Object previous = MDC.get(MDC_TENANT_ID);
         try {
-            TenantContextFilter.CURRENT_TENANT.set(tenantId);
-            CurrentTenantHolder.set(tenantId);
             MDC.put(MDC_TENANT_ID, tenantId);
-            return work.get();
+            return ScopedValue.where(CurrentTenantHolder.TENANT, tenantId).call(work::get);
         } finally {
-            restore(previous);
+            restoreMdc(previous);
         }
     }
 
     public static <T> T call(Long tenantId, Callable<T> work) throws Exception {
-        Long previous = TenantContextFilter.current();
+        Object previous = MDC.get(MDC_TENANT_ID);
         try {
-            TenantContextFilter.CURRENT_TENANT.set(tenantId);
-            CurrentTenantHolder.set(tenantId);
-            MDC.put(MDC_TENANT_ID,tenantId);
-            return work.call();
+            MDC.put(MDC_TENANT_ID, tenantId);
+            return ScopedValue.where(CurrentTenantHolder.TENANT, tenantId).call(work::call);
         } finally {
-            restore(previous);
+            restoreMdc(previous);
         }
     }
 
-    private static void restore(Long previous) {
-        if (previous != null) {
-            TenantContextFilter.CURRENT_TENANT.set(previous);
-            CurrentTenantHolder.set(previous);
-            MDC.put(MDC_TENANT_ID,previous);
-        } else {
-            TenantContextFilter.CURRENT_TENANT.remove();
-            CurrentTenantHolder.clear();
-            MDC.remove(MDC_TENANT_ID);
-        }
+    /**
+     * The MDC is JBoss logging's own, not a binding: put back by hand, to what it was. Not from the tenant bound
+     * outside, which a caller with no log context (an outbox event) would have left on the thread.
+     */
+    private static void restoreMdc(Object previous) {
+        if (previous != null) MDC.put(MDC_TENANT_ID, previous); else MDC.remove(MDC_TENANT_ID);
     }
 }

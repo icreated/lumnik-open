@@ -14,6 +14,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
+import jakarta.transaction.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -64,7 +65,7 @@ class JdbcSourceAddNoTxRlsIT {
   void tables_are_introspected_with_no_transaction_held() {
     List<Boolean> txActiveAtDescribe = new CopyOnWriteArrayList<>();
     when(introspector.describe(any(), anyString(), anyString())).thenAnswer(inv -> {
-      txActiveAtDescribe.add(QuarkusTransaction.isActive());
+      txActiveAtDescribe.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
       return new TableDescriptor("public", inv.getArgument(2), List.of("id"),
           List.of(new ColumnDescriptor("id", "BIGINT", 19, false)), List.of(), Optional.empty(), 0L, List.of());
     });

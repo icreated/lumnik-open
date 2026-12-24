@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -36,7 +37,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class EntryEvaluator {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
     private static final String EMIT_SQL = "INSERT INTO core.event_outbox "
         + "(tenant_id, event_type, source, entity, entity_key, payload, dedup_key, occurred_at, created_at) "
         + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, NOW(), NOW()) "

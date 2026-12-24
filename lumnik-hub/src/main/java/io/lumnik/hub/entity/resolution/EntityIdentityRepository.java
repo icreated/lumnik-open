@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.entity.ProposedCandidate;
 import io.quarkus.agroal.DataSource;
@@ -37,7 +38,8 @@ import java.util.function.Function;
 public class EntityIdentityRepository {
 
   private static final Logger LOG = Logger.getLogger(EntityIdentityRepository.class);
-  private static final ObjectMapper JSON = new ObjectMapper();
+  /** The evidence is an append-only ledger a later hub may add a field to (#2498). */
+  private static final ObjectMapper JSON = Mappers.tolerant().build();
   private static final TypeReference<List<UUID>> UUID_LIST = new TypeReference<>() {};
   private static final TypeReference<List<ProposedCandidate>> PROPOSED_CANDIDATE_LIST = new TypeReference<>() {};
   private static final TypeReference<List<SetAside>> SET_ASIDE_LIST = new TypeReference<>() {};

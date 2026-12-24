@@ -4,6 +4,7 @@ import static io.lumnik.hub.connector.domain.ConnectorRunStatus.RUNNING;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.metric.MetricWatermark.Joined;
 
@@ -26,7 +27,7 @@ import java.util.TreeMap;
  */
 public final class MetricMutations {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     /**
      * Per table: its ledger rows on the index {@code (tenant_id, table_schema, table_name)}, minus those of the Running

@@ -190,7 +190,7 @@ public class SftpFileDestination implements FileDestination {
         if (state == State.COMMITTED)
             throw new IllegalStateException("abort() called after commit() already published the artifact");
         if (stream != null) {
-            try { stream.close(); } catch (IOException ignored) {}
+            try { stream.close(); } catch (IOException _) {}
         }
         if (state == State.OPEN) cleanupPart();
         state = State.ABORTED;
@@ -201,7 +201,7 @@ public class SftpFileDestination implements FileDestination {
     private void cleanupPart() {
         try {
             connection.sftp().remove(tempPath);
-        } catch (IOException ignored) {
+        } catch (IOException _) {
         }
     }
 

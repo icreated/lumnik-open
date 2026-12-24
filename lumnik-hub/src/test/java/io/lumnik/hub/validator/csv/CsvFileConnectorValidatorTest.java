@@ -171,7 +171,7 @@ class CsvFileConnectorValidatorTest {
     @CsvSource(delimiter = '|', value = {
         "file:/hooks/ean-check.kts|classpath:<resource> or hooks:<name>.kts",
         "classpath:mapping/no-such-script.kts|mapping/no-such-script.kts",
-        "classpath:mapping/does-not-compile.kts|does-not-compile.kts:2:14",
+        "classpath:mapping/does-not-compile.kts|does-not-compile.kts:2:",   // its line; the column is the compiler's
         "hooks:ean-check.kts|no hooks directory"})
     void aKotlinScriptThisHubCannotRun_isRefusedAtApply(String script, String said) throws Exception {
         ValidationResult r = service.validate(withKotlinCell("classpath:mapping/uppercase-phone.kts", script));

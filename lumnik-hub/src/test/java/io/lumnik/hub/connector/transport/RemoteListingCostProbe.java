@@ -83,9 +83,7 @@ class RemoteListingCostProbe {
 
     private static void sftp(StringBuilder out) throws Exception {
         String user = "lumi", pass = "lumipass";
-        try (GenericContainer<?> sftp = new GenericContainer<>(SftpTestImage.PINNED)
-                .withCommand(user + ":" + pass + ":1001::upload").withExposedPorts(22)
-                .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1))) {
+        try (GenericContainer<?> sftp = SftpTestImage.container(user + ":" + pass + ":1001::upload")) {
             sftp.start();
             int port = sftp.getMappedPort(22);
             var factory = new SftpFileSourceFactory(SecretRefs.of(n -> null), TestOutbound.ADDRESSES);

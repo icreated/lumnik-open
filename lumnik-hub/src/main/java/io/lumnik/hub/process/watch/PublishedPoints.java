@@ -4,7 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.metric.HeldBy;
 import io.lumnik.hub.metric.HeldByNames;
@@ -41,9 +42,9 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
     public static final int FETCH = 1000;
 
     /** A numeric keeps every digit the build wrote, its scale too (8.00 stays 8.00): never read through a double. */
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = Mappers.reading()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES).build();
 
     private static final String SQL = "SELECT g.id, g.request_seq, p.group_key::text, p.measures::text, p.disputed, "
         + "g.as_of, g.computed_at, g.coverage_as_of, g.as_of_held_by::text "
@@ -197,7 +198,7 @@ public final class PublishedPoints implements Iterator<Map<String, Object>>, Aut
         if (ps == null) return;
         try {
             ps.close();
-        } catch (SQLException ignored) {
+        } catch (SQLException _) {
             // nothing to release that the transaction's end does not
         }
     }

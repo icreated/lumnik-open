@@ -1,12 +1,10 @@
 package io.lumnik.hub.export;
 
 import io.lumnik.hub.api.ScopeGuardedUpsert;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.TenantContext;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -45,24 +43,15 @@ class ExportNameOverwriteScopeIT {
 
     @Inject ExportManifestStore store;
 
-    @BeforeEach
-    void bindTenant() {
-        CurrentTenantHolder.set(TENANT);
-    }
-
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
-
     /** One store upsert, inside its own transaction — what an @Transactional door would hold. */
     private ScopeGuardedUpsert upsert(String name, String scope, String marker, Set<String> grants) {
-        return QuarkusTransaction.requiringNew().call(() ->
-            store.upsert(TENANT, name, scope, "EntityX", "sftp", null, YAML + marker, grants));
+        return TenantContext.callAs(TENANT, () -> QuarkusTransaction.requiringNew().call(() ->
+            store.upsert(TENANT, name, scope, "EntityX", "sftp", null, YAML + marker, grants)));
     }
 
     private ExportManifestStore.Row row(String name) {
-        return QuarkusTransaction.requiringNew().call(() -> store.find(TENANT, name).orElseThrow());
+        return TenantContext.callAs(TENANT, () ->
+            QuarkusTransaction.requiringNew().call(() -> store.find(TENANT, name).orElseThrow()));
     }
 
     private ExportManifestStore.Row given(String name) {

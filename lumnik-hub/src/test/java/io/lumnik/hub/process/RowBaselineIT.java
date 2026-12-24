@@ -17,6 +17,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.sql.TableLock;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.TestTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -402,7 +403,7 @@ class RowBaselineIT {
                     st.execute("UPDATE pg_catalog.pg_index SET indisvalid = true "
                         + "WHERE indexrelid = 'connector.rbl_in_flight'::regclass");
                 }
-                CompletableFuture<Void> seeding = CompletableFuture.runAsync(this::seed);
+                CompletableFuture<Void> seeding = CompletableFuture.runAsync(this::seed, TestThreads.OWN);
                 next = seeding;
                 // the seed waits for the build: not done after a second (a seed that ignored it ends, or fails on the row)
                 assertThat(catchThrowable(() -> seeding.get(1, SECONDS))).isInstanceOf(TimeoutException.class);
@@ -415,7 +416,7 @@ class RowBaselineIT {
             if (next != null && !next.isDone()) {
                 try {
                     next.get(30, SECONDS);
-                } catch (Exception ignored) {
+                } catch (Exception _) {
                     // the test has already failed for its own reason
                 }
             }
@@ -842,7 +843,7 @@ class RowBaselineIT {
             parking.setAutoCommit(false);
             try (Statement st = parking.createStatement()) {   // a consumer parking holds the watch FOR KEY SHARE
                 st.execute("SELECT 1 FROM core.process_row_watch WHERE tenant_id = 1 FOR KEY SHARE");
-                Step s = CompletableFuture.supplyAsync(() -> worker.page(run)).get(10, SECONDS);
+                Step s = CompletableFuture.supplyAsync(() -> worker.page(run), TestThreads.OWN).get(10, SECONDS);
                 assertThat(s).isIn(Step.MORE, Step.DONE);
             }
             parking.rollback();

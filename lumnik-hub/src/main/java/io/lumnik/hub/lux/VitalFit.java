@@ -2,6 +2,7 @@ package io.lumnik.hub.lux;
 
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.common.unit.Vocabulary;
+import io.lumnik.hub.metric.Durations;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
@@ -43,10 +44,16 @@ public final class VitalFit {
         if (!metric.materialize()) return Optional.of("spec.metric: the metric is not materialised");
         if (!metric.by().isEmpty() || metric.grain() != null)
             return Optional.of("spec.metric: the metric has groups (by); a vital reads one row");
+        // periods and over_time also cut a result at a coverage, which moves with no content changing (#2578)
         if (metric.periods().declared()) return notOneMeasure("periods");
         if (metric.overTime().declared()) return notOneMeasure("over_time");
         if (metric.across().declared()) return notOneMeasure("across");
-        if (metric.durations().declared()) return notOneMeasure("durations");
+        // #2578: a duration is a number of each row, which only the rows move; read or not, open: coverage is refused
+        for (Durations.Duration d : metric.durations().entries().values()) {
+            if (d.open() == Durations.Open.COVERAGE) return Optional.of("spec.metric: the metric's spec.durations."
+                + d.name() + ".open is coverage: its result is cut at the sources' coverage, which a vital does not "
+                + "read yet");
+        }
         if (!metric.measures().containsKey(measure)) return Optional.of("spec.measure: not a measure of the metric");
         // #2489: a vital has no rows: a unit read from each one means nothing here (a stored one reads, and does not fit)
         if (unit != null && UnitRef.of(unit) instanceof UnitRef.PerRow)

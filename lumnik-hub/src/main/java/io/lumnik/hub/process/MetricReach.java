@@ -2,6 +2,7 @@ package io.lumnik.hub.process;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.PointKey;
@@ -38,7 +39,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 record MetricReach(String target, String metric, String sourceTable, List<String> matchKeys, String key, String column,
                    String bound) implements Reach {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     /** Every reach of an Entity's metric joins: one from each source giving a join's first column and its match key. */
     static List<MetricReach> of(EntityManifest m, EntityViewCompiler.Sources catalog) {

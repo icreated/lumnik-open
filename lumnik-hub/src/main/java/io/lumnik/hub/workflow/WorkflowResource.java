@@ -2,6 +2,7 @@ package io.lumnik.hub.workflow;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
@@ -13,6 +14,7 @@ import jakarta.ws.rs.core.UriInfo;
 
 import java.util.List;
 
+@CallerBound
 @Path("/api/platform/workflows")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission({"lm_admin", "lm_superadmin"})

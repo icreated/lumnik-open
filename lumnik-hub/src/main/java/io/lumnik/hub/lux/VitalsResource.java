@@ -3,6 +3,7 @@ package io.lumnik.hub.lux;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -31,6 +32,7 @@ import java.util.stream.Collectors;
  * Reads and deletes of kind:Vital (#2336). A vital follows its metric's current scope ({@link VitalStore#visible}):
  * a caller outside it gets the uniform {@code 403}, and a vital whose metric is gone is as absent to a bound caller.
  */
+@CallerBound
 @Path("/api/vitals")
 @Produces(MediaType.APPLICATION_JSON)
 public class VitalsResource {

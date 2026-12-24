@@ -3,7 +3,6 @@ package io.lumnik.hub.webhook;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.event.DeadLetterReplayer;
@@ -119,17 +118,17 @@ public class WebhookConsumer implements DeadLetterReplayer {
             try {
                 em.createNativeQuery("SET LOCAL app.current_tenant = '" + d.getTenantId() + "'")
                   .executeUpdate();
-                CurrentTenantHolder.set(d.getTenantId());
-                WebhookEndpoint ep = endpointRepo.findLiveById(d.getEndpointId());
-                if (ep == null || !wants(ep, d.getEventType(), entityOf(d))) {
-                    d.setAttempts(3); // endpoint gone, unsubscribed, or entity_filter no longer matches: stop retrying
-                    markNoHttpResult(d, "endpoint gone, unsubscribed, or entity_filter no longer matches — retries stopped");
-                    d.setClaimedUntil(null);
-                    return new Claim(d.getId(), d.getTenantId(), null, null, null, null);
-                }
-                return new Claim(d.getId(), d.getTenantId(), ep, d.getEventType(), d.getEventId(), d.getPayload());
+                return TenantContext.callAs(d.getTenantId(), () -> {
+                    WebhookEndpoint ep = endpointRepo.findLiveById(d.getEndpointId());
+                    if (ep == null || !wants(ep, d.getEventType(), entityOf(d))) {
+                        d.setAttempts(3); // endpoint gone, unsubscribed, or entity_filter no longer matches: stop retrying
+                        markNoHttpResult(d, "endpoint gone, unsubscribed, or entity_filter no longer matches — retries stopped");
+                        d.setClaimedUntil(null);
+                        return new Claim(d.getId(), d.getTenantId(), null, null, null, null);
+                    }
+                    return new Claim(d.getId(), d.getTenantId(), ep, d.getEventType(), d.getEventId(), d.getPayload());
+                });
             } finally {
-                CurrentTenantHolder.clear();
                 em.createNativeQuery(SET_SYSTEM_TENANT).executeUpdate();
             }
         });
@@ -176,13 +175,13 @@ public class WebhookConsumer implements DeadLetterReplayer {
                 // the claim transaction, so bind the row's tenant again here.
                 em.createNativeQuery("SET LOCAL app.current_tenant = '" + c.tenantId() + "'")
                   .executeUpdate();
-                CurrentTenantHolder.set(c.tenantId());
-                WebhookDelivery d = deliveryRepo.findById(c.deliveryId());
-                if (d == null) return; // purged under us — nothing left to record
-                outcome.accept(d);
-                d.setClaimedUntil(null); // claim released: retryable again unless it just capped
+                TenantContext.runAs(c.tenantId(), () -> {
+                    WebhookDelivery d = deliveryRepo.findById(c.deliveryId());
+                    if (d == null) return; // purged under us — nothing left to record
+                    outcome.accept(d);
+                    d.setClaimedUntil(null); // claim released: retryable again unless it just capped
+                });
             } finally {
-                CurrentTenantHolder.clear();
                 em.createNativeQuery(SET_SYSTEM_TENANT).executeUpdate();
             }
         });

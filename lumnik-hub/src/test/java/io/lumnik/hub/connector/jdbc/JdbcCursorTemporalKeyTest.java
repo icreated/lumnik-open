@@ -3,12 +3,16 @@ package io.lumnik.hub.connector.jdbc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
+import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.OffsetTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -52,12 +56,53 @@ class JdbcCursorTemporalKeyTest {
     assertEquals(d, back.pk().get("DAY"));
   }
 
+  /** A plain java.sql.Time, from a provider that returns one: its wall clock, to the millisecond its text drops (#2607). */
   @Test
-  void a_time_key_comes_back_a_time() throws Exception {
-    Time t = Time.valueOf("10:15:30");
+  void a_plain_time_key_comes_back_to_the_millisecond() throws Exception {
+    Time t = new Time(Time.valueOf("10:15:30").getTime() + 123);
     JdbcCursor back = persisted(new JdbcCursor("", null, Map.of("AT", t)));
-    assertInstanceOf(Time.class, back.pk().get("AT"));
-    assertEquals(t, back.pk().get("AT"));
+    assertEquals(LocalTime.parse("10:15:30.123"), back.pk().get("AT"));
+  }
+
+  /**
+   * #2607: a time of day as the reader hands it over keeps every digit through the cursor, and comes back as the
+   * value its column compares with: a {@code LocalTime} for a {@code time} (MAX is 24:00), an {@code OffsetTime} for a
+   * {@code timetz}. A key that came back to the second resumed before its own row, or past the rest of its second.
+   */
+  @Test
+  void a_time_of_day_key_comes_back_with_every_digit() throws Exception {
+    Map<String, Object> pk = new LinkedHashMap<>();
+    pk.put("T", TimeOfDay.of(LocalTime.parse("12:34:56.123456")));
+    pk.put("END", TimeOfDay.of(LocalTime.MAX));
+    pk.put("TZ", TimeOfDay.of(OffsetTime.parse("12:34:56.123456+02:00")));
+    JdbcCursor back = persisted(new JdbcCursor("", null, pk));
+    assertEquals(LocalTime.parse("12:34:56.123456"), back.pk().get("T"));
+    assertEquals(LocalTime.MAX, back.pk().get("END"));
+    assertEquals(OffsetTime.parse("12:34:56.123456+02:00"), back.pk().get("TZ"));
+  }
+
+  /** A decimal key keeps its last digit: JSON's number reads back as a double. */
+  @Test
+  void a_decimal_key_comes_back_to_its_last_digit() throws Exception {
+    BigDecimal amount = new BigDecimal("123456789012.123456");
+    JdbcCursor back = persisted(new JdbcCursor("", null, Map.of("AMOUNT", amount)));
+    assertEquals(amount, back.pk().get("AMOUNT"));
+  }
+
+  /** #2607: the watermark's value comes back in its type, as a key's does. */
+  @Test
+  void a_watermark_value_comes_back_in_its_type() throws Exception {
+    assertEquals(1500, ((Number) watermarkBack(1500L)).intValue());
+    assertEquals(new BigDecimal("123456789012.123456"), watermarkBack(new BigDecimal("123456789012.123456")));
+    assertEquals(Timestamp.valueOf("2026-03-01 10:00:00.123456789"),
+        watermarkBack(Timestamp.valueOf("2026-03-01 10:00:00.123456789")));
+    assertEquals(LocalTime.parse("12:34:56.123456"), watermarkBack(TimeOfDay.of(LocalTime.parse("12:34:56.123456"))));
+    assertEquals(0.1f, watermarkBack(0.1f), "a real, not the double nearest to its text");
+    assertEquals("A-12", watermarkBack("A-12"), "a varchar watermark stays text");
+  }
+
+  private static Object watermarkBack(Object value) throws Exception {
+    return persisted(new JdbcCursor("W", value, Map.of("ID", 1L))).value();
   }
 
   @Test
@@ -69,12 +114,25 @@ class JdbcCursorTemporalKeyTest {
     assertEquals(id, back.pk().get("ID"));
   }
 
+  /**
+   * Old shapes, with no type information: plain numbers and strings, a watermark always as text. A key reads as
+   * JSON gave it. The watermark: a primary-key column serving as it takes the key's value; a timestamp's text is
+   * parsed back; any other stays text (#2607).
+   */
   @Test
   void a_cursor_written_before_this_change_still_reads() throws Exception {
-    // Old shape: no type information, plain numbers and strings. It must keep working unchanged.
-    JsonNode old = M.readTree("{\"type\":\"JdbcWatermark\",\"col\":\"\",\"keys\":[\"id\"],\"pk\":{\"id\":42}}");
-    JdbcCursor back = JdbcCursor.fromConnectorCursor(new ConnectorCursor(old, Instant.now()));
+    JdbcCursor back = writtenBefore("{\"col\":\"\",\"keys\":[\"id\"],\"pk\":{\"id\":42}}");
     assertEquals(42, ((Number) back.pk().get("id")).intValue());
+    assertEquals(Time.valueOf("10:15:30"),
+        writtenBefore("{\"col\":\"\",\"pk\":{\"AT\":\"10:15:30\"},\"pkTypes\":{\"AT\":\"time\"}}").pk().get("AT"));
+    assertEquals(500, ((Number) writtenBefore("{\"col\":\"id\",\"value\":\"500\",\"pk\":{\"id\":500}}").value()).intValue());
+    assertEquals(Timestamp.valueOf("2026-03-01 10:00:00.123456"),
+        writtenBefore("{\"col\":\"W\",\"value\":\"2026-03-01 10:00:00.123456\",\"pk\":{\"id\":1}}").value());
+    assertEquals("500", writtenBefore("{\"col\":\"W\",\"value\":\"500\",\"pk\":{\"id\":1}}").value());
+  }
+
+  private static JdbcCursor writtenBefore(String json) throws Exception {
+    return JdbcCursor.fromConnectorCursor(new ConnectorCursor(M.readTree(json), Instant.now()));
   }
 
   @Test

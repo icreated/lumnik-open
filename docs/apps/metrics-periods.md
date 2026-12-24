@@ -94,10 +94,10 @@ A moment later, once it is computed:
 $ lm metric get family_quarter
 Trimestre à date par famille
 
-FAMILLE      CA    MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF       _DISPUTED
-Filtration   1500  650                                                                                                                                                     2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00.000+00:00  0
-Hydraulique  5700  1950                                                                                                                                                    2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00.000+00:00  0
-Roulements   2700  770                                                                                                                                                     2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00.000+00:00  0
+FAMILLE      CA    MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF  _DISPUTED
+Filtration   1500  650                                                                                                                                                     2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00Z      0
+Hydraulique  5700  1950                                                                                                                                                    2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00Z      0
+Roulements   2700  770                                                                                                                                                     2026-07-01               2026-07-01             2026-04-01                2026-04-01              0               2026-07-01T18:00:00Z      0
 
   ca: EUR
   marge: EUR
@@ -140,10 +140,10 @@ e9a26307  acme-desk-invoice-lines  default   Completed  16  16   0        0     
 $ lm metric get family_quarter
 Trimestre à date par famille
 
-FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF       _DISPUTED
-Filtration   2750   1040   1250                  1500                   390                      650                       -16.7                    260                     2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00.000+00:00  0
-Hydraulique  10450  3550   4750                  3200                   1600                     1100                      48.4                     -500                    2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00.000+00:00  0
-Roulements   4670   1320   1970                  2100                   550                      590                       -6.2                     40                      2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00.000+00:00  0
+FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF  _DISPUTED
+Filtration   2750   1040   1250                  1500                   390                      650                       -16.7                    260                     2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00Z      0
+Hydraulique  10450  3550   4750                  3200                   1600                     1100                      48.4                     -500                    2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00Z      0
+Roulements   4670   1320   1970                  2100                   550                      590                       -6.2                     40                      2026-07-01               2026-08-10             2026-04-01                2026-05-11              40              2026-08-10T18:00:00Z      0
 
   ca: EUR
   marge: EUR
@@ -234,10 +234,10 @@ Applied metric "family_months" (definition version 1)
 $ lm metric get family_months
 Mois complets par famille
 
-FAMILLE      CA     MOIS_CA_CURRENT  MOIS_CA_PREVIOUS  MOIS_CURRENT_START  MOIS_CURRENT_END  MOIS_PREVIOUS_START  MOIS_PREVIOUS_END  MOIS_DAYS  MOIS_COVERAGE_AS_OF            TROIS_MOIS_CA_CURRENT  TROIS_MOIS_CA_PREVIOUS  TROIS_MOIS_CURRENT_START  TROIS_MOIS_CURRENT_END  TROIS_MOIS_PREVIOUS_START  TROIS_MOIS_PREVIOUS_END  TROIS_MOIS_DAYS  TROIS_MOIS_COVERAGE_AS_OF      _DISPUTED
-Filtration   2750   1250             0                 2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00.000+00:00  1850                   900                     2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00.000+00:00  0
-Hydraulique  10450  3800             2500              2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00.000+00:00  7700                   1800                    2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00.000+00:00  0
-Roulements   4670   1150             0                 2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00.000+00:00  2550                   1300                    2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00.000+00:00  0
+FAMILLE      CA     MOIS_CA_CURRENT  MOIS_CA_PREVIOUS  MOIS_CURRENT_START  MOIS_CURRENT_END  MOIS_PREVIOUS_START  MOIS_PREVIOUS_END  MOIS_DAYS  MOIS_COVERAGE_AS_OF   TROIS_MOIS_CA_CURRENT  TROIS_MOIS_CA_PREVIOUS  TROIS_MOIS_CURRENT_START  TROIS_MOIS_CURRENT_END  TROIS_MOIS_PREVIOUS_START  TROIS_MOIS_PREVIOUS_END  TROIS_MOIS_DAYS  TROIS_MOIS_COVERAGE_AS_OF  _DISPUTED
+Filtration   2750   1250             0                 2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00Z  1850                   900                     2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00Z       0
+Hydraulique  10450  3800             2500              2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00Z  7700                   1800                    2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00Z       0
+Roulements   4670   1150             0                 2026-07-01          2026-08-01        2026-06-01           2026-07-01         31         2026-08-10T18:00:00Z  2550                   1300                    2026-05-01                2026-08-01              2026-02-01                 2026-05-01               92               2026-08-10T18:00:00Z       0
 
   ca: EUR
   mois_ca_current: EUR
@@ -319,10 +319,10 @@ ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-L
 $ lm metric get family_quarter
 Trimestre à date par famille
 
-FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF       _DISPUTED
-Filtration   2750   1040   1250                  1500                   390                      650                       -16.7                    260                     2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00.000+00:00  0
-Hydraulique  10450  3550   4750                  3200                   1600                     1100                      48.4                     -500                    2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00.000+00:00  0
-Roulements   4670   1320   1970                  2700                   550                      770                       -27.0                    220                     2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00.000+00:00  0
+FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF  _DISPUTED
+Filtration   2750   1040   1250                  1500                   390                      650                       -16.7                    260                     2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00Z      0
+Hydraulique  10450  3550   4750                  3200                   1600                     1100                      48.4                     -500                    2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00Z      0
+Roulements   4670   1320   1970                  2700                   550                      770                       -27.0                    220                     2026-07-01               2026-08-11             2026-04-01                2026-05-12              41              2026-08-11T18:00:00Z      0
 
   ca: EUR
   marge: EUR
@@ -425,10 +425,10 @@ the ones above.
 $ lm metric get family_quarter
 Trimestre à date par famille
 
-FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF       _DISPUTED
-Filtration   3250   1210   0                     0                      0                        0                                                  0                       2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00.000+00:00  0
-Hydraulique  12450  4240   400                   0                      140                      0                                                  -140                    2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00.000+00:00  0
-Roulements   5570   1580   0                     0                      0                        0                                                  0                       2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00.000+00:00  0
+FAMILLE      CA     MARGE  TRIMESTRE_CA_CURRENT  TRIMESTRE_CA_PREVIOUS  TRIMESTRE_MARGE_CURRENT  TRIMESTRE_MARGE_PREVIOUS  TRIMESTRE_CROISSANCE_CA  TRIMESTRE_MARGE_PERDUE  TRIMESTRE_CURRENT_START  TRIMESTRE_CURRENT_END  TRIMESTRE_PREVIOUS_START  TRIMESTRE_PREVIOUS_END  TRIMESTRE_DAYS  TRIMESTRE_COVERAGE_AS_OF  _DISPUTED
+Filtration   3250   1210   0                     0                      0                        0                                                  0                       2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00Z      0
+Hydraulique  12450  4240   400                   0                      140                      0                                                  -140                    2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00Z      0
+Roulements   5570   1580   0                     0                      0                        0                                                  0                       2026-10-01               2026-10-05             2026-07-01                2026-07-05              4               2026-10-05T18:00:00Z      0
 
   ca: EUR
   marge: EUR

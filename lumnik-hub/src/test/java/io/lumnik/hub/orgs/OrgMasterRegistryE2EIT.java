@@ -1,9 +1,9 @@
 package io.lumnik.hub.orgs;
 
 import com.sun.net.httpserver.HttpServer;
-import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.identity.geo.Coords;
 import io.lumnik.identity.geo.Geocoder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.webhook.WebhookConsumer;
@@ -19,6 +19,7 @@ import org.mockito.Mockito;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -73,7 +74,6 @@ class OrgMasterRegistryE2EIT {
             tenantId.set(json.getLong("id"));
         }
 
-        TenantContextFilter.CURRENT_TENANT.set(tenantId.get());
         Mockito.when(geocoder.resolve(Mockito.any()))
             .thenReturn(Optional.of(new Coords(new BigDecimal("48.85"), new BigDecimal("2.35"))));
         lastPayload.set(null);
@@ -88,35 +88,37 @@ class OrgMasterRegistryE2EIT {
     @Test
     void create_org_triggers_signed_webhook() {
         long tid = tenantId.get();
-        int port = receiver.getAddress().getPort();
-        given().contentType("application/json")
-            .header("X-Tenant-ID", Long.toString(tid))
-            .body("""
-                  {"name":"e2e-hook","targetUrl":"http://localhost:%d/hook",
-                   "platform":"generic","authMode":"HMAC",
-                   "secret":"S3CRET","eventTypes":["org.created"]}""".formatted(port))
-        .when().post("/api/tenants/" + tid + "/integrations")
-        .then().statusCode(201);
+        new Caller(tid, null, Set.of()).run(() -> {
+            int port = receiver.getAddress().getPort();
+            given().contentType("application/json")
+                .header("X-Tenant-ID", Long.toString(tid))
+                .body("""
+                      {"name":"e2e-hook","targetUrl":"http://localhost:%d/hook",
+                       "platform":"generic","authMode":"HMAC",
+                       "secret":"S3CRET","eventTypes":["org.created"]}""".formatted(port))
+            .when().post("/api/tenants/" + tid + "/integrations")
+            .then().statusCode(201);
 
-        given().contentType("application/json")
-            .header("X-Tenant-ID", Long.toString(tid))
-            .body("""
-                  {"code":"E2E-AG","name":"Agence E2E","city":"Paris","country":"FR","summary":false}""")
-        .when().post("/api/tenants/" + tid + "/orgs")
-        .then().statusCode(201);
+            given().contentType("application/json")
+                .header("X-Tenant-ID", Long.toString(tid))
+                .body("""
+                      {"code":"E2E-AG","name":"Agence E2E","city":"Paris","country":"FR","summary":false}""")
+            .when().post("/api/tenants/" + tid + "/orgs")
+            .then().statusCode(201);
 
-        // Drive the webhook consumer sweep manually (scheduler paused — this is the only cursor writer)
-        await().atMost(ofSeconds(20)).pollInterval(ofSeconds(1)).until(() -> {
-            try {
-                TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, webhookConsumer::batchProcessor));
-            } catch (Exception e) {
-                // Log but continue polling — the outbox table may not be ready yet
-                System.err.println("drainBatch error (will retry): " + e.getMessage());
-            }
-            return lastPayload.get() != null;
+            // Drive the webhook consumer sweep manually (scheduler paused — this is the only cursor writer)
+            await().atMost(ofSeconds(20)).pollInterval(ofSeconds(1)).until(() -> {
+                try {
+                    TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, webhookConsumer::batchProcessor));
+                } catch (Exception e) {
+                    // Log but continue polling — the outbox table may not be ready yet
+                    System.err.println("drainBatch error (will retry): " + e.getMessage());
+                }
+                return lastPayload.get() != null;
+            });
+
+            assertThat(lastPayload.get()).contains("E2E-AG");
+            assertThat(lastSignature.get()).startsWith("sha256=");
         });
-
-        assertThat(lastPayload.get()).contains("E2E-AG");
-        assertThat(lastSignature.get()).startsWith("sha256=");
     }
 }

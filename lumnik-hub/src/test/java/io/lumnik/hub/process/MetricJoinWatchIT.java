@@ -6,7 +6,9 @@ import static io.lumnik.hub.testsupport.EntityFormulaFixture.TAUX;
 import static io.lumnik.hub.testsupport.EntityFormulaFixture.commercial;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.lumnik.hub.testsupport.EventItSupport.scalar;
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,6 +34,7 @@ import io.lumnik.hub.testsupport.TestTables;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.lumnik.testkit.auth.TestIdentity;
 import jakarta.inject.Inject;
 import java.time.Instant;
 import java.util.List;
@@ -152,6 +155,7 @@ class MetricJoinWatchIT {
 
     @AfterEach
     void clean() {
+        execSql(adminDs, "DELETE FROM core.event_dead_letter WHERE consumer_name = '" + LookupFanOut.CONSUMER_NAME + "'");
         execSql(adminDs, "DELETE FROM core.process_manifest WHERE name = 'mjw-gros'");
         execSql(adminDs, "DELETE FROM core.event_outbox WHERE event_type = '" + TYPE + "' OR (event_type = 'metric.published' "
             + "AND entity_key = '" + METRIC + "')");
@@ -289,6 +293,37 @@ class MetricJoinWatchIT {
         publish(T);
 
         assertThat(work()).as("C-1's group only").isEqualTo(1);
+        assertThat(decisions()).containsExactly("O-1");
+    }
+
+    /**
+     * #2636: a metric's publication queues its fan-out too; given up after its last failed page, it keeps a dead letter
+     * on the publication, whose replay takes it up again — the work rows are all that is left of which groups changed.
+     */
+    @Test
+    void aPublicationsFanOutGivenUpKeepsADeadLetterWhoseReplayTakesItUpAgain() {
+        owes(T, "C-1", "500");
+        publish(T);
+        owes(T, "C-1", "1300");
+        MetricBuilds.publish(adminDs, refreshes, materializer, T, METRIC);
+        long event = scalar(adminDs, "SELECT max(id) FROM core.event_outbox WHERE event_type = 'metric.published' AND "
+            + "entity_key = '" + METRIC + "' AND tenant_id = " + T);
+        joins.onPublished(T, METRIC, event);
+        baseline.runAll();
+        try (FailingFanOutPages failing = FailingFanOutPages.on(adminDs)) {
+            failing.failEveryPass(fanOut);
+        }
+        assertThat(decisions()).isEmpty();
+        int letter = given().headers(TestIdentity.tenantAndUser(T)).get("/api/platform/events/dead-letters?open=true&consumer="
+                + LookupFanOut.CONSUMER_NAME)
+            .then().statusCode(200).body("target", contains("process:mjw-gros")).body("eventId", contains((int) event))
+            .extract().path("[0].id");
+
+        given().headers(TestIdentity.tenantAndUser(T)).post("/api/platform/events/dead-letters/" + letter + "/replay")
+            .then().statusCode(200);
+        fanOut.drain(500);
+        baseline.runAll();
+
         assertThat(decisions()).containsExactly("O-1");
     }
 

@@ -3,6 +3,7 @@ package io.lumnik.hub.metric;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -12,6 +13,7 @@ import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.ProcessUnitChangedException;
 import io.lumnik.hub.export.ExportUnitFit;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.process.RowRollFit;
@@ -39,6 +41,7 @@ import java.util.TreeSet;
  * tenant holds is a {@code 409}, an entity this tenant does not read a {@code 404}.
  */
 @DeploymentWide
+@CallerBound
 @Path("/api/metrics/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -60,7 +63,7 @@ public class MetricApplyResource {
     long tenant = RequireTenant.current();
     MetricManifestParser parser = MetricManifestParser.INSTANCE;
 
-    JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+    JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
     // Before the parse: a key the door does not honor is refused as unknown whatever its value, never by the
     // parser's own words, which would tell that the key exists.
     List<String> unknown = parser.unknownKeys(root);

@@ -454,9 +454,9 @@ Applied metric "due_by_order" (definition version 1)
 $ lm metric get due_by_order
 Échéance par commande
 
-ORDER_NO  DUE_AMOUNT  LAST_DUE                       _DISPUTED
-SO-1      1500        2026-07-01T14:30:00.000+00:00  0
-SO-2      980.5       2026-07-03T09:00:00.000+00:00  1
+ORDER_NO  DUE_AMOUNT  LAST_DUE              _DISPUTED
+SO-1      1500        2026-07-01T14:30:00Z  0
+SO-2      980.5       2026-07-03T09:00:00Z  1
 
   due_amount: EUR
   due_amount = sum(amount), by order_no
@@ -480,9 +480,9 @@ Applied metric "due_by_order" (definition version 2)
 $ lm metric get due_by_order
 Échéance par commande
 
-ORDER_NO  DUE_AMOUNT  LAST_DUE                       WEIGHT               WEIGHT_TOTAL  _DISPUTED
-SO-1      1500        2026-07-01T14:30:00.000+00:00  60.4716790969562588  2480.5        1
-SO-2      980.5       2026-07-03T09:00:00.000+00:00  39.5283209030437412  2480.5        1
+ORDER_NO  DUE_AMOUNT  LAST_DUE              WEIGHT               WEIGHT_TOTAL  _DISPUTED
+SO-1      1500        2026-07-01T14:30:00Z  60.4716790969562588  2480.5        1
+SO-2      980.5       2026-07-03T09:00:00Z  39.5283209030437412  2480.5        1
 
   due_amount: EUR
   weight: %

@@ -1,12 +1,8 @@
 package io.lumnik.hub.hook;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
-import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
-import com.networknt.schema.ValidationMessage;
+import io.lumnik.hub.json.ClasspathSchema;
 import io.lumnik.hub.manifest.HubYaml;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
@@ -26,14 +22,13 @@ public class HookManifestScanner {
     private static final String DESCRIPTION = "description";
 
     private static final Logger LOG = Logger.getLogger(HookManifestScanner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final YAMLMapper YAML_MAPPER = HubYaml.mapper();
 
     @Inject HookRegistry registry;
 
     @PostConstruct
     public void scan() {
-        JsonSchema schema = loadSchema();
+        ClasspathSchema schema = ClasspathSchema.load("META-INF/schemas/hooks-schema.json");
         YAMLMapper yaml = YAML_MAPPER;
         try {
             Enumeration<URL> urls = Thread.currentThread().getContextClassLoader()
@@ -46,13 +41,7 @@ public class HookManifestScanner {
                 yamlCount++;
                 try (InputStream in = url.openStream()) {
                     JsonNode doc = yaml.readTree(in);
-                    Set<ValidationMessage> errors = schema.validate(doc);
-                    if (!errors.isEmpty()) {
-                        String msg = "Invalid hooks.yaml at " + url + ":\n  " +
-                                     String.join("\n  ",
-                                       errors.stream().map(ValidationMessage::getMessage).toList());
-                        throw new IllegalStateException(msg);
-                    }
+                    schema.requireValid(doc, "hooks.yaml at " + url);
                     String module = doc.path("module").asText();
                     hookCount    += loadHooks(doc, module);
                     calloutCount += loadCallouts(doc, module);
@@ -62,17 +51,6 @@ public class HookManifestScanner {
                       hookCount, calloutCount, yamlCount);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to scan hooks.yaml files", e);
-        }
-    }
-
-    private JsonSchema loadSchema() {
-        try (InputStream in = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream("META-INF/schemas/hooks-schema.json")) {
-            if (in == null) throw new IllegalStateException("hooks-schema.json not on classpath");
-            JsonNode node = MAPPER.readTree(in);
-            return JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V7).getSchema(node);
-        } catch (IOException e) {
-            throw new IllegalStateException("Cannot load hooks-schema.json", e);
         }
     }
 

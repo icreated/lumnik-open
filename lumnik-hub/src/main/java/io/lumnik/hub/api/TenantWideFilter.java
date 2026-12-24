@@ -2,6 +2,7 @@ package io.lumnik.hub.api;
 
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.Caller;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.Priorities;
@@ -26,8 +27,10 @@ public class TenantWideFilter implements ContainerRequestFilter {
 
   @Override
   public void filter(ContainerRequestContext ctx) {
-    if (ScopeGrants.granted().isPresent()) {
-      ctx.abortWith(ApiErrors.scopeNotGranted());
-    }
+    Caller.runFor(ctx, () -> {
+      if (ScopeGrants.granted().isPresent()) {
+        ctx.abortWith(ApiErrors.scopeNotGranted());
+      }
+    });
   }
 }

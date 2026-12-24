@@ -86,8 +86,8 @@ $ curl -s https://<hub>/scim/v2/Users -H "Authorization: Bearer <a user JWT>"
 - **`DELETE` soft-deletes.** A re-POST of the same `(issuer, externalId)` revives the user.
 - **Neither is a GDPR erasure.** The row remains until an operator removes it:
   [GDPR & personal data](gdpr.md#the-rights-in-practice).
-- **A SCIM write leaves no audit row**, deprovisioning included.
-  [The audit trail](index.md#not-recorded)
+- **A SCIM write is audited.** Its row has no actor and says `via: scim`. A deactivation shows
+  `archivedAt`, a delete `deletedAt`. [The audit trail](index.md#the-audit-trail)
 
 ## Not supported
 

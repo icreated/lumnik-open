@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.migration;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.flyway.PlatformFlywayRunner;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -9,6 +10,7 @@ import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/migrations")
 @Produces(MediaType.APPLICATION_JSON)
 public class MigrationAdminResource {

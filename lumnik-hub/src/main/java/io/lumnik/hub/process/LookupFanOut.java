@@ -5,6 +5,9 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.event.DeadLetterReplayer;
+import io.lumnik.hub.event.EventDeadLetters;
+import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.sql.ManagedIndex;
 import io.lumnik.hub.sql.ManagedIndex.State;
 import io.lumnik.hub.sql.TemporalText;
@@ -51,7 +54,10 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
  * read decides what exists.
  */
 @ApplicationScoped
-public class LookupFanOut {
+public class LookupFanOut implements DeadLetterReplayer {
+
+    /** The consumer of the fan-outs given up (#2636): a letter {@code process:<name>} on the change that queued them. */
+    static final String CONSUMER_NAME = "process-fanout";
 
     private static final Logger LOG = Logger.getLogger(LookupFanOut.class);
 
@@ -77,6 +83,7 @@ public class LookupFanOut {
     @Inject ProcessConsumer consumer;
     @Inject ProcessManifestStore store;
     @Inject FusedRowReader fused;
+    @Inject EventDeadLetters deadLetters;
     @Inject MatchIndexes matchIndexes;
     @Inject ManagedIndex indexes;
 
@@ -329,21 +336,122 @@ public class LookupFanOut {
             });
     }
 
-    /** A failed page rolled back with its transaction: say it on the row, in a transaction of its own, and count the attempt. */
+    /**
+     * A failed page rolled back with its transaction: say it on the row, in a transaction of its own, and count the attempt.
+     * The attempt that gives the row up keeps a dead letter of it (#2636): nothing claims a failed row again, so the rows
+     * not yet paged would otherwise be evaluated by nobody. A letter that cannot be kept takes the give-up back: the attempt
+     * still counts, its back-off with it, and the row is tried again.
+     *
+     * <p>The letter is written in the give-up's transaction, so the two are seen together: a replay that finds the letter
+     * open finds its row failed, and a give-up still committing reopens the letter a replay closed meanwhile. The letter
+     * comes first, the order of a replay, which holds the letter while it re-arms the rows on another connection: in the
+     * other order the two could wait on each other across connections, a wait PostgreSQL cannot see as a deadlock.
+     */
     private void recordFailure(Work w, RuntimeException e) {
-        LOG.warnf(e, "LookupFanOut: the page of work row %d failed — it is tried again", w.id());
+        Integer kept;
         try {
-            Jdbc.update(adminDs, "LookupFanOut.failure",
-                "UPDATE core.process_fanout SET attempts = attempts + 1, last_error = ?, updated_at = now(), "
-                + "status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END WHERE id = ? AND tenant_id = ?", ps -> {
-                    ps.setString(1, Jdbc.failureText("LookupFanOut.page", e));
-                    ps.setInt(2, MAX_ATTEMPTS);
-                    ps.setLong(3, w.id());
-                    ps.setLong(4, w.tenantId());
-                });
+            kept = Jdbc.transaction(adminDs, "LookupFanOut.failure", c -> {
+                if (lastAttempt(c, w)) {
+                    try {
+                        return Jdbc.underSavepoint(c, "LookupFanOut.giveUp", x -> giveUp(x, w, e));
+                    } catch (NotGivenUp moved) {
+                        // another node's page or give-up moved the row since it was read: this failure counts as any other
+                    } catch (RuntimeException unkept) {
+                        LOG.errorf(unkept, "LookupFanOut: the dead letter of work row %d of process '%s' could not be kept — "
+                            + "the row is not given up", w.id(), w.process().name());
+                    }
+                }
+                countAttempt(c, w, e, false);
+                return null;
+            });
         } catch (RuntimeException again) {
             LOG.warnf(again, "LookupFanOut: the failure of work row %d could not be recorded", w.id());
+            return;
         }
+        if (kept == null) {
+            LOG.warnf(e, "LookupFanOut: the page of work row %d failed — it is tried again", w.id());
+        } else {
+            LOG.errorf(e, "LookupFanOut: work row %d of process '%s' (event %d) is given up after %d failed pages — %s", w.id(),
+                w.process().name(), w.eventId(), MAX_ATTEMPTS, kept == 0
+                    ? "its change is no longer in the event log, so no dead letter could be kept" : "kept as a dead letter");
+        }
+    }
+
+    /** Whether this failure would be the row's last: it reaches {@link #MAX_ATTEMPTS}, the row not given up already. */
+    private static boolean lastAttempt(Connection c, Work w) {
+        return Jdbc.queryOne(c, "LookupFanOut.lastAttempt", "SELECT attempts + 1 >= ? AND status <> 'failed' "
+            + "FROM core.process_fanout WHERE id = ? AND tenant_id = ?", ps -> {
+                ps.setInt(1, MAX_ATTEMPTS);
+                ps.setLong(2, w.id());
+                ps.setLong(3, w.tenantId());
+            }, rs -> rs.getBoolean(1)).orElse(false);
+    }
+
+    /**
+     * The letter, then the row; how many letters were kept. A row that moved since {@link #lastAttempt} read it is not
+     * given up: {@link NotGivenUp} takes the letter back with it.
+     */
+    private int giveUp(Connection c, Work w, RuntimeException e) {
+        int letters = deadLetters.record(c, CONSUMER_NAME, w.eventId(), ProcessConsumer.TARGET_PREFIX + w.process().name(), e);
+        if (!countAttempt(c, w, e, true)) throw new NotGivenUp();
+        return letters;
+    }
+
+    /** The row was not given up after all; nothing to say, the failure is counted as any other. */
+    private static final class NotGivenUp extends RuntimeException {
+        NotGivenUp() {
+            super(null, null, false, false);
+        }
+    }
+
+    /**
+     * One more attempt on the row, its error and its back-off; whether it gave the row up. Only {@code givesUp}, an attempt
+     * that kept its letter first, fails it at {@link #MAX_ATTEMPTS}; any other stays one below, to be tried again. A row
+     * given up already is left as it is: another node failing the same page must not lower the attempts its replay looks
+     * for.
+     */
+    private static boolean countAttempt(Connection c, Work w, RuntimeException e, boolean givesUp) {
+        return Jdbc.queryOne(c, "LookupFanOut.failure", "UPDATE core.process_fanout SET attempts = LEAST(attempts + 1, ?), "
+            + "last_error = ?, updated_at = now(), status = CASE WHEN ? AND attempts + 1 >= ? THEN 'failed' ELSE status END "
+            + "WHERE id = ? AND tenant_id = ? AND status <> 'failed' RETURNING status = 'failed'", ps -> {
+                ps.setInt(1, givesUp ? MAX_ATTEMPTS : MAX_ATTEMPTS - 1);
+                ps.setString(2, Jdbc.failureText("LookupFanOut.page", e));
+                ps.setBoolean(3, givesUp);
+                ps.setInt(4, MAX_ATTEMPTS);
+                ps.setLong(5, w.id());
+                ps.setLong(6, w.tenantId());
+            }, rs -> rs.getBoolean(1)).orElse(false);
+    }
+
+    @Override
+    public String consumer() {
+        return CONSUMER_NAME;
+    }
+
+    /**
+     * Re-arms the process's fan-outs of the event that were given up: their cursor kept, their attempts reset. A row failed
+     * because its Entity no longer joins is not one. None given up any more — taken up already, done, or gone with its
+     * deleted process — leaves nothing for the letter to stand for: it closes.
+     *
+     * <p>The letter is held first ({@link EventDeadLetters#replay} claims it until its transaction ends), the rows after, on
+     * the admin connection: the order of a give-up, which writes its letter before it fails its row. The re-arm commits
+     * on its own: a replay that fails after it leaves the letter open, and the next one closes it, finding nothing given up.
+     */
+    @Override
+    public void replay(EventOutboxRow event, String targetKey) {
+        if (!targetKey.startsWith(ProcessConsumer.TARGET_PREFIX)) throw new IllegalStateException("not a fan-out's letter");
+        String process = targetKey.substring(ProcessConsumer.TARGET_PREFIX.length());
+        int taken = Jdbc.update(adminDs, "LookupFanOut.takeUp", "UPDATE core.process_fanout f SET status = 'pending', "
+            + "attempts = 0, last_error = NULL, updated_at = now() FROM core.process_manifest p WHERE p.id = f.process_id "
+            + "AND p.tenant_id = f.tenant_id AND f.tenant_id = ? AND f.source_event_id = ? AND p.name = ? "
+            + "AND f.status = 'failed' AND f.attempts >= ?", ps -> {
+                ps.setLong(1, event.getTenantId());
+                ps.setLong(2, event.getId());
+                ps.setString(3, process);
+                ps.setInt(4, MAX_ATTEMPTS);
+            });
+        if (taken == 0) LOG.infof("LookupFanOut: no fan-out of process '%s' is given up on event %d any more", process,
+            event.getId());
     }
 
     /** Finished rows are kept for their numbers ({@code affected}, {@code processed}, the span), then removed. */

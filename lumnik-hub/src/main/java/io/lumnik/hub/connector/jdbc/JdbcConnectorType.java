@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.jdbc;
 
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
@@ -31,6 +32,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.time.ZoneId;
 
 import java.util.*;
@@ -41,7 +43,7 @@ public class JdbcConnectorType implements ConnectorType {
 
   public static final String TYPE_ID = "jdbc-generic";
 
-  private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final ObjectMapper MAPPER = Mappers.writing().build();
 
   @Inject JdbcDialectRegistry dialectRegistry;
   @Inject HikariPoolRegistry  poolRegistry;
@@ -168,7 +170,9 @@ public class JdbcConnectorType implements ConnectorType {
       if (!rs.next()) return RunStart.none();
       List<String> keys = w.keyColumns();
       List<Object> values = new ArrayList<>(keys.size());
-      for (int i = 1; i <= keys.size(); i++) values.add(rs.getObject(i));
+      // Read as the rows are, every digit (#2607): a time key as the driver's java.sql.Time, to the millisecond,
+      // was a ceiling below a row the table held.
+      for (int i = 1; i <= keys.size(); i++) values.add(w.dialect().readColumn(rs, i));
       return new RunStart(new JdbcRunBound(keys, values), List.of());
     } catch (SQLException | RuntimeException e) {
       // A connection-class failure (SQLSTATE 08…) is the one the READER cannot survive either: no
@@ -179,6 +183,11 @@ public class JdbcConnectorType implements ConnectorType {
       SourceUnreachableException unreachable = JdbcUnreachable.of(w.schema() + "." + w.table(), e);
       if (unreachable != null) throw unreachable;
       if (e instanceof RuntimeException r) throw r;
+      // A provider refusing a key's type (JdbcDialect.readColumn) names the column and the type: its words, as the
+      // reader gives them.
+      if (e instanceof SQLFeatureNotSupportedException refused)
+        throw new RuntimeException("measuring the run's target on " + w.schema() + "." + w.table() + ": "
+            + refused.getMessage(), e);
       throw new RuntimeException(
           Jdbc.failureText("measuring the run's target on " + w.schema() + "." + w.table(), e), e);
     }

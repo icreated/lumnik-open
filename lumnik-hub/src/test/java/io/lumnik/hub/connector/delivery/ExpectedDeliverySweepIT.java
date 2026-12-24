@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -289,7 +290,7 @@ class ExpectedDeliverySweepIT {
             Jdbc.update(door, "door", "UPDATE connector.connector SET delivery_epoch = delivery_epoch + 1 WHERE id = ?",
                 ps -> ps.setObject(1, connector));
 
-            CompletableFuture<Integer> judged = CompletableFuture.supplyAsync(this::judge);
+            CompletableFuture<Integer> judged = CompletableFuture.supplyAsync(this::judge, TestThreads.OWN);
             LockWaits.awaitBlockedBy(admin, door);
             door.commit();
 

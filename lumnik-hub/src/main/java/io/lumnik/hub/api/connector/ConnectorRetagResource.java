@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.connector;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.ChunkRetagger;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+@CallerBound
 @Path("/api/platform/connectors/{id}/retag")
 @Produces(MediaType.APPLICATION_JSON)
 public class ConnectorRetagResource {

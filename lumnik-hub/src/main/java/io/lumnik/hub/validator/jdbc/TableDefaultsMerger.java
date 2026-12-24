@@ -3,6 +3,7 @@ package io.lumnik.hub.validator.jdbc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.json.JsonNodes;
 
 import java.util.Iterator;
@@ -10,7 +11,7 @@ import java.util.Map;
 
 public final class TableDefaultsMerger {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Mappers.writing().build();
 
     private TableDefaultsMerger() {}
 

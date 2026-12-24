@@ -1,6 +1,7 @@
 package io.lumnik.hub.search;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
@@ -17,6 +18,7 @@ import java.util.Map;
  * Provider-neutral capability discovery (#668): lets a client tell "Search is not installed" from
  * "Search is down" before it ever asks a question. Always {@code 200} — the body is the answer.
  */
+@CallerBound
 @Path("/api/search/capability")
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "Search")

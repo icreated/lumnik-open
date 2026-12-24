@@ -42,8 +42,9 @@ import java.util.stream.Collectors;
 
 /**
  * The trust of one result (#2336): the streams beneath it, each judged by its facts ({@link TrustRules}); what is known
- * of the result itself — its date, its last computation, and whether it holds what its tables and joined results hold
- * now ({@link ContentDiff}: its mutation digest against {@link MetricFreshness#digests}', which is {@code live}'s); and
+ * of the result itself — its date, its last computation, whether it holds what its tables and joined results hold
+ * now ({@link ContentDiff}: its mutation digest against {@link MetricFreshness#digests}', which is {@code live}'s), and
+ * for one cut at a coverage whether that coverage owes it a build ({@link MetricCoverage#owes}, #2643); and
  * the same of each joined result it read, followed by the id its digest names — by the live digest's when its own
  * cannot say. A writer whose runs carry no endpoint is lowered by its endpoints' worst delivery, never confirmed by it.
  * Read on the caller's admin connection, in its snapshot, the tenant bound by hand in every statement. SELECT only: never
@@ -51,7 +52,9 @@ import java.util.stream.Collectors;
  * are read together ({@link #readAll}), whatever their number and the number of streams and connectors beneath: one
  * statement for their rows, one per entity they read and per metric those join, one for the counts of every table
  * beneath, one for every stream beneath those tables, one for every delivery expected beneath; per joined result
- * followed, its row, its metric and its last error, each once, and what it reads that was not read with them.
+ * followed, its row, its metric and its last error, each once, and what it reads that was not read with them; per
+ * entity of a result cut at a coverage, its source tables (one statement per entity on its source chain), whose
+ * streams are among those already read.
  */
 @ApplicationScoped
 public class LuxTrustReader {
@@ -145,7 +148,8 @@ public class LuxTrustReader {
      * ({@code idx_run_connector_started}). A stream is probed once whatever the number of its tables, and the tenant
      * checked on the run found, as {@code MetricCoverage} checks it. Each stream also says whether it lost rows still
      * waiting ({@link #LOST}), whether rows read under a guessed encoding remain ({@link #GUESSED}) and whether values
-     * its runs emptied are still missing ({@link #CELLS}). Bound: the
+     * its runs emptied are still missing ({@link #CELLS}), and the coverage it attests ({@link MetricCoverage#of}),
+     * which the materialised {@code streams} already holds. Bound: the
      * tables twice and the tenant ({@link MetricCoverage#bindStreams}), then the tenant of the connectors.
      */
     static final String SQL = "WITH " + MetricCoverage.streams() + ", heads AS (SELECT s.writer, s.endpoint, "
@@ -161,13 +165,14 @@ public class LuxTrustReader {
         + "WHERE n.tenant_id = s.tenant) last ON true) "
         + "SELECT s.t, s.writer, s.writer_name, s.endpoint, s.endpoint_name, "
         + "CASE WHEN c.type_id = '" + CsvFileConnectorType.TYPE_ID + "' THEN c.config->'expects' END, h.attested, "
-        + "h.status, h.ended_at, h.lost, h.guessed, h.cells FROM streams s JOIN heads h ON h.writer = s.writer "
-        + "AND h.endpoint IS NOT DISTINCT FROM s.endpoint JOIN connector.connector c ON c.id = s.writer AND c.tenant_id = ?";
+        + "h.status, h.ended_at, h.lost, h.guessed, h.cells, s.covered_at "
+        + "FROM streams s JOIN heads h ON h.writer = s.writer AND h.endpoint IS NOT DISTINCT FROM s.endpoint "
+        + "JOIN connector.connector c ON c.id = s.writer AND c.tenant_id = ?";
 
     /** One stream and one table it writes: an endpoint of a writer, or the writer itself when its runs carry none. */
     private record Stream(String table, UUID writer, String writerName, UUID endpoint, String endpointName,
                           String expects, boolean attested, String lastStatus, Instant lastEnded, boolean lost,
-                          boolean guessed, boolean cells) {
+                          boolean guessed, boolean cells, Instant coveredAt) {
 
         String component() {
             return endpoint == null ? "connector:" + writerName : "endpoint:" + writerName + "/" + endpointName;
@@ -188,13 +193,16 @@ public class LuxTrustReader {
     }
 
     /**
-     * A result's own row, read by its id: its metric, its data's date, and its mutation digest, null from before V107.
+     * A result's own row, read by its id: its metric, the definition version it was computed from, its data's date, its
+     * mutation digest, null from before V107, and the coverage it was cut at with the instant that coverage owes it a
+     * build from, both null when cut at none.
      */
-    private record Row(String metric, Instant asOf, String mutations) {}
+    private record Row(String metric, int definitionVersion, Instant asOf, String mutations, String fingerprint,
+                       Instant rebuildAt) {}
 
     /** Results by id, the tenant's only. Bound: the ids (a bigint array), the tenant. */
-    private static final String ROWS = "SELECT id, metric, as_of, mutations::text FROM core.metric_generation "
-        + "WHERE id = ANY (?) AND tenant_id = ?";
+    private static final String ROWS = "SELECT id, metric, definition_version, as_of, mutations::text, "
+        + "coverage_fingerprint, coverage_rebuild_at FROM core.metric_generation WHERE id = ANY (?) AND tenant_id = ?";
 
     @Inject DeliveryObservations deliveries;
     @Inject MetricStore metrics;
@@ -233,7 +241,8 @@ public class LuxTrustReader {
      * stored digest the hub cannot read is {@code evaluation.error} on the result, logged, never compared as « same ».
      * What lies beneath is judged whatever G's digest says: the streams, and the joined results G's digest names — or,
      * when it names none it can be read for (no G, G gone, no digest, an unreadable one, one from before #2349 with
-     * no {@code joined} entry), those standing now, the ones the live digest names.
+     * no {@code joined} entry), those standing now, the ones the live digest names. A G cut at a coverage is
+     * {@code result.behind} on its entity once its sources' coverage owes it a build ({@link MetricCoverage#owes}).
      */
     private int result(Snapshot snapshot, MetricTarget target, List<String> above, List<TrustReason> reasons) {
         List<String> metric = with(above, "metric:" + target.metric());
@@ -281,6 +290,13 @@ public class LuxTrustReader {
             }
         }
         int streams = streams(snapshot, List.copyOf(live.get().counts().keySet()), entity, reasons);
+        // #2643: cut at a coverage, G moves when the coverage does, its content unchanged: behind once it owes a build
+        Row r = row.orElse(null);
+        TrustReason coverage = TrustReason.on(ReasonCodes.RESULT_BEHIND, TrustState.UNKNOWN, entity);
+        if (r != null && r.fingerprint() != null && !reasons.contains(coverage)
+            && MetricCoverage.owes(snapshot.coverage(target.entity()), r.fingerprint(), r.rebuildAt())) {
+            reasons.add(coverage);   // once: the entity's content may have said it already (a joined result moved)
+        }
         for (Map.Entry<String, Long> j : joinedResults.entrySet()) {
             streams += joined(snapshot, j.getKey(), j.getValue(), entity, reasons);
         }
@@ -292,7 +308,8 @@ public class LuxTrustReader {
      * its paths continuing {@code above}: the number of streams beneath it. A metric already on the path is not
      * followed again, its reasons are there; one beyond {@link #DEPTH} is {@code attestation.depth}. A result deleted
      * since is not followed: the live digest names another result (its {@code result.behind}). A metric the tenant
-     * does not read is {@code attestation.none} on it: nothing beneath it can be named, never trusted by default.
+     * does not read is {@code attestation.none} on it: nothing beneath it can be named, never trusted by default. A
+     * result of an older definition version than the metric's is {@code result.behind} on it (#2645).
      */
     private int joined(Snapshot snapshot, String metric, Long generation, List<String> above,
                        List<TrustReason> reasons) {
@@ -308,6 +325,10 @@ public class LuxTrustReader {
         if (stored.isEmpty()) {
             reasons.add(TrustReason.on(ReasonCodes.ATTESTATION_NONE, TrustState.UNKNOWN, with(above, node)));
             return 0;
+        }
+        if (row.isPresent() && row.get().definitionVersion() != stored.get().definitionVersion()) {
+            TrustReason older = TrustReason.on(ReasonCodes.RESULT_BEHIND, TrustState.UNKNOWN, with(above, node));
+            if (!reasons.contains(older)) reasons.add(older);   // once: a joined result that moved said it already
         }
         MetricTarget target = new MetricTarget(metric, stored.get().entity(), generation,
             row.map(Row::asOf).orElse(null), snapshot.lastError(metric));
@@ -381,6 +402,8 @@ public class LuxTrustReader {
         /** By name, of the joined results followed: their metric, and their last computation's error. */
         private final Map<String, Optional<StoredMetric>> stored = new HashMap<>();
         private final Map<String, Optional<String>> lastErrors = new HashMap<>();
+        /** By entity, of the results cut at a coverage: its sources' coverage now. */
+        private final Map<String, MetricCoverage.Coverage> coverages = new HashMap<>();
 
         Snapshot(Connection admin, long tenant, Collection<MetricTarget> targets) {
             this.admin = admin;
@@ -406,6 +429,18 @@ public class LuxTrustReader {
         /** {@code entity}'s digest now ({@link MetricFreshness#digests}); empty when the tenant reads no such entity. */
         Optional<Digest> digest(String entity) {
             return digests.computeIfAbsent(entity, e -> MetricFreshness.digests(admin, tenant, List.of(e)).get(e));
+        }
+
+        /**
+         * {@code entity}'s sources' coverage now, as the build walks it ({@link MetricCoverage#walk}), from the streams
+         * read beneath its tables, a superset of its source tables ({@link MetricWatermark#sourceTables}); once.
+         */
+        MetricCoverage.Coverage coverage(String entity) {
+            return coverages.computeIfAbsent(entity, e -> {
+                List<String> tables = MetricWatermark.sourceTables(admin, tenant, e);
+                return MetricCoverage.of(tables, written(tables).stream()
+                    .map(s -> new MetricCoverage.Covered(s.table(), s.writer(), s.endpoint(), s.coveredAt())).toList());
+            });
         }
 
         /** The tenant's metric {@code name}; empty when it reads none. */
@@ -469,7 +504,8 @@ public class LuxTrustReader {
             Jdbc.query(admin, "LuxTrustReader.rows", ROWS, ps -> {
                 ps.setArray(1, ps.getConnection().createArrayOf("bigint", ids.toArray()));
                 ps.setLong(2, tenant);
-            }, rs -> Map.entry(rs.getLong(1), new Row(rs.getString(2), Jdbc.instant(rs, 3), rs.getString(4))))
+            }, rs -> Map.entry(rs.getLong(1), new Row(rs.getString(2), rs.getInt(3), Jdbc.instant(rs, 4),
+                rs.getString(5), rs.getString(6), Jdbc.instant(rs, 7))))
                 .forEach(e -> rows.put(e.getKey(), Optional.of(e.getValue())));
         }
 
@@ -479,7 +515,7 @@ public class LuxTrustReader {
                 ps.setLong(next, tenant);   // the connectors
             }, rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
                 rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBoolean(7), rs.getString(8),
-                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11), rs.getBoolean(12)));
+                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11), rs.getBoolean(12), Jdbc.instant(rs, 13)));
         }
     }
 

@@ -3,6 +3,7 @@ package io.lumnik.identity.tenant;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.identity.IdentityErrors;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
@@ -19,6 +20,7 @@ import org.hibernate.Session;
 import java.util.List;
 
 @TenantWide
+@CallerBound
 @Path("/api/tenants")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

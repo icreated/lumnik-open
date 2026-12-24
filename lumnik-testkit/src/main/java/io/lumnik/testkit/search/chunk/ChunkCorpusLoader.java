@@ -1,7 +1,8 @@
 package io.lumnik.testkit.search.chunk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.testkit.search.baseline.BaselineIO;
 import io.lumnik.testkit.search.corpus.CorpusLoader;
@@ -24,7 +25,7 @@ import java.util.Set;
  */
 public final class ChunkCorpusLoader {
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = Mappers.reading(YAMLMapper.builder()).build();
     private static final int MIN_GRADE = 0;
     private static final int MAX_GRADE = 3;
     private static final int RELEVANT_GRADE = 2;

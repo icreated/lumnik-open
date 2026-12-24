@@ -16,6 +16,7 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -337,7 +338,8 @@ class MetricApplyIT {
         AtomicReference<CompletableFuture<MetricApplyResult>> apply = new AtomicReference<>();
         Jdbc.transaction(adminDs, "MetricApplyIT.holder", c -> {
             EntityDefinitionLock.exclusive(c, ENTITY);
-            apply.set(CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(moved), moved, null, 1L)));
+            apply.set(CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(moved), moved, null, 1L),
+                TestThreads.OWN));
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
             return null;
         });
@@ -358,7 +360,8 @@ class MetricApplyIT {
 
         CompletableFuture<MetricApplyResult> apply;
         try (Connection orderLock = holding(ENTITY); Connection otherLock = holding("AcmeOther2150")) {
-            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L));
+            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L),
+                TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
             moveAndCommit(orderLock, "metric2150_raced", "AcmeOther2150");
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("AcmeOther2150"), 1);
@@ -384,7 +387,8 @@ class MetricApplyIT {
         CompletableFuture<MetricApplyResult> apply;
         try (Connection orderLock = holding(ENTITY); Connection otherLock = holding("AcmeOther2150");
              Connection fusedLock = holding("AcmeFused2150")) {
-            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L));
+            apply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L),
+                TestThreads.OWN);
             // each attempt waits on the entity the row moved to last, and finds it moved again
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
             moveAndCommit(orderLock, "metric2150_raced", "AcmeOther2150");
@@ -414,7 +418,8 @@ class MetricApplyIT {
         Jdbc.transaction(adminDs, "MetricApplyIT.gate", c -> {
             EntityDefinitionLock.exclusive(c, ENTITY);
             for (int i = 0; i < 2; i++)
-                applies.add(CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L)));
+                applies.add(CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(yaml), yaml, null, 1L),
+                    TestThreads.OWN));
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 2);
             return null;
         });
@@ -673,7 +678,8 @@ class MetricApplyIT {
 
         CompletableFuture<MetricDelete> delete;
         try (Connection orderLock = holding(ENTITY); Connection otherLock = holding("AcmeOther2150")) {
-            delete = CompletableFuture.supplyAsync(() -> compiler.delete(1L, "metric2150_raced", null));
+            delete = CompletableFuture.supplyAsync(() -> compiler.delete(1L, "metric2150_raced", null),
+                TestThreads.OWN);
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(ENTITY), 1);
             moveAndCommit(orderLock, "metric2150_raced", "AcmeOther2150");
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("AcmeOther2150"), 1);

@@ -1,5 +1,6 @@
 package io.lumnik.hub.bff.user;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.tenant.RequireUser;
@@ -13,6 +14,7 @@ import jakarta.ws.rs.core.Response;
 import java.util.Collections;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/users/me/scope")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

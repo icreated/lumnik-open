@@ -1,6 +1,7 @@
 package io.lumnik.hub.entity;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.entity.resolution.EntityIdentityRepository;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -26,6 +27,7 @@ import java.util.Locale;
  * tenant posture the resolver itself writes through — there is no RLS-enforced view over the
  * crosswalk to read through instead.
  */
+@CallerBound
 @Path("/api/entities/{name}/resolution")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

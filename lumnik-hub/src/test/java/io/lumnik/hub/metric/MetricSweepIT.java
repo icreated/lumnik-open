@@ -13,6 +13,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -239,8 +240,8 @@ class MetricSweepIT {
         applied(SHARED, DeploymentTenancy.HUBADMIN_TENANT);
         sql("DELETE FROM core.metric_refresh WHERE metric = '" + SHARED + "'");
 
-        CompletableFuture<Void> a = CompletableFuture.runAsync(scheduler::sweep);
-        CompletableFuture<Void> b = CompletableFuture.runAsync(scheduler::sweep);
+        CompletableFuture<Void> a = CompletableFuture.runAsync(scheduler::sweep, TestThreads.OWN);
+        CompletableFuture<Void> b = CompletableFuture.runAsync(scheduler::sweep, TestThreads.OWN);
         a.join();
         b.join();
 

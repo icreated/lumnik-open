@@ -12,7 +12,7 @@ import kotlin.script.experimental.api.ScriptEvaluationConfiguration
 import kotlin.script.experimental.api.onSuccess
 import kotlin.script.experimental.api.providedProperties
 import kotlin.script.experimental.api.valueOr
-import kotlin.script.experimental.host.toScriptSource
+import kotlin.script.experimental.host.StringScriptSource
 import kotlin.script.experimental.jvm.dependenciesFromCurrentContext
 import kotlin.script.experimental.jvm.jvm
 import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
@@ -96,8 +96,12 @@ class KtsScriptRunner {
 
     /** Compiles [source] (named [name] in diagnostics) and loads its class. Compile errors throw. */
     fun compile(source: String, name: String): Compiled {
+        // Kotlin 2.4's K2 script compiler reads a source as a script only when its name ends in `.kts`: a hook named
+        // `skip-if-too-small.kt` compiled as a plain file, and no script class came out (#2495). So the compiler gets
+        // a `.kts` name, and every diagnostic keeps the hook's own (the locationId).
+        val script = StringScriptSource(source, if (name.endsWith(".kts")) name else "$name.kts", name)
         val klass = host.runInCoroutineContext {
-            host.compiler(source.toScriptSource(name), compilation)
+            host.compiler(script, compilation)
                 .onSuccess { it.getClass(ScriptEvaluationConfiguration.Default) }
         }.valueOr { throw IllegalStateException("Kotlin script compilation failed for $name:\n${it.render()}") }
         // The compiler declares the provided property's exact type on the generated constructor.

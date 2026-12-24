@@ -1,14 +1,11 @@
 package io.lumnik.hub.process;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.process.ProcessManifestStore.Watching;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -49,14 +46,10 @@ class ProcessScopeBindingUnitTest {
         @Override public Optional<SchemaCard> load(long tenantId, String scope) { return Optional.empty(); }
     };
 
-    @BeforeEach void tenant() { CurrentTenantHolder.set(1L); }
-
-    @AfterEach void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
-
-    private static void bindTo(String... scopes) {
+    private static Caller bindTo(String... scopes) {
         var roles = new HashSet<>(Set.of("lm_admin"));
         for (String s : scopes) roles.add("scope:" + s);
-        CurrentRolesHolder.set(roles);
+        return new Caller(1L, null, roles);
     }
 
     @SuppressWarnings("unchecked")
@@ -65,44 +58,44 @@ class ProcessScopeBindingUnitTest {
     }
 
     @Test
-    void apply_foreign_scope_is_refused_before_anything_is_read() {
-        bindTo("magasin");
-        Response r = new ProcessApplyResource().apply(CLIENTS_PROCESS);
+    void apply_foreign_scope_is_refused_before_anything_is_read() throws Exception {
+        Caller caller = bindTo("magasin");
+        Response r = caller.call(() -> new ProcessApplyResource().apply(CLIENTS_PROCESS));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
     }
 
     @Test
-    void apply_refuses_before_disclosing_whether_the_scope_even_exists() {
-        bindTo("magasin");
-        Response real = new ProcessApplyResource().apply(CLIENTS_PROCESS);
-        Response invented = new ProcessApplyResource()
-            .apply(CLIENTS_PROCESS.replace("scope: clients", "scope: pas-un-scope"));
+    void apply_refuses_before_disclosing_whether_the_scope_even_exists() throws Exception {
+        Caller caller = bindTo("magasin");
+        Response real = caller.call(() -> new ProcessApplyResource().apply(CLIENTS_PROCESS));
+        Response invented = caller.call(() -> new ProcessApplyResource()
+            .apply(CLIENTS_PROCESS.replace("scope: clients", "scope: pas-un-scope")));
 
         assertThat(real.getStatus()).isEqualTo(invented.getStatus()).isEqualTo(403);
         assertThat(errorOf(real)).isEqualTo(errorOf(invented));
     }
 
     @Test
-    void apply_granted_scope_passes_the_gate() {
-        bindTo("clients");
+    void apply_granted_scope_passes_the_gate() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith();   // the name is free — apply also asks the STORED scope (#509)
         res.cards = emptyCards;
 
-        assertThat(res.apply(CLIENTS_PROCESS).getStatus())
+        assertThat(caller.call(() -> res.apply(CLIENTS_PROCESS)).getStatus())
             .as("past the gate, then the honest no-schema").isEqualTo(404);
     }
 
     @Test
-    void apply_unscoped_user_is_untouched() {
-        CurrentRolesHolder.set(Set.of("lm_admin"));
+    void apply_unscoped_user_is_untouched() throws Exception {
+        Caller caller = new Caller(1L, null, Set.of("lm_admin"));
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith();
         res.cards = emptyCards;
 
-        assertThat(res.apply(CLIENTS_PROCESS).getStatus()).isEqualTo(404);
+        assertThat(caller.call(() -> res.apply(CLIENTS_PROCESS)).getStatus()).isEqualTo(404);
     }
 
     // ---- the STORED scope: an apply may not re-home what the caller does not hold (#509) ----
@@ -115,14 +108,14 @@ class ProcessScopeBindingUnitTest {
         // Holding magasin is enough to declare INTO magasin — that is the incoming check, and it
         // passes. The name is the other half of the address, and it is taken by clients: the upsert
         // would rewrite that row's scope to magasin and the clients process would be gone.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("gold-client-arrive", "clients"));
         res.cards = emptyCards;
 
         // The boundary THROWS rather than handing back a refusal a door could drop on the floor
         // (ApplyScopeBoundary's javadoc); JAX-RS serves the attached response, so the wire is 403.
-        assertThatThrownBy(() -> res.apply(MAGASIN_PROCESS))
+        assertThatThrownBy(() -> caller.call(() -> res.apply(MAGASIN_PROCESS)))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e.getResponse())).isEqualTo("scope not granted");
@@ -130,24 +123,24 @@ class ProcessScopeBindingUnitTest {
     }
 
     @Test
-    void apply_updates_a_process_of_a_scope_the_caller_does_hold() {
-        bindTo("clients");
+    void apply_updates_a_process_of_a_scope_the_caller_does_hold() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("gold-client-arrive", "clients"));
         res.cards = emptyCards;
 
-        assertThat(res.apply(CLIENTS_PROCESS).getStatus())
+        assertThat(caller.call(() -> res.apply(CLIENTS_PROCESS)).getStatus())
             .as("its own manifest: past both gates, then the honest no-schema").isEqualTo(404);
     }
 
     @Test
-    void apply_of_a_free_name_is_not_refused() {
-        bindTo("magasin");
+    void apply_of_a_free_name_is_not_refused() throws Exception {
+        Caller caller = bindTo("magasin");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("stock-bas", "magasin"));   // a different name
         res.cards = emptyCards;
 
-        assertThat(res.apply(MAGASIN_PROCESS).getStatus())
+        assertThat(caller.call(() -> res.apply(MAGASIN_PROCESS)).getStatus())
             .as("nothing is stored under this name — creating it is not re-homing").isEqualTo(404);
     }
 
@@ -177,14 +170,14 @@ class ProcessScopeBindingUnitTest {
     }
 
     @Test
-    void list_shows_only_the_processes_of_scopes_the_user_holds() {
-        bindTo("clients");
+    void list_shows_only_the_processes_of_scopes_the_user_holds() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("gold", "clients"), row("stock-bas", "magasin"));
 
         @SuppressWarnings("unchecked")
         List<ProcessApplyResource.ProcessInfo> out =
-            (List<ProcessApplyResource.ProcessInfo>) res.list().getEntity();
+            (List<ProcessApplyResource.ProcessInfo>) caller.call(res::list).getEntity();
 
         assertThat(out).extracting(ProcessApplyResource.ProcessInfo::name)
             .as("a bound user must not learn that 'stock-bas' exists")
@@ -192,37 +185,38 @@ class ProcessScopeBindingUnitTest {
     }
 
     @Test
-    void manifest_of_a_foreign_scope_is_refused() {
-        bindTo("clients");
+    void manifest_of_a_foreign_scope_is_refused() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("stock-bas", "magasin"));
 
-        Response r = res.manifest("stock-bas");
+        Response r = caller.call(() -> res.manifest("stock-bas"));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
     }
 
     @Test
-    void manifest_of_a_granted_scope_is_served() {
-        bindTo("clients");
+    void manifest_of_a_granted_scope_is_served() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("gold", "clients"));
 
-        assertThat(res.manifest("gold").getStatus()).isEqualTo(200);
+        assertThat(caller.call(() -> res.manifest("gold")).getStatus()).isEqualTo(200);
     }
 
     @Test
-    void delete_and_enabled_of_a_foreign_scope_are_refused() {
+    void delete_and_enabled_of_a_foreign_scope_are_refused() throws Exception {
         // The two doors #487 added answer the boundary the manifest door already did — and answer
         // it BEFORE touching the row, so a bound admin cannot learn that 'stock-bas' exists by
         // trying to remove it.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith(row("stock-bas", "magasin"));
 
-        Response deleted = res.delete("stock-bas");
-        Response toggled = res.setEnabled("stock-bas", new ProcessApplyResource.EnabledRequest(false));
+        Response deleted = caller.call(() -> res.delete("stock-bas"));
+        Response toggled =
+            caller.call(() -> res.setEnabled("stock-bas", new ProcessApplyResource.EnabledRequest(false)));
 
         assertThat(deleted.getStatus()).isEqualTo(403);
         assertThat(errorOf(deleted)).isEqualTo("scope not granted");
@@ -231,20 +225,21 @@ class ProcessScopeBindingUnitTest {
     }
 
     @Test
-    void delete_and_enabled_of_an_unknown_process_are_404_not_403() {
-        bindTo("clients");
+    void delete_and_enabled_of_an_unknown_process_are_404_not_403() throws Exception {
+        Caller caller = bindTo("clients");
         ProcessApplyResource res = new ProcessApplyResource();
         res.store = storeWith();
 
-        assertThat(res.delete("nope").getStatus()).isEqualTo(404);
-        assertThat(res.setEnabled("nope", new ProcessApplyResource.EnabledRequest(true)).getStatus())
-            .isEqualTo(404);
+        assertThat(caller.call(() -> res.delete("nope")).getStatus()).isEqualTo(404);
+        assertThat(caller.call(() -> res.setEnabled("nope", new ProcessApplyResource.EnabledRequest(true)))
+            .getStatus()).isEqualTo(404);
     }
 
     @Test
-    void enabled_without_a_flag_is_refused_before_the_store_is_touched() {
-        bindTo("clients");
+    void enabled_without_a_flag_is_refused_before_the_store_is_touched() throws Exception {
+        Caller caller = bindTo("clients");
         // No store wired: a 400 here proves the body check runs first.
-        assertThat(new ProcessApplyResource().setEnabled("gold", null).getStatus()).isEqualTo(400);
+        assertThat(caller.call(() -> new ProcessApplyResource().setEnabled("gold", null)).getStatus())
+            .isEqualTo(400);
     }
 }

@@ -145,6 +145,22 @@ class EntityIdentityRepositoryReadsTest {
         .containsExactly(new ProposedCandidate(ghost, 0.4));
   }
 
+  /** #2498: the evidence is an append-only ledger a later hub may add a field to; this hub still reads it. */
+  @Test
+  void a_candidate_a_later_hub_wrote_with_a_field_this_one_does_not_know_still_reads() {
+    long tenant = freshTenant();
+    UUID ghost = UUID.randomUUID();
+    UUID identityRef = seedIdentity(tenant, ENTITY_TYPE, "erp", "cust-9", "ambiguous", null);
+    seedEvidence(tenant, ENTITY_TYPE, "erp", "cust-9", identityRef, "propose:search",
+        "[]", "[{\"entityId\":\"" + ghost + "\",\"score\":0.4,\"later\":\"x\"}]", "ambiguous", "automatic",
+        OffsetDateTime.now());
+
+    List<EntityIdentityRepository.AmbiguousIdentity> rows = repository.inTransaction(c ->
+        repository.listAmbiguous(c, tenant, ENTITY_TYPE, 100, 0));
+
+    assertThat(rows.get(0).discardedCandidates()).containsExactly(new ProposedCandidate(ghost, 0.4));
+  }
+
   @Test
   void the_set_aside_of_an_event_comes_back_from_the_ambiguity_list_and_from_the_history() {
     long tenant = freshTenant();
@@ -324,7 +340,7 @@ class EntityIdentityRepositoryReadsTest {
     List<LogProbe.Line> lines = LogProbe.capture(EntityIdentityRepository.class, () -> {
       try {
         repository.inTransaction(c -> repository.evidenceHistory(c, tenant, ENTITY_TYPE, "erp", "cust-2"));
-      } catch (RuntimeException ignored) {
+      } catch (RuntimeException _) {
         // the throw is this test's OTHER assertion's job — here only the log line matters.
       }
     });

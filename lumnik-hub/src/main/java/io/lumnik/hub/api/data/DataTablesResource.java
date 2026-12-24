@@ -3,6 +3,7 @@ package io.lumnik.hub.api.data;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.sql.TemporalText;
@@ -43,6 +44,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * <p>Scope bounds them too ({@link DynamicTableScope}): a table a caller may not read is left
  * out of the list, and reading its rows is the uniform {@code 403 scope not granted}.
  */
+@CallerBound
 @Path("/api/platform/data/tables")
 @Produces(MediaType.APPLICATION_JSON)
 public class DataTablesResource {

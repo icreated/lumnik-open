@@ -26,6 +26,22 @@ public final class LockWaits {
     }
   }
 
+  /**
+   * Until a session waits on a lock, its statement naming {@code table} — that name whole, not a longer one it begins;
+   * 30 seconds at most. For a holder the test does not have the connection of: a request of the hub's own.
+   */
+  public static void awaitWaiterOn(DataSource ds, String table) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    String named = table.replace(".", "\\.") + "\\M";
+    while (Jdbc.queryOne(ds, "LockWaits.waiterOn", "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+        + "AND datname = current_database() AND wait_event_type = 'Lock' AND query ~ ?",
+        ps -> ps.setString(1, named), rs -> rs.getLong(1)).orElseThrow() == 0) {
+      if (System.nanoTime() > deadline)
+        throw new AssertionError("no session waited on a lock of " + table + " within 30 s: " + describeWaits(ds, table));
+      Thread.sleep(50);
+    }
+  }
+
   /** An advisory lock taken as {@code hashtextextended(key, 0)}: its bigint splits into {@code classid} (high half) and {@code objid} (low half). Two binds, both the key. */
   private static final String ON_KEY = "locktype = 'advisory' AND objsubid = 1 "
       + "AND classid::bigint = (hashtextextended(?, 0) >> 32) & 4294967295 "
@@ -45,6 +61,25 @@ public final class LockWaits {
     while (advisoryCount(ds, key, "NOT granted") < n) {
       if (System.nanoTime() > deadline)
         throw new AssertionError(n + " session(s) never waited on the advisory lock " + key + " within 30 s");
+      Thread.sleep(20);
+    }
+  }
+
+  /**
+   * Until a session waits on one that is itself waiting for the advisory lock of {@code key}: a request of the hub's own
+   * queued behind a transaction the test holds. Read from {@code pg_locks}, which every role sees whole, where
+   * {@code pg_stat_activity} hides another role's statements. 30 seconds at most.
+   */
+  public static void awaitWaiterOnAdvisoryWaiter(DataSource ds, String key) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (Jdbc.queryOne(ds, "LockWaits.waiterOnAdvisoryWaiter", "SELECT count(*) FROM pg_catalog.pg_locks w WHERE NOT w.granted "
+        + "AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks pg_locks WHERE NOT granted AND " + ON_KEY
+        + " AND pg_locks.pid = ANY(pg_blocking_pids(w.pid)))", ps -> {
+          ps.setString(1, key);
+          ps.setString(2, key);
+        }, rs -> rs.getLong(1)).orElseThrow() == 0) {
+      if (System.nanoTime() > deadline)
+        throw new AssertionError("no session waited on the one waiting for the advisory lock " + key + " within 30 s");
       Thread.sleep(20);
     }
   }

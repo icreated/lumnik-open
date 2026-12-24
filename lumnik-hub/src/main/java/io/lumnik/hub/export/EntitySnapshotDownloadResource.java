@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
@@ -34,6 +35,7 @@ import java.util.Map;
  * for why the transaction/connection open inside {@link StreamingOutput#write} rather than at the
  * resource-method level, and why tenant/actor are captured here rather than read inside it.
  */
+@CallerBound
 @Path("/api/exports/entities")
 @RequiresPermission("lm_integrator")
 public class EntitySnapshotDownloadResource {

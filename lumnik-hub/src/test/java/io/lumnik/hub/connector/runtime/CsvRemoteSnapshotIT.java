@@ -21,7 +21,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -57,9 +56,7 @@ class CsvRemoteSnapshotIT {
 
     @BeforeAll
     static void start() {
-        sftp = new GenericContainer<>(SftpTestImage.PINNED).withExposedPorts(22)
-            .withCommand(USER + ":" + PASSWORD + ":1001:1001:export")
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+        sftp = SftpTestImage.container(USER + ":" + PASSWORD + ":1001:1001:export");
         sftp.start();
     }
 
@@ -106,7 +103,7 @@ class CsvRemoteSnapshotIT {
                 utx.commit();
                 return c.getId();
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* nothing to roll back */ }
+                try { utx.rollback(); } catch (Exception _) { /* nothing to roll back */ }
                 throw new RuntimeException(e);
             }
         });

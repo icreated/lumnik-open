@@ -2,6 +2,7 @@ package io.lumnik.hub.ask;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.extraction.spi.ask.AskPort;
 
 import java.util.ArrayList;
@@ -70,7 +71,7 @@ final class FollowUp {
         "then", "now", "why", "how", "what", "so", "else", "also", "next", "more", "again", "after", "yes", "no",
         "thanks", "well");
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     private FollowUp() {}
 

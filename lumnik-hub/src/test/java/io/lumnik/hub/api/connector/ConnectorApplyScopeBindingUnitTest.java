@@ -1,13 +1,10 @@
 package io.lumnik.hub.api.connector;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -49,14 +46,10 @@ class ConnectorApplyScopeBindingUnitTest {
           target: {}
         """;
 
-    @BeforeEach void tenant() { CurrentTenantHolder.set(1L); }
-
-    @AfterEach void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
-
-    private static void bindTo(String... scopes) {
+    private static Caller bindTo(String... scopes) {
         var roles = new HashSet<>(Set.of("lm_integrator"));
         for (String s : scopes) roles.add("scope:" + s);
-        CurrentRolesHolder.set(roles);
+        return new Caller(1L, null, roles);
     }
 
     private static ConnectorApplyResource resource() {
@@ -80,9 +73,9 @@ class ConnectorApplyScopeBindingUnitTest {
 
     @Test
     void apply_into_a_foreign_scope_is_refused_before_validation_runs() throws Exception {
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
-        Response r = resource().apply(CLIENTS_CONNECTOR);
+        Response r = caller.call(() -> resource().apply(CLIENTS_CONNECTOR));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
@@ -92,9 +85,9 @@ class ConnectorApplyScopeBindingUnitTest {
     void a_scopeless_connector_is_refused_for_a_bound_user() throws Exception {
         // The same rule as reads: a scopeless resource is invisible to a bound user, so a bound
         // integrator must not be able to create one either — they could never see what they made.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        Response r = resource().apply(CLIENTS_CONNECTOR.replace("  scopes: [clients]\n", ""));
+        Response r = caller.call(() -> resource().apply(CLIENTS_CONNECTOR.replace("  scopes: [clients]\n", "")));
 
         assertThat(r.getStatus()).isEqualTo(403);
     }
@@ -102,9 +95,10 @@ class ConnectorApplyScopeBindingUnitTest {
     @Test
     void apply_into_a_partly_held_scope_list_is_refused() throws Exception {
         // granted = {clients}, manifest = [clients, magasin]: an overlap reads, it does not write.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        Response r = resource().apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [clients, magasin]"));
+        Response r = caller.call(() -> resource()
+            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [clients, magasin]")));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
@@ -112,10 +106,10 @@ class ConnectorApplyScopeBindingUnitTest {
 
     @Test
     void apply_into_every_held_scope_passes_the_gate() {
-        bindTo("clients", "magasin");
+        Caller caller = bindTo("clients", "magasin");
 
-        assertThatThrownBy(() -> resource()
-            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [clients, magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [clients, magasin]"))))
             .as("holding both, the gate lets it through to the unwired validation service")
             .isInstanceOf(NullPointerException.class)
             .hasMessageContaining("validationService");
@@ -123,22 +117,22 @@ class ConnectorApplyScopeBindingUnitTest {
 
     @Test
     void apply_into_a_granted_scope_passes_the_gate() {
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
         // Java's helpful NPE names the null: the assertion proves the call reached the unwired
         // validation service — the first thing past the gate — and not some earlier null.
-        assertThatThrownBy(() -> resource().apply(CLIENTS_CONNECTOR))
+        assertThatThrownBy(() -> caller.call(() -> resource().apply(CLIENTS_CONNECTOR)))
             .isInstanceOf(NullPointerException.class)
             .hasMessageContaining("validationService");
     }
 
     @Test
     void an_unscoped_user_is_untouched() {
-        CurrentRolesHolder.set(Set.of("lm_integrator"));
+        Caller caller = new Caller(1L, null, Set.of("lm_integrator"));
 
         // Java's helpful NPE names the null: the assertion proves the call reached the unwired
         // validation service — the first thing past the gate — and not some earlier null.
-        assertThatThrownBy(() -> resource().apply(CLIENTS_CONNECTOR))
+        assertThatThrownBy(() -> caller.call(() -> resource().apply(CLIENTS_CONNECTOR)))
             .isInstanceOf(NullPointerException.class)
             .hasMessageContaining("validationService");
     }
@@ -150,13 +144,13 @@ class ConnectorApplyScopeBindingUnitTest {
         // Holding magasin passes the incoming check. `cust` already belongs to clients, and
         // ApplyUpsert.connector finds it by (tenantId, name) and overwrites its tags: the clients
         // connector — schedule, window, endpoints and all — would become a magasin connector.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
         // The boundary THROWS rather than handing back a refusal a door could drop; JAX-RS serves
         // the attached response, so the wire is the same 403 — measured on this very door by
         // ScopeRefusalOnTheWireIT, which reads it off the socket rather than asserting it here.
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients")))
-            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients")))
+            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [magasin]"))))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e.getResponse())).isEqualTo("scope not granted");
@@ -168,18 +162,19 @@ class ConnectorApplyScopeBindingUnitTest {
         // The incoming list is a subset the caller fully holds, so allowsAll passes on it. The
         // stored tags are [clients, magasin]; re-applying as [clients] drops magasin and the
         // connector's tables stop being askable in a scope this user was never granted.
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients", "magasin"))).apply(CLIENTS_CONNECTOR))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients", "magasin")))
+            .apply(CLIENTS_CONNECTOR)))
             .isInstanceOfSatisfying(WebApplicationException.class,
                 e -> assertThat(e.getResponse().getStatus()).isEqualTo(403));
     }
 
     @Test
     void apply_updates_a_connector_of_scopes_the_caller_does_hold() {
-        bindTo("clients");
+        Caller caller = bindTo("clients");
 
-        assertThatThrownBy(() -> resource(Optional.of(List.of("clients"))).apply(CLIENTS_CONNECTOR))
+        assertThatThrownBy(() -> caller.call(() -> resource(Optional.of(List.of("clients"))).apply(CLIENTS_CONNECTOR)))
             .as("its own connector: past both gates, into the unwired validation service")
             .isInstanceOf(NullPointerException.class)
             .hasMessageContaining("validationService");
@@ -187,10 +182,10 @@ class ConnectorApplyScopeBindingUnitTest {
 
     @Test
     void apply_of_a_free_name_is_not_refused() {
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
 
-        assertThatThrownBy(() -> resource()
-            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [magasin]")))
+        assertThatThrownBy(() -> caller.call(() -> resource()
+            .apply(CLIENTS_CONNECTOR.replace("scopes: [clients]", "scopes: [magasin]"))))
             .as("nothing is stored under this name — creating it is not re-homing")
             .isInstanceOf(NullPointerException.class)
             .hasMessageContaining("validationService");

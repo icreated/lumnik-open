@@ -29,6 +29,11 @@ A dormant connector is registered — see `lm connector list`.
 A **dormant** connector is registered under the table's name, here `quick_look`. It never runs on its own. Inspect it,
 turn it into a manifest, or remove it with `lm connector delete quick_look`.
 
+The file is written 500 rows at a time, and the dormant connector is registered before the first batch. A load that
+stops halfway, on an error or a timeout, leaves the rows written so far with their connector. Load the same file again
+to complete it, or remove both with `lm connector delete quick_look`. A delete during a load waits for the batch being
+written, then removes all the load wrote: no batch is written after it.
+
 ## Where the file can be
 
 ```bash

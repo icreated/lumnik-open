@@ -10,7 +10,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -37,13 +36,9 @@ class ExportAcceptanceSftpIT extends ExportAcceptanceScenarios {
 
     @BeforeAll
     static void startSftp() throws Exception {
-        sftp = new GenericContainer<>(SftpTestImage.PINNED)
-            .withCommand(USER + ":" + PASS + ":1001::out")
-            .withExposedPorts(22)
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+        sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
-        fingerprint = SftpTestHelper.readHostKeyFingerprint("localhost", sftp.getMappedPort(22), USER,
-            PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
         relay = new GatedRelay("localhost", sftp.getMappedPort(22));
     }
 

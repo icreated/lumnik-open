@@ -1,13 +1,9 @@
 package io.lumnik.hub.entity;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.hub.entity.resolution.CascadeResolver;
 import io.lumnik.hub.entity.resolution.SameSourceAssertionException;
-import io.lumnik.hub.tenant.TenantContextFilter;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
@@ -66,17 +62,8 @@ class EntityAssertionResourceTest {
     return res;
   }
 
-  @BeforeEach
-  void tenant() {
-    CurrentTenantHolder.set(1L);
-    TenantContextFilter.CURRENT_USER.set(42L);
-  }
-
-  @AfterEach
-  void clear() {
-    CurrentTenantHolder.clear();
-    CurrentRolesHolder.clear();
-    TenantContextFilter.CURRENT_USER.remove();
+  private static Caller callerHolding(String... roles) {
+    return new Caller(1L, 42L, Set.of(roles));
   }
 
   private static final EntityAssertionResource.AssertionRequest VALID_PAIR =
@@ -84,55 +71,54 @@ class EntityAssertionResourceTest {
 
   @Test
   void bound_user_foreign_entity_same_is_403() {
-    CurrentRolesHolder.set(Set.of("lm_admin", "scope:stock"));
+    Caller caller = callerHolding("lm_admin", "scope:stock");
     EntityAssertionResource res = resourceServing(resolvable("customer", List.of("clients")), null);
-    assertRefusal(() -> res.same("customer", VALID_PAIR), 403);
+    assertRefusal(() -> caller.call(() -> res.same("customer", VALID_PAIR)), 403);
   }
 
   @Test
   void unknown_entity_same_is_404() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+    Caller caller = callerHolding("lm_admin");
     EntityAssertionResource res = resourceServing(null, null);
-    assertRefusal(() -> res.same("nope", VALID_PAIR), 404);
+    assertRefusal(() -> caller.call(() -> res.same("nope", VALID_PAIR)), 404);
   }
 
   @Test
   void entity_without_resolution_policy_same_is_400() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+    Caller caller = callerHolding("lm_admin");
     EntityAssertionResource res = resourceServing(withoutResolution("customer", List.of()), null);
-    assertRefusal(() -> res.same("customer", VALID_PAIR), 400);
+    assertRefusal(() -> caller.call(() -> res.same("customer", VALID_PAIR)), 400);
   }
 
   @Test
-  void a_missing_ref_in_the_body_is_400() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+  void a_missing_ref_in_the_body_is_400() throws Exception {
+    Caller caller = callerHolding("lm_admin");
     var body = new EntityAssertionResource.AssertionRequest(null, UUID.randomUUID(), null, null, "reason");
-    Response r = resourceServing(resolvable("customer", List.of()), null).same("customer", body);
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), null).same("customer", body));
     assertThat(r.getStatus()).isEqualTo(400);
   }
 
   @Test
   void no_authenticated_user_in_context_is_401_and_never_reaches_the_resolver() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
-    TenantContextFilter.CURRENT_USER.remove();
+    Caller caller = new Caller(1L, null, Set.of("lm_admin"));
     EntityAssertionResource res = resourceServing(resolvable("customer", List.of()), null);
-    assertRefusal(() -> res.same("customer", VALID_PAIR), 401);
+    assertRefusal(() -> caller.call(() -> res.same("customer", VALID_PAIR)), 401);
   }
 
   @Test
-  void an_unknown_ref_for_this_tenant_and_type_is_404_not_a_raw_fk_violation() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+  void an_unknown_ref_for_this_tenant_and_type_is_404_not_a_raw_fk_violation() throws Exception {
+    Caller caller = callerHolding("lm_admin");
     EntityAssertionResource res = resourceServing(resolvable("customer", List.of()), resolverRefusingForeignRef());
-    Response r = res.same("customer", VALID_PAIR);
+    Response r = caller.call(() -> res.same("customer", VALID_PAIR));
     assertThat(r.getStatus()).isEqualTo(404);
   }
 
   @Test
-  void a_same_source_refusal_from_the_resolver_is_400_not_swallowed_or_a_500() {
+  void a_same_source_refusal_from_the_resolver_is_400_not_swallowed_or_a_500() throws Exception {
     // icreated/lumnik#735: CascadeResolver.assertSame refuses two refs sharing one physical source
     // before the assertion is ever written — this door translates that refusal into a clear 400,
     // the same posture as an_unknown_ref_for_this_tenant_and_type_is_404_not_a_raw_fk_violation.
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+    Caller caller = callerHolding("lm_admin");
     CascadeResolver sameSource = new CascadeResolver() {
       @Override public void assertSame(long tenantId, String entityType, UUID leftRef, UUID rightRef,
           String assertedBy, String reason) {
@@ -140,13 +126,13 @@ class EntityAssertionResourceTest {
       }
     };
     EntityAssertionResource res = resourceServing(resolvable("customer", List.of()), sameSource);
-    Response r = res.same("customer", VALID_PAIR);
+    Response r = caller.call(() -> res.same("customer", VALID_PAIR));
     assertThat(r.getStatus()).isEqualTo(400);
   }
 
   @Test
   void a_non_fk_failure_from_the_resolver_is_not_swallowed_as_a_404() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+    Caller caller = callerHolding("lm_admin");
     CascadeResolver broken = new CascadeResolver() {
       @Override public void assertSame(long tenantId, String entityType, UUID leftRef, UUID rightRef,
           String assertedBy, String reason) {
@@ -154,7 +140,8 @@ class EntityAssertionResourceTest {
       }
     };
     EntityAssertionResource res = resourceServing(resolvable("customer", List.of()), broken);
-    assertThatThrownBy(() -> res.same("customer", VALID_PAIR)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> caller.call(() -> res.same("customer", VALID_PAIR)))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
@@ -167,20 +154,20 @@ class EntityAssertionResourceTest {
 
   @Test
   void bound_user_granted_entity_same_passes_the_gate_and_reaches_the_resolver() {
-    CurrentRolesHolder.set(Set.of("lm_admin", "scope:stock"));
+    Caller caller = callerHolding("lm_admin", "scope:stock");
     EntityAssertionResource res = resourceServing(resolvable("articles", List.of("stock")), null);
     // past every gate and validation, the resolver write is reached — proven by the NPE this
     // deliberately-null field produces (a wrong short-circuit would return normally instead).
-    assertThatThrownBy(() -> res.same("articles", VALID_PAIR))
+    assertThatThrownBy(() -> caller.call(() -> res.same("articles", VALID_PAIR)))
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("this.resolver");
   }
 
   @Test
   void bound_user_granted_entity_distinct_passes_the_gate_and_reaches_the_resolver() {
-    CurrentRolesHolder.set(Set.of("lm_admin", "scope:stock"));
+    Caller caller = callerHolding("lm_admin", "scope:stock");
     EntityAssertionResource res = resourceServing(resolvable("articles", List.of("stock")), null);
-    assertThatThrownBy(() -> res.distinct("articles", VALID_PAIR))
+    assertThatThrownBy(() -> caller.call(() -> res.distinct("articles", VALID_PAIR)))
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("this.resolver");
   }
@@ -206,13 +193,14 @@ class EntityAssertionResourceTest {
   }
 
   @Test
-  void a_source_handle_reaches_the_resolver_as_its_identity_ref_and_mixes_with_a_ref() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+  void a_source_handle_reaches_the_resolver_as_its_identity_ref_and_mixes_with_a_ref() throws Exception {
+    Caller caller = callerHolding("lm_admin");
     RecordingResolver resolver = new RecordingResolver();
     UUID other = UUID.randomUUID();
     var body = new EntityAssertionResource.AssertionRequest(null, other, "t_erp:C-003", null, null);
 
-    Response r = resourceServing(resolvable("customer", List.of()), resolver).same("customer", body);
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), resolver)
+        .same("customer", body));
 
     assertThat(r.getStatus()).isEqualTo(204);
     assertThat(resolver.left).isEqualTo(resolver.known);
@@ -220,55 +208,55 @@ class EntityAssertionResourceTest {
   }
 
   @Test
-  void a_source_handle_the_crosswalk_never_saw_is_404_naming_it() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
-    Response r = resourceServing(resolvable("customer", List.of()), new RecordingResolver())
-        .same("customer", handles(null, "t_erp:C-003", "t_crm:9999"));
+  void a_source_handle_the_crosswalk_never_saw_is_404_naming_it() throws Exception {
+    Caller caller = callerHolding("lm_admin");
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), new RecordingResolver())
+        .same("customer", handles(null, "t_erp:C-003", "t_crm:9999")));
     assertThat(r.getStatus()).isEqualTo(404);
     assertThat(r.getEntity().toString()).contains("t_crm:9999");
   }
 
   @Test
-  void a_malformed_source_handle_is_400_naming_the_expected_form() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+  void a_malformed_source_handle_is_400_naming_the_expected_form() throws Exception {
+    Caller caller = callerHolding("lm_admin");
     for (String bad : List.of("t_crm", ":9003", "t_crm:", " ", " t_crm:9003", "t crm:9003", "t_crm:  ")) {
-      Response r = resourceServing(resolvable("customer", List.of()), new RecordingResolver())
-          .same("customer", handles(null, "t_erp:C-003", bad));
+      Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), new RecordingResolver())
+          .same("customer", handles(null, "t_erp:C-003", bad)));
       assertThat(r.getStatus()).as(bad).isEqualTo(400);
       assertThat(r.getEntity().toString()).as(bad).contains("<source table>:<source id>");
     }
   }
 
   @Test
-  void a_side_given_both_as_a_ref_and_as_a_handle_is_400() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
-    Response r = resourceServing(resolvable("customer", List.of()), new RecordingResolver())
-        .same("customer", handles(UUID.randomUUID(), "t_erp:C-003", "t_erp:C-003"));
+  void a_side_given_both_as_a_ref_and_as_a_handle_is_400() throws Exception {
+    Caller caller = callerHolding("lm_admin");
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), new RecordingResolver())
+        .same("customer", handles(UUID.randomUUID(), "t_erp:C-003", "t_erp:C-003")));
     assertThat(r.getStatus()).isEqualTo(400);
   }
 
   @Test
-  void a_source_id_may_itself_contain_a_colon() {
-    CurrentRolesHolder.set(Set.of("lm_admin"));
+  void a_source_id_may_itself_contain_a_colon() throws Exception {
+    Caller caller = callerHolding("lm_admin");
     RecordingResolver resolver = new RecordingResolver() {
       @Override public Optional<UUID> identityRefOf(long tenantId, String entityType, String source,
           String sourceId) {
         return "t_erp".equals(source) && "A:1".equals(sourceId) ? Optional.of(known) : Optional.empty();
       }
     };
-    Response r = resourceServing(resolvable("customer", List.of()), resolver)
-        .same("customer", new EntityAssertionResource.AssertionRequest(null, UUID.randomUUID(), "t_erp:A:1", null, null));
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), resolver)
+        .same("customer", new EntityAssertionResource.AssertionRequest(null, UUID.randomUUID(), "t_erp:A:1", null, null)));
     assertThat(r.getStatus()).isEqualTo(204);
     assertThat(resolver.left).isEqualTo(resolver.known);
   }
 
   @Test
-  void a_source_id_is_taken_verbatim_so_a_padded_one_is_looked_up_not_trimmed() {
+  void a_source_id_is_taken_verbatim_so_a_padded_one_is_looked_up_not_trimmed() throws Exception {
     // A source id is compared as the source holds it — a CHAR-padded ERP key keeps its spaces —
     // so only a BLANK id is malformed; "C-003 " is a different row from "C-003", hence a 404.
-    CurrentRolesHolder.set(Set.of("lm_admin"));
-    Response r = resourceServing(resolvable("customer", List.of()), new RecordingResolver())
-        .same("customer", handles(null, "t_erp:C-003 ", "t_erp:C-003"));
+    Caller caller = callerHolding("lm_admin");
+    Response r = caller.call(() -> resourceServing(resolvable("customer", List.of()), new RecordingResolver())
+        .same("customer", handles(null, "t_erp:C-003 ", "t_erp:C-003")));
     assertThat(r.getStatus()).isEqualTo(404);
   }
 }

@@ -24,7 +24,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.util.List;
 import java.util.Map;
@@ -65,13 +64,10 @@ abstract class ExportMetricITSupport {
 
     @BeforeAll
     static void startSftp() throws Exception {
-        sftp = new GenericContainer<>(SftpTestImage.PINNED)
-            .withCommand(USER + ":" + PASS + ":1001::out")
-            .withExposedPorts(22)
-            .waitingFor(Wait.forLogMessage(".*Server listening on 0\\.0\\.0\\.0.*", 1));
+        sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
         port = sftp.getMappedPort(22);
-        fingerprint = SftpTestHelper.readHostKeyFingerprint("localhost", port, USER, PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
     }
 
     @AfterAll

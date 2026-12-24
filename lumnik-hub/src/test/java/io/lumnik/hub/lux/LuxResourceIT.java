@@ -164,20 +164,20 @@ class LuxResourceIT {
             .isNotEmpty();
         assertThat(LuxContract.refusals(without(full, "/rules/0/trust", "attestedUntil"))).isNotEmpty();
         assertThat(LuxContract.refusals(without(full, "/summary/trust", "failed"))).isNotEmpty();
-        ObjectNode fromTheMetric = full.deepCopy();
+        ObjectNode fromTheMetric = (ObjectNode) full.deepCopy();
         ((ArrayNode) fromTheMetric.at("/rules/0/trust/reasons/0/path")).remove(0);
         assertThat(LuxContract.refusals(fromTheMetric)).as("every path starts at the vital").isNotEmpty();
-        ObjectNode unknownConfirmed = full.deepCopy();
+        ObjectNode unknownConfirmed = (ObjectNode) full.deepCopy();
         ((ObjectNode) unknownConfirmed.at("/rules/0/business")).put("state", "unknown");
         ((ObjectNode) unknownConfirmed.at("/rules/0")).put("confirmed", true);
         assertThat(LuxContract.refusals(unknownConfirmed)).as("an unknown verdict is never confirmed").isNotEmpty();
         assertThat(LuxContract.refusals(without(full, "/rules/0", "confirmed"))).as("a rule says confirmed")
             .isNotEmpty();
         assertThat(full.at("/rules/0/trust/state").asText()).isEqualTo("late");
-        ObjectNode lateConfirmed = full.deepCopy();
+        ObjectNode lateConfirmed = (ObjectNode) full.deepCopy();
         ((ObjectNode) lateConfirmed.at("/rules/0")).put("confirmed", true);
         assertThat(LuxContract.refusals(lateConfirmed)).as("only attested trust confirms").isNotEmpty();
-        ObjectNode unknownField = full.deepCopy();
+        ObjectNode unknownField = (ObjectNode) full.deepCopy();
         ((ObjectNode) unknownField.at("/rules/0/trust")).put("later", 1);
         assertThat(LuxContract.refusals(unknownField)).as("a reader accepts fields it does not know").isEmpty();
     }
@@ -635,13 +635,13 @@ class LuxResourceIT {
 
     /** {@code answer} with the field {@code field} of the object at {@code at} set to {@code value}. */
     private static JsonNode bent(JsonNode answer, String at, String field, String value) {
-        ObjectNode copy = answer.deepCopy();
+        ObjectNode copy = (ObjectNode) answer.deepCopy();
         ((ObjectNode) (at.isEmpty() ? copy : copy.at(at))).put(field, value);
         return copy;
     }
 
     private static JsonNode without(JsonNode answer, String at, String field) {
-        ObjectNode copy = answer.deepCopy();
+        ObjectNode copy = (ObjectNode) answer.deepCopy();
         ((ObjectNode) copy.at(at)).remove(field);
         return copy;
     }

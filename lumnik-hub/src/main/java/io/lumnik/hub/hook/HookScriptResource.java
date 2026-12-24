@@ -1,6 +1,7 @@
 package io.lumnik.hub.hook;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
@@ -15,6 +16,7 @@ import java.util.Map;
  * by name, size and SHA-256, never its path nor its content. {@code directory: false} says the hub has
  * none, which an empty list would not.
  */
+@CallerBound
 @Path("/api/platform/hooks/scripts")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")

@@ -1,6 +1,7 @@
 package io.lumnik.testkit.search.chunk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -28,7 +29,7 @@ public final class ChunkFixture {
     public static final String MANIFEST_RESOURCE = DIR + "manifest.json";
     public static final String VECTORS_RESOURCE = DIR + "vectors.f32";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     public record Manifest(int schemaVersion, String model, String modelDigest, String ollamaVersion, int dimension,
                            String normalisation, String embeddingPath, String generatedAt, String regenerateCommand,

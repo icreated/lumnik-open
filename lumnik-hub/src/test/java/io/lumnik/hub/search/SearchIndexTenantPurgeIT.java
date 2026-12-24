@@ -1,7 +1,7 @@
 package io.lumnik.hub.search;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.security.CurrentRolesHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -9,7 +9,6 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -40,6 +39,7 @@ class SearchIndexTenantPurgeIT {
 
     private static final String ENTITY = "SearchTenantPurge701";
     private static final String TABLE = "t_searchtenantpurge701_erp";
+    private static final Caller SUPERADMIN = new Caller(null, null, Set.of("lm_superadmin"));
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -60,42 +60,22 @@ class SearchIndexTenantPurgeIT {
             .then().statusCode(200);
     }
 
-    @AfterEach
-    void clearRoles() {
-        CurrentRolesHolder.clear();
-    }
-
     /** Creates a tenant through identity's own door and returns its generated id. */
-    private static long createTenant(String code) {
-        CurrentRolesHolder.set(Set.of("lm_superadmin"));
-        try {
-            Number id = given().contentType("application/json")
-                .body("{\"code\":\"" + code + "\",\"name\":\"" + code + "\"}")
-                .post("/api/tenants")
-                .then().statusCode(201)
-                .extract().path("id");
-            return id.longValue();
-        } finally {
-            CurrentRolesHolder.clear();
-        }
+    private static long createTenant(String code) throws Exception {
+        Number id = SUPERADMIN.call(() -> given().contentType("application/json")
+            .body("{\"code\":\"" + code + "\",\"name\":\"" + code + "\"}")
+            .post("/api/tenants")
+            .then().statusCode(201)
+            .extract().path("id"));
+        return id.longValue();
     }
 
     private static void deactivateTenant(long id, int expectedStatus) {
-        CurrentRolesHolder.set(Set.of("lm_superadmin"));
-        try {
-            given().delete("/api/tenants/" + id).then().statusCode(expectedStatus);
-        } finally {
-            CurrentRolesHolder.clear();
-        }
+        SUPERADMIN.run(() -> given().delete("/api/tenants/" + id).then().statusCode(expectedStatus));
     }
 
-    private static boolean tenantActive(long id) {
-        CurrentRolesHolder.set(Set.of("lm_superadmin"));
-        try {
-            return given().get("/api/tenants/" + id).then().statusCode(200).extract().path("active");
-        } finally {
-            CurrentRolesHolder.clear();
-        }
+    private static boolean tenantActive(long id) throws Exception {
+        return SUPERADMIN.call(() -> given().get("/api/tenants/" + id).then().statusCode(200).extract().path("active"));
     }
 
     private static void applyIndex(long tenantId, String name) {
@@ -163,13 +143,7 @@ class SearchIndexTenantPurgeIT {
                 + "FOR EACH ROW EXECUTE FUNCTION core.search_index_purge_poison_701()");
         }
         try {
-            CurrentRolesHolder.set(Set.of("lm_superadmin"));
-            int status;
-            try {
-                status = given().delete("/api/tenants/" + tenant).then().extract().statusCode();
-            } finally {
-                CurrentRolesHolder.clear();
-            }
+            int status = SUPERADMIN.call(() -> given().delete("/api/tenants/" + tenant).then().extract().statusCode());
             assertThat(status).as("the deactivate must fail, not report success").isGreaterThanOrEqualTo(500);
 
             assertThat(archivedAt(tenant)).as("archive rolled back — tenant still active").isNull();
@@ -214,13 +188,7 @@ class SearchIndexTenantPurgeIT {
                 + "FOR EACH ROW EXECUTE FUNCTION identity.tenant_archive_poison_701()");
         }
         try {
-            CurrentRolesHolder.set(Set.of("lm_superadmin"));
-            int status;
-            try {
-                status = given().delete("/api/tenants/" + tenant).then().extract().statusCode();
-            } finally {
-                CurrentRolesHolder.clear();
-            }
+            int status = SUPERADMIN.call(() -> given().delete("/api/tenants/" + tenant).then().extract().statusCode());
             assertThat(status).as("the deactivate must fail, not report success").isGreaterThanOrEqualTo(500);
 
             assertThat(archivedAt(tenant))

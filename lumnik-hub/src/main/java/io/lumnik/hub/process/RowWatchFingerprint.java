@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.process.watch.ConditionText;
 import io.lumnik.hub.view.ColumnKind;
@@ -19,7 +20,7 @@ import java.util.List;
  */
 final class RowWatchFingerprint {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.canonical().build();
 
     private RowWatchFingerprint() {}
 

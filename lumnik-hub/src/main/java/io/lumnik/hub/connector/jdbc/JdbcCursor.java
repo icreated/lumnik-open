@@ -3,12 +3,19 @@ package io.lumnik.hub.connector.jdbc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
+import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 
+import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.OffsetTime;
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -18,7 +25,7 @@ import java.util.UUID;
 /**
  * Composite watermark cursor for jdbc-generic.
  *
- * <p>JSON shape: {"type":"JdbcWatermark","col":"updated","value":"2026-05-23T10:00:00Z",
+ * <p>JSON shape: {"type":"JdbcWatermark","col":"updated","value":"2026-05-23 10:00:00.0","valueType":"timestamp",
  *                  "keys":["order_id","line_no"],"pk":{"order_id":72,"line_no":3}}
  *
  * <p>{@code pk} carries every declared primary-key column, in declaration order — a composite key
@@ -34,29 +41,46 @@ import java.util.UUID;
  * for ever (found live: 2.3 million rows read on a 700-row table). Cursors written before this field
  * existed have none; they are single-column, so their order is not in question.
  *
- * <p><b>Key values that JSON cannot carry keep their type.</b> Jackson writes a {@code Timestamp} or
- * {@code Date} as a number and a {@code UUID} as a string, and neither can be compared to its column
- * ({@code timestamp > bigint}, {@code uuid > character varying}, ORA-00932 on an Oracle DATE) — the read
- * failed from the second chunk on, after the first had been written. So a {@code java.sql.Timestamp},
- * {@code Date}, {@code Time} or {@code java.util.UUID} key is written as its text ({@code toString}, the
- * local digits for the temporal ones, as the watermark already is) and its column is listed in
- * {@code pkTypes} ({@code {"VALID_FROM":"timestamp"}}); reading turns it back into the same type. The map is added only when a
- * key needs it, and a cursor without one (every cursor written before this change) reads as it always did.
+ * <p><b>A key keeps its type and every digit, the watermark included</b> (#2607): what the next read binds is what
+ * the source holds, or a row is skipped, read again, or the read refused. JSON carries a number, a string, a boolean.
+ * Everything else is written as its text and its type:
+ * <ul>
+ *   <li>a {@code java.sql.Timestamp} or {@code Date}, its local digits;</li>
+ *   <li>a {@code LocalTime} or {@code OffsetTime}: a key the reader read as a {@link TimeOfDay}, whose own
+ *       {@code java.sql.Time} keeps milliseconds and writes seconds; a plain {@code java.sql.Time}, as its wall clock
+ *       to the millisecond;</li>
+ *   <li>a {@code BigDecimal}, whose JSON number reads back as a double, and a {@code Float}, which as a double is
+ *       another value than the {@code real} it came from;</li>
+ *   <li>a {@code UUID}.</li>
+ * </ul>
+ * A key's type goes in {@code pkTypes} ({@code {"VALID_FROM":"timestamp"}}), the watermark's in {@code valueType},
+ * always written, {@code json} for a value JSON carries.
+ *
+ * <p>A cursor written before reads as it did: a key without a type as JSON gave it, a time to the second. Its
+ * watermark, with no {@code valueType}, was always text: a primary-key column serving as the watermark takes the
+ * key's typed value, the same one, and a timestamp's text is parsed back; any other stays text, which PostgreSQL
+ * refuses for a number or a time ({@code bigint > character varying}).
  *
  * <p>On resume we read rows with: {@code WHERE (col, pk...) > (value, lastPk...)} — one
  * lexicographic comparison, so ties in the watermark column are broken by the whole key.
  */
 public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
 
-  private static final ObjectMapper M = new ObjectMapper();
+  private static final ObjectMapper M = Mappers.reading().build();
   private static final String TYPE_TAG = "JdbcWatermark";
   private static final String VALUE_KEY = "value";
+  private static final String VALUE_TYPE_KEY = "valueType";
   private static final String KEYS_KEY = "keys";
   private static final String PK_TYPES_KEY = "pkTypes";
   private static final String TIMESTAMP = "timestamp";
   private static final String DATE = "date";
   private static final String TIME = "time";
+  private static final String LOCAL_TIME = "localtime";
+  private static final String OFFSET_TIME = "offsettime";
+  private static final String DECIMAL = "decimal";
+  private static final String FLOAT = "float";
   private static final String UUID_TAG = "uuid";
+  private static final String JSON = "json";
 
   /**
    * Rebuilds {@code pk} in the order {@code keys} declares — the order jsonb dropped. A column named
@@ -85,54 +109,91 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
     ObjectNode node = M.createObjectNode();
     node.put("type", TYPE_TAG);
     node.put("col", col);
-    if (value != null) node.putPOJO(VALUE_KEY, value);
+    if (value != null) {
+      String type = put(node, VALUE_KEY, value);
+      node.put(VALUE_TYPE_KEY, type == null ? JSON : type);
+    }
     node.putPOJO(KEYS_KEY, List.copyOf(pk.keySet()));
     ObjectNode pkNode = node.putObject("pk");
     ObjectNode types = M.createObjectNode();
     pk.forEach((name, v) -> {
-      switch (v) {
-        case Timestamp t -> { pkNode.put(name, t.toString()); types.put(name, TIMESTAMP); }
-        case Date d -> { pkNode.put(name, d.toString()); types.put(name, DATE); }
-        case Time t -> { pkNode.put(name, t.toString()); types.put(name, TIME); }
-        case UUID u -> { pkNode.put(name, u.toString()); types.put(name, UUID_TAG); }
-        case null, default -> pkNode.putPOJO(name, v);
-      }
+      String type = put(pkNode, name, v);
+      if (type != null) types.put(name, type);
     });
     if (!types.isEmpty()) node.set(PK_TYPES_KEY, types);
     return new ConnectorCursor(node, Instant.now());
   }
 
-  /** Turns the text of a typed key back into its type; a value that does not parse is left as it was. */
-  private static Map<String, Object> withTemporalKeys(Map<String, Object> pk, JsonNode types) {
-    if (types == null || !types.isObject()) return pk;
-    Map<String, Object> typed = new LinkedHashMap<>(pk);
-    types.fields().forEachRemaining(e -> {
-      Object raw = typed.get(e.getKey());
-      if (!(raw instanceof String text)) return;
-      try {
-        switch (e.getValue().asText()) {
-          case TIMESTAMP -> typed.put(e.getKey(), Timestamp.valueOf(text));
-          case DATE -> typed.put(e.getKey(), Date.valueOf(text));
-          case TIME -> typed.put(e.getKey(), Time.valueOf(text));
-          case UUID_TAG -> typed.put(e.getKey(), UUID.fromString(text));
-          default -> { /* an unknown tag: keep the text */ }
-        }
-      } catch (IllegalArgumentException unreadable) {
-        // keep the text: the database refuses it loudly, which beats a silent wrong position
-      }
-    });
-    return typed;
+  /** Writes {@code v} as {@code node}'s {@code name}: as its text and returns its type, or as itself, JSON's, and null. */
+  private static String put(ObjectNode node, String name, Object v) {
+    if (v instanceof TimeOfDay time) return put(node, name, time.exact());
+    // A plain java.sql.Time, from a provider that returns one: its wall clock in this JVM's zone, to the millisecond
+    // its toString() drops.
+    if (v instanceof Time time) {
+      return put(node, name, LocalTime.ofInstant(Instant.ofEpochMilli(time.getTime()), ZoneId.systemDefault()));
+    }
+    String type = switch (v) {
+      case Timestamp t -> TIMESTAMP;
+      case Date d -> DATE;
+      case LocalTime t -> LOCAL_TIME;
+      case OffsetTime t -> OFFSET_TIME;
+      case BigDecimal d -> DECIMAL;
+      case Float f -> FLOAT;
+      case UUID u -> UUID_TAG;
+      case null, default -> null;
+    };
+    if (type == null) node.putPOJO(name, v);
+    else node.put(name, v.toString());
+    return type;
+  }
+
+  /** The text of a typed value back in its type; a text that does not parse, or a type it does not know, stays text. */
+  private static Object typed(JsonNode type, Object raw) {
+    if (type == null || !(raw instanceof String text)) return raw;
+    try {
+      return switch (type.asText()) {
+        case TIMESTAMP -> Timestamp.valueOf(text);
+        case DATE -> Date.valueOf(text);
+        case TIME -> Time.valueOf(text);
+        case LOCAL_TIME -> LocalTime.parse(text);
+        case OFFSET_TIME -> OffsetTime.parse(text);
+        case DECIMAL -> new BigDecimal(text);
+        case FLOAT -> Float.valueOf(text);
+        case UUID_TAG -> UUID.fromString(text);
+        default -> text;
+      };
+    } catch (IllegalArgumentException | DateTimeException unreadable) {
+      // keep the text: the database refuses it loudly, which beats a silent wrong position
+      return text;
+    }
+  }
+
+  /** A watermark written before #2607, always text: see the class's javadoc. */
+  private static Object writtenBefore(String col, Object raw, Map<String, Object> pk) {
+    if (pk.containsKey(col)) return pk.get(col);
+    if (!(raw instanceof String text)) return raw;
+    try {
+      return Timestamp.valueOf(text);
+    } catch (IllegalArgumentException notATimestamp) {
+      return text;
+    }
   }
 
   public static JdbcCursor fromConnectorCursor(ConnectorCursor cc) {
     if (cc == null || cc.isEmpty()) return empty();
     JsonNode v = cc.value();
     String col = v.has("col") ? v.get("col").asText("") : "";
-    Object value = v.has(VALUE_KEY) && !v.get(VALUE_KEY).isNull()
-        ? M.convertValue(v.get(VALUE_KEY), Object.class) : null;
     Map<String, Object> pk = v.has("pk") && !v.get("pk").isNull()
         ? M.convertValue(v.get("pk"), Map.class)
         : Collections.emptyMap();
-    return new JdbcCursor(col, value, withTemporalKeys(inKeyOrder(pk, v.get(KEYS_KEY)), v.get(PK_TYPES_KEY)));
+    Map<String, Object> ordered = inKeyOrder(pk, v.get(KEYS_KEY));
+    JsonNode types = v.get(PK_TYPES_KEY);
+    if (types != null && types.isObject()) ordered.replaceAll((name, raw) -> typed(types.get(name), raw));
+    Object value = null;
+    if (v.has(VALUE_KEY) && !v.get(VALUE_KEY).isNull()) {
+      Object raw = M.convertValue(v.get(VALUE_KEY), Object.class);
+      value = v.has(VALUE_TYPE_KEY) ? typed(v.get(VALUE_TYPE_KEY), raw) : writtenBefore(col, raw, ordered);
+    }
+    return new JdbcCursor(col, value, ordered);
   }
 }

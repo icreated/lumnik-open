@@ -13,6 +13,7 @@ import (
 	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/icreated/lumnik-open/lm/internal/types"
+	"github.com/icreated/lumnik-open/lm/internal/yamlnumbers"
 	"github.com/rivo/tview"
 	"gopkg.in/yaml.v3"
 )
@@ -373,8 +374,8 @@ func (c *Sources) edit(sel types.Connector, current *types.Connector) {
 		if !changed {
 			return
 		}
-		var payload map[string]any
-		if err := yaml.Unmarshal([]byte(updated), &payload); err != nil {
+		payload, err := editedPayload(updated)
+		if err != nil {
 			c.signalError(fmt.Sprintf("parse: %v", err))
 			return
 		}
@@ -384,6 +385,12 @@ func (c *Sources) edit(sel types.Connector, current *types.Connector) {
 		}
 	})
 	c.Refresh()
+}
+
+// editedPayload decodes what the editor left into the payload e sends, as the hub reads it (#2616). What the hub and
+// lm read apart is refused first (#2594, #2615, #2618): yaml.v3 would send the hub 05432 as 2842.
+func editedPayload(updated string) (map[string]any, error) {
+	return yamlnumbers.Decode([]byte(updated))
 }
 
 func (c *Sources) runNow() {

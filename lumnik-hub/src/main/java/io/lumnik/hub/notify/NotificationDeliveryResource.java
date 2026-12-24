@@ -2,6 +2,7 @@ package io.lumnik.hub.notify;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -26,6 +27,7 @@ import java.util.List;
  * body and subject can quote the event's payload. Tenant from the request context, like the rules door.
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/notification-deliveries")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission({"lm_admin", "lm_superadmin"})

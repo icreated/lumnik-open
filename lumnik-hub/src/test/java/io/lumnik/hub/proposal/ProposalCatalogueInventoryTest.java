@@ -1,5 +1,6 @@
 package io.lumnik.hub.proposal;
 
+import com.fasterxml.jackson.core.exc.StreamReadException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -32,6 +33,7 @@ class ProposalCatalogueInventoryTest {
     private static final Set<String> VERIFIERS = Set.of("workflow-data-truth", "workflow-apply-door", "none");
     private static final Set<String> QUESTION_KINDS = Set.of("choice", "yes-no-unknown");
     private static final Set<String> LANGUAGES = Set.of("fr", "en");
+    private static final String VALID = "{\"catalogue\": \"1\", \"questions\": [], \"rules\": []}";
 
     private final Catalogue catalogue = Catalogue.load();
 
@@ -70,14 +72,25 @@ class ProposalCatalogueInventoryTest {
         assertThat(DocAnchors.of(md)).containsExactly("real-heading");
     }
 
+    /**
+     * A duplicate key is refused, and the refusal names it. Jackson's words around the name are its own, and Jackson 3
+     * changes them ("Duplicate field 'catalogue'", then "Duplicate Object property \"catalogue\"", measured on #2613):
+     * the test holds the refusal and the name, not the wording. The original message carries no source text, so the
+     * name in it is the refused key's, not an echo of the input.
+     */
     @Test
-    void the_reader_refuses_a_duplicate_key_and_trailing_content() {
-        String valid = "{\"catalogue\": \"1\", \"questions\": [], \"rules\": []}";
-        assertThat(Catalogue.parse(valid).catalogue()).isEqualTo("1");
-        assertThatThrownBy(() -> Catalogue.parse("{\"catalogue\": \"1\", \"catalogue\": \"1\", \"questions\": [], \"rules\": []}"))
-            .hasMessageContaining("Duplicate field 'catalogue'");
-        assertThatThrownBy(() -> Catalogue.parse(valid + " {}"))
-            .hasMessageContaining("Trailing token");
+    void the_reader_refuses_a_duplicate_key() {
+        assertThat(Catalogue.parse(VALID).catalogue()).isEqualTo("1");
+        assertThatThrownBy(() -> Catalogue.parse(
+                "{\"catalogue\": \"1\", \"catalogue\": \"1\", \"questions\": [], \"rules\": []}"))
+            .rootCause().isInstanceOfSatisfying(StreamReadException.class,
+                refusal -> assertThat(refusal.getOriginalMessage()).contains("catalogue").doesNotContain("questions"));
+    }
+
+    /** #2613: on its own: on Jackson 3 a duplicate key's words change, which would hide whether this still holds. */
+    @Test
+    void the_reader_refuses_trailing_content() {
+        assertThatThrownBy(() -> Catalogue.parse(VALID + " {}")).hasMessageContaining("Trailing token");
     }
 
     @Test

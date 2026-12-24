@@ -1,17 +1,15 @@
 package io.lumnik.hub.audit;
 
 import io.lumnik.common.audit.Auditable;
-import io.lumnik.common.tenant.CurrentTenantHolder;
-import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.common.tenant.Caller;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,18 +30,7 @@ class AuditEntityListenerTest {
 
     private final AuditEntityListener listener = new AuditEntityListener();
 
-    @BeforeEach
-    void setTenant() {
-        TenantContextFilter.CURRENT_TENANT.set(1L);
-        CurrentTenantHolder.set(1L);
-    }
-
-    @AfterEach
-    void clearTenant() {
-        TenantContextFilter.CURRENT_TENANT.remove();
-        TenantContextFilter.CURRENT_USER.remove();
-        CurrentTenantHolder.clear();
-    }
+    private static final Caller TENANT = new Caller(1L, null, Set.of());
 
     @Auditable(fields = {"name"})
     static class LongIdEntity {
@@ -88,64 +75,75 @@ class AuditEntityListenerTest {
 
     @Test
     void long_id_entity_produces_a_row_whose_key_is_the_id_as_text() throws Exception {
-        Long id = System.nanoTime();
+        TENANT.call(() -> {
+            Long id = System.nanoTime();
 
-        utx.begin();
-        em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
-        listener.afterInsert(new LongIdEntity(id, "acme"));
-        utx.commit();
+            utx.begin();
+            em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
+            listener.afterInsert(new LongIdEntity(id, "acme"));
+            utx.commit();
 
-        AuditOutboxRow row = findRow("LongIdEntity", String.valueOf(id));
-        assertNotNull(row, "expected an audit_outbox row for the Long-id entity");
-        assertEquals(String.valueOf(id), row.getEntityKey());
+            AuditOutboxRow row = findRow("LongIdEntity", String.valueOf(id));
+            assertNotNull(row, "expected an audit_outbox row for the Long-id entity");
+            assertEquals(String.valueOf(id), row.getEntityKey());
+            return null;
+        });
     }
 
     @Test
     void uuid_id_entity_is_not_silently_skipped() throws Exception {
-        UUID id = UUID.randomUUID();
+        TENANT.call(() -> {
+            UUID id = UUID.randomUUID();
 
-        utx.begin();
-        em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
-        listener.afterInsert(new UuidIdEntity(id, "prod-api-key"));
-        utx.commit();
+            utx.begin();
+            em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
+            listener.afterInsert(new UuidIdEntity(id, "prod-api-key"));
+            utx.commit();
 
-        // Before the fix: invokeGetter(entity, "getId", Long.class) ClassCastExceptions on a
-        // UUID, the fail-soft catch swallows it, and no row is ever written — "audited" while
-        // recording nothing.
-        AuditOutboxRow row = findRow("UuidIdEntity", id.toString());
-        assertNotNull(row, "a UUID id must produce a row, not be swallowed by the fail-soft catch");
-        assertEquals(id.toString(), row.getEntityKey());
+            // Before the fix: invokeGetter(entity, "getId", Long.class) ClassCastExceptions on a
+            // UUID, the fail-soft catch swallows it, and no row is ever written — "audited" while
+            // recording nothing.
+            AuditOutboxRow row = findRow("UuidIdEntity", id.toString());
+            assertNotNull(row, "a UUID id must produce a row, not be swallowed by the fail-soft catch");
+            assertEquals(id.toString(), row.getEntityKey());
+            return null;
+        });
     }
 
     @Test
     void row_carries_the_current_user_as_actor() throws Exception {
-        Long id = System.nanoTime();
-        TenantContextFilter.CURRENT_USER.set(42L);
+        TENANT.withUser(42L).call(() -> {
+            Long id = System.nanoTime();
 
-        utx.begin();
-        em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
-        listener.afterInsert(new LongIdEntity(id, "acme"));
-        utx.commit();
+            utx.begin();
+            em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
+            listener.afterInsert(new LongIdEntity(id, "acme"));
+            utx.commit();
 
-        AuditOutboxRow row = findRow("LongIdEntity", String.valueOf(id));
-        assertNotNull(row);
-        assertEquals(42L, row.getActorId(), "the row must name who made the change");
+            AuditOutboxRow row = findRow("LongIdEntity", String.valueOf(id));
+            assertNotNull(row);
+            assertEquals(42L, row.getActorId(), "the row must name who made the change");
+            return null;
+        });
     }
 
     @Test
     void capture_failure_never_breaks_the_business_write_and_leaves_no_row() throws Exception {
-        // Hibernate invokes afterInsert() SYNCHRONOUSLY as a @PostPersist callback during the
-        // audited entity's own flush. If this call threw, Hibernate would propagate it and roll
-        // back the surrounding (business) transaction. Not throwing IS the mechanism that lets
-        // the caller's write commit — so "does not throw" is the load-bearing assertion here.
-        utx.begin();
-        em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
-        assertDoesNotThrow(() -> listener.afterInsert(new ThrowingIdEntity()),
-                "an audit capture failure must never escape the listener");
-        utx.commit();
+        TENANT.call(() -> {
+            // Hibernate invokes afterInsert() SYNCHRONOUSLY as a @PostPersist callback during the
+            // audited entity's own flush. If this call threw, Hibernate would propagate it and roll
+            // back the surrounding (business) transaction. Not throwing IS the mechanism that lets
+            // the caller's write commit — so "does not throw" is the load-bearing assertion here.
+            utx.begin();
+            em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
+            assertDoesNotThrow(() -> listener.afterInsert(new ThrowingIdEntity()),
+                    "an audit capture failure must never escape the listener");
+            utx.commit();
 
-        AuditOutboxRow row = findRow("ThrowingIdEntity", null);
-        assertNull(row, "a failed capture must not leave a partial audit row behind");
+            AuditOutboxRow row = findRow("ThrowingIdEntity", null);
+            assertNull(row, "a failed capture must not leave a partial audit row behind");
+            return null;
+        });
     }
 
     /**
@@ -159,41 +157,44 @@ class AuditEntityListenerTest {
      */
     @Test
     void sql_level_audit_insert_failure_does_not_poison_the_business_write() throws Exception {
-        String marker = "SAVEPOINT-PROOF-" + System.nanoTime();
+        TENANT.call(() -> {
+            String marker = "SAVEPOINT-PROOF-" + System.nanoTime();
 
-        utx.begin();
-        em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
+            utx.begin();
+            em.createNativeQuery("SET LOCAL app.current_tenant = 1").executeUpdate();
 
-        // The business write: a real row, on the SAME connection/transaction the listener's
-        // (about-to-fail) audit INSERT runs on — this is exactly what F2 protects.
-        em.createNativeQuery(
-                "INSERT INTO core.event_outbox (tenant_id, event_type, payload) "
-              + "VALUES (1, :type, '{}'::jsonb)")
-            .setParameter("type", marker)
-            .executeUpdate();
+            // The business write: a real row, on the SAME connection/transaction the listener's
+            // (about-to-fail) audit INSERT runs on — this is exactly what F2 protects.
+            em.createNativeQuery(
+                    "INSERT INTO core.event_outbox (tenant_id, event_type, payload) "
+                  + "VALUES (1, :type, '{}'::jsonb)")
+                .setParameter("type", marker)
+                .executeUpdate();
 
-        // Force a genuine SQL-level failure inside the listener's own INSERT: entity_type is
-        // VARCHAR(100) NOT NULL, and this fixture's simple class name is 110 characters —
-        // PostgreSQL rejects the value at execute time, not before.
-        assertDoesNotThrow(() -> listener.afterInsert(
-                new AbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghij(System.nanoTime())),
-            "the fail-soft catch must still swallow a SQL-level failure, exactly as it does a "
-              + "capture failure");
+            // Force a genuine SQL-level failure inside the listener's own INSERT: entity_type is
+            // VARCHAR(100) NOT NULL, and this fixture's simple class name is 110 characters —
+            // PostgreSQL rejects the value at execute time, not before.
+            assertDoesNotThrow(() -> listener.afterInsert(
+                    new AbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghijAbcdefghij(System.nanoTime())),
+                "the fail-soft catch must still swallow a SQL-level failure, exactly as it does a "
+                  + "capture failure");
 
-        // Pre-fix: PostgreSQL aborts the whole transaction on that unhandled error (25P02), so
-        // this commit itself throws "current transaction is aborted" and the business row above
-        // is lost too — the exact loss this branch set out to prevent. Post-fix: the savepoint
-        // absorbs the audit failure, the connection is usable again, and this commit succeeds
-        // with the business row intact.
-        assertDoesNotThrow(utx::commit,
-            "a SQL-level audit failure must not poison the surrounding business transaction");
+            // Pre-fix: PostgreSQL aborts the whole transaction on that unhandled error (25P02), so
+            // this commit itself throws "current transaction is aborted" and the business row above
+            // is lost too — the exact loss this branch set out to prevent. Post-fix: the savepoint
+            // absorbs the audit failure, the connection is usable again, and this commit succeeds
+            // with the business row intact.
+            assertDoesNotThrow(utx::commit,
+                "a SQL-level audit failure must not poison the surrounding business transaction");
 
-        Number count = (Number) em.createNativeQuery(
-                "SELECT count(*) FROM core.event_outbox WHERE event_type = :type")
-            .setParameter("type", marker)
-            .getSingleResult();
-        assertEquals(1L, count.longValue(),
-            "the business write made before the failing audit INSERT must still be committed");
+            Number count = (Number) em.createNativeQuery(
+                    "SELECT count(*) FROM core.event_outbox WHERE event_type = :type")
+                .setParameter("type", marker)
+                .getSingleResult();
+            assertEquals(1L, count.longValue(),
+                "the business write made before the failing audit INSERT must still be committed");
+            return null;
+        });
     }
 
     private AuditOutboxRow findRow(String entityType, String entityKey) {

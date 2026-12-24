@@ -151,8 +151,7 @@ class TransactionalReadIsNotAWriteIT {
     List<String> alwaysDirty = new ArrayList<>();
     List<String> swept = new ArrayList<>();
 
-    for (EntityPersister persister : session.getFactory().getMappingMetamodel()
-        .streamEntityDescriptors().toList()) {
+    session.getFactory().getMappingMetamodel().forEachEntityDescriptor(persister -> {
       String[] names = persister.getPropertyNames();
       Type[] types = persister.getPropertyTypes();
       for (int i = 0; i < names.length; i++) {
@@ -163,7 +162,7 @@ class TransactionalReadIsNotAWriteIT {
           alwaysDirty.add(simpleName(persister.getEntityName()) + "." + names[i]);
         }
       }
-    }
+    });
 
     assertEquals(List.of(), alwaysDirty,
         () -> "these JSON columns are dirty on every read — a transactional read will write them "

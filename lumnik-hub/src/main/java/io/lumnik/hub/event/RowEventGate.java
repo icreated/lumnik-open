@@ -2,13 +2,15 @@ package io.lumnik.hub.event;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
+import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.process.EntityProcessTargets;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import java.sql.Array;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.List;
 
 /**
@@ -22,9 +24,6 @@ import java.util.List;
 public class RowEventGate {
 
     public static final String DATA_ROW_CHANGED = "data.row.changed";
-
-    private static final Logger LOG =
-        Logger.getLogger(RowEventGate.class);
 
     @Inject
     @DataSource("admin")
@@ -57,11 +56,29 @@ public class RowEventGate {
             boolean emits = subscribed || entityTargets.anyObserving(tenantId, table);
             return emits ? new Emission(true, carried) : Emission.NONE;
         } catch (Exception e) {
-            // Fail closed: no events rather than a failed ingestion run. Log so a gate
-            // error is visible — a silent swallow would hide a misconfigured subscription path.
-            LOG.warnf(e, "RowEventGate: subscription check failed for tenant %d table %s "
-                + "— emitting no events", tenantId, table);
-            return Emission.NONE;
+            // Could not tell is not "no" (#2627): that answer landed the rows without their events, which no later run
+            // sends.
+            throw unread(table, e);
+        }
+    }
+
+    /**
+     * Why the subscriptions of {@code table} could not be read, in words. A bare {@link SQLException} is the pool's: every
+     * statement here goes through {@link Jdbc}, which wraps its own.
+     */
+    static SubscriptionsUnread unread(String table, Exception e) {
+        return new SubscriptionsUnread(table, e instanceof SQLException ? "no database connection was available"
+            : Jdbc.forReader(Jdbc.failureText("RowEventGate.emission", e)), e);
+    }
+
+    /**
+     * The subscriptions of a table could not be read (#2627) — a pool run dry, a statement refused: the write that asked
+     * fails before writing its rows to the table. Transient: the next run writes them with their events.
+     */
+    public static final class SubscriptionsUnread extends TransientFailureException implements AuthoredRunFailure {
+        SubscriptionsUnread(String table, String why, Exception cause) {
+            super("the event subscriptions of " + table + " could not be read (" + why
+                + "): no row of this batch was written to it, so none lands without its event", cause);
         }
     }
 

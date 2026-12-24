@@ -34,4 +34,14 @@ class TenantRlsScopeOwnTransactionTest {
         verify(c).getAutoCommit();
         verifyNoMoreInteractions(c);
     }
+
+    /** #2562: the JTA path asks the transaction manager, which has none on this thread. */
+    @Test
+    void outside_a_transaction_applyTo_is_refused_before_any_statement() {
+        Connection c = mock(Connection.class);
+        assertThatThrownBy(() -> TenantRlsScope.applyTo(c, 7L))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("requires an active transaction");
+        verifyNoMoreInteractions(c);
+    }
 }

@@ -22,6 +22,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
+import jakarta.transaction.Status;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -108,7 +109,7 @@ class RediscoverHoldsNoConnectionRlsIT {
 
         txActiveAtAdRead.clear();
         when(adLabels.labelsForTable(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
-            txActiveAtAdRead.add(QuarkusTransaction.isActive());
+            txActiveAtAdRead.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
             return Map.of("documentno", "Numéro de commande");
         });
     }

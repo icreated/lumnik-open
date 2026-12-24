@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.jdbc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jayway.jsonpath.JsonPath;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.connector.api.ItemWriter;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ScriptVersion;
@@ -43,7 +44,7 @@ public final class JdbcPromote {
 
     static final String KEY = "promote";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     /** An entry's keys: a misspelt one would be ignored by the run, so it is refused. */
     private static final List<String> KEYS = List.of("name", "column", "path", "fallback", "type", "transform");

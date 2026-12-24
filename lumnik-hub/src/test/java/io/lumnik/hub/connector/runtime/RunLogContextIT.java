@@ -1,6 +1,6 @@
 package io.lumnik.hub.connector.runtime;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.Connector;
@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
@@ -79,18 +80,16 @@ class RunLogContextIT {
   @Test
   void a_synchronous_run_gives_the_caller_its_tenant_back() {
     UUID connectorId = inTx(() -> connector().getId());
-    TenantContextFilter.CURRENT_TENANT.set(7L);
     try {
-      engine.runSync(connectorId, new RunTrigger.Manual(1L));
-      assertThat(TenantContextFilter.current())
-          .as("a run restores the caller's tenant; it does not remove it")
-          .isEqualTo(7L);
+      new Caller(7L, null, Set.of()).run(() -> {
+        engine.runSync(connectorId, new RunTrigger.Manual(1L));
+        assertThat(TenantContextFilter.current())
+            .as("a run restores the caller's tenant; it does not remove it")
+            .isEqualTo(7L);
+      });
     } finally {
-      // All THREE, because that is what TenantScope.restore() set on the way out when it found a
-      // previous tenant. Clearing only CURRENT_TENANT leaves tenant 7 in CurrentTenantHolder — which
-      // is what binds the RLS GUC — and in the MDC, for whatever test runs next on this thread.
-      TenantContextFilter.CURRENT_TENANT.remove();
-      CurrentTenantHolder.clear();
+      // Hygiene: the run's log context must not follow this thread into the next test (TenantScope
+      // puts back what was there, here none).
       MDC.remove("tenantId");
     }
   }

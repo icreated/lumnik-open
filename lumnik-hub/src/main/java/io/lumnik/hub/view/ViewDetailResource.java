@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
@@ -36,6 +37,7 @@ import java.util.Optional;
  * (the k9s identity), with the fused-entity `_conflicts` ledger first-class. Tenant from the auth
  * context only. 404 when no record matches; 400 when the first column is not unique.
  */
+@CallerBound
 @Path("/api/views")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.runtime;
 
 import io.lumnik.hub.testsupport.LogProbe;
+import io.lumnik.hub.testsupport.TestThreads;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -159,7 +160,8 @@ class OwnedRunScopeTest {
         try {
             assertThat(inClose.await(5, TimeUnit.SECONDS)).as("the close is under way").isTrue();
 
-            CompletableFuture<Void> other = CompletableFuture.runAsync(() -> scope.invalidate("other"));
+            CompletableFuture<Void> other = CompletableFuture.runAsync(() -> scope.invalidate("other"),
+                TestThreads.OWN);
 
             other.get(2, TimeUnit.SECONDS);   // times out while the closing thread holds the lock
         } finally {

@@ -1,9 +1,10 @@
 package io.lumnik.hub.connector.transport.cursor;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
@@ -20,11 +21,12 @@ import java.util.List;
  * <p>Legacy {@code {"value":"…"}} format (rest-connector-v1) is treated as an empty cursor.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record FileProcessingCursor(Instant watermark, List<Entry> lastBatch) {
+public record FileProcessingCursor(
+    // ISO text, as fromJson reads it: said on the field, so no switch of the mapper decides it (#2613)
+    @JsonFormat(shape = JsonFormat.Shape.STRING) Instant watermark,
+    List<Entry> lastBatch) {
 
-    private static final ObjectMapper JSON = new ObjectMapper()
-        .registerModule(new JavaTimeModule())
-        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper JSON = Mappers.reading().addModule(new JavaTimeModule()).build();
 
     private static final String WATERMARK_KEY = "watermark";
     private static final String LAST_BATCH = "lastBatch";

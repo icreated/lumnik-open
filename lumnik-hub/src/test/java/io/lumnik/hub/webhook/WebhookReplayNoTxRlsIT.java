@@ -11,6 +11,7 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import jakarta.transaction.Status;
 import jakarta.transaction.TransactionalException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -65,7 +66,9 @@ class WebhookReplayNoTxRlsIT {
         // The retry sweep and the outbox consumer share this mock, so only this test's endpoint counts.
         when(deliveryService.deliver(any(), any(), any(), any())).thenAnswer(inv -> {
             WebhookEndpoint ep = inv.getArgument(0);
-            if (endpointName.equals(ep.getName())) txActiveAtDelivery.add(QuarkusTransaction.isActive());
+            if (endpointName.equals(ep.getName())) {
+                txActiveAtDelivery.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
+            }
             return WebhookDeliveryService.DeliveryResult.success(200, "", 1);
         });
         endpointId = insertReturningId("""

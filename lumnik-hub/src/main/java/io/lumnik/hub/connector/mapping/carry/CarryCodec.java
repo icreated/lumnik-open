@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -34,7 +35,7 @@ public final class CarryCodec {
 
   public static final int MAX_BYTES = 65_536;
   static final int VERSION = 1;
-  private static final ObjectMapper M = new ObjectMapper();
+  private static final ObjectMapper M = Mappers.writing().build();
 
   /** One scalar type: its exact class, its tag, and the canonical text both ways. */
   private record Tag(Class<?> type, String name, Function<Object, String> text, Function<String, Object> value) {}

@@ -195,6 +195,7 @@ public class HikariPoolRegistry {
     HikariConfig cfg = new HikariConfig();
     dialect.timeoutProperties(CONNECT_TIMEOUT, read).forEach(cfg::addDataSourceProperty);
     dialect.isolationProperties().forEach(cfg::addDataSourceProperty);
+    dialect.readProperties().forEach(cfg::addDataSourceProperty);
     cfg.setJdbcUrl(url);
     cfg.setDriverClassName(dialect.driverClass());
     dialect.sessionInitSql().ifPresent(cfg::setConnectionInitSql);

@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.delivery.DeliveryJudgment.Judged;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -191,7 +192,7 @@ class DeliveryJudgmentIT {
             Jdbc.update(door, "door", "UPDATE connector.connector SET config = jsonb_set(config, '{expects,zone}', "
                 + "'\"Europe/Paris\"'), delivery_epoch = delivery_epoch + 1 WHERE id = ?", ps -> ps.setObject(1, connector));
 
-            CompletableFuture<Judged> judged = CompletableFuture.supplyAsync(() -> judgment.bringUpToDate(1, connector, NOW));
+            CompletableFuture<Judged> judged = CompletableFuture.supplyAsync(() -> judgment.bringUpToDate(1, connector, NOW), TestThreads.OWN);
             LockWaits.awaitBlockedBy(admin, door);
             door.commit();
             j = judged.get(30, TimeUnit.SECONDS);
@@ -250,7 +251,7 @@ class DeliveryJudgmentIT {
                 ps.setObject(2, endpoint);
             });
 
-        Judged j = CompletableFuture.supplyAsync(() -> judgment.bringUpToDate(1, connector, NOW)).get(60, TimeUnit.SECONDS);
+        Judged j = CompletableFuture.supplyAsync(() -> judgment.bringUpToDate(1, connector, NOW), TestThreads.OWN).get(60, TimeUnit.SECONDS);
 
         assertThat(j.complete()).isTrue();
         assertThat(j.opened()).as("nothing past the open run is judged").isZero();
@@ -282,6 +283,81 @@ class DeliveryJudgmentIT {
             assertThat(e.streakSince()).isNull();
             assertThat(e.zone()).isNull();
         });
+        assertThat(decisions()).isZero();
+    }
+
+    /** Pauses or resumes the connector as its door writes it: the flag and the delivery epoch together. */
+    private void enabled(boolean on) {
+        Jdbc.update(admin, "it", "UPDATE connector.connector SET enabled = ?, delivery_epoch = delivery_epoch + 1 "
+            + "WHERE id = ?", ps -> {
+                ps.setBoolean(1, on);
+                ps.setObject(2, connector);
+            });
+    }
+
+    private Judged at(String now) {
+        return judgment.bringUpToDate(1, connector, Instant.parse(now + ":00Z"));
+    }
+
+    /**
+     * #2574: a miss judged before a pause is still a miss after the resume — the same streak, its one decision — and
+     * the late file ends it as usual. Never a resume that turns « late » into « delivered ».
+     */
+    @Test
+    void a_miss_judged_before_a_pause_survives_the_resume() {
+        run("2026-12-01T07:10", null);   // looked after Tuesday's 07:00 UTC: no file
+        assertThat(at("2026-12-01T07:20").opened()).isEqualTo(1);
+        enabled(false);
+        assertThat(at("2026-12-01T08:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("SUSPENDED");
+        enabled(true);
+
+        Judged resumed = at("2026-12-01T09:00");
+
+        assertThat(resumed.endpoints()).singleElement().satisfies(e -> {
+            assertThat(e.state()).isEqualTo("MISSED");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        });
+        assertThat(decisions()).isEqualTo(1);
+
+        run("2026-12-01T10:10", "2026-12-01T10:00");   // the late file
+        Judged late = at("2026-12-01T10:30");
+
+        assertThat(late.opened()).isZero();
+        assertThat(late.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+        assertThat(decisions()).isEqualTo(1);
+    }
+
+    /** #2574: a late file a run read before the pause, judged only after the resume, still ends the streak. */
+    @Test
+    void a_late_file_read_before_the_pause_ends_the_streak_after_the_resume() {
+        run("2026-12-01T07:10", null);
+        at("2026-12-01T07:20");
+        run("2026-12-01T07:50", "2026-12-01T07:45");   // the late file, read before anyone judged it
+        enabled(false);
+        at("2026-12-01T08:00");
+        enabled(true);
+
+        Judged j = at("2026-12-01T09:00");
+
+        assertThat(j.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+        assertThat(decisions()).isEqualTo(1);
+    }
+
+    /** A deadline that passes while paused is not judged: the resume starts again from there (csv.md). */
+    @Test
+    void a_deadline_that_passes_while_paused_is_not_judged() {
+        at("2026-12-01T06:00");
+        enabled(false);
+        at("2026-12-01T06:30");
+        enabled(true);
+        at("2026-12-01T08:00");
+        run("2026-12-01T08:10", null);   // Tuesday's file never came, but its deadline passed while paused
+
+        Judged j = at("2026-12-01T08:20");
+
+        assertThat(j.opened()).isZero();
+        assertThat(j.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
         assertThat(decisions()).isZero();
     }
 

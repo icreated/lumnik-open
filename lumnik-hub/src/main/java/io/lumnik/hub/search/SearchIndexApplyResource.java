@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyDoorSupport;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -12,6 +13,7 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.search.projection.ProjectionDefinitions;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -40,6 +42,7 @@ import java.util.Set;
  * registry holds entity names hub-wide, and the cross-check's message names the entity's columns, which a
  * caller outside its scopes must not be able to probe (the {@code ExportApplyResource} reasoning).
  */
+@CallerBound
 @Path("/api/search-indexes/apply")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -61,7 +64,7 @@ public class SearchIndexApplyResource {
     public Response apply(String body) {
         long tenant = RequireTenant.current();
 
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         Optional<String> named = parser.namedRefusal(root);
         if (named.isPresent()) return ApiErrors.badRequest(named.get());
         Optional<Response> unknownRefusal = ApplyDoorSupport.refuseUnknownKeys(

@@ -202,7 +202,8 @@ class SchemaTypingInventoryTest {
         Arguments.of("a byte array", new byte[] {1, 2, 3}, "TEXT"),
         Arguments.of("a UUID", UUID.fromString("11111111-2222-3333-4444-555555555555"), "TEXT"),
         Arguments.of("a java.time.LocalTime", LocalTime.NOON, "TEXT"),
-        Arguments.of("a java.sql.Time", Time.valueOf("12:00:00"), "TEXT"));
+        Arguments.of("a java.sql.Time", Time.valueOf("12:00:00"), "TEXT"),
+        Arguments.of("a time of day, as the jdbc reader hands it over", TimeOfDay.of(LocalTime.NOON), "TEXT"));
   }
 
   @ParameterizedTest(name = "{0} is typed {2}")

@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.sql.TemporalText;
@@ -48,6 +49,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  * (RLS-enforced) datasource via EntityManager, so the request's app.current_tenant GUC plus
  * the security_invoker view enforce isolation with no per-entity policy.
  */
+@CallerBound
 @Path("/api/entities")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

@@ -2,6 +2,7 @@ package io.lumnik.hub.entity;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.entity.resolution.CascadeResolver;
 import io.lumnik.hub.entity.resolution.SameSourceAssertionException;
@@ -35,6 +36,7 @@ import java.util.UUID;
  * translates its failure into the wire contract instead of adding a second, race-prone copy of
  * the same check in front of it — same posture as {@code WorkflowApplyResource.isUniqueViolation}).
  */
+@CallerBound
 @Path("/api/entities/{name}/assertions")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

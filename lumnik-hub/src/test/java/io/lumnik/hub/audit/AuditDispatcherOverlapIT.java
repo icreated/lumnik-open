@@ -2,6 +2,7 @@ package io.lumnik.hub.audit;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduler;
 import io.quarkus.test.junit.QuarkusTest;
@@ -44,7 +45,7 @@ class AuditDispatcherOverlapIT {
         other.setAutoCommit(false);
         copyAndMark(other, id);
 
-        CompletableFuture<Void> drain = CompletableFuture.runAsync(dispatcher::drain);
+        CompletableFuture<Void> drain = CompletableFuture.runAsync(dispatcher::drain, TestThreads.OWN);
         // Committing before the drain read the row would make the test pass whatever the claim.
         await().atMost(30, SECONDS).pollInterval(20, MILLISECONDS)
             .until(() -> drain.isDone() || blocksADrain(other));

@@ -119,7 +119,7 @@ class ConnectorEngineCancelRegistryIT {
                         break;
                     }
                 }
-                try { Thread.sleep(30); } catch (InterruptedException ignored) { return; }
+                try { Thread.sleep(30); } catch (InterruptedException _) { return; }
             }
         }, "cancel-watchdog");
         watchdog.setDaemon(true);

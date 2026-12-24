@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/icreated/lumnik-open/lm/internal/output"
 )
 
 func TestDlqList(t *testing.T) {
@@ -413,7 +415,9 @@ func TestDlqList_showsResolution(t *testing.T) {
 }
 
 // #1375: the card says how a letter was closed — by which run, when — and that an open one is open.
+// #2570: and by whom, as an accepted loss does.
 func TestDlqGet_showsResolution(t *testing.T) {
+	at := output.HumanTimeStr("2026-10-22T13:40:00Z")
 	for _, tc := range []struct {
 		name string
 		body map[string]any
@@ -423,10 +427,15 @@ func TestDlqGet_showsResolution(t *testing.T) {
 		{"replayed", map[string]any{"id": "d1", "resolution": "REPLAYED",
 			"resolvedRunId": "b4b1bbc9-0000-0000-0000-000000000000", "resolvedAt": "2026-10-22T13:40:00Z"},
 			"Resolution: REPLAYED by run b4b1bbc9-0000-0000-0000-000000000000, "},
-		{"discarded", map[string]any{"id": "d1", "resolution": "DISCARDED", "resolvedAt": "2026-10-22T13:40:00Z"},
-			"Resolution: DISCARDED, "},
+		{"discarded, older hub without resolvedBy", map[string]any{"id": "d1", "resolution": "DISCARDED",
+			"resolvedAt": "2026-10-22T13:40:00Z"}, "Resolution: DISCARDED, " + at + "\n"},
 		{"older hub, no resolvedAt", map[string]any{"id": "d1", "resolution": "DISCARDED"},
 			"Resolution: DISCARDED\n"},
+		{"discarded by a person", map[string]any{"id": "d1", "resolution": "DISCARDED", "resolvedAt": "2026-10-22T13:40:00Z",
+			"resolvedBy": 7}, "Resolution: DISCARDED, " + at + " by user 7\n"},
+		{"replayed by a person", map[string]any{"id": "d1", "resolution": "REPLAYED",
+			"resolvedRunId": "b4b1bbc9-0000-0000-0000-000000000000", "resolvedAt": "2026-10-22T13:40:00Z", "resolvedBy": 8},
+			"Resolution: REPLAYED by run b4b1bbc9-0000-0000-0000-000000000000, " + at + " by user 8\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

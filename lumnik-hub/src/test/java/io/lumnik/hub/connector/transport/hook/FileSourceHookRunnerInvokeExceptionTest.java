@@ -48,6 +48,20 @@ class FileSourceHookRunnerInvokeExceptionTest {
         assertTrue(ex.getCause().getMessage().contains("env. 4 kg"), "the cause keeps it, for the hub's log");
     }
 
+    /** #2495: K2 compiles a {@code .kt} hook under a {@code .kts} name; what it says still names the hook as written. */
+    @Test
+    void a_kt_hook_that_does_not_compile_is_named_as_written() {
+        FileSourceHookRunner runner = new FileSourceHookRunner();
+        runner.scriptHost = new KotlinScriptHost();
+        var hook = new HookSpec("kotlin", "test/does-not-compile.kt");
+        var file = new FileDescriptor("/x.csv", 100, Instant.now(), null);
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> runner.shouldProcess(hook, file, null));
+        StringBuilder said = new StringBuilder();
+        for (Throwable t = ex; t != null; t = t.getCause()) said.append(t.getMessage()).append('\n');
+        assertTrue(said.toString().contains("does-not-compile.kt:2:"), said::toString);
+        assertFalse(said.toString().contains(".kt.kts"), said::toString);
+    }
+
     @Test
     void the_line_is_the_scripts_not_the_kotlin_stdlibs() {
         FileSourceHookRunner runner = new FileSourceHookRunner();

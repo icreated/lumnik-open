@@ -13,6 +13,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
@@ -89,7 +90,7 @@ class MetricsResourceIT {
   void aSharedEntityOfTwoScopes() throws Exception {
     clean();
     EntitySourceTableFixture.create(adminDs, TABLE, "v_" + ENTITY, "order_no", "status", "amount numeric", "segment",
-        "ordered_on date", "shipped_on date");
+        "ordered_on date", "shipped_on date", "placed_at timestamptz");
     String yaml = """
         kind: Entity
         name: AcmeDoor2150
@@ -98,7 +99,7 @@ class MetricsResourceIT {
         sources:
           - table: t_door2150
             map: { order_no: order_no, status: status, amount: amount, segment: segment, ordered_on: ordered_on,
-                   shipped_on: shipped_on }
+                   shipped_on: shipped_on, placed_at: placed_at }
         """;
     assertThat(entities.apply(new EntityManifestParser().parse(yaml), yaml, null, DeploymentTenancy.HUBADMIN_TENANT))
         .isInstanceOf(ScopeGuardedUpsert.Applied.class);
@@ -157,6 +158,35 @@ class MetricsResourceIT {
     // a re-apply is the next version, and the get says so
     apply(integrator("desk"), metric("door2150_open", "desk")).then().statusCode(200).body("definitionVersion", is(2));
     user("desk").get("/api/metrics/door2150_open").then().statusCode(200).body("definitionVersion", is(2));
+  }
+
+  /**
+   * #2556: a date and an instant read the way a view serves them (TemporalText.wire), whatever the JSON library writes:
+   * the date as its calendar day, the instant in UTC to the microsecond.
+   */
+  @Test
+  void getWritesADateAndAnInstantAsAViewDoes() {
+    sql("INSERT INTO connector." + TABLE + " (tenant_id, order_no, status, amount, segment, ordered_on, placed_at) "
+        + "VALUES (1, 'O1', 'open', 10, 'retail', DATE '2026-08-01', TIMESTAMPTZ '2026-08-01 10:00:00.123456+00')");
+    apply(integrator("desk"), """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata:
+          name: door2150_days
+        spec:
+          scope: desk
+          title: Orders by day
+          source:
+            entity: AcmeDoor2150
+          by: [ordered_on]
+          measures:
+            last_placed: { max: placed_at }
+        """).then().statusCode(200);
+
+    String body = user("desk").get("/api/metrics/door2150_days").then().statusCode(200).extract().asString();
+
+    assertThat(body).contains("\"ordered_on\":\"2026-08-01\"")
+        .contains("\"last_placed\":\"2026-08-01T10:00:00.123456Z\"");
   }
 
   @Test
@@ -517,7 +547,8 @@ class MetricsResourceIT {
       c.setAutoCommit(false);
       MetricDefinitionLock.exclusive(c, "door2150_moved");
       st.execute("UPDATE core.metric_manifest SET scope = 'other' WHERE name = 'door2150_moved'");
-      delete = CompletableFuture.supplyAsync(() -> integrator("desk").delete("/api/metrics/door2150_moved"));
+      delete = CompletableFuture.supplyAsync(() -> integrator("desk").delete("/api/metrics/door2150_moved"),
+          TestThreads.OWN);
       LockWaits.awaitAdvisoryWaiters(adminDs, MetricDefinitionLock.key("door2150_moved"), 1);
       c.commit();
     }
@@ -574,9 +605,10 @@ class MetricsResourceIT {
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       c.setAutoCommit(false);
       st.execute("LOCK TABLE " + MetricCompiler.viewName("door2150_cut") + " IN ACCESS EXCLUSIVE MODE");
-      reapply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(narrow), narrow, null, 1L));
+      reapply = CompletableFuture.supplyAsync(() -> compiler.apply(parser.parse(narrow), narrow, null, 1L),
+          TestThreads.OWN);
       awaitWaiters(c, 1);
-      get = CompletableFuture.supplyAsync(() -> user("desk").get("/api/metrics/door2150_cut"));
+      get = CompletableFuture.supplyAsync(() -> user("desk").get("/api/metrics/door2150_cut"), TestThreads.OWN);
       awaitWaiters(c, 2);
       c.rollback();
     }
@@ -1135,7 +1167,7 @@ class MetricsResourceIT {
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       c.setAutoCommit(false);
       st.execute("LOCK TABLE " + MetricCompiler.viewName(metric) + " IN ACCESS EXCLUSIVE MODE");
-      get = CompletableFuture.supplyAsync(() -> user("desk").get("/api/metrics/" + metric));
+      get = CompletableFuture.supplyAsync(() -> user("desk").get("/api/metrics/" + metric), TestThreads.OWN);
       LockWaits.awaitBlockedBy(adminDs, c);
       st.execute("DROP VIEW " + MetricCompiler.viewName(metric));
       change.on(st);

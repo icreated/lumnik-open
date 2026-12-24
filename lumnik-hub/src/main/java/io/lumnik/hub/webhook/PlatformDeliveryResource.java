@@ -2,6 +2,7 @@ package io.lumnik.hub.webhook;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.inject.Inject;
@@ -22,6 +23,7 @@ import java.util.Map;
  * which integration to look at first. Tenant comes from the request context, never a parameter.
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/deliveries")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission({"lm_admin", "lm_superadmin"})

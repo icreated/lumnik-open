@@ -1,8 +1,7 @@
 package io.lumnik.hub.api.data;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
-import org.junit.jupiter.api.AfterEach;
+import io.lumnik.common.tenant.TenantContext;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -18,11 +17,6 @@ class DataTablesJdbcFailureTest {
 
   private static final SQLException DENIED =
       new SQLException("permission denied for table connector.t_customers", "42501");
-
-  @AfterEach
-  void clearTenant() {
-    CurrentTenantHolder.clear();
-  }
 
   private static Connection refusing() throws SQLException {
     Connection c = mock(Connection.class);
@@ -40,12 +34,11 @@ class DataTablesJdbcFailureTest {
 
   @Test
   void the_list_names_its_registry_read() throws Exception {
-    CurrentTenantHolder.set(1L);
     DataTablesResource door = new DataTablesResource();
     Connection c = refusing();
     door.ds = mock(AgroalDataSource.class);
     when(door.ds.getConnection()).thenReturn(c);
-    assertThatThrownBy(door::list)
+    assertThatThrownBy(() -> TenantContext.callAs(1L, door::list))
         .hasMessage("DataTablesResource.list failed (SQLSTATE 42501)")
         .hasCause(DENIED);
   }

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ── build: compile the multi-module reactor (hub + its module deps) ──
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /src
 COPY . .
 # Extra Maven profiles, e.g. -Psearch-cluster. Empty in every published image: a Search provider is
@@ -10,7 +10,7 @@ ARG MVN_PROFILES=""
 RUN mvn -q -pl lumnik-hub -am package -DskipTests ${MVN_PROFILES}
 
 # ── run: Quarkus fast-jar on a slim JRE, as a non-root user ──
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 WORKDIR /app
 # curl: for the container HEALTHCHECK in docker-compose.selfhost.yml (the JRE base ships none).
 RUN apt-get update && apt-get install -y --no-install-recommends curl \

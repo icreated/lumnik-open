@@ -1,5 +1,6 @@
 package io.lumnik.hub.hook.override;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.hub.hook.HookOverrideStore;
@@ -29,6 +30,7 @@ import java.util.List;
  * role. The switch goes through {@code TenantScope}, so RLS reads the right tenant too. {@code @TenantWide}: a caller
  * bound to a scope is refused, since a hook runs for every scope of the tenant (#1992).
  */
+@CallerBound
 @Path("/api/platform/hooks/overrides")
 @Produces(MediaType.APPLICATION_JSON)
 @ApplicationScoped

@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
@@ -25,6 +26,8 @@ public class WebhookDeliveryService {
 
     /** The most of a receiver's body a delivery stores. */
     private static final int STORED_CHARS = 2000;
+    /** Where a body's deadline closes it: a thread of its own, never the common pool, which a busy hub holds (#2610). */
+    private static final Executor DEADLINES = task -> Thread.ofVirtual().name("webhook-body-deadline").start(task);
 
     private final HttpClient http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5)).build();
@@ -93,14 +96,16 @@ public class WebhookDeliveryService {
      * cut one is stored empty.
      */
     private String stored(InputStream body) {
-        CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> closeQuietly(body),
-            CompletableFuture.delayedExecutor(bodyDeadline.toMillis(), TimeUnit.MILLISECONDS));
+        // Completed by the delay scheduler itself; cancelled, it leaves nothing scheduled and holds no body (#2610).
+        CompletableFuture<Void> deadline = new CompletableFuture<Void>()
+            .completeOnTimeout(null, bodyDeadline.toMillis(), TimeUnit.MILLISECONDS);
+        deadline.thenRunAsync(() -> closeQuietly(body), DEADLINES);
         try (body) {
             return truncate(new String(body.readNBytes(STORED_CHARS * 4), StandardCharsets.UTF_8), STORED_CHARS);
         } catch (IOException cut) {
             return "";
         } finally {
-            deadline.cancel(false);   // a cancelled runAsync never runs its task
+            deadline.cancel(false);   // a cancelled deadline closes nothing
         }
     }
 

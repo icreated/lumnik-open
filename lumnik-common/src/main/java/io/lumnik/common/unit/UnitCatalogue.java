@@ -297,8 +297,8 @@ public final class UnitCatalogue {
         return Optional.of(from.dimension() != to.dimension()
             ? from.symbol() + " is " + from.dimension().words() + " and " + to.symbol() + " " + to.dimension().words()
                 + ": one cannot become the other"
-            : from.symbol() + " and " + to.symbol()
-                + " are two currencies: converting needs a dated rate, which the hub does not hold");
+            : from.symbol() + " and " + to.symbol() + " are two currencies, and the hub never converts one: read the "
+                + "amount your source already converted, or keep each currency apart");
     }
 
     /**

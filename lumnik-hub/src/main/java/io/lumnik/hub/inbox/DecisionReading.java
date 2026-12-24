@@ -3,10 +3,11 @@ package io.lumnik.hub.inbox;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.view.ViewFilter;
 
 import java.util.ArrayList;
@@ -28,9 +29,9 @@ import java.util.Set;
 public final class DecisionReading {
 
     /** A numeric keeps every digit the decision wrote, its scale too (590.00 stays 590.00): never through a double. */
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = Mappers.reading()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES).build();
 
     /** The operator that ends each one: {@code when:} has no {@code !=}, so the last two are words. */
     private static final Map<String, String> END = Map.of(

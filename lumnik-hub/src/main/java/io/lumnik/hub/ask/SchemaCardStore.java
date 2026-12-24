@@ -3,10 +3,10 @@ package io.lumnik.hub.ask;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.error.Throwables;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.NoSchemaException;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -27,9 +27,8 @@ public class SchemaCardStore {
      * Reading ignores a property it does not know (#2315): a later hub's new field on a card must not make this one's
      * reads fail. (It cannot help a hub older than this one, whose mapper is fixed.)
      */
-    private static final ObjectMapper M = new ObjectMapper().addMixIn(SchemaCard.Table.class, StoredTable.class)
-        .addMixIn(SchemaCard.Composed.class, StoredComposed.class)
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper M = Mappers.tolerant().addMixIn(SchemaCard.Table.class, StoredTable.class)
+        .addMixIn(SchemaCard.Composed.class, StoredComposed.class).build();
 
     /**
      * A card table as stored (#2150): {@code oneRow}, {@code measures}, {@code distributions} (#2161), {@code across} (#2187),

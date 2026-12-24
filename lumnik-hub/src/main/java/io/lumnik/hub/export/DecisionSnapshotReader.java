@@ -1,11 +1,12 @@
 package io.lumnik.hub.export;
 
 import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamWriteFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.event.DecisionOutbox;
@@ -47,9 +48,10 @@ public class DecisionSnapshotReader {
     /**
      * Evidence as canonical JSON: keys by name at every depth, numbers as jsonb wrote them (590.00 stays), no spaces.
      * Numbers, strings and names as long as jsonb holds them; the nesting stays at the reader's default, since each
-     * level is a frame of the worker's stack.
+     * level is a frame of the worker's stack. Its own rules, not {@code Mappers}' (#2498): it writes the same bytes on
+     * Jackson 2 and 3 (measured).
      */
-    private static final ObjectMapper CANONICAL = new ObjectMapper(JsonFactory.builder()
+    private static final ObjectMapper CANONICAL = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder()
                 .maxNumberLength(Integer.MAX_VALUE)
                 .maxStringLength(Integer.MAX_VALUE)
@@ -58,7 +60,8 @@ public class DecisionSnapshotReader {
             .build())
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-        .enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN);
+        .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+        .build();
 
     /**
      * Binds: whether the file writes the evidence, tenant, scope, the sources. Columns in {@link DecisionColumns#ALL}'s

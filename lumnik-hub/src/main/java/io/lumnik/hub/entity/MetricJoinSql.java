@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Gatherers;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -282,11 +284,9 @@ public final class MetricJoinSql {
             pairs.add(quoteLiteral(column) + ", " + (instant ? "(" + sql + ") AT TIME ZONE 'UTC'" : sql));
         });
         if (pairs.isEmpty()) return "NULL::jsonb";
-        List<String> objects = new ArrayList<>();
-        for (int i = 0; i < pairs.size(); i += PAIRS)
-            objects.add("jsonb_build_object(" + String.join(", ", pairs.subList(i, Math.min(i + PAIRS, pairs.size())))
-                + ")");
-        return String.join(" || ", objects);
+        return pairs.stream().gather(Gatherers.windowFixed(PAIRS))
+            .map(window -> "jsonb_build_object(" + String.join(", ", window) + ")")
+            .collect(Collectors.joining(" || "));
     }
 
     private static String typeOf(JoinedMetric metric, String column) {

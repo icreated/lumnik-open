@@ -1,10 +1,10 @@
 package io.lumnik.hub.connector.csv;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ItemReader;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
@@ -86,11 +86,10 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private static final String AFTER_PROCESS = "after_process";
     private static final String IN_PROGRESS = "inProgress";
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
     // Tolerant reads for the inProgress block: a build must never explode on fields added
     // after it shipped — unknown properties are the compatibility seam (same posture as CsvCursor).
-    private static final ObjectMapper TOLERANT = new ObjectMapper()
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper TOLERANT = Mappers.tolerant().build();
 
     private final Map<String, Object> transport;
     private final CsvFileConnectorType.ParserOverrides overrides;
@@ -305,7 +304,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         } catch (Exception e) {
             throw new ConnectorException("remote read failed for " + next.path() + ": " + e.getMessage(), e);
         } finally {
-            try { Files.deleteIfExists(temp); } catch (IOException ignored) { /* best-effort temp cleanup */ }
+            try { Files.deleteIfExists(temp); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
     }
 
@@ -324,7 +323,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 // unreachable, and openResumed below — and tryFirstWindow in
                 // CsvFileConnectorType, the same method's other copy — already close theirs.
                 if (in != null) {
-                    try { in.close(); } catch (IOException ignored) { /* best-effort */ }
+                    try { in.close(); } catch (IOException _) { /* best-effort */ }
                 }
                 LOG.debugf(openFailed, "csv fast path unavailable for %s — using the skip-parse fallback",
                     next.path());
@@ -434,7 +433,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             return CheckpointingReader.resume(in, enc, ip.charDelta());
         } catch (Exception seekOrResumeFailed) {
             if (in != null) {
-                try { in.close(); } catch (IOException ignored) { /* best-effort */ }
+                try { in.close(); } catch (IOException _) { /* best-effort */ }
             }
             LOG.warnf(seekOrResumeFailed,
                 "csv checkpoint resume failed for %s at byte %d — using the streamed skip-parse fallback",

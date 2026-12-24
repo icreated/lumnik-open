@@ -2,6 +2,7 @@ package io.lumnik.hub.metric;
 
 import io.lumnik.hub.metric.AcrossColumns.Role;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.sql.TemporalText;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -357,7 +358,8 @@ final class MetricDistributions {
         Map<String, Object> within = new LinkedHashMap<>();
         Map<String, String> selector = new LinkedHashMap<>();
         for (int i = 0; i < p.within().size(); i++) {
-            within.put(p.within().get(i), rows.get(0).get(p.within().get(i)));
+            // a key as a row's cells are served (#2556)
+            within.put(p.within().get(i), TemporalText.wire(rows.get(0).get(p.within().get(i))));
             Object text = rows.get(0).get("_sel" + i);
             selector.put(p.within().get(i), text == null ? null : text.toString());
         }

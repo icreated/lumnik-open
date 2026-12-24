@@ -7,6 +7,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -240,7 +241,8 @@ class ExportJoinedUnitIT {
             holder.setAutoCommit(false);
             MetricDefinitionLock.exclusive(holder, "euj_echu");
             CompletableFuture<ValidatableResponse> applying =
-                CompletableFuture.supplyAsync(() -> apply(1L, "/api/exports/apply", export("commande, echu")));
+                CompletableFuture.supplyAsync(() -> apply(1L, "/api/exports/apply", export("commande, echu")),
+                    TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             holder.rollback();
             applying.get(30, TimeUnit.SECONDS).statusCode(200);
@@ -263,7 +265,8 @@ class ExportJoinedUnitIT {
                 st.executeUpdate("UPDATE connector.export_manifest SET unit_suspended = 'the unit of echu changed, from "
                     + "EUR to USD' WHERE tenant_id = 1 AND name = 'euj-out'");
             }
-            applying = CompletableFuture.supplyAsync(() -> apply(1L, "/api/exports/apply", export("commande, echu")));
+            applying = CompletableFuture.supplyAsync(() -> apply(1L, "/api/exports/apply", export("commande, echu")),
+                TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);
             holder.commit();
         }

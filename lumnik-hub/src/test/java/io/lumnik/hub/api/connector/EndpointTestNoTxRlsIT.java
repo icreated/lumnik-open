@@ -12,6 +12,7 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import jakarta.transaction.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -56,7 +57,7 @@ class EndpointTestNoTxRlsIT {
     void the_preflight_request_goes_out_with_no_transaction_held() {
         List<Boolean> txActiveAtCheck = new CopyOnWriteArrayList<>();
         when(preflight.check(any(), any())).thenAnswer(inv -> {
-            txActiveAtCheck.add(QuarkusTransaction.isActive());
+            txActiveAtCheck.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
             return new RestPreflight.Verdict("contacts", "GET", "https://api.example.com/v1/contacts",
                 200, true, 0, "", "");
         });

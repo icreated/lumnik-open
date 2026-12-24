@@ -1,10 +1,10 @@
 package io.lumnik.hub.audit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.audit.Auditable;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import io.quarkus.arc.Arc;
-import jakarta.persistence.EntityManager;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.PostUpdate;
 import org.jboss.logging.Logger;
@@ -46,7 +46,7 @@ public class AuditEntityListener {
         if (ann == null) return;
 
         Long tenantId = TenantContextFilter.current();
-        if (tenantId == null) return; // scheduler or Flyway context — skip
+        if (tenantId == null) return; // no tenant bound (a scheduler, Flyway): nothing to record it under
 
         try {
             // Whatever type the id is — Long, UUID, String — String.valueOf captures it. No
@@ -54,6 +54,10 @@ public class AuditEntityListener {
             // (e.g. Secret) through the fail-soft catch below.
             String entityKey = String.valueOf(invokeGetter(entity, "getId", Object.class));
             Map<String, Object> snapshot = captureFields(entity, ann.fields());
+            // A caller that is no user says what it came through (SCIM), so a row with no actor is not read as a JIT
+            // first login.
+            String via = TenantContextFilter.currentVia();
+            if (via != null) snapshot.put("via", via);
 
             insertOutboxRow(tenantId, TenantContextFilter.currentUser(),
                     entity.getClass().getSimpleName(), entityKey, operation, snapshot);
@@ -82,7 +86,7 @@ public class AuditEntityListener {
                     String boolGetter = "is" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
                     Object value = entity.getClass().getMethod(boolGetter).invoke(entity);
                     map.put(field, value);
-                } catch (Exception ignored) {
+                } catch (Exception _) {
                     LOG.debugf("Cannot capture field '%s' on %s", field, entity.getClass().getSimpleName());
                 }
             } catch (Exception e) {
@@ -114,21 +118,27 @@ public class AuditEntityListener {
      * direct violation of the fail-soft contract. A raw statement on the existing connection keeps
      * the row in the same transaction (it still rolls back together with the business write)
      * without touching Hibernate's persistence context at all, so there is nothing to reenter.
+     * <p>
+     * The connection is asked of the default datasource, not of the session: Hibernate 8 refuses
+     * any session method — {@code runWithConnection} included — called from a lifecycle callback
+     * (#2625). Inside a JTA transaction, Agroal hands back the connection the transaction already
+     * holds, the one the session writes on.
      */
     private void insertOutboxRow(Long tenantId, Long actorId, String entityType, String entityKey,
                                   String operation, Map<String, Object> changes) throws Exception {
-        EntityManager em = Arc.container().instance(EntityManager.class).get();
+        AgroalDataSource ds = Arc.container().instance(AgroalDataSource.class).get();
         ObjectMapper mapper = Arc.container().instance(ObjectMapper.class).get();
         String changesJson = mapper.writeValueAsString(changes);
 
-        em.runWithConnection((Connection connection) ->
-            writeOutboxRow(connection, tenantId, actorId, entityType, entityKey, operation, changesJson));
+        try (Connection connection = ds.getConnection()) {
+            writeOutboxRow(connection, tenantId, actorId, entityType, entityKey, operation, changesJson);
+        }
     }
 
     /**
      * The savepoint-scoped INSERT itself, extracted from {@link #insertOutboxRow} so it can be
-     * driven directly against a mocked {@link Connection} in a unit test — {@code runWithConnection}
-     * needs a running persistence context.
+     * driven directly against a mocked {@link Connection} in a unit test — {@code insertOutboxRow}
+     * needs a running transaction.
      * Package-private for that reason.
      * <p>
      * In PostgreSQL any statement error aborts the WHOLE transaction, not just the failing

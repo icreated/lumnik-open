@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.Arguments;
 
 import java.math.BigDecimal;
+import java.sql.Date;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -262,6 +263,18 @@ class MetricDistributionsTest {
         assertThat(abc.classes().get(1)).isEqualTo(new ClassFigure("B", 0, BigDecimal.ZERO, BigDecimal.ZERO));
         // every share of the quartile is null (its total ≤ 0): an empty class's share is null too
         assertThat(w1.cuts().get(1).classes()).extracting(ClassFigure::share).containsExactly(null, null);
+    }
+
+    /** #2556: a partition's key reads as the rows' cells do, a date as its day, whatever the JSON library writes. */
+    @Test
+    void aPartitionsDateKeyReadsAsItsDay() {
+        List<Map<String, Object>> rows = List.of(row(0, "2024-01-15", "A", 1L, "100", "100", 1, 0),
+            row(1, "2024-01-15", "TOP", 1L, "100", null, 1, 0));
+        rows.forEach(r -> r.put("warehouse", Date.valueOf("2024-01-15")));
+
+        Distributions d = MetricDistributions.assemble(PLAN, rows, 100, false);
+
+        assertThat(d.partitions().get(0).within()).containsExactly(Map.entry("warehouse", "2024-01-15"));
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.lumnik.hub.search;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyScopeBoundary;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -30,6 +31,7 @@ import java.util.Optional;
  * rule). DELETE is integrator-only and asks {@code allowsAll} over the stored entity's scopes, and
  * writes the purge obligation #701 consumes in the same statement as the delete itself.
  */
+@CallerBound
 @Path("/api/search-indexes")
 @Produces(MediaType.APPLICATION_JSON)
 public class SearchIndexRegistryResource {

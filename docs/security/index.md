@@ -196,7 +196,7 @@ Which edition you run decides the rows marked *edition* below. [Editions](../edi
 | Is our ingested data encrypted at rest? | **No.** Mirror tables and the RAG corpus are plaintext columns. Disk and backup encryption are your layer. | [Data at rest](rls.md#data-at-rest-what-is-encrypted-and-what-is-not) |
 | Is traffic encrypted end to end? | TLS at the edge only. Plain HTTP behind it, on your internal network. | [Data in transit](rls.md#data-in-transit-where-tls-stops) |
 | Can we honour access and erasure requests? | Access is manual. Erasure of ingested data is a rebuild: delete the entity (for every tenant) and the connector, re-apply, re-ingest. | [GDPR](gdpr.md#the-rights-in-practice) |
-| Who did what, when? | Configuration applies and deletes, entity reads, direct searches and data leaving the hub; not questions, SQL, SCIM or webhook settings. | [The audit trail](#the-audit-trail) |
+| Who did what, when? | Configuration applies and deletes, entity reads, direct searches, data leaving the hub and users written through SCIM (*edition*: SCIM is absent from lumnik Open); not questions, SQL or webhook settings. | [The audit trail](#the-audit-trail) |
 | Can one tenant exhaust our capacity? | Chat, RAG search, view generation and direct search are capped per tenant per minute. Single node only. | [Rate limits](../operations/rate-limits.md) |
 | Can we recover from data loss? | Scripted hot PostgreSQL dump at the cron interval you choose. No point-in-time recovery. | [Backup & restore](../operations/backup-restore.md) |
 | How long are ingested rows kept? | Until the connector is deleted. | [GDPR](gdpr.md#where-personal-data-can-live) |
@@ -207,11 +207,12 @@ Which edition you run decides the rows marked *edition* below. [Editions](../edi
 ## The audit trail
 
 Rows land in `core.audit_event` within about two seconds of the gesture. Each row carries the
-acting user and the tenant. A gesture lands once, also when several hub replicas run.
+tenant, and the acting user when there is one (a JIT first login and SCIM have none). A gesture
+lands once, also when several hub replicas run.
 
 | `entity_type` | `operation` | `changes` carries | Written by |
 |---|---|---|---|
-| `User` | `CREATE`, `UPDATE` | `login`, `email`, `locked`, `defaultScope`, after the write | the users API, `lm scope set`, JIT first login (with no actor); not SCIM |
+| `User` | `CREATE`, `UPDATE` | `login`, `email`, `locked`, `defaultScope`, `archivedAt`, `deletedAt`, after the write; `via: scim` for a SCIM write | the users API, `lm scope set`, JIT first login and SCIM (both with no actor) |
 | `Secret` | `CREATE`, `UPDATE`, `DELETE` | `name`, `description`, `rotatedAt`; never the value | `lm secret set`, `lm secret rm` |
 | `Connector` | `APPLY`, `DELETE` | `name`, `type`, `tags`, `via`; `manifest_sha256` when `via` = `manifest`. Never the configuration | see `via` below |
 | `Entity` | `APPLY`, `DELETE` | `scopes`; `manifest_sha256` on `APPLY` | `lm entity apply`, `lm entity delete` |
@@ -285,8 +286,6 @@ $ shasum -a 256 erp-customers.yaml
 - Questions asked, the SQL that ran, chat and RAG searches.
 - Connector runs (they have their own [run ledger](../connectors/index.md)), a connector's
   endpoint edits, pause and resume.
-- SCIM-driven user writes, deprovisioning included.
-- Archiving a user: it is an ordinary `User` / `UPDATE`, indistinguishable from any other edit.
 
 ### Retention and integrity
 
@@ -353,7 +352,6 @@ Collect these for your risk register.
   (`GET /api/platform/roles` lists `lm_superadmin`, `lm_admin`, `lm_user`). An RBAC inventory
   taken from that catalog misses it. [Roles & permissions](role-management.md#after-each-upgrade-the-roles-catalog)
 - The permission catalog is declarative: endpoints are gated by role name.
-- SCIM writes skip the audit trail.
 - Disabling an account in the IdP does not revoke a live access token: archive the hub row.
   [Offboarding](offboarding.md#the-clock)
 

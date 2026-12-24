@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.rest.pagination;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.rest.RestRequest;
 
@@ -13,7 +14,7 @@ import io.lumnik.hub.connector.rest.RestRequest;
  */
 public final class VariableCursorBinding implements CursorBinding {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
     private static final String VARIABLES = "variables";
 
     private final String variableName;

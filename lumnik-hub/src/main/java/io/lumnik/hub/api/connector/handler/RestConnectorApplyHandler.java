@@ -3,6 +3,7 @@ package io.lumnik.hub.api.connector.handler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
@@ -25,7 +26,7 @@ import java.util.Objects;
 @ConnectorTypeId("rest-generic")
 public class RestConnectorApplyHandler implements ConnectorApplyHandler {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     private static final String KIND_REST_GENERIC = "rest-generic";
     private static final String BASE_URL = "base_url";

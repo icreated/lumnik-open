@@ -47,6 +47,15 @@ public class ConnectorRepository implements PanacheRepositoryBase<Connector, UUI
     return byIdForTenant(id, tenantId).withLock(LockModeType.PESSIMISTIC_WRITE).firstResult();
   }
 
+  /**
+   * {@link #findByIdForTenant}, held {@code FOR SHARE} for the rest of the transaction — for a writer that keeps the row
+   * as it is while it writes elsewhere: a door that locks it for writing (a delete, a retag) waits, and so does none of the
+   * row's readers (#2635).
+   */
+  public Connector findByIdForTenantForShare(UUID id, Long tenantId) {
+    return byIdForTenant(id, tenantId).withLock(LockModeType.PESSIMISTIC_READ).firstResult();
+  }
+
   /** The advisory-lock key of one (tenant, name) address — see {@link #byAddressForUpdate}. */
   public static String addressLockKey(long tenant, String name) {
     return "connector.connector:" + tenant + ":" + name;

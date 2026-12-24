@@ -1,9 +1,10 @@
 package io.lumnik.hub.export;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.lumnik.common.json.Mappers;
 
 import java.time.Instant;
 import java.util.List;
@@ -13,10 +14,13 @@ import java.util.List;
  * definition version and the data's {@code as_of} (null when the build had none) — what a run records, so a file
  * written from a metric's values can say which result it wrote.
  */
-public record MetricRead(String metric, long generation, int definitionVersion, Instant asOf) {
+public record MetricRead(
+    String metric, long generation, int definitionVersion,
+    // ISO text when stored: said on the field, so no switch of the mapper decides it (#2613)
+    @JsonFormat(shape = JsonFormat.Shape.STRING) Instant asOf) {
 
-    private static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule())
-        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    /** A run's reads are stored, and a later hub may add a field to them (#2498). */
+    private static final ObjectMapper JSON = Mappers.tolerant().addModule(new JavaTimeModule()).build();
 
     /** As {@code connector.export_run.metrics_read} holds them; null for none. */
     public static String toJson(List<MetricRead> reads) {

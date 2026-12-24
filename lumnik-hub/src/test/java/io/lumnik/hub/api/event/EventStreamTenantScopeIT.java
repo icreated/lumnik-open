@@ -67,7 +67,7 @@ class EventStreamTenantScopeIT {
         while ((line = r.readLine()) != null) {
           synchronized (seen) { seen.append(line).append('\n'); }
         }
-      } catch (Exception ignored) {
+      } catch (Exception _) {
         // stream closed by the main thread — expected end of the read window
       }
     });

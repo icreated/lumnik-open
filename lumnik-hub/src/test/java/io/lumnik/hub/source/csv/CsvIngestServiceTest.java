@@ -1,6 +1,5 @@
 package io.lumnik.hub.source.csv;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.api.sources.CsvIngestForm;
 import io.lumnik.hub.api.sources.CsvIngestResult;
@@ -9,7 +8,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -25,11 +23,6 @@ class CsvIngestServiceTest {
     @Inject EntityManager em;
     @Inject UserTransaction utx;
     @Inject SchemaCardStore schemaCards;
-
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
 
     @Test
     void ingest_creates_dormant_connector_and_writes_rows() throws Exception {

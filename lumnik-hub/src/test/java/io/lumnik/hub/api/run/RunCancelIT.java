@@ -100,7 +100,7 @@ class RunCancelIT {
                     accepted.set(true);
                     return;
                 }
-                try { Thread.sleep(30); } catch (InterruptedException ignored) { return; }
+                try { Thread.sleep(30); } catch (InterruptedException _) { return; }
             }
         }, "run-cancel-door-watchdog");
         watchdog.setDaemon(true);

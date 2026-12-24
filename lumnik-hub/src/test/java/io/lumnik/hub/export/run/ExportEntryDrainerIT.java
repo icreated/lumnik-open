@@ -3,6 +3,7 @@ package io.lumnik.hub.export.run;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
@@ -132,7 +133,7 @@ class ExportEntryDrainerIT extends ExportEntryITSupport {
         AtomicBoolean waitedForTheClaim = new AtomicBoolean();
         drainer.afterLock(() -> {
             apply.set(CompletableFuture.supplyAsync(() -> applyExport(path("v2-loading-${doc_key}-${entry_seq}.csv"))
-                .statusCode(200).extract().path("waiting")));
+                .statusCode(200).extract().path("waiting"), TestThreads.OWN));
             try {
                 apply.get().get(500, TimeUnit.MILLISECONDS);
             } catch (TimeoutException stillWaiting) {
@@ -217,7 +218,8 @@ class ExportEntryDrainerIT extends ExportEntryITSupport {
                 if (started.isEmpty()) Thread.onSpinWait();
             }
         };
-        CompletableFuture.allOf(CompletableFuture.runAsync(replica), CompletableFuture.runAsync(replica))
+        CompletableFuture.allOf(CompletableFuture.runAsync(replica, TestThreads.OWN),
+                CompletableFuture.runAsync(replica, TestThreads.OWN))
             .get(90, TimeUnit.SECONDS);
 
         List<ExportRunView> runs = runs();

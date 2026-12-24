@@ -2,6 +2,7 @@ package io.lumnik.hub.api.hook;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.hook.HookBinding;
 import io.lumnik.hub.hook.HookRegistry;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -13,6 +14,7 @@ import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
 
+@CallerBound
 @Path("/api/platform/admin/hooks")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")

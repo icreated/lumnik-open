@@ -9,6 +9,7 @@ import com.jayway.jsonpath.JsonPathException;
 import com.jayway.jsonpath.Option;
 import com.jayway.jsonpath.ReadContext;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.event.RunTableStats;
@@ -64,21 +65,30 @@ public class HybridJsonbWriter {
     private static final String ROW_HASH = "row_hash";
     /**
      * What the gated upsert returns for a row it wrote: its hash, whether it is new, its previous hash and its id,
-     * which the event carries so the row is read back by primary key. An event needs nothing else of the row, so the
-     * rows of a multi-row statement need no matching to their items. PostgreSQL 18's {@code old} is the version the
-     * upsert replaced, none for an insert: read from the statement's snapshot instead, a row another writer changed
-     * while this one waited on it gave a previous hash it never replaced, and the event was lost (#1816, #2237).
+     * which the event carries so the row is read back by primary key; and whether its content is the one it replaced
+     * (#2603). PostgreSQL 18's {@code old} is the version the upsert replaced, none for an insert: read from
+     * the statement's snapshot instead, a row another writer changed while this one waited on it gave a previous hash
+     * it never replaced, and the event was lost (#1816, #2237).
      */
-    private static final String RETURNING_CHANGE = " RETURNING cur." + ROW_HASH + ", (old.id IS NULL), old." + ROW_HASH
-        + ", cur.id";
+    private static String returningChange(HybridJsonbSpec spec) {
+        return " RETURNING cur." + ROW_HASH + ", (old.id IS NULL), old." + ROW_HASH + ", cur.id, "
+            + DynamicTableWriter.sameContent("old", "cur", content(spec));
+    }
+
+    /** A row's content: its data and every promoted column, the hash aside. */
+    private static List<String> content(HybridJsonbSpec spec) {
+        List<String> cols = new ArrayList<>();
+        cols.add("data");
+        for (PromotedColumn col : spec.promote()) cols.add(col.name());
+        return cols;
+    }
 
     private static final Configuration JP =
         Configuration.defaultConfiguration().addOptions(Option.SUPPRESS_EXCEPTIONS);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
     /** A JSON column's text (#2120): all of it JSON, and its numbers as written. */
-    private static final ObjectMapper STRICT = new ObjectMapper()
-        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper STRICT = Mappers.strict()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
     @Inject
     TransactionSynchronizationRegistry txSync;
@@ -157,7 +167,7 @@ public class HybridJsonbWriter {
             try {
                 boolean schemaChanged = ensureTable(c, spec, locked);
                 unreadable = writeLocked(c, spec, schemaChanged, items, cells, systemContexts, tenantId, connectorId,
-                    endpointId, uniqueKey, colPaths, emission.emits() ? entity : null, emission.carried());
+                    endpointId, uniqueKey, colPaths, entity, emission);
             } catch (SQLException | RuntimeException | Error failure) {
                 // A missing table or column: another replica dropped it. The next write checks it again; a failure on
                 // the data keeps the table checked, and the writes after it never wait.
@@ -291,29 +301,42 @@ public class HybridJsonbWriter {
 
     /**
      * @param schemaChanged whether {@link #ensureTable} made the table or changed its columns
-     * @param eventEntity the entity of the staged events, {@code null} when no subscription asked for them
+     * @param entity the entity of the staged events
+     * @param emission whether a subscription asked for them, and what they carry
      */
     private long writeLocked(Connection c, HybridJsonbSpec spec, boolean schemaChanged, List<Map<String, Object>> items,
                              List<Map<String, Object>> cells,
                              List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
-                             UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, String eventEntity,
-                             List<String> carried)
+                             UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, String entity,
+                             RowEventGate.Emission emission)
         throws SQLException {
         if (schemaChanged) registered.removeIf(k -> k.startsWith(spec.table() + "|" + tenantId + "|"));
         registerIfNeeded(spec, tenantId, connectorId, c);
-        if (eventEntity != null) {
-            return writeEmitting(c, eventEntity, spec, items, cells, systemContexts,
-                tenantId, connectorId, endpointId, uniqueKey, colPaths, carried);
+        // The corrected hashes of the items whose hash form moved (#2552): a rewrite of one's hash alone is the run's
+        // migration to count (#2603), subscribed or not.
+        Set<String> movedHashes = new HashSet<>();
+        for (int r = 0; r < items.size(); r++) {
+            if (RowHasher.moved(items.get(r))) movedHashes.add(rowHashOf(systemContexts, r));
+        }
+        if (emission.emits()) {
+            return writeEmitting(c, entity, emission, spec, items, cells, systemContexts,
+                tenantId, connectorId, endpointId, uniqueKey, colPaths, movedHashes);
         }
         // One row per statement on purpose: this chunk is not reduced to one item per key, and a multi-row upsert
         // that meets a key twice fails ("cannot affect row a second time"). The gated path reduces it first.
-        // One transaction with the run's ledger row (#2168); a row the upsert's WHERE left alone counts 0.
+        // One transaction with the run's ledger row (#2168); a row the upsert's WHERE left alone counts 0. A chunk
+        // holding a moved value returns its rows, each statement's in turn: only RETURNING tells a rewrite of the hash
+        // alone from a change, and every item still runs in order.
         String[] target = schemaAndTable(spec.table());
         UUID runId = DynamicTableWriter.runIdOf(systemContexts);
+        boolean returning = !movedHashes.isEmpty();
+        String sql = buildInsertSql(spec, 1) + (returning ? returningChange(spec) : "");
         Wrote wrote = Jdbc.transaction(c, "HybridJsonbWriter.write " + spec.table(), tx -> {
             long unreadable = 0;
             long written = 0;
-            try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, 1))) {
+            long migrations = 0;
+            try (PreparedStatement ps = returning ? tx.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)
+                : tx.prepareStatement(sql)) {
                 for (int r = 0; r < items.size(); r++) {
                     unreadable += bind(ps, spec, colPaths, readItem(items.get(r), uniqueKey, spec),
                          cells == null ? null : cells.get(r), rowHashOf(systemContexts, r), tenantId, connectorId,
@@ -323,16 +346,39 @@ public class HybridJsonbWriter {
                 for (int n : ps.executeBatch()) {
                     if (n != 0) written++;
                 }
+                if (returning) {
+                    try (ResultSet rs = ps.getGeneratedKeys()) {
+                        while (rs.next()) {
+                            if (rehashed(rs) && rs.getBoolean(5) && movedHashes.contains(rs.getString(1))) migrations++;
+                        }
+                    }
+                }
             }
             RunMutations.record(tx, tenantId, runId, target[0], target[1], written, 0);
-            return new Wrote(unreadable, written);
+            return new Wrote(unreadable, written, migrations);
         });
         countForTheRun(runId, spec, items.size(), wrote.written());
+        stats.recordHashTransition(runId, spec.table(), new RunTableStats.HashTransition(wrote.migrations(), 0));
         return wrote.unreadable();
     }
 
-    /** What the plain path's transaction hands back: its unreadable cells and the rows it changed. */
-    private record Wrote(long unreadable, long written) {}
+    /**
+     * What the plain path's transaction hands back: its unreadable cells, the rows it changed, and its hash-only
+     * migrations (#2603).
+     */
+    private record Wrote(long unreadable, long written, long migrations) {}
+
+    /**
+     * A row {@link #returningChange} returned whose hash was rewritten: not new, and its previous hash another. Its
+     * fifth column then says whether its content is the one it replaced.
+     */
+    private static boolean rehashed(ResultSet rs) throws SQLException {
+        String hash = rs.getString(1);
+        return hash != null && !rs.getBoolean(2) && !hash.equals(rs.getString(3));
+    }
+
+    /** What the returning path's transaction hands back: the rows it changed, and its hash-only migrations (#2603). */
+    private record Upserted(long changed, long migrations) {}
 
     /**
      * After the commit, as {@link DynamicTableWriter} counts: the run's ending names this table among the ones it wrote
@@ -347,7 +393,8 @@ public class HybridJsonbWriter {
      * The write a subscription asked for (#1816): the upserts and their events in one transaction, on the connection
      * that holds the table's write lock. Every item is read, so {@code unreadable} counts the whole chunk; only the
      * last item of each key runs, so a shadowed version raises no event. An event is a new row or a moved, non-NULL
-     * hash: a promoted column rewritten under the same hash is not a change at the source.
+     * hash whose content moved too: a promoted column rewritten under the same hash is not a change at the source, nor
+     * a hash rewritten alone.
      *
      * <p>The rows run in multi-row statements (#1819), {@link DynamicTableWriter#subBatchSize} rows each, as the
      * dynamic writer's do: one round trip per statement, not per row. A statement returns the rows it wrote, each with
@@ -356,13 +403,14 @@ public class HybridJsonbWriter {
      *
      * <p>Writes that emit events for one table and tenant still run one after the other: the transaction first takes a
      * lock on {@link #rowEventsLockKey}, held until it ends. The previous hash no longer needs it ({@link
-     * #RETURNING_CHANGE}), but two chunks writing the same keys in different orders would lock each other's rows, and
+     * #returningChange}), but two chunks writing the same keys in different orders would lock each other's rows, and
      * one would fail as a deadlock (#2237). The shared write lock is taken before this lock, always in that order.
      */
-    private long writeEmitting(Connection c, String entity, HybridJsonbSpec spec,
+    private long writeEmitting(Connection c, String entity, RowEventGate.Emission emission, HybridJsonbSpec spec,
                                List<Map<String, Object>> items, List<Map<String, Object>> cells,
                                List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
-                               UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, List<String> carried) {
+                               UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, Set<String> movedHashes) {
+        List<String> carried = emission.carried();
         // A Workflow with entries reads the table's columns: its own (external_id…) or promoted ones; any other is
         // carried as null.
         List<String> present = carried.stream()
@@ -392,17 +440,18 @@ public class HybridJsonbWriter {
         int sub = DynamicTableWriter.subBatchSize(spec.promote().size() + FIXED_PARAMS);
         String[] target = schemaAndTable(spec.table());
         // The label names the table, as the un-gated path's wrapper does: the SQLSTATE's message names none.
-        long written = Jdbc.transaction(c, "HybridJsonbWriter.write " + spec.table(), tx -> {
+        Upserted upserted = Jdbc.transaction(c, "HybridJsonbWriter.write " + spec.table(), tx -> {
             // The lock is the statement's effect; its one (void) row is read and dropped.
             Jdbc.queryOne(tx, "HybridJsonbWriter.rowEventsLock", "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                 ps -> ps.setString(1, rowEventsLockKey(entity, tenantId)), rs -> true);
             // Every row a statement returned changed the table, an event or not (#2168).
             long changed = 0;
+            long migrations = 0;
             try (PreparedStatement outbox = tx.prepareStatement(DynamicTableWriter.OUTBOX_SQL)) {
                 for (int start = 0; start < live.size(); start += sub) {
                     int end = Math.min(start + sub, live.size());
-                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start) + RETURNING_CHANGE
-                        + DynamicTableWriter.returningCarried("cur", present))) {
+                    try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start)
+                        + returningChange(spec) + DynamicTableWriter.returningCarried("cur", present))) {
                         int base = 0;
                         for (int k = start; k < end; k++) {
                             int r = live.get(k);
@@ -415,10 +464,17 @@ public class HybridJsonbWriter {
                                 changed++;
                                 String hash = rs.getString(1);
                                 boolean inserted = rs.getBoolean(2);
-                                if (hash != null && (inserted || !hash.equals(rs.getString(3)))) {
+                                boolean rehashed = rehashed(rs);
+                                // Its hash alone rewritten, its content the same: no business event (#2603). A
+                                // migration when its form moved, as the dynamic writer counts it (#2552).
+                                if (rehashed && rs.getBoolean(5)) {
+                                    if (movedHashes.contains(hash)) migrations++;
+                                    continue;
+                                }
+                                if (rehashed || inserted && hash != null) {
                                     DynamicTableWriter.stageEvent(outbox, JSON, tenantId, source, entity, hash, runId,
                                         inserted ? "insert" : "update", rs.getLong(4),
-                                        DynamicTableWriter.carriedOf(rs, 5, carried, present));
+                                        DynamicTableWriter.carriedOf(rs, 6, carried, present));
                                 }
                             }
                         }
@@ -428,9 +484,10 @@ public class HybridJsonbWriter {
                 }
             }
             RunMutations.record(tx, tenantId, runId, target[0], target[1], changed, 0);
-            return changed;
+            return new Upserted(changed, migrations);
         });
-        countForTheRun(runId, spec, items.size(), written);
+        countForTheRun(runId, spec, items.size(), upserted.changed());
+        stats.recordHashTransition(runId, spec.table(), new RunTableStats.HashTransition(upserted.migrations(), 0));
         return unreadable;
     }
 
@@ -462,6 +519,9 @@ public class HybridJsonbWriter {
      *          detector (a delete of this connector holds its registry rows while it waits for the
      *          lock); {@code null} outside a write, on its own connection
      */
+    /** The SQLSTATE of the registry's foreign key: the connector named does not exist (yet). */
+    private static final String NO_OWNER = "23503";
+
     private void registerIfNeeded(HybridJsonbSpec spec, long tenantId, UUID connectorId, Connection c) {
         // per connector (#1186): a second connector writing the same table registers it too
         String key = spec.table() + "|" + tenantId + "|" + connectorId;
@@ -498,19 +558,15 @@ public class HybridJsonbWriter {
             : Jdbc.transaction(c, "HybridJsonbWriter.registerIfNeeded", judgeAndRegister);
         if (e == null) {
             registered.add(key);
-        } else if (DynamicTableRegistry.DYNAMIC_SCHEMA.equals(schema)) {
+        } else if (DynamicTableRegistry.DYNAMIC_SCHEMA.equals(schema) || !NO_OWNER.equals(Jdbc.sqlStateOf(e))) {
             throw new ConnectorException(spec.table() + ": its writer could not be recorded, so no row is written "
-                + "(the entities reading it learn their writers from that record): "
-                + Jdbc.failureText("HybridJsonbWriter.registerIfNeeded", e), e);
+                + "(a delete of its connector finds its rows by that record, and the entities reading a connector table "
+                + "their writers): " + Jdbc.failureText("HybridJsonbWriter.registerIfNeeded", e), e);
         } else {
-            // An ext table's registration never fails a data write: no entity reads it. The known case:
-            // the one-shot CSV path writes rows INSIDE the transaction that creates its connector row, so the registry
-            // FK (dynamic_table_connector_fk, admin DS, outside that tx) cannot see it yet. It
-            // used to stay unregistered — "benign" for discovery (a one-shot is un-askable by
-            // design), but the DELETE purge walks the registry, so the unregistered table
-            // survived its connector as an orphan. When a transaction is active, retry once
-            // after it commits: the FK target is visible then, and the delete promise holds.
-            // No commit (or a second failure) leaves it unregistered as before.
+            // An ext table's registration fails quietly only when its connector is not there to own it (the registry's
+            // foreign key: none committed): no entity reads an ext table. It is tried again at the next write, and once
+            // more after the caller's transaction commits. Any other failure stops the write: the DELETE purge walks
+            // the registry, and a row written unrecorded would outlive its connector (#2635).
             registered.remove(key);
             if (txSync.getTransactionKey() != null) {
                 txSync.registerInterposedSynchronization(new Synchronization() {
@@ -746,14 +802,18 @@ public class HybridJsonbWriter {
         // later, a new transform) moves them without moving the hash. A NULL incoming hash says
         // nothing about the payload, so it always writes. indexed_at thus marks the last change,
         // not the last read, and the run column the run that made it (#2164): it is written, never
-        // compared, or every run would change every row. A skipped row is still locked, so it still
+        // compared, or every run would change every row. A hash rewritten alone, its content the same
+        // (#2603), changes neither: no business change. A skipped row is still locked, so it still
         // logs a small lock record.
+        String changed = "EXCLUDED." + ROW_HASH + " IS NULL OR NOT " + DynamicTableWriter.sameContent("cur", "EXCLUDED",
+            content(spec));
         return "INSERT INTO " + fqn(spec.table()) + " AS cur" +
                " (" + String.join(", ", cols) + ")" +
                " VALUES " + String.join(", ", Collections.nCopies(rows, "(" + String.join(", ", qs) + ")")) +
                " ON CONFLICT (tenant_id, external_id) DO UPDATE SET " + set +
-               ", data = EXCLUDED.data, indexed_at = now(), " + HybridJsonbSpec.RUN_COLUMN + " = EXCLUDED."
-               + HybridJsonbSpec.RUN_COLUMN +
+               ", data = EXCLUDED.data, indexed_at = CASE WHEN " + changed + " THEN now() ELSE cur.indexed_at END, "
+               + HybridJsonbSpec.RUN_COLUMN + " = CASE WHEN " + changed + " THEN EXCLUDED." + HybridJsonbSpec.RUN_COLUMN
+               + " ELSE cur." + HybridJsonbSpec.RUN_COLUMN + " END" +
                " WHERE EXCLUDED." + ROW_HASH + " IS NULL" +
                " OR (" + stored + ") IS DISTINCT FROM (" + incoming + ")";
     }

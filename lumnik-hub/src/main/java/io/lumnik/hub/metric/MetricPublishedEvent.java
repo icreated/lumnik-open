@@ -2,6 +2,7 @@ package io.lumnik.hub.metric;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 
 import java.sql.Connection;
@@ -18,7 +19,7 @@ public final class MetricPublishedEvent {
 
     public static final String TYPE = "metric.published";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     private static final String INSERT_SQL =
         "INSERT INTO core.event_outbox "

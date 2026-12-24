@@ -2,6 +2,7 @@ package io.lumnik.hub.auth;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.transport.TestDirFileSourceFactory;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -266,7 +267,7 @@ class ConnectorDataDoorsScopeIT {
       }
       CompletableFuture<Response> reIngest = CompletableFuture.supplyAsync(() ->
           as("catalogue").multiPart("file", csv).multiPart("name", n).multiPart("scope", "catalogue")
-              .post("/api/platform/sources/csv/ingest"));
+              .post("/api/platform/sources/csv/ingest"), TestThreads.OWN);
       Thread.sleep(1500);   // the re-ingest reaches the row the retag holds
       assertThat(reIngest).as("the re-ingest waits for the retag in flight").isNotDone();
       retag.commit();

@@ -2,6 +2,7 @@ package io.lumnik.identity.userrole;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.identity.IdentityErrors;
 import io.lumnik.identity.Require;
 import io.lumnik.identity.TenantInPath;
@@ -21,6 +22,7 @@ import java.util.List;
 
 @TenantInPath
 @TenantWide
+@CallerBound
 @Path("/api/tenants/{tenantId}/users/{userId}/roles")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.WILDCARD)

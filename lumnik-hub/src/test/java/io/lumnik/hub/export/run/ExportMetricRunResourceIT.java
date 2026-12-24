@@ -6,6 +6,7 @@ import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricExportFixture;
 import io.lumnik.hub.export.MetricHandRun;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -183,7 +184,7 @@ class ExportMetricRunResourceIT extends ExportMetricITSupport {
                         ps.setString(4, MetricExportFixture.METRIC);
                     });
                 CompletableFuture<Object> reserve = CompletableFuture.supplyAsync(() ->
-                    metricRuns.reserve(TENANT, read, null, 0));
+                    metricRuns.reserve(TENANT, read, null, 0), TestThreads.OWN);
                 LockWaits.awaitBlockedBy(adminDs, holder);
                 holder.commit();
                 committed = true;

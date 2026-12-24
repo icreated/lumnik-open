@@ -61,7 +61,7 @@ class EventStreamCommitOrderIT {
         while ((line = r.readLine()) != null) {
           synchronized (seen) { seen.append(line).append('\n'); }
         }
-      } catch (Exception ignored) { /* stream closed by main thread */ }
+      } catch (Exception _) { /* stream closed by main thread */ }
     });
     reader.setDaemon(true);
     reader.start();

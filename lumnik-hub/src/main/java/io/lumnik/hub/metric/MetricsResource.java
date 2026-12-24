@@ -4,9 +4,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
@@ -18,6 +20,7 @@ import io.lumnik.hub.metric.MetricReader.MetricRows;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.ask.ScopeFreshness.Shown;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.DisplayUnits;
 import io.lumnik.hub.unit.ReadUnits;
@@ -49,6 +52,7 @@ import java.util.stream.Stream;
  * tenant's is a {@code 404}. {@code GET /{name}} refuses in this order, each refusal hiding the next: no such metric
  * ({@code 404}), its scope not held (the uniform {@code 403}), invalid ({@code 409} with its reason).
  */
+@CallerBound
 @Path("/api/metrics")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")
@@ -56,7 +60,7 @@ public class MetricsResource {
 
   /** PostgreSQL's {@code query_canceled}: the read's statement timeout fired, worded as a view render words it. */
   private static final String QUERY_CANCELED = "57014";
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = Mappers.reading().build();
   /** A materialised metric with no current generation (#2156): asked again after this many seconds. */
   private static final String RETRY_AFTER_S = "60";
 
@@ -175,7 +179,7 @@ public class MetricsResource {
     UnitsManifest.Display display = units.display(tenant);
     Vocabulary written = display.moves() ? units.vocabulary(m.owner()) : Vocabulary.CATALOGUE;   // its owner's (#2542)
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
-        read.columns(), read.rows(), read.truncated(), dated == null ? null : dated.at().toString(),
+        read.columns(), TemporalText.wired(read.rows()), read.truncated(), dated == null ? null : dated.at().toString(),
         dated == null ? null : dated.heldBy(), version,
         materialized.map(Availability::said).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::partitions).orElse(null),

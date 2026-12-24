@@ -43,7 +43,7 @@ public final class RivalConnectorWrite implements AutoCloseable {
   }
 
   public <T> T answerAfterCommit(Supplier<T> door) throws Exception {
-    CompletableFuture<T> request = CompletableFuture.supplyAsync(door);
+    CompletableFuture<T> request = CompletableFuture.supplyAsync(door, TestThreads.OWN);
     awaitAWaiter(request);
     c.commit();
     return request.get(30, TimeUnit.SECONDS);

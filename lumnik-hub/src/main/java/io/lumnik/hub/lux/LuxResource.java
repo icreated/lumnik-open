@@ -1,6 +1,7 @@
 package io.lumnik.hub.lux;
 
 import io.lumnik.common.security.RequiresPermission;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.lux.LuxService.Found;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -20,6 +21,7 @@ import java.util.Optional;
  * current scope ({@link VitalStore#visible}): another scope's is the uniform {@code 403}, decided before anything is
  * read; a vital whose metric is gone is scopeless, as absent as none to a bound caller. A read writes nothing.
  */
+@CallerBound
 @Path("/api/platform/lux")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")

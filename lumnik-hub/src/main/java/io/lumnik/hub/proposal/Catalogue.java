@@ -2,9 +2,9 @@ package io.lumnik.hub.proposal;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import io.lumnik.common.json.Mappers;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,13 +22,12 @@ record Catalogue(String catalogue, List<Question> questions, List<Rule> rules) {
 
     static final String RESOURCE = "proposal/catalogue.json";
 
-    /** Strict JSON, shared by every reader of the package. Jackson's defaults already refuse comments,
-     *  trailing commas and unquoted tokens; two refusals need asking for: duplicate names (RFC 8259 only
-     *  says SHOULD be unique — spec section 1 binds every reader, the catalogue's included) and content
-     *  after the value (Jackson stops reading at the first value by default). */
-    static final JsonMapper STRICT_JSON = JsonMapper.builder()
+    /** Strict JSON, shared by every reader of the package ({@code Mappers.strict}): an unknown key refused, and
+     *  content after the value too (Jackson stops reading at the first value by default). Jackson's defaults already
+     *  refuse comments, trailing commas and unquoted tokens; duplicate names are asked for here (RFC 8259 only says
+     *  SHOULD be unique — spec section 1 binds every reader, the catalogue's included). */
+    static final JsonMapper STRICT_JSON = Mappers.strict()
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build();
 
     record Question(String id, String kind, List<Option> options, Map<String, String> asked) {}

@@ -204,7 +204,7 @@ class UnitWarningsTest {
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', textBlock = """
         'w: { sum: poids, unit: L }'          | spec.measures.w.unit: the measure declares L, and its column poids holds kg — kg is a mass and L a volume: one cannot become the other; the metric waits, invalid, until they agree
-        'p: { sum: prix, unit: USD }'         | spec.measures.p.unit: the measure declares USD, and its column prix holds EUR — EUR and USD are two currencies: converting needs a dated rate, which the hub does not hold; the metric waits, invalid, until they agree
+        'p: { sum: prix, unit: USD }'         | spec.measures.p.unit: the measure declares USD, and its column prix holds EUR — EUR and USD are two currencies, and the hub never converts one: read the amount your source already converted, or keep each currency apart; the metric waits, invalid, until they agree
         't: { sum: temp, unit: °F }'          | spec.measures.t.unit: the measure declares °F, and its column temp holds °C — °C and °F do not share their zero: a sum in one is no sum in the other; the metric waits, invalid, until they agree
         't: { sum: temp, unit: K }'           | spec.measures.t.unit: the measure declares K, and its column temp holds °C — °C and K do not share their zero: a sum in one is no sum in the other; the metric waits, invalid, until they agree
         """)

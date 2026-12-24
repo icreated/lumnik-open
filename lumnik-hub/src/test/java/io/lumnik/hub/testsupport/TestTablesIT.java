@@ -34,7 +34,8 @@ class TestTablesIT {
         try (Connection builder = adminDs.getConnection()) {
             assertThat(TableLock.tryBuilding(builder, "connector", TABLE)).isTrue();   // a build pass on the table
             try {
-                drop = CompletableFuture.runAsync(() -> TestTables.dropHeld(adminDs, "connector", TABLE));
+                drop = CompletableFuture.runAsync(() -> TestTables.dropHeld(adminDs, "connector", TABLE),
+                    TestThreads.OWN);
                 Thread.sleep(1_000);
                 assertThat(drop).as("the drop waits while the build runs").isNotDone();
                 assertThat(exists()).isTrue();

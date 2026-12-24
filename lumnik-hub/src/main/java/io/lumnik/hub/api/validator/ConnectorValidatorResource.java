@@ -3,6 +3,7 @@ package io.lumnik.hub.api.validator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.tenant.ManifestOwner;
@@ -16,6 +17,7 @@ import jakarta.ws.rs.core.Response;
 
 import java.util.*;
 
+@CallerBound
 @Path("/api/platform/validator")
 public class ConnectorValidatorResource {
 
@@ -42,9 +44,10 @@ public class ConnectorValidatorResource {
                     "could not parse manifest: " + e.getMessage(), List.of())),
                 List.of())).build();
         }
-        // a unit a hook names, read in the tenant's units as the apply door reads it (#2547 review)
-        return Response.ok(service.validate(manifest,
-            () -> units.vocabulary(ManifestOwner.of(RequireTenant.current())))).build();
+        // a unit a hook names, read in the tenant's units as the apply door reads it (#2547 review); a number the
+        // apply door refuses, at its key (#2594)
+        return Response.ok(VersionDependentNumbers.judged(service.validate(manifest,
+            () -> units.vocabulary(ManifestOwner.of(RequireTenant.current()))), body)).build();
     }
 
     @GET

@@ -293,7 +293,7 @@ class DecisionExplainerTest {
         JsonNode docs = fixture(name);
         String evidence = docs.get("evidence").toString();
         assertThat(evidence).as("the fixture is what the hub writes: its formula's parts").contains("\"parts\"");
-        ObjectNode before = docs.get("evidence").deepCopy();
+        ObjectNode before = (ObjectNode) docs.get("evidence").deepCopy();
         before.path("values").forEach(v -> ((ObjectNode) v).remove("parts"));
         String message = docs.get("message").asText();
         for (String lang : List.of("fr", "en"))

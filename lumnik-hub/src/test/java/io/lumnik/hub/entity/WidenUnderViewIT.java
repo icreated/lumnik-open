@@ -15,6 +15,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.testsupport.ConnectionGate;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -82,7 +83,7 @@ class WidenUnderViewIT {
             } catch (Exception e) {
                 try {
                     if (utx.getStatus() != Status.STATUS_NO_TRANSACTION) utx.rollback();
-                } catch (Exception ignored) {
+                } catch (Exception _) {
                     // the failure that matters is the write's
                 }
                 throw e instanceof RuntimeException r ? r : new RuntimeException(e);
@@ -575,9 +576,10 @@ class WidenUnderViewIT {
         CompletableFuture<Void> widen;
         CompletableFuture<MetricDelete> delete;
         try {
-            widen = CompletableFuture.runAsync(() -> writeChunk(table, "p2", Map.of("no", "P2", "qty", 2.5d)));
+            widen = CompletableFuture.runAsync(() -> writeChunk(table, "p2", Map.of("no", "P2", "qty", 2.5d)),
+                TestThreads.OWN);
             gate.awaitReached();
-            delete = CompletableFuture.supplyAsync(() -> metrics.delete(1L, metric, null));
+            delete = CompletableFuture.supplyAsync(() -> metrics.delete(1L, metric, null), TestThreads.OWN);
             // the delete takes the entity's lock, shared, before the metric's: that is the one it waits on
             LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key(entity), 1);
         } finally {

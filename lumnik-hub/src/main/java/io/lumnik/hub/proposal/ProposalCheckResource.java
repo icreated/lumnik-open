@@ -2,6 +2,7 @@ package io.lumnik.hub.proposal;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -40,6 +41,7 @@ import java.util.Optional;
  * transaction (see TenantRlsScope). This door has no RAG sink call, which is why
  * {@code WorkflowApplyResource} cannot do the same.
  */
+@CallerBound
 @Path("/api/proposal")
 @RequiresPermission("lm_integrator")
 public class ProposalCheckResource {

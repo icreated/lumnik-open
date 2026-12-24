@@ -343,7 +343,7 @@ public class ExportEntryDrainer {
                 throw e;
             }
             handedOver = true;
-            return worker.whenComplete((ignored, failure) -> {
+            return worker.whenComplete((_, _) -> {
                 permits.release();   // after the worker has released the lock
                 wake();
             });

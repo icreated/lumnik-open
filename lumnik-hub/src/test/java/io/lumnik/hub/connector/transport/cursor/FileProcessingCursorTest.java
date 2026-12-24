@@ -28,6 +28,20 @@ class FileProcessingCursorTest {
         assertEquals("etag1", parsed.lastBatch().get(0).etag());
     }
 
+    /**
+     * #2613: the stored cursor keeps its watermark as ISO text, the shape {@code fromJson} reads with
+     * {@code Instant.parse}. The Jackson 3 rewrite deletes the switch that wrote it so when a base set the opposite:
+     * measured, a number was stored. {@code fromJson} cannot read it and returns the empty cursor, so the connector's
+     * next run reads every file of its source again, with no error.
+     */
+    @Test
+    void the_watermark_is_stored_as_iso_text() {
+        var cursor = new FileProcessingCursor(Instant.parse("2026-05-25T14:00:00.250Z"),
+            List.of(new FileProcessingCursor.Entry("/a.csv", 100L, null)));
+        assertEquals("{\"watermark\":\"2026-05-25T14:00:00.250Z\","
+            + "\"lastBatch\":[{\"path\":\"/a.csv\",\"size\":100}]}", FileProcessingCursor.toJson(cursor));
+    }
+
     @Test
     void empty_or_legacy_cursor_returns_default() {
         var legacy = FileProcessingCursor.fromJson("{\"value\":\"old-cursor\"}");

@@ -1,6 +1,6 @@
 package io.lumnik.common.security;
 
-import org.junit.jupiter.api.AfterEach;
+import io.lumnik.common.tenant.Caller;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -11,24 +11,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** The scope grant primitive — opt-in semantics ratified 2026-07-07 (PR #131). */
 class ScopeGrantsTest {
 
-  @AfterEach
-  void clear() { CurrentRolesHolder.clear(); }
-
   @Test
   void no_scope_roles_means_unscoped() {
-    CurrentRolesHolder.set(Set.of("lm_user", "lm_integrator"));
-    assertThat(ScopeGrants.granted()).isEmpty();
-    assertThat(ScopeGrants.allows("clients")).isTrue();
-    assertThat(ScopeGrants.allowsAny(List.of())).isTrue();       // even a scopeless resource
-    assertThat(ScopeGrants.allowsAny(null)).isTrue();
+    new Caller(null, null, Set.of("lm_user", "lm_integrator")).run(() -> {
+      assertThat(ScopeGrants.granted()).isEmpty();
+      assertThat(ScopeGrants.allows("clients")).isTrue();
+      assertThat(ScopeGrants.allowsAny(List.of())).isTrue();       // even a scopeless resource
+      assertThat(ScopeGrants.allowsAny(null)).isTrue();
+    });
   }
 
   @Test
   void scope_roles_bind_with_prefix_stripped() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock", "scope:achats"));
-    assertThat(ScopeGrants.granted()).contains(Set.of("stock", "achats"));
-    assertThat(ScopeGrants.allows("stock")).isTrue();
-    assertThat(ScopeGrants.allows("clients")).isFalse();
+    new Caller(null, null, Set.of("lm_user", "scope:stock", "scope:achats")).run(() -> {
+      assertThat(ScopeGrants.granted()).contains(Set.of("stock", "achats"));
+      assertThat(ScopeGrants.allows("stock")).isTrue();
+      assertThat(ScopeGrants.allows("clients")).isFalse();
+    });
   }
 
   /**
@@ -38,44 +37,46 @@ class ScopeGrantsTest {
    */
   @Test
   void writing_needs_every_scope_not_merely_an_overlapping_one() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
+    new Caller(null, null, Set.of("lm_user", "scope:stock")).run(() -> {
+      assertThat(ScopeGrants.allowsAny(List.of("clients", "stock")))
+          .as("reading a resource tagged with both is allowed — one grant is enough to see it")
+          .isTrue();
+      assertThat(ScopeGrants.allowsAll(List.of("clients", "stock")))
+          .as("but publishing INTO both would widen 'clients' to a user who does not hold it")
+          .isFalse();
 
-    assertThat(ScopeGrants.allowsAny(List.of("clients", "stock")))
-        .as("reading a resource tagged with both is allowed — one grant is enough to see it")
-        .isTrue();
-    assertThat(ScopeGrants.allowsAll(List.of("clients", "stock")))
-        .as("but publishing INTO both would widen 'clients' to a user who does not hold it")
-        .isFalse();
-
-    assertThat(ScopeGrants.allowsAll(List.of("stock"))).isTrue();
-    assertThat(ScopeGrants.allowsAll(List.of())).as("a bound user cannot write a scopeless resource")
-        .isFalse();
-    assertThat(ScopeGrants.allowsAll(null)).isFalse();
+      assertThat(ScopeGrants.allowsAll(List.of("stock"))).isTrue();
+      assertThat(ScopeGrants.allowsAll(List.of())).as("a bound user cannot write a scopeless resource")
+          .isFalse();
+      assertThat(ScopeGrants.allowsAll(null)).isFalse();
+    });
   }
 
   @Test
   void an_unscoped_user_may_write_anywhere() {
-    CurrentRolesHolder.set(Set.of("lm_user"));
-    assertThat(ScopeGrants.allowsAll(List.of("clients", "stock"))).isTrue();
-    assertThat(ScopeGrants.allowsAll(List.of())).isTrue();
-    assertThat(ScopeGrants.allowsAll(null)).isTrue();
+    new Caller(null, null, Set.of("lm_user")).run(() -> {
+      assertThat(ScopeGrants.allowsAll(List.of("clients", "stock"))).isTrue();
+      assertThat(ScopeGrants.allowsAll(List.of())).isTrue();
+      assertThat(ScopeGrants.allowsAll(null)).isTrue();
+    });
   }
 
   @Test
   void bound_user_needs_a_non_empty_intersection() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    assertThat(ScopeGrants.allowsAny(List.of("clients", "stock"))).isTrue();
-    assertThat(ScopeGrants.allowsAny(List.of("clients"))).isFalse();
-    assertThat(ScopeGrants.allowsAny(List.of())).isFalse();      // scopeless resource is invisible to a bound user
-    assertThat(ScopeGrants.allowsAny(null)).isFalse();
+    new Caller(null, null, Set.of("lm_user", "scope:stock")).run(() -> {
+      assertThat(ScopeGrants.allowsAny(List.of("clients", "stock"))).isTrue();
+      assertThat(ScopeGrants.allowsAny(List.of("clients"))).isFalse();
+      assertThat(ScopeGrants.allowsAny(List.of())).isFalse();      // scopeless resource is invisible to a bound user
+      assertThat(ScopeGrants.allowsAny(null)).isFalse();
+    });
   }
 
   @Test
   void null_scope_is_denied_for_a_bound_user_not_an_NPE() {
     // The primitive must be total: a future caller passing null must get a denial,
     // not a Set.contains(null) NPE from the immutable granted set.
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock"));
-    assertThat(ScopeGrants.allows(null)).isFalse();
+    new Caller(null, null, Set.of("lm_user", "scope:stock")).run(() ->
+        assertThat(ScopeGrants.allows(null)).isFalse());
   }
 
   @Test
@@ -90,11 +91,11 @@ class ScopeGrantsTest {
    */
   @Test
   void the_log_rendering_is_sorted_and_names_the_unscoped_case() {
-    CurrentRolesHolder.set(Set.of("lm_user", "scope:stock", "scope:achats", "scope:magasin"));
-    assertThat(ScopeGrants.grantedForLog()).isEqualTo("[achats, magasin, stock]");
+    new Caller(null, null, Set.of("lm_user", "scope:stock", "scope:achats", "scope:magasin")).run(() ->
+        assertThat(ScopeGrants.grantedForLog()).isEqualTo("[achats, magasin, stock]"));
 
-    CurrentRolesHolder.set(Set.of("lm_user"));
-    assertThat(ScopeGrants.grantedForLog()).isEqualTo("(unscoped)");
+    new Caller(null, null, Set.of("lm_user")).run(() ->
+        assertThat(ScopeGrants.grantedForLog()).isEqualTo("(unscoped)"));
   }
 
   /** The list form of nameProblem, the one every door with a list of scopes asks: the first malformed name, or none. */

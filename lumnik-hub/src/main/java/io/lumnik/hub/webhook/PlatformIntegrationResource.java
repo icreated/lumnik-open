@@ -2,6 +2,7 @@ package io.lumnik.hub.webhook;
 
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.TenantWide;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.identity.KnownKeysOnly;
 import io.quarkus.resteasy.reactive.jackson.CustomDeserialization;
@@ -35,6 +36,7 @@ import java.util.List;
  * carries it too (#1207).
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/integrations")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)

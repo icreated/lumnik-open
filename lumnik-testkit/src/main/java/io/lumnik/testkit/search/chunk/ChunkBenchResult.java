@@ -1,6 +1,7 @@
 package io.lumnik.testkit.search.chunk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -32,7 +33,7 @@ public record ChunkBenchResult(String candidate, int warmupPasses, int measuredP
     public record QueryMetrics(String id, String queryClass, double ndcgAt10, double recallAt10) {
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     public ClassMetrics of(QueryClass queryClass) {
         return perClass.get(queryClass.label());

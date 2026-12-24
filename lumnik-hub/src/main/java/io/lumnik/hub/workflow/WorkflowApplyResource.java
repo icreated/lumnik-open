@@ -6,6 +6,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.ExtractionSink;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.api.ApiErrors;
@@ -17,6 +18,7 @@ import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.rag.chunk.WorkflowChunkBuilder;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -55,6 +57,7 @@ import java.util.stream.Collectors;
  * the startup PlatformIndexer indexes as tenant 0 "system" and cannot carry tenant manifests.
  * Sink absence (open edition) is silent — the declaration stands on its own.
  */
+@CallerBound
 @Path("/api/workflows")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")
@@ -106,7 +109,7 @@ public class WorkflowApplyResource {
     public Response apply(String body) {
         long tenant = RequireTenant.current();
 
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         WorkflowManifest m = ApiErrors.orBadRequest(() -> parser.parse(root));
         List<String> unknown = parser.unknownKeys(root);
         Optional<Response> unknownRefusal =

@@ -148,7 +148,7 @@ public class ExportScheduler {
             throw ex;
         }
         // Back once the run has released its lock; at once when nothing started.
-        launch.worker().whenComplete((ignored, failure) -> runPermits.release());
+        launch.worker().whenComplete((_, _) -> runPermits.release());
         StartResult result = launch.result();
         if (result instanceof StartResult.Started s) {
             LOG.debugf("ExportScheduler: export %s occurrence %s started as run %s", e.name(), occurrence, s.runId());

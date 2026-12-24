@@ -1,6 +1,5 @@
 package io.lumnik.hub.notify;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
@@ -80,12 +79,7 @@ class EmailDeliveryIT {
 
     /** The door's caller: an integrator of tenant 1. */
     private EventDeadLetters.Replay replayAsTenantOne(long letter) {
-        CurrentTenantHolder.set(1L);
-        try {
-            return deadLetters.replay(letter);
-        } finally {
-            CurrentTenantHolder.clear();
-        }
+        return TenantContext.callAs(1L, () -> deadLetters.replay(letter));
     }
 
     /** A whole-event letter for the e-mail consumer, as the sweeper leaves one. */

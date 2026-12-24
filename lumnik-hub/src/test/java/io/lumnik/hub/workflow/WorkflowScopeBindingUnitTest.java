@@ -1,7 +1,6 @@
 package io.lumnik.hub.workflow;
 
-import io.lumnik.common.security.CurrentRolesHolder;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.audit.AuditRecorder;
@@ -9,8 +8,6 @@ import io.lumnik.hub.workflow.entry.EntryStore;
 import io.lumnik.testkit.cdi.EmptyInstance;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -57,14 +54,10 @@ class WorkflowScopeBindingUnitTest {
         @Override public Optional<SchemaCard> load(long tenantId, String scope) { return Optional.empty(); }
     };
 
-    @BeforeEach void tenant() { CurrentTenantHolder.set(1L); }
-
-    @AfterEach void clear() { CurrentTenantHolder.clear(); CurrentRolesHolder.clear(); }
-
-    private static void bindTo(String... scopes) {
+    private static Caller bindTo(String... scopes) {
         var roles = new HashSet<>(Set.of("lm_integrator"));
         for (String s : scopes) roles.add("scope:" + s);
-        CurrentRolesHolder.set(roles);
+        return new Caller(1L, null, roles);
     }
 
     @SuppressWarnings("unchecked")
@@ -75,48 +68,48 @@ class WorkflowScopeBindingUnitTest {
     // ---- apply: the write door ----
 
     @Test
-    void apply_foreign_scope_is_refused_before_anything_is_read() {
-        bindTo("clients");
+    void apply_foreign_scope_is_refused_before_anything_is_read() throws Exception {
+        Caller caller = bindTo("clients");
         // No store, no cards: if the gate did not fire first this would NPE instead of refusing.
-        Response r = new WorkflowApplyResource().apply(MAGASIN_WORKFLOW);
+        Response r = caller.call(() -> new WorkflowApplyResource().apply(MAGASIN_WORKFLOW));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
     }
 
     @Test
-    void apply_refuses_before_disclosing_whether_the_scope_even_exists() {
+    void apply_refuses_before_disclosing_whether_the_scope_even_exists() throws Exception {
         // A 404 "no schema for scope 'magasin'" would tell a bound user which scopes exist.
         // The refusal must be indistinguishable for a real scope and an invented one.
-        bindTo("clients");
-        Response real = new WorkflowApplyResource().apply(MAGASIN_WORKFLOW);
-        Response invented = new WorkflowApplyResource()
-            .apply(MAGASIN_WORKFLOW.replace("scope: magasin", "scope: pas-un-scope"));
+        Caller caller = bindTo("clients");
+        Response real = caller.call(() -> new WorkflowApplyResource().apply(MAGASIN_WORKFLOW));
+        Response invented = caller.call(() -> new WorkflowApplyResource()
+            .apply(MAGASIN_WORKFLOW.replace("scope: magasin", "scope: pas-un-scope")));
 
         assertThat(real.getStatus()).isEqualTo(invented.getStatus()).isEqualTo(403);
         assertThat(errorOf(real)).isEqualTo(errorOf(invented));
     }
 
     @Test
-    void apply_granted_scope_passes_the_gate() {
-        bindTo("magasin");
+    void apply_granted_scope_passes_the_gate() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith();   // the name is free — apply also asks the STORED scope (#509)
         res.cards = emptyCards;
 
-        Response r = res.apply(MAGASIN_WORKFLOW);
+        Response r = caller.call(() -> res.apply(MAGASIN_WORKFLOW));
 
         assertThat(r.getStatus()).as("past the gate, then the honest no-schema").isEqualTo(404);
     }
 
     @Test
-    void apply_unscoped_user_is_untouched() {
-        CurrentRolesHolder.set(Set.of("lm_integrator"));
+    void apply_unscoped_user_is_untouched() throws Exception {
+        Caller caller = new Caller(1L, null, Set.of("lm_integrator"));
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith();
         res.cards = emptyCards;
 
-        assertThat(res.apply(MAGASIN_WORKFLOW).getStatus()).isEqualTo(404);
+        assertThat(caller.call(() -> res.apply(MAGASIN_WORKFLOW)).getStatus()).isEqualTo(404);
     }
 
     // ---- the STORED scope: an apply may not re-home what the caller does not hold (#509) ----
@@ -126,7 +119,7 @@ class WorkflowScopeBindingUnitTest {
         // Holding magasin passes the incoming check. The name is taken by compta, and the upsert
         // conflicts on (tenant_id, name) setting scope = EXCLUDED.scope: the compta lifecycle would
         // be rewritten into magasin, chunk and all, with no word said.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("commande-lifecycle", "compta"));
         res.cards = emptyCards;
@@ -134,7 +127,7 @@ class WorkflowScopeBindingUnitTest {
         // The boundary THROWS rather than handing back a refusal a door could drop; JAX-RS serves
         // the attached response, so the wire is the same 403 (ApplyScopeBoundary's javadoc names
         // where that last claim is measured).
-        assertThatThrownBy(() -> res.apply(MAGASIN_WORKFLOW))
+        assertThatThrownBy(() -> caller.call(() -> res.apply(MAGASIN_WORKFLOW)))
             .isInstanceOfSatisfying(WebApplicationException.class, e -> {
                 assertThat(e.getResponse().getStatus()).isEqualTo(403);
                 assertThat(errorOf(e.getResponse())).isEqualTo("scope not granted");
@@ -142,24 +135,24 @@ class WorkflowScopeBindingUnitTest {
     }
 
     @Test
-    void apply_updates_a_lifecycle_of_a_scope_the_caller_does_hold() {
-        bindTo("magasin");
+    void apply_updates_a_lifecycle_of_a_scope_the_caller_does_hold() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("commande-lifecycle", "magasin"));
         res.cards = emptyCards;
 
-        assertThat(res.apply(MAGASIN_WORKFLOW).getStatus())
+        assertThat(caller.call(() -> res.apply(MAGASIN_WORKFLOW)).getStatus())
             .as("its own manifest: past both gates, then the honest no-schema").isEqualTo(404);
     }
 
     @Test
-    void apply_of_a_free_name_is_not_refused() {
-        bindTo("magasin");
+    void apply_of_a_free_name_is_not_refused() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("facture", "compta"));   // a different name
         res.cards = emptyCards;
 
-        assertThat(res.apply(MAGASIN_WORKFLOW).getStatus())
+        assertThat(caller.call(() -> res.apply(MAGASIN_WORKFLOW)).getStatus())
             .as("nothing is stored under this name — creating it is not re-homing").isEqualTo(404);
     }
 
@@ -183,13 +176,13 @@ class WorkflowScopeBindingUnitTest {
      * takes a table advertised in both cards, which the check above lets through.
      */
     @Test
-    void the_column_taken_refusal_does_not_name_a_workflow_of_a_scope_the_caller_lacks() {
-        bindTo("magasin");
+    void the_column_taken_refusal_does_not_name_a_workflow_of_a_scope_the_caller_lacks() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWithColumnOwner(new WorkflowManifestStore.ColumnOwner("facture-compta", "compta"));
         res.cards = magasinSeesTheTable;
 
-        Response r = res.apply(MAGASIN_WORKFLOW);
+        Response r = caller.call(() -> res.apply(MAGASIN_WORKFLOW));
 
         assertThat(r.getStatus()).isEqualTo(400);
         assertThat(errorOf(r))
@@ -200,13 +193,13 @@ class WorkflowScopeBindingUnitTest {
     }
 
     @Test
-    void the_column_taken_refusal_names_the_workflow_when_the_caller_holds_its_scope() {
-        bindTo("magasin");
+    void the_column_taken_refusal_names_the_workflow_when_the_caller_holds_its_scope() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWithColumnOwner(new WorkflowManifestStore.ColumnOwner("commande-v1", "magasin"));
         res.cards = magasinSeesTheTable;
 
-        Response r = res.apply(MAGASIN_WORKFLOW);
+        Response r = caller.call(() -> res.apply(MAGASIN_WORKFLOW));
 
         assertThat(r.getStatus()).isEqualTo(400);
         assertThat(errorOf(r))
@@ -245,14 +238,14 @@ class WorkflowScopeBindingUnitTest {
     }
 
     @Test
-    void list_shows_only_the_lifecycles_of_scopes_the_user_holds() {
-        bindTo("magasin");
+    void list_shows_only_the_lifecycles_of_scopes_the_user_holds() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("commande", "magasin"), row("facture", "compta"));
 
         @SuppressWarnings("unchecked")
         List<WorkflowApplyResource.WorkflowInfo> out =
-            (List<WorkflowApplyResource.WorkflowInfo>) res.list().getEntity();
+            (List<WorkflowApplyResource.WorkflowInfo>) caller.call(res::list).getEntity();
 
         assertThat(out).extracting(WorkflowApplyResource.WorkflowInfo::name)
             .as("a bound user must not learn that 'facture' exists")
@@ -260,51 +253,52 @@ class WorkflowScopeBindingUnitTest {
     }
 
     @Test
-    void list_is_untouched_for_an_unscoped_user() {
-        CurrentRolesHolder.set(Set.of("lm_integrator"));
+    void list_is_untouched_for_an_unscoped_user() throws Exception {
+        Caller caller = new Caller(1L, null, Set.of("lm_integrator"));
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("commande", "magasin"), row("facture", "compta"));
 
         @SuppressWarnings("unchecked")
         List<WorkflowApplyResource.WorkflowInfo> out =
-            (List<WorkflowApplyResource.WorkflowInfo>) res.list().getEntity();
+            (List<WorkflowApplyResource.WorkflowInfo>) caller.call(res::list).getEntity();
 
         assertThat(out).hasSize(2);
     }
 
     @Test
-    void manifest_of_a_foreign_scope_is_refused() {
-        bindTo("magasin");
+    void manifest_of_a_foreign_scope_is_refused() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("facture", "compta"));
 
-        Response r = res.manifest("facture");
+        Response r = caller.call(() -> res.manifest("facture"));
 
         assertThat(r.getStatus()).isEqualTo(403);
         assertThat(errorOf(r)).isEqualTo("scope not granted");
     }
 
     @Test
-    void manifest_of_a_granted_scope_is_served() {
-        bindTo("magasin");
+    void manifest_of_a_granted_scope_is_served() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("commande", "magasin"));
 
-        assertThat(res.manifest("commande").getStatus()).isEqualTo(200);
+        assertThat(caller.call(() -> res.manifest("commande")).getStatus()).isEqualTo(200);
     }
 
     // ---- disable and delete: the two gestures #487 gave kind:Process, missing here (#507) ----
 
     @Test
-    void delete_and_enabled_of_a_foreign_scope_are_refused() {
+    void delete_and_enabled_of_a_foreign_scope_are_refused() throws Exception {
         // Answered BEFORE touching the row, so a bound integrator cannot learn that 'facture'
         // exists by trying to remove it — the same boundary the manifest door already draws.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith(row("facture", "compta"));
 
-        Response deleted = res.delete("facture");
-        Response toggled = res.setEnabled("facture", new WorkflowApplyResource.EnabledRequest(false));
+        Response deleted = caller.call(() -> res.delete("facture"));
+        Response toggled =
+            caller.call(() -> res.setEnabled("facture", new WorkflowApplyResource.EnabledRequest(false)));
 
         assertThat(deleted.getStatus()).isEqualTo(403);
         assertThat(errorOf(deleted)).isEqualTo("scope not granted");
@@ -313,21 +307,21 @@ class WorkflowScopeBindingUnitTest {
     }
 
     @Test
-    void delete_and_enabled_of_an_unknown_workflow_are_404_not_403() {
-        bindTo("magasin");
+    void delete_and_enabled_of_an_unknown_workflow_are_404_not_403() throws Exception {
+        Caller caller = bindTo("magasin");
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = storeWith();
 
-        assertThat(res.delete("nope").getStatus()).isEqualTo(404);
-        assertThat(res.setEnabled("nope", new WorkflowApplyResource.EnabledRequest(true)).getStatus())
-            .isEqualTo(404);
+        assertThat(caller.call(() -> res.delete("nope")).getStatus()).isEqualTo(404);
+        assertThat(caller.call(() -> res.setEnabled("nope", new WorkflowApplyResource.EnabledRequest(true)))
+            .getStatus()).isEqualTo(404);
     }
 
     @Test
-    void a_removal_that_found_the_row_already_gone_writes_no_audit_row() {
+    void a_removal_that_found_the_row_already_gone_writes_no_audit_row() throws Exception {
         // #1237: a second removal passed findScope before the first one deleted the row. The
         // store says it removed nothing, so the trail must not count a second DELETE.
-        bindTo("magasin");
+        Caller caller = bindTo("magasin");
         List<String> recorded = new ArrayList<>();
         WorkflowApplyResource res = new WorkflowApplyResource();
         res.store = new WorkflowManifestStore() {
@@ -343,14 +337,15 @@ class WorkflowScopeBindingUnitTest {
             }
         };
 
-        assertThat(res.delete("commande").getStatus()).isEqualTo(204);
+        assertThat(caller.call(() -> res.delete("commande")).getStatus()).isEqualTo(204);
         assertThat(recorded).isEmpty();
     }
 
     @Test
-    void enabled_without_a_flag_is_refused_before_the_store_is_touched() {
-        bindTo("magasin");
+    void enabled_without_a_flag_is_refused_before_the_store_is_touched() throws Exception {
+        Caller caller = bindTo("magasin");
         // No store wired: a 400 here proves the body check runs first.
-        assertThat(new WorkflowApplyResource().setEnabled("commande", null).getStatus()).isEqualTo(400);
+        assertThat(caller.call(() -> new WorkflowApplyResource().setEnabled("commande", null)).getStatus())
+            .isEqualTo(400);
     }
 }

@@ -1,11 +1,10 @@
 package io.lumnik.hub.api.data;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.extraction.spi.CitationLocator;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
@@ -21,15 +20,9 @@ import static org.mockito.Mockito.when;
  */
 class DataRowResourceErrorTest {
 
-  @AfterEach
-  void clearTenant() {
-    CurrentTenantHolder.clear();
-  }
-
   @Test
   @SuppressWarnings("unchecked")
   void a_database_failure_answers_500_without_the_drivers_message() throws Exception {
-    CurrentTenantHolder.set(1L);
     DataRowResource door = new DataRowResource();
     CitationLocator locator = mock(CitationLocator.class);
     when(locator.mappingIdForRowHash("h")).thenReturn(Optional.of("jdbc:customers"));
@@ -40,7 +33,7 @@ class DataRowResourceErrorTest {
     when(door.adminDs.getConnection())
         .thenThrow(new SQLException("value \"P-1008\" violates check on connector.t_customers"));
 
-    Response r = door.get("h");
+    Response r = TenantContext.callAs(1L, () -> door.get("h"));
 
     assertThat(r.getStatus()).isEqualTo(500);
     assertThat(String.valueOf(r.getEntity())).doesNotContain("P-1008").doesNotContain("t_customers");
@@ -51,7 +44,6 @@ class DataRowResourceErrorTest {
   void a_failure_that_is_not_sql_answers_the_same_500() throws Exception {
     // #1206 review: narrowing the catch to let the scope 403 through let every other failure
     // escape to the default error page instead
-    CurrentTenantHolder.set(1L);
     DataRowResource door = new DataRowResource();
     CitationLocator locator = mock(CitationLocator.class);
     when(locator.mappingIdForRowHash("h")).thenReturn(Optional.of("jdbc:customers"));
@@ -61,7 +53,7 @@ class DataRowResourceErrorTest {
     door.adminDs = mock(AgroalDataSource.class);
     when(door.adminDs.getConnection()).thenThrow(new IllegalStateException("pool closed for t_customers"));
 
-    Response r = door.get("h");
+    Response r = TenantContext.callAs(1L, () -> door.get("h"));
 
     assertThat(r.getStatus()).isEqualTo(500);
     assertThat(String.valueOf(r.getEntity())).contains("could not read the cited row").doesNotContain("t_customers");

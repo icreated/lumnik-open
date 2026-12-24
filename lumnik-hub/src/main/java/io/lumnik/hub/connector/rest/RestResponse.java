@@ -2,12 +2,13 @@ package io.lumnik.hub.connector.rest;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import java.util.*;
 
 public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json) {
 
-    private static final ObjectMapper M = new ObjectMapper();
+    private static final ObjectMapper M = Mappers.reading().build();
 
     public static RestResponse of(int status, Map<String,List<String>> headers, String body) {
         JsonNode n;

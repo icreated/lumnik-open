@@ -1,13 +1,11 @@
 package io.lumnik.hub.api;
 
-import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.security.RequiresPermission;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.Caller;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.DeploymentTenancy.Verdict;
 import jakarta.interceptor.InvocationContext;
 import jakarta.ws.rs.WebApplicationException;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +29,7 @@ class DeploymentWideInterceptorTest {
   private final DeploymentWideInterceptor interceptor = new DeploymentWideInterceptor();
   private final Connection held = mock(Connection.class);
   private final InvocationContext call = mock(InvocationContext.class);
+  private final Caller admin = new Caller(null, null, Set.of("lm_admin"));
 
   static class Door {
     @RequiresPermission("lm_admin")
@@ -44,22 +43,14 @@ class DeploymentWideInterceptorTest {
     interceptor.tenancy = mock(DeploymentTenancy.class);
     when(call.getMethod()).thenReturn(Door.class.getMethod("write"));
     when(call.getTarget()).thenReturn(new Door());
-    CurrentRolesHolder.set(Set.of("lm_admin"));
-  }
-
-  @AfterEach
-  void clearRoles() {
-    CurrentRolesHolder.clear();
-    CurrentTenantHolder.clear();
   }
 
   /** #2050: what is written from the hub's own tenant is shared with every tenant, on any hub: lm_superadmin only. */
   @Test
   void a_write_from_the_hubs_own_tenant_needs_lm_superadmin() throws Exception {
-    CurrentTenantHolder.set(DeploymentTenancy.HUBADMIN_TENANT);
-
-    assertThatThrownBy(() -> interceptor.around(call)).isInstanceOf(WebApplicationException.class)
-        .satisfies(e -> assertThat(((WebApplicationException) e).getResponse().getStatus()).isEqualTo(403));
+    new Caller(DeploymentTenancy.HUBADMIN_TENANT, null, Set.of("lm_admin")).run(() ->
+        assertThatThrownBy(() -> interceptor.around(call)).isInstanceOf(WebApplicationException.class)
+            .satisfies(e -> assertThat(((WebApplicationException) e).getResponse().getStatus()).isEqualTo(403)));
 
     verify(call, never()).proceed();
     verify(interceptor.tenancy, never()).hold();
@@ -67,11 +58,10 @@ class DeploymentWideInterceptorTest {
 
   @Test
   void a_superadmin_writes_from_the_hubs_own_tenant() throws Exception {
-    CurrentTenantHolder.set(DeploymentTenancy.HUBADMIN_TENANT);
-    CurrentRolesHolder.set(Set.of("lm_admin", "lm_superadmin"));
+    Caller superadmin = new Caller(DeploymentTenancy.HUBADMIN_TENANT, null, Set.of("lm_admin", "lm_superadmin"));
     when(call.proceed()).thenReturn("written");
 
-    assertThat(interceptor.around(call)).isEqualTo("written");
+    assertThat(superadmin.call(() -> interceptor.around(call))).isEqualTo("written");
   }
 
   @Test
@@ -82,7 +72,7 @@ class DeploymentWideInterceptorTest {
       return "written";
     });
 
-    assertThat(interceptor.around(call)).isEqualTo("written");
+    assertThat(admin.call(() -> interceptor.around(call))).isEqualTo("written");
 
     verify(held).rollback();
     verify(held).close();
@@ -93,7 +83,7 @@ class DeploymentWideInterceptorTest {
     when(interceptor.tenancy.hold()).thenReturn(new Verdict(false, held));
     when(call.proceed()).thenThrow(new IllegalStateException("the write failed"));
 
-    assertThatThrownBy(() -> interceptor.around(call)).hasMessage("the write failed");
+    assertThatThrownBy(() -> admin.call(() -> interceptor.around(call))).hasMessage("the write failed");
 
     verify(held).rollback();
     verify(held).close();
@@ -103,7 +93,7 @@ class DeploymentWideInterceptorTest {
   void a_refused_write_never_runs_and_lets_its_count_go() throws Exception {
     when(interceptor.tenancy.hold()).thenReturn(new Verdict(true, held));
 
-    assertThatThrownBy(() -> interceptor.around(call)).isInstanceOf(WebApplicationException.class)
+    assertThatThrownBy(() -> admin.call(() -> interceptor.around(call))).isInstanceOf(WebApplicationException.class)
         .satisfies(e -> assertThat(((WebApplicationException) e).getResponse().getStatus()).isEqualTo(403));
 
     verify(call, never()).proceed();

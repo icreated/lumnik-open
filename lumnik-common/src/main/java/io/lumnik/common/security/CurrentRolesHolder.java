@@ -3,26 +3,19 @@ package io.lumnik.common.security;
 import java.util.Set;
 
 /**
- * Thread-local holder for the authenticated user's roles — the cross-module
- * mirror of {@link io.lumnik.common.tenant.CurrentTenantHolder}: populated by
- * the hub's auth filter, readable from modules that cannot see the hub at
- * compile time.
+ * The authenticated user's roles — the cross-module mirror of {@link io.lumnik.common.tenant.CurrentTenantHolder}:
+ * bound by the request's {@link io.lumnik.common.tenant.Caller}, readable from modules that cannot see the hub at
+ * compile time. A {@code ScopedValue} (#2572): there is no setter.
  */
 public final class CurrentRolesHolder {
 
-    private static final ThreadLocal<Set<String>> ROLES = new ThreadLocal<>();
+    /** Bound only by a {@link io.lumnik.common.tenant.Caller}, with a copy of its roles. */
+    public static final ScopedValue<Set<String>> ROLES = ScopedValue.newInstance();
 
     private CurrentRolesHolder() {}
 
-    /** Never null — an unauthenticated/unset context reads as no roles. */
+    /** Never null — an unauthenticated/unbound context reads as no roles. */
     public static Set<String> get() {
-        Set<String> r = ROLES.get();
-        return r != null ? r : Set.of();
+        return ROLES.isBound() ? ROLES.get() : Set.of();
     }
-
-    public static void set(Set<String> roles) {
-        if (roles == null) ROLES.remove(); else ROLES.set(Set.copyOf(roles));
-    }
-
-    public static void clear() { ROLES.remove(); }
 }

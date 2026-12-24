@@ -101,7 +101,7 @@ public final class RunQueueClaim<T> implements AutoCloseable {
                 e.getMessage());
         }
         if (reset) {
-            try { conn.close(); } catch (SQLException ignored) { /* returning to the pool */ }
+            try { conn.close(); } catch (SQLException _) { /* returning to the pool */ }
         } else {
             RunLock.destroy(conn);
         }

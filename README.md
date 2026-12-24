@@ -111,7 +111,7 @@ Full documentation: `make docs-setup && make docs-serve` (mkdocs-material).
 ## Build from source
 
 ```bash
-# Java 21 + Maven for the hub
+# Java 25 + Maven for the hub
 mvn verify
 
 # Go for the lm CLI/TUI

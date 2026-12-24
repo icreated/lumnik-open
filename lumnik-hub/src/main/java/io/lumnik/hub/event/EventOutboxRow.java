@@ -3,6 +3,7 @@ package io.lumnik.hub.event;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -23,7 +24,7 @@ import java.util.Objects;
 @Table(schema = "core", name = "event_outbox")
 public class EventOutboxRow {
 
-    private static final ObjectMapper ENVELOPE = new ObjectMapper();
+    private static final ObjectMapper ENVELOPE = Mappers.reading().build();
 
     /**
      * The predicate of a reader that cannot skip (#1570): a row is read once its transaction is older

@@ -19,6 +19,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
 import io.lumnik.hub.testsupport.TestTables;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -186,8 +187,9 @@ class EntityMetricJoinApplyIT {
             .body(metric("emja_echu", "EmjaFacture", "credit", "[client]", true).replace("unit: EUR", "unit: USD"))
             .post("/api/metrics/apply").then().statusCode(200).body("status", Matchers.equalTo("invalid"))
             .body("invalidReason", Matchers.equalTo("spec.measures.echu.unit: the measure declares USD, and its column "
-                + "solde holds EUR — EUR and USD are two currencies: converting needs a dated rate, which the hub does "
-                + "not hold; the metric waits, invalid, until they agree"));
+                + "solde holds EUR — EUR and USD are two currencies, and the hub never converts one: read the amount "
+                + "your source already converted, or keep each currency apart; the metric waits, invalid, until they "
+                + "agree"));
         // #2489 review: its joiner, applied again meanwhile, is refused with why — not « apply it again first »
         refused(orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }")),
             "joins: metric 'emja_echu' is invalid: spec.measures.echu.unit: the measure declares USD");
@@ -380,7 +382,8 @@ class EntityMetricJoinApplyIT {
             }
             long pid = pid(held);
             CompletableFuture<Integer> join = CompletableFuture.supplyAsync(() -> apply(
-                orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }"))).extract().statusCode());
+                orders("[credit]", join("emja_echu", "{ client: client }", "{ echu: echu }"))).extract().statusCode(),
+                    TestThreads.OWN);
             for (int i = 0; i < 200 && !join.isDone() && !blocked(pid); i++) Thread.sleep(50);
             assertThat(join.isDone()).as("the Entity's apply waits for the metric's").isFalse();
             held.commit();
@@ -447,7 +450,7 @@ class EntityMetricJoinApplyIT {
                 .body("apiVersion: apps.lumnik.io/v1\nkind: Process\nmetadata: { name: emja-gros }\nspec:\n  scope: credit\n"
                     + "  on: { event: data.row.changed, table: connector.v_emjacommande }\n  when: [ \"client = C-1\" ]\n"
                     + "  emit: { type: decision.emja, message: \"gros\" }\n")
-                .post("/api/processes/apply").then().extract().statusCode());
+                .post("/api/processes/apply").then().extract().statusCode(), TestThreads.OWN);
             for (int i = 0; i < 200 && !process.isDone() && !blocked(pid); i++) Thread.sleep(50);
             assertThat(process.isDone()).as("the process door waits for the Entity's apply").isFalse();
             held.commit();

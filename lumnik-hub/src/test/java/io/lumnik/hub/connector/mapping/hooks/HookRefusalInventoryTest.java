@@ -218,7 +218,7 @@ class HookRefusalInventoryTest {
         try {
           hook.apply(row, node, new MappingState());
           returned = true;
-        } catch (Throwable ignored) {
+        } catch (Throwable _) {
           // this value did not fit; another may — coverage is asserted below
         }
         // Check the bystander REGARDLESS of whether apply returned or threw: a hook that mutates it

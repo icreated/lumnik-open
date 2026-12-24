@@ -1,13 +1,12 @@
 package io.lumnik.hub.tenant;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
+import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -51,18 +50,13 @@ class UserDeactivationGuardRlsIT {
     }
   }
 
-  @AfterEach
-  void clear() {
-    CurrentTenantHolder.clear();
-  }
-
   @Test
   void archived_user_is_seen_as_deactivated_under_enforced_rls() {
     seed();
     // Called exactly as the request filter calls it: no surrounding transaction (the guard
     // bean must open its own, or the SET LOCAL tenant GUC evaporates and RLS hides the row).
-    CurrentTenantHolder.set(TENANT);
-    assertThat(guard.isDeactivated(ARCHIVED_USER))
+    boolean deactivated = TenantContext.callAs(TENANT, () -> guard.isDeactivated(ARCHIVED_USER));
+    assertThat(deactivated)
         .as("the deactivation guard must see the archived row on an RLS-enforced hub "
             + "(an invisible row means the guard never fires in production)")
         .isTrue();
@@ -71,8 +65,8 @@ class UserDeactivationGuardRlsIT {
   @Test
   void active_user_is_not_flagged_under_enforced_rls() {
     seed();
-    CurrentTenantHolder.set(TENANT);
-    assertThat(guard.isDeactivated(ACTIVE_USER)).isFalse();
+    boolean deactivated = TenantContext.callAs(TENANT, () -> guard.isDeactivated(ACTIVE_USER));
+    assertThat(deactivated).isFalse();
   }
 
   @Test
@@ -80,7 +74,7 @@ class UserDeactivationGuardRlsIT {
     seed();
     // Another tenant's token id (RLS hides the row) and a nonexistent id both mean
     // "no visible row" — the guard must pass them through, not deny or explode.
-    CurrentTenantHolder.set(TENANT);
-    assertThat(guard.isDeactivated(999_999_999L)).isFalse();
+    boolean deactivated = TenantContext.callAs(TENANT, () -> guard.isDeactivated(999_999_999L));
+    assertThat(deactivated).isFalse();
   }
 }

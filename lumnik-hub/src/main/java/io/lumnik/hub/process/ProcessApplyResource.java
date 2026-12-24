@@ -6,6 +6,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.extraction.spi.ask.SchemaCard;
@@ -21,6 +22,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.JoinedWindows.WindowRead;
 import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.entity.UnreadableEntityException;
+import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricDefinitionLock;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
@@ -67,6 +69,7 @@ import java.util.stream.Collectors;
  * when-condition must be satisfiable (column exists; = value in the declared domain). A process
  * can never be declared on a condition that can never be true. Tenant from the auth context only.
  */
+@CallerBound
 @Path("/api/processes")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")
@@ -116,7 +119,7 @@ public class ProcessApplyResource {
     public Response apply(String body) {
         long tenant = RequireTenant.current();
 
-        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(body));
+        JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
         ProcessManifest m = ApiErrors.orBadRequest(() -> parser.parse(root));
         if (m.name().length() > MAX_NAME_LENGTH) {
             return ApiErrors.badRequest("metadata.name is at most " + MAX_NAME_LENGTH + " characters: a decision's source,"

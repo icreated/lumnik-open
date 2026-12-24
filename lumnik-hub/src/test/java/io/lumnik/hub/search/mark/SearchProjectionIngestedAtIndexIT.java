@@ -2,6 +2,7 @@ package io.lumnik.hub.search.mark;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.sql.TableLock;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -123,7 +124,7 @@ class SearchProjectionIngestedAtIndexIT {
             try (Statement st = builder.createStatement()) {
                 st.execute("SET statement_timeout = '500ms'");
                 st.execute("CREATE INDEX CONCURRENTLY " + indexName(table) + " ON connector." + table + " " + columns);
-            } catch (SQLException expected) {
+            } catch (SQLException _) {
                 // canceled while waiting: the invalid index remains
             } finally {
                 holder.rollback();
@@ -179,7 +180,7 @@ class SearchProjectionIngestedAtIndexIT {
                     } catch (SQLException e) {
                         throw new IllegalStateException(e);
                     }
-                }).get(15, TimeUnit.SECONDS);
+                }, TestThreads.OWN).get(15, TimeUnit.SECONDS);
                 assertThat(indexValidity(table)).as("no index while a drop holds the table").isNull();
             } finally {
                 drop.rollback();

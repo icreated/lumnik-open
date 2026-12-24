@@ -121,7 +121,7 @@ class ConnectorConcurrencyCursorIT {
                         utx.commit();                                              // version 0 -> 1 (one wins)
                         committed = true;
                     } catch (Exception ex) {
-                        try { utx.rollback(); } catch (Exception ignored) {}
+                        try { utx.rollback(); } catch (Exception _) {}
                     }
                     outcome.put(name, committed ? "OK" : "CONFLICT");
                 });
@@ -157,11 +157,11 @@ class ConnectorConcurrencyCursorIT {
         final long BUDGET_MS = 30_000;   // a runaway guard, not a deadline: a slow runner must not cancel the one honest run
 
         Thread watchdog = new Thread(() -> {
-            try { Thread.sleep(BUDGET_MS); } catch (InterruptedException ignored) { return; }
+            try { Thread.sleep(BUDGET_MS); } catch (InterruptedException _) { return; }
             long deadline = System.currentTimeMillis() + 6_000;
             while (System.currentTimeMillis() < deadline) {
                 for (UUID rid : runningRunIds()) engine.cancel(rid);
-                try { Thread.sleep(300); } catch (InterruptedException ignored) { return; }
+                try { Thread.sleep(300); } catch (InterruptedException _) { return; }
             }
         }, "concurrency-watchdog");
         watchdog.setDaemon(true);
@@ -172,7 +172,7 @@ class ConnectorConcurrencyCursorIT {
             futures.add(engine.submitAsync(connectorId, new RunTrigger.Manual(0L)));
         }
         for (Future<RunStatus> f : futures) {
-            try { f.get(60, TimeUnit.SECONDS); } catch (Exception ignored) { /* cancelled/slow */ }
+            try { f.get(60, TimeUnit.SECONDS); } catch (Exception _) { /* cancelled/slow */ }
         }
         watchdog.interrupt();
 

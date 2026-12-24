@@ -251,7 +251,7 @@ Every field is always present, except `dataAsOfHeldBy`.
 
 `lm ask -o json` prints the same fields, plus `columns`.
 
-- `rows` is the raw result, one `{column: value}` map per row, at most 500 rows.
+- `rows` is the raw result, one `{column: value}` map per row, at most 500 rows. A timestamp reads as its UTC instant, `2026-07-01T14:30:00Z`, with its microseconds when it has some, whatever zone the hub runs in. A date reads as its day, `2026-07-01`. A `jsonb` value reads as its text, `{"a": 1}`, as PostgreSQL writes it. An array reads as its literal, `{a,b}`. An interval reads as the driver writes it, `1 days 2 hours 3 mins`.
 - Execution is read-only, limited to your tenant, with a statement timeout.
 
 ### How refusals surface in the payload
@@ -639,7 +639,7 @@ measure also carries `reads`: the measures it names, in its order. The demo's
 - `definition.across` is there only when the metric declares `across`. It holds one entry per across entry, in the manifest's order, in its expanded form: a preset reads as the cut it is.
 - Each entry has `entry`, `columns` and `definition`. `within` is there when the metric's `across` declares one, `labels` when the entry is a cut. Each column has `role`, `unit` (`null` for none), `column` and `meaning`.
 - A metric without `across` has no `across` key.
-- `rows` holds one `{column: value}` map per row, in the order of `columns`. A zero that would print with an exponent (`0E-24`) reads `0`. Other zeros keep their decimals (`0.00`).
+- `rows` holds one `{column: value}` map per row, in the order of `columns`. A zero that would print with an exponent (`0E-24`) reads `0`. Other zeros keep their decimals (`0.00`). A timestamp reads as its UTC instant, `2026-07-01T14:30:00Z`, with its microseconds when it has some, whatever zone the hub runs in. A date reads as its day, `2026-07-01`. A `jsonb` value reads as its text, as PostgreSQL writes it.
 
 ### A measure over time
 

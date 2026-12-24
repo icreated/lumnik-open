@@ -1,7 +1,7 @@
 package io.lumnik.testkit.sources;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -70,7 +70,7 @@ public final class ScopeInventory {
 
     private static JsonNode read() {
         try {
-            return new ObjectMapper().readTree(FILE.toFile());
+            return Mappers.reading().build().readTree(FILE.toFile());
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read " + FILE + " — the inventories' lists live there", e);
         }

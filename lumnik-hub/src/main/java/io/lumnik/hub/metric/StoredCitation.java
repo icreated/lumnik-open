@@ -3,6 +3,7 @@ package io.lumnik.hub.metric;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.metric.AcrossColumns.Role;
@@ -444,7 +445,7 @@ public record StoredCitation(String title, String description, Grain grain, Bool
         return columns;
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.reading().build();
 
     /** The citation of {@code metric}; refused, naming the metric only, when it is not one (an object with measures). */
     public static StoredCitation parse(String metric, String json) {

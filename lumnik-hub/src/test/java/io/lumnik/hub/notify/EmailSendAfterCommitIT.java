@@ -11,6 +11,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.transaction.Status;
 import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,7 +75,7 @@ class EmailSendAfterCommitIT {
                 @Override public void accept(EventOutboxRow row) { inner.accept(row); }
 
                 @Override public void afterCommit() {
-                    active.add(QuarkusTransaction.isActive());
+                    active.add(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
                     inner.afterCommit();
                 }
             };

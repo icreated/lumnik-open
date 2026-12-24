@@ -319,7 +319,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
             current.append(p).append("/");
             try {
                 sftp.mkdir(current.toString());
-            } catch (IOException ignored) {}
+            } catch (IOException _) {}
         }
     }
 

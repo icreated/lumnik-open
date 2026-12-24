@@ -309,6 +309,14 @@ public class LuxChain {
               - table: %s
                 map: { code: code, status: status }
             """.formatted(c.entity(), c.scope(), c.table()) + join);
+        applyMetric(c, keyed, as);
+    }
+
+    /**
+     * The chain's metric applied, by {@code code} when {@code keyed}: each apply is a new definition version, the same
+     * text applied again too.
+     */
+    public void applyMetric(Chain c, boolean keyed, Function<RequestSpecification, RequestSpecification> as) {
         apply(as, "/api/metrics/apply", """
             apiVersion: apps.lumnik.io/v1
             kind: Metric

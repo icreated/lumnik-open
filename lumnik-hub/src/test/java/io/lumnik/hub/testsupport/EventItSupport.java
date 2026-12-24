@@ -30,7 +30,7 @@ public final class EventItSupport {
                 utx.commit();
                 return r;
             } catch (Exception e) {
-                try { utx.rollback(); } catch (Exception ignored) { /* already inactive */ }
+                try { utx.rollback(); } catch (Exception _) { /* already inactive */ }
                 throw new RuntimeException(e);
             }
         });

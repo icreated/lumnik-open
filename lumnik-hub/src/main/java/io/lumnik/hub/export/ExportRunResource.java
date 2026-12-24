@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.export.run.ExportEntryDrainer;
 import io.lumnik.hub.export.run.ExportObligations;
@@ -48,6 +49,7 @@ import java.util.UUID;
  * transaction instead. Neither POST waits for the run — the worker is a virtual thread and the
  * answer is {@code 202 {"runId"}} as soon as the row is claimed.
  */
+@CallerBound
 @Path("/api/exports/{name}/runs")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")

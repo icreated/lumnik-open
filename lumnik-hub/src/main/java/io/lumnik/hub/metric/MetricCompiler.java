@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Gatherers;
 import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
@@ -192,12 +193,11 @@ public final class MetricCompiler {
             .map(key -> quoteLiteral(key) + ", " + quoteIdent(key) + "::text").toList());
         List<String> pairs = valueColumns(v).stream()
             .map(value -> quoteLiteral(value) + ", to_jsonb(" + quoteIdent(value) + ")").toList();
-        List<String> calls = new ArrayList<>();
-        for (int from = 0; from < pairs.size(); from += MAX_PAIRS)
-            calls.add("jsonb_build_object(" + String.join(", ",
-                pairs.subList(from, Math.min(from + MAX_PAIRS, pairs.size()))) + ")");
+        String measures = pairs.stream().gather(Gatherers.windowFixed(MAX_PAIRS))
+            .map(window -> "jsonb_build_object(" + String.join(", ", window) + ")")
+            .collect(Collectors.joining(" || "));
         return "INSERT INTO core.metric_point (generation_id, tenant_id, group_key, measures, disputed, join_key) "
-            + "SELECT ?, ?, jsonb_build_object(" + groupKey + "), " + String.join(" || ", calls) + ", " + DISPUTED + ", "
+            + "SELECT ?, ?, jsonb_build_object(" + groupKey + "), " + measures + ", " + DISPUTED + ", "
             + joinKey + " FROM " + computeViewName(m.name());
     }
 

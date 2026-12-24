@@ -6,6 +6,7 @@ import io.lumnik.common.unit.Lookup;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.auth.NoBypassOidcProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -307,7 +308,8 @@ class UnitsDoorsIT {
             UnitsStore.takeTurn(c, 1L);
             int holder = Jdbc.queryOne(c, "UnitsDoorsIT.holder", "SELECT pg_backend_pid()", ps -> {}, rs -> rs.getInt(1))
                 .orElseThrow();
-            second = CompletableFuture.supplyAsync(() -> apply(integrator(), US).then().extract().statusCode());
+            second = CompletableFuture.supplyAsync(() -> apply(integrator(), US).then().extract().statusCode(),
+                TestThreads.OWN);
             await().atMost(30, SECONDS).until(() -> Jdbc.queryOne(adminDs, "UnitsDoorsIT.waiting",
                 "SELECT count(*) FROM pg_stat_activity WHERE ? = ANY (pg_blocking_pids(pid))", ps -> ps.setInt(1, holder),
                 rs -> rs.getInt(1)).orElseThrow() > 0);   // the second apply waits for this turn

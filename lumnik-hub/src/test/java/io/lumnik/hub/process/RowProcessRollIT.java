@@ -19,6 +19,7 @@ import io.lumnik.hub.process.RowBaseline.Step;
 import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.State;
 import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -801,7 +802,7 @@ class RowProcessRollIT {
             RowWatchStore.share(held, T, id("pc-vip-nb"));
             int pid = Jdbc.queryOne(held, "RowProcessRollIT.pid", "SELECT pg_backend_pid()", ps -> { },
                 rs -> rs.getInt(1)).orElseThrow();
-            CompletableFuture<Void> step = CompletableFuture.runAsync(() -> joins.onPublished(T, "pc_douze_ca", december));
+            CompletableFuture<Void> step = CompletableFuture.runAsync(() -> joins.onPublished(T, "pc_douze_ca", december), TestThreads.OWN);
             for (int i = 0; i < 600 && !step.isDone() && !waited; i++) {
                 waited = blockedBy(pid);
                 if (!waited) Thread.sleep(50);
@@ -837,7 +838,7 @@ class RowProcessRollIT {
                 ps -> ps.setObject(1, process), rs -> 1);
             int pid = Jdbc.queryOne(door, "RowProcessRollIT.pid", "SELECT pg_backend_pid()", ps -> { },
                 rs -> rs.getInt(1)).orElseThrow();
-            step = CompletableFuture.runAsync(() -> joins.onPublished(T, METRIC, event));
+            step = CompletableFuture.runAsync(() -> joins.onPublished(T, METRIC, event), TestThreads.OWN);
             for (int i = 0; i < 400 && !step.isDone() && !blockedBy(pid); i++) Thread.sleep(50);
             assertThat(step.isDone()).as("the step waits on the Process's row").isFalse();
             Jdbc.update(door, "RowProcessRollIT.delete", "DELETE FROM core.process_manifest WHERE id = ?",
@@ -861,7 +862,7 @@ class RowProcessRollIT {
                 ps -> ps.setObject(1, process), rs -> 1);
             int pid = Jdbc.queryOne(door, "RowProcessRollIT.pid", "SELECT pg_backend_pid()", ps -> { },
                 rs -> rs.getInt(1)).orElseThrow();
-            running = CompletableFuture.supplyAsync(work);
+            running = CompletableFuture.supplyAsync(work, TestThreads.OWN);
             for (int i = 0; i < 400 && !running.isDone() && !waited; i++) {
                 waited = blockedBy(pid);
                 if (!waited) Thread.sleep(50);

@@ -1,5 +1,6 @@
 package io.lumnik.hub.event;
 
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.security.TenantWide;
 import jakarta.inject.Inject;
@@ -20,6 +21,7 @@ import org.jboss.logging.Logger;
  * {@code /api/platform}, so integrator-only like the rest of it; the tenant is the caller's.
  */
 @TenantWide
+@CallerBound
 @Path("/api/platform/events/dead-letters")
 @Produces(MediaType.APPLICATION_JSON)
 public class EventDeadLetterResource {

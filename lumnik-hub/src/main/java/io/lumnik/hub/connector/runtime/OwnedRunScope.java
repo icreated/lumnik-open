@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -23,9 +22,9 @@ import java.util.function.Supplier;
  * not close must not rewrite how the run ended. A {@link VirtualMachineError} is the one thing it lets out, after every
  * other resource got its close; further ones ride along as suppressed.
  *
- * <p>A {@link ReentrantLock}, not {@code synchronized}: the runs execute on virtual threads, and on JDK 21 a virtual
- * thread that blocks inside a synchronized block pins its carrier. A resource is built under the lock (two
- * first-callers must not build two sessions) but closed outside it, so a slow close never holds the others up.
+ * <p>{@code synchronized} on the map: a resource is built under it (two first-callers must not build two sessions) but
+ * closed outside it, so a slow close never holds the others up. The runs execute on virtual threads: since JDK 24
+ * (JEP 491), one that blocks inside a synchronized block no longer pins its carrier.
  */
 public final class OwnedRunScope implements RunScope, AutoCloseable {
 
@@ -33,9 +32,9 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
 
   private final Object owner;
   private final BooleanSupplier cancelRequested;
-  private final ReentrantLock lock = new ReentrantLock();
   /** Insertion order is creation order: close walks it backwards. A key invalidated then rebuilt re-enters last. */
   private final Map<Object, AutoCloseable> open = new LinkedHashMap<>();
+  /** Guarded by {@link #open}'s monitor, as the map is. */
   private boolean closed;
 
   /** @param owner only labels the log lines — the run id */
@@ -58,8 +57,7 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
   @SuppressWarnings("unchecked")
   public <T extends AutoCloseable> T resource(Object key, Supplier<T> factory) {
     Objects.requireNonNull(key, "a run scope resource needs a key");
-    lock.lock();
-    try {
+    synchronized (open) {
       if (closed) {
         throw new IllegalStateException("run " + owner + ": the scope is closed, resource '" + key + "' was asked for after the run ended");
       }
@@ -68,19 +66,14 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
       T built = Objects.requireNonNull(factory.get(), "the factory for run scope resource '" + key + "' returned null");
       open.put(key, built);
       return built;
-    } finally {
-      lock.unlock();
     }
   }
 
   @Override
   public void invalidate(Object key) {
     AutoCloseable gone;
-    lock.lock();
-    try {
+    synchronized (open) {
       gone = open.remove(key);
-    } finally {
-      lock.unlock();
     }
     if (gone != null) closeLogged(key, gone);
   }
@@ -88,14 +81,11 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
   @Override
   public void close() {
     List<Map.Entry<Object, AutoCloseable>> entries = new ArrayList<>();
-    lock.lock();
-    try {
+    synchronized (open) {
       if (closed) return;
       closed = true;
       open.forEach((key, resource) -> entries.add(Map.entry(key, resource)));
       open.clear();
-    } finally {
-      lock.unlock();
     }
     Error fatal = null;
     for (int i = entries.size() - 1; i >= 0; i--) {

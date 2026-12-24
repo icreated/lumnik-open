@@ -1,7 +1,6 @@
 package io.lumnik.hub.source.csv;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.api.sources.CsvIngestForm;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
@@ -83,13 +82,8 @@ class CsvOneShotReadonlyRlsIT {
         form.name = NAME;
         form.scope = "grantprobe";
 
-        try {
-            QuarkusTransaction.requiringNew().call(() ->
-                TenantContext.callAsSystem(() -> service.execute(form, tenantId)));
-        } finally {
-            // execute() sets the tenant ThreadLocal; callAsSystem restores only SYSTEM_MODE.
-            CurrentTenantHolder.clear();
-        }
+        QuarkusTransaction.requiringNew().call(() ->
+            TenantContext.callAsSystem(() -> service.execute(form, tenantId)));
     }
 
     /**

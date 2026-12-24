@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.lumnik.common.security.ScopeGrants;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.ApplyScopeBoundary;
@@ -20,6 +21,7 @@ import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.validator.ConnectorValidationService;
 import io.lumnik.hub.validator.ValidationResult;
+import io.lumnik.hub.validator.VersionDependentNumbers;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -30,6 +32,7 @@ import jakarta.ws.rs.core.Response;
 import java.util.Map;
 import java.util.stream.Stream;
 
+@CallerBound
 @Path("/api/platform/connectors")
 @Produces(MediaType.APPLICATION_JSON)
 public class ConnectorApplyResource {
@@ -83,7 +86,10 @@ public class ConnectorApplyResource {
         var storedScopes = connectors.lockedScopesOf(tenant, doc.path(METADATA).path("name").asText());
         ApplyScopeBoundary.refuseUnlessCallerHolds(storedScopes);
 
-        ValidationResult vr = validationService.validate(doc, () -> units.vocabulary(ManifestOwner.of(tenant)));
+        // a value the hub today, the hub on Jackson 3 and lm read apart, refused at its key as a validation error
+        // (#2594, #2615)
+        ValidationResult vr = VersionDependentNumbers.judged(
+            validationService.validate(doc, () -> units.vocabulary(ManifestOwner.of(tenant))), body);
         if (!vr.isValid()) return Response.status(400).entity(vr).build();
 
         String kind = doc.path(METADATA).path("connector_type").asText();

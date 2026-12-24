@@ -5,6 +5,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
@@ -50,6 +51,7 @@ import java.util.Set;
  * tenant_id = NULL matches nothing — the exact defect SecretResourceRlsIT exists to catch for
  * platform.secret. Omitting @Transactional here would reproduce it for exports.
  */
+@CallerBound
 @Path("/api/exports")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_integrator")

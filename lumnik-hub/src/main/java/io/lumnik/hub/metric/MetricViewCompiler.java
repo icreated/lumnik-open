@@ -3,6 +3,7 @@ package io.lumnik.hub.metric;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.UnitRef;
@@ -61,7 +62,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 @ApplicationScoped
 public class MetricViewCompiler {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Mappers.writing().build();
 
     /** How many times {@link #apply} or {@link #delete} starts over when the row moves to an entity it does not hold. */
     static final int ATTEMPTS = 3;

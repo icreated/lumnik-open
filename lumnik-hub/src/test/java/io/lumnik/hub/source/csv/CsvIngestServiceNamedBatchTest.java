@@ -1,6 +1,5 @@
 package io.lumnik.hub.source.csv;
 
-import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.api.sources.CsvIngestForm;
 import io.lumnik.hub.api.sources.CsvIngestResult;
@@ -9,7 +8,6 @@ import io.lumnik.hub.connector.transport.TestDirFileSourceFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -41,11 +39,6 @@ class CsvIngestServiceNamedBatchTest {
 
     /** Spied to prove the refusal lands before anything is written. */
     @InjectSpy MultiTargetWriter writer;
-
-    @AfterEach
-    void clearTenant() {
-        CurrentTenantHolder.clear();
-    }
 
     @Test
     void a_named_multi_file_ingest_is_refused_before_anything_is_written() throws Exception {

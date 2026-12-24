@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.sql.TemporalText;
@@ -51,6 +52,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * (no per-row text serialization); the remaining global limit is pushed into each per-entity
  * query; a local statement_timeout bounds a scan over a frozen giant.
  */
+@CallerBound
 @Path("/api/entities/conflicts")
 @Produces(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_user")

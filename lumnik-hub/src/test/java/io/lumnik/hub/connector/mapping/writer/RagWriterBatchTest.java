@@ -120,7 +120,7 @@ class RagWriterBatchTest {
       });
       when(countQuery.getSingleResult()).thenAnswer(inv ->
           (existingHashes.contains(boundHash[0]) || insertedHashes().contains(boundHash[0])) ? 1L : 0L);
-      when(em.createNativeQuery(anyString())).thenReturn(countQuery);
+      when(em.createNativeQuery(anyString())).thenAnswer(call -> countQuery); // Query and its successor (#2614)
 
       Connection conn = mock(Connection.class);
       when(conn.createArrayOf(eq("text"), any(Object[].class))).thenAnswer(inv -> {

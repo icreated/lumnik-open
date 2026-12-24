@@ -3,6 +3,7 @@ package io.lumnik.hub.period;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.period.CloseSnapshotStore.Refused;
@@ -28,6 +29,7 @@ import java.util.Optional;
  * scope's close, like another tenant's, is not shown to exist ({@code 404}), so a name says nothing of what a caller
  * may not read. A listing leaves the subjects out; one close comes whole, with the close that replaced it.
  */
+@CallerBound
 @Path("/api/periods")
 @RequiresPermission("lm_user")
 @Produces(MediaType.APPLICATION_JSON)
