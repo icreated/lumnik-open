@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.ZoneOffset;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
@@ -56,7 +57,7 @@ class JdbcConnectorTypeUnreachableTest {
             Map.of("url", "jdbc:postgresql://zombie-cmms-gone:5432/maximo", "user", "cmms_reader",
                 "password", "x", "schema", "public", "name", "workorder", "mode", "full",
                 "pk_columns", List.of("wonum")),
-            null, null, null, null, null, null);
+            null, null, null, Clock.systemUTC(), null, null);
     }
 
     @Test
@@ -93,7 +94,7 @@ class JdbcConnectorTypeUnreachableTest {
         JdbcConnectorType type = typeWhosePool(onAcquire, onConnect);
         return new JdbcChunkReader("jdbc:postgresql://zombie-cmms-gone:5432/maximo", "cmms_reader", "x", "postgres",
             "public", "workorder", null, List.of("wonum"), JdbcChunkReader.Mode.FULL,
-            new PostgresDialect(), type.poolRegistry, ZoneOffset.UTC);
+            new PostgresDialect(), type.poolRegistry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
     }
 
     @Test

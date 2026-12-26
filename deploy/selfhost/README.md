@@ -126,21 +126,20 @@ For a remote host, access them over an SSH tunnel, or see "Going public" below.
 - **`LUMNIK_CSV_LOCAL_ROOT`** — the folder a `local` csv transport reads; unset, none. Set it in
   `.env`, then run `up.sh` again ([CSV](../../docs/connectors/csv.md)). It is a path inside the hub's
   container: to read a folder of the host, mount it there with a volume of your own (below).
+- **`LUMNIK_OUTBOUND_ALLOW_PRIVATE`** — `false` refuses every private address, your LAN included
+  (default `true`; [where the hub connects](../../docs/security/outbound-addresses.md)).
 - **`LUMNIK_OUTBOUND_MAX_RESPONSE_MB`** — the largest REST response the hub reads (default 64).
 - **`LUMNIK_OUTBOUND_ALLOW_LOOPBACK`** — `true` lets a source reach `localhost` (default `false`).
   In this stack `localhost` is the hub's own container: point a source at its host name instead.
 
-The stack passes only the first one from `.env`. For the others, and for a volume, write a compose
-file of your own:
+Set them in `.env`, then run `up.sh` again with the flags you installed with. A volume goes in a compose file of your own:
 
 ```yaml
 # hub-settings.yml
 services:
   hub:
-    environment:
-      LUMNIK_OUTBOUND_MAX_RESPONSE_MB: "128"
     volumes:
-      - /srv/lumnik-drop:/tmp/drop:ro   # only for LUMNIK_CSV_LOCAL_ROOT=/tmp/drop
+      - /srv/lumnik-drop:/tmp/drop:ro   # for LUMNIK_CSV_LOCAL_ROOT=/tmp/drop
 ```
 
 From the repository root, list the files the running stack was started with (the TLS façade or

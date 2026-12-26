@@ -48,6 +48,7 @@ final class ParentHold {
         if (parent.isEmpty() || !parent.get().enabled() || parent.get().onTable() == null
                 || !parent.get().scope().equals(scope)) return false;
         String view = parent.get().onTable();
+        if (!batch.carried(c, tenant, scope, view)) return false;   // its Entity left the scope: it judges nothing (#2729)
         String entity = EntityViewCompiler.entityNameFromView(view);
         Optional<EntityManifest> m = entity == null ? Optional.empty() : batch.entity(c, tenant, entity);
         if (m.isEmpty() || m.get().match() == null || m.get().match().size() != 1) return false;

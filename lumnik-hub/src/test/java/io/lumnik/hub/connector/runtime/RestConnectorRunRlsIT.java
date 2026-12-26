@@ -6,6 +6,7 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -53,7 +54,7 @@ class RestConnectorRunRlsIT {
 
     @BeforeAll
     static void start() {
-        wm = new WireMockServer(0);
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         configureFor("localhost", wm.port());
     }

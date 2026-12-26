@@ -305,10 +305,11 @@ class RestPreflightTest {
 
     /**
      * And a real JDK failure, thrown before any I/O: a space in the composed URL makes
-     * {@code URI.create} inside the real client refuse it, with the whole URL in its message.
+     * {@code URI.create} inside the real client refuse it, with the whole URL in its message. The
+     * client says where (#2683), the URL never quoted.
      */
     @Test
-    void aRealJdkRefusalOfTheUrlIsReportedByItsKind() {
+    void aRealJdkRefusalOfTheUrlIsReportedByWhereNeverTheUrl() {
         preflight.authReg = noAuth();
         preflight.http = new RestHttpClient(TestOutbound.ADDRESSES);
 
@@ -316,7 +317,8 @@ class RestPreflightTest {
             connector(Map.of("base_url", "https://user:pw@api.example")),
             endpoint("partners", "GET", "/p/SECRET?k=v w", Map.of("pagination", Map.of("kind", "link-header"))));
 
-        assertThat(refused.detail()).isEqualTo("invalid URL");
+        assertThat(refused.detail()).isEqualTo("invalid URL: Illegal character in query at index 40")
+            .doesNotContain("SECRET").doesNotContain("pw");
     }
 
     /** #2002: a refused address is the hub's decision, said in its own words, not "other". */
@@ -524,8 +526,26 @@ class RestPreflightTest {
 
         assertThat(v.ok()).isFalse();
         assertThat(v.status()).isEqualTo(500);
-        assertThat(v.detail()).isEqualTo("SOAP Fault: Unknown user name or incorrect password.");
-        assertThat(v.sample()).contains("Unknown user name");
+        assertThat(v.detail()).isEqualTo("the SOAP service answered a Fault (code Sender)");   // the run's words (#2683)
+        assertThat(v.sample()).contains("Unknown user name");   // the faultstring is the sample's: the integrator asked
+    }
+
+    /**
+     * #2683: the run no longer quotes a Fault's words, so the pre-flight's sample is where an integrator reads them — past
+     * an envelope a real service writes (a prologue, its namespaces), the faultstring must still be in it.
+     */
+    @Test
+    void theSampleReachesAFaultstringBehindARealEnvelope() {
+        String fault = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\""
+            + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\""
+            + " xmlns:wsse=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\"><soap:Body>"
+            + "<soap:Fault><faultcode>wsse:FailedAuthentication</faultcode><faultstring>Unknown user name or incorrect password.</faultstring>"
+            + "</soap:Fault></soap:Body></soap:Envelope>";
+
+        RestPreflight.Verdict v = answering(500, fault, soapEndpoint());
+
+        assertThat(v.detail()).isEqualTo("the SOAP service answered a Fault (code FailedAuthentication)");
+        assertThat(v.sample()).contains("Unknown user name or incorrect password.");
     }
 
     /** A body the endpoint's validator does not read on a non-2xx keeps the status: an HTML 500, a GraphQL 502, a REST 401. */

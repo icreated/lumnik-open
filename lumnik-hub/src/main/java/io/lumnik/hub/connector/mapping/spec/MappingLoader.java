@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.ScalarParams;
+import io.lumnik.hub.json.JsonFailures;
 import io.lumnik.hub.json.JsonNodes;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.sql.SqlIdentifiers;
@@ -25,7 +26,7 @@ public final class MappingLoader {
     try {
       root = YAML.readTree(yaml);
     } catch (Exception e) {
-      throw new MappingValidationException("YAML parse error: " + e.getMessage(), e);
+      throw new MappingValidationException("the mapping is not readable YAML: " + JsonFailures.wordsWithLine(e), e);
     }
 
     String id = requireText(root, "id");

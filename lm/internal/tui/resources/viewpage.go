@@ -95,6 +95,7 @@ type ViewPage struct {
 	renderGen  uint64                                           // the latest render asked: only its answer lands; event goroutine only
 	genBuffer  string                                           // the generated YAML being edited — survives every failure
 	genPhrase  string                                           // the sentence, kept when generation fails
+	genFailure string                                           // why it failed, said whole on the re-opened prompt
 	showError  func(string)
 	toast      func(string)
 	setHints   func(string)

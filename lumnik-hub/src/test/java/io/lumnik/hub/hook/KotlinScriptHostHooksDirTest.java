@@ -1,6 +1,7 @@
 package io.lumnik.hub.hook;
 
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.hook.kts.ScriptCompileException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -85,9 +86,11 @@ class KotlinScriptHostHooksDirTest {
   void a_script_that_does_not_compile_is_refused_with_its_line_and_column() throws Exception {
     Files.writeString(dir.resolve("broken.kts"), "val a = 1\nval b: Int = \"text\"\n");
     assertThatThrownBy(() -> host().check("hooks:broken.kts"))
-        .isInstanceOf(IllegalStateException.class)
+        .isInstanceOf(ScriptCompileException.class)
         // its line, then a column: which token of the line the compiler points at is its own (K1 said 14, K2 12)
-        .hasMessageContaining("broken.kts:2:");
+        .hasMessageMatching("Kotlin script broken\\.kts does not compile at line 2, column \\d+")
+        // #2683: the message is safe to show; the compiler's report is apart, for the hub's log
+        .satisfies(e -> assertThat(((ScriptCompileException) e).getReport()).contains("broken.kts:2:"));
   }
 
   @Test

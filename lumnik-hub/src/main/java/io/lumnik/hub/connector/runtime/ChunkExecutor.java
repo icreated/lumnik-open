@@ -2,7 +2,6 @@ package io.lumnik.hub.connector.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.lumnik.common.error.Throwables;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
 import io.lumnik.hub.connector.api.ItemWriter;
@@ -14,7 +13,6 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.domain.EffectiveConfig;
 import io.lumnik.hub.connector.event.RunTableStats;
-import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
@@ -22,7 +20,6 @@ import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
-import io.lumnik.hub.sql.SqlFailureText;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -110,7 +107,7 @@ public class ChunkExecutor {
     ReadResult result;
     try {
       // OUTSIDE any transaction — this is the source round-trip.
-      result = reader.read(type.defaultChunkSize(), cursorIn, ctx);
+      result = scope.interruptibly(() -> reader.read(type.defaultChunkSize(), cursorIn, ctx));
     } catch (RunCancelledException cancelled) {
       return new ChunkResult.Cancelled();
     } catch (Throwable t) {
@@ -366,13 +363,9 @@ public class ChunkExecutor {
   }
 
   /**
-   * The run's own account of why it stopped.
-   *
-   * <p>{@code getMessage()} alone loses whatever the cause said, and the cause is often the only
-   * one that knows: a writer wrapper names the table, PostgreSQL names the column and the two
-   * types that would not meet. {@link SqlFailureText#withCause} joins them under the rule that
-   * decides which database messages may travel at all — the log above keeps every character
-   * either way.
+   * The run's own account of why it stopped: {@link RunFailureText} decides which words travel (#2683) — a database's
+   * structural sentence under the writer's label, the hub's own refusals as written, never a library's text. The log
+   * keeps every character either way.
    */
   static ChunkResult.Failure failure(Connector c, Throwable t) {
     return failure(c.getName(), t);
@@ -385,30 +378,22 @@ public class ChunkExecutor {
   private static ChunkResult.Failure failure(String connectorName, Throwable t) {
     Logger log = Logger.getLogger(ChunkExecutor.class);
     String text = switch (t) {
-      // A call to the source that threw: its message is already the whole account, the failure's
-      // kind. Its cause is the JDK's, whose message can quote the source URL (#1166) — and both a
-      // stack and withCause's root message would print it. No stack: the source failed, not the
-      // hub, and the kind is what an operator acts on.
-      case SourceCallException described -> {
-        log.warnf("Chunk failure for connector %s: %s", connectorName, described.getMessage());
-        yield described.getMessage();
+      // A call to the source that threw, or a source that cannot be reached: its message is already the whole
+      // account, the failure's kind. Its cause is the JDK's or the driver's, whose message can quote the source URL
+      // or host (#1166, #1389), and a stack would print it. No stack: the source failed, not the hub, and the kind is
+      // what an operator acts on.
+      case SourceCallException _, SourceUnreachableException _ -> {
+        log.warnf("Chunk failure for connector %s: %s", connectorName, t.getMessage());
+        yield t.getMessage();
       }
-      // A source that cannot be reached is said the same way: its sentence names the kind, and the
-      // root's message is the driver's, which quotes the host (#1389).
-      case SourceUnreachableException unreachable -> {
-        log.warnf("Chunk failure for connector %s: %s", connectorName, unreachable.getMessage());
-        yield unreachable.getMessage();
-      }
-      // A failure the hub wrote whole, wherever it sits in the chain, is stored as written: withCause would carry
-      // its cause's message to the run, and a script's toInt() quotes the cell it could not read (#1434). The log
-      // keeps the cause, with the stack.
+      // Fail-closed (#2683): RunFailureText decides which words travel; the log keeps the whole failure, with the stack.
       default -> {
         log.warnf(t, "Chunk failure for connector %s: %s", connectorName, t.getMessage());
-        yield Throwables.causeChain(t).stream().filter(AuthoredRunFailure.class::isInstance).findFirst()
-            .map(Throwable::getMessage)
-            .orElseGet(() -> SqlFailureText.withCause(t));
+        yield RunFailureText.of(t);
       }
     };
+    // A worker whose thread is interrupted — a cancel, or the hub shutting down — failed because of it (#2688).
+    if (Thread.currentThread().isInterrupted()) text = RunFailureText.INTERRUPTED;
     return new ChunkResult.Failure(text, t, t instanceof TransientFailureException);
   }
 

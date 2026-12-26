@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -118,9 +119,9 @@ class BodyLinkPaginationStrategyTest {
     void rejects_missing_link_path_or_response_path() {
         // Fail fast at construction (like page_param on PagePaginationStrategy) — a misconfigured
         // body-link would otherwise silently stop paging / return empty items.
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ConfigValidationException.class,
             () -> new BodyLinkPaginationStrategy(Map.of("response_path", "$.results")));   // no link_path
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ConfigValidationException.class,
             () -> new BodyLinkPaginationStrategy(Map.of("link_path", "$.next")));          // no response_path
     }
 

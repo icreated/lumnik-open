@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/url"
 )
@@ -80,13 +79,8 @@ func (c *Client) ViewRender(yaml []byte, filters []string) (*ViewResult, error) 
 		}
 		p += "?" + q.Encode()
 	}
-	data, err := c.doRaw("POST", p, "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
-
 	var wire viewWire
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := c.doRawInto("POST", p, "application/yaml", yaml, &wire); err != nil {
 		return nil, err
 	}
 	rows := make([][]string, 0, len(wire.Rows))
@@ -174,7 +168,8 @@ type ViewDetailResult struct {
 func (c *Client) ViewDetail(yaml []byte, key string) (*ViewDetailResult, error) {
 	q := url.Values{}
 	q.Set("key", key)
-	data, err := c.doRaw("POST", "/api/views/detail?"+q.Encode(), "application/yaml", "application/json", yaml)
+	p := "/api/views/detail?" + q.Encode()
+	data, err := c.doRaw("POST", p, "application/yaml", "application/json", yaml)
 	if err != nil {
 		return nil, err
 	}
@@ -192,9 +187,7 @@ func (c *Client) ViewDetail(yaml []byte, key string) (*ViewDetailResult, error) 
 		Conflicts      []DetailConflict `json:"conflicts"`
 	}
 	// a displayed figure is printed as the hub rounded it: json.Number, never a float64 (#2535 review)
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&wire); err != nil {
+	if err := readAnswerNumbers("POST "+p, data, &wire); err != nil {
 		return nil, err
 	}
 	res := &ViewDetailResult{
@@ -225,12 +218,8 @@ func (c *Client) ViewsList(scope string) ([]ViewSummary, error) {
 		q.Set("scope", scope)
 		p += "?" + q.Encode()
 	}
-	data, err := c.doRaw("GET", p, "", "application/json", nil)
-	if err != nil {
-		return nil, err
-	}
 	var views []ViewSummary
-	if err := json.Unmarshal(data, &views); err != nil {
+	if err := c.doRawInto("GET", p, "", nil, &views); err != nil {
 		return nil, err
 	}
 	return views, nil
@@ -253,12 +242,8 @@ type ViewApplyResult struct {
 
 // ViewApply validates and upserts a kind:View manifest into the saved-view store.
 func (c *Client) ViewApply(manifest []byte) (*ViewApplyResult, error) {
-	data, err := c.doRaw("POST", "/api/views/apply", "application/yaml", "application/json", manifest)
-	if err != nil {
-		return nil, err
-	}
 	var result ViewApplyResult
-	if err := json.Unmarshal(data, &result); err != nil {
+	if err := c.doRawInto("POST", "/api/views/apply", "application/yaml", manifest, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

@@ -12,6 +12,7 @@ import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import io.lumnik.hub.testsupport.TestOutbound;
+import io.lumnik.hub.testsupport.TestServers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import org.testcontainers.containers.GenericContainer;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -46,7 +48,7 @@ class SftpFileDestinationIT {
         sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
         port = sftp.getMappedPort(22);
-        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp);
     }
 
     @AfterAll
@@ -269,12 +271,8 @@ class SftpFileDestinationIT {
 
     @Test
     void a_closed_port_is_unreachable() throws Exception {
-        int closed;
-        try (var socket = new ServerSocket(0)) {
-            closed = socket.getLocalPort();
-        }
         var cfg = new HashMap<>(cfg("/out/x.csv"));
-        cfg.put("port", closed);
+        cfg.put("port", TestServers.closedPort());
 
         Throwable thrown = catchThrowable(() -> factory().build(cfg));
 
@@ -285,7 +283,7 @@ class SftpFileDestinationIT {
     /** A server that hangs up before any key exchange: a network failure, never a refused configuration. */
     @Test
     void aServerThatHangsUpIsUnreachable() throws Exception {
-        try (var socket = new ServerSocket(0)) {
+        try (var socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
             Thread.startVirtualThread(() -> {
                 try {
                     while (true) socket.accept().close();

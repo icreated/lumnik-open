@@ -2,6 +2,7 @@ package io.lumnik.hub.workflow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.entity.TableScope;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -106,6 +107,10 @@ public class WorkflowDormancySweep {
                 if (g.dormancy() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
+                    if (conditions.leftItsScope(adminDs, tenant, g)) {
+                        observations.suspendAll(tenant, g.name(), Instant.now());   // no threshold counts this time
+                        continue;
+                    }
                     if (CitedColumns.rebuiltOnce(() -> sweepOne(tenant, g))) noteSweepSucceeded(tenant, g);
                 } catch (RuntimeException e) {
                     // fail-closed per workflow: never let one broken declaration stop the rest
@@ -225,6 +230,8 @@ public class WorkflowDormancySweep {
             try (Statement st = c.createStatement()) {
                 int rows;
                 do {
+                    // the ledger is read in the scope too: no page is reconciled once the table has left it (#2761)
+                    if (conditions.leftItsScope(adminDs, tenant, g)) return true;
                     rows = 0;
                     List<String> suspend = new ArrayList<>();
                     try (ResultSet rs = st.executeQuery("FETCH FORWARD " + PAGE + " FROM " + cursor)) {
@@ -265,6 +272,7 @@ public class WorkflowDormancySweep {
         KeySample ambiguous = new KeySample();
         ViewDocuments.forEachPage(readonlyDs, tenant, g, order, false, context.expressions(), pageRows, page -> {
             if (!page.isEmpty()) afterRead.run();
+            if (conditions.leftItsScope(adminDs, tenant, g)) return;   // as below, page by page
             Map<String, WorkflowObservationStore.Observation> ledger =
                 observations.load(tenant, g.name(), page.stream().map(ViewDocuments.Document::key).toList());
             List<String> suspend = new ArrayList<>();
@@ -348,8 +356,7 @@ public class WorkflowDormancySweep {
         boolean terminal = terminalByNorm.containsKey(norm(state));
         boolean overdue = now.isAfter(obs.since().plus(g.dormancy().duration()));
         if (!terminal && overdue && obs.alertedAt() == null) {
-            emit(tenant, g, obs, context, health);
-            observations.markAlerted(tenant, g.name(), key, now);
+            if (emit(tenant, g, obs, context, health)) observations.markAlerted(tenant, g.name(), key, now);
         }
     }
 
@@ -415,8 +422,10 @@ public class WorkflowDormancySweep {
     }
 
     /** The decision, with the columns of the version it is about: in the sentence when cited, in {@code fields}
-     *  when cited or declared — absent when neither, so a workflow that cites nothing sends the payload of before. */
-    private void emit(long tenant, WorkflowGraph g, WorkflowObservationStore.Observation obs,
+     *  when cited or declared — absent when neither, so a workflow that cites nothing sends the payload of before.
+     *  Whether it was written: not when the table has left the scope since the sweep began (#2761), a move it holds back
+     *  until the decision is in. */
+    private boolean emit(long tenant, WorkflowGraph g, WorkflowObservationStore.Observation obs,
                       Map<String, Object> context, Supplier<Map<String, Object>> health) {
         String message = DormancyMessage.render(g, obs, context);
         String payload;
@@ -437,11 +446,16 @@ public class WorkflowDormancySweep {
         } catch (Exception e) {
             throw new RuntimeException("WorkflowDormancySweep.emit: payload build failed", e);
         }
-        DecisionOutbox.emit(adminDs, "WorkflowDormancySweep.emit", new Decision(tenant,
+        Decision decision = new Decision(tenant,
             DecisionOutbox.DECISION_PREFIX + "dormant." + g.name(), "workflow:" + g.name(), g.table(),
             OutboxKey.bounded(obs.docKey()), payload,
             OutboxKey.bounded("dormant:" + g.name() + ":" + obs.docKey() + ":" + obs.since().toEpochMilli()),
-            List.of(g.scope())));   // born in its scope (#2294)
+            List.of(g.scope()));   // born in its scope (#2294)
+        return Jdbc.transaction(adminDs, "WorkflowDormancySweep.emit", (Jdbc.TxFunction<Boolean>) c -> {
+            if (!TableScope.held(c, tenant, g.scope(), g.table())) return false;
+            DecisionOutbox.emit(c, "WorkflowDormancySweep.emit", decision);
+            return true;
+        });
     }
 
     private List<Long> tenants() {

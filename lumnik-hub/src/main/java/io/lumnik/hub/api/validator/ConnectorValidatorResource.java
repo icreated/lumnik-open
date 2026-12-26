@@ -6,6 +6,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.manifest.HubYaml;
+import io.lumnik.hub.manifest.ManifestSurface;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.UnitsStore;
@@ -35,13 +36,13 @@ public class ConnectorValidatorResource {
     public Response validate(String body, @HeaderParam("Content-Type") String contentType) {
         JsonNode manifest;
         try {
-            manifest = (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("yaml"))   // a media type has no case
-                ? YAML.readTree(body)
-                : json.readTree(body);
-        } catch (Exception e) {
+            manifest = ManifestSurface.readTree(
+                contentType != null && contentType.toLowerCase(Locale.ROOT).contains("yaml") ? YAML : json,   // a media type has no case
+                body, "Connector");
+        } catch (IllegalArgumentException e) {
+            // the apply door's refusal, by its kind and line, never the parser's text, which quotes the body (#2675)
             return Response.ok(new ValidationResult(
-                List.of(new ValidationError("$", ValidationError.Severity.ERROR,
-                    "could not parse manifest: " + e.getMessage(), List.of())),
+                List.of(new ValidationError("$", ValidationError.Severity.ERROR, e.getMessage(), List.of())),
                 List.of())).build();
         }
         // a unit a hook names, read in the tenant's units as the apply door reads it (#2547 review); a number the

@@ -43,7 +43,7 @@ the hook (`spec.mapping.cell[1].kotlin`) and says why:
 | `this hub has no hooks directory` | Ask the hub's operator to set one up. |
 | `hooks:<name> is not in the hooks directory` | Check the name with `lm hook scripts`. |
 | `hooks: takes a file name of the hooks directory` | Write the file name alone: no folder, no capital letters. |
-| `Kotlin script compilation failed for ean-check.kts: … (ean-check.kts:2:14)` | The script has an error at line 2, column 14. Send that line to its author. |
+| `kotlin hook hooks:ean-check.kts does not compile at line 2, column 14` | The script has an error at line 2, column 14. The hub's log holds the compiler's report: send it, with that line, to the script's author. |
 
 ## Write a script
 

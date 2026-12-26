@@ -53,3 +53,23 @@ func TestShowErrorEscapesMarkup(t *testing.T) {
 		t.Errorf("escaped error text missing: %q", got)
 	}
 }
+
+// #2674: the footer is one row; a refusal and its hint are said on it, their lines joined, the hint not cut off.
+func TestShowErrorSaysAnErrorOfSeveralLinesOnItsOneRow(t *testing.T) {
+	a := &App{footer: NewFooter()}
+	a.showError("API error 503: the model runtime failed or is unreachable (ollama-analytic)\n  hint: is the model runtime running?")
+	got := a.footer.tv.GetText(true)
+	want := "ERROR: API error 503: the model runtime failed or is unreachable (ollama-analytic) · hint: is the model runtime running?"
+	if strings.Contains(got, "\n") || !strings.Contains(got, want) {
+		t.Errorf("footer = %q, want %q on one row", got, want)
+	}
+}
+
+// A raw body of several lines with blank ones (a proxy's HTML page) puts no empty " ·  · " on the footer.
+func TestShowErrorDropsBlankLines(t *testing.T) {
+	a := &App{footer: NewFooter()}
+	a.showError("API error 502: <html>\n\n  <head>")
+	if got := a.footer.tv.GetText(true); !strings.Contains(got, "ERROR: API error 502: <html> · <head>") {
+		t.Errorf("footer = %q, blank lines kept", got)
+	}
+}

@@ -70,7 +70,7 @@ func newPeriodCmd() *cobra.Command {
 			}
 			summary, err := closeSummary(raw)
 			if err != nil {
-				return fmt.Errorf("the hub's answer is not a closed period: %w", err)
+				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), summary)
 			return nil
@@ -98,8 +98,8 @@ func newPeriodCmd() *cobra.Command {
 				return output.PrintObject(cmd.OutOrStdout(), format, raw) // the hub's body, every field
 			}
 			var periods []client.PeriodSummary
-			if err := json.Unmarshal(raw, &periods); err != nil {
-				return fmt.Errorf("the hub's answer is not a list of closed periods: %w", err)
+			if err := client.ReadAnswer("", raw, &periods); err != nil {
+				return err
 			}
 			return output.Print(cmd.OutOrStdout(), "table",
 				[]string{"NAME", "CLOSED", "SCOPE", "SOURCE", "SUBJECTS", "REPLACES", "REPLACED BY"}, periods,
@@ -129,7 +129,7 @@ func newPeriodCmd() *cobra.Command {
 			}
 			detail, err := output.PeriodDetail(raw)
 			if err != nil {
-				return fmt.Errorf("the hub's answer for period %s is not one: %w", args[0], err)
+				return err
 			}
 			fmt.Fprint(cmd.OutOrStdout(), detail)
 			return nil
@@ -173,7 +173,7 @@ func closeSummary(raw json.RawMessage) (string, error) {
 			Tier *string `json:"tier"`
 		} `json:"subjects"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := client.ReadAnswer("", raw, &p); err != nil {
 		return "", err
 	}
 	count := map[string]int{}

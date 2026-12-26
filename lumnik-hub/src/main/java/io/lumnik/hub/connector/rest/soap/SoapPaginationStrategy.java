@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.soap;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
@@ -110,13 +111,13 @@ public class SoapPaginationStrategy implements PaginationStrategy {
 
     private static int parsePositive(String s) {
         if (Text.blank(s))
-            throw new IllegalStateException("SOAP page_size is required and must be a positive integer");
+            throw new ConfigValidationException("SOAP page_size is required and must be a positive integer");
         try {
             int n = Integer.parseInt(s.trim());
-            if (n <= 0) throw new IllegalStateException("SOAP page_size must be positive, got: " + n);
+            if (n <= 0) throw new ConfigValidationException("SOAP page_size must be positive, got: " + n);
             return n;
         } catch (NumberFormatException e) {
-            throw new IllegalStateException("SOAP page_size must be a positive integer, got: " + s, e);
+            throw new ConfigValidationException("SOAP page_size must be a positive integer, got: " + s);   // the operator's value, said once
         }
     }
 }

@@ -238,3 +238,22 @@ func TestPeriodClose_processAndTierAreExclusive(t *testing.T) {
 		assert.Empty(t, sent)
 	}
 }
+
+// #2663: a period lm cannot read is said in words, once: no Go type, no sentence wrapped around the same sentence.
+func TestPeriod_anAnswerOfAnotherShapeIsSaidOnceInWords(t *testing.T) {
+	var sent []string
+	srv := periodServer(t, 200, `{"name":"bonus-q3","subjects":"none"}`, &sent)
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+
+	for _, args := range [][]string{
+		{"period", "get", "bonus-q3"},
+		{"period", "close", "bonus-q3", "--tier", "gold=bonus-gold", "--default", "standard"},
+	} {
+		err := runRootErr(t, args...)
+
+		require.Error(t, err, args)
+		assert.True(t, strings.HasPrefix(err.Error(), "the hub's answer could not be read: lm "), "%v: %q", args, err)
+		assert.NotContains(t, err.Error(), "Go struct", args)
+	}
+}

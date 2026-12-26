@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.csv;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
 import org.junit.jupiter.api.Test;
@@ -48,8 +49,9 @@ class CsvCheckpointFallbackMatrixTest {
     List<Map<String, Object>> all = new ArrayList<>();
     ConnectorCursor cursor = ConnectorCursor.empty();
     boolean first = true;
+    ConnectorContext run = ReaderTestContexts.newRun();   // one run: another would not go on from a changed file (#2716)
     while (true) {
-      ReadResult<Map<String, Object>> r = reader.read(chunkSize, cursor, ReaderTestContexts.newRun());
+      ReadResult<Map<String, Object>> r = reader.read(chunkSize, cursor, run);
       if (r instanceof ReadResult.HasMore<Map<String, Object>> hm) {
         all.addAll(hm.records());
         cursor = first ? mutateAfterFirst.apply(hm.nextCursor()) : hm.nextCursor();
@@ -101,7 +103,8 @@ class CsvCheckpointFallbackMatrixTest {
     var r2 = reader.read(2, editNode(mid(reader, file), n -> n.retain("type", "file", "rowsProcessed")), ReaderTestContexts.newRun());
     var c2 = ((ReadResult.HasMore<?>) r2).nextCursor().value();
     assertThat(c2.has("anchorByte")).isFalse();
-    assertThat(c2.has("version")).isFalse();
+    // the version it was counted on, for a later run to know the file by (#2716)
+    assertThat(c2.get("version").get("size").asLong()).isEqualTo(Files.size(file));
   }
 
   /** A fresh mid-file checkpoint cursor for {@code file} (first read of a fresh reader). */
@@ -151,7 +154,8 @@ class CsvCheckpointFallbackMatrixTest {
   void truncated_file_fails_the_version_token_and_falls_back(@TempDir Path tmp) throws Exception {
     Path file = sixRows(tmp);
     var reader = GlobReaders.of(file.toString(), DEFAULTS);
-    var r1 = reader.read(2, ConnectorCursor.empty(), ReaderTestContexts.newRun());
+    ConnectorContext run = ReaderTestContexts.newRun();
+    var r1 = reader.read(2, ConnectorCursor.empty(), run);
     List<Map<String, Object>> all = new ArrayList<>(((ReadResult.HasMore<Map<String, Object>>) r1).records());
     ConnectorCursor c1 = ((ReadResult.HasMore<Map<String, Object>>) r1).nextCursor();
 
@@ -163,7 +167,7 @@ class CsvCheckpointFallbackMatrixTest {
 
     ConnectorCursor cursor = c1;
     while (true) {
-      var r = reader.read(2, cursor, ReaderTestContexts.newRun());
+      var r = reader.read(2, cursor, run);
       if (r instanceof ReadResult.HasMore<Map<String, Object>> hm) {
         all.addAll(hm.records());
         assertThat(hm.nextCursor().value().has("anchorByte"))

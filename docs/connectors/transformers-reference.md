@@ -131,7 +131,8 @@ Resolution: open
 | Transformer | What the message adds |
 |---|---|
 | `split` | `3 parts for 2 names`: the parts found, the names in `into` |
-| `parse-date` | `none of the declared formats` |
+| `parse-date` | `none of the declared formats`, also for a day its month does not have (`31/02`) |
+| `parse-number` | `one separator before three digits reads two ways: declare decimal-separator`, `a thousands separator stands elsewhere than between groups of three digits`, or `a separator other than decimal-separator stands elsewhere than between groups of three digits` |
 | `regex-extract` (`required: true`) | `the pattern did not match` |
 | `to-uuid` | `not a UUID`, or `nothing to derive it from` (the `generate-from` column is empty) |
 | `fix-mojibake` | `not Windows-1252 text in <column>`, or `not valid UTF-8 once repaired in <column>` |

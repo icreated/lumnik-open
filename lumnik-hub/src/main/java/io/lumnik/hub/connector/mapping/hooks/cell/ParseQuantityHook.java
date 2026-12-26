@@ -159,8 +159,8 @@ public class ParseQuantityHook implements CellHook {
         if (listed != null && !listed.contains(symbol)) return new Refused(NOT_LISTED);
         try {
             return new Quantity(ParseNumberHook.decimal(m.group(1), params), symbol);
-        } catch (ParseNumberHook.AmbiguousSeparator e) {
-            return new Refused(ParseNumberHook.AMBIGUOUS_SEPARATOR);
+        } catch (ParseNumberHook.SeparatorRefused e) {
+            return new Refused(e.getMessage());
         } catch (NumberFormatException e) {
             return new Refused(NOT_A_QUANTITY);
         }

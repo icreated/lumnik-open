@@ -94,8 +94,8 @@ allows it — the question names the count. `D` opens the endpoint's dead letter
 
 ### Stopping a run
 
-Select a `Running` row in `:runs` and press `c`. The chunk in flight finishes; the run ends at the
-next one. A `Queued` run ends at once.
+Select a `Running` row in `:runs` and press `c`. A run waiting for its source ends at once. One that is
+writing rows finishes that batch first. A `Queued` run ends at once.
 
 | Refusal toasted | Meaning |
 |---|---|
@@ -119,8 +119,8 @@ Found the cause? In `:sources`, `e` fixes the connector and `R` runs it again. T
 walk: [Diagnosing a failed run](../recipes/diagnose-a-run.md).
 
 `:dlq` lists the rows a run set aside, with their endpoint, reason and row. `^R` marks one replayed
-(naming the run that carried it again), `^D` discards it. Its detail says how, when and by whom
-a row was closed, as `lm dlq get` does.
+(naming the run that carried it again), `^D` discards it. A row's detail says how, when and by
+whom it was closed, as `lm dlq get` does.
 
 A broken mapping sets aside every row of a run. Open its dead letters with `D` from `:runs`,
 `:sources` or `:endpoints`, then:
@@ -246,9 +246,9 @@ root, `Enter` renders it:
 
 ## Create
 
-`:new` is the authoring loop. Pick a kind; every kind you can apply is offered — the connector
-types, `Entity`, `Process`, `Workflow`, `App`, `View`, `Export` and `SearchIndex` — each with a real
-example from these docs.
+`:new` is the authoring loop. Pick a kind: the connector types, `Entity`, `Process`, `Workflow`,
+`App`, `View`, `Export` or `SearchIndex`, each with a real example from these docs. `Metric`, `Vital`
+and `Units` are applied from the command line.
 
 | Key | Effect |
 |---|---|

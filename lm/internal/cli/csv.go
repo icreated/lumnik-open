@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -34,7 +35,7 @@ func newCsvIngestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "ingest <file-or-url>",
-		Short: "One-shot CSV ingest: infer schema, write to ext.*, optionally index for RAG",
+		Short: "One-shot CSV ingest: infer schema, write to ext.*",
 		Long:  "Ingest a CSV from a local path, sftp://..., or s3://...",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -111,6 +112,32 @@ func newCsvIngestCmd() *cobra.Command {
 	return cmd
 }
 
+// printLoadCounts prints the three counts apart (#2704): the same file loaded again writes
+// none, and the table is not empty for that.
+func printLoadCounts(w io.Writer, r *client.CsvIngestResult, of string) {
+	if r.TableRows == nil { // an older hub counts every row it read as written
+		fmt.Fprintf(w, "  • rows written:    %d%s\n", r.RowsWritten, of)
+		return
+	}
+	fmt.Fprintf(w, "  • rows read:       %d%s\n", r.RowsRead, of)
+	fmt.Fprintf(w, "  • rows written:    %d%s\n", r.RowsWritten, writtenNote(r))
+	fmt.Fprintf(w, "  • rows in table:   %d\n", *r.TableRows)
+}
+
+func writtenNote(r *client.CsvIngestResult) string {
+	if r.RowsSkipped == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d already there, or twice in the file)", r.RowsSkipped)
+}
+
+func fileRows(f client.CsvIngestFile) string {
+	if f.TableRows == nil {
+		return output.RowCount(f.RowsWritten)
+	}
+	return fmt.Sprintf("%s read, %d written, %d in table", output.RowCount(f.RowsRead), f.RowsWritten, *f.TableRows)
+}
+
 func printCsvIngestSummary(w io.Writer, r *client.CsvIngestResult) {
 	if len(r.Files) > 1 {
 		// Several files: each landed in its own table, with its own rows and columns (#1920).
@@ -118,21 +145,21 @@ func printCsvIngestSummary(w io.Writer, r *client.CsvIngestResult) {
 		for _, f := range r.Files {
 			refreshed := ""
 			if f.Refreshed {
-				refreshed = " — refreshed, rows deduplicated by key"
+				refreshed = " — loaded again"
 			}
-			fmt.Fprintf(w, "  • %s — %s: %d rows, %d promoted cols%s\n", f.TableName, f.SourceFile, f.RowsWritten, len(f.PromoteColumns), refreshed)
+			fmt.Fprintf(w, "  • %s — %s: %s, %d promoted cols%s\n", f.TableName, f.SourceFile, fileRows(f), len(f.PromoteColumns), refreshed)
 			for _, pc := range f.PromoteColumns {
 				fmt.Fprintf(w, "      - %s (%s)\n", pc.Name, pc.Type)
 			}
 		}
-		fmt.Fprintf(w, "  • rows written:    %d (all files)\n", r.RowsWritten)
+		printLoadCounts(w, r, " (all files)")
 	} else {
 		if r.Refreshed {
-			fmt.Fprintf(w, "Re-ingested %s into %s — refreshed, rows deduplicated by key\n", r.SourceFile, r.TableName)
+			fmt.Fprintf(w, "Loaded %s into %s again\n", r.SourceFile, r.TableName)
 		} else {
 			fmt.Fprintf(w, "Ingested %s into %s\n", r.SourceFile, r.TableName)
 		}
-		fmt.Fprintf(w, "  • rows written:    %d\n", r.RowsWritten)
+		printLoadCounts(w, r, "")
 		fmt.Fprintf(w, "  • promoted cols:   %d\n", len(r.PromoteColumns))
 		for _, pc := range r.PromoteColumns {
 			fmt.Fprintf(w, "      - %s (%s)\n", pc.Name, pc.Type)

@@ -4,6 +4,8 @@
 #   keycloak.dump      — hot pg_dump -Fc of Keycloak's database: realms, users, password
 #                        hashes, signing keys (#1997: Keycloak keeps them in the stack's
 #                        PostgreSQL; no downtime either)
+# A snapshot appears in backups/ whole or not at all: it is taken in backups/.partial-<stamp>, read back to its end,
+# then renamed (#2731).
 # NOT covered here: .env (the master key!) — back it up separately and off-machine.
 set -euo pipefail
 umask 077  # #1998: a backup is every tenant's data and Keycloak's password hashes and signing keys
@@ -29,22 +31,38 @@ done
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 DIR="backups/$STAMP"
-mkdir -p "$DIR"
+PARTIAL="backups/.partial-$STAMP"
+mkdir -p "$PARTIAL"
 chmod -R go= backups   # snapshots taken before #1998 were written under the caller's umask
+trap 'rm -rf "$PARTIAL"' EXIT
+trap 'exit 130' INT TERM HUP
+# What a killed run left: no trap ran for it. A day old, so never the one another run is writing.
+find backups -mindepth 1 -maxdepth 1 -name '.partial-*' -mtime +0 -exec rm -rf {} +
 
-# dump_db <database>: a hot pg_dump -Fc into $DIR/<database>.dump
+failed() {
+  echo "!! $1: no snapshot was kept, the earlier ones are untouched" >&2
+  exit 1
+}
+
+# dump_db <database>: a hot pg_dump -Fc into the snapshot, then read back to its end: a dump cut short still lists its
+# contents (pg_restore -l), and only reading its data finds it.
 dump_db() {
+  local dump="$PARTIAL/$1.dump"
   echo "==> pg_dump (hot) -> $DIR/$1.dump"
-  "${COMPOSE[@]}" exec -T postgres sh -c 'pg_dump -U "${POSTGRES_USER:-lumnik}" -Fc "$1"' _ "$1" > "$DIR/$1.dump"
-  [[ -s "$DIR/$1.dump" ]] || { rm -f "$DIR/$1.dump"; echo "!! pg_dump produced an empty file" >&2; exit 1; }
+  "${COMPOSE[@]}" exec -T postgres sh -c 'pg_dump -U "${POSTGRES_USER:-lumnik}" -Fc "$1"' _ "$1" > "$dump" \
+    || failed "pg_dump of $1 failed"
+  [[ -s "$dump" ]] || failed "pg_dump of $1 produced an empty file"
+  "${COMPOSE[@]}" exec -T postgres pg_restore -f /dev/null < "$dump" || failed "the dump of $1 cannot be read back"
 }
 dump_db lumnik
 [[ "$SKIP_KC" -eq 1 ]] || dump_db keycloak
+mv "$PARTIAL" "$DIR"
 
-# Retention: keep the newest $KEEP backup dirs (portable — no GNU head -n -N).
-COUNT="$(ls -1d backups/*/ 2>/dev/null | wc -l | tr -d ' ')"
-if [[ "$COUNT" -gt "$KEEP" ]]; then
-  ls -1d backups/*/ | sort | head -n "$((COUNT - KEEP))" | xargs rm -rf
+# Retention: keep the newest $KEEP snapshots. A directory without the hub's dump is none, and counts for nothing.
+SNAPSHOTS=()
+for d in backups/*/; do [[ -s "${d}lumnik.dump" ]] && SNAPSHOTS+=("$d"); done
+if [[ "${#SNAPSHOTS[@]}" -gt "$KEEP" ]]; then
+  rm -rf "${SNAPSHOTS[@]:0:$((${#SNAPSHOTS[@]} - KEEP))}"   # a glob is sorted, and the names are dates
   echo "==> retention: pruned to the newest $KEEP backups"
 fi
 

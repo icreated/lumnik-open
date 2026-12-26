@@ -32,7 +32,7 @@ class ShippedManifestsTest {
     @Test
     void core_declares_the_fundamental_tabs() {
         var core = shipped().stream().filter(m -> "core".equals(m.id())).findFirst().orElseThrow();
-        assertThat(core.tabsOrEmpty()).containsExactly("fiches", "inbox", "metrics");
+        assertThat(core.tabsOrEmpty()).containsExactly("fiches", "inbox", "metrics", "state");
     }
 
     @Test

@@ -100,6 +100,40 @@ class LuxContentProofIT {
         assertThat(confirmed.attestedUntil()).isNotNull().isEqualTo(behind.attestedUntil());
     }
 
+    /**
+     * #2721: the export renames a column the Entity reads. Loaded, the column was empty and Lux confirmed a share of
+     * zero. The run is refused, the result stays and is not confirmed; the right file confirms again. A column added to
+     * the file refuses nothing.
+     */
+    @Test
+    void aRenamedColumnRefusesTheRunAndTheRightFileConfirmsAgain() {
+        Chain c = chains.csv(1L, name(), dir, LuxChain.inTwelveHours(), null, AS);
+        chains.publish(c);
+        assertThat(share(c)).isEqualTo("0.5");
+        chains.deliver(c, "code,state\nA1,open\nA2,overdue\n", Instant.now().minusSeconds(120));
+
+        assertThat(chains.run(c)).isInstanceOfSatisfying(RunStatus.Failed.class, failed ->
+            assertThat(failed.toString()).contains(c.file().getFileName().toString()).contains("'status'"));
+
+        chains.publish(c);
+        assertThat(share(c)).as("the last figure stays").isEqualTo("0.5");
+        assertThat(read(1L, target(c)).state()).isNotEqualTo(TrustState.ATTESTED);
+
+        chains.deliver(c, "code,status,note\nA1,overdue,x\nA2,overdue,y\n", Instant.now().minusSeconds(60));
+        assertThat(chains.run(c)).isInstanceOf(RunStatus.Completed.class);
+        chains.publish(c);
+
+        assertThat(share(c)).isEqualTo("1");
+        assertThat(read(1L, target(c)).state()).isEqualTo(TrustState.ATTESTED);
+    }
+
+    /** The share as the Entity's rows give it: what the metric publishes. */
+    private String share(Chain c) {
+        return Jdbc.queryOne(admin, "LuxContentProofIT.share", "SELECT trim_scale(count(*) FILTER (WHERE status = 'overdue')"
+            + "::numeric / count(*)) FROM connector." + c.table() + " WHERE tenant_id = ?", ps -> ps.setLong(1, c.tenant()),
+            rs -> rs.getString(1)).orElseThrow();
+    }
+
     /** The same file read again mutates nothing: G holds everything. */
     @Test
     void anUnchangedFileIsNotBehind() {

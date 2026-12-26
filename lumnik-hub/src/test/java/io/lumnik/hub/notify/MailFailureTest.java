@@ -62,10 +62,8 @@ class MailFailureTest {
     }
 
     @Test
-    void anything_else_is_the_class_of_the_unwrapped_cause() {
-        assertEquals("IllegalStateException", MailFailure.describe(wrapped(new IllegalStateException("down"))));
-        assertEquals("IllegalStateException", MailFailure.describe(new IllegalStateException("down")));
-        assertEquals("CompletionException", MailFailure.describe(new CompletionException(null)));
+    void anything_else_is_said_in_words_never_by_its_class() {
+        assertEquals("unexpected failure", MailFailure.describe(wrapped(new IllegalStateException("down"))));
     }
 
     @Test

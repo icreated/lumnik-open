@@ -19,7 +19,8 @@ class GraphQlResponseValidatorTest {
     void throws_when_errors_present() {
         RuntimeException ex = assertThrows(RuntimeException.class, () ->
             validator.validate(resp("{\"errors\":[{\"message\":\"boom\"}],\"data\":null}")));
-        assertTrue(ex.getMessage().contains("boom"));
+        // #2683: the source's message is its own, never served
+        assertEquals("GraphQL response carried 1 error(s)", ex.getMessage());
     }
 
     @Test
@@ -37,7 +38,9 @@ class GraphQlResponseValidatorTest {
         // An HTML proxy/WAF error page returned with HTTP 200 must not read as a silent empty batch.
         RuntimeException ex = assertThrows(RuntimeException.class, () ->
             validator.validate(resp("<html><body>502 Bad Gateway</body></html>")));
-        assertTrue(ex.getMessage().contains("not valid JSON"));
+        // #2680: the Content-Type, never the body nor Jackson's text, which the run showed as the cause's line
+        assertEquals("GraphQL response is not valid JSON (no Content-Type)", ex.getMessage());
+        assertNull(ex.getCause());
     }
 
     @Test
@@ -55,22 +58,6 @@ class GraphQlResponseValidatorTest {
     }
 
     @Test
-    void throws_when_errors_is_not_an_array() {
-        // GraphQL errors MUST be a list; a non-array errors would otherwise skip the errors check.
-        RuntimeException ex = assertThrows(RuntimeException.class, () ->
-            validator.validate(resp("{\"errors\":{\"message\":\"x\"},\"data\":null}")));
-        assertTrue(ex.getMessage().contains("array"));
-    }
-
-    @Test
-    void throws_when_data_null_without_errors() {
-        // data:null with no errors is a malformed envelope — would silently ingest nothing.
-        RuntimeException ex = assertThrows(RuntimeException.class, () ->
-            validator.validate(resp("{\"data\":null}")));
-        assertTrue(ex.getMessage().contains("data"));
-    }
-
-    @Test
     void does_not_throw_on_retryable_5xx_so_retry_can_happen() {
         // 503 with an HTML body must NOT become a permanent failure — RetryExecutor runs the
         // GraphQL validator BEFORE its status-based retry, so throwing here would block the retry.
@@ -81,5 +68,33 @@ class GraphQlResponseValidatorTest {
     @Test
     void does_not_throw_on_rate_limit_429() {
         assertDoesNotThrow(() -> validator.validate(RestResponse.of(429, Map.of(), "")));
+    }
+
+    /** #2683: a code GraphQL servers share is said; one the source made up — anything — is not. */
+    @Test
+    void a_known_error_code_is_said_and_an_unknown_one_is_not() {
+        RuntimeException known = assertThrows(RuntimeException.class, () -> validator.validate(resp(
+            "{\"errors\":[{\"message\":\"token SENTINEL-7f3 expired\",\"extensions\":{\"code\":\"UNAUTHENTICATED\"}},{\"message\":\"x\"}],\"data\":null}")));
+        assertEquals("GraphQL response carried 2 error(s), the first coded UNAUTHENTICATED", known.getMessage());
+
+        RuntimeException unknown = assertThrows(RuntimeException.class, () -> validator.validate(resp(
+            "{\"errors\":[{\"message\":\"m\",\"extensions\":{\"code\":\"SENTINEL-7f3\"}}],\"data\":null}")));
+        assertEquals("GraphQL response carried 1 error(s)", unknown.getMessage());
+
+        // graphql-java and Spring for GraphQL classify instead (code-review of #2683 3/4)
+        RuntimeException classified = assertThrows(RuntimeException.class, () -> validator.validate(resp(
+            "{\"errors\":[{\"message\":\"SENTINEL-7f3\",\"extensions\":{\"classification\":\"UNAUTHORIZED\"}}],\"data\":null}")));
+        assertEquals("GraphQL response carried 1 error(s), the first coded UNAUTHORIZED", classified.getMessage());
+    }
+
+    /** #2683: an envelope the hub refuses is said by its shape, never quoted. */
+    @Test
+    void a_malformed_envelope_is_said_by_its_shape_never_quoted() {
+        assertEquals("GraphQL response is a list, not a JSON object", assertThrows(RuntimeException.class,
+            () -> validator.validate(resp("[{\"id\":\"SENTINEL-7f3\"}]"))).getMessage());
+        assertEquals("GraphQL response 'errors' is an object, not a list", assertThrows(RuntimeException.class,
+            () -> validator.validate(resp("{\"errors\":{\"message\":\"SENTINEL-7f3\"}}"))).getMessage());
+        assertEquals("GraphQL response has no errors and null/absent data (malformed envelope)", assertThrows(RuntimeException.class,
+            () -> validator.validate(resp("{\"data\":null,\"note\":\"SENTINEL-7f3\"}"))).getMessage());
     }
 }

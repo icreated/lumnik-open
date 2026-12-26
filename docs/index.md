@@ -17,7 +17,7 @@ Conflicts are preserved in a `_conflicts` ledger, never silently resolved away.
 <div class="lm-meta-item" markdown>
 <strong>Ask with guards</strong>
 
-Answers cite their sources — or decline. The guards refuse to invent.
+Answers show the query behind them — or decline. The guards refuse to invent.
 </div>
 <div class="lm-meta-item lm-meta-item--accent" markdown>
 <strong>Not a migration, not BI</strong>

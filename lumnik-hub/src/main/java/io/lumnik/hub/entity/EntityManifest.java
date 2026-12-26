@@ -182,6 +182,11 @@ public record EntityManifest(String kind, String name, String label,
       return on.values().iterator().next();
     }
 
+    /** The columns of the readings' table it reads. */
+    public Set<String> columnsRead() {
+      return new LinkedHashSet<>(List.of(readingColumn(), at, condition().column()));
+    }
+
     private static final Pattern WHEN =
         Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)(>=|<=|>|<|=)(?:(-?[0-9]{1,15}(?:\\.[0-9]{1,15})?)|\\{([A-Za-z_][A-Za-z0-9_]*)})$");
 
@@ -205,6 +210,15 @@ public record EntityManifest(String kind, String name, String label,
       String description, Map<String, ColumnMeta> columns, Resolution resolution,
       List<Join> joins) {
     this(kind, name, label, match, sources, scopes, description, columns, resolution, joins, null);
+  }
+
+  /** The columns of {@code table} (without its schema) this Entity reads: as a source, a lookup or a span's readings. */
+  public Set<String> columnsReadFrom(String table) {
+    Set<String> columns = new LinkedHashSet<>();
+    if (sources != null) sources.stream().filter(s -> table.equals(s.table())).forEach(s -> columns.addAll(s.map().keySet()));
+    joins.stream().filter(j -> table.equals(j.table())).forEach(j -> columns.addAll(j.columnsRead()));
+    spans.values().stream().filter(s -> table.equals(s.readings())).forEach(s -> columns.addAll(s.columnsRead()));
+    return columns;
   }
 
   /** The zone the SQL names: the declared one, stripped, UTC when there is none. */
@@ -289,7 +303,15 @@ public record EntityManifest(String kind, String name, String label,
    * of the lookup; {@code map} is {@code lookup column: canonical column}, as for a source.
    */
   public record Join(String table, String from, String to,
-      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map) {}
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map) {
+
+    /** The columns of the lookup it reads. */
+    public Set<String> columnsRead() {
+      Set<String> columns = new LinkedHashSet<>(List.of(to));
+      columns.addAll(map.keySet());
+      return columns;
+    }
+  }
 
   /**
    * A materialised metric joined to the Entity (#2288): {@code on} is {@code metric by column: canonical column} over the

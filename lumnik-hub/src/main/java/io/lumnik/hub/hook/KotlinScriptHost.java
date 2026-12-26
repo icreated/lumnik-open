@@ -1,5 +1,6 @@
 package io.lumnik.hub.hook;
 
+import io.lumnik.hub.hook.kts.ScriptCompileException;
 import jakarta.enterprise.context.ApplicationScoped;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -57,8 +58,8 @@ public class KotlinScriptHost {
     private static final Pattern HOOKS_NAME = Pattern.compile("[a-z0-9][a-z0-9-]*\\.kts");
     /**
      * The only resources {@code classpath:} takes: a relative .kts path without {@code ..}. A manifest
-     * is checked at `lm validate`, and the compiler's error quotes what it read — any other resource
-     * would hand its content to whoever can validate one.
+     * is checked at `lm validate`, and any other resource would be compiled: the compiler's report, which
+     * the hub's log keeps (#2683), would quote its content.
      */
     private static final Pattern CLASSPATH_SCRIPT = Pattern.compile("(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\\.kts");
 
@@ -105,9 +106,10 @@ public class KotlinScriptHost {
 
     /**
      * Resolves and compiles a cell hook's script reference — at apply and before each chunk, never per
-     * row. A reference this hub cannot resolve is an {@link IllegalArgumentException}; a script that
-     * does not compile, an {@link IllegalStateException} carrying the compiler's line and column. A
-     * hooks: script read again here is the one every connector naming it runs from then on.
+     * row. A reference this hub cannot resolve is a {@link ScriptRefusedException}; a script that
+     * does not compile, a {@link ScriptCompileException} — its message the script, line and column, its
+     * report the compiler's words, which only this host logs (#2683). A hooks: script read again here is
+     * the one every connector naming it runs from then on.
      */
     public void check(String reference) {
         if (reference.startsWith(HOOKS)) {
@@ -138,7 +140,7 @@ public class KotlinScriptHost {
         if (reference.startsWith(HOOKS)) {
             return hooksCompiled.computeIfAbsent(reference, this::loadedHooksFile);
         }
-        throw new IllegalArgumentException(
+        throw new ScriptRefusedException(
             "a script is named classpath:<resource> or hooks:<name>.kts, got: " + reference);
     }
 
@@ -163,10 +165,10 @@ public class KotlinScriptHost {
     private static String classpathResource(String reference) {
         String resource = reference.substring(CLASSPATH.length()).trim();
         if (resource.isEmpty()) {
-            throw new IllegalArgumentException("'classpath:' needs a resource path, got: " + reference);
+            throw new ScriptRefusedException("'classpath:' needs a resource path, got: " + reference);
         }
         if (!CLASSPATH_SCRIPT.matcher(resource).matches()) {
-            throw new IllegalArgumentException("classpath: names a .kts script built into the hub — "
+            throw new ScriptRefusedException("classpath: names a .kts script built into the hub — "
                 + "a relative path ending in .kts, without '..' — got: " + reference);
         }
         return resource;
@@ -183,11 +185,11 @@ public class KotlinScriptHost {
     private String hooksName(String reference) {
         String name = reference.substring(HOOKS.length());
         if (!HOOKS_NAME.matcher(name).matches()) {
-            throw new IllegalArgumentException("hooks: takes a file name of the hooks directory — lower-case "
+            throw new ScriptRefusedException("hooks: takes a file name of the hooks directory — lower-case "
                 + "letters, digits and hyphens, ending in .kts, no path — got: " + reference);
         }
         if (hooksDir.isEmpty()) {
-            throw new IllegalArgumentException("this hub has no hooks directory, so " + reference
+            throw new ScriptRefusedException("this hub has no hooks directory, so " + reference
                 + " cannot be found: its operator sets LUMNIK_HOOKS_DIR to offer hooks: scripts");
         }
         return name;
@@ -197,13 +199,13 @@ public class KotlinScriptHost {
         Path file = Path.of(hooksDir.orElseThrow()).resolve(name);
         if (!Files.isRegularFile(file)) {
             // The directory's path is the operator's, never said to the manifest's author.
-            throw new IllegalArgumentException("hooks:" + name + " is not in the hooks directory "
+            throw new ScriptRefusedException("hooks:" + name + " is not in the hooks directory "
                 + "(`lm hook scripts` lists what it holds)");
         }
         try {
             return Files.readString(file);
         } catch (IOException e) {
-            throw new IllegalStateException("hooks:" + name + " cannot be read", e);
+            throw new ScriptRefusedException("hooks:" + name + " cannot be read", e);
         }
     }
 
@@ -224,7 +226,13 @@ public class KotlinScriptHost {
 
     private KtsScriptRunner.Compiled compileLogged(String source, String name) {
         LOG.debugf("Compiling Kotlin script: %s", name);
-        return runner.compile(source, name);
+        try {
+            return runner.compile(source, name);
+        } catch (ScriptCompileException e) {
+            // The compiler's report is the operator's, here; every refusal says the script, line and column only (#2683).
+            LOG.warnf("%s:%n%s", e.getMessage(), e.getReport());
+            throw e;
+        }
     }
 
     private static SimpleBindings lifecycleBindings(LifecycleEvent event, Object entity, HookContext ctx) {
@@ -238,7 +246,7 @@ public class KotlinScriptHost {
     private static String readClasspath(String scriptPath) {
         URL url = Thread.currentThread().getContextClassLoader().getResource(scriptPath);
         if (url == null) {
-            throw new IllegalStateException("Kotlin script not found on classpath: " + scriptPath);
+            throw new ScriptRefusedException("Kotlin script not found on classpath: " + scriptPath);
         }
         try (InputStream in = url.openStream()) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);

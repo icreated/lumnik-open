@@ -5,6 +5,7 @@ import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.outbound.OutboundAddress;
 import io.lumnik.hub.testsupport.TestOutbound;
+import io.lumnik.hub.testsupport.TestServers;
 import org.junit.jupiter.api.*;
 
 import java.net.URI;
@@ -23,7 +24,7 @@ class RestHttpClientIT {
     static WireMockServer wm;
     final RestHttpClient client = new RestHttpClient(TestOutbound.ADDRESSES);
 
-    @BeforeAll static void start() { wm = new WireMockServer(0); wm.start(); }
+    @BeforeAll static void start() { wm = new WireMockServer(TestServers.onLoopback()); wm.start(); }
     @AfterAll  static void stop()  { wm.stop(); }
 
     @Test

@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import com.github.tomakehurst.wiremock.WireMockServer;
@@ -77,7 +78,7 @@ class CustomerWowFusionIT {
 
   @BeforeAll
   static void startWireMock() {
-    wm = new WireMockServer(0);
+    wm = new WireMockServer(TestServers.onLoopback());
     wm.start();
     configureFor("localhost", wm.port());
   }

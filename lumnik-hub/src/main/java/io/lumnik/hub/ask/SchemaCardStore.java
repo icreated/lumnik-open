@@ -5,12 +5,12 @@ import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.error.Throwables;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.NoSchemaException;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.json.JsonFailures;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -192,18 +192,13 @@ public class SchemaCardStore {
      * <p>This is the only unvalidated entry for a card: a row edited by hand, or written by an older
      * shape, can carry a name no builder could produce, and every reader of a card dereferences that
      * name. {@code SchemaCard} refuses such a name at construction, which is where Jackson lands, and
-     * the refusal becomes the same typed exception the chat door already renders as a 409.
+     * the refusal becomes the same typed exception every door renders as a 409 (NoSchemaExceptionMapper, #2669).
      */
     static SchemaCard readCard(String scope, String json) {
         try {
             return M.readValue(json, SchemaCard.class);
         } catch (JacksonException e) {
-            throw NoSchemaException.unusable(scope, rootCauseMessage(e));
+            throw NoSchemaException.unusable(scope, JsonFailures.words(e), e);   // #2670
         }
-    }
-
-    /** Jackson wraps a constructor refusal; the asker needs the sentence that named the problem. */
-    static String rootCauseMessage(Throwable t) {
-        return Throwables.causeChain(t).getLast().getMessage();
     }
 }

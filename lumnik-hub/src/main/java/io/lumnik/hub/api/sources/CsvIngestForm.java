@@ -34,7 +34,6 @@ public class CsvIngestForm {
     @RestForm("name")        public String  name;
     @RestForm("scope")       public String  scope;
     @RestForm("tags")        public String  tags;
-    @RestForm("sample_rows") public Integer sampleRows;
     @RestForm("delimiter")   public String  delimiter;
     @RestForm("encoding")    public String  encoding;
     @RestForm("limit")       public Integer limit;

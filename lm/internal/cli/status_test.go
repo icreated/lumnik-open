@@ -37,12 +37,19 @@ func luxAnswer(rules ...string) string {
 // luxHub serves body with status on every path and records each request line.
 func luxHub(t *testing.T, status int, body string) (*httptest.Server, *[]string) {
 	t.Helper()
+	return pathHub(t, func(string) (int, string) { return status, body })
+}
+
+// pathHub serves what answer says of a path, a status and a body, and records each request line.
+func pathHub(t *testing.T, answer func(path string) (int, string)) (*httptest.Server, *[]string) {
+	t.Helper()
 	var mu sync.Mutex
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests = append(requests, r.Method+" "+r.URL.RequestURI())
 		mu.Unlock()
+		status, body := answer(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
@@ -66,7 +73,7 @@ func TestStatusPrintsTheTable(t *testing.T) {
 	srv, requests := luxHub(t, 200, luxAnswer(luxRule("overdue-share", "healthy", "late", false, lateReason)))
 	out, _, code := runStatus(t, srv, "status")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, []string{"GET /api/platform/lux"}, *requests)
+	assert.Equal(t, []string{"GET /api/platform/lux", "GET /api/exports"}, *requests)
 	assert.Contains(t, out, "RULE")
 	assert.Contains(t, out, "BUSINESS")
 	assert.Contains(t, out, "TRUST")
@@ -321,4 +328,81 @@ func TestHubFailureWordsAnEndedSession(t *testing.T) {
 	assert.Equal(t, "the session ended, run lm login", hubFailure(ended))
 	assert.Equal(t, "the hub refused the request (401)", hubFailure(&client.APIError{Status: 401, Body: "secret"}))
 	assert.Equal(t, "no answer from the hub", hubFailure(errors.New("connection refused")))
+}
+
+// rulesAndExportsHub answers Lux's door with one confirmed rule, and the exports' with exports.
+func rulesAndExportsHub(t *testing.T, exportsStatus int, exports string) (*httptest.Server, *[]string) {
+	t.Helper()
+	return pathHub(t, func(path string) (int, string) {
+		if path == "/api/exports" {
+			return exportsStatus, exports
+		}
+		return 200, luxAnswer(luxRule("overdue-share", "healthy", "attested", true, "[]"))
+	})
+}
+
+func exportJSON(name, rest string) string {
+	return fmt.Sprintf(`{"name":%q,"scope":"finance","entityName":"Invoice","destinationKind":"sftp"%s}`, name, rest)
+}
+
+func TestStatusShowsTheExportsThatNeedAHand(t *testing.T) {
+	srv, _ := rulesAndExportsHub(t, 200, "["+strings.Join([]string{
+		exportJSON("fine", `,"lastRun":{"status":"Completed","endedAt":"2026-12-26T05:00:00Z"}`),
+		exportJSON("same", `,"lastRun":{"status":"Unchanged","endedAt":"2026-12-26T05:00:00Z"}`),
+		exportJSON("never-ran", ``),
+		exportJSON("loading-now", `,"waiting":"a run is writing a table of entity Parcel","waitingPasses":true`),
+		exportJSON("bank", `,"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"publication"}`),
+		exportJSON("carrier", `,"queue":{"state":"suspended","runId":"r","failures":1,"since":"2026-12-26T05:00:00Z","waiting":3},`+
+			`"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"publication"}`),
+		exportJSON("partner", `,"waiting":"workflow loading is disabled","lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"empty"}`),
+		exportJSON("weights", `,"unitSuspended":"unit of weight moved"`),
+	}, ",")+"]")
+	out, errOut, code := runStatus(t, srv, "status")
+	assert.Equal(t, 0, code)
+	assert.Empty(t, errOut)
+	rules, exports, found := strings.Cut(out, "\n\n")
+	require.True(t, found, out)
+	assert.Contains(t, rules, "attested")
+	at := time.Date(2026, 12, 26, 5, 0, 0, 0, time.UTC).In(time.Local).Format("2006-01-02 15:04")
+	var shown []string
+	for _, line := range strings.Split(strings.TrimSpace(exports), "\n") {
+		shown = append(shown, strings.Join(strings.Fields(line), " "))
+	}
+	assert.Equal(t, []string{
+		"EXPORT SOURCE STATE",
+		"bank Invoice last run failed " + at + " (publication) — lm export status bank",
+		"carrier Invoice suspended: 3 waiting — lm export resume carrier",
+		"partner Invoice waiting: workflow loading is disabled; last run failed " + at + " (empty) — lm export status partner",
+		"weights Invoice suspended: unit of weight moved — apply it again",
+	}, shown)
+}
+
+func TestStatusSaysNothingOfExportsWhenEachIsFine(t *testing.T) {
+	for _, exports := range []string{"[]", "[" + exportJSON("fine", ``) + "]"} {
+		srv, _ := rulesAndExportsHub(t, 200, exports)
+		out, errOut, _ := runStatus(t, srv, "status")
+		assert.NotContains(t, out, "EXPORT")
+		assert.Equal(t, 2, strings.Count(out, "\n"), "the rules' table and nothing under it: %q", out)
+		assert.Empty(t, errOut)
+	}
+}
+
+func TestStatusKeepsTheRulesWhenTheExportsCannotBeRead(t *testing.T) {
+	srv, _ := rulesAndExportsHub(t, 503, `{"error":"no"}`)
+	out, errOut, code := runStatus(t, srv, "status")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, out, "overdue-share")
+	assert.Contains(t, errOut, "the exports could not be read")
+}
+
+// A failing export is no verdict: a monitoring tool that reads --check or the JSON sees what it saw before (#2697).
+func TestExportsReachNeitherTheCheckNorTheJSONNorOneRule(t *testing.T) {
+	failing := "[" + exportJSON("bank", `,"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"publication"}`) + "]"
+	for _, args := range [][]string{{"status", "--check"}, {"status", "-o", "json"}, {"status", "overdue-share"}} {
+		srv, requests := rulesAndExportsHub(t, 200, failing)
+		out, errOut, code := runStatus(t, srv, args...)
+		assert.Equal(t, 0, code, args)
+		assert.NotContains(t, out+errOut, "bank", args)
+		assert.Len(t, *requests, 1, args)
+	}
 }

@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.jdbc;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -14,7 +15,7 @@ class JdbcQueryBuilderSqlPinTest {
   private final JdbcQueryBuilder qb = new JdbcQueryBuilder(new PostgresDialect());
   private static final JdbcCursor CURSOR = new JdbcCursor("u", "2026-01-01T00:00:00Z", Map.of("id", 1L));
   private static final JdbcRunBound WATERMARK_BOUND =
-      new JdbcRunBound(List.of("u", "id"), List.of("2026-02-01", 9L));
+      new JdbcRunBound(List.of("u", "id"), List.of("2026-02-01", 9L), Instant.EPOCH);
 
   @Test
   void watermark_with_cursor_and_ceiling() {
@@ -35,7 +36,7 @@ class JdbcQueryBuilderSqlPinTest {
   void full_with_ceiling_has_no_null_escape() {
     assertEquals("SELECT * FROM \"s\".\"t\" WHERE (\"id\") <= (?) ORDER BY \"id\" ASC LIMIT 5",
         qb.buildSelect("s", "t", null, List.of("id"), JdbcCursor.empty(),
-            new JdbcRunBound(List.of("id"), List.of(9L)), 5, JdbcQueryBuilder.Mode.FULL).sql());
+            new JdbcRunBound(List.of("id"), List.of(9L), Instant.EPOCH), 5, JdbcQueryBuilder.Mode.FULL).sql());
   }
 
   @Test

@@ -6,6 +6,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.event.OutboxKey;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricCompiler;
+import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.process.MetricDecisionEvidence.Citation;
 import io.lumnik.hub.process.MetricProcessFit.Fit;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
@@ -61,12 +62,30 @@ public class MetricWatchEvaluator {
 
     /** {@link #evaluate(long, UUID)}, the changes written {@code chunk} at a time (a test makes a generation span several). */
     Action evaluate(long tenant, UUID process, int chunk) {
-        return Jdbc.transaction(adminDs, "MetricWatchEvaluator.evaluate", c -> {
+        Optional<Action> done;
+        do {
+            done = attempt(tenant, process, chunk);
+        } while (done.isEmpty());   // each time, an apply on another metric committed while this one waited
+        return done.get();
+    }
+
+    /**
+     * One evaluation, or none, nothing written, when the Process was applied on another metric between the read that says
+     * which one to hold and the watch's lock (#2761): the metric held would not be the one evaluated, and holding the
+     * other one now would take it after the watch, the order a metric's apply does not.
+     */
+    private Optional<Action> attempt(long tenant, UUID process, int chunk) {
+        return Jdbc.transaction(adminDs, "MetricWatchEvaluator.evaluate", (Jdbc.TxFunction<Optional<Action>>) c -> {
+            // its metric before its watch: a decision is written in the scope the metric is in
+            Optional<String> held = store.findWatching(c, tenant, process).map(seen -> seen.process().onMetric());
+            held.ifPresent(metric -> MetricStore.hold(c, tenant, metric));
             // the lock first, the Process after: a re-apply or a disable committed while this waited is what it reads
             Optional<Watch> locked = ProcessWatchStore.lock(c, tenant, process);
             Optional<Watching> p = store.findWatching(c, tenant, process);
             // gone, disabled, or applied again on a table: nothing to evaluate, its observations kept or dropped by the door
-            if (p.isEmpty() || !p.get().process().enabled() || p.get().process().onMetric() == null) return Action.NONE;
+            if (p.isEmpty() || !p.get().process().enabled() || p.get().process().onMetric() == null)
+                return Optional.of(Action.NONE);
+            if (!held.equals(Optional.of(p.get().process().onMetric()))) return Optional.empty();
             Fit f = fit.check(c, tenant, p.get().process());
             Watch w;
             if (locked.isPresent()) {
@@ -76,11 +95,11 @@ public class MetricWatchEvaluator {
                 w = Watch.fresh(fits.fingerprint());
                 ProcessWatchStore.save(c, tenant, process, w);
             } else {
-                return Action.NONE;   // no watch to suspend
+                return Optional.of(Action.NONE);   // no watch to suspend
             }
             Action action = run(c, tenant, p.get(), f, w, chunk);
             ProcessWatchStore.rechecked(c, tenant, process);
-            return action;
+            return Optional.of(action);
         });
     }
 

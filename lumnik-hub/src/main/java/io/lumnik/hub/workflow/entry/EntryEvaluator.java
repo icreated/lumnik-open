@@ -8,6 +8,7 @@ import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.audit.AuditRecorder;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.event.OutboxKey;
@@ -65,6 +66,9 @@ public class EntryEvaluator {
         // which reads only an observing one, must not wait for it
         Optional<State> seen = EntryStore.stateOf(c, tenant, g.name(), e.name());
         if (seen.isEmpty() || !(seen.get() == State.OBSERVING || (catchUp && seen.get() == State.UNKNOWN))) return;
+        // #2729: the next tick suspends it (EntryEpochs); until then, nothing is said in the scope the table left. Held to
+        // the commit, and before the watch, as an Entity's apply takes them (#2761)
+        if (!TableScope.held(c, tenant, g.scope(), g.table())) return;
         Optional<Watch> locked = EntryStore.lockWatch(c, tenant, g.name(), e.name());
         if (locked.isEmpty()) return;
         Watch w = locked.get();

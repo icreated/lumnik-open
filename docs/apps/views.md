@@ -310,7 +310,7 @@ SO-000012  P-1011  En cours   55.00    2026-08-13
     - Ordering works on numbers and dates, and on text that holds them. `money`, `time`,
       `interval`, `boolean` and `uuid` columns refuse it, naming the column: use `=` or `~`.
     - A date without an offset is read as UTC: `ordered_on>2026-08-10` starts at midnight UTC. A
-      process reads a date the same way.
+      process reads a date the same way. A [metric](metrics.md) reads it in its entity's `zone`.
 
 ### Refusal rules
 
@@ -368,7 +368,8 @@ Error: API error 404: no saved view named 'acme-orders'
 - `apply` and `rm` are scope-bound: a scope-bound integrator cannot publish or remove a view
   outside their grants.
 - Every apply and removal is recorded in the [audit trail](../security/index.md#the-audit-trail).
-- A saved view is visible to every tenant of the hub. Each one sees only its own rows.
+- A saved view belongs to the tenant that applied it. Another tenant does not see it, and cannot take
+  its name. One applied from `hubadmin` is shared with every tenant: each sees only its own rows.
 
 A user holding only `scope:stock` sees nothing of the desk:
 
@@ -498,7 +499,10 @@ export's own columns, unlabelled, filterable the same way.
 | apply refused: `metadata.name must be a URL-safe slug …` | the name is not a lowercase slug, or is `apply`/`render`/`detail`/`generate` | rename `metadata.name` |
 | `rate limited (429): rate limit exceeded, retry in Ns` on generate | over 10 `lm view generate` calls per minute from you, or 50 from your tenant | wait the seconds it names, then retry |
 | `404 … no schema for scope '…' — run discovery first` | discovery has never run for that scope | `lm source rediscover --scope <tag>` (`lm_integrator` + `lm_admin`) |
+| `409 … the stored schema card for scope '…' cannot be read (…)` | the scope's stored card was edited by hand, or written in a shape this hub does not know: every view of the scope answers it | `lm source rediscover --scope <tag>` replaces it, or removes it when the scope has no tables left |
 | `generation abstained: …` / `generation failed: …` | the card cannot serve the description, the selection failed twice, or the hub has no chat model | rephrase, or write the filter by hand; `lm source schema --scope <tag>` shows what the card has |
+| `503 … the model runtime failed or is unreachable (…)` on generate | the hub's model does not answer: not running, not pulled, out of memory | an operator checks the model runtime is running, the model pulled, memory free ([the models](../rag/models.md)) |
+| `503 … the model's reply reached its output limit and was cut (…)` on generate | the description asked for more than the model may write in one answer | an operator raises `ASK_SQL_NUM_PREDICT` ([the models](../rag/models.md)) |
 | the title reads like a table name | no `spec.title`, and the entity declares no `label:` | set `spec.title`, or give the entity a `label:` |
 | a list stops at exactly 1 000 rows | the render cap | narrow it with filters |
 | `API error 403 (forbidden): no details from the server` | you lack the role: `lm_integrator` for apply and rm, `lm_user` for the rest | ask your administrator; no `lm` command lists your roles (`GET /api/bff/v1/me` returns them under `roles`) |

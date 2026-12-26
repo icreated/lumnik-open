@@ -109,7 +109,7 @@ class TimeOfDayIT {
     try {
       // Testcontainers' URL already carries a parameter
       JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl() + parameters, "u", "p", "postgres", "public",
-          "src", null, List.of("id"), JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC);
+          "src", null, List.of("id"), JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
       ReadResult<Map<String, Object>> r = reader.read(100, ConnectorCursor.empty(), null);
       Map<Long, Map<String, Object>> byId = new HashMap<>();
       for (Map<String, Object> row : ((ReadResult.HasMore<Map<String, Object>>) r).records()) {

@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.reliability;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -58,7 +59,7 @@ class RateLimitSpecTest {
 
         assertThatThrownBy(() -> RateLimiterRegistry.parse(spec))
             .as("%s — must fail as a stated refusal, not a raw crash", axis)
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(ConfigValidationException.class)
             .hasMessageContaining("default_rate_limit");
     }
 

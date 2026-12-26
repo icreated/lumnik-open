@@ -73,7 +73,7 @@ func newRagCmd() *cobra.Command {
 
 	r.AddCommand(&cobra.Command{
 		Use:   "reindex",
-		Short: "Trigger a full re-index of the corpus",
+		Short: "Re-index the platform corpus (manifests, API, hooks)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := ClientFromCmd(cmd)
 			if err != nil {

@@ -358,7 +358,7 @@ func TestRunCancel_acceptedPrintsNoteOnStderr(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	want := "cancellation requested — the run ends after the current chunk; re-read with: lm run get " + id
+	want := "cancellation requested — the run ends at once, or after the batch it is writing; re-read with: lm run get " + id
 	if !strings.Contains(errBuf.String(), want) {
 		t.Errorf("stderr note = %q, want it to contain %q", errBuf.String(), want)
 	}
@@ -368,7 +368,7 @@ func TestRunCancel_acceptedPrintsNoteOnStderr(t *testing.T) {
 }
 
 // A queued run is ended at once by the hub: the note must say it never started, not that it "ends
-// after the current chunk".
+// at once, or after the batch it is writing".
 func TestRunCancel_aQueuedRunIsSaidToHaveNeverStarted(t *testing.T) {
 	id := "cccccccc-0000-4000-8000-00000000cccc"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +389,7 @@ func TestRunCancel_aQueuedRunIsSaidToHaveNeverStarted(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "cancelled — the run never started; re-read with: lm run get "+id) {
 		t.Errorf("stderr note = %q", errBuf.String())
 	}
-	if strings.Contains(errBuf.String(), "current chunk") {
+	if strings.Contains(errBuf.String(), "batch it is writing") {
 		t.Errorf("a run that never started has no current chunk: %q", errBuf.String())
 	}
 }

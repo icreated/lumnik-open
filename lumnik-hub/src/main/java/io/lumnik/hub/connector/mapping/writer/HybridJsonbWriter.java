@@ -20,6 +20,7 @@ import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.Transform;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.json.JsonNodes;
 import io.lumnik.hub.sql.TemporalText;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -152,10 +153,20 @@ public class HybridJsonbWriter {
     public long write(HybridJsonbSpec spec, List<Map<String, Object>> items, List<Map<String, Object>> cells,
                       List<Map<String, Object>> systemContexts,
                       long tenantId, UUID connectorId, UUID endpointId) {
-        if (items.isEmpty()) return 0;
+        return writeCounted(spec, items, cells, systemContexts, tenantId, connectorId, endpointId).unreadable();
+    }
+
+    /** What a write did: the promoted cells that did not read (#1398), and the rows it inserted or changed (#2704). */
+    public record Written(long unreadable, long changed) {}
+
+    /** {@link #write}, with the rows it inserted or changed: a row that came back as the table holds it is not one. */
+    public Written writeCounted(HybridJsonbSpec spec, List<Map<String, Object>> items, List<Map<String, Object>> cells,
+                                List<Map<String, Object>> systemContexts,
+                                long tenantId, UUID connectorId, UUID endpointId) {
+        if (items.isEmpty()) return new Written(0, 0);
         if (cells != null) refuseUndeclared(spec, cells);
         // Pre-compile JsonPath expressions once per write call to avoid recompilation per row
-        JsonPath uniqueKey = JsonPath.compile(spec.uniqueKeyPath());
+        JsonPath uniqueKey = spec.uniqueKeyPath() == null ? null : JsonPath.compile(spec.uniqueKeyPath());
         List<JsonPath> colPaths = paths(spec);
         String[] target = schemaAndTable(spec.table());
         String entity = target[0] + "." + target[1];
@@ -163,10 +174,10 @@ public class HybridJsonbWriter {
         RowEventGate.Emission emission = gate.emission(tenantId, entity);
         try (Connection c = adminDs.getConnection()) {
             boolean[] locked = {false};
-            long unreadable;
+            Written written;
             try {
                 boolean schemaChanged = ensureTable(c, spec, locked);
-                unreadable = writeLocked(c, spec, schemaChanged, items, cells, systemContexts, tenantId, connectorId,
+                written = writeLocked(c, spec, schemaChanged, items, cells, systemContexts, tenantId, connectorId,
                     endpointId, uniqueKey, colPaths, entity, emission);
             } catch (SQLException | RuntimeException | Error failure) {
                 // A missing table or column: another replica dropped it. The next write checks it again; a failure on
@@ -184,9 +195,9 @@ public class HybridJsonbWriter {
                 throw failure;
             }
             DynamicTableWriter.releaseWriteLock(c, target[0], target[1]);
-            return unreadable;
+            return written;
         } catch (SQLException e) {
-            throw new RuntimeException("HybridJsonbWriter failed for " + spec.table(), e);
+            throw new ConnectorException("the write to " + spec.table() + " failed", e);   // a family: the table travels (#2683)
         }
     }
 
@@ -304,7 +315,7 @@ public class HybridJsonbWriter {
      * @param entity the entity of the staged events
      * @param emission whether a subscription asked for them, and what they carry
      */
-    private long writeLocked(Connection c, HybridJsonbSpec spec, boolean schemaChanged, List<Map<String, Object>> items,
+    private Written writeLocked(Connection c, HybridJsonbSpec spec, boolean schemaChanged, List<Map<String, Object>> items,
                              List<Map<String, Object>> cells,
                              List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
                              UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, String entity,
@@ -338,7 +349,7 @@ public class HybridJsonbWriter {
             try (PreparedStatement ps = returning ? tx.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)
                 : tx.prepareStatement(sql)) {
                 for (int r = 0; r < items.size(); r++) {
-                    unreadable += bind(ps, spec, colPaths, readItem(items.get(r), uniqueKey, spec),
+                    unreadable += bind(ps, spec, colPaths, readItem(items.get(r), uniqueKey, spec, rowHashOf(systemContexts, r), cells == null),
                          cells == null ? null : cells.get(r), rowHashOf(systemContexts, r), tenantId, connectorId,
                          endpointId, runId);
                     ps.addBatch();
@@ -359,7 +370,7 @@ public class HybridJsonbWriter {
         });
         countForTheRun(runId, spec, items.size(), wrote.written());
         stats.recordHashTransition(runId, spec.table(), new RunTableStats.HashTransition(wrote.migrations(), 0));
-        return wrote.unreadable();
+        return new Written(wrote.unreadable(), wrote.written());
     }
 
     /**
@@ -406,7 +417,7 @@ public class HybridJsonbWriter {
      * #returningChange}), but two chunks writing the same keys in different orders would lock each other's rows, and
      * one would fail as a deadlock (#2237). The shared write lock is taken before this lock, always in that order.
      */
-    private long writeEmitting(Connection c, String entity, RowEventGate.Emission emission, HybridJsonbSpec spec,
+    private Written writeEmitting(Connection c, String entity, RowEventGate.Emission emission, HybridJsonbSpec spec,
                                List<Map<String, Object>> items, List<Map<String, Object>> cells,
                                List<Map<String, Object>> systemContexts, long tenantId, UUID connectorId,
                                UUID endpointId, JsonPath uniqueKey, List<JsonPath> colPaths, Set<String> movedHashes) {
@@ -421,7 +432,7 @@ public class HybridJsonbWriter {
         boolean[] shadowed = new boolean[items.size()];
         Map<String, Integer> lastOf = new HashMap<>();
         for (int r = 0; r < items.size(); r++) {
-            parsed.add(readItem(items.get(r), uniqueKey, spec));
+            parsed.add(readItem(items.get(r), uniqueKey, spec, rowHashOf(systemContexts, r), cells == null));
             Integer earlier = lastOf.put(parsed.get(r).externalId(), r);
             if (earlier != null) shadowed[earlier] = true;
         }
@@ -488,7 +499,7 @@ public class HybridJsonbWriter {
         });
         countForTheRun(runId, spec, items.size(), upserted.changed());
         stats.recordHashTransition(runId, spec.table(), new RunTableStats.HashTransition(upserted.migrations(), 0));
-        return unreadable;
+        return new Written(unreadable, upserted.changed());
     }
 
     /** The key of the lock event writes of one table and tenant take; never the table's own write-lock key. */
@@ -821,14 +832,17 @@ public class HybridJsonbWriter {
 
     // ── Row binding ──────────────────────────────────────────────────────────
 
-    /** An item read once: its JSON, the context its paths read, and its key. */
+    /** An item read once: its JSON, the context its paths read (null when none is), and its key. */
     private record ParsedItem(String json, ReadContext ctx, String externalId) {}
 
-    private static ParsedItem readItem(Map<String, Object> item, JsonPath uniqueKey, HybridJsonbSpec spec) {
+    /** @param rowHash the item's content, which is its key when {@code spec} declares none (#2704)
+     * @param pathsRead whether the promoted columns are read from the item, rather than given beside it */
+    private static ParsedItem readItem(Map<String, Object> item, JsonPath uniqueKey, HybridJsonbSpec spec,
+                                       String rowHash, boolean pathsRead) {
         // Serialize to JSON string first so JsonPath operates on a well-known input type
         String jsonStr = json(item);
-        ReadContext ctx = JsonPath.using(JP).parse(jsonStr);
-        return new ParsedItem(jsonStr, ctx, externalIdOf(ctx, uniqueKey, spec));
+        ReadContext ctx = uniqueKey == null && !pathsRead ? null : JsonPath.using(JP).parse(jsonStr);
+        return new ParsedItem(jsonStr, ctx, uniqueKey == null ? rowHash : externalIdOf(ctx, uniqueKey, spec));
     }
 
     /** An item's promoted cells, read and converted to their column types; {@code unreadable} of them did not read. */
@@ -886,9 +900,20 @@ public class HybridJsonbWriter {
         return externalId;
     }
 
+    /** The key {@code item} is stored under by {@code spec}, read as {@link #readItem} reads it; {@code null} when none. */
+    public static String keyOf(Map<String, Object> item, HybridJsonbSpec spec) {
+        return keyOf(JsonPath.using(JP).parse(json(item)).read(spec.uniqueKeyPath(), Object.class), spec);
+    }
+
     /** The row's {@code external_id}: the value at the key's path through its transform; {@code null} when none. */
     static String keyOf(Object rawId, HybridJsonbSpec spec) {
-        Object key = applyTransform(rawId, spec.uniqueKeyTransform(), "unique_key");
+        Object key;
+        try {
+            key = applyTransform(rawId, spec.uniqueKeyTransform(), "unique_key");
+        } catch (IllegalArgumentException | ClassCastException | DateTimeException unreadable) {
+            // the same three transformed() reads as one unreadable cell: a key fails the run instead (#2683)
+            throw new UniqueKeyUnreadableException(spec, rawId, unreadable);
+        }
         return key == null ? null : key.toString();
     }
 
@@ -1000,9 +1025,10 @@ public class HybridJsonbWriter {
                 // column with; sharing it is what keeps a filter typed against a value on screen
                 // matching the row ingestion wrote.
                 Instant at = TemporalText.parse(String.valueOf(raw));
+                // the value is the source's data: its type, never its content, as from_odata_date says it (#2683)
                 if (at == null) throw new IllegalArgumentException(
-                    "column '" + column + "': parse_iso8601 cannot read '" + raw
-                    + "' as a timestamp — expected an ISO-8601 date, date-time, or offset date-time");
+                    "column '" + column + "': parse_iso8601 cannot read " + JsonNodes.typeOf(raw)
+                    + " as a timestamp — expected an ISO-8601 date, date-time, or offset date-time");
                 yield at.atOffset(ZoneOffset.UTC);
             }
             case TO_LOWER      -> String.valueOf(raw).toLowerCase(Locale.ROOT);
@@ -1040,8 +1066,8 @@ public class HybridJsonbWriter {
 
     private static IllegalArgumentException unreadableODataDate(Object raw, String column) {
         // The value is the source's data and may be a key the run fails on: say its type, not its content.
-        return new IllegalArgumentException("column '" + column + "': from_odata_date cannot read a "
-            + raw.getClass().getSimpleName() + " value — expected /Date(<ms>)/ or /Date(<ms>±<minutes>)/, minutes at most "
+        return new IllegalArgumentException("column '" + column + "': from_odata_date cannot read "
+            + JsonNodes.typeOf(raw) + " — expected /Date(<ms>)/ or /Date(<ms>±<minutes>)/, minutes at most "
             + ODATA_MAX_OFFSET_MINUTES + ", in years 0001 to 9999");
     }
 

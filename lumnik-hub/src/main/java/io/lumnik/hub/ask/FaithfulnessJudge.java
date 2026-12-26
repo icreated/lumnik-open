@@ -7,6 +7,7 @@ import io.lumnik.llm.spi.Judge;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.util.Locale;
 
@@ -22,6 +23,8 @@ import java.util.Locale;
  */
 @ApplicationScoped
 public class FaithfulnessJudge {
+
+    private static final Logger LOG = Logger.getLogger(FaithfulnessJudge.class);
 
     public enum Verdict { FAITHFUL, UNFAITHFUL, INCONCLUSIVE }
     public record Result(Verdict verdict, String reason) {}
@@ -66,6 +69,7 @@ public class FaithfulnessJudge {
         try {
             reply = judge.chat(prompt);
         } catch (RuntimeException e) {
+            LOG.warn("judge call failed", e);   // the reason names the port, the cause is the log's (#2662)
             return new Result(Verdict.INCONCLUSIVE, "judge call failed: " + e.getMessage());
         }
         if (Text.blank(reply)) return new Result(Verdict.INCONCLUSIVE, "empty judge reply");

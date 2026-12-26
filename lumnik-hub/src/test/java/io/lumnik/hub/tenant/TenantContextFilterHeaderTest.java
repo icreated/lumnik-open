@@ -1,5 +1,6 @@
 package io.lumnik.hub.tenant;
 
+import io.lumnik.hub.security.RefusalLog;
 import io.lumnik.common.tenant.Caller;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
@@ -29,6 +30,7 @@ class TenantContextFilterHeaderTest {
 
   private TenantContextFilter devBypass() {
     TenantContextFilter f = new TenantContextFilter();
+    f.refusals = new RefusalLog();
     f.devBypass = true;
     f.requestCaller = requestCaller;
     return f;

@@ -21,6 +21,8 @@ import { Search } from './components/search.mjs';
 import { probeSearch } from './search.mjs';
 import { Metrics } from './components/metrics.mjs';
 import { probeMetrics } from './metrics.mjs';
+import { Vitals } from './components/vitals.mjs';
+import { probeVitals } from './vitals.mjs';
 
 // An entry may carry `probe(ctx) → Promise<boolean>`: one more question, asked once before the tabs are
 // drawn, for a tab that is offered but may be worthless for this caller. false drops the tab; a probe
@@ -66,6 +68,13 @@ export const TABS = [
     screen: (ctx) => html`<${Metrics} api=${ctx.api} scope=${ctx.scope} />`,
     // Offered by the hub module; worth showing only when the scope holds a valid metric with a cut.
     probe: (ctx) => probeMetrics(ctx.api, ctx.scope),
+  },
+  {
+    id: 'state', label: 'État', icon: '◉',
+    // Lux for the business user (#2695): what each declared rule says of its figure, and whether its data can be trusted.
+    screen: (ctx) => html`<${Vitals} api=${ctx.api} scope=${ctx.scope} />`,
+    // Offered by the hub module; worth showing only when the scope holds a vital: a list, not the evaluation.
+    probe: (ctx) => probeVitals(ctx.api, ctx.scope),
   },
 ];
 

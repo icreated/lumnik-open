@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 
@@ -20,7 +21,7 @@ public class CustomPaginationStrategy implements PaginationStrategy {
     }
 
     public static CustomPaginationStrategy fromClasspath(String scriptRef, String responsePath) {
-        throw new UnsupportedOperationException(NOT_SUPPORTED);
+        throw new ConfigValidationException(NOT_SUPPORTED);
     }
 
     private CustomPaginationStrategy(String script, String responsePath) {
@@ -35,7 +36,7 @@ public class CustomPaginationStrategy implements PaginationStrategy {
 
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
-        throw new UnsupportedOperationException(NOT_SUPPORTED);
+        throw new ConfigValidationException(NOT_SUPPORTED);
     }
 
     @Override

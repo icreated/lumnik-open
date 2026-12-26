@@ -1,13 +1,16 @@
 package io.lumnik.hub.workflow;
 
 import static io.restassured.RestAssured.given;
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
+import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -98,7 +101,8 @@ class WorkflowDueSweepIT {
             st.execute("DELETE FROM core.workflow_manifest WHERE name = '" + WF + "'");
         }
         RegisteredTables.register(adminDs, 1L, "t_dueit_lines");
-        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
+        // shared: both tenants' Workflows read it, and one is watched only where its tenant reads the Entity (#2729)
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
             .contentType("application/yaml").body(ENTITY)
             .post("/api/entities/apply").then().statusCode(200);
         declare(null);
@@ -307,5 +311,25 @@ class WorkflowDueSweepIT {
             .containsExactly("L-1");
         sweep.sweepAt(NOW.plusSeconds(120));
         assertThat(stampAlerts()).containsExactly("L-1", "L-2");
+    }
+
+    /** #2761 review: the table leaves the scope once the sweep has begun; its deadlines are news when it is back. */
+    @Test
+    void a_table_that_leaves_the_scope_during_the_sweep_alerts_nothing() throws Exception {
+        sweep.beforeRead(() -> execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE scopes = '{dueit}'"));
+        // the hook runs at each workflow swept: tenant 1's alone, or the table would leave before its scope is asked
+        List<String> others = Jdbc.query(adminDs, "others", "UPDATE core.workflow_manifest SET enabled = false WHERE enabled "
+            + "AND NOT (tenant_id = 1 AND name = '" + WF + "') RETURNING id::text", _ -> {}, rs -> rs.getString(1));
+        try {
+            sweep.sweepAt(NOW);
+        } finally {
+            sweep.beforeRead(() -> {});
+            others.forEach(id -> execSql(adminDs, "UPDATE core.workflow_manifest SET enabled = true WHERE id = '" + id + "'"));
+        }
+        assertThat(overdue(1)).isEmpty();
+
+        execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{dueit}' WHERE scopes = '{finance}'");
+        sweep.sweepAt(NOW);
+        assertThat(overdue(1)).as("never taken for alerted").containsExactlyInAnyOrder("L-1", "L-2");
     }
 }

@@ -155,33 +155,32 @@ class RestEndpointReaderOAuth2Test {
 
     @Test
     void a_refusal_that_echoes_the_token_fails_the_run_without_it() {
-        // Review of #1394: the second 401's body reached the run's failure text with the renewed bearer in it.
+        // Review of #1394: the second 401's body reached the run's failure text with the renewed bearer in it. Since
+        // #2683 no body reaches it at all.
         sixPagesOfTwo();
         saas.echoes = true;
         assertThatThrownBy(() -> reader().read(4, null, ctx()))
-            .hasMessageContaining("upstream returned HTTP 401")
-            .hasMessageContaining("Bearer <redacted>")
-            .satisfies(e -> assertThat(e.getMessage()).doesNotContain("Bearer t1-a1b2c3d4", "Bearer t2-a1b2c3d4"));
+            .hasMessage("upstream returned HTTP 401 (permanent) — refusing to ingest its body as data");
     }
 
     @Test
     void a_graphql_error_quoting_the_token_fails_the_run_without_it() {
-        // Security review of #1394: the GraphQL validator runs inside the retries and quotes the error message —
-        // before any redaction the provider could do on the response it gets back.
+        // Security review of #1394: the GraphQL validator runs inside the retries and quoted the error message. Since
+        // #2683 it quotes none: the source's message is its own.
         sixPagesOfTwo();
         saas.graphQlEchoes = true;
         assertThatThrownBy(() -> reader().read(4, null, ctx(Map.of("kind", "graphql", "query", "{ orders { id } }"))))
-            .satisfies(e -> assertThat(e.getMessage()).contains("<redacted>").doesNotContain("Bearer t1-a1b2c3d4"));
+            .hasMessage("GraphQL response carried 1 error(s)");
     }
 
     @Test
     void a_soap_fault_quoting_the_token_fails_the_run_without_it() {
-        // #1395: the SOAP Fault validator quotes the faultstring into the run's failure, as GraphQL quotes its error.
+        // #1395: the SOAP Fault validator quoted the faultstring into the run's failure. Since #2683 it says the Fault's
+        // SOAP code only.
         sixPagesOfTwo();
         saas.soapFaultEchoes = true;
         assertThatThrownBy(() -> reader().read(4, null, ctx(Map.of("kind", "soap"))))
-            .hasMessageContaining("SOAP Fault: denied Bearer <redacted>")
-            .satisfies(e -> assertThat(e.getMessage()).doesNotContain("t1-a1b2c3d4"));
+            .hasMessage("the SOAP service answered a Fault");   // the echoing Fault carries no code
     }
 
     @Test

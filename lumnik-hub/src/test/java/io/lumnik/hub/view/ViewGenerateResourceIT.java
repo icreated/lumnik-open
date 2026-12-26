@@ -6,6 +6,7 @@ import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
+import io.lumnik.llm.spi.ModelUnavailableException;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -80,6 +81,21 @@ class ViewGenerateResourceIT {
             "# kept: segment=GOLD — a condition of that description not listed here is NOT enforced",
             "# lm view -f gold_desk.yaml --filter 'segment=GOLD'"),
             yaml.lines().takeWhile(l -> l.startsWith("#")).toList());
+    }
+
+    /** #2664: a model that is down is the hub's refusal in its words and its hint, never an anonymous 500. */
+    @Test
+    void aModelThatIsDown_isA503NamingThePortAndTheGesture() {
+        Mockito.when(chatPort.chat(anyString()))
+            .thenThrow(new ModelUnavailableException("ollama-analytic", new RuntimeException("Connect to ollama.internal:11434 failed")));
+
+        given().header("X-Tenant-Id", "1").contentType("application/json")
+            .body("{\"scope\":\"gendesk\",\"description\":\"les clients gold\"}")
+        .when().post("/api/views/generate")
+        .then().statusCode(503)
+            .body("error", equalTo("the model runtime failed or is unreachable (ollama-analytic)"))
+            .body("hint", containsString("model runtime (Ollama) running"))
+            .body(not(containsString("ollama.internal")));
     }
 
     @Test

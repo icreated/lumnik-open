@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The breath by re-ingestion (memory: breathing-not-kind): re-running the SAME one-shot
- * command is one more inspiration — the connector is reused, rows dedup by hash, the
+ * command is one more inspiration — the connector is reused, a row it holds is not added again, the
  * card and descriptor follow — never the 409 the first day's refusal answered. The 409
  * survives for what it truly guards: a name that belongs to a CONFIGURED connector.
  */
@@ -53,7 +53,8 @@ class CsvReingestBreathIT {
             "code,amount\nA1,10.5\nB2,20\n");
         assertThat(first.refreshed()).isFalse();
 
-        // Second breath: one row unchanged, one changed, one new — and a NEW column.
+        // Second breath: a NEW column with a value on each row. A row is known by its whole content (#2704): the three
+        // are new, beside the two of the first breath.
         CsvIngestResult second = ingest("breath_probe", "breathscope",
             "code,amount,label\nA1,10.5,alpha\nB2,25,beta\nC3,30,gamma\n");
 
@@ -63,7 +64,7 @@ class CsvReingestBreathIT {
 
         assertThat(Jdbc.queryOne(adminDs, "breath.count", "SELECT count(*) FROM ext.breath_probe",
                 b -> { }, rs -> rs.getLong(1)))
-            .as("rows dedup by key, never duplicate").contains(3L);
+            .as("two rows, then three others").contains(5L);
 
         // The breath's config write must SURVIVE the commit: a stale managed entity
         // (loaded by findPrior, dirtied by setTags) once flushed its old config over the

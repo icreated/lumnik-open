@@ -128,6 +128,8 @@ func (v *ViewPage) promptGenerate() {
 		}
 		return
 	}
+	failure := v.genFailure
+	v.genFailure = ""
 	v.genInput = tview.NewInputField().
 		SetLabel("generate over " + tview.Escape(tag) + ": ").SetFieldWidth(60).SetText(v.genPhrase)
 	// The promptFilter pattern: the one-line input above the current primitive
@@ -136,9 +138,18 @@ func (v *ViewPage) promptGenerate() {
 	if v.state == viewList {
 		base = v.list
 	}
-	flex := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(v.genInput, 1, 0, true).
-		AddItem(base, 0, 1, false)
+	flex := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(v.genInput, 1, 0, true)
+	if failure != "" {
+		// The footer is one row, and a refusal with the hub's hint (#2674) does not fit it: said whole here, under
+		// the sentence it refused, word-wrapped to the page's width.
+		_, _, width, _ := v.pages.GetRect()
+		if width <= 0 {
+			width = 80
+		}
+		notice := tview.NewTextView().SetWrap(true).SetWordWrap(true).SetTextColor(tcell.ColorRed).SetText(failure)
+		flex.AddItem(notice, wrappedRows(failure, width), 0, false)
+	}
+	flex.AddItem(base, 0, 1, false)
 	v.pages.AddPage("generate", flex, true, true)
 	if v.app != nil {
 		v.app.SetFocus(v.genInput)
@@ -154,6 +165,15 @@ func (v *ViewPage) promptGenerate() {
 		}
 		v.generate(tag, phrase)
 	})
+}
+
+// wrappedRows is how many rows text takes, word-wrapped at width: a notice sized to what it says.
+func wrappedRows(text string, width int) int {
+	rows := 0
+	for _, line := range strings.Split(text, "\n") {
+		rows += max(1, len(tview.WordWrap(line, width)))
+	}
+	return rows
 }
 
 // generate calls the hub off the event loop (the call takes seconds — a frozen
@@ -188,6 +208,7 @@ func (v *ViewPage) generate(scope, phrase string) {
 					v.showError(err.Error())
 				}
 				if front {
+					v.genFailure = err.Error()
 					v.promptGenerate()
 				}
 				return

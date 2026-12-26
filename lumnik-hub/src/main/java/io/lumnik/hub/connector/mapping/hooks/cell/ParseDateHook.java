@@ -37,6 +37,10 @@ import java.util.stream.StreamSupport;
  * <p>A two-digit year ({@code yy}) has no century in the text, and java.time's own answer — always 20xx — turned
  * {@code 98} into 2098 in silence (#1857). So a {@code yy} format needs {@code century-from}, the first year of its
  * 100-year window ({@code 1950}: 50–99 are 19xx, 00–49 are 20xx), and the hook refuses one without it.
+ *
+ * <p>java.time also moves a day its month does not have to the month's last one: {@code 31/02} was stored as the 28th
+ * in silence (#2700). Its strict mode refuses that, and also {@code 24:00} and {@code 00:15 AM}, which exports write:
+ * so the day read is held to the day written instead.
  */
 @ApplicationScoped
 @HookId("parse-date")
@@ -132,6 +136,20 @@ public class ParseDateHook implements CellHook {
     return b.toFormatter();
   }
 
+  /**
+   * Whether {@code read} falls on the day of the month {@code text} writes, or on the one after it: {@code 24:00} is the
+   * next day's midnight. A day moved to its month's last one is always further than that. Only the last days of a month,
+   * and the first one after a {@code 24:00}, can have moved: the others are not read twice.
+   */
+  private static boolean dayAsWritten(DateTimeFormatter formatter, String text, TemporalAccessor read) {
+    LocalDate day = LocalDate.from(read);
+    if (day.getDayOfMonth() > 1 && day.getDayOfMonth() < 28) return true;
+    TemporalAccessor written = formatter.parseUnresolved(text, new ParsePosition(0));
+    if (!written.isSupported(ChronoField.DAY_OF_MONTH)) return true;   // a day of the year, of a week: no month to overrun
+    long dayOfMonth = written.getLong(ChronoField.DAY_OF_MONTH);
+    return dayOfMonth == day.getDayOfMonth() || dayOfMonth == day.minusDays(1).getDayOfMonth();
+  }
+
   /** The declared zone, or null when there is none: missing, null and blank all count as none, as
    *  they count as missing for KotlinCellHook's `script`. */
   private static String zone(JsonNode params) {
@@ -166,10 +184,11 @@ public class ParseDateHook implements CellHook {
       // (Compiling each format once was measured too: ~150 ns per three-format cell, about 2% of
       // a mapped row — not worth a cache.)
       ParsePosition pos = new ParsePosition(0);
-      Object parsed = formatter(fmt, centuryFrom)
+      DateTimeFormatter formatter = formatter(fmt, centuryFrom);
+      Object parsed = formatter
           .toFormat(hasTime ? LocalDateTime::from : LocalDate::from)
           .parseObject(str, pos);
-      if (parsed != null && pos.getIndex() == str.length()) {
+      if (parsed != null && pos.getIndex() == str.length() && dayAsWritten(formatter, str, (TemporalAccessor) parsed)) {
         String zone = zone(params);
         if (zone != null && parsed instanceof LocalDateTime local)
           parsed = local.atZone(ZoneId.of(zone)).toOffsetDateTime();

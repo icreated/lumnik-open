@@ -104,6 +104,14 @@ SWALLOWED = re.compile(r'<(?:p|td)>\s*(?:[-*+]\s+\S|\|)')
 # rendered paragraph or cell that STARTS with a pipe is a table row that lost its table,
 # whatever follows. Observed 2026-08-22: an admonition inserted mid-table split it in two and
 # this check stayed green.
+# A list written right under a paragraph line, with no blank line between them, is folded into
+# that paragraph: its markers stay as text on the lines AFTER the first, so the start-anchored
+# pattern above never sees them. Observed 2026-12-24 (#2655): 20 such lists on 10 pages, this
+# check green. A tight list item (`<li>` with no `<p>`) is read the same way. Read on the page with
+# its code blocks taken out, so a YAML block's `- ` lines never match; `+` is left out, a wrapped
+# line of prose may start with it. Seen red on a page broken on purpose (a paragraph line, then
+# `- item`), green once restored. A sub-list indented two spaces renders as a sibling item: no text.
+SWALLOWED_MID = re.compile(r'<(p|li)>(?:(?!</\1>|<li>|<p>).)*?\n[ \t]*[-*][ \t]+\S', re.S)
 
 for page in pages:
     html = page.read_text(encoding='utf-8', errors='replace')
@@ -128,7 +136,7 @@ for page in pages:
 
     # 2. A list marker or table row that survived into rendered prose — a sibling
     #    swallowed by a preceding nested block with no blank line before it.
-    if SWALLOWED.search(html):
+    if SWALLOWED.search(html) or SWALLOWED_MID.search(re.sub(r'<pre.*?</pre>', '', html, flags=re.S)):
         literal_markup.append(str(page))
 
     # 3. Emphasis whose nesting collapsed — the bold is gone and nothing else says so.

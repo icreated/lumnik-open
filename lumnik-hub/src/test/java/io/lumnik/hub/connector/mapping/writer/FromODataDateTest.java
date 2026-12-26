@@ -62,6 +62,8 @@ class FromODataDateTest {
 
   @Test
   void a_number_is_not_the_wrapper() {
-    assertThatThrownBy(() -> read(1793577600000L)).isInstanceOf(IllegalArgumentException.class);
+    // #2658: the refusal names the value's JSON type, never its Java class (a Long)
+    assertThatThrownBy(() -> read(1793577600000L)).isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("from_odata_date cannot read a number —");
   }
 }

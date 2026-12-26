@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/icreated/lumnik-open/lm/internal/client"
 )
 
 // period is a closed period as `lm period get` reads it (#2302): every number kept raw, as the hub wrote it.
@@ -55,7 +57,7 @@ type period struct {
 // wrote it.
 func PeriodDetail(raw json.RawMessage) (string, error) {
 	var p period
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := client.ReadAnswer("", raw, &p); err != nil {
 		return "", err
 	}
 	var b strings.Builder

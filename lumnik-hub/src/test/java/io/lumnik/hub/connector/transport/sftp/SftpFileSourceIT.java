@@ -7,6 +7,8 @@ import io.lumnik.hub.testsupport.TestOutbound;
 import org.junit.jupiter.api.*;
 import org.testcontainers.containers.GenericContainer;
 
+import java.io.OutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -29,10 +31,15 @@ class SftpFileSourceIT {
     static final String USER = "lumi";
     static final String PASS = "lumipass";
 
+    private static GenericContainer<?> startedServer() {
+        var server = SftpTestImage.container(USER + ":" + PASS + ":1001::upload");
+        server.start();
+        return server;
+    }
+
     @BeforeAll
     static void startSftp() throws Exception {
-        sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::upload");
-        sftp.start();
+        sftp = startedServer();
         port = sftp.getMappedPort(22);
 
         // Seed 3 files via SSHD client
@@ -181,10 +188,14 @@ class SftpFileSourceIT {
     // -------------------------------------------------------------------------
 
     private static SftpFileSource newSource(String glob) {
+        return newSource(sftp, glob);
+    }
+
+    private static SftpFileSource newSource(GenericContainer<?> server, String glob) {
         var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
             "host", "localhost",
-            "port", port,
+            "port", server.getMappedPort(22),
             "user", USER,
             "password_env", "SFTP_PASS_UNSET",
             "path", glob,
@@ -233,15 +244,18 @@ class SftpFileSourceIT {
         }
     }
 
+    // A test that kills or freezes its server starts its own, never the class's (#2585). On the nightly of 2026-12-14,
+    // the first session after the kill below never finished its key exchange, on the container every test then shared.
+
     @Test
     void a_peer_whose_server_process_died_is_detected() throws Exception {
-        try (var source = newSource("/upload/*.csv")) {
+        try (var own = startedServer(); var source = newSource(own, "/upload/*.csv")) {
             source.listSince(Instant.EPOCH);
             assertTrue(source.usable());
 
             // Kill the server-side session processes. The kernel closes the socket, so the client may learn it from
             // isOpen() alone: this is the closed-socket case; the silent one is the pause-based test below.
-            sftp.execInContainer("sh", "-c", "pkill -u " + USER + " -f 'sshd' || true");
+            own.execInContainer("sh", "-c", "pkill -u " + USER + " -f 'sshd' || true");
 
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             boolean dead = false;
@@ -254,20 +268,20 @@ class SftpFileSourceIT {
     }
 
     /** A frozen server: no reply and no reset, the way a firewall dropping an idle mapping looks to the client. */
-    private static void freezeServer() {
-        sftp.getDockerClient().pauseContainerCmd(sftp.getContainerId()).exec();
+    private static void freeze(GenericContainer<?> own) {
+        own.getDockerClient().pauseContainerCmd(own.getContainerId()).exec();
     }
 
-    private static void thawServer() {
-        sftp.getDockerClient().unpauseContainerCmd(sftp.getContainerId()).exec();
+    private static void thaw(GenericContainer<?> own) {
+        own.getDockerClient().unpauseContainerCmd(own.getContainerId()).exec();
     }
 
     @Test
     void a_peer_that_stops_answering_is_detected_within_the_probe_timeout() {
-        try (var source = newSource("/upload/*.csv")) {
+        try (var own = startedServer(); var source = newSource(own, "/upload/*.csv")) {
             source.listSince(Instant.EPOCH);
             source.setProbeTimeoutForTest(Duration.ofSeconds(2));
-            freezeServer();
+            freeze(own);
             try {
                 // Without a bound the probe waits for MINA's idle timeout (10 minutes by default). The verdict comes at the
                 // 2 s probe timeout; the rest of the margin is closing the socket to a frozen peer, which a slow CI
@@ -275,17 +289,17 @@ class SftpFileSourceIT {
                 boolean usable = assertTimeoutPreemptively(Duration.ofSeconds(60), source::usable);
                 assertFalse(usable, "a server that never answers is a dead session");
             } finally {
-                thawServer();
+                thaw(own);
             }
         }
     }
 
     @Test
     void an_interrupt_met_by_the_probe_is_kept_and_does_not_condemn_the_session() throws Exception {
-        try (var source = newSource("/upload/*.csv")) {
+        try (var own = startedServer(); var source = newSource(own, "/upload/*.csv")) {
             source.listSince(Instant.EPOCH);
             source.setProbeTimeoutForTest(Duration.ofSeconds(30));
-            freezeServer();
+            freeze(own);
             try {
                 var result = new AtomicReference<Boolean>();
                 var flag = new AtomicBoolean();
@@ -301,7 +315,41 @@ class SftpFileSourceIT {
                 assertEquals(Boolean.TRUE, result.get(), "an interrupt says nothing about the session: do not rebuild");
                 assertTrue(flag.get(), "and the interrupt must still be there for the run to see");
             } finally {
-                thawServer();
+                thaw(own);
+            }
+        }
+    }
+
+    /**
+     * #2741: a run cancelled while it reads from a server gone silent. The read gives way, and so must what follows on the
+     * same thread: closing the file, asking whether another is still there. Each waited for the server, ten minutes.
+     */
+    @Test
+    void an_interrupted_read_leaves_nothing_waiting_for_a_silent_server() throws Exception {
+        try (var own = startedServer(); var source = newSource(own, "/upload/*.csv")) {
+            try (var helper = new SftpTestHelper("localhost", own.getMappedPort(22), USER, PASS)) {
+                helper.put("upload/big.csv", "0123456789\n".repeat(200_000));
+            }
+            var file = source.stat("/upload/big.csv").orElseThrow();
+            var in = source.open(file);
+            assertTrue(in.read() >= 0);
+            freeze(own);
+            try {
+                var reading = new Thread(() -> {
+                    try (in) {
+                        in.transferTo(OutputStream.nullOutputStream());
+                    } catch (IOException interrupted) {
+                        assertThrows(RuntimeException.class, () -> source.stat("/upload/big.csv"));
+                    }
+                });
+                reading.start();
+                Thread.sleep(1_000);
+                assertTrue(reading.isAlive(), "the read waits for the frozen server");
+                reading.interrupt();
+                reading.join(30_000);
+                assertFalse(reading.isAlive(), "the read, the close and the next question must all give way");
+            } finally {
+                thaw(own);
             }
         }
     }

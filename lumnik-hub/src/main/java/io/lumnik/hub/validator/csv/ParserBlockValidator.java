@@ -1,6 +1,7 @@
 package io.lumnik.hub.validator.csv;
 
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
+import io.lumnik.hub.json.JsonNodes;
 import io.lumnik.hub.validator.ConfigDef;
 import io.lumnik.hub.validator.ConfigDef.Importance;
 import io.lumnik.hub.validator.ConfigDef.Type;
@@ -42,6 +43,11 @@ public final class ParserBlockValidator {
                     p -> p.path("has_header").isBoolean() && !p.path("has_header").asBoolean()
                         && !p.path("lines").asBoolean(false))
                 .hint("Add parser.columns: [code, name, ...] in file order")
+            .optional(CsvFileConnectorType.OPTIONAL_COLUMNS, Type.LIST, Importance.MEDIUM,
+                "Columns a file may come without. Any other column the mapping or an Entity reads is required: a file "
+                    + "whose header lacks it is refused", null)
+                .eachItemIs("a column name, as the file's header writes it", JsonNodes::nonBlank)
+                .hint("Write optional_columns: [note, phone]")
             // C3: every runtime-accepted parser key is declared above — typos warn.
             .closed();
     }

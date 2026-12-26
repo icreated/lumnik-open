@@ -53,7 +53,7 @@ class JdbcPromoteIT {
     void a_jsonb_name_lands_as_its_french_name_beside_the_json() {
         JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
             "public", "product_template", null, List.of("id"),
-            JdbcChunkReader.Mode.FULL, new PostgresDialect(), REGISTRY, ZoneOffset.UTC);
+            JdbcChunkReader.Mode.FULL, new PostgresDialect(), REGISTRY, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
         List<Map<String, Object>> read =
             ((ReadResult.HasMore<Map<String, Object>>) reader.read(10, ConnectorCursor.empty(), null)).records();
 

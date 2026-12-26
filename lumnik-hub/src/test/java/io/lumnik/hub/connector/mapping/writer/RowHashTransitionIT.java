@@ -331,9 +331,8 @@ class RowHashTransitionIT {
     }
 
     /**
-     * A stage made before #2603 has no form-1 column until a chunk is staged into it: a run that wrote its last chunk
-     * before the upgrade and resumes at the end of its file publishes the stage as it stands. None of its rows carries
-     * a form-1 hash, so none is paired: the publication goes through, as it did before #2603.
+     * A stage made before #2603 has no form-1 column until a chunk is staged into it. None of its rows carries a form-1
+     * hash, so none is paired: the publication goes through, as it did before #2603.
      */
     @ParameterizedTest(name = "sweep {0}")
     @ValueSource(booleans = {true, false})
@@ -348,8 +347,7 @@ class RowHashTransitionIT {
         execSql(adminDs, "ALTER TABLE " + DynamicTableWriter.fqn(RefreshStage.of(spec)) + " DROP COLUMN "
             + RefreshStage.FORM_ONE);
 
-        if (sweep) stage.publish(spec, TENANT, SOURCE, refresh, CONNECTOR, true);
-        else stage.publishResumed(spec, TENANT, SOURCE, refresh, CONNECTOR);
+        stage.publish(spec, TENANT, SOURCE, refresh, CONNECTOR, sweep);
 
         assertThat(rowsOf(live)).isEqualTo(sweep ? 1 : 2);
         assertThat(stats.takeHashTransition(refresh)).isEmpty();
@@ -439,29 +437,6 @@ class RowHashTransitionIT {
 
         assertThat(rowsOf(live)).isEqualTo(1);
         assertThat(stats.takeHashTransition(refresh)).containsExactly(Map.entry(live, new HashTransition(1, 0)));
-    }
-
-    /**
-     * A resumed publication removes nothing: the row inserted under its corrected hash beside its form-1 row is stored
-     * twice, as a keyless write leaves it, and counted so: the run's end warns. Its insert goes out, as the keyless
-     * write's does.
-     */
-    @Test
-    void a_resumed_publication_counts_a_row_now_stored_twice() {
-        MappingTarget.Table spec = fullRefresh(newTable());
-        String live = table(spec);
-        Map<String, Object> row = row("A", at(123_456_000), 1);
-        UUID before = run();
-        UUID resumed = run();
-        write(keyless(spec.name(), MappingTarget.OnConflict.SKIP), before, RowHasher.hashFormOne(row), row);
-        subscribe(live);
-        write(spec, resumed, hasher.hash(row), row);
-
-        stage.publishResumed(spec, TENANT, SOURCE, resumed, CONNECTOR);
-
-        assertThat(rowsOf(live)).isEqualTo(2);
-        assertThat(outboxOf(live, "insert")).isEqualTo(1);
-        assertThat(stats.takeHashTransition(resumed)).containsExactly(Map.entry(live, new HashTransition(0, 1)));
     }
 
     /** The adverse twin: under that form-1 hash sits a row of other content. The new row is new: its insert goes out. */

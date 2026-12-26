@@ -36,7 +36,7 @@ Fetch the configuration back as YAML while the hub runs:
 | App | `lm app get NAME` |
 | Export | `lm export get NAME` |
 | Process | no `lm process get` — the TUI's `:processes`, `e` on the row, opens the stored manifest |
-| SearchIndex | no `lm` command returns the manifest; it is in the dump |
+| SearchIndex, Metric, Vital, Units | no `lm` command returns the manifest; it is in the dump |
 
 ```
 $ lm entity export AcmeCustomer -o customers.csv

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 
@@ -12,6 +13,7 @@ import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.OffsetTime;
@@ -61,13 +63,39 @@ import java.util.UUID;
  * key's typed value, the same one, and a timestamp's text is parsed back; any other stays text, which PostgreSQL
  * refuses for a number or a time ({@code bigint > character varying}).
  *
+ * <p>A watermark position carries its {@link Passage} (#2717): the run that meets another's position starts a little
+ * before the greatest watermark reached ({@link Lookback}), until nothing older can arrive. The run it names also moves
+ * the stored position of a run that read the same last rows again, which the engine would take for one that does not move.
+ *
  * <p>On resume we read rows with: {@code WHERE (col, pk...) > (value, lastPk...)} — one
  * lexicographic comparison, so ties in the watermark column are broken by the whole key.
  */
-public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
+public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passage passage) {
+
+  /**
+   * What a watermark run knows of the run that stored the position it starts from (#2717).
+   *
+   * @param run     the run that stored it: it goes on from its own exactly, another starts before {@code mark}
+   * @param mark    the greatest watermark any run reached. A run that starts before it stores lower values on its way
+   *                back up: stopped there, the next one starts from the same place, never from further back
+   * @param since   when the hub first saw {@code mark}: whatever is stamped at or before it was stamped before that,
+   *                whatever the source's clock and zone say
+   * @param settled the lookback with which nothing stamped at or before {@code mark} can arrive any more: a run that
+   *                began late enough after {@code since} read that far back once more. The next runs start right after
+   *                the position, unless the manifest now asks for a longer one. Null while it may still arrive
+   * @param ended   the read that stored this position had nothing left after it: false for a run stopped on its way
+   */
+  public record Passage(String run, Object mark, Instant since, Duration settled, boolean ended) {}
+
 
   private static final ObjectMapper M = Mappers.reading().build();
   private static final String TYPE_TAG = "JdbcWatermark";
+  private static final String RUN_KEY = "run";
+  private static final String MARK_KEY = "mark";
+  private static final String MARK_TYPE_KEY = "markType";
+  private static final String SINCE_KEY = "since";
+  private static final String SETTLED_KEY = "settled";
+  private static final String ENDED_KEY = "ended";
   private static final String VALUE_KEY = "value";
   private static final String VALUE_TYPE_KEY = "valueType";
   private static final String KEYS_KEY = "keys";
@@ -81,6 +109,11 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
   private static final String FLOAT = "float";
   private static final String UUID_TAG = "uuid";
   private static final String JSON = "json";
+
+  /** A position without a passage: a full scan's, or one stored before #2717. */
+  public JdbcCursor(String col, Object value, Map<String, Object> pk) {
+    this(col, value, pk, null);
+  }
 
   /**
    * Rebuilds {@code pk} in the order {@code keys} declares — the order jsonb dropped. A column named
@@ -121,6 +154,14 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
       if (type != null) types.put(name, type);
     });
     if (!types.isEmpty()) node.set(PK_TYPES_KEY, types);
+    if (passage != null) {
+      node.put(RUN_KEY, passage.run());
+      String type = put(node, MARK_KEY, passage.mark());
+      node.put(MARK_TYPE_KEY, type == null ? JSON : type);
+      node.put(SINCE_KEY, passage.since().toString());
+      if (passage.settled() != null) node.put(SETTLED_KEY, passage.settled().toString());
+      node.put(ENDED_KEY, passage.ended());
+    }
     return new ConnectorCursor(node, Instant.now());
   }
 
@@ -179,6 +220,19 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
     }
   }
 
+  /** The stored passage, or null: without all of it, the next run starts before the position's own value. */
+  private static Passage passageOf(JsonNode v) {
+    if (!v.hasNonNull(RUN_KEY) || !v.hasNonNull(MARK_KEY) || !v.hasNonNull(SINCE_KEY)) return null;
+    try {
+      return new Passage(v.get(RUN_KEY).asText(),
+          typed(v.get(MARK_TYPE_KEY), M.convertValue(v.get(MARK_KEY), Object.class)),
+          Instant.parse(v.get(SINCE_KEY).asText()), v.hasNonNull(SETTLED_KEY) ? Duration.parse(v.get(SETTLED_KEY).asText()) : null,
+          v.path(ENDED_KEY).asBoolean(false));
+    } catch (DateTimeException unreadable) {
+      return null;
+    }
+  }
+
   public static JdbcCursor fromConnectorCursor(ConnectorCursor cc) {
     if (cc == null || cc.isEmpty()) return empty();
     JsonNode v = cc.value();
@@ -194,6 +248,6 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk) {
       Object raw = M.convertValue(v.get(VALUE_KEY), Object.class);
       value = v.has(VALUE_TYPE_KEY) ? typed(v.get(VALUE_TYPE_KEY), raw) : writtenBefore(col, raw, ordered);
     }
-    return new JdbcCursor(col, value, ordered);
+    return new JdbcCursor(col, value, ordered, passageOf(v));
   }
 }

@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.csv;
 
+import org.junit.jupiter.params.provider.ValueSource;
 import io.lumnik.hub.connector.api.types.MalformedRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -9,6 +10,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.Reader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,6 +37,61 @@ class CsvFileReaderTest {
         .containsEntry("email", "alice@example.com")
         .containsEntry("name", "Alice")
         .containsEntry("country", "FR");
+  }
+
+  /** #2683: a header the parser refuses is said by what is wrong with it, never Commons CSV's text, which quotes its names. */
+  @ParameterizedTest(name = "{1}")
+  @MethodSource("refusedHeaders")
+  void a_header_the_parser_refuses_is_said_by_what_is_wrong_never_its_names(String content, String said, @TempDir Path tmp)
+      throws Exception {
+    Path file = Files.writeString(tmp.resolve("refused.csv"), content);
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readAll(file, null, row -> { }));
+
+    assertThat(failed).isInstanceOf(CsvHeaderRefusedException.class).hasMessageEndingWith(": " + said);
+    assertThat(failed.getMessage()).doesNotContain("alpha").doesNotContain("beta");
+  }
+
+  /** #2683: a headerless file's empty name is its parser.columns', not a header row it does not have. */
+  @Test
+  void an_empty_name_in_parser_columns_is_said_as_the_configurations(@TempDir Path tmp) throws Exception {
+    Path file = Files.writeString(tmp.resolve("headerless.csv"), "1,2,3\n");
+    var cfg = new CsvFileReader.Config(StandardCharsets.UTF_8, ',', false, false, List.of(), List.of("id", "", "name"));
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readAll(file, cfg, row -> { }));
+
+    assertThat(failed).isInstanceOf(CsvHeaderRefusedException.class).hasMessageEndingWith(": parser.columns names an empty column");
+  }
+
+  /** #2683: a read that fails while the header is read (a disk, a mount) keeps its own path, never a header refusal. */
+  @Test
+  void a_read_that_fails_in_the_header_is_not_said_as_the_header() {
+    Reader failing = new Reader() {
+      @Override public int read(char[] buf, int off, int len) throws IOException { throw new IOException("Input/output error"); }
+      @Override public void close() { }
+    };
+    var cfg = new CsvFileReader.Config(StandardCharsets.UTF_8, ',', true, false, List.of(), null);
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readWindow(failing, "data.csv", cfg, 0, 10, row -> { }, m -> { }));
+
+    assertThat(failed).isInstanceOf(IOException.class).isNotInstanceOf(CsvHeaderRefusedException.class);
+  }
+
+  /** A format the parser refuses is the configuration's, never the header's (#2683): not a header refusal. */
+  @Test
+  void a_format_the_parser_refuses_is_not_said_as_the_header(@TempDir Path tmp) throws Exception {
+    Path file = Files.writeString(tmp.resolve("clash.csv"), "id,name\n1,a\n");
+    var cfg = new CsvFileReader.Config(StandardCharsets.UTF_8, '"', true, false, List.of(), null);
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readAll(file, cfg, row -> { }));
+
+    assertThat(failed).isInstanceOf(IllegalArgumentException.class).isNotInstanceOf(CsvHeaderRefusedException.class);
+  }
+
+  static Stream<Arguments> refusedHeaders() {
+    return Stream.of(
+        Arguments.of("\"alpha,beta\n1,2\n", "a quoted value in its header row does not close where expected"),
+        Arguments.of("alpha,beta,\n1,2,3\n", "its header row has an empty column name"));
   }
 
   @Test
@@ -92,16 +150,7 @@ class CsvFileReaderTest {
         Arguments.of("an EMPTY second value is present, not missing", "a,b", "1,"),
         // A quoted field containing the delimiter is ONE value: a guard counting delimiters
         // instead of values would refuse this row.
-        Arguments.of("a quoted delimiter is one value, not two", "a,b", "\"1,x\",2"),
-        // This case pins the guard's COUNT SOURCE and nothing else. Measured before the guard
-        // was written: for a,b,a Commons CSV's getHeaderMap() collapses the duplicate to size 2
-        // while getHeaderNames() keeps 3, so a guard counting the MAP would quarantine every row
-        // of any legacy export that repeats a column name.
-        // It does NOT claim the written row is whole. A row is a Map, which cannot hold the same
-        // key twice, so `a` keeps only the last duplicate and the first value is lost anyway —
-        // a hole older than this guard, and one this guard deliberately does not paper over.
-        // See toRow's javadoc.
-        Arguments.of("a duplicated header name is counted, not quarantined", "a,b,a", "1,2,3"));
+        Arguments.of("a quoted delimiter is one value, not two", "a,b", "\"1,x\",2"));
   }
 
   /**
@@ -258,5 +307,37 @@ class CsvFileReaderTest {
         new CsvFileReader().readAll(file, CsvFileReader.Config.defaults(), r -> {})))
         .as("legacy 3-arg path must still abort on a malformed row")
         .isInstanceOf(RuntimeException.class);
+  }
+
+  /** #2713: two columns under one name were one, the last kept. Said by their places: a name may be a value of the first row. */
+  @ParameterizedTest
+  @ValueSource(strings = {"alpha,beta,alpha", "alpha,beta, alpha ", "\uFEFFalpha,beta,alpha", "\"alpha\",beta,alpha"})
+  void a_repeated_column_name_is_refused_by_the_places_of_the_two(String header, @TempDir Path tmp) throws Exception {
+    Path file = Files.writeString(tmp.resolve("twice.csv"), header + "\n1,2,3\n");
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readAll(file, null, row -> { }));
+
+    assertThat(failed).isInstanceOf(CsvHeaderRefusedException.class)
+        .hasMessageContaining(": its header row gives columns 1 and 3 the same name").hasMessageNotContaining("alpha");
+  }
+
+  /** Two spellings are two columns, as the table keeps them. */
+  @Test
+  void names_that_differ_by_case_are_two_columns(@TempDir Path tmp) throws Exception {
+    Path file = Files.writeString(tmp.resolve("case.csv"), "Code,code\nA,B\n");
+    List<Map<String, Object>> rows = new ArrayList<>();
+    new CsvFileReader().readAll(file, null, rows::add);
+    assertThat(rows).containsExactly(Map.of("Code", "A", "code", "B"));
+  }
+
+  @Test
+  void a_name_declared_twice_is_said_as_the_configurations(@TempDir Path tmp) throws Exception {
+    Path file = Files.writeString(tmp.resolve("headerless.csv"), "1,2,3\n");
+    var cfg = new CsvFileReader.Config(StandardCharsets.UTF_8, ',', false, false, List.of(), List.of("id", "code", "code"));
+
+    Throwable failed = catchThrowable(() -> new CsvFileReader().readAll(file, cfg, row -> { }));
+
+    assertThat(failed).isInstanceOf(CsvHeaderRefusedException.class)
+        .hasMessageContaining(": parser.columns gives columns 2 and 3 the same name");
   }
 }

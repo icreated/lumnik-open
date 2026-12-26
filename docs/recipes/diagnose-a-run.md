@@ -37,10 +37,10 @@ It never read a row: the SFTP host name does not resolve. Fix the network or the
 A run that completed but set rows aside:
 
 ```
-$ lm run get 6e52921c
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-6e52921c  orders     default   Completed  10  8    2        2             2026-10-19 01:38  2026-10-19 01:38
-⚠ 2 rows quarantined — see: lm dlq list --run 6e52921c-4168-437c-81d6-55d8bcd2a24c
+$ lm run get 4c682b97
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+4c682b97  orders     default   Completed  10  8    2        2             2026-12-24 16:16  2026-12-24 16:16  2026-12-24 16:16
+⚠ 2 rows quarantined — see: lm dlq list --run 4c682b97-d5d9-48ba-a62d-3ecd73e2dcc7
 ```
 
 What `lm run get` tells you, and where to go next:
@@ -83,20 +83,20 @@ lm dlq get <ID>               # the full detail — including the offending payl
 Both take the 8-character ids from the tables.
 
 ```
-$ lm dlq list --run 6e52921c
+$ lm dlq list --run 4c682b97
 ID        CONNECTOR  RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-9d07dd36  orders     6e52921c  MalformedSource  1                     /tmp/exports/orders.csv:9 — Record has 2 values but 5 column…
-da3dc703  orders     6e52921c  MalformedSource  1                     /tmp/exports/orders.csv:8 — Record has 6 values but only 5 c…
+091b4f02  orders     4c682b97  MalformedSource  1                     orders.csv:9 — Record has 2 values but 5 columns are declare…
+4de5aa39  orders     4c682b97  MalformedSource  1                     orders.csv:8 — Record has 6 values but only 5 columns are de…
 
-$ lm dlq get 9d07dd36
-ID:        9d07dd36-53b3-406b-8fad-52dc769b5766
-Connector: orders (ea9011bf-393d-4926-a405-8e3568d155a7)
-Run:       6e52921c-4168-437c-81d6-55d8bcd2a24c
+$ lm dlq get 091b4f02
+ID:        091b4f02-0e15-4fa8-8a99-a57c73d6553a
+Connector: orders (001e3182-da08-4090-ac5b-9da2c02030a1)
+Run:       4c682b97-d5d9-48ba-a62d-3ecd73e2dcc7
 Reason:    MalformedSource
 Attempts:  1
-Message:   /tmp/exports/orders.csv:9 — Record has 2 values but 5 columns are declared
-Detail:    {"file":"/tmp/exports/orders.csv","line":9,"message":"Record has 2 values but 5 columns are declared"}
-Payload:   {"raw":["ORD-1008","C-006"],"file":"/tmp/exports/orders.csv","line":9}
+Message:   orders.csv:9 — Record has 2 values but 5 columns are declared
+Detail:    {"file":"orders.csv","line":9,"message":"Record has 2 values but 5 columns are declared"}
+Payload:   {"raw":["ORD-1008","C-006"],"file":"orders.csv","line":9}
 Resolution: open
 ```
 
@@ -121,22 +121,22 @@ on its key, so a re-run does not duplicate rows ([REST storage](../connectors/re
 
 ```
 $ lm connector run orders
-run scheduled: 8778809f-36b6-45e8-bc62-717359e137a2
+run scheduled: 4f7de794-9266-4bc8-a14a-e284ba6f1542
 
 $ lm run list --connector orders
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-8778809f  orders     default   Completed  10  10   0        0             2026-10-19 01:39  2026-10-19 01:39
-6e52921c  orders     default   Completed  10  8    2        2             2026-10-19 01:38  2026-10-19 01:38
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+4f7de794  orders     default   Completed  10  10   0        0             2026-12-24 16:16  2026-12-24 16:16  2026-12-24 16:16
+4c682b97  orders     default   Completed  10  8    2        2             2026-12-24 16:16  2026-12-24 16:16  2026-12-24 16:16
 ```
 
 Then mark each entry handled — replayed by the new run, or not wanted:
 
 ```
-$ lm dlq replayed 9d07dd36 --new-run-id 8778809f
-marked replayed: 9d07dd36-53b3-406b-8fad-52dc769b5766
+$ lm dlq replayed 091b4f02 --new-run-id 4f7de794
+marked replayed: 091b4f02-0e15-4fa8-8a99-a57c73d6553a
 
-$ lm dlq discard da3dc703
-discarded: da3dc703-b1b7-4a84-a2e1-6ee8ed241cf1
+$ lm dlq discard 4de5aa39
+discarded: 4de5aa39-693d-4042-bc84-28dbabd4fe4e
 ```
 
 - `--new-run-id` names the run that carried the row again. It must be a `Completed` run of the same
@@ -147,7 +147,7 @@ discarded: da3dc703-b1b7-4a84-a2e1-6ee8ed241cf1
   For example, an entry user 1 discarded:
 
 ```text
-Resolution: DISCARDED, 2026-12-22 17:24 by user 1
+Resolution: DISCARDED, 2026-12-24 16:17 by user 1
 ```
 
 **Many rows at once.** A broken mapping sets aside every row of a run. Leave out the ID, and name
@@ -195,10 +195,10 @@ Handled entries stay in `lm dlq list --run`, their RESOLUTION filled in; `lm dlq
 shows only the ones still pending:
 
 ```
-$ lm dlq list --run 6e52921c
+$ lm dlq list --run 4c682b97
 ID        CONNECTOR  RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-9d07dd36  orders     6e52921c  MalformedSource  1         REPLAYED    /tmp/exports/orders.csv:9 — Record has 2 values but 5 column…
-da3dc703  orders     6e52921c  MalformedSource  1         DISCARDED   /tmp/exports/orders.csv:8 — Record has 6 values but only 5 c…
+091b4f02  orders     4c682b97  MalformedSource  1         REPLAYED    orders.csv:9 — Record has 2 values but 5 columns are declare…
+4de5aa39  orders     4c682b97  MalformedSource  1         DISCARDED   orders.csv:8 — Record has 6 values but only 5 columns are de…
 ```
 
 In the TUI: `:runs` and `:dlq` update live; on `:dlq`, `^R` marks replayed and `^D` discards.

@@ -42,6 +42,17 @@ class SqlFailureTextTest {
             .startsWith("DynamicTableWriter.insertRows failed — SQLSTATE 22P02");
     }
 
+    /** #2658: a wrapper built from its cause alone holds cause.toString(); its message is its cause's, never a class. */
+    @Test
+    void a_wrapper_of_a_cause_alone_reads_its_cause_without_a_class_name() {
+        String served = SqlFailureText.withCause(new RuntimeException(new IllegalStateException("the queue is down")));
+        assertThat(served).isEqualTo("the queue is down");
+
+        // a database cause keeps its SQLSTATE, as the run read it before
+        SQLException down = new SQLException("FATAL: terminating connection", "08006");
+        assertThat(SqlFailureText.ownMessage(new RuntimeException(down))).startsWith("SQLSTATE 08006");
+    }
+
     @Test
     void a_structural_sentence_still_reaches_the_run_once() {
         SQLException server = new SQLException("ERROR: column \"card\" does not exist", "42703");
@@ -144,5 +155,32 @@ class SqlFailureTextTest {
         RuntimeException failed = new RuntimeException(Jdbc.failureText("DynamicTableWriter.insert",
             new SQLException("duplicate key value (id)=(42)", "23505")));
         assertThat(SqlFailureText.ownMessage(failed)).isEqualTo("a database statement failed (SQLSTATE 23505)");
+    }
+
+    /**
+     * Sergey's review of #2752: a batch's own message is the driver's envelope — "Batch entry 0 INSERT … VALUES (…) was
+     * aborted" — whatever its class. With no server exception beneath it, it is the root, and a structural class served
+     * that first line, row included. Its SQLSTATE alone is said; the server's sentence still is when it is beneath.
+     */
+    @Test
+    void a_batch_with_no_server_exception_beneath_says_its_sqlstate_alone() {
+        BatchUpdateException alone = new BatchUpdateException(
+            "Batch entry 0 INSERT INTO t (card) VALUES ('" + VALUE + "') was aborted: ERROR: column \"card\" is of type integer",
+            "42804", 0, new int[0]);
+
+        assertThat(SqlFailureText.rootMessage(alone)).startsWith("SQLSTATE 42804").doesNotContain(VALUE).doesNotContain("INSERT");
+        assertThat(SqlFailureText.withCause(alone)).startsWith("SQLSTATE 42804").doesNotContain(VALUE).doesNotContain("INSERT");
+        assertThat(SqlFailureText.withCause(new ConnectorException("the write to ext.t failed", alone)))
+            .startsWith("the write to ext.t failed — SQLSTATE 42804").doesNotContain(VALUE);
+    }
+
+    @Test
+    void a_batch_with_the_server_exception_beneath_says_the_servers_sentence() {
+        SQLException server = new SQLException("ERROR: column \"card\" is of type integer but expression is of type text", "42804");
+        BatchUpdateException batch = new BatchUpdateException(
+            "Batch entry 0 INSERT INTO t (card) VALUES ('" + VALUE + "') was aborted: " + server.getMessage(),
+            "42804", 0, new long[0], server);
+
+        assertThat(SqlFailureText.rootMessage(batch)).isEqualTo("ERROR: column \"card\" is of type integer but expression is of type text");
     }
 }

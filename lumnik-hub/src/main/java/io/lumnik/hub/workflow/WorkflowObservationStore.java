@@ -187,6 +187,18 @@ public class WorkflowObservationStore {
             });
     }
 
+    /** {@link #suspend} for every document of the workflow: its table is out of its scope (#2729). */
+    public void suspendAll(long tenantId, String workflow, Instant now) {
+        Jdbc.update(adminDs, "WorkflowObservationStore.suspendAll",
+            "UPDATE core.workflow_observation SET since = ?, alerted_at = NULL, updated_at = NOW() "
+                + "WHERE tenant_id = ? AND workflow_name = ?",
+            ps -> {
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setLong(2, tenantId);
+                ps.setString(3, workflow);
+            });
+    }
+
     public void insertNew(long tenantId, String workflow, String docKey, String state, Instant now) {
         String sql = "INSERT INTO core.workflow_observation "
             + "(tenant_id, workflow_name, doc_key, state, since, first_observed_at) "

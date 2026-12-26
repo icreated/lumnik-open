@@ -1,9 +1,9 @@
 package io.lumnik.hub.webhook;
 
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.testkit.auth.TestIdentity;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -38,7 +38,7 @@ class PlatformDeliveryReplayIT {
 
     @BeforeAll
     static void startWm() {
-        wm = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
     }
 

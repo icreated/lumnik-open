@@ -132,5 +132,5 @@ Three things outlive that window:
 [Outputs — the roads out](outputs.md) — the wiring manual for every channel on this page ·
 [Processes — react](apps/processes.md) · [Inbox — decide](apps/inbox.md) ·
 [Workflows — declare](apps/workflows.md) · [The PWA](apps/pwa.md) ·
-[The WOW, step by step](wow.md) — Act 2 runs this whole chain on the demo dataset,
-EN LITIGE included.
+[The WOW, step by step](wow.md) — Acts 2 and 3 play this whole chain on the demo
+dataset, EN LITIGE included.

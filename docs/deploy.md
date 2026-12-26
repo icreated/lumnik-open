@@ -303,36 +303,35 @@ scripts come from a ConfigMap.
 | Setting | What it does | Default |
 |---|---|---|
 | `LUMNIK_CSV_LOCAL_ROOT` | the folder a `local` csv transport reads ([CSV](connectors/csv.md)) | unset: none |
-| `LUMNIK_OUTBOUND_MAX_RESPONSE_MB` | the largest REST response the hub reads | `64` |
-| `LUMNIK_OUTBOUND_ALLOW_LOOPBACK` | `true` lets a source reach `localhost` | `false` |
+| `LUMNIK_OUTBOUND_…` | where the hub may connect, and the largest REST response it reads | [the settings](security/outbound-addresses.md#the-settings) |
 
-- **Self-host:** `LUMNIK_CSV_LOCAL_ROOT` goes in `.env`, then re-run `up.sh`. It is a path inside
-  the hub's container: a folder of the host needs a volume of your own ([CSV](connectors/csv.md)).
-  The stack does not pass the other two from `.env`. Write them, and the volume, in a compose file
-  of your own. In a container, `localhost` is the hub's own container: point a source at its host
-  name instead.
+- **Self-host:** set them in `.env`, then re-run `up.sh` with the flags you installed with.
+
+    `LUMNIK_CSV_LOCAL_ROOT` is a path inside the hub's container. To read a folder of the host, mount
+    it there ([CSV](connectors/csv.md)), in a compose file of your own:
 
     ```yaml
     # hub-settings.yml
     services:
       hub:
-        environment:
-          LUMNIK_OUTBOUND_MAX_RESPONSE_MB: "128"
         volumes:
-          - /srv/lumnik-drop:/tmp/drop:ro   # only for LUMNIK_CSV_LOCAL_ROOT=/tmp/drop
+          - /srv/lumnik-drop:/tmp/drop:ro   # for LUMNIK_CSV_LOCAL_ROOT=/tmp/drop
     ```
 
     From the repository root, list the files the running stack was started with (the TLS proxy
     or Search add theirs). Start the hub with every one of them, in that order, and yours last.
-    `up.sh` keeps them all on later runs.
+    `up.sh` keeps them all on later runs. The files of tenant `1` go in `/srv/lumnik-drop/1/`.
 
     ```bash
     docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' \
       "$(docker compose -f docker-compose.selfhost.yml ps -q hub)"
+    # no TLS proxy, no Search:
+    docker compose -f docker-compose.selfhost.yml -f hub-settings.yml up -d hub
+    # with the TLS proxy:
     docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml -f hub-settings.yml up -d hub
     ```
 
-- **Helm:** each one in `hub.extraEnv`. The chart mounts no folder for `LUMNIK_CSV_LOCAL_ROOT`
+- **Helm:** `outbound.allowPrivate` for `LUMNIK_OUTBOUND_ALLOW_PRIVATE`, `hub.extraEnv` for the others. The chart mounts no folder for `LUMNIK_CSV_LOCAL_ROOT`
   and has no value to add one: on Helm, read files over `s3` or `sftp` instead.
 
 What the hub refuses to reach: [Where the hub connects](security/outbound-addresses.md).

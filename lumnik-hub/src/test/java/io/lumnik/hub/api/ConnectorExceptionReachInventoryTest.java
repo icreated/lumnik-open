@@ -64,41 +64,48 @@ class ConnectorExceptionReachInventoryTest {
   }
 
   /** Subtype → what a caller sees, with the reason beside it. Read the javadoc above before editing. */
-  private static final Map<String, Verdict> VERDICTS = Map.of(
+  private static final Map<String, Verdict> VERDICTS = Map.ofEntries(
       // the apply door would let it out if a type's validateConfig disagreed with its ConfigDef.
       // Kafka is the only type a production caller reaches validateConfig for, and its two tiers now
       // agree — so the mapper is a net over a drift that is closed where it could be seen. NOT "no
       // type disagrees": csv's validateConfig refuses a missing local file with no ConfigDef
       // counterpart, and hello-world has no validator at all. Those are unreachable, not absent
-      "ConfigValidationException", Verdict.MAPPED_400,
+      Map.entry("ConfigValidationException", Verdict.MAPPED_400),
       // ConnectorTypeRegistry.find is reached from ConnectorEngine only — a run whose persisted typeId
       // has no type fails the run, it does not answer a request
-      "UnknownConnectorTypeException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("UnknownConnectorTypeException", Verdict.NO_GLOBAL_MAPPER),
       // the connector CredentialResolver is injected into ChunkExecutor only; no resource resolves a
       // connector credential on the request path
-      "CredentialNotFoundException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("CredentialNotFoundException", Verdict.NO_GLOBAL_MAPPER),
       // RetryExecutor replays it inside a run; the doors that can surface it answer it themselves:
       // RestDiscoveryResource a 502 — a transient upstream failure is not the caller's 400 — and the one-shot
       // CSV door a 503 for RowEventGate.SubscriptionsUnread, the subscriptions it could not read (#2627)
-      "TransientFailureException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("TransientFailureException", Verdict.NO_GLOBAL_MAPPER),
       // RestEndpointReader raises it inside a run, where ChunkExecutor turns it into the run's failure
       // text (#1166); the pre-flight and the probe call the client themselves and never see it
-      "SourceCallException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("SourceCallException", Verdict.NO_GLOBAL_MAPPER),
       // RestEndpointReader raises it inside a run, only when the engine's run scope reports a cancel;
       // ChunkExecutor turns it into ChunkResult.Cancelled (#1444). A scope with no run never reports one
-      "RunCancelledException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("RunCancelledException", Verdict.NO_GLOBAL_MAPPER),
       // RestHttpClient.execute raises it for a body past the cap (#2002): a run turns it into its
       // failure text, and the doors that call the client name it themselves — the preflight's
       // verdict, the probe's and from-openapi's 502 (their ConnectorException catch)
-      "ResponseTooLargeException", Verdict.NO_GLOBAL_MAPPER,
+      Map.entry("ResponseTooLargeException", Verdict.NO_GLOBAL_MAPPER),
       // a complete-looking vestige: declared, never raised. Not dead weight this guard may remove on
       // its own, but weight a reader should be told about
-      "MappingException", Verdict.NEVER_THROWN,
+      Map.entry("MappingException", Verdict.NEVER_THROWN),
       // SftpConnectionFactory.connect raises them (#2234 typed the ConnectorException they were): only runs
       // connect — a connector run's SftpFileSource, where ChunkExecutor turns them into the run's failure text, and
       // an export run's destination, which wraps them in a FileDestinationException. No door opens an SFTP session
-      "SftpHostKeyRefusedException", Verdict.NO_GLOBAL_MAPPER,
-      "SftpKeyUnreadableException", Verdict.NO_GLOBAL_MAPPER);
+      Map.entry("SftpHostKeyRefusedException", Verdict.NO_GLOBAL_MAPPER),
+      Map.entry("SftpKeyUnreadableException", Verdict.NO_GLOBAL_MAPPER),
+      // FileSourceCursorReader raises it (#2680), and only a connector run builds that reader (CsvFileConnectorType):
+      // ChunkExecutor stores its authored words as the run's failure text. No door reads a remote CSV through it
+      Map.entry("RemoteReadException", Verdict.NO_GLOBAL_MAPPER),
+      // SftpFileSource raises it on a connected session (#2683): a connector run, where ChunkExecutor stores its authored
+      // words, and the one-shot remote ingest, which lets it out unwrapped — no mapper answers it, a 500 with its body
+      // withheld, as for the RuntimeException this was
+      Map.entry("SftpReadFailedException", Verdict.NO_GLOBAL_MAPPER));
 
   /** {@code class X extends ConnectorException} — any modifiers, the name captured. */
   private static final Pattern SUBTYPE = Pattern.compile(

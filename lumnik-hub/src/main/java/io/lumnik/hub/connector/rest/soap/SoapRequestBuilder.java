@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.soap;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.Urls;
 
@@ -73,7 +74,7 @@ public final class SoapRequestBuilder {
                                      String pageSize, String cursor, String page,
                                      UnaryOperator<String> secrets) {
         if (bodyTemplate == null) {
-            throw new IllegalStateException("SOAP body template must not be null — the validator requires 'body'");
+            throw new ConfigValidationException("SOAP body template must not be null — the validator requires 'body'");
         }
         String body = subst(bodyTemplate, pageSize, cursor, page, secrets);
         StringBuilder env = new StringBuilder()
@@ -110,7 +111,9 @@ public final class SoapRequestBuilder {
         // survive here and be sent on the wire — fail fast to honour the never-echo contract.
         Matcher leftover = LEFTOVER.matcher(result);
         if (leftover.find()) {
-            throw new IllegalStateException("unresolved placeholder in SOAP template: " + leftover.group());
+            // the template's own text names it; one a substituted value brought (a secret's) is never quoted (#2683)
+            String named = template.contains(leftover.group()) ? ": " + leftover.group() : "";
+            throw new ConfigValidationException("unresolved placeholder in SOAP template" + named);
         }
         return result;
     }
@@ -122,7 +125,7 @@ public final class SoapRequestBuilder {
      */
     private static String resolveToken(String token, String pageSize, String cursor, String page,
                                        UnaryOperator<String> secrets) {
-        Token kind = Token.of(token).orElseThrow(() -> new IllegalStateException("unknown placeholder: " + token));
+        Token kind = Token.of(token).orElseThrow(() -> new ConfigValidationException("unknown placeholder: " + token));
         return switch (kind) {
             case PAGE_SIZE -> required(pageSize, token);
             case CURSOR    -> required(cursor, token);
@@ -137,14 +140,14 @@ public final class SoapRequestBuilder {
         String value = resolver == null ? null : resolver.apply(name);
         if (value == null) {
             // Fail closed: do not send "{{secret:NAME}}" literally, and do not echo any value.
-            throw new IllegalStateException("unresolved secret/env placeholder: " + name);
+            throw new ConfigValidationException("unresolved secret/env placeholder: " + name);
         }
         return value;
     }
 
     private static String required(String value, String token) {
         if (value == null) {
-            throw new IllegalStateException("missing pagination value for placeholder: " + token);
+            throw new ConfigValidationException("missing pagination value for placeholder: " + token);
         }
         return value;
     }

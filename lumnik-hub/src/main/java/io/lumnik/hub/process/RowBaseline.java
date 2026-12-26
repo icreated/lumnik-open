@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -422,11 +423,17 @@ public class RowBaseline {
     private Step writeDeciding(Run r, List<Row> page, long event) {
         Reading rd = r.reading;
         UUID process = r.claim.process();
-        return inPage(r, page, (c, anchors) -> {
+        // the scopes with the anchors, before the renewal locks the watch: a silent page decides nothing and holds none
+        AtomicReference<HeldScopes> scopes = new AtomicReference<>();
+        Function<Connection, List<RowAnchor>> before = c -> {
+            scopes.set(heldScopes(c, rd));
+            return null;
+        };
+        return inPage(r, page, before, (c, anchors) -> {
             Optional<ProcessConsumer.Rule> rule = storedRule(c, rd, process);
             if (rule.isPresent()) decide(c, rd, process, anchors, rule.get(),
                 moving(c, rd, process, rule.get(), page, clock.now()).stream()
-                    .map(row -> inRun(rd, row.subject(), event)).toList());
+                    .map(row -> inRun(rd, row.subject(), event)).toList(), scopes.get());
             decided.run();
         });
     }
@@ -506,10 +513,12 @@ public class RowBaseline {
     /** A page of the parked subjects replayed, while the evaluations keep parking. */
     Step drain(Run r) {
         return Jdbc.transaction(adminDs, "RowBaseline.drain", c -> {
+            HeldScopes scopes = heldScopes(c, r.reading);
+            if (!carriesItsTable(c, r.reading, scopes)) return Step.STALE;
             Optional<List<RowAnchor>> renewed = RowWatchStore.renew(c, r.reading.tenant(), r.claim.process(),
                 r.claim.token(), lease, null, null);
             if (renewed.isEmpty()) return Step.STALE;
-            return replay(c, r, pageSize, renewed.get()) < pageSize ? Step.DONE : Step.MORE;
+            return replay(c, r, pageSize, renewed.get(), scopes) < pageSize ? Step.DONE : Step.MORE;
         });
     }
 
@@ -520,10 +529,12 @@ public class RowBaseline {
      */
     Step flip(Run r) {
         return Jdbc.transaction(adminDs, "RowBaseline.flip", c -> {
+            HeldScopes scopes = heldScopes(c, r.reading);
+            if (!carriesItsTable(c, r.reading, scopes)) return Step.STALE;
             Optional<RowWatchStore.Watch> w = RowWatchStore.lock(c, r.reading.tenant(), r.claim.process());
             if (w.isEmpty() || w.get().phase() != RowWatchStore.Phase.BASELINING
                 || !w.get().token().equals(r.claim.token())) return Step.STALE;
-            while (replay(c, r, pageSize, w.get().anchors()) == pageSize) {
+            while (replay(c, r, pageSize, w.get().anchors(), scopes) == pageSize) {
                 // the watch is held: nothing parks meanwhile, and a row skipped is not parked again: the tail ends
             }
             // held since its read: no replay can be owed meanwhile (onJoiner locks the watch as this does)
@@ -535,18 +546,28 @@ public class RowBaseline {
         });
     }
 
+    /** Out of its scope, the run stops with its subjects still parked: the baseline waits for the table to be back (#2729). */
+    private static boolean carriesItsTable(Connection c, Reading rd, HeldScopes scopes) {
+        return scopes.carries(c, rd.tenant(), rd.rule().process().scope(), rd.rule().process().onTable());
+    }
+
+    /** What the Process reads, held in its scope for a transaction that decides: its first statement (#2761). */
+    private static HeldScopes heldScopes(Connection c, Reading rd) {
+        return HeldScopes.of(c, rd.tenant(), List.of(rd.rule().process()));
+    }
+
     /**
      * Up to {@code limit} parked subjects, taken off the parking first (an evaluation that parks one again meanwhile
      * waits, then parks it anew), held, their rows read once, each evaluated on what its row is then, keyed on its first
      * event; a row gone is outside.
      */
-    private int replay(Connection c, Run r, int limit, List<RowAnchor> anchors) throws SQLException {
+    private int replay(Connection c, Run r, int limit, List<RowAnchor> anchors, HeldScopes scopes) throws SQLException {
         Reading rd = r.reading;
         List<Parked> parked = RowWatchStore.unpark(c, rd.tenant(), r.claim.process(), limit);
         if (parked.isEmpty()) return 0;
         Optional<ProcessConsumer.Rule> rule = storedRule(c, rd, r.claim.process());
         if (rule.isPresent()) decide(c, rd, r.claim.process(), anchors, rule.get(), parked.stream()
-            .map(p -> evaluation(rd, p.subject(), p.eventId())).toList());
+            .map(p -> evaluation(rd, p.subject(), p.eventId())).toList(), scopes);
         return parked.size();
     }
 
@@ -565,9 +586,9 @@ public class RowBaseline {
      * watch's, read under the hold the caller has on it (#2304).
      */
     private void decide(Connection c, Reading rd, UUID process, List<RowAnchor> anchors, ProcessConsumer.Rule rule,
-                        List<RowEntryWriter.Evaluation> es) throws SQLException {
+                        List<RowEntryWriter.Evaluation> es, HeldScopes scopes) throws SQLException {
         RowEntryWriter.decide(c, json, clock::now, rd.tenant(), es.stream()
-            .map(e -> new RowEntryWriter.Held(process, e.under(rule), anchors)).toList(), rows(rd));
+            .map(e -> new RowEntryWriter.Held(process, e.under(rule), anchors)).toList(), rows(rd), scopes);
     }
 
     /**

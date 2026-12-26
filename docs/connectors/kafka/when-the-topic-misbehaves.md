@@ -13,19 +13,19 @@ object, a JSON array, a JSON scalar:
 ```
 
 ```
-$ lm run get 4337fffd
-ID        CONNECTOR          ENDPOINT  STATUS     IN    OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-4337fffd  acme-kafka-poison  default   Completed  1000  857  143      143           2026-10-24 22:35  2026-10-24 22:35
-⚠ 143 rows quarantined — see: lm dlq list --run 4337fffd-5654-41a2-b32a-447a583e48ad
-$ lm dlq list --run 4337fffd-5654-41a2-b32a-447a583e48ad
+$ lm run get a60a0b76
+ID        CONNECTOR          ENDPOINT  STATUS     IN    OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+a60a0b76  acme-kafka-poison  default   Completed  1000  857  143      143           2026-12-25 11:14  2026-12-25 11:14  2026-12-25 11:14
+⚠ 143 rows quarantined — see: lm dlq list --run a60a0b76-3a97-4539-b9bb-2df7f48aa398
+$ lm dlq list --run a60a0b76-3a97-4539-b9bb-2df7f48aa398
 ID        CONNECTOR          RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-9b85fe53  acme-kafka-poison  4337fffd  MalformedSource  1                     acme.partners-poison:0:997:997 — message value is not a JSON…
-66e84e95  acme-kafka-poison  4337fffd  MalformedSource  1                     acme.partners-poison:0:990:990 — invalid JSON: Unexpected en…
-9edf38bb  acme-kafka-poison  4337fffd  MalformedSource  1                     acme.partners-poison:0:983:983 — message value is not a JSON…
-$ lm dlq get 9b85fe53-7f0a-4228-a645-0e88843c7d88
-ID:        9b85fe53-7f0a-4228-a645-0e88843c7d88
-Connector: acme-kafka-poison (9abf52e2-55a4-491d-82b6-4bde61d469b1)
-Run:       4337fffd-5654-41a2-b32a-447a583e48ad
+847dde1c  acme-kafka-poison  a60a0b76  MalformedSource  1                     acme.partners-poison:0:997:997 — message value is not a JSON…
+1da6bc66  acme-kafka-poison  a60a0b76  MalformedSource  1                     acme.partners-poison:0:990:990 — truncated JSON at column 12
+c8e8c8e9  acme-kafka-poison  a60a0b76  MalformedSource  1                     acme.partners-poison:0:983:983 — message value is not a JSON…
+$ lm dlq get 847dde1c-2e1a-425b-b412-51fef82560bd
+ID:        847dde1c-2e1a-425b-b412-51fef82560bd
+Connector: acme-kafka-poison (a5320769-61fa-4aa3-a3d5-41d715ba2b1d)
+Run:       a60a0b76-3a97-4539-b9bb-2df7f48aa398
 Reason:    MalformedSource
 Attempts:  1
 Message:   acme.partners-poison:0:997:997 — message value is not a JSON object
@@ -139,13 +139,14 @@ ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS 
 ## A broker that does not answer
 
 An address that does not answer, or refuses the connection, fails the run after about **60 s** —
-here `brokers: 10.255.255.1:9092`:
+here `brokers: 10.255.255.1:9092`. The message names the topic, never the address — a `brokers_env`
+secret can hold it:
 
 ```
-$ lm run get ffb91ec8
-ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-ffb91ec8  acme-kafka-down  default   Failed  0   0    0        0             2026-10-19 07:28  2026-10-19 07:29
-✖ run failed: the kafka broker did not answer within the client's metadata timeout (10.255.255.1:9092, topic acme.partners) — check the broker is up and reachable from the hub
+$ lm run get ff4135ac
+ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+ff4135ac  acme-kafka-down  default   Failed  0   0    0        0             2026-12-26 07:22  2026-12-26 07:23  
+✖ run failed: the kafka broker did not answer within the client's metadata timeout (topic acme.partners) — check the brokers the connector names are up and reachable from the hub
 ```
 
 A broker that comes back is picked up by the next scheduled slot.
@@ -154,8 +155,8 @@ A host name the hub cannot resolve (`brokers: no-such-host:9092`) fails at once,
 repeats it until the manifest is fixed:
 
 ```
-$ lm run get 38327a21
-ID        CONNECTOR          ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-38327a21  acme-kafka-nohost  default   Failed  0   0    0        0             2026-10-19 07:28  2026-10-19 07:28
-✖ run failed: Failed to construct kafka consumer — No resolvable bootstrap urls given in bootstrap.servers
+$ lm run get 78f4abfc
+ID        CONNECTOR          ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+78f4abfc  acme-kafka-nohost  default   Failed  0   0    0        0             2026-12-26 07:22  2026-12-26 07:22  
+✖ run failed: host not resolved: the hub checks where a source leads before it connects, and this one leads nowhere yet
 ```

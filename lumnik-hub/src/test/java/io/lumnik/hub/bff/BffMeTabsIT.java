@@ -35,9 +35,11 @@ class BffMeTabsIT {
         base.removeAll(searchModules);
 
         boolean pro = "commercial".equals(me.getString("edition"));
-        List<String> expectedTabs = new ArrayList<>(pro ? List.of("chat", "fiches", "inbox", "metrics")
-            : List.of("fiches", "inbox", "metrics"));
+        List<String> expectedTabs = new ArrayList<>(pro ? List.of("chat", "fiches", "inbox", "metrics", "state")
+            : List.of("fiches", "inbox", "metrics", "state"));
         if (!searchModules.isEmpty()) expectedTabs.add("search");
+        // The offer is the sorted union of the active modules' tabs (ModuleManifestRegistry.offeredTabs).
+        expectedTabs.sort(null);
 
         assertThat(tabs).containsExactlyElementsOf(expectedTabs);
         if (pro) {

@@ -38,7 +38,7 @@ class ExportAcceptanceSftpIT extends ExportAcceptanceScenarios {
     static void startSftp() throws Exception {
         sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
-        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp);
         relay = new GatedRelay("localhost", sftp.getMappedPort(22));
     }
 

@@ -20,6 +20,7 @@ import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.metric.PeriodColumns.Role;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.unit.UnitSql;
 import io.lumnik.hub.unit.UnitWarnings.Converted;
 import io.lumnik.hub.view.ColumnKind;
@@ -27,6 +28,10 @@ import io.lumnik.hub.view.FilterSql;
 import io.lumnik.hub.view.ViewFilter;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -256,6 +261,9 @@ public final class MetricCompiler {
         if (m.grain() != null) citation.put("grain", cited(m.grain(), v.e().zone()));
         citation.put("grouped", !m.by().isEmpty() || m.grain() != null);
         citation.put("measures", measures);
+        // the figures these move read under the same manifest as before (#2710, #2711): a watch reads them here
+        List<String> rules = CompiledRules.of(v);
+        if (!rules.isEmpty()) citation.put("rules", rules);
         if (m.across().declared()) citation.put("across", acrossCitation(v));
         if (m.overTime().declared()) citation.put("overTime", overTimeCitation(v));
         if (m.periods().declared()) citation.put("periods", periodsCitation(v));
@@ -716,7 +724,22 @@ public final class MetricCompiler {
 
     /** Filters as SQL, each typed by its entity column: the metric's {@code where} and a measure's own. */
     private static List<String> inlined(List<ViewFilter> filters, EntityColumns e) {
-        return filters.stream().map(f -> FilterSql.inlined(f, e.pgTypes().get(f.column()))).toList();
+        return filters.stream().map(f -> FilterSql.inlined(inZone(f, e), e.pgTypes().get(f.column()))).toList();
+    }
+
+    /**
+     * The filter, its date or time with no offset against a timestamp column read in the entity's zone (#2711), as the
+     * grain, the windows and the durations read the row: midnight of the day there, the first when a clock change gives
+     * it two, so the day is whole. Any other filter as it is, and one at the edge of the calendar too ({@code
+     * 9999-12-31}, no bound meant): its instant would be in no year a date is written in.
+     */
+    static ViewFilter inZone(ViewFilter f, EntityColumns e) {
+        if (e.zone().equals("UTC") || f.op().equals("~") || !f.temporalOperand()
+            || ColumnKind.ofType(e.pgTypes().get(f.column())) != ColumnKind.DATETIME) return f;
+        LocalDateTime clock = TemporalText.clock(f.value());
+        if (clock == null) return f;
+        OffsetDateTime at = clock.atZone(ZoneId.of(e.zone())).toOffsetDateTime().withOffsetSameInstant(ZoneOffset.UTC);
+        return at.getYear() < 1 || at.getYear() > 9999 ? f : new ViewFilter(f.column(), f.op(), at.toInstant().toString());
     }
 
     /**

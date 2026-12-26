@@ -83,3 +83,37 @@ func TestDoorGestures_onlyThePagesThisAtelierHas(t *testing.T) {
 		t.Errorf("no doors, no lines")
 	}
 }
+
+// #2663: the hub answered, and lm could not read its answer: that is not a platform lm cannot reach.
+func TestFriendlyAskError_anUnreadableAnswerIsNotAnUnreachablePlatform(t *testing.T) {
+	var out struct {
+		Answer int `json:"answer"`
+	}
+	err := client.ReadAnswer("POST /api/platform/rag/chat", []byte(`{"answer":"text"}`), &out)
+
+	msg := friendlyAskError(err, "atelier")
+
+	if strings.Contains(msg, "Can't reach") || msg != err.Error() {
+		t.Errorf("msg = %q", msg)
+	}
+}
+
+// #2674: the hub's own hint, carried by the error, replaces the page's generic one about schema discovery.
+func TestFriendlyAskError_theHubsHintReplacesTheGenericOne(t *testing.T) {
+	msg := friendlyAskError(&client.APIError{Status: 409,
+		Body: `{"error":"no schema discovered for scope 'atelier'","hint":"lm entity apply registers a schema for the scope"}`}, "atelier")
+
+	if strings.Count(strings.ToLower(msg), "hint:") != 1 || !strings.Contains(msg, "lm entity apply registers a schema") {
+		t.Errorf("msg = %q, want the hub's hint once and no other", msg)
+	}
+}
+
+// #2674: the 503 says the hub's hint as every other refusal does, one spelling on the panel.
+func TestFriendlyAskError_aModelDownSaysTheHintAsEveryRefusalDoes(t *testing.T) {
+	msg := friendlyAskError(&client.APIError{Status: 503,
+		Body: `{"error":"model unavailable","hint":"is the model runtime running?"}`}, "atelier")
+
+	if want := "Analytic engine unavailable: model unavailable\n  hint: is the model runtime running?"; msg != want {
+		t.Errorf("msg = %q, want %q", msg, want)
+	}
+}

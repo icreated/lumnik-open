@@ -10,6 +10,7 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -49,7 +50,7 @@ class HybridTargetSchemaCardIT {
 
     static WireMockServer wm;
 
-    @BeforeAll static void up()   { wm = new WireMockServer(0); wm.start(); configureFor("localhost", wm.port()); }
+    @BeforeAll static void up()   { wm = new WireMockServer(TestServers.onLoopback()); wm.start(); configureFor("localhost", wm.port()); }
     @AfterAll  static void down() { if (wm != null) wm.stop(); }
 
     @Test

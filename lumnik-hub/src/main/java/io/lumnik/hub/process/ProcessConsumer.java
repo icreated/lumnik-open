@@ -41,6 +41,7 @@ import java.util.SequencedMap;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -237,6 +238,13 @@ public class ProcessConsumer implements DeadLetterReplayer {
     private record Listening(List<Rule> rules, List<EntityListening> entities, List<LookupListening> lookups,
                              String hashColumn, Map<String, RuntimeException> unresolved) {
         boolean none() { return rules.isEmpty() && entities.isEmpty() && lookups.isEmpty(); }
+
+        /** Every process that listens, by name. */
+        Set<String> names() {
+            return Stream.of(rules.stream(), entities.stream().flatMap(e -> e.rules().stream()),
+                    lookups.stream().flatMap(l -> l.rules().stream())).flatMap(r -> r)
+                .map(r -> r.process().name()).collect(Collectors.toSet());
+        }
 
         /**
          * What listens, narrowed to the process {@code name} (a replay redoes one Process): what could not be resolved about
@@ -464,6 +472,9 @@ public class ProcessConsumer implements DeadLetterReplayer {
                 : "process '" + name + "' no longer listens on the event");
         }
         evaluate(event, on, replayOutbox);
+        store.outOfScope(event.getTenantId()).stream().filter(on.names()::contains).findFirst().ifPresent(left -> {
+            throw new IllegalStateException("process '" + left + "' decides nothing: its table is not in its scope");   // #2729
+        });
         if (!on.unresolved().isEmpty()) throw on.unresolved().values().iterator().next();
     }
 

@@ -8,7 +8,9 @@
 ```
 $ lm csv ingest ./clients.csv --name quick-look --scope demo
 Ingested ./clients.csv into ext.quick_look
+  • rows read:       2
   • rows written:    2
+  • rows in table:   2
   • promoted cols:   3
       - row_id (bigint)
       - email (text)
@@ -20,7 +22,9 @@ A dormant connector is registered — see `lm connector list`.
 
 - The rows land in `ext.<name>`. `--name quick-look` gives `ext.quick_look`: the name is
   lower-cased, and any character other than a letter or a digit becomes `_`.
-- Numbers and true/false become typed columns. Dates stay text, like `signup_date` above.
+- Numbers and true/false become typed columns, when every row loaded holds one. Dates stay text, like `signup_date`
+  above.
+- A value with a useless zero in front is a code: `01000` makes its column text, and keeps its zeros.
 - The file is askable at once in the scope you pass (Pro, AI on). Without `--scope`, it goes to
   `system`.
 - On lumnik Open, or with the AI off, the last lines read `A one-shot: no run recorded, nothing
@@ -29,10 +33,13 @@ A dormant connector is registered — see `lm connector list`.
 A **dormant** connector is registered under the table's name, here `quick_look`. It never runs on its own. Inspect it,
 turn it into a manifest, or remove it with `lm connector delete quick_look`.
 
-The file is written 500 rows at a time, and the dormant connector is registered before the first batch. A load that
-stops halfway, on an error or a timeout, leaves the rows written so far with their connector. Load the same file again
-to complete it, or remove both with `lm connector delete quick_look`. A delete during a load waits for the batch being
-written, then removes all the load wrote: no batch is written after it.
+**Every row of the file is kept.** No column is taken as a key: a row is known by its whole content. Two rows that are
+the same in every column count as one.
+
+The file is written 500 rows at a time. The dormant connector is registered before the first batch. A load that stops
+halfway, on an error or a timeout, keeps the rows written so far, with their connector. Load the same file again to
+complete it, or remove both with `lm connector delete quick_look`. A delete during a load waits for the batch being
+written. It then removes every row the load wrote, and no batch is written after it.
 
 ## Where the file can be
 
@@ -53,17 +60,32 @@ lm csv ingest s3://acme-exports/billing/ --region eu-west-3 --suffix .csv
 
 ## Load it again
 
-The same name refreshes the table. Rows are deduplicated, new columns added:
+The same name adds to the same table. A row the table already holds is not written again:
 
 ```
 $ lm csv ingest ./clients.csv --name quick-look --scope demo
-Re-ingested ./clients.csv into ext.quick_look — refreshed, rows deduplicated by key
-  • rows written:    3
+Loaded ./clients.csv into ext.quick_look again
+  • rows read:       2
+  • rows written:    0 (2 already there, or twice in the file)
+  • rows in table:   2
   • promoted cols:   3
       - row_id (bigint)
       - email (text)
       - signup_date (text)
 ```
+
+- **A row you edited in the file is added beside its old version.** The old one stays: nothing says which row it
+  replaces.
+- **A new column with values makes every row a new one,** for the same reason.
+- **To replace the table by the new file,** delete the load, then load again:
+
+    ```bash
+    lm connector delete quick_look
+    lm csv ingest ./clients.csv --name quick-look --scope demo
+    ```
+
+- **To follow a file that changes,** write a `csv-file` connector on it:
+  [the file is the table](csv.md#one-file-is-the-table-full-refresh).
 
 A different `--scope` moves the table to that scope.
 
@@ -87,5 +109,9 @@ To make it recurring, write a `csv-file` connector under **the registered name**
 | `Error: API error 400: malformed CSV row at line 3 — Record has 3 values but only 2 columns are declared` | Fix line 3 of the file, load it again. |
 | `Error: API error 413 (request too large): the hub accepts a request body up to 10 MB …` | Put the file on SFTP or S3, and load it from there. |
 | `Error: API error 409: the name 'articles' belongs to a configured connector …` | Pass another `--name`. |
+| `Error: API error 400: the file cannot be loaded: its header row gives columns 1 and 3 the same name …` | Rename one of the two columns in the file. |
+| `column 'cp' of the table is bigint since its first load, and the file holds other values in it …` | The first load read `cp` as a number. Load the file under another `--name`, or delete the load with `lm connector delete NAME` and load it again. If the message comes back, another tenant uses the table: take another `--name`. |
 | `name 'clients' would ingest 3 files into one dataset …` | Drop `--name` (one table per file), point at one file, or write a connector with a glob. |
+| `2 rows of the file replaced another with the same 'client' …`, or `the check for replaced rows is incomplete …` | This table was first loaded before v1.24.0, by its first column. Load the file under another `--name` to keep every row ([upgrade note](../operations/upgrade.md#a-one-shot-csv-load-keeps-every-row)). |
+| `row 12 of the file has no value in 'client', the column this one-shot knows its rows by` | Fill the cell, or load the file under another `--name`: every row is then kept. |
 | A second connector appears after `lm apply -f` | The manifest's `metadata.name` differs from the registered name. Delete the duplicate. |

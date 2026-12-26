@@ -5,10 +5,12 @@ import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.outbound.OutboundUnresolvedException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.ConnectException;
 import java.sql.SQLException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,13 +29,22 @@ class ExportFailureTextTest {
         .build();
     String text = ExportFailureText.of(new RuntimeException("wrap " + SECRET, sdk));
     assertThat(text).doesNotContain(SECRET)
-        .isEqualTo("S3Exception (status 403, SignatureDoesNotMatch)");
+        .isEqualTo("HTTP 403 SignatureDoesNotMatch");
+  }
+
+  /** #2688: an SDK client failure — a connection that failed — said by its kind, as a run's S3 step does; never its host. */
+  @Test
+  void anSdkClientFailureIsSaidByItsKind() {
+    SdkClientException sdk = SdkClientException.builder()
+        .message("Unable to execute HTTP request: Connect to minio-" + SECRET + ".internal:9000 failed")
+        .cause(new ConnectException("Connection refused")).build();
+    assertThat(ExportFailureText.of(sdk)).isEqualTo("connection failed");
   }
 
   @Test
-  void aThirdPartyMessageIsReplacedByItsClassName() {
+  void aThirdPartyMessageIsReplacedByWordsNeverByItsClass() {
     String text = ExportFailureText.of(new UncheckedIOException(new IOException("auth fail " + SECRET)));
-    assertThat(text).isEqualTo("UncheckedIOException");
+    assertThat(text).isEqualTo("an internal step failed");
   }
 
   @Test
@@ -51,10 +62,10 @@ class ExportFailureTextTest {
   }
 
   @Test
-  void anUnauthoredIllegalStateIsNamedByItsClassOnly() {
-    // Recognised by type, never by where it was thrown: an ISE's message may quote anything.
+  void anUnauthoredIllegalStateIsSaidInWordsOnly() {
+    // Recognised by type, never by where it was thrown: an ISE's message may quote anything, its class is the log's.
     assertThat(ExportFailureText.of(new IllegalStateException("token " + SECRET)))
-        .isEqualTo("IllegalStateException");
+        .isEqualTo("an internal step failed");
   }
 
   @Test

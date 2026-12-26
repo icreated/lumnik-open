@@ -124,7 +124,7 @@ func newAppListCmd() *cobra.Command {
 			}
 			rows, err := client.DecodeApps(raw)
 			if err != nil {
-				return errNotAListOfApps
+				return err // a list, of apps lm cannot read (#2663)
 			}
 			return output.Print(cmd.OutOrStdout(), format,
 				[]string{"NAME", "TITLE", "SCOPE", "ICON", "ACCENT", "BACKGROUND", "DEFAULT", "TABS"}, rows,

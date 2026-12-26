@@ -42,7 +42,7 @@ class JdbcChunkReaderFetchSizeTest {
     when(rs.getMetaData()).thenReturn(mock(ResultSetMetaData.class)); // no column, no row: only the wiring matters
 
     new JdbcChunkReader("jdbc:postgresql://source/erp", "u", "p", null, "public", "t", null, List.of("id"),
-        JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC)
+        JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK)
         .read(500, ConnectorCursor.empty(), null);
 
     var order = inOrder(ps);

@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -37,7 +38,7 @@ class SoapConnectorIT {
 
     static WireMockServer wm;
 
-    @BeforeAll static void start() { wm = new WireMockServer(0); wm.start(); configureFor("localhost", wm.port()); }
+    @BeforeAll static void start() { wm = new WireMockServer(TestServers.onLoopback()); wm.start(); configureFor("localhost", wm.port()); }
     @AfterAll static void stop() { if (wm != null) wm.stop(); }
     @BeforeEach void reset() { wm.resetAll(); }
 
@@ -298,5 +299,7 @@ class SoapConnectorIT {
         assertInstanceOf(RunStatus.Failed.class, s);
         assertTrue(((RunStatus.Failed) s).message().toLowerCase().contains("fault"),
             "Expected a SOAP Fault message, got: " + ((RunStatus.Failed) s).message());
+        assertFalse(((RunStatus.Failed) s).message().contains("QueryPage failed"),
+            "the faultstring is the service's own, never served (#2683), got: " + ((RunStatus.Failed) s).message());
     }
 }

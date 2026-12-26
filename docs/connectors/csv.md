@@ -54,7 +54,7 @@ is evaluated in UTC.
 What landed in `connector.t_csv_local_simple` — the header row became the columns:
 
 ```
-lumnik=> select row_id, email, signup_date from connector.t_csv_local_simple;
+lumnik=> select row_id, email, signup_date from connector.t_csv_local_simple order by row_id;
  row_id |    email    | signup_date
 --------+-------------+-------------
  1      | alice@x.com | 02/06/2026
@@ -79,6 +79,18 @@ ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS 
 - **Every file is read again after you apply a changed `mapping:`.**
 - **The table deduplicates**: after three runs it holds 3 rows, not 5.
 - `SKIPPED` and `DEAD-LETTERS` are explained [below](#malformed-rows-the-per-row-dlq).
+
+A file that arrives with a renamed column would fill the table with empty values. So say which columns it must
+bring, in the manifest's `spec`:
+
+```yaml
+  mapping:
+    dataset:
+      - require-headers: { columns: [row_id, email, signup_date] }
+```
+
+The run then ends `Failed` and names the missing column. The rows of the last good file stay
+([A column that goes missing](#a-column-that-goes-missing)).
 
 ## The three transports
 
@@ -119,7 +131,7 @@ transport:
 - **Glob**: `*` and `?`, in the **final filename segment** only. `**` does not reach into
   subfolders.
 - **A glob in a folder name fails the run**: `imports/*/x.csv` gives
-  `Failed to resolve path pattern: /tmp/drop/1/imports/*/x.csv`. So does a glob whose folder does
+  `csv-file: the files of imports/*/x.csv could not be listed`. So does a glob whose folder does
   not exist.
 - **No name is excluded implicitly** — use `*.csv` to keep `.tmp` files out.
 - **A path that matches nothing is not an error**: the run completes with `IN 0`. This holds for
@@ -224,13 +236,22 @@ b31b1efe  sftp-badkey  default   Failed  0   0    0        0             2026-09
   rows. Use it only for a throwaway container whose key changes at every restart — as the demo
   manifest [`30-sftp-key.yaml`](#ingest-an-sftp-folder-nightly) does.
 
-A wrong password, or a user who cannot read the folder:
+A wrong password:
 
 ```
-$ lm run get 22957eeb
-ID        CONNECTOR                    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-22957eeb  sftp-c-bpartner-credentials  default   Failed  0   0    0        0             2026-09-04 14:23  2026-09-04 14:23
-✖ run failed: SFTP error (SSH_FX_PERMISSION_DENIED): Permission denied
+$ lm run get f1842502
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f1842502  csv-sftp   default   Failed  0   0    0        0             2026-12-25 15:38  2026-12-25 15:38
+✖ run failed: SFTP connect failed: the server refused the credentials
+```
+
+A user who cannot read the folder:
+
+```
+$ lm run get 1ca35610
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+1ca35610  csv-sftp   default   Failed  0   0    0        0             2026-12-25 15:38  2026-12-25 15:38
+✖ run failed: SFTP list failed for /upload/locked: permission denied
 ```
 
 **Which files a run reads:**
@@ -303,10 +324,11 @@ parser:
   lines: false                  # true: one line = one row, one column `line` (fixed width, logs)
   short_rows: error             # default; skip-leading skips a key;value block before the table
   escape: "\\"                  # optional; the character that escapes a quote inside a value (default: the quote is doubled)
+  optional_columns: [note]      # columns the file may come without (default: none)
 ```
 
-- **The encoding and the delimiter are guessed per file.** Declare `delimiter` or `encoding`
-  when the guess is wrong.
+- **The encoding and the delimiter are guessed per file.** A UTF-8 file needs no declaration. Declare
+  `delimiter` or `encoding` when the guess is wrong.
 - **A doubtful guess is said.** A DOS export (FoxPro, Clipper, dBase) read as windows-1252
   turns `Huré` into `Hur‚`. When the guess looks like that, the run ends `Partial`. Its error
   names the file and the encoding chosen. Declare the right encoding (`encoding: IBM850`), or the
@@ -338,6 +360,7 @@ parser:
 
     The value then reads `Client: "never received", chased`. `escape` is one character, not the
     delimiter or the quote, and not allowed with `lines: true`.
+
 - **A header name is trimmed.** ` DATE_MAJ ` gives `DATE_MAJ`. Values keep their padding;
   `clean: { strip: true }` removes it.
 - **A value holding a NUL byte (`0x00`) sends its row to the dead letters** (`lm dlq list`).
@@ -443,6 +466,62 @@ parser:
 - **An empty value is a present column.** `1,` against two columns is written, and the second
   value is `null`: `""` is in the default `null_values`. To keep `""`, declare your own list.
 
+### A column that goes missing
+
+An export renames `days_overdue` to `days_late`. The run ends `Failed`, and no row of that file is loaded:
+
+```text
+csv-file: accounting/open-items.csv: its header row has no column 'days_overdue', which the mapping reads — no row of the file was loaded. Put the column back in the file, or, if the file may come without it, name it in parser.optional_columns
+```
+
+- **A column is required when something reads it:** a hook of the manifest's `mapping:`
+  ([`require-headers`](transformers.md#require-headers-refuse-a-file-with-the-wrong-shape) included), or an
+  [entity](../entities.md) over the connector's table.
+- **A column that `map-columns` drops is required too.** Renamed, it would enter the table under its new name. When the
+  export stops sending it, take it out of `drop`.
+- **Any other column may go or come.** A new one is added to the table. A column that only a process, a workflow or a
+  view reads is one of these: name it in `require-headers`.
+- **A column the file may come without** goes in `optional_columns`, spelt as in the header. Its cells are then empty
+  in the rows of a file without it. If `require-headers` names it, take it out of there.
+- **In a folder of files**, the refused file stops the run. The files after it wait, and a few small ones just before it
+  may wait with it. Correct the file, or take it out of the folder: the next run reads them all.
+- **A column renamed for good:** give it its old name back in the `mapping:`. The table, the entity and the figures over
+  them change nothing. Files that still have the old name are read too:
+
+    ```yaml
+    mapping:
+      row:
+        - map-columns: { rename: { days_late: days_overdue } }
+    ```
+
+    If `require-headers` names the column, write the new name there: it reads the file as it comes.
+
+- A file read without a header line (`has_header: false`, `lines: true`) has no column to lose: its rows must have the
+  declared number of values.
+
+### A column name given twice { #a-column-name-given-twice }
+
+An export may write `Code` for the customer and `Code` again for the article. A row holds one value per name, so one of
+the two would be lost: the run fails and no row of the file is loaded.
+
+```
+csv-file: orders.csv: its header row gives columns 1 and 3 the same name, and one of them would be lost: rename one
+```
+
+Rename one at the source. If you cannot change the export, name the columns yourself. The header line is then a row like
+the others: `filter-where` takes it out.
+
+```yaml
+parser:
+  has_header: false
+  columns: [customer, label, article]
+mapping:
+  dataset:
+    - filter-where: { column: customer, regex: '(?s)(?!\s*Code\s*$).*' }   # the header line
+```
+
+`Code` and `code` are two names. `Code` and `Code ` are one: the spaces around a name are removed.
+
 ## Malformed rows — the per-row DLQ
 
 A malformed row never fails the file. It goes to the dead-letter queue (**DLQ**), reason
@@ -459,28 +538,28 @@ BADROW2
 ```
 
 ```
-$ lm run get 0a4af97d
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-0a4af97d  csv-malformed  default   Completed  6   4    2        2             2026-10-19 01:40  2026-10-19 01:40
-⚠ 2 rows quarantined — see: lm dlq list --run 0a4af97d-cac0-4de0-a299-1db4599b8b31
-$ lm dlq list --run 0a4af97d-cac0-4de0-a299-1db4599b8b31
+$ lm run get 58541d0f
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+58541d0f  csv-malformed  default   Completed  6   4    2        2             2026-12-24 16:00  2026-12-24 16:00  2026-12-24 16:00
+⚠ 2 rows quarantined — see: lm dlq list --run 58541d0f-b608-40ed-8211-73703a8049ee
+$ lm dlq list --run 58541d0f-b608-40ed-8211-73703a8049ee
 ID        CONNECTOR      RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-556c4da1  csv-malformed  0a4af97d  MalformedSource  1                     /tmp/exports/erp-export/c_bpartner_malformed.csv:6 — Record …
-a2867c28  csv-malformed  0a4af97d  MalformedSource  1                     /tmp/exports/erp-export/c_bpartner_malformed.csv:4 — Record …
+0cfb9379  csv-malformed  58541d0f  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:6 — Record has 1 value b…
+ae520af4  csv-malformed  58541d0f  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:4 — Record has 3 values …
 ```
 
 The entry keeps every raw value, with the file and line:
 
 ```
-$ lm dlq get a2867c28
-ID:        a2867c28-0424-44f7-86dd-77f3a0d86872
-Connector: csv-malformed (434507c6-df49-4a09-a59f-dfb5df0589e9)
-Run:       0a4af97d-cac0-4de0-a299-1db4599b8b31
+$ lm dlq get ae520af4
+ID:        ae520af4-2001-4ba1-9e0a-788cf290d5f5
+Connector: csv-malformed (154d9d50-c7ee-45f4-8042-c3112749c894)
+Run:       58541d0f-b608-40ed-8211-73703a8049ee
 Reason:    MalformedSource
 Attempts:  1
-Message:   /tmp/exports/erp-export/c_bpartner_malformed.csv:4 — Record has 3 values but only 2 columns are declared
-Detail:    {"file":"/tmp/exports/erp-export/c_bpartner_malformed.csv","line":4,"message":"Record has 3 values but only 2 columns are declared"}
-Payload:   {"raw":["BADROW","trop de colonnes","erp legacy glitch"],"file":"/tmp/exports/erp-export/c_bpartner_malformed.csv","line":4}
+Message:   erp-export/c_bpartner_malformed.csv:4 — Record has 3 values but only 2 columns are declared
+Detail:    {"file":"erp-export/c_bpartner_malformed.csv","line":4,"message":"Record has 3 values but only 2 columns are declared"}
+Payload:   {"raw":["BADROW","trop de colonnes","erp legacy glitch"],"file":"erp-export/c_bpartner_malformed.csv","line":4}
 Resolution: open
 ```
 
@@ -530,7 +609,8 @@ The removed count sits outside `IN = OUT + SKIPPED`: the run never read those ro
 does not change. Then the guards judge the run. An accepted run changes the table at once: the new
 rows, the rows met again and the rows removed, with their events. A refused run
 changes nothing: no row, no event, and every metric and export reads what it read before. A run
-that stops half-way publishes nothing either; the run that resumes the file publishes all of it.
+that stops half-way publishes nothing either: the next one reads the file again from its first row. If the
+file is gone by then, that run fails and says so, until the file is back.
 
 **Four guards: the run fails and nothing is published.** The next run reads the whole file again,
 and judges it against the table the last accepted run left.
@@ -583,7 +663,7 @@ ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED  
   `the file changed while this run was reading it, so the run met parts of two versions — nothing was removed`.
   Have the producer write elsewhere, then rename the file in.
 
-The guards speak only when rows would be removed. A dead letter on a new row, with nothing to
+The first three guards speak only when rows would be removed; a file that changed while it was read is always refused. A dead letter on a new row, with nothing to
 remove, completes as usual (`IN 5  OUT 4  DEAD-LETTERS 1`).
 
 **A changed row is not a removed row.** The run writes its new version and drops the old one.
@@ -630,13 +710,14 @@ refresh:
   whole, with the same guards. A row the new version no longer holds leaves the table.
 - A version already read is not read again: nothing is published, nothing removed. As for a local file, `lm run get`
   says `• 1 file(s) unchanged since they were last read — not read again`.
+- An older export put back on the server is read like any other version, whatever its date.
 - Without `snapshot: true`, the same remote file only ever adds rows.
 - A snapshot is read over **sftp** only. An s3 source reads every object under its prefix, never one key: `lm
   validate` refuses `refresh.snapshot` there.
 - `lm validate` refuses a snapshot on a glob (`*.csv`: several files are not one state) and with
   `after_process` archive, move or delete (the file must stay for the next run to compare).
-- A file rewritten while it is read refuses the run; the next run reads the new version. A run that failed
-  half-way is not resumed on a newer version: that version is read from its first row.
+- A file rewritten while it is read refuses the run; the next run reads the new version. After a run
+  that stopped half-way, the next one reads the file from its first row.
 
 A `refresh` block on a drop folder is flagged:
 
@@ -756,8 +837,8 @@ $ lm connector get erp-open-items
 - **A file read again is not a delivery.** A re-run that reads an old file again changes nothing.
 - **The decision stays in the inbox** until it is treated (`lm inbox ack`). The next delivery does not remove it.
 - **A disabled connector or endpoint expects nothing.** `lm connector pause` suspends the expectation; `resume`
-  starts it again from now. Deadlines in between are not judged. A miss judged before the pause is kept: after
-  `resume` the endpoint is still `MISSED`, under the same decision, until a new file ends the streak.
+  starts it again from now. Deadlines in between are not judged. A miss judged before the pause is kept. After
+  `resume`, the endpoint is `MISSED` again until a new file ends the streak. The inbox keeps the same decision.
 - **A changed expectation starts again from now.** Applying the same expectation again keeps an open streak.
 - **Files only.** `lm validate` refuses `expects` on a database, REST or Kafka connector: their runs say when lumnik
   asked, not when the source produced its data.
@@ -880,8 +961,8 @@ $ lm validate -f typo.yaml
 
 - One table per connector, `connector.t_<name>`, columns from the header (or `parser.columns`).
 - **Reserved column names:** `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`,
-  `_mapping_version`, `tenant_id`, and `_seen_run` on a one-file table. A source column with one
-  of these names is refused: rename it with
+  `_mapping_version`, `tenant_id`, [`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one), and `_seen_run` on
+  a one-file table. A source column with one of these names is refused: rename it with
   [`map-columns`](transformers.md#map-columns-legacy-column-names-cust_nm).
 - **Two identical lines are one row.** `OUT` counts the lines; the table holds distinct rows.
 - **`target.indexes`** declares Postgres indexes — `{ columns: [...], unique: <bool> }`
@@ -969,13 +1050,20 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `SFTP host key refused for host:22 — the server presented SHA256:…` | `host_key_fingerprint` absent or wrong, with `strict_host_key: true` (the default) | confirm the presented fingerprint out of band (`ssh-keyscan -p 22 HOST \| ssh-keygen -lf -`), paste it into `host_key_fingerprint` |
-| `SFTP error (SSH_FX_PERMISSION_DENIED): Permission denied` | wrong password/key, or the user cannot read `path` | `lm secret list`, then `lm secret set <NAME>` (a private key is many lines — pipe it with `<NAME> -`); check the folder's rights |
+| `SFTP connect failed: the server refused the credentials` | wrong password or key | `lm secret list`, then `lm secret set <NAME>` (a private key is many lines — pipe it with `<NAME> -`) |
+| `SFTP list failed for /erp-export: permission denied` (or `no such file or folder`; `SFTP open failed for …` for one file) | the user cannot read the folder of `path`, or a file in it, or it is not there | check the folder, the file and their rights on the server |
 | `at least one of key_env, password_env is required when kind is sftp` | neither credential declared | `lm secret set <NAME>`, then `password_env: <NAME>` or `key_env: <NAME>` |
 | run `Failed`: `S3 credentials unavailable (access_key_env=…, secret_key_env=…)` | no `lm secret` holds one of those names — the hub's own AWS variables are not read | `lm secret set <NAME>` for each name the message gives |
 | run `Failed`: `the local transport is off on this hub` | `LUMNIK_CSV_LOCAL_ROOT` is not set | the operator sets it to the folder the files land in, then recreates the hub: `deploy/selfhost/up.sh` (add `--build` for a stack run from source), or on Helm `helm upgrade` with it in `hub.extraEnv`. A plain restart keeps the old environment |
 | `lm apply` refused, or run `Failed`: `a local path is relative to its tenant's folder of the root` | `path` starts with `/` | write it relative to `<root>/<tenant id>`: `orders/*.csv`, not `/tmp/drop/1/orders/*.csv` |
 | run `Failed`: `a local path must lie inside its tenant's folder of the root` | `path` reaches out of `<root>/<tenant id>` through `..` or a link | move the files into the tenant's folder, and write `path` relative to it |
 | run `Failed`: `… (Service: S3, Status Code: 403, …)` | invalid S3 credentials, or a bucket policy that refuses the user | check the secrets named by `access_key_env` / `secret_key_env`, and the bucket's policy |
+| run `Failed`: `remote read failed for /in/x.csv: the transfer failed` (or `the transfer timed out`) | the SFTP or S3 stream broke while the file was read | nothing to undo: nothing was archived or skipped, and the next run reads the file on from the last chunk it wrote (from its first row if none was). If it comes back, mind the server's idle timeout (*One session per run*, above) |
+| run `Failed`: `csv-file: /in/x.csv: a quoted value in its header row does not close where expected` | a quoted value in the header row has no closing `"`, or a character right after it (in a data row, it is a dead letter instead) | fix the file at the source: until then every run fails on it, and the files after it wait |
+| run `Failed`: `csv-file: /in/x.csv: its header row has an empty column name` | a header like `id,name,` — a trailing delimiter names an empty column | fix the header at the source, or `has_header: false` with `parser.columns` |
+| run `Failed`: `csv-file: /in/x.csv: its header row gives columns 1 and 3 the same name, …` | two columns of the export have one name | rename one at the source, or see [A column name given twice](#a-column-name-given-twice) |
+| run `Failed`: `csv-file: in/x.csv: its header row has no column 'amount', which the mapping reads` (or `which an Entity reads`) | the file came without a column that is read | get the file corrected, or see [A column that goes missing](#a-column-that-goes-missing) |
+| run `Failed`: `csv-file: the hub could not keep a local copy of /in/x.csv` (or `could not make`) | the hub's own disk, where it copies a remote file before reading it (full, say) | the operator frees room on the hub's temporary folder; the next run reads the file again |
 | dead letters `Record has 2 values but 12 columns are declared`, one per line of a `key;value` block | an export that opens with a block before its table | `has_header: false`, `columns`, and `parser.short_rows: skip-leading` — see [Parser](#parser) |
 | `required field missing (required when has_header is false and lines is off)` | a headerless parser without names | `parser.columns: [a, b, …]` in file order |
 | `after_process: archive is not executed on local connector runs` | a relocation on a local transport | `after_process: none`, or an sftp/s3 transport |
@@ -990,6 +1078,7 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 | run `Failed`: `N of M rows would be removed: the file holds …` | the one local file lost more rows than `refresh.max_removed` allows | check the file; for a real purge raise `refresh.max_removed` (or `off`), re-apply, run again — see [full refresh](#one-file-is-the-table-full-refresh) |
 | run `Failed`: `the file is empty: a full refresh never empties a table` | the one local file holds a header and no row | fix the export; to empty the table, `lm connector delete` |
 | run `Failed`: `N row(s) of the file went to the dead letters this run` | a line of the one local file could not be read | `lm dlq list --run <id>`, fix the export, run again |
+| run `Failed`: `… is gone, and the last run stopped before its end` | the last run stopped in the middle of the file, and the file has been moved or deleted since | put it back and run again; if it will not come back, `lm endpoint reset-cursor <connector>/<endpoint>` |
 | run `Failed`: `the file changed while this run was reading it` | the producer rewrote the file mid-run | run again; have the producer write elsewhere and rename the file in |
 | rows gone from a local table after a run | the file no longer holds them | `lm run get <id>` says `N row(s) removed`; to keep history, ingest a folder (`*.csv`) |
 | a source column shares a reserved column name | one of the [reserved columns](#target-table) | rename it with `map-columns` |

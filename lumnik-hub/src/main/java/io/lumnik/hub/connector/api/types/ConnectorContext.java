@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.api.types;
 
 import io.lumnik.hub.connector.api.helpers.CredentialResolver;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
@@ -34,7 +35,7 @@ public record ConnectorContext(
   @SuppressWarnings("unchecked")
   public <T> T configValue(String key, Class<T> type) {
     Object v = config.get(key);
-    if (v == null) throw new IllegalArgumentException("Missing config key: " + key);
+    if (v == null) throw new ConfigValidationException("Missing config key: " + key);
     if (!type.isInstance(v) && Number.class.isAssignableFrom(type) && v instanceof Number n) {
       if (type == Integer.class) return (T) Integer.valueOf(n.intValue());
       if (type == Long.class)    return (T) Long.valueOf(n.longValue());

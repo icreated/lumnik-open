@@ -453,6 +453,11 @@ spec:
   `tonneau` too. A row that wrote `tonneau` before the unit was named holds no value until the
   `kind: Units` apply that names it. From then on, the row converts. The Entity is not applied
   again.
+- **What was computed before is computed again.** A stored metric over such an Entity, or over an Entity that reads
+  it, gives no figure for the time of one computation, a minute or so, and a vital over it is `unknown`: the old figure is
+  not said again. A process reads every row again, and decides on those that now meet its condition. It takes a row it
+  had already seen without a value when it started as it is, with no decision. A row an export has sent is not sent
+  again until it changes.
 - **The tenant's only.** In another tenant's Entity, `tonneau` is a unit the hub does not know. An
   Entity every tenant shares reads the list only, and the shared `kind: Units`, applied from
   `hubadmin`, defines no units.
@@ -530,17 +535,15 @@ into each other: see [Several currencies](#several-currencies).
 
 ## Several currencies
 
-The hub never converts a currency. A rate changes every day. The amount a business booked was
-converted once, by its bank or its bookkeeping, at that day's rate. The hub does not compute it
-again.
+The hub never converts one currency into another. A rate changes every day. Your bank or your
+bookkeeping converted each amount once, at that day's rate.
 
-- **One figure per currency.** A column whose currency is read from each row
-  (`unit: "{currency}"`) is summed per currency: `by: [currency]` on the metric. Or hold it to
-  one: `where: [currency=EUR]`.
+- **One figure per currency.** When each row names its currency (`unit: "{currency}"`), sum it
+  per currency with `by: [currency]` on the metric. Or keep one currency: `where: [currency=EUR]`.
 - **The amount your source already converted.** A bank statement is in its account's currency. A
-  ledger books every amount in the company's currency: a FEC's `Debit` and `Credit` are in euros,
-  the original amount beside them in `Montantdevise` and `Idevise`. Read that column and declare
-  its currency: `debit: { unit: EUR }`.
+  ledger books every amount in the company's currency. In a French ledger export (FEC), `Debit` and
+  `Credit` are in euros, and the original amount is in `Montantdevise` and `Idevise`. Read `Debit`
+  and `Credit`, and declare their currency: `debit: { unit: EUR }`.
 - **A document stays in its own currency.** An order or an invoice is in its transaction's
   currency. A total across currencies comes from the ledger, not from the documents.
 

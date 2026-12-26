@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/textsafe"
 	"github.com/spf13/cobra"
 )
@@ -121,6 +122,10 @@ func Run(root *cobra.Command, stdout, stderr io.Writer) int {
 			return v.Code
 		}
 		fmt.Fprintf(errW, "Error: %v\n", err)
+		var unreadable *client.AnswerUnreadable
+		if verbose, _ := root.PersistentFlags().GetBool("verbose"); verbose && errors.As(err, &unreadable) {
+			fmt.Fprintf(errW, "  the decoder said: %v\n", unreadable.Err) // Go's own words, for a bug report (#2663)
+		}
 		return 1
 	}
 	return 0

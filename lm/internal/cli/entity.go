@@ -231,8 +231,9 @@ func newEntityDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete NAME",
 		Short: "Remove an entity (drops its view, frees the connectors that fed it)",
-		Long: "Remove an entity: its view is dropped for every tenant, every search index over it goes\n" +
-			"with it, and the connectors that fed it are freed.\n\n" +
+		Long: "Remove an entity: its view is dropped and every search index over it goes\n" +
+			"with it, and the connectors that fed it are freed. An entity applied from\n" +
+			"hubadmin is shared: this removes it for every tenant.\n\n" +
 			"lm names the search index you can see over it and asks you to type 'delete' first;\n" +
 			"--force skips the question in a script.",
 		Args: cobra.ExactArgs(1),
@@ -246,7 +247,7 @@ func newEntityDeleteCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				what := "delete entity " + args[0] + " — its view, for every tenant"
+				what := "delete entity " + args[0] + " — its view (for every tenant if the entity is shared)"
 				for _, ix := range indexes { // a tenant holds at most one index per entity
 					if strings.EqualFold(ix.Entity, args[0]) {
 						what += ", and search index " + ix.Name

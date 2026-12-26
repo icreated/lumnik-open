@@ -1,5 +1,6 @@
 package io.lumnik.hub.export.run;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.export.ExportManifestStore;
@@ -22,8 +23,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The {@code connector.export_run} delivery ledger (V54). Same posture as ExportManifestStore:
@@ -561,6 +564,27 @@ public class ExportRunLedger {
                     ps.setInt(4, limit);
                 },
                 rs -> view(rs)));
+    }
+
+    /** How an Export's last run ended (#2697); {@code failureCode} on a Failed one only. */
+    public record LastRun(ExportRunStatus status, Instant endedAt,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) ExportFailureCode failureCode) {}
+
+    /**
+     * The newest ended run of every Export of the tenant, by name; none for one that never ran. A run in flight is
+     * passed over: until it ends, the one before it still stands. Only the stored Export's own runs, as {@link #list}.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Map<String, LastRun> lastEnded(long tenantId) {
+        return session().doReturningWork(conn -> Jdbc.query(conn, "ExportRunLedger.lastEnded",
+                "SELECT m.name, r.status, r.ended_at, r.failure_code FROM connector.export_manifest m "
+              + "CROSS JOIN LATERAL (SELECT status, ended_at, failure_code FROM connector.export_run "
+              + "WHERE tenant_id = m.tenant_id AND export_name = m.name AND export_id = m.id AND ended_at IS NOT NULL "
+              + "ORDER BY started_at DESC, id LIMIT 1) r WHERE m.tenant_id = ?",
+                ps -> ps.setLong(1, tenantId),
+                rs -> Map.entry(rs.getString(1), new LastRun(ExportRunStatus.fromSql(rs.getString(2)), Jdbc.instant(rs, 3),
+                    rs.getString(4) == null ? null : ExportFailureCode.fromSql(rs.getString(4))))))
+            .stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     /** What a retry of a run needs: the run's status (only a Failed one is retryable), the

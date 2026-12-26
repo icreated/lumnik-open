@@ -52,14 +52,17 @@ func (c *Client) CsvIngestRemote(transport map[string]any, name, scope string, t
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body) // a refusal reads what arrived
 	if resp.StatusCode >= 300 {
 		return nil, &APIError{Status: resp.StatusCode, Body: string(body), RetryAfter: resp.Header.Get("Retry-After")}
 	}
+	if readErr != nil {
+		return nil, readErr // a body cut short fails as itself (#2663)
+	}
 
 	var result CsvIngestResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("parse response: %w (body=%s)", err, string(body))
+	if err := ReadAnswer("POST /api/platform/sources/csv/ingest", body, &result); err != nil {
+		return nil, err
 	}
 	result.Scope = scope
 	return &result, nil

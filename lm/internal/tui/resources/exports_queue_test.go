@@ -27,6 +27,8 @@ func TestExportCellsCarryTheQueueState(t *testing.T) {
 		{entry(&client.ExportQueue{State: "suspended", Waiting: 2}, ""), "suspended"},
 		{entry(nil, "workflow loading is disabled"), "waiting: workflow loading is disabled"},
 		{exportRow{ExportSummary: client.ExportSummary{Name: "customers-daily", Schedule: "0 4 * * *"}}, ""},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "weights", UnitSuspended: "unit of weight moved"}},
+			"suspended: unit of weight moved — apply it again"},
 	} {
 		cells := exportCells(c.row)
 		if got := cells[len(cells)-1]; got != c.want {

@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
 import io.lumnik.hub.testsupport.TestSecrets;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -38,7 +39,7 @@ class RestEngineBreadthIT {
 
     @BeforeAll
     static void start() {
-        wm = new WireMockServer(0);
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         configureFor("localhost", wm.port());
     }

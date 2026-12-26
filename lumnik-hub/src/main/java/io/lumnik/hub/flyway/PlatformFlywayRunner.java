@@ -115,7 +115,9 @@ public class PlatformFlywayRunner {
             }
             return new SchemaStatus(current, pending, lastApplied);
         } catch (Exception e) {
-            return new SchemaStatus("ERR:" + e.getClass().getSimpleName(), 0, null);
+            // lm reads a word (#2658); DEBUG, as the TUI asks every 30 s and the database's outage is said elsewhere
+            LOG.debugf("the migration status of schema %s could not be read: %s", manifest.schema(), e);
+            return new SchemaStatus("unreadable", 0, null);
         }
     }
 

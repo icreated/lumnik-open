@@ -52,6 +52,8 @@ public class MetricWatchFixture {
     static final String ENTITY = "AcmeWatch2212";
     static final String ENTITY_VIEW = "v_acmewatch2212";
     static final String METRIC = "watch2212";
+    /** A second metric over the same rows: one a Process may be applied on again. */
+    static final String OTHER_METRIC = "watch2212other";
     static final String PROCESS = "low-stock";
     static final String STOCK = "stock: { sum: stock, unit: u }";
 
@@ -73,7 +75,7 @@ public class MetricWatchFixture {
     /** The table, the Entity over it (shared from the hub), and the metric {@code stock} by {@code code}. */
     void setUp() throws Exception {
         clean();
-        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "code", "stock numeric", "qty numeric", "seen date");
+        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "code", "stock numeric", "qty numeric", "seen date", "at timestamptz");
         RegisteredTables.register(adminDs, 2L, TABLE);
         applyEntity("{ code: code, stock: stock, qty: qty }");
         applyMetric(metric(STOCK));
@@ -82,12 +84,14 @@ public class MetricWatchFixture {
     void clean() {
         sql("DELETE FROM core.process_manifest WHERE name LIKE '" + PROCESS + "%'");   // cascades to the watches
         sql("DELETE FROM core.event_dead_letter WHERE target_key LIKE 'process:" + PROCESS + "%'");
-        sql("DELETE FROM core.event_outbox WHERE source LIKE 'process:" + PROCESS + "%' OR source = 'metric:" + METRIC
-            + "'");
-        sql("DROP VIEW IF EXISTS " + MetricCompiler.viewName(METRIC));
-        sql("DROP VIEW IF EXISTS " + MetricCompiler.computeViewName(METRIC));
-        sql("DELETE FROM core.metric_manifest WHERE name = '" + METRIC + "'");   // cascades
-        sql("DELETE FROM core.metric_definition WHERE name = '" + METRIC + "'");
+        for (String metric : List.of(METRIC, OTHER_METRIC)) {
+            sql("DELETE FROM core.event_outbox WHERE source LIKE 'process:" + PROCESS + "%' OR source = 'metric:" + metric
+                + "'");
+            sql("DROP VIEW IF EXISTS " + MetricCompiler.viewName(metric));
+            sql("DROP VIEW IF EXISTS " + MetricCompiler.computeViewName(metric));
+            sql("DELETE FROM core.metric_manifest WHERE name = '" + metric + "'");   // cascades
+            sql("DELETE FROM core.metric_definition WHERE name = '" + metric + "'");
+        }
         sql("DROP VIEW IF EXISTS connector." + ENTITY_VIEW);
         sql("DELETE FROM connector.entity_manifest WHERE name = '" + ENTITY.toLowerCase() + "'");
         sql("DROP TABLE IF EXISTS connector." + TABLE);
@@ -95,15 +99,20 @@ public class MetricWatchFixture {
     }
 
     void applyEntity(String map) {
+        applyEntity(map, "UTC");
+    }
+
+    void applyEntity(String map, String zone) {
         String yaml = """
             kind: Entity
             name: AcmeWatch2212
             scopes: [supply]
             match: [code]
+            zone: %s
             sources:
               - table: t_watch2212
                 map: %s
-            """.formatted(map);
+            """.formatted(zone, map);
         entities.apply(new EntityManifestParser().parse(yaml), yaml, null, DeploymentTenancy.HUBADMIN_TENANT);
     }
 
@@ -195,17 +204,22 @@ public class MetricWatchFixture {
 
     /** One build and publish of the tenant's current rows: the generation's id. */
     long build(long tenant) {
-        int version = version();
+        return build(tenant, METRIC);
+    }
+
+    /** {@link #build(long)}, of another metric over the same rows. */
+    long build(long tenant, String metric) {
+        int version = (int) scalar("SELECT definition_version FROM core.metric_manifest WHERE name = '" + metric + "'");
         Jdbc.transaction(adminDs, "MetricWatchFixture.request", c -> {
-            refreshes.request(c, tenant, METRIC, version, "run", null);
+            refreshes.request(c, tenant, metric, version, "run", null);
         });
         Due due = Jdbc.queryOne(adminDs, "MetricWatchFixture.due", "SELECT tenant_id, metric, request_seq, "
             + "definition_version, attempts FROM core.metric_refresh WHERE tenant_id = ? AND metric = ?", ps -> {
                 ps.setLong(1, tenant);
-                ps.setString(2, METRIC);
+                ps.setString(2, metric);
             }, rs -> new Due(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5))).orElseThrow();
         assertThat(materializer.materialize(due)).isEqualTo(MaterializeOutcome.PUBLISHED);
-        return scalar("SELECT id FROM core.metric_generation WHERE tenant_id = " + tenant + " AND metric = '" + METRIC
+        return scalar("SELECT id FROM core.metric_generation WHERE tenant_id = " + tenant + " AND metric = '" + metric
             + "' AND current");
     }
 

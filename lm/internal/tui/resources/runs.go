@@ -396,7 +396,7 @@ func (r *Runs) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 }
 
 // cancel requests cancellation of the selected run. A 202 only means the request
-// was recorded — the chunk loop reads the flag at the next chunk boundary, so
+// was recorded: a run that is writing ends after its batch, so
 // this never claims the run stopped (mirrors `lm run cancel`'s stderr wording).
 // A refusal (already ended, not in flight, not found) carries the hub's own
 // reason via APIError — toasted unchanged rather than replaced by a generic
@@ -415,7 +415,7 @@ func (r *Runs) cancel() {
 			case status == "cancelled":
 				say(r.toast, fmt.Sprintf("cancelled: %s %s — it had not started", run.ConnectorLabel(), output.ShortID(run.ID)))
 			default:
-				say(r.toast, fmt.Sprintf("cancellation requested: %s %s — ends after the current chunk",
+				say(r.toast, fmt.Sprintf("cancellation requested: %s %s — ends at once, or after the batch it is writing",
 					run.ConnectorLabel(), output.ShortID(run.ID)))
 			}
 		}

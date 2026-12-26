@@ -72,6 +72,13 @@
         "doc" : "The column a watermark read moves forward on",
         "recommendations" : [ "Example: watermark_column: updated_at" ]
       }, {
+        "name" : "lookback",
+        "type" : "STRING",
+        "importance" : "LOW",
+        "required" : false,
+        "doc" : "How far before the last watermark a run starts, to catch a change committed late: 10m unless declared, 0s to start right after the last row read",
+        "recommendations" : [ "Example: lookback: 2h" ]
+      }, {
         "name" : "pk_columns",
         "type" : "LIST",
         "importance" : "HIGH",
@@ -167,6 +174,13 @@
               "when" : "mode = watermark"
             },
             "recommendations" : [ "Example: watermark_column: updated_at" ]
+          }, {
+            "name" : "lookback",
+            "type" : "STRING",
+            "importance" : "LOW",
+            "required" : false,
+            "doc" : "How far before the last watermark a run starts, to catch a change committed late: 10m unless declared, 0s to start right after the last row read",
+            "recommendations" : [ "Example: lookback: 2h" ]
           }, {
             "name" : "pk_columns",
             "type" : "LIST",

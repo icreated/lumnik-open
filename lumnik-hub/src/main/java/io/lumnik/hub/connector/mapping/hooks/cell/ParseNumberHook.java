@@ -29,6 +29,21 @@ public class ParseNumberHook implements CellHook {
   /** #2472: one separator repeated between groups of three digits can only group thousands — 1,234,567. */
   private static final Pattern GROUPED = Pattern.compile("[+-]?[1-9]\\d{0,2}([.,])\\d{3}(?:\\1\\d{3})+");
 
+  /** #2701: the decimal separator known, declared or the last one written, the other one only groups — 1.234.567 under a comma. */
+  private static final Map<String, Pattern> GROUPED_UNDER = Map.of(
+      ",", groupedUnder("\\.", ","),
+      ".", groupedUnder(",", "\\."));
+
+  /**
+   * By thousands. With the decimal one there too, nothing else is left to read: the first group may be padded
+   * (001.234,50), the others hold two digits (12.34.567,50, by lakhs), three before the decimal. Possessive: a cell may
+   * be as long as its source makes it.
+   */
+  private static Pattern groupedUnder(String thousands, String decimal) {
+    return Pattern.compile("[+-]?(?:[1-9]\\d{0,2}(?:" + thousands + "\\d{3})++"
+        + "|\\d{1,3}(?:" + thousands + "\\d{2,3})++(?<=" + thousands + "\\d{3})(?=" + decimal + "))(?:" + decimal + "\\d*+)?(?:[eE][+-]?\\d++)?");
+  }
+
   /**
    * {@code integer} is a boolean, or absent (a bare {@code integer:} too, the house convention): asBoolean() would
    * read "yes" as false and the manifest would quietly mean a decimal column (#1338). So is
@@ -58,8 +73,8 @@ public class ParseNumberHook implements CellHook {
     try {
       BigDecimal n = v instanceof Number num ? new BigDecimal(num.toString()) : decimal(v.toString(), params);
       row.put(col, integer ? n.longValueExact() : n);
-    } catch (AmbiguousSeparator e) {
-      s.refuseCell(AMBIGUOUS_SEPARATOR);
+    } catch (SeparatorRefused e) {
+      s.refuseCell(e.getMessage());
       row.put(col, null);
     } catch (NumberFormatException | ArithmeticException e) {
       s.refuseCell();
@@ -67,12 +82,20 @@ public class ParseNumberHook implements CellHook {
     }
   }
 
-  /** Why {@code auto} refuses a number it could read two ways (#2472): parse-quantity's too (#2520). */
-  static final String AMBIGUOUS_SEPARATOR = "one separator before three digits reads two ways: declare decimal-separator";
+  /** Why {@code auto} refuses a number it could read two ways (#2472). */
+  private static final String AMBIGUOUS_SEPARATOR = "one separator before three digits reads two ways: declare decimal-separator";
+
+  /** Why a declared separator refuses {@code 12.5} under a comma (#2701): it was read as 125. */
+  private static final String MISPLACED_SEPARATOR =
+      "a separator other than decimal-separator stands elsewhere than between groups of three digits";
+
+  /** Why {@code auto} refuses {@code 1,23.5}: the last separator is the decimal one, and the other does not group. */
+  private static final String MISPLACED_THOUSANDS =
+      "a thousands separator stands elsewhere than between groups of three digits";
 
   /**
    * The text as a decimal: separators resolved, currency and spaces stripped, (123) negative when asked. A number
-   * {@code auto} reads two ways throws {@link AmbiguousSeparator}; parse-quantity reads its numbers so too (#2520).
+   * whose separators cannot be read throws {@link SeparatorRefused}; parse-quantity reads its numbers so too (#2520).
    */
   static BigDecimal decimal(String raw, JsonNode params) {
     String str = raw.trim();
@@ -91,11 +114,8 @@ public class ParseNumberHook implements CellHook {
     // Normalize decimal separator
     if ("auto".equals(decimalSep)) {
       str = auto(str);
-    } else if (",".equals(decimalSep)) {
-      str = str.replace(".", "").replace(",", ".");
     } else {
-      // dot — strip thousand separators (commas)
-      str = str.replace(",", "");
+      str = ungrouped(str, decimalSep, MISPLACED_SEPARATOR);
     }
 
     BigDecimal n = new BigDecimal(str);
@@ -104,23 +124,26 @@ public class ParseNumberHook implements CellHook {
 
   /**
    * The separators resolved without being told (#2472): one repeated between groups of three digits groups thousands;
-   * one alone before exactly three digits reads two ways and is refused; otherwise the last one is the decimal one.
+   * one alone before exactly three digits reads two ways and is refused; otherwise the last one is the decimal
+   * one, and the other must group thousands.
    */
   private static String auto(String str) {
     if (GROUPED.matcher(str).matches()) return str.replace(",", "").replace(".", "");
-    if (AMBIGUOUS.matcher(str).matches()) throw new AmbiguousSeparator();
-    if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
-      // comma is the decimal separator
-      return str.replace(".", "").replace(",", ".");
-    }
-    // dot is the decimal separator (or no separator at all)
-    return str.replace(",", "");
+    if (AMBIGUOUS.matcher(str).matches()) throw new SeparatorRefused(AMBIGUOUS_SEPARATOR);
+    return ungrouped(str, str.lastIndexOf(',') > str.lastIndexOf('.') ? "," : ".", MISPLACED_THOUSANDS);
   }
 
-  /** {@code auto} met a number it could read two ways; the cell is refused with that reason (#2472). */
-  static final class AmbiguousSeparator extends RuntimeException {
-    AmbiguousSeparator() {
-      super(null, null, false, false);
+  /** The number without its thousands separators, a dot before its decimals; refused when they do not group. */
+  private static String ungrouped(String str, String decimal, String refusal) {
+    String thousands = ",".equals(decimal) ? "." : ",";
+    if (str.contains(thousands) && !GROUPED_UNDER.get(decimal).matcher(str).matches()) throw new SeparatorRefused(refusal);
+    return str.replace(thousands, "").replace(',', '.');
+  }
+
+  /** A number whose separators cannot be read: the cell is refused with its message. */
+  static final class SeparatorRefused extends RuntimeException {
+    SeparatorRefused(String reason) {
+      super(reason, null, false, false);
     }
   }
 

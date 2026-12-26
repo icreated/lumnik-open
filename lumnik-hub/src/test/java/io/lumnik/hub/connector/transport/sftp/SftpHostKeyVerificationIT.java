@@ -2,16 +2,15 @@ package io.lumnik.hub.connector.transport.sftp;
 
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.testsupport.TestOutbound;
-import org.apache.sshd.client.SshClient;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 
+import java.security.PublicKey;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,28 +36,13 @@ class SftpHostKeyVerificationIT {
         try (var helper = new SftpTestHelper("localhost", port, USER, PASS)) {
             helper.put("upload/a.csv", "alpha,1\n");
         }
-        actualFingerprint = readHostKeyFingerprint();
+        // the container's own host key, so the test compares against the real server: the one it presented when ready
+        PublicKey presented = SftpTestImage.hostKey(sftp);
+        actualFingerprint = HostKeyFingerprint.of(presented);
+        hostKeyAlgorithm = presented.getAlgorithm();
     }
 
     static String hostKeyAlgorithm;
-
-    /** Read the container's own host key, so the test compares against the real server. */
-    private static String readHostKeyFingerprint() throws Exception {
-        var seen = new AtomicReference<String>();
-        try (SshClient client = SshClient.setUpDefaultClient()) {
-            client.setServerKeyVerifier((s, addr, key) -> {
-                seen.set(HostKeyFingerprint.of(key));
-                hostKeyAlgorithm = key.getAlgorithm();
-                return true;
-            });
-            client.start();
-            try (var session = client.connect(USER, "localhost", port).verify(10_000).getSession()) {
-                session.addPasswordIdentity(PASS);
-                session.auth().verify(10_000);
-            }
-        }
-        return seen.get();
-    }
 
     @AfterAll
     static void stopSftp() {

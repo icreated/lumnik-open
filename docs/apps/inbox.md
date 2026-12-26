@@ -74,46 +74,24 @@ live — `a` acks, `A` toggles disposed entries. The inbox needs the `lm_user` r
 
 ## Who sees which decision
 
-Each decision belongs to the `scope` of the [`kind: Process`](processes.md) or
-[`kind: Workflow`](workflows.md) that raised it, as the manifest stands now:
+A decision takes the scope of what raised it: a [`kind: Process`](processes.md), a
+[`kind: Workflow`](workflows.md) or a connector, which may carry several. It keeps it for good.
 
-- a user with no `scope:*` role sees the whole tenant's decisions;
-- a user holding `scope:<tag>` roles sees, and can ack, only decisions in those scopes — an id from
-  another scope answers `404`, like an id that does not exist (or another tenant's);
-- a business app's [Décisions tab](pwa.md#inbox-decisions) shows the app's scope only. `lm inbox`
-  and `:inbox` belong to no app: they list every scope the user holds. A scope no app declares has
-  its decisions there only;
-- re-scope a manifest and its past decisions move with it; remove or rename it and they belong to
-  no scope, so only users with no `scope:*` role still see them, in `lm inbox`.
-
-Say `litige-ouvert` has since been removed (`lm process rm`). A user holding `scope:desk` then sees
-only `grosse-commande`'s decision, and a `scope:stock` user sees none. This capture comes from an
-earlier run of the desk, so its numbers and keys differ from those above:
-
-```
-$ lm inbox --all                      # as a scope:desk user
-ID  WHEN  PROCESS          MESSAGE                                                    ENTITY_KEY
-25  2min  grosse-commande  Grosse commande SO-000014 : 5000.00 € pour P-1003 [acked]  3a47cea8e762663021d4c5bba36b5a410ad0731a1271e17706ce6976ee8c138b
-$ lm inbox ack 24                     # as a scope:stock user
-Error: API error 404: no decision 24 in your inbox
-```
+- **A user with no `scope:*` role** sees every decision of the tenant.
+- **A user with `scope:<tag>` roles** sees, and can ack, a decision when they hold all its scopes. Any
+  other one answers `404`, like an id that does not exist.
+- **The app's [Décisions tab](pwa.md#inbox-decisions)** shows the app's scope only. `lm inbox` and
+  `:inbox` show every scope you hold.
+- **You change or remove what raised it:** the decisions already open do not move. The same people still
+  see them and can ack them. Only the next ones take the new scope.
 
 !!! note "Retention"
     An open decision stays until someone acks it, however old it is. An acked decision is deleted
     one retention after the ack (`lumnik.events.retention-days`, default 30), not after the
     decision. The inbox is a work surface, not an archive.
 
-    A decision keeps the scope it was born with. Removing, re-scoping or re-tagging its source
-    (a process, a workflow, a connector) moves no decision already open: the same people still see
-    it, and `lm inbox ack` still works for them. The source's next decisions are born under the
-    new scope. A bound user sees a decision when it holds every scope the decision was born with.
-    A decision whose source was already gone at upgrade is visible to unscoped users only, outside
-    an app.
-
-    A hook can raise a decision too (`ctx.event("decision.<name>", …)`). It is born without a
-    scope: a hook runs around a hub action or a callout, and knows no connector, process or
-    workflow to take one from. The decision is kept until acked, and visible to unscoped users
-    only, outside an app. An unscoped user acks it (`lm inbox ack`).
+    **A decision raised by a hook has no scope** (`ctx.event("decision.<name>", …)`). Only a user with
+    no `scope:*` role sees it, with `lm inbox`, and acks it.
 
 ## Decision sources
 

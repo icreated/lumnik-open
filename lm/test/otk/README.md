@@ -2,7 +2,7 @@
 
 OTK ("Отдел Технического Контроля", Soviet technical acceptance control) is a pure-Go adversarial test harness for the `lm` CLI. A seeded generator produces adversarial Gherkin scenarios; godog replays them by driving `lm` (and, for the auth lane, raw HTTP) against a live hub; an invariant oracle grades the outcomes.
 
-**Mantra:** `OTK : lm scenarios :: Sonar : code smells` — a demoable trust artifact: *"0 CRITICAL over 81 generated scenarios."*
+**Mantra:** `OTK : lm scenarios :: Sonar : code smells` — a demoable trust artifact: *"zero findings over every generated scenario."*
 
 ---
 
@@ -14,7 +14,7 @@ cd lm/
 # 1. Hub-free unit tests only (no hub needed)
 make otk-unit
 
-# 2. Full Bronze battery against a running hub
+# 2. Full declared-tier battery against a running hub
 export LUMNIK_URL=http://localhost:8080
 make otk
 ```
@@ -131,11 +131,9 @@ Severity attaches to the **consequence**, not the attack — a hack cleanly reje
 |---|---|---|
 | 🥉 **Bronze** | 0 CRITICAL | Community minimum |
 | 🥈 **Silver** | 0 CRITICAL + 0 HIGH | Production bar |
-| 🥇 **Gold** | 0 of any severity, every catalogue case | Grand-compte badge (deferred) |
+| 🥇 **Gold** | 0 of any severity, every catalogue case | Grand-compte badge |
 
-The declared tier lives in `lm/test/otk/tier` (`OTK_TIER` overrides it). The current tier is **🥈 Silver** (0 CRITICAL + 0 HIGH), live-proven over the 81-scenario real-auth battery.
-
-> **Reaching Silver:** the run lane originally surfaced a HIGH — a read-time *malformed* source row was dead-lettered and counted in `recordsSkipped` but not in the hub's `recordsIn`, so conservation (`recordsIn == recordsOut + recordsSkipped`) read `recordsIn=0, recordsOut=0, recordsSkipped=1`. Fixed in the hub (`ChunkExecutor` now counts read-time-malformed rows as input); the battery is green at Silver. Remaining findings are 3 LOW text-glitches (bidi/NUL reflected), which don't gate Silver. **Gold** (0 of any severity over every catalogue case) stays deferred.
+The declared tier lives in `lm/test/otk/tier` (`OTK_TIER` overrides it): **🥇 Gold**. It sets the severity that fails `make otk` over the committed corpus: any finding, at Gold. `PROVE=1`'s proof 5 runs it before each release, and the open edition's CI on each push. The badge in the table, every catalogue case at Gold, is `make otk-gold`'s (CI: `otk-gold.yml`); its verdict line says `mode=catalogue`, the corpus's `mode=corpus`.
 
 ---
 
@@ -236,7 +234,7 @@ make otk
 ```
 
 > `%otkauth` (dev-bypass off) hard-fails without `LUMNIK_SECRET_MASTER_KEY`, `LUMNIK_CRYPTO_SECRET_KEY` and
-> `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` (`FingerprintHmacKey` refuses its placeholder). The `otk-battery` GitHub workflow does all of the above automatically. The gate enforces **Silver** (`lm/test/otk/tier`); `OTK_TIER` overrides locally.
+> `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` (`FingerprintHmacKey` refuses its placeholder). The `otk-battery` GitHub workflow does all of the above automatically. The gate enforces the declared tier (`lm/test/otk/tier`); `OTK_TIER` overrides locally.
 
 ---
 

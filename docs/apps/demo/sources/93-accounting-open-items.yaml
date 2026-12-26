@@ -3,7 +3,8 @@
 #
 # `amount` and `days_overdue` are read as numbers. One fixed file, written again by the accounting system each
 # morning: each run replaces the rows, and the file's time is the time of its data. `expects` says when it is due: a
-# missed deadline opens a decision in the inbox.
+# missed deadline opens a decision in the inbox. `require-headers` names the columns the file must bring: an export
+# that renames one is refused, and the figures of the last good file stay.
 
 apiVersion: connectors.lumnik.io/v1
 kind: Connector
@@ -24,6 +25,8 @@ spec:
     by: "07:00"
     zone: Europe/Paris
   mapping:
+    dataset:
+      - require-headers: { columns: [invoice_no, customer_code, amount, days_overdue] }
     cell:
       - parse-number: { column: amount, decimal-separator: "." }
       - parse-number: { column: days_overdue, decimal-separator: "." }

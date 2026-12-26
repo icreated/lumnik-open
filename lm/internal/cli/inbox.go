@@ -86,8 +86,8 @@ func newInboxCmd() *cobra.Command {
 				return output.PrintObject(cmd.OutOrStdout(), format, raw) // the hub's body, its digits as written
 			}
 			var d client.InboxDetail
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return fmt.Errorf("the hub's answer for decision %d is not a decision: %w", id, err)
+			if err := client.ReadAnswer("", raw, &d); err != nil {
+				return err
 			}
 			// the hub's rule, not a guess of ours: false asks no model; absent (a hub before #2327), the door decides
 			asked := d.Explainable == nil || *d.Explainable
@@ -121,8 +121,8 @@ func newInboxCmd() *cobra.Command {
 				return err
 			}
 			var e client.Explanation
-			if err := json.Unmarshal(body, &e); err != nil {
-				return fmt.Errorf("the hub's explanation of decision %d is not one: %w", id, err)
+			if err := client.ReadAnswer("", body, &e); err != nil {
+				return err
 			}
 			fmt.Fprint(cmd.OutOrStdout(), output.DecisionExplanation(e))
 			return nil

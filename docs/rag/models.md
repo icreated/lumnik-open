@@ -8,7 +8,7 @@
 
 | Job | Default | Variable | Notes |
 |---|---|---|---|
-| Chat: `lm chat`, answers from your indexed data | `llama3.2` | `RAG_CHAT_MODEL` | a conversational model; it writes no SQL |
+| Chat: `lm chat`, answers from your workflows and the list of your loaded files. **It does not read your rows**: for them, `lm ask` | `llama3.2` | `RAG_CHAT_MODEL` | a conversational model; it writes no SQL |
 | Ask: `lm ask`, the PWA's Chat, `lm view generate` | `qwen2.5-coder:7b` | `ASK_SQL_MODEL` | must write SQL: a coding model. ~4.7 GB |
 | Embeddings: indexing and semantic search | `nomic-embed-text` | `RAG_EMBEDDING_MODEL` | its dimension is load-bearing: [below](#embeddings-model-and-dimension-travel-together) |
 
@@ -102,8 +102,8 @@ setting.
 
 **Switching it back on** brings back the data you had.
 
-- What needed indexing while the AI was off is absent: a workflow applied, a table ingested, a
-  connector re-described. Re-apply the workflow or the connector, or re-ingest the file.
+- What needed indexing while the AI was off is absent: a workflow applied, a file loaded with
+  `lm csv ingest`. Apply the workflow again, or load the file again.
 - `lm workflow apply` tells you when it happens: it prints
   `warning: not indexed for chat: the AI is switched off …` on stderr, and still exits 0.
 - `lm rag reindex` rebuilds only the platform corpus.
@@ -124,8 +124,8 @@ dimension is a migration, not a variable flip.** No `lm` command does it. Try it
     ```
 
 3. Set `RAG_EMBEDDING_MODEL` in `.env`, then re-run `up.sh`.
-4. Index again: `lm rag reindex`, then run every connector, re-apply every workflow and reload
-   every `lm csv ingest` file.
+4. Index again: `lm rag reindex`, then apply every workflow again and reload every `lm csv ingest`
+   file.
 
 ## Advanced
 

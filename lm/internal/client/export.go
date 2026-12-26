@@ -60,10 +60,21 @@ type ExportSummary struct {
 	Schedule        string   `json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	On              string   `json:"on,omitempty" yaml:"on,omitempty"`
 	Waiting         string   `json:"waiting,omitempty" yaml:"waiting,omitempty"`
+	// WaitingPasses says that wait ends on its own (#2697): a run writing, a first result still to come.
+	WaitingPasses bool `json:"waitingPasses,omitempty" yaml:"waitingPasses,omitempty"`
 	// Queue is the Export's held queue (#2234); nil while it flows.
 	Queue *ExportQueue `json:"queue,omitempty" yaml:"queue,omitempty"`
 	// UnitSuspended is why a unit moved under the Export (#2485): nothing runs it until it is applied again.
 	UnitSuspended string `json:"unitSuspended,omitempty" yaml:"unitSuspended,omitempty"`
+	// LastRun is how its last run ended (#2697); nil when none has, or from a hub that does not say.
+	LastRun *ExportLastRun `json:"lastRun,omitempty" yaml:"lastRun,omitempty"`
+}
+
+// ExportLastRun is the end of an Export's newest ended run; FailureCode is set on a Failed one only.
+type ExportLastRun struct {
+	Status      string     `json:"status" yaml:"status"`
+	EndedAt     *time.Time `json:"endedAt,omitempty" yaml:"endedAt,omitempty"`
+	FailureCode string     `json:"failureCode,omitempty" yaml:"failureCode,omitempty"`
 }
 
 // Source is what an Export reads, as the CLI and the TUI show it: its entity, or "metric <name>" (#2242).
@@ -159,12 +170,8 @@ const (
 // ExportApply sends a raw kind:Export manifest, byte for byte. The hub refuses inline credentials
 // with a message naming the field only, so a refusal never echoes the value back.
 func (c *Client) ExportApply(yaml []byte) (*ExportApplied, error) {
-	data, err := c.doRaw("POST", "/api/exports/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
 	var out ExportApplied
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := c.doRawInto("POST", "/api/exports/apply", "application/yaml", yaml, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

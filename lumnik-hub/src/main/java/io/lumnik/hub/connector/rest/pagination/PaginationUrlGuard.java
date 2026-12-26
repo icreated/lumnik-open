@@ -2,7 +2,6 @@ package io.lumnik.hub.connector.rest.pagination;
 
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
-import io.lumnik.hub.connector.rest.Urls;
 
 import java.net.URI;
 import java.util.Locale;
@@ -68,27 +67,28 @@ public final class PaginationUrlGuard {
 
     /** Returns {@code nextUrl} unchanged if safe to follow from {@code currentUrl}; throws otherwise. */
     public static String vet(String nextUrl, String currentUrl) {
-        URI next = parse(nextUrl);
-        URI current = parse(currentUrl);
+        URI next = parse(nextUrl, "it is not a valid URL");
+        URI current = parse(currentUrl, "the connector's own URL is not a valid URL");
 
         String nextScheme = next.getScheme();
-        if (nextScheme == null || !("http".equalsIgnoreCase(nextScheme) || "https".equalsIgnoreCase(nextScheme))) {
-            throw refuse(nextUrl, "scheme must be http or https");
+        if (nextScheme == null) throw refuse("it is a relative link, and only an absolute http or https link is followed");
+        if (!("http".equalsIgnoreCase(nextScheme) || "https".equalsIgnoreCase(nextScheme))) {
+            throw refuse("its scheme is not http or https");
         }
         if (!nextScheme.equalsIgnoreCase(current.getScheme())) {
-            throw refuse(nextUrl, "scheme '" + nextScheme + "' differs from the connector's scheme '" + current.getScheme() + "'");
+            throw refuse("its scheme differs from the connector's scheme '" + current.getScheme() + "'");
         }
 
-        String nextHost = normalizeHost(next.getHost(), nextUrl);
-        String currentHost = normalizeHost(current.getHost(), currentUrl);
+        String nextHost = normalizeHost(next.getHost(), "it names no host");
+        String currentHost = normalizeHost(current.getHost(), "the connector's own URL names no host");
         if (!nextHost.equals(currentHost)) {
-            throw refuse(nextUrl, "host '" + next.getHost() + "' differs from the connector's host '" + current.getHost() + "'");
+            throw refuse("its host differs from the connector's host '" + current.getHost() + "'");
         }
 
         int nextPort = effectivePort(next);
         int currentPort = effectivePort(current);
         if (nextPort != currentPort) {
-            throw refuse(nextUrl, "port '" + nextPort + "' differs from the connector's port '" + currentPort + "'");
+            throw refuse("its port '" + nextPort + "' differs from the connector's port '" + currentPort + "'");
         }
 
         return nextUrl;
@@ -101,26 +101,27 @@ public final class PaginationUrlGuard {
         return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
-    private static URI parse(String url) {
+    private static URI parse(String url, String refusal) {
         try {
             return URI.create(url);
         } catch (IllegalArgumentException e) {
-            throw refuse(url, "not a valid URL");
+            throw refuse(refusal);
         }
     }
 
     /** Lower-cased, trailing-FQDN-dot stripped. */
-    private static String normalizeHost(String host, String url) {
-        if (Text.blank(host)) throw refuse(url, "missing host");
+    private static String normalizeHost(String host, String refusal) {
+        if (Text.blank(host)) throw refuse(refusal);
         String h = host.toLowerCase(Locale.ROOT);
         return h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
     }
 
     /**
-     * The link through {@link Urls#forDisplay}: it was read out of the source's body, a signed one
-     * carries its token in the query, and this text becomes the run's failure (#1166).
+     * What the guard compared — a scheme, the connector's host, a port — never the link nor its host: it was read out of
+     * the source's answer, a signed one carries its token in the query, and a {@code link_path} aimed at a business field
+     * reads a value; this text becomes the run's failure (#1166, #2683).
      */
-    private static ConnectorException refuse(String url, String reason) {
-        return new ConnectorException("Refusing to follow pagination URL '" + Urls.forDisplay(url) + "': " + reason);
+    private static ConnectorException refuse(String reason) {
+        return new ConnectorException("Refusing to follow a pagination URL read from the source: " + reason);
     }
 }

@@ -93,17 +93,32 @@ public class JdbcRunDriver {
       endpoints.persist(endpoint);
       endpoints.flush();
 
-      ConnectorRun run = new ConnectorRun();
-      run.setTenantId(1L);
-      run.setConnectorId(c.getId());
-      run.setEndpointId(endpoint.getId());
-      run.setStatus("Running");
-      run.setSyncMode(watermarkOrNull == null ? "FullRefresh" : "Incremental");
-      run.setStartedAt(Instant.now());
-      run.setTriggeredBy("MANUAL");
-      runs.persist(run);
-      runs.flush();
+      ConnectorRun run = persistRun(c.getId(), endpoint.getId(), watermarkOrNull == null ? "FullRefresh" : "Incremental");
       return new Fixture(run.getId(), c.getId(), endpoint);
+    }));
+  }
+
+  private ConnectorRun persistRun(UUID connectorId, UUID endpointId, String syncMode) {
+    ConnectorRun run = new ConnectorRun();
+    run.setTenantId(1L);
+    run.setConnectorId(connectorId);
+    run.setEndpointId(endpointId);
+    run.setStatus("Running");
+    run.setSyncMode(syncMode);
+    run.setStartedAt(Instant.now());
+    run.setTriggeredBy("MANUAL");
+    runs.persist(run);
+    runs.flush();
+    return run;
+  }
+
+  /** The next run of {@code f}'s endpoint, {@code f}'s own over: it starts on the position another run stored. */
+  public Fixture nextRun(Fixture f) {
+    return TenantContext.callAsSystem(() -> inTx(() -> {
+      runs.findById(f.runId()).setStatus("Completed");
+      runs.flush();
+      ConnectorRun run = persistRun(f.connectorId(), f.endpoint().getId(), "Incremental");
+      return new Fixture(run.getId(), f.connectorId(), f.endpoint());
     }));
   }
 

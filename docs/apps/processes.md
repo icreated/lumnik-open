@@ -293,6 +293,7 @@ The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
 
   On a shared Entity, another tenant's process never refuses
   the hub's apply: the apply disables it, and that tenant reads why in `lm process list`.
+
 - **Isolation:** another tenant's rows with the same key are never fused in.
 - **Refused at apply:** an Entity with `resolution:` (not supported yet), an Entity one of whose
   sources or lookups no connector fills, and a match or join key the hub cannot serve (below).
@@ -787,6 +788,7 @@ MEMBERS    FireDetector: 2 of the 4 read, 1 unknown
   `entity` is the members' Entity. `read`, `matched` and `unknown` are the counts `MEMBERS` shows.
   `listed` holds each member's `fields`, as `evidence.row` cites a value: its unit and `observed_at`
   come from the members' Entity's `columns:`, `null` when it declares none.
+
 - **Members that cannot be read** — their Entity applied again without the `on` column, or removed
   since the Process — never hold the decision back: it is made, and `MEMBERS` says `not read`.
 - **A Process on rows only.** A metric's group decision cites its metric; `emit.members` there is
@@ -1921,8 +1923,8 @@ The app says « Le modèle n’a pas su l’expliquer sans s’écarter des preu
 foi. » Nothing is stored: each request asks the model again. A user may ask ten times a minute
 (`lumnik.ratelimit.decision-explanation.rpm`, [Rate limits](../operations/rate-limits.md)); the
 eleventh answers `Error: rate limited (429): rate limit exceeded, retry in <n>s`. A model that fails
-or does not answer gives `Error: API error 503: model unavailable`, and the app says « Explication
-indisponible pour le moment. ». Only a decision of a process on a metric has an explanation, a [descent of a table on a
+or does not answer gives `Error: API error 503: model unavailable` and a `hint:` line naming what an operator
+checks, and the app says « Explication indisponible pour le moment. ». Only a decision of a process on a metric has an explanation, a [descent of a table on a
 metric](#a-descents-explanation) included; the detail's `explainable` says which, and any other is
 `not asked (not a decision its evidence can explain)`. `-o json` adds `explanation`: the
 hub's answer, `text` and `lang`, or `refused`.
@@ -2210,6 +2212,11 @@ it for good, with no prompt. In the TUI's `:processes`, the same gestures are `^
 the row under the cursor. There is no `lm process get`: `e` in the TUI re-opens the stored
 manifest.
 
+**When the table leaves the scope** — its entity is applied in another scope, or its connector gets another one — the
+process decides nothing more. `lm process list` shows it `suspended`, with the table and the scope. It resumes by itself
+once the table is back. To follow the table, apply the process with the new `scope`. What
+changed meanwhile is its starting point, as when a process is enabled: it raises nothing.
+
 A decision already open keeps the scope it was born with. `rm`, `disable` or a new `scope` moves
 none of them: the same people still see them and can ack them. The next decisions are born under
 the new scope.
@@ -2250,6 +2257,7 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | apply refused: `spec.when: an ordering on … is refused: it is text (a key or a class) of …` | `<`, `<=`, `>` or `>=` on a key or a class | compare a class with `=`: `abc_class=A` |
 | apply refused: `spec.when: '…' is not a number or ISO date — >= needs an ordered value` | `<`, `<=`, `>` or `>=` followed by a word, such as a class label (`abc_class >= A`) | a number or a `YYYY-MM-DD` date; a class is compared with `=`: `abc_class=A` |
 | apply refused: `spec.when: … is a class of …: its labels are …` | a label the metric does not declare (`D`, `a`) | write one of the labels the message lists |
+| `lm process list` shows `suspended: … is not in the '…' scope` | the entity was applied in another scope, or a connector writing the table does not carry this one | apply the process in the scope the table moved to, or give the table its scope back (`lm connector scope add`, or the entity's `scopes:`) |
 | `lm process list` shows `suspended: …` | the metric changed under the process: deleted, invalid, no longer materialised, a column gone | fix the metric, or apply the process again to match it; it resumes by itself |
 | `lm entity apply` refused `409`: `entity … would not hold a column a row process reads: process … reads '…' in …` | the Entity's new definition drops a column an enabled process on its view reads | keep the column in the Entity; or apply the process again without it, or disable it, then apply the Entity |
 | apply refused: `spec.when reads '…', not a column of …` (or another place it reads) | the Entity under the view was applied without that column; the scope's card may not show it yet | fix the process to read a column the Entity holds |

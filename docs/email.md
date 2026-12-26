@@ -143,7 +143,8 @@ Templates ship inside the hub image: the published image cannot take your own. P
 | `address or message refused (SMTP 550)` | The relay refused an address or the message. The code does not say which. | Check the sender and the recipient, then the relay's own log. |
 | `refused by the relay (SMTP 554)` | The relay refused the mail, with this code. | Read the relay's own log. |
 
-Any other failure shows its own name.
+A template that fails on an event reads `render: failed on this event`: fix the template, then
+`lm notify replay ID`. Any other failure reads `unexpected failure`; the hub's log has its class.
 
 ```
 $ lm notify deliveries

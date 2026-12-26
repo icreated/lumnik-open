@@ -248,7 +248,10 @@ lm process apply -f docs/demo/wow-customer/lyon-process.yaml
 ```
 registered: fake-n8n (id 1000) — forwards subscribed events from now on
 Applied process "lyon-client-arrive" → table connector.t_cust_csv, emits decision.lyon-client-arrive
+warning: This table has no declared key. Each changed version is observed as a new row and may decide again. […]
 ```
+
+The warning is expected here: a CSV table has no key.
 
 ??? note "The process manifest"
 
@@ -264,7 +267,8 @@ echo 'C-400,Camille Roux,camille@x.fr,Lyon' >> docs/demo/wow-customer/customer.c
 lm connector run cust-csv
 ```
 
-A few seconds later, the fake n8n prints the decision (`entity_key` shortened here):
+A few seconds later, the fake n8n prints the decision (`entity_key` shortened and `evidence` left
+out here):
 
 ```
 [fake-n8n] POST /hook received:

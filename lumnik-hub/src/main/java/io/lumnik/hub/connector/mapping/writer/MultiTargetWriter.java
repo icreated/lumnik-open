@@ -69,7 +69,7 @@ public class MultiTargetWriter {
 
     // Hybrid JSONB target
     if (target.hybridJsonb() != null) {
-      return writeHybrid(target.hybridJsonb(), rows, null, systemContexts, tenantId, connectorId);
+      return writeHybrid(target.hybridJsonb(), rows, null, systemContexts, tenantId, connectorId).unreadable();
     }
     return 0;
   }
@@ -86,14 +86,22 @@ public class MultiTargetWriter {
                           String source, UUID connectorId) {
     if (items.isEmpty()) return 0;
     return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, runId, mappingId, 1, source), tenantId,
+        connectorId).unreadable();
+  }
+
+  /** {@link #writeHybrid} outside a run, with the rows it inserted or changed: a one-shot load's summary (#2704). */
+  public HybridJsonbWriter.Written writeHybridCounted(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
+                                                      List<Map<String, Object>> cells, Long tenantId,
+                                                      String mappingId, String source, UUID connectorId) {
+    return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, null, mappingId, 1, source), tenantId,
         connectorId);
   }
 
-  private long writeHybrid(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
+  private HybridJsonbWriter.Written writeHybrid(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
                            List<Map<String, Object>> cells, List<Map<String, Object>> systemContexts,
                            Long tenantId, UUID connectorId) {
     HybridJsonbSpec spec = new HybridJsonbSpec(hj.table(), hj.uniqueKeyPath(), hj.promote(), hj.uniqueKeyTransform());
-    return hybridJsonbWriter.write(spec, items, cells, systemContexts, tenantId, connectorId, hj.endpointId());
+    return hybridJsonbWriter.writeCounted(spec, items, cells, systemContexts, tenantId, connectorId, hj.endpointId());
   }
 
   /**

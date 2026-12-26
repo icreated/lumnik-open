@@ -29,8 +29,9 @@ sequenceDiagram
 ## The auth model
 
 - SCIM requests carry **no user JWT**. Each tenant mints opaque bearer tokens
-  (`lmscim_` + 32 random bytes, base64url: 256 bits); your IdP presents one on every call. The
-  surface is not rate-limited.
+  (`lmscim_` + 32 random bytes, base64url: 256 bits); your IdP presents one on every call.
+- **600 calls a minute** per tenant. Beyond that, the hub answers `429`
+  ([Rate limits](../operations/rate-limits.md)).
 - **Minting needs `lm_admin`**, for your own tenant only. The plaintext is returned **once**;
   only its SHA-256 hash is stored, never logged, never shown again.
 - A token is scoped to one **tenant** and one **issuer**: it cannot see local users, another

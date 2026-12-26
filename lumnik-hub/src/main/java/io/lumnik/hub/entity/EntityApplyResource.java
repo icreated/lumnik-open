@@ -1,6 +1,7 @@
 package io.lumnik.hub.entity;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.tenant.CallerBound;
@@ -36,9 +37,11 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import io.quarkus.agroal.DataSource;
 
 @DeploymentWide
 @CallerBound
@@ -58,6 +61,7 @@ public class EntityApplyResource {
   @Inject MetricStore metrics;
   @Inject UnitsStore units;
   @Inject WorkflowChunks workflowChunks;
+  @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   /** {@code metricsInvalidated}: the metrics over the entity this apply left invalid that the caller reads (#2150). */
   public record ApplyResult(String name, String view,
@@ -190,9 +194,22 @@ public class EntityApplyResource {
     warnings.addAll(UnitWarnings.joinedApart(m, metric -> metrics.latestCitation(tenant, metric), vocabulary));
     // #1838: a changed key expression may need an index no Process apply will ever ask for.
     warnings.addAll(matchIndexes.afterEntityApplied(m));
+    // #2729: what watched it in a scope it has left decides nothing more there
+    warnings.addAll(leftBehind(tenant, m.name()));
     warnings.addAll(ExportUnitFit.said(report.exportsSuspended(), tenant, ScopeGrants.granted().orElse(null)));
     return new ApplyResult(m.name(), EntityViewCompiler.viewName(m.name()), warnings,
         readable(tenant, report.metricsInvalidated()));
+  }
+
+  /** What the apply left in a scope without the Entity. It has committed: a failed read is logged, never the answer. */
+  private List<String> leftBehind(long tenant, String entity) {
+    try {
+      return TableScope.leftOn(adminDs, tenant, EntityViewCompiler.VIEW_PREFIX
+          + entity.toLowerCase(Locale.ROOT), ScopeGrants.granted().orElse(null));
+    } catch (RuntimeException e) {
+      LOG.warnf(e, "entity applied; what it suspended could not be listed: `lm process list` shows it");
+      return List.of();
+    }
   }
 
   /**

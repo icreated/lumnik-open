@@ -1,7 +1,12 @@
 package io.lumnik.hub.api;
 
+import io.lumnik.hub.security.RefusalLog;
+import io.lumnik.hub.tenant.TenantContextFilter;
+import io.quarkus.security.identity.SecurityIdentity;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
@@ -9,6 +14,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.eclipse.microprofile.jwt.JsonWebToken;
 
 import java.io.IOException;
 
@@ -34,6 +40,11 @@ public class PlatformApiAuthFilter implements ContainerRequestFilter {
   @ConfigProperty(name = "lumnik.security.dev-bypass", defaultValue = "false")
   boolean devBypass;
 
+  @Inject RefusalLog refusals;
+  @Inject SecurityIdentity identity;
+  /** Its target is read as sent: JAX-RS parses it, and fails on one that is no address, which is refused all the same. */
+  @Inject CurrentVertxRequest request;
+
   @Override
   public void filter(ContainerRequestContext ctx) throws IOException {
     String path = ctx.getUriInfo().getPath();
@@ -43,6 +54,7 @@ public class PlatformApiAuthFilter implements ContainerRequestFilter {
     if (devBypass) return;
     var sc = ctx.getSecurityContext();
     if (sc == null || sc.getUserPrincipal() == null) {
+      refused(ctx, 401);
       // No authenticated principal: 401 with a Bearer challenge (RFC 7235 §3.1).
       ctx.abortWith(Response.status(401)
           .header("WWW-Authenticate", "Bearer")
@@ -51,10 +63,18 @@ public class PlatformApiAuthFilter implements ContainerRequestFilter {
       return;
     }
     if (!sc.isUserInRole("lm_integrator")) {
+      refused(ctx, 403);
       // Authenticated but not authorized for the platform API: 403.
       ctx.abortWith(Response.status(403).type(MediaType.TEXT_PLAIN)
           .entity("missing role lm_integrator").build());
       return;
     }
+  }
+
+  /** The caller by its {@code user_id} claim, a number: never its name, which is a person's. */
+  private void refused(ContainerRequestContext ctx, int status) {
+    Long user = identity.getPrincipal() instanceof JsonWebToken token
+        ? TenantContextFilter.idClaim(token, "user_id").orElse(null) : null;
+    refusals.platform(status, ctx.getMethod(), request.getCurrent().request().uri(), user, identity.getRoles(), "lm_integrator");
   }
 }

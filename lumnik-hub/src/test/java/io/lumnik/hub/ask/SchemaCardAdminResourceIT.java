@@ -1,6 +1,7 @@
 package io.lumnik.hub.ask;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -66,6 +67,34 @@ class SchemaCardAdminResourceIT {
             // #2150: served as stored, through the store's own mapper: a table that is no metric says nothing of one
             .body("tables[0]", not(hasKey("oneRow")))
             .body("tables[0]", not(hasKey("measures")));
+    }
+
+    /**
+     * #2669: a stored card that cannot be read is the 409 its exception promises, never an anonymous 500 — here and at a
+     * PWA door, the view render, transactional and lm_user's. A table no other test names: an entity's refresh,
+     * matching a table across tenants, would otherwise rediscover this card away mid-test.
+     */
+    @Test
+    void anUnreadableStoredCardIsA409NamingTheGesture() {
+        exec("INSERT INTO connector.schema_card (tenant_id, scope, source_type, card, discovered) VALUES (8300, "
+           + "'corrupt2669', 'test', '{\"scope\":\"corrupt2669\",\"tables\":[{\"name\":\"connector.t_corrupt2669\","
+           + "\"label\":\"x\",\"columns\":[{\"name\":null,\"pgType\":\"text\",\"label\":\"x\"}]}]}'::jsonb, true)");
+        try {
+            given().header("X-Tenant-ID", "8300")
+            .when().get("/api/platform/rag/schema?scope=corrupt2669")
+            .then().statusCode(409)
+                .body("error", containsString("cannot be read"))
+                .body("error", containsString("re-run discovery"));
+
+            given().config(YamlBody.CONFIG).header("X-Tenant-ID", "8300").contentType("application/yaml")
+                .body("apiVersion: apps.lumnik.io/v1\nkind: View\nmetadata: { name: corrupt-view }\n"
+                    + "spec:\n  scope: corrupt2669\n  table: connector.t_corrupt2669\n  columns: [x]\n")
+            .when().post("/api/views/render")
+            .then().statusCode(409)
+                .body("error", containsString("cannot be read"));
+        } finally {
+            exec("DELETE FROM connector.schema_card WHERE tenant_id = 8300 AND scope = 'corrupt2669'");
+        }
     }
 
     @Test

@@ -90,7 +90,7 @@ class JdbcChunkReaderTemporalKeyIT {
 
   private static JdbcChunkReader reader(String table, String watermark, JdbcChunkReader.Mode mode, String... pk) {
     return new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres", "public", table, watermark, List.of(pk), mode,
-        new PostgresDialect(), REGISTRY, ZoneOffset.UTC);
+        new PostgresDialect(), REGISTRY, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
   }
 
   /** Pages to exhaustion, storing the cursor as JSON TEXT between chunks exactly as the jsonb column would. */

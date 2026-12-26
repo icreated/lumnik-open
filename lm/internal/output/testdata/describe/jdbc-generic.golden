@@ -22,6 +22,9 @@ defaults             optional  [NESTED, LOW]
   watermark_column     optional  [STRING, MEDIUM]
     The column a watermark read moves forward on
     → Example: watermark_column: updated_at
+  lookback             optional  [STRING, LOW]
+    How far before the last watermark a run starts, to catch a change committed late: 10m unless declared, 0s to start right after the last row read
+    → Example: lookback: 2h
   pk_columns           optional  [LIST, HIGH]
     Primary key columns (non-empty; here or in defaults)
     → Example: pk_columns: [id]
@@ -59,6 +62,9 @@ source               REQUIRED  [NESTED, HIGH]
         The column a watermark read moves forward on
         required when mode = watermark
         → Example: watermark_column: updated_at
+      lookback             optional  [STRING, LOW]
+        How far before the last watermark a run starts, to catch a change committed late: 10m unless declared, 0s to start right after the last row read
+        → Example: lookback: 2h
       pk_columns           REQUIRED  [LIST, HIGH]
         Primary key columns (non-empty; here or in defaults)
         → Example: pk_columns: [id]

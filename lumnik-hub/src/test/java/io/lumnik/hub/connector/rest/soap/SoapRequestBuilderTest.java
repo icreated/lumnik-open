@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.soap;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import org.junit.jupiter.api.Test;
 
@@ -82,7 +83,7 @@ class SoapRequestBuilderTest {
         String header = "<P>{{secret:MISSING}}</P>";
         assertThatThrownBy(() -> SoapRequestBuilder.render(
                 "http://h", "/svc", "A", header, BODY, "100", "0", "1", SECRETS))
-            .isInstanceOf(IllegalStateException.class)
+            .isInstanceOf(ConfigValidationException.class)
             .hasMessageContaining("MISSING");
     }
 
@@ -101,7 +102,7 @@ class SoapRequestBuilderTest {
     void null_cursor_fails_fast_instead_of_npe() {
         assertThatThrownBy(() -> SoapRequestBuilder.render(
                 "http://h", "/svc", "MyAction", null, BODY, "100", null, "1", SECRETS))
-            .isInstanceOf(IllegalStateException.class)
+            .isInstanceOf(ConfigValidationException.class)   // the envelope names a value its pagination does not give (#2683)
             .hasMessageContaining("cursor");
     }
 
@@ -133,15 +134,25 @@ class SoapRequestBuilderTest {
         String header = "<P>{{env:my.prop}}</P>";
         assertThatThrownBy(() -> SoapRequestBuilder.render(
                 "http://h", "/svc", "A", header, BODY, "10", "0", "1", SECRETS))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("{{");
+            .isInstanceOf(ConfigValidationException.class)
+            .hasMessage("unresolved placeholder in SOAP template: {{env:my.prop}}");   // the template's own text
+    }
+
+    /** #2683: a placeholder a substituted value brought — a secret's — is refused, never quoted. */
+    @Test
+    void a_placeholder_a_secret_brought_is_refused_without_quoting_it() {
+        String header = "<P>{{secret:PWD}}</P>";
+        assertThatThrownBy(() -> SoapRequestBuilder.render(
+                "http://h", "/svc", "A", header, BODY, "10", "0", "1", name -> "s3cr{{x.y}}t"))
+            .isInstanceOf(ConfigValidationException.class)
+            .hasMessage("unresolved placeholder in SOAP template");
     }
 
     @Test
-    void null_body_template_raises_illegal_state_before_npe() {
+    void null_body_template_is_refused_before_npe() {
         assertThatThrownBy(() -> SoapRequestBuilder.render(
                 "http://h", "/svc", "A", null, null, "10", "0", "1", SECRETS))
-            .isInstanceOf(IllegalStateException.class)
+            .isInstanceOf(ConfigValidationException.class)
             .hasMessageContaining("body");
     }
 }

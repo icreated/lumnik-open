@@ -17,6 +17,7 @@ import org.junit.jupiter.api.*;
 import org.mockito.Mockito;
 
 import java.math.BigDecimal;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.Optional;
 import java.util.Set;
@@ -52,7 +53,7 @@ class OrgMasterRegistryE2EIT {
     void setup() throws Exception {
         // Start the embedded HTTP receiver once
         if (receiverStarted.compareAndSet(false, true)) {
-            receiver = HttpServer.create(new InetSocketAddress(0), 0);
+            receiver = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             receiver.createContext("/hook", ex -> {
                 byte[] body = ex.getRequestBody().readAllBytes();
                 lastPayload.set(new String(body));

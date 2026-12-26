@@ -16,8 +16,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * One connector, one endpoint and one {@code Running} run row, committed, for the ITs that drive
- * {@code ConnectorEngine.runChunks} with a type of their own; and a committed read of that row's status back.
+ * One connector, one endpoint and one {@code Running} run row, committed, for the ITs that drive the engine with a type
+ * or a body of their own; and a committed read of that row back.
  */
 final class RunRowFixtures {
 
@@ -71,9 +71,14 @@ final class RunRowFixtures {
 
     /** The run row's status as another connection would see it: a fresh transaction, L1 cache cleared first. */
     String persistedStatus(UUID runId) {
+        return persistedRun(runId).getStatus();
+    }
+
+    /** The run row as another connection would see it — its status, the message it serves. */
+    ConnectorRun persistedRun(UUID runId) {
         return TenantContext.callAsSystem(() -> QuarkusTransaction.requiringNew().call(() -> {
             runs.getEntityManager().clear();
-            return runs.findById(runId).getStatus();
+            return runs.findById(runId);
         }));
     }
 

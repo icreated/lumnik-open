@@ -20,6 +20,7 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
@@ -33,6 +34,8 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 @RequiresPermission("lm_admin")
 public class IntegrationResource {
+
+    private static final Logger LOG = Logger.getLogger(IntegrationResource.class);
 
     @Inject WebhookEndpointRepository repo;
     @Inject SecretCipher cipher;
@@ -267,6 +270,9 @@ public class IntegrationResource {
 
     private void requireTenant(Long tid) {
         Long cur = TenantContextFilter.current();
-        if (cur == null || !cur.equals(tid)) throw new ForbiddenException("Tenant mismatch");
+        if (cur == null || !cur.equals(tid)) {
+            LOG.warnf("Access denied: tenant not granted, tenant=%d, asked=%d", cur, tid);
+            throw new ForbiddenException("Tenant mismatch");
+        }
     }
 }

@@ -44,6 +44,13 @@ class HubYamlTest {
    * so an apply door refuses them unquoted ({@link HubYaml#unambiguous}). On Jackson 3 this goes red, and the day
    * deletes those four from it: no manifest applied since #2615 carries them.
    */
+  /** #2670: SnakeYAML's NumberFormatException on a \\U escape is no YAMLException: the text passes on, for the parser. */
+  @Test
+  void a_text_snakeyaml_cannot_scan_is_left_to_the_parser() {
+    String text = "kind: Entity\nname: \"\\UFFFFFFFF\"\n";
+    assertThat(HubYaml.unambiguous(text)).isEqualTo(text);
+  }
+
   @Test
   void only_true_and_false_are_booleans() throws IOException {
     String yaml = "column: no\nstate: OFF\nin: [yes, NO, On, off, Y, n, true, True, TRUE, false, False, FALSE, tRue]\n";

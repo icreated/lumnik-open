@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Restore a backup.sh snapshot into the RUNNING self-host stack.
 #   usage: restore.sh backups/<UTC-stamp>
-# Stops the hub during the DB restore (no writes mid-restore), and Keycloak while its
-# database is replaced, if the snapshot has one. For a FRESH machine: run up.sh first (init scripts
+# The snapshot is read to its end before anything stops, then restored into databases of its own beside the live ones,
+# whose names change at the end, together: a step that fails leaves the live data as it was (#2731). The hub is stopped
+# meanwhile (no writes mid-restore), and Keycloak too if the snapshot has its database.
+# For a FRESH machine: run up.sh first (init scripts
 # create roles/DB), then this script, and restore your saved .env BEFORE up.sh.
 set -euo pipefail
 
@@ -24,39 +26,113 @@ if [[ -f "$DIR/keycloak-data.tgz" && ! -f "$DIR/keycloak.dump" ]]; then
   exit 1
 fi
 
+# shellcheck source=deploy/selfhost/pg.sh
+source deploy/selfhost/pg.sh
+pg_cid="$("${COMPOSE[@]}" ps -q postgres)"
+[[ -n "$pg_cid" ]] || { echo "!! the stack's PostgreSQL does not run: start it with ./deploy/selfhost/up.sh" >&2; exit 1; }
+pg_super="$("${COMPOSE[@]}" exec -T postgres sh -c 'printf %s "${POSTGRES_USER:-lumnik}"' </dev/null)"   # stdin is the operator's Enter
+
+DBS=(lumnik)
+[[ ! -f "$DIR/keycloak.dump" ]] || DBS+=(keycloak)
+
+# admin_sql — SQL on stdin, one transaction, from the database no restore replaces.
+admin_sql() { docker exec -i "$pg_cid" psql -X -q -At -1 -v ON_ERROR_STOP=1 -U "$pg_super" -d postgres; }
+
+left="$(admin_sql <<< "SELECT string_agg(datname, ' ') FROM pg_database WHERE datname IN ('lumnik_before_restore', 'keycloak_before_restore')")"
+if [[ -n "$left" ]]; then
+  {
+    echo "!! an earlier restore was cut off after it put its data in place. What the stack held before it is still in: $left"
+    echo "   Nothing was changed. Keep it or drop it (docs/operations/backup-restore.md#troubleshooting), then re-run."
+  } >&2
+  exit 1
+fi
+
+echo "==> reading the snapshot to its end"
+for db in "${DBS[@]}"; do
+  docker exec -i "$pg_cid" pg_restore -f /dev/null < "$DIR/$db.dump" \
+    || { echo "!! $DIR/$db.dump is damaged or cut short: nothing was changed. Take another snapshot." >&2; exit 1; }
+done
+
+free_kb="$(docker exec "$pg_cid" df -Pk /var/lib/postgresql | awk 'NR==2 {print $4}')"
+live_kb="$(admin_sql <<< "SELECT sum(pg_database_size(datname))::bigint / 1024 FROM pg_database WHERE datname IN ('lumnik', 'keycloak')")"
+echo "    the live databases take $((live_kb / 1024)) MB; $((free_kb / 1024)) MB are free for the restored copy beside them"
+[[ "$free_kb" -gt "$live_kb" ]] || echo "!! that may not be enough: free some space first if the snapshot is as large"
+
 echo "!! This OVERWRITES the hub database (and Keycloak's, if present in the snapshot)"
 echo "   with $DIR. Press Enter to continue, Ctrl-C to abort."
 read -r
 
-# Guarantee the stack comes back even if any step fails (set -e would otherwise
-# leave the hub — and possibly keycloak — down until someone notices). Armed BEFORE
-# the first stop so there is no unguarded window. `start` on an already-running
-# service is a harmless no-op. Cleared after the normal start at the end.
-trap '"${COMPOSE[@]}" start keycloak hub >/dev/null 2>&1 || true' EXIT
+# take_place <from suffix> <aside suffix> — for every database, the live one steps aside to <db><aside> and <db><from>
+# takes its name, all in one transaction: whatever cuts it, the names are all the old ones or all the new. PostgreSQL
+# renames a database nobody is connected to, and lets nobody in once it started: the sessions are ended just before. A
+# client that came back in between makes it fail with nothing changed, so it is tried again.
+take_place() {
+  local db
+  for _ in 1 2 3; do
+    for db in "${DBS[@]}"; do
+      echo "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db';"
+      echo "ALTER DATABASE \"$db\" RENAME TO \"$db$2\";"
+      echo "ALTER DATABASE \"$db$1\" RENAME TO \"$db\";"
+    done | admin_sql >/dev/null && return
+  done
+  return 1
+}
+
+drop_dbs() {
+  local db
+  for db in "${DBS[@]}"; do docker exec "$pg_cid" dropdb -U "$pg_super" --if-exists --force "$db$1" || return; done
+}
+
+# However the script ends: the stack comes back (set -e would otherwise leave the hub, and possibly Keycloak, down until
+# someone notices), on the data it had unless every step went through. Armed BEFORE the first stop so there is no
+# unguarded window. `start` on an already-running service is a harmless no-op. Which data has the live names is asked of
+# PostgreSQL: a Ctrl-C can land right after the renaming.
+finish() {
+  local rc=$? held
+  trap - EXIT
+  trap '' INT TERM HUP
+  set +e
+  held="$(admin_sql <<< "SELECT count(*) FROM pg_database WHERE datname = 'lumnik_before_restore'")"
+  if [[ "$held" == 1 ]]; then
+    "${COMPOSE[@]}" stop keycloak hub >/dev/null 2>&1
+    take_place _before_restore _restoring && held=0
+  fi
+  if [[ "$held" == 0 ]]; then
+    drop_dbs _restoring >/dev/null 2>&1
+    echo "!! the restore did not go through (above): the stack keeps the data it had" >&2
+  else
+    echo "!! the restore did not go through (above), and PostgreSQL could not put the earlier data back. If they exist," >&2
+    echo "   ${DBS[*]/%/_before_restore} hold it (docs/operations/backup-restore.md#troubleshooting)" >&2
+  fi
+  "${COMPOSE[@]}" start keycloak hub >/dev/null 2>&1
+  exit "$((rc == 0 ? 1 : rc))"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
 
 echo "==> stopping the hub"
 "${COMPOSE[@]}" stop hub
 
-# shellcheck source=deploy/selfhost/pg.sh
-source deploy/selfhost/pg.sh
-pg_cid="$("${COMPOSE[@]}" ps -q postgres)"
-pg_super="$("${COMPOSE[@]}" exec -T postgres sh -c 'printf %s "${POSTGRES_USER:-lumnik}"')"
+for db in "${DBS[@]}"; do
+  echo "==> restoring the $db database beside the live one"
+  owner=""; [[ "$db" == keycloak ]] && owner=keycloak
+  restore_dump "$pg_cid" "$pg_super" "${db}_restoring" "$DIR/$db.dump" "$owner"
+done
 
-echo "==> recreating the hub database from the snapshot"
-restore_dump "$pg_cid" "$pg_super" lumnik "$DIR/lumnik.dump"
+echo "==> putting the restored data in place"
+[[ "${#DBS[@]}" -eq 1 ]] || "${COMPOSE[@]}" stop keycloak
+take_place _restoring _before_restore
 # The rights on pg_catalog the dump leaves out, and the database's own, which createdb does not give (#2237).
 docker exec -i "$pg_cid" psql -q -v ON_ERROR_STOP=1 -U "$pg_super" -d lumnik < infra/postgres/init/02-extensions.sql
-
-if [[ -f "$DIR/keycloak.dump" ]]; then
-  echo "==> recreating Keycloak's database from the snapshot"
-  "${COMPOSE[@]}" stop keycloak
-  restore_dump "$pg_cid" "$pg_super" keycloak "$DIR/keycloak.dump" keycloak
+if [[ "${#DBS[@]}" -gt 1 ]]; then
   # A new database opens to every role: 03-keycloak.sh closes it again.
   "${COMPOSE[@]}" exec -T postgres sh -c 'POSTGRES_USER="${POSTGRES_USER:-lumnik}" bash /docker-entrypoint-initdb.d/03-keycloak.sh'
-  "${COMPOSE[@]}" start keycloak
 fi
+trap '"${COMPOSE[@]}" start keycloak hub >/dev/null 2>&1 || true' EXIT   # restored: only the services are left to start
+drop_dbs _before_restore || echo "!! could not drop ${DBS[*]/%/_before_restore}: drop them by hand, they only take space" >&2
 
 echo "==> starting the hub"
+[[ "${#DBS[@]}" -eq 1 ]] || "${COMPOSE[@]}" start keycloak
 "${COMPOSE[@]}" start hub
 trap - EXIT
 

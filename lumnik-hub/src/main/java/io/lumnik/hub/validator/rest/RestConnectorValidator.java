@@ -3,6 +3,7 @@ package io.lumnik.hub.validator.rest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.unit.Vocabulary;
+import io.lumnik.hub.validator.ConfigDefValidators;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.connector.rest.reliability.RateLimiterRegistry;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
@@ -12,8 +13,6 @@ import io.lumnik.hub.connector.rest.pagination.CustomPaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.RelayPaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.preset.PaginationPresetRegistry;
 import io.lumnik.hub.connector.rest.soap.SoapRequestBuilder;
-import io.lumnik.hub.connector.exceptions.ConnectorException;
-import io.lumnik.hub.connector.rest.runtime.RestEndpointReader;
 import io.lumnik.hub.validator.*;
 import io.lumnik.hub.validator.ConfigDef.Importance;
 import static io.lumnik.hub.json.JsonNodes.absent;
@@ -347,13 +346,9 @@ public class RestConnectorValidator implements ConnectorValidator {
         } else if ("watermark".equals(mode)) {
             JsonNode lookback = inc.path("lookback");
             if (!lookback.isMissingNode() && !lookback.isNull()) {
-                try {
-                    RestEndpointReader.lookback(lookback.asText());
-                } catch (ConnectorException notADuration) {
-                    errs.add(new ValidationError(basePath + ".incremental.lookback", Severity.ERROR,
-                        "lookback must be a number of s, m or h — '" + lookback.asText() + "' is not one",
-                        List.of("lookback: 10m — or 0s to send the mark exactly as stored")));
-                }
+                ConfigDefValidators.lookback().apply(lookback).ifPresent(why -> errs.add(new ValidationError(
+                    basePath + ".incremental.lookback", Severity.ERROR, "lookback " + why,
+                    List.of("lookback: 10m — or 0s to send the mark exactly as stored"))));
             }
             if (!nonBlank(inc.path("param"))) {
                 errs.add(new ValidationError(basePath + ".incremental.param", Severity.ERROR,

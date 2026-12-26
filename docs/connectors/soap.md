@@ -200,21 +200,24 @@ gateways):
 
 ```
 $ lm run list --connector acme-soap-fault
-ID        CONNECTOR        ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-0de9fa56  acme-soap-fault  fault-on-200  Failed  0   0    0        0             2026-10-19 01:46  2026-10-19 01:46
-8d179cc0  acme-soap-fault  fault-on-500  Failed  0   0    0        0             2026-10-19 01:46  2026-10-19 01:46
+ID        CONNECTOR        ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+11dc95a2  acme-soap-fault  fault-on-500  Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
+7831fd16  acme-soap-fault  fault-on-200  Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
 
-$ lm run get 8d179cc0
-ID        CONNECTOR        ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-8d179cc0  acme-soap-fault  fault-on-500  Failed  0   0    0        0             2026-10-19 01:46  2026-10-19 01:46
-✖ run failed: SOAP Fault: SBL-DAT-00500: no such Business Component 'Customer'
+$ lm run get 11dc95a2
+ID        CONNECTOR        ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+11dc95a2  acme-soap-fault  fault-on-500  Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
+✖ run failed: the SOAP service answered a Fault (code Server)
 ```
 
-- The message carries the service's `faultstring` verbatim.
+- The message names the Fault's SOAP code (`Client`, `Server`, or SOAP 1.2's `Sender`,
+  `Receiver`…), never the service's `faultstring` or `detail`: they are its own words, and they
+  can carry business data. A code the service made up is not named.
 - Nothing is ingested or dead-lettered. Neither endpoint's `ext.*` table is created.
 - A Fault is **never retried**: the demo API logs one request per endpoint.
-- `lm source rest test` shows the same: its `VERDICT` reads `SOAP Fault: …`. A 500 without a
-  Fault (an HTML page) reads `HTTP 500`.
+- `lm source rest test` shows the same: its `VERDICT` reads `the SOAP service answered a Fault
+  (code …)`. A 500 without a Fault (an HTML page) reads `HTTP 500`. With `-o json`, it shows the
+  service's answer in `sample`: that is where to read the `faultstring`.
 
 ### The same 500, without a Fault, is retried
 
@@ -268,7 +271,7 @@ spec:
   http_version: "1.1"        # "1.1" or "2"; absent, the hub negotiates
 ```
 
-- The Fault is read, the run fails with its `faultstring`, and it is **not** retried.
+- The Fault is read, the run fails naming its SOAP code, and it is **not** retried.
 - **Quote the value.** `http_version: 1.1` is a number to YAML, and `lm validate` refuses it.
 - It is one setting for the connector, not for one endpoint.
 - Successful calls do not show the problem: it appears on the first refusal, a rotated password for example.
@@ -369,7 +372,7 @@ run per endpoint, as the [stop-signals connector](#where-the-querypage-loop-stop
 | Symptom | Cause | Gesture |
 |---|---|---|
 | Run fails instantly with `unresolved secret/env placeholder` | the name is not in `lm secret` | `lm secret set NAME` |
-| Run fails on HTTP 500 with no retry | a `<soap:Fault>` is never retried | read the `faultstring` in `lm run get`; fix the request or the permission it needs |
+| Run fails on HTTP 500 with no retry | a `<soap:Fault>` is never retried | read the `faultstring` in the `sample` of `lm source rest test <connector> -o json`; fix the request or the permission it needs |
 | `I/O error` on a service that should answer a Fault, five POSTs per run in its log | the service resets its HTTP/2 stream after the answer | set `http_version: "1.1"` in the connector |
 | Run failed on `pagination.response_path reads nothing on the first page` | `response_path` does not match the answer | write the path **without** namespace prefixes; `lm source rest test` shows the same message as its verdict |
 | A run reads one row fewer than the source holds | an intermediate segment of `response_path` repeats in the answer | the last page holding a single element is where the loss shows; compare the row count with the source's |

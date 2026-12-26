@@ -63,6 +63,7 @@ A scope that has never been discovered answers before any of this:
 
 ```
 Error: API error 409: no schema discovered for scope 'nowhere' — apply an entity or run discovery first
+  hint: lm entity apply registers a schema for the scope; ask again after it lands
 ```
 
 ### 2. Abstention exit — the model's honest "I can't"

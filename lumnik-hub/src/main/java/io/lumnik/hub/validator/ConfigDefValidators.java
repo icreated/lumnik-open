@@ -1,6 +1,8 @@
 package io.lumnik.hub.validator;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.rest.Urls;
 import io.lumnik.hub.sql.SqlIdentifiers;
 
@@ -69,5 +71,17 @@ public final class ConfigDefValidators {
             ? Optional.empty()
             : Optional.of("must be a plain identifier (letters, digits, underscore; not starting "
                 + "with a digit) — it becomes " + becomes);
+    }
+
+    /** A duration as {@link Lookback} reads it: {@code 90s}, {@code 10m}, {@code 2h}, {@code 0s}. */
+    public static Function<JsonNode, Optional<String>> lookback() {
+        return v -> {
+            try {
+                Lookback.parse("lookback", v.asText());
+                return Optional.empty();
+            } catch (ConnectorException _) {
+                return Optional.of("must be a number of s, m or h — 10m, 2h, or 0s");
+            }
+        };
     }
 }

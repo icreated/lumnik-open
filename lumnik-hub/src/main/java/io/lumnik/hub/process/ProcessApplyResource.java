@@ -21,6 +21,7 @@ import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.JoinedWindows.WindowRead;
 import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricDefinitionLock;
@@ -60,6 +61,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -485,6 +487,8 @@ public class ProcessApplyResource {
             Watching w = store.findWatching(c, tenant, process).orElseThrow();
             if (w.process().enabled()) return null;
             Optional<List<WindowRead>> windows = fittingWindows(c, tenant, w.process());
+            if (!TableScope.carried(c, tenant, w.process().scope(), w.process().onTable()))
+                throw new WebApplicationException(ApiErrors.conflict(TableScope.left(w.process().scope(), w.process().onTable())));
             store.setEnabled(c, tenant, name, true);
             Optional<RowWatchStore.Watch> watch = RowWatchStore.lock(c, tenant, process);
             RowWatchStore.reset(c, tenant, process, watch.map(RowWatchStore.Watch::fingerprint).orElse(null), ENABLED_AGAIN);
@@ -763,11 +767,20 @@ public class ProcessApplyResource {
         // a row Process's phase (#2287): baselining, then observing
         Map<UUID, RowWatchStore.Phased> phases = processes.stream().noneMatch(w -> w.process().onMetric() == null) ? Map.of()
             : store.rowPhases(tenant);
+        Set<String> left = processes.stream().noneMatch(w -> w.process().onMetric() == null) ? Set.of()
+            : store.outOfScope(tenant);
         List<ProcessInfo> out = processes.stream()
-                .map(w -> w.process().onMetric() == null ? info(w.process(), phases.get(w.id()))
+                .map(w -> left.contains(w.process().name()) ? suspended(w.process())
+                    : w.process().onMetric() == null ? info(w.process(), phases.get(w.id()))
                     : info(w.process(), watches.get(w.id())))
                 .toList();
         return Response.ok(out).build();
+    }
+
+    /** An enabled row Process whose table left its scope (#2729): judged as it is listed, so it is never behind. */
+    private static ProcessInfo suspended(StoredProcess p) {
+        return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(), "suspended",
+            TableScope.left(p.scope(), p.onTable()));
     }
 
     private static ProcessInfo info(StoredProcess p, Watch w) {

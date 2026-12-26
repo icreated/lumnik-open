@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -284,6 +285,14 @@ public class ProcessManifestStore {
             "SELECT id, yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? ORDER BY name",
             ps -> ps.setLong(1, tenantId),
             rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3), rs.getLong(4))));
+    }
+
+    /** The names of the tenant's enabled row Processes whose scope no longer carries their table (#2729). */
+    public Set<String> outOfScope(long tenantId) {
+        return Set.copyOf(Jdbc.query(adminDs, "ProcessManifestStore.outOfScope", "SELECT p.name FROM core.process_manifest p "
+            + "WHERE p.tenant_id = ? AND p.enabled AND p." + ROW_PROCESSES + " AND NOT ("
+            + TableScope.carries("p.scope", "p.on_table", "p.tenant_id") + ")",
+            ps -> ps.setLong(1, tenantId), rs -> rs.getString(1)));
     }
 
     /** Whether the stored Process watches a metric (#2212): read from its column, its manifest not parsed. */

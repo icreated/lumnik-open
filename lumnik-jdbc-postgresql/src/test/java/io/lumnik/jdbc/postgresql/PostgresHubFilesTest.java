@@ -14,6 +14,7 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.io.DataInputStream;
 import java.io.FileInputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
@@ -79,7 +80,7 @@ class PostgresHubFilesTest {
 
   /** One connection under {@code sslmode=require} to a server that wants a client certificate; whether one came. */
   private static boolean presentedClientCertificate(Properties props) throws Exception {
-    try (ServerSocket listener = new ServerSocket(0)) {
+    try (ServerSocket listener = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
       CompletableFuture<Boolean> presented = CompletableFuture.supplyAsync(() -> {
         try (Socket plain = listener.accept()) {
           new DataInputStream(plain.getInputStream()).readFully(new byte[8]);   // SSLRequest

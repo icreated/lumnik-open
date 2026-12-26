@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.csv;
 
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.connector.transport.FileSourceRegistry;
 import io.lumnik.hub.connector.transport.LocalFileSource;
@@ -53,7 +54,7 @@ class CsvFileConnectorTypeCompositionTest {
     @Test
     void empty_config_throws_clear_error() {
         Map<String,Object> empty = new HashMap<>();
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ConfigValidationException.class,
             () -> CsvFileConnectorType.resolveTransport(empty));
     }
 }

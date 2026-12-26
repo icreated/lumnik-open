@@ -227,6 +227,17 @@ public final class Jdbc {
         return label + " failed (" + why + ")";
     }
 
+    /** What a reader outside the hub's log is told of a failure the hub cannot classify: its class is the log's (#2658). */
+    public static final String INTERNAL_STEP = "an internal step failed";
+
+    /**
+     * {@link #failureText} for a reader outside the hub's log, under a label already in words (#2658): a database
+     * failure keeps its SQLSTATE, anything else is the label alone — its class is the log's.
+     */
+    public static String failureTextForReader(String label, Throwable e) {
+        return isDatabase(e) ? failureText(label, e) : label + " failed";
+    }
+
     /** A {@link #failureText} whose label is a code identifier ({@code Class.method}), wherever it sits in a message. */
     private static final Pattern CODE_LABEL_FAILURE =
         Pattern.compile("\\b[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]* failed \\((SQLSTATE [0-9A-Z]{5}|no SQLSTATE|[A-Z][A-Za-z0-9]*)\\)");
@@ -244,7 +255,7 @@ public final class Jdbc {
             String why = m.group(1);
             boolean database = why.startsWith("SQLSTATE ") || why.equals("no SQLSTATE");
             m.appendReplacement(out, Matcher.quoteReplacement(
-                database ? "a database statement failed (" + why + ")" : "an internal step failed"));
+                database ? "a database statement failed (" + why + ")" : INTERNAL_STEP));
         }
         m.appendTail(out);
         return out.toString();

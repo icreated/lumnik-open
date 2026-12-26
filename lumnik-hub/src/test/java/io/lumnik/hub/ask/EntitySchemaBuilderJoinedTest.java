@@ -36,10 +36,10 @@ class EntitySchemaBuilderJoinedTest {
                 "sum(greatest(montant_ht, 0)), by commercial", List.of(), List.of(), null),
             new StoredCitation.Measure("avoirs", "EUR", "sum(-least(montant_ht, 0))",
                 "sum(-least(montant_ht, 0)), by commercial", List.of(), List.of(), null)), List.of(), List.of(),
-            List.of(), List.of()),
+            List.of(), List.of(), List.of()),
         PAYMENTS, new StoredCitation("Encaissé", null, null, true, List.of(
             new StoredCitation.Measure("encaisse", "EUR", "sum(montant)", "sum(montant), by commercial", List.of(),
-                List.of(), null)), List.of(), List.of(), List.of(), List.of()));
+                List.of(), null)), List.of(), List.of(), List.of(), List.of(), List.of()));
 
     private static EntityManifest entity(List<String> match) {
         return new EntityManifest("Entity", "Customer", null, match,

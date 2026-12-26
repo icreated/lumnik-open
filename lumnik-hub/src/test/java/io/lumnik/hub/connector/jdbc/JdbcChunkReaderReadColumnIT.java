@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
+import io.lumnik.hub.connector.runtime.RunFailureText;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,7 +45,7 @@ class JdbcChunkReaderReadColumnIT {
     HikariPoolRegistry registry = new HikariPoolRegistry(TestOutbound.ADDRESSES);
     try {
       JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres", "public", "t", null,
-          List.of("id"), JdbcChunkReader.Mode.FULL, dialect, registry, ZoneOffset.UTC);
+          List.of("id"), JdbcChunkReader.Mode.FULL, dialect, registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
       return reader.read(10, ConnectorCursor.empty(), null);
     } finally {
       registry.evictAll();
@@ -79,6 +80,7 @@ class JdbcChunkReaderReadColumnIT {
             throw new SQLFeatureNotSupportedException("column NAME has unsupported type X");
           }
         }));
-    assertTrue(e.getMessage().contains("public.t") && e.getMessage().contains("column NAME"), e.getMessage());
+    String served = RunFailureText.of(e);   // what the failed run serves (#2683)
+    assertTrue(served.contains("public.t") && served.contains("column NAME"), served);
   }
 }

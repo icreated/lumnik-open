@@ -122,7 +122,7 @@ public class RestPreflight {
                 OutboundFailure.describe(unreachable), "");
         }
 
-        String sample = Snippets.bound(resp.body());
+        String sample = Snippets.bound(resp.body(), SAMPLE_MAX);
         boolean http2xx = resp.status() / 100 == 2;
         if (!http2xx) {
             return new Verdict(ep.getName(), req.method(), req.url(), resp.status(),
@@ -206,4 +206,10 @@ public class RestPreflight {
         String msg = t.getMessage();
         return Text.blank(msg) ? "no detail given" : msg;
     }
+
+    /**
+     * The sample's length: where an integrator reads the source's answer, which a run never quotes (#2683) — long enough
+     * to pass an envelope's prologue and namespaces to a Fault's words or an error's message.
+     */
+    private static final int SAMPLE_MAX = 2000;
 }

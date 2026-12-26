@@ -14,6 +14,7 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.jboss.logmanager.ExtLogRecord;
@@ -145,6 +146,56 @@ class LuxResourceIT {
         JsonNode confirmed = rule(integrator(1L), "overdue-share");
         assertThat(confirmed.at("/trust/state").asText()).isEqualTo("attested");
         assertConfirmed(confirmed, "healthy", true);
+    }
+
+    /** #2695: the same morning, told to the business user of the scope: codes and dates, and no technical name. */
+    @Test
+    void theBusinessUserReadsTheMissedMorningWithoutATechnicalName() {
+        Chain c = missedOnTuesday();
+        vital(c, c.name());
+
+        Response read = boundUser(c.scope()).get("/api/lux?scope=" + c.scope());
+        read.then().statusCode(200);
+        JsonNode vital = read.as(JsonNode.class).at("/vitals/0");
+        JsonNode integrators = rule(integrator(1L), c.name());
+
+        assertThat(read.as(JsonNode.class).path("vitals")).hasSize(1);
+        assertThat(vital.path("name").asText()).isEqualTo(c.name());
+        assertThat(vital.path("business").asText()).isEqualTo(integrators.at("/business/state").asText());
+        assertThat(vital.path("trust").asText()).isEqualTo("late");
+        assertThat(vital.path("confirmed").asBoolean()).isFalse();
+        assertThat(vital.path("dataAsOf")).isEqualTo(integrators.at("/trust/attestedUntil"));
+        assertThat(vital.path("owner").asText()).isEqualTo("Credit management");
+        assertThat(vital.at("/doubts/0/code").asText()).isEqualTo("delivery.missed");
+        assertThat(vital.at("/doubts/0/since")).isEqualTo(integrators.at("/trust/reasons/0/since"));
+        assertThat(vital.at("/doubts/0/zone").asText()).isEqualTo("Europe/Paris");
+        assertThat(read.asString()).doesNotContain("endpoint:", "table:", "entity:", "generation", "path", c.table());
+    }
+
+    /** An app shows its scope's rules only, whatever else the caller holds; a scope not held is refused. */
+    @Test
+    void theBusinessDoorKeepsToTheScopeAsked() {
+        Chain mine = missedOnTuesday();
+        Chain other = missedOnTuesday();
+        vital(mine, mine.name());
+        vital(other, other.name());
+
+        assertThat(businessNames(boundUser(mine.scope(), other.scope()), "?scope=" + mine.scope()))
+            .containsExactly(mine.name());
+        assertThat(businessNames(boundUser(mine.scope()), "")).containsExactly(mine.name());
+        assertThat(businessNames(user(), "")).contains(mine.name(), other.name());
+        for (String door : List.of("/api/lux", "/api/vitals")) {
+            boundUser(mine.scope()).get(door + "?scope=" + other.scope()).then().statusCode(403)
+                .body(equalTo(SCOPE_REFUSAL));
+            for (String bad : List.of("?scope=", "?scope=%20", "?scope=%20a%20", "?scope=A", "?scope=a&scope=b"))
+                user().get(door + bad).then().statusCode(400);
+        }
+        assertThat(boundUser(mine.scope(), other.scope()).get("/api/vitals?scope=" + mine.scope()).then()
+            .statusCode(200).extract().jsonPath().getList("name")).containsExactly(mine.name());
+    }
+
+    private static List<String> businessNames(RequestSpecification caller, String query) {
+        return caller.get("/api/lux" + query).then().statusCode(200).extract().jsonPath().getList("vitals.name");
     }
 
     /** The schema bites: a late answer, a cut one and an empty one hold; an answer bent out of the contract does not. */
@@ -563,7 +614,15 @@ class LuxResourceIT {
     }
 
     private static RequestSpecification bound(String... scopes) {
-        Set<String> roles = new HashSet<>(Set.of("lm_integrator"));
+        return holding("lm_integrator", scopes);
+    }
+
+    private static RequestSpecification boundUser(String... scopes) {
+        return holding("lm_user", scopes);
+    }
+
+    private static RequestSpecification holding(String role, String... scopes) {
+        Set<String> roles = new HashSet<>(Set.of(role));
         for (String s : scopes) roles.add("scope:" + s);
         return given().auth().oauth2(NoBypassOidcProfile.token(roles, null, 1L));
     }

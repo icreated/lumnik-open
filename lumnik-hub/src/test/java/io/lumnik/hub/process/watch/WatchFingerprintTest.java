@@ -83,7 +83,7 @@ class WatchFingerprintTest {
 
     private static WatchFingerprint fingerprint(String yaml, Map<String, String> types, List<ViewFilter> when) {
         return WatchFingerprint.of(MetricValidator.validate(MetricManifestParser.INSTANCE.parse(yaml), entity(types)),
-            rule(when));
+            rule(when), List.of());
     }
 
     /** A {@code when} Process's rule over {@code when}, already parsed: all its fingerprint reads. */
@@ -174,7 +174,7 @@ class WatchFingerprintTest {
     void another_source_is_another_definition() {
         WatchFingerprint archive = WatchFingerprint.of(MetricValidator.validate(MetricManifestParser.INSTANCE.parse(
             variant("source: { entity: stock_level }", "source: { entity: stock_level_archive }")),
-            entity("stock_level_archive", TYPES)), rule(LOW));
+            entity("stock_level_archive", TYPES)), rule(LOW), List.of());
         assertThat(archive.change(fingerprint(COVERAGE, LOW))).isEqualTo("the source of the metric changed");
     }
 
@@ -302,13 +302,13 @@ class WatchFingerprintTest {
     private static final BandTable.Band LOW_A = band("bas", "{article} bas", "coverage_days < 15", "abc_class = A");
 
     private static WatchFingerprint table(String otherwise, BandTable.Band... bands) {
-        return WatchFingerprint.of(V, tableRule(BandTable.Descent.SILENT, otherwise, bands));
+        return WatchFingerprint.of(V, tableRule(BandTable.Descent.SILENT, otherwise, bands), List.of());
     }
 
     /** A {@code when} Process's document, byte for byte as the code before tables wrote it: no watch re-baselines. */
     @Test
     void aWhenProcessFingerprintIsUnchanged() {
-        assertThat(WatchFingerprint.of(V, whenRule("coverage_days < 15", "abc_class = A")).text()).isEqualTo(HEAD
+        assertThat(WatchFingerprint.of(V, whenRule("coverage_days < 15", "abc_class = A"), List.of()).text()).isEqualTo(HEAD
             + ",\"condition\":[\"abc_class = A\",\"coverage_days < 15\"]}");
     }
 
@@ -352,7 +352,7 @@ class WatchFingerprintTest {
         WatchFingerprint base = table("ok", CRITICAL, LOW_A);
         WatchFingerprint reworded = WatchFingerprint.of(V, tableRule(BandTable.Descent.DECIDE, "ok",
             new BandTable.Band("critique", List.of("coverage_days < 5"), "{article}: {stock_qty}", List.of("daily_sales")),
-            band("bas", "autre", "coverage_days < 15", "abc_class = A")));
+            band("bas", "autre", "coverage_days < 15", "abc_class = A")), List.of());
         assertThat(reworded.change(base)).isNull();
         assertThat(reworded).isEqualTo(base);
     }

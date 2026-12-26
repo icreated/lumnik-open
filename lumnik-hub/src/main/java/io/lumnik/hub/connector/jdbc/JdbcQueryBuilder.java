@@ -50,6 +50,17 @@ public class JdbcQueryBuilder {
   }
 
   /**
+   * The first read of a run that starts on another run's watermark position (#2717): every row at or after a watermark
+   * value, whatever its key. {@code cursorPlan} binds that value alone, as key 0.
+   */
+  public Select buildFirstSelect(String schema, String table, String watermarkColumn, List<String> pkColumns,
+                                 JdbcRunBound bound, int chunkSize) {
+    List<String> quoted = quotedKeys(watermarkColumn, pkColumns, Mode.WATERMARK);
+    KeyComparison from = new KeyComparison(quoted.getFirst() + " >= ?", List.of(0));
+    return buildSelect(schema, table, watermarkColumn, quoted, from, bound, chunkSize, Mode.WATERMARK);
+  }
+
+  /**
    * @param cursor where to resume from, driving the {@code >} clause — null or empty means the start
    * @param bound  the run's ceiling, driving the {@code <=} clause — null means unbounded, which is
    *               how this query read before runs had a target. Its VALUES are bound by the reader,
@@ -58,18 +69,28 @@ public class JdbcQueryBuilder {
   public Select buildSelect(String schema, String table, String watermarkColumn,
                             List<String> pkColumns, JdbcCursor cursor, JdbcRunBound bound,
                             int chunkSize, Mode mode) {
-    List<String> keys = keyColumns(watermarkColumn, pkColumns, mode);
+    List<String> quoted = quotedKeys(watermarkColumn, pkColumns, mode);
+    KeyComparison after = cursor == null || cursor.pk().isEmpty() ? null
+        : dialect.keyComparison(quoted, Comparison.GREATER_THAN).validateFor(quoted.size());
+    return buildSelect(schema, table, watermarkColumn, quoted, after, bound, chunkSize, mode);
+  }
+
+  private List<String> quotedKeys(String watermarkColumn, List<String> pkColumns, Mode mode) {
+    return keyColumns(watermarkColumn, pkColumns, mode).stream().map(dialect::quoteIdentifier).toList();
+  }
+
+  /** @param from where the read starts, or null for the table's first row */
+  private Select buildSelect(String schema, String table, String watermarkColumn, List<String> quoted,
+                             KeyComparison from, JdbcRunBound bound, int chunkSize, Mode mode) {
     StringBuilder sb = new StringBuilder("SELECT * FROM ")
         .append(dialect.quoteIdentifier(schema)).append(".").append(dialect.quoteIdentifier(table));
 
-    List<String> quoted = keys.stream().map(dialect::quoteIdentifier).toList();
     List<String> clauses = new ArrayList<>(2);
     List<Integer> cursorPlan = List.of();
     List<Integer> ceilingPlan = List.of();
-    if (cursor != null && !cursor.pk().isEmpty()) {
-      KeyComparison after = dialect.keyComparison(quoted, Comparison.GREATER_THAN).validateFor(quoted.size());
-      clauses.add(after.sql());
-      cursorPlan = after.parameterIndexes();
+    if (from != null) {
+      clauses.add(from.sql());
+      cursorPlan = from.parameterIndexes();
     }
     // The ceiling, as a second lexicographic row comparison over the SAME key list. In SQL, in the
     // source's own types: the one comparison the JVM must not attempt (see JdbcRunBound).

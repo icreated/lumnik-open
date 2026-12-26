@@ -62,7 +62,7 @@ class JdbcChunkReaderWallClockIT {
 
   private static JdbcChunkReader reader(JdbcChunkReader.Mode mode, String watermark, HikariPoolRegistry registry) {
     return new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres", "public", "t", watermark,
-        List.of("id"), mode, new PostgresDialect(), registry, ZoneOffset.UTC);
+        List.of("id"), mode, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
   }
 
   @Test

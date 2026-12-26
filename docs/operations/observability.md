@@ -82,6 +82,9 @@ Besides the JVM and HTTP meters, the hub emits:
 | `csv_filesource_open_total` | `transport`, `connector`, `result` (`ok`/`error`) | a file open attempt |
 | `csv_filesource_bytes_read_total` | `transport`, `connector` | bytes downloaded from a remote file |
 | `csv_filesource_after_process_total` | `transport`, `action`, `result` | a post-ingest file action (move/delete/…) |
+| `lumnik_event_consumer_lag_seconds` | `consumer` | every minute: the age of the first event this consumer has not read, `0` when it read all it may |
+| `lumnik_events_held` | `cause` (`open_transaction`, `restored_database`) | every minute: the events no consumer may read yet. `open_transaction`: held for more than 2 minutes behind an older database transaction. `restored_database`: written on another PostgreSQL server, before a restore |
+| `lumnik_events_check_age_seconds` | — | continuously: the time since the hub last read the two gauges above, or since it started. Normally about a minute |
 | `lumnik_search_projection_lag_seconds` | — | age of the oldest change not yet in a search index |
 | `lumnik_search_projection_lagging_indexes` | — | how many search indexes have a pending change |
 | `lumnik_search_rebuild_total` | `outcome` | a search index rebuild ends |
@@ -98,6 +101,9 @@ lumnik_dead_letters_total{reason="MalformedSource"} 2.0
 - **A meter appears once its event has happened** on this process: absence means "not yet", not
   "broken". The `lumnik_search_*` meters appear only on a hub built with a
   [Search provider](../search/search-indexes.md#choosing-a-provider).
+- **The lag and the held events disappear when their check fails.** When the check hangs, on a
+  database that no longer answers, they keep their last value: `lumnik_events_check_age_seconds`
+  tells it. Every hub on the same database gives the same values: take the maximum, not the sum.
 - **The run record (`lm run get`) is the reference.** A counter may count a run twice.
 - **`csv_filesource_*` moves only for `lm csv ingest`.** Scheduled CSV connector runs do not emit
   it: watch `lumnik_runs_total` and the DLQ for them.
@@ -106,6 +112,13 @@ lumnik_dead_letters_total{reason="MalformedSource"} 2.0
 
 - **`Partial` runs**, more than `Failed`. A failed run is loud. A partial one wrote what it read,
   but did not read everything. `lm run get <id>` says why, on its `• run partial:` line.
+- **An event consumer that no longer moves**: `lumnik_event_consumer_lag_seconds` above a few minutes. Consumers feed
+  the processes, the exports on an event, the webhooks and the emails: when one stops, they go silent
+  and nothing else turns red.
+- **Events held**: `lumnik_events_held` above `0`. The hub's log says what to do for each cause: end
+  the database session left open, or restart the hub after a restore.
+- **The check itself**: `lumnik_events_check_age_seconds` above 5 minutes. The two gauges above say
+  nothing until it falls again.
 - **Per-connector history** is in the run ledger, not in Prometheus:
 
 ```
@@ -185,6 +198,7 @@ more often.
 
   Also name every overlay file you started with (`-f docker-compose.tls.yml`), as in
   [Turning up the volume](../recipes/logs.md#turning-up-the-volume).
+
 - Helm (cloud edition): `runQueue.pollInterval` for the run queues; any other one through `hub.extraEnv`, as in
   [rate limits](rate-limits.md#tuning).
 
@@ -201,10 +215,11 @@ OpenTelemetry is off in the shipped stacks:
   $ helm template lumnik deploy/helm/lumnik -f my-values.yaml -s templates/hub-configmap.yaml | grep OTEL
     QUARKUS_OTEL_SDK_DISABLED: "true"
   ```
+
 - Only traces are exported — no OTel metrics or logs.
 
-To send traces, run a collector that takes OTLP over gRPC. Point the hub at its gRPC port, 4317 by default: its
-HTTP port, 4318, does not take gRPC. Set on the hub container:
+To send traces, run a collector that takes OTLP over gRPC. Point the hub at the collector's gRPC port, 4317 by
+default. Its HTTP port, 4318, does not take gRPC. Set on the hub container:
 
 ```bash
 QUARKUS_OTEL_SDK_DISABLED=false

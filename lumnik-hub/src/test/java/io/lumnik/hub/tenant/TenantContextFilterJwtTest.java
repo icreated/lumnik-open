@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
+import io.lumnik.hub.security.RefusalLog;
 import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.CurrentTenantHolder;
@@ -38,6 +39,7 @@ class TenantContextFilterJwtTest {
 
   private TenantContextFilter newFilter(JsonWebToken token, ExternalIdentityResolver resolver) {
     TenantContextFilter f = new TenantContextFilter();
+    f.refusals = new RefusalLog();
     f.devBypass = false;
     f.requestCaller = requestCaller;
     f.subjectClaim = "sub";
@@ -369,6 +371,7 @@ class TenantContextFilterJwtTest {
     when(ctx.getProperty(TenantContextFilter.PRE_AUTHENTICATED)).thenReturn(Boolean.TRUE);
 
     TenantContextFilter f = new TenantContextFilter();
+    f.refusals = new RefusalLog();
     f.devBypass = false;
     f.requestCaller = requestCaller;   // no JWT instance: reaching the JWT path would throw
     f.filter(ctx);
@@ -385,6 +388,7 @@ class TenantContextFilterJwtTest {
     when(ctx.getProperty(TenantContextFilter.PRE_AUTHENTICATED)).thenReturn(Boolean.FALSE);
 
     TenantContextFilter f = new TenantContextFilter();
+    f.refusals = new RefusalLog();
     f.devBypass = true;   // the owning path in its simplest form (no headers → no tenant)
     f.requestCaller = requestCaller;
     f.filter(ctx);

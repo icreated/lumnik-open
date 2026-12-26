@@ -1,11 +1,13 @@
 package io.lumnik.hub.connector.transport.hook;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.mapping.hooks.cell.ScriptFailedException;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.hook.KotlinScriptHost;
 import io.lumnik.hub.hook.ScriptFailures;
 import io.lumnik.hub.hook.kts.KtsScriptRunner;
+import io.lumnik.hub.hook.kts.ScriptCompileException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -68,9 +70,10 @@ public class FileSourceHookRunner {
         KtsScriptRunner.ScriptFunction fn;
         try {
             fn = script.function(fnName, args.length);
-        } catch (Exception e) {
-            // The script's shape — the hub's own words, wrapped, never the refusal's type.
-            throw new RuntimeException("Hook " + hook.scriptRef() + "#" + fnName + "() failed: " + e.getMessage(), e);
+        } catch (IllegalStateException e) {
+            // The script's shape: the one refusal function() makes is an overload (#2683: no paste, the hub's words).
+            throw new ScriptFailedException("Hook " + hook.scriptRef() + "#" + fnName
+                + "() is defined more than once — a hook function must have one definition", e);
         }
         if (fn == null) {
             LOG.debugf("Hook %s does not define %s() — skipping", hook.scriptRef(), fnName);
@@ -81,7 +84,7 @@ public class FileSourceHookRunner {
         } catch (Exception e) {
             // The script's own failure: its kind and line, never its message — toInt() quotes the value it could
             // not read (#1435). The cause keeps it, for the hub's log.
-            throw new RuntimeException(
+            throw new ScriptFailedException(
                 "Hook " + hook.scriptRef() + "#" + fnName + "() failed: " + ScriptFailures.kindAndLine(e), e);
         }
     }
@@ -108,8 +111,11 @@ public class FileSourceHookRunner {
         }
         try {
             return scriptHost.instantiate(path);
-        } catch (Exception e) {   // compile error, or a script body that throws at load
-            throw new RuntimeException("Hook load failed for: " + scriptRef, e);
+        } catch (ScriptCompileException e) {
+            // The script, its line and column — never the compiler's report, which the host has logged (#2683).
+            throw new ScriptFailedException("Hook " + scriptRef + " " + ScriptFailures.doesNotCompile(e), e);
+        } catch (Exception e) {   // a script body that throws at load
+            throw new ScriptFailedException("Hook " + scriptRef + " failed to load: " + ScriptFailures.kindAndLine(e), e);
         }
     }
 

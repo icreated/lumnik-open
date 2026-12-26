@@ -28,6 +28,19 @@ class LocalRootTest {
             .message().doesNotContain(tmp.toString());
     }
 
+    /** #2656: a file is named as the tenant's manifest writes it; the server's layout never shows. */
+    @Test
+    void aFileIsNamedAsTheTenantWritesItRelativeToItsFolder() throws Exception {
+        Files.createDirectories(tmp.resolve("drop/1/acme"));
+        LocalRoot tenant = LocalRoot.at(tmp.resolve("drop")).forTenant(1);
+        Path file = Path.of(tenant.resolve("acme/orders.csv"));
+
+        assertThat(tenant.named(file)).isEqualTo("acme/orders.csv");
+        assertThat(tenant.named(tmp.resolve("elsewhere/x.csv"))).isEqualTo("x.csv");
+        assertThat(tenant.named(file.getParent().resolve("../../x.csv"))).isEqualTo("x.csv");
+        assertThat(LocalRoot.of(Optional.empty()).named(file)).isEqualTo("orders.csv");
+    }
+
     @Test
     void aPathInsideTheRootIsAcceptedAsWritten() throws Exception {
         Path drop = Files.createDirectories(tmp.resolve("drop"));

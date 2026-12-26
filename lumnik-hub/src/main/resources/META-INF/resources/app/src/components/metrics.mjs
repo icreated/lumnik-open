@@ -1,5 +1,5 @@
 import { html, Fragment, useState, useEffect, useRef } from '../html.mjs';
-import { Refusal } from './refusal.mjs';
+import { Refusal, lostAuth, failed } from './refusal.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { WIDE_QUERY } from '../layout.mjs';
 import { dataAsOfLine } from '../format.mjs';
@@ -167,13 +167,4 @@ function onActivate(act) {
 /** A partition's chip or option: its keys, a dash when it has none to say. */
 function chipLabel(partition) {
   return partitionLabel(partition.within) || '—';
-}
-
-/** The session ended: the shell takes over, the screen says nothing of its own. */
-function lostAuth(e) {
-  return Boolean(e && e.kind === 'auth');
-}
-
-function failed(e) {
-  return { status: 'error', kind: (e && e.kind) || 'error', message: (e && e.message) || String(e) };
 }

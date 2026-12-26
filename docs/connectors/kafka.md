@@ -78,6 +78,7 @@ What landed in `connector.t_acme_partners` — each top-level JSON field became 
     | object, array | `jsonb` |
 
     A field added later: [Schema evolution](#schema-evolution).
+
 - **Nothing to provision on the broker.** No consumer group; the position is stored by the hub —
   [Partitions and the cursor](#partitions-and-the-cursor).
 - **A message read twice is one row** — [Storage layout](#storage-layout).
@@ -497,7 +498,8 @@ Error: validation failed: 2 error(s)
 ### Seven column names are reserved
 
 `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`, `_mapping_version`, `tenant_id` are the
-hub's. A top-level JSON field with one of these names fails the run. `id` is the usual one:
+hub's. A top-level JSON field with one of these names fails the run. So does a field named
+[`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one). `id` is the usual one:
 
 ```yaml
 --8<-- "docs/connectors/kafka/demo/58-reserved.yaml"
@@ -715,9 +717,10 @@ and set the two secrets. **Result:** the same run ledger, the same table; see
 | run fails: `'NAME' (brokers_env) resolves to nothing` | the tenant's `lm secret` does not hold it | `lm secret set NAME` |
 | run fails: `Unexpected handshake request with client mechanism PLAIN` | the listener does not speak SASL/PLAIN — wrong port, or `auth` on a plaintext broker | check the broker's listener; drop `auth` for a plaintext one |
 | run fails after ~60 s: `the kafka broker did not answer within the client's metadata timeout` | the bootstrap address answers nothing — wrong host, wrong listener, or a broker that is down | from the hub's container, prove the address; on Docker, `host.docker.internal`, not `localhost` |
-| run fails at once: `No resolvable bootstrap urls given in bootstrap.servers` | the hub cannot resolve the broker host name (e.g. `host.docker.internal` on a hub not running in Docker) | use a host name the hub resolves |
+| run fails at once: `host not resolved: the hub checks where a source leads before it connects, and this one leads nowhere yet` | the hub cannot resolve the broker host name (e.g. `host.docker.internal` on a hub not running in Docker) | use a host name the hub resolves |
 | run fails: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes `connector.t_<name>` | give this endpoint another `name` — see [JDBC](jdbc.md#two-connectors-reading-a-table-of-the-same-name) |
 | run fails: `source column 'id' collides with a hub system column` | a top-level field shares a reserved name (`id`, `tenant_id`…) | the producer must emit it under another name — no rename exists on kafka |
+| run fails: `source column '_row_hash_form_one' is a name the hub keeps for a full refresh's own use` | a top-level field has that name | the producer must emit it under another name |
 | messages missing from the table, `DEAD-LETTERS` > 0 | not a JSON object — dead-lettered per message, offsets advance | `lm dlq list --run <id>`; fix the producer and re-send, then `lm dlq replayed ID --new-run-id RUN` (the run that read it again) or `discard` |
 | rows missing, `lm dlq get` says `a Kafka tombstone (key '…')` | the producer deleted that key; ingestion is append-only | nothing to repair — if deletions must reach the table, send them as data |
 | a scheduled slot shows `Cancelled: skipped: another run is already active` | the previous catch-up was still running | nothing — the next slot catches up; widen the cadence if it repeats |
@@ -731,7 +734,7 @@ and set the two secrets. **Result:** the same run ledger, the same table; see
 - [The demo broker](kafka/demo-broker.md) — the source every screen here reads
 - [Overview](index.md) — apply/validate flow shared by all connectors
 - [Transformers](transformers.md) — the hooks other connectors run at ingestion, and that kafka does not
-- [Scopes](../rag/scopes.md) — how `metadata.scopes` makes ingested rows discoverable in chat
+- [Scopes](../rag/scopes.md) — how `metadata.scopes` decides who can ask about the rows, with `lm ask`
 - [Processes — react](../apps/processes.md) — `data.row.changed` on the rows a run writes
 - [Observability](../operations/observability.md) — `Partial` as the status to alert on
 - [Diagnosing a failed run](../recipes/diagnose-a-run.md)

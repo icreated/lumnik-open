@@ -3,6 +3,7 @@ package io.lumnik.hub.inbox;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -11,6 +12,7 @@ import io.lumnik.hub.testsupport.LogProbe;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatMessage;
 import io.lumnik.llm.spi.ChatPort;
+import io.lumnik.llm.spi.ModelReplyCutException;
 import io.lumnik.llm.spi.ModelUnavailableException;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
@@ -131,7 +133,17 @@ class DecisionExplanationIT {
     @Test
     void theModelFailing() {
         Mockito.when(model.chat(Mockito.anyList())).thenThrow(new ModelUnavailableException("mock", null));
-        explain(TENANT, stock, "?lang=fr").then().statusCode(503).body("error", is("model unavailable"));
+        explain(TENANT, stock, "?lang=fr").then().statusCode(503).body("error", is("model unavailable"))
+            .body("hint", containsString("model runtime (Ollama) running"));   // #2664: the gesture, as every door
+    }
+
+    /** #2664: a reply cut by its output limit came from a model that answered: it says so, beside its own hint. */
+    @Test
+    void aReplyCutByItsOutputLimit() {
+        Mockito.when(model.chat(Mockito.anyList())).thenThrow(new ModelReplyCutException("ollama-analytic"));
+        explain(TENANT, stock, "?lang=fr").then().statusCode(503)
+            .body("error", is("the model's reply reached its output limit and was cut (ollama-analytic)"))
+            .body("hint", containsString("ASK_SQL_NUM_PREDICT"));
     }
 
     @Test

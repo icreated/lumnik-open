@@ -47,7 +47,7 @@ class JdbcSchemaDriftIT {
     JdbcChunkReader r = new JdbcChunkReader(
         PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "t", "updated", List.of("id"),
-        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC);
+        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     // ── First read: 'note' column does not exist yet ──────────────────────────
     ReadResult<Map<String, Object>> r1 = r.read(10, ConnectorCursor.empty(), null);

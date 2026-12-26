@@ -8,6 +8,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.types.*;
 import io.lumnik.hub.connector.domain.Connector;
+import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.domain.ConnectorCursorEntity;
@@ -142,7 +143,7 @@ public class ConnectorEngine {
      * that just finished removes itself from an "in flight" set while a concurrent cancel is still
      * writing to a separate "cancelled" set, and nothing ever cleans that second write up.
      */
-    private final Map<UUID, Boolean> liveRuns = new ConcurrentHashMap<>();
+    private final Map<UUID, RunCancel> liveRuns = new ConcurrentHashMap<>();
 
     /** Test seam: runs in the queue transaction after the in-flight pre-check passed and before the INSERT. */
     private volatile Runnable beforeQueueInsert = () -> {};
@@ -405,8 +406,7 @@ public class ConnectorEngine {
                     cancelOutstanding(handles, i);
                     return new RunStatus.Failed(Instant.now(), "interrupted", false);
                 } catch (Exception e) {
-                    // An ExecutionException's message is its cause's toString(): never the driver's words (#1648).
-                    summary = new RunStatus.Failed(Instant.now(), SqlFailureText.ownMessage(e), false);
+                    summary = new RunStatus.Failed(Instant.now(), RunFailureText.of(e), false);   // the funnel's (#2688)
                 }
             }
             return summary;
@@ -414,15 +414,9 @@ public class ConnectorEngine {
     }
 
     /**
-     * Cancel the runs from index {@code from} onward when the aggregating wait is interrupted: raise
-     * each run's cooperative cancel flag AND interrupt its worker to unblock any in-flight wait. The
-     * two race, and the interrupt essentially always wins in practice: the flag is only honoured at
-     * the loop's next top-of-chunk check ({@code runChunks}, {@code Cancelled}), while the interrupt
-     * lands immediately, on a worker that in the overwhelmingly common case is mid-chunk — aborting
-     * whatever blocking call was in flight and, from there, ending the run {@code Failed} through
-     * {@code executeEndpointRun}'s catch (with a raw driver-level message as {@code error_message}).
-     * The flag-honoured, cleanly-{@code Cancelled} outcome is real but narrow: only a worker caught
-     * exactly between chunks when the interrupt lands.
+     * Cancels the runs from index {@code from} onward when the aggregating wait is interrupted, and interrupts their
+     * workers: a run reading its source ends {@code Cancelled} ({@link RunCancel}), one caught writing may end
+     * {@code Failed}, saying so ({@link RunFailureText#INTERRUPTED} as {@code error_message}, #2688).
      *
      * <p>{@code cancel(h.runId())}'s result is ignored on purpose: a handle whose chunk loop has not
      * registered in {@code liveRuns} yet (endpoint/connector still resolving, chunk loop not yet
@@ -457,7 +451,8 @@ public class ConnectorEngine {
         }
     }
 
-    private RunStatus executeEndpointRunLocked(UUID endpointId, UUID runId, Supplier<RunStatus> body) {
+    /** Package-private for its test: the defect net, driven with a body that fails as no chunk catch can (#2688). */
+    RunStatus executeEndpointRunLocked(UUID endpointId, UUID runId, Supplier<RunStatus> body) {
         var requestContext = Arc.container().requestContext();
         requestContext.activate();
         try {
@@ -471,18 +466,25 @@ public class ConnectorEngine {
             // read that follows it) and restored right after: scoped to those calls, not swallowed
             // for the rest of the thread's life, so this holds for a pooled executor too.
             boolean interrupted = Thread.interrupted();
+            boolean anInterrupt = interrupted || RunFailureText.interrupted(e);
             switch (e) {
                 // A call to the source that threw. ChunkExecutor turns every one into a chunk failure
                 // before it gets here; should one escape, its stack would print the JDK message,
                 // which can quote the source URL (#1166). Its message is the whole account.
                 case SourceCallException described -> LOG.errorf("Connector run %s (endpoint %s) failed: %s",
                         runId, endpointId, described.getMessage());
-                // Anything else escaped every chunk-level catch: a hub defect (an NPE) or a database
-                // failure, not a source's answer. Its stack is the diagnosis, so it stays.
+                // Anything else escaped every chunk-level catch: a hub defect (an NPE), a database failure — the
+                // engine's own reads outside a chunk, a chunk's commit failing after its write's catch returned — not
+                // a source's answer. Its stack is the diagnosis, so it stays.
+                // A cancel or the hub's shutdown interrupted the worker: no defect, and no stack to read (#2688).
+                case Exception interrupt when anInterrupt -> LOG.warnf("Connector run %s (endpoint %s) was interrupted: %s",
+                        runId, endpointId, interrupt.getClass().getSimpleName());
                 default -> LOG.errorf(e, "Connector run %s (endpoint %s) failed unexpectedly", runId, endpointId);
             }
             Instant endedAt = Instant.now();   // one instant for the row and the returned status
-            String why = SqlFailureText.ownMessage(e);   // what the status may say: never the driver's words
+            // What the status may say (#2688): an interrupted worker is a cancel or the hub's shutdown, no defect;
+            // anything else, the run's fail-closed sentence.
+            String why = interrupted ? RunFailureText.INTERRUPTED : RunFailureText.of(e);
             boolean ended = TenantContext.callAsSystem(() -> finalizeRun(runId, FAILED, why, e, endedAt));
             // Lost the race (a cancel or a normal ending committed first): report what the row says,
             // not a Failed that never happened. Read before the flag is restored, like the write above.
@@ -793,11 +795,10 @@ public class ConnectorEngine {
     }
 
     /**
-     * Requests cancellation of {@code runId}. Cooperative: the flag is read once, at the top of the
-     * chunk loop, so an in-flight chunk always finishes before the run ends — nothing here claims
-     * the run IS cancelled, only that cancellation was requested and takes effect at the next chunk
-     * boundary. A reader that fetches many pages inside one chunk (SOAP) also reads it between two
-     * pages, through its {@code RunScope}, and stops there (#1444).
+     * Requests cancellation of {@code runId}. A run waiting on its source stops waiting and ends, what it was reading
+     * thrown away (#2741, {@link RunCancel}); a chunk being written always finishes, and the run ends at the top of the
+     * chunk loop — nothing here claims the run IS cancelled, only that it was requested. A reader that fetches many
+     * pages inside one chunk (SOAP) also reads it between two pages, through its {@code RunScope} (#1444).
      *
      * <p>Atomic against the run ending concurrently: {@code computeIfPresent} only flags an entry
      * that is still present, so a run whose chunk loop already exited (and removed itself from
@@ -809,12 +810,10 @@ public class ConnectorEngine {
      */
     public boolean cancel(UUID runId) {
         if (runId == null) return false;
-        return liveRuns.computeIfPresent(runId, (k, v) -> Boolean.TRUE) != null;
-    }
-
-    /** What {@link #cancel} recorded: read at the top of the chunk loop, and by a reader through its run scope. */
-    private boolean cancelRequested(UUID runId) {
-        return Boolean.TRUE.equals(liveRuns.get(runId));
+        return liveRuns.computeIfPresent(runId, (k, run) -> {
+            run.request();
+            return run;
+        }) != null;
     }
 
     /**
@@ -905,8 +904,9 @@ public class ConnectorEngine {
     }
 
     /**
-     * The single place a run row reaches a terminal status — every ending (Completed, Partial,
-     * Failed, Cancelled, and a reaped run) funnels through here. The endpoint's
+     * Where a running run row reaches its terminal status — every ending of a started run (Completed,
+     * Partial, Failed, Cancelled, and a reaped run) funnels through here; a queued run the dispatcher
+     * ends or expires is written by its own SQL. The endpoint's
      * {@code last_run_status} and {@code last_run_at} are stamped with the SAME string and the SAME
      * instant in the SAME transaction, so run row and endpoint can never disagree.
      *
@@ -954,8 +954,9 @@ public class ConnectorEngine {
         EventOutboxRow.Position highWater = EventOutboxRow.highWater(appDs, "ConnectorEngine.outboxHighWater", r.getTenantId());
         r.setOutboxHighWaterXact(highWater.xact());
         r.setOutboxHighWater(highWater.id());
-        // The one place error_message is written: a message pasted from a database failure is cut here,
-        // whichever path brought it (#1648) — the cause, with every word, goes to error_stack.
+        // Where a run's ending writes error_message (endedAtBirth and the dispatcher's SQL write it too): a message pasted
+        // from a database failure is cut here, whichever path brought it (#1648) — the cause, with every word, goes to
+        // error_stack.
         if (errorMessage != null) r.setErrorMessage(
             errorStack == null ? errorMessage : SqlFailureText.withoutDriverText(errorMessage, errorStack));
         if (errorStack != null)   r.setErrorStack(throwableToString(errorStack));
@@ -1049,8 +1050,8 @@ public class ConnectorEngine {
         try {
             type = registry.find(c.getTypeId());
         } catch (Exception e) {
-            TenantContext.callAsSystem(() -> finalizeRun(runId, FAILED, e.getMessage(), e, Instant.now()));
-            return new RunStatus.Failed(Instant.now(), e.getMessage(), false);
+            // An ending like every other: the funnel's words, one instant, and the connector.run.failed event (#2688).
+            return failRun(runId, new ChunkResult.Failure(RunFailureText.of(e), e, false));
         }
         if (held != null) return runChunks(c, endpoint, runId, type);
 
@@ -1141,9 +1142,10 @@ public class ConnectorEngine {
 
         // Created BEFORE runStart and passed in: ChunkExecutor rebuilds the ConnectorContext for every chunk (and once
         // for runStart), so a scope built there would be a new one each time. Closed in the finally below (#898).
-        OwnedRunScope scope = new OwnedRunScope(runId, () -> cancelRequested(runId));
+        RunCancel cancel = new RunCancel();
+        OwnedRunScope scope = new OwnedRunScope(runId, cancel);
         Throwable escaping = null;
-        liveRuns.put(runId, Boolean.FALSE);
+        liveRuns.put(runId, cancel);
         try {
             ConnectorCursor cursor = currentCursor(endpoint.getId());
             // THE RUN'S TARGET, measured once, before the first chunk: what the source held when
@@ -1155,8 +1157,10 @@ public class ConnectorEngine {
             final ConnectorCursor startedFrom = cursor;
             RunStart start;
             try {
-                start = TenantContext.callAsSystem(() ->
-                        runStartOf(run, c, type, endpoint, startedFrom, scope));
+                start = scope.interruptibly(() -> TenantContext.callAsSystem(() ->
+                        runStartOf(run, c, type, endpoint, startedFrom, scope)));
+            } catch (RunCancelledException cancelled) {
+                return cancelRun(runId);
             } catch (SourceUnreachableException unreachable) {
                 // Retryable comes off the type, not off a literal: a source that is down is a
                 // TransientFailureException, and ChunkExecutor reads the same property the same way.
@@ -1171,7 +1175,7 @@ public class ConnectorEngine {
                 LOG.infof("run %s target: %s", runId, bound.describe());
             }
             while (true) {
-                if (cancelRequested(runId)) {
+                if (cancel.requested()) {
                     return cancelRun(runId);
                 }
 

@@ -12,6 +12,6 @@ public class AuthProviderRegistry {
         for (AuthProviderFactory f : factories) {
             if (f.kind().equals(spec.kind())) return f.build(spec);
         }
-        throw new IllegalArgumentException("Unknown auth kind: " + spec.kind());
+        throw new AuthConfigException("Unknown auth kind: " + spec.kind());
     }
 }

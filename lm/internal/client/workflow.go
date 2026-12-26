@@ -4,7 +4,7 @@ import "net/url"
 
 // ApplyWorkflow sends a kind:Workflow manifest for create-or-update.
 func (c *Client) ApplyWorkflow(body []byte) ([]byte, error) {
-	return c.doRaw("POST", "/api/workflows/apply", "application/yaml", "application/json", body)
+	return c.doRawJSON("POST", "/api/workflows/apply", "application/yaml", body)
 }
 
 // WorkflowInfo is one declared kind:Workflow, as GET /api/workflows lists it — the one decoding

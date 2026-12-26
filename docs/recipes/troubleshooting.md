@@ -42,7 +42,7 @@ Which restart is safe, and what each one costs: the [on-call runbook](../operati
 | The chat says "I can't answer that…" or "I won't run this…" | a [guard](../transparency/ask-honesty.md) refused rather than guess; the message says what to do next |
 | "The query returned no rows. That can mean…" | an empty result — check the SQL shown before concluding there are none |
 | "The query returned 0 or no value. That may be…" | a count of 0, or a total with no value: the same check |
-| `Error: API error 409: no schema discovered for scope '…' — apply an entity or run discovery first` | nothing was applied to the scope yet, or its last connector was deleted or moved — apply an entity (the message says so), then ask again |
+| `Error: API error 409: no schema discovered for scope '…' — apply an entity or run discovery first`, then `  hint: lm entity apply registers a schema for the scope; ask again after it lands` | nothing was applied to the scope yet, or its last connector was deleted or moved — apply an entity (the message says so), then ask again |
 | The ask answers *"I have no data declared for this scope yet…"* although you ingested into that scope | the scope's schema card declares no tables — see below |
 | `429` on chat, search, or view-generate — not a connector run | the hub's own inbound limit — [Rate limits](../operations/rate-limits.md#troubleshooting). A vendor throttling a connector is the `429` under [Ingestion](#ingestion) |
 
@@ -52,6 +52,7 @@ Look at the scope's schema card (needs `lm_admin` on top of `lm_integrator`):
 |---|---|---|
 | `(no tables — run 'lm source rediscover --scope <scope>')` | the card exists but declares no tables | run that `lm source rediscover`; it removes the empty card |
 | `Error: API error 404: No schema card found for scope: <scope>` | no card at all — the `409` state above | apply an entity to the scope |
+| `Error: API error 409: the stored schema card for scope '<scope>' cannot be read (…)` | the stored card was edited by hand, or written in a shape this hub does not know | `lm source rediscover --scope <scope>` replaces it, or removes it when the scope has no tables left |
 
 The ask is Pro only; `lm source schema` and `rediscover` exist on both editions.
 

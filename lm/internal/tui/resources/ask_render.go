@@ -3,7 +3,6 @@ package resources
 import (
 	"bytes"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -87,18 +86,15 @@ func writeExport(dir string, at time.Time, content []byte) (string, error) {
 func friendlyAskError(err error, scope string) string {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
+		msg, hint := apiErr.Said()
 		if apiErr.Status == 503 {
-			var body struct {
-				Err  string `json:"error"`
-				Hint string `json:"hint"`
-			}
-			if json.Unmarshal([]byte(apiErr.Body), &body) != nil || body.Err == "" {
+			if msg == "" {
 				return "Analytic engine unavailable."
 			}
-			if body.Hint == "" {
-				return "Analytic engine unavailable: " + body.Err
+			if hint == "" {
+				return "Analytic engine unavailable: " + msg
 			}
-			return "Analytic engine unavailable: " + body.Err + "\nHint: " + body.Hint
+			return "Analytic engine unavailable: " + msg + "\n  hint: " + hint
 		}
 		// 404: the chat door is not served by this hub (a build without it, or the operator
 		// switched the AI off). The hint below would name a cause the client cannot know.
@@ -110,10 +106,18 @@ func friendlyAskError(err error, scope string) string {
 			return apiErr.Error()
 		}
 		// Other APIErrors: real error first, then a hint (the dominant cause is schema
-		// discovery). Naming the scope keeps the hint actionable when several exist.
+		// discovery). Naming the scope keeps the hint actionable when several exist. The hub's own hint, which
+		// Error() already says, is the better one (#2674).
+		if hint != "" {
+			return apiErr.Error()
+		}
 		return apiErr.Error() + fmt.Sprintf("\nHint: scope «%s» may have no discovered schema yet — ", scope) +
 			"JDBC sources with a recognized data dictionary get business labels automatically; " +
 			"REST and CSV label discovery is deferred."
+	}
+	var unreadable *client.AnswerUnreadable
+	if errors.As(err, &unreadable) {
+		return err.Error() // the hub was reached: it is its answer lm could not read (#2663)
 	}
 	return fmt.Sprintf("Can't reach the platform: %v", err)
 }

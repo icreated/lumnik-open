@@ -31,14 +31,15 @@ import java.util.stream.Stream;
  * {@code description} and {@code grain} are null when the metric has none; {@code grouped} is null when the citation
  * predates it (unknown). A measure's {@code unit} is null for a count or a date. {@code across} is empty when the
  * metric declares none (the key is then absent, #2161); so is {@code overTime} (#2248), {@code periods} (#2304) and
- * {@code durations} (#2330).
+ * {@code durations} (#2330). {@code rules}: what its compilation did that an earlier hub's did not ({@link CompiledRules}).
  */
 public record StoredCitation(String title, String description, Grain grain, Boolean grouped, List<Measure> measures,
                              List<AcrossEntry> across, List<OverTimeEntry> overTime, List<PeriodsEntry> periods,
-                             List<CitedDuration> durations) {
+                             List<CitedDuration> durations, List<String> rules) {
 
     public StoredCitation {
         durations = durations == null ? List.of() : List.copyOf(durations);
+        rules = rules == null ? List.of() : List.copyOf(rules);
     }
 
     /**
@@ -516,7 +517,7 @@ public record StoredCitation(String title, String description, Grain grain, Bool
                 d.path("definition").asText()));
         return new StoredCitation(root.path("title").asText(null), root.path("description").asText(null), grain,
             grouped.isBoolean() ? grouped.booleanValue() : null, List.copyOf(measures), List.copyOf(across),
-            List.copyOf(overTime), List.copyOf(periods), durations);
+            List.copyOf(overTime), List.copyOf(periods), durations, strings(root.path("rules")));
     }
 
     private static List<String> strings(JsonNode array) {

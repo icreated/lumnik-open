@@ -15,6 +15,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The installed dialect providers, and the one door that picks one per connector.
@@ -101,30 +103,38 @@ public class JdbcDialectRegistry {
    * accepts), else the only installed provider that accepts the URL.
    */
   public JdbcDialect resolveFor(String url, String explicitDialect) {
+    String scheme = scheme(url);
+    // A url with no scheme to read may be anything, its credentials included: refused, never quoted (#2683).
+    if (scheme == null) throw new IllegalArgumentException("invalid JDBC URL: it must start with jdbc:<db>:");
     if (Text.present(explicitDialect)) {
       JdbcDialect d = resolve(explicitDialect);
       if (!d.acceptsUrl(url)) {
         throw new IllegalArgumentException("JDBC dialect '" + normalize(explicitDialect)
-            + "' does not accept url scheme '" + scheme(url) + "'");
+            + "' does not accept url scheme '" + scheme + "'");
       }
       return d;
     }
     List<JdbcDialect> accepting = providers().stream().filter(d -> d.acceptsUrl(url)).toList();
     if (accepting.size() == 1) return accepting.get(0);
     if (accepting.isEmpty()) {
-      throw new IllegalArgumentException("no installed JDBC dialect accepts url scheme '" + scheme(url)
+      throw new IllegalArgumentException("no installed JDBC dialect accepts url scheme '" + scheme
           + "' — install its provider, or set 'dialect'. Available: " + String.join(", ", installedIds()));
     }
-    throw new IllegalArgumentException("url scheme '" + scheme(url) + "' is claimed by several dialects: "
+    throw new IllegalArgumentException("url scheme '" + scheme + "' is claimed by several dialects: "
         + String.join(", ", accepting.stream().map(JdbcDialect::id).toList())
         + " — set 'dialect' explicitly");
   }
 
-  /** {@code jdbc:oracle} out of {@code jdbc:oracle:thin:...} — enough to say what was refused. */
+  /**
+   * {@code jdbc:oracle} out of {@code jdbc:oracle:thin:...} — enough to say what was refused; null when the url does
+   * not open on {@code jdbc:<db>:}. Never what stands before a url's second colon otherwise: in
+   * {@code user:secret@host:5432/db} that is the credentials (#2683).
+   */
   private static String scheme(String url) {
-    if (url == null) return "null";
-    int first = url.indexOf(':');
-    int second = first < 0 ? -1 : url.indexOf(':', first + 1);
-    return second < 0 ? url : url.substring(0, second);
+    Matcher m = url == null ? null : SCHEME.matcher(url);
+    return m != null && m.lookingAt() ? m.group(1) : null;
   }
+
+  /** {@code jdbc:} and a database's name, letters and digits only, then a colon. */
+  private static final Pattern SCHEME = Pattern.compile("(jdbc:[A-Za-z0-9]+):");
 }

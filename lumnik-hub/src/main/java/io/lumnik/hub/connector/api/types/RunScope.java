@@ -43,4 +43,13 @@ public interface RunScope {
   default boolean cancelRequested() {
     return false;
   }
+
+  /**
+   * {@code call}, a wait on the source that {@code lm run cancel} may interrupt (#2741): the run's own calls to a reader
+   * go through here, so a reader needs nothing of its own but to let an interrupt end its wait. A scope with no run
+   * around it only calls.
+   */
+  default <T> T interruptibly(Supplier<T> call) {
+    return call.get();
+  }
 }

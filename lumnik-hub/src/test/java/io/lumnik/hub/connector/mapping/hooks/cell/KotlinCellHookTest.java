@@ -6,12 +6,14 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.lumnik.hub.connector.mapping.MappingState;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.hooks.HookCatalog;
+import io.lumnik.hub.hook.kts.ScriptCompileException;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,6 +55,45 @@ class KotlinCellHookTest {
         .isInstanceOf(ScriptFailedException.class)
         .hasMessage("kotlin hook classpath:mapping/throws.kts failed: NumberFormatException at line 4")
         .hasCauseInstanceOf(NumberFormatException.class);
+  }
+
+  /**
+   * #2683: a script that does not compile is named with its line and column, never the compiler's report — it can quote
+   * the script's text; the hub's log keeps it. The compile failure's own message is that safe sentence too, so a refusal
+   * that forgets its type pastes nothing of the report: only {@code getReport()} holds it.
+   */
+  @Test
+  void a_script_that_does_not_compile_is_named_with_its_line_and_column_only() throws Exception {
+    var hook = catalog.cell("kotlin");
+    var params = yaml("""
+        script: classpath:mapping/does-not-compile.kts
+        """);
+    assertThatThrownBy(() -> hook.validateParams(params))
+        .isInstanceOf(MappingValidationException.class)
+        // its line, then a column: which token the compiler points at is its own (K1 said 14, K2 12)
+        .hasMessageMatching("kotlin hook classpath:mapping/does-not-compile\\.kts does not compile at line 2, column \\d+")
+        .cause().isInstanceOf(ScriptCompileException.class)
+        .hasMessageMatching("Kotlin script mapping/does-not-compile\\.kts does not compile at line 2, column \\d+")
+        .satisfies(e -> assertThat(((ScriptCompileException) e).getReport()).contains("does-not-compile.kts:2:"));
+  }
+
+  /**
+   * #2683, code-review of part 4: only the host's refusals of a reference are its sentences — an IllegalStateException
+   * from anywhere else under the call is no refusal, and its text is never pasted into the hook's.
+   */
+  @Test
+  void an_unexpected_failure_under_the_script_is_not_pasted() throws Exception {
+    var hook = catalog.cell("kotlin");
+    var params = yaml("""
+        script: classpath:mapping/uppercase-phone.kts
+        """);
+    IllegalStateException unexpected = new IllegalStateException("library text SENTINEL-7f3");
+    MappingState state = new MappingState() {
+      @Override public <T> T pinned(String key, Supplier<T> compute) {
+        throw unexpected;
+      }
+    };
+    assertThatThrownBy(() -> hook.apply(new HashMap<>(Map.of("phone", "abc")), params, state)).isSameAs(unexpected);
   }
 
   /** #1432: on-error reads a hook's `column:`; a script can write several cells, so a kotlin hook declares none. */

@@ -4,7 +4,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Summary returned by {@code POST /api/platform/sources/csv/ingest}.
+ * Summary returned by {@code POST /api/platform/sources/csv/ingest}. Three counts, never one for another (#2704):
+ * {@code rowsRead} of the file, {@code rowsWritten} inserted or changed by this load, {@code tableRows} the tenant's
+ * table holds after it. {@code rowsSkipped} were in the table already, or twice in the file.
  */
 public record CsvIngestResult(
     UUID   connectorId,
@@ -13,6 +15,7 @@ public record CsvIngestResult(
     int    rowsRead,
     int    rowsWritten,
     int    rowsSkipped,
+    long   tableRows,
     List<PromoteColumn> promoteColumns,
     List<String>        warnings,
     /** Tags the table is askable under after this ingest (scope first). */
@@ -25,7 +28,7 @@ public record CsvIngestResult(
     List<FileResult>    files
 ) {
     /** One file of a batch: its own table, rows and columns. */
-    public record FileResult(String sourceFile, String tableName, int rowsWritten, List<PromoteColumn> promoteColumns,
+    public record FileResult(String sourceFile, String tableName, int rowsRead, int rowsWritten, long tableRows, List<PromoteColumn> promoteColumns,
                              boolean refreshed) {}
     public record PromoteColumn(String name, String type, int inferredFromSamples) {}
 }

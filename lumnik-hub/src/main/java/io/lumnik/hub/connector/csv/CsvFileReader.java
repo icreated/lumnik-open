@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.csv;
 
+import io.lumnik.common.error.Throwables;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Reads CSV rows from a file as {@code Map<String, Object>} (column name → cell value).
@@ -33,6 +35,17 @@ public class CsvFileReader {
    * reads it.
    */
   private long rowsTokenized;
+
+  private final Supplier<RequiredColumns> required;
+
+  public CsvFileReader() {
+    this(() -> RequiredColumns.NONE);
+  }
+
+  /** @param required what each file's header must hold, asked only when a header is read: most windows resume past it */
+  CsvFileReader(Supplier<RequiredColumns> required) {
+    this.required = required;
+  }
 
   /** Records tokenized by this instance so far (delivered + skipped + peeked). */
   public long rowsTokenized() {
@@ -105,7 +118,8 @@ public class CsvFileReader {
    * at {@code rec.get(...)}) are sent to {@code malformed} with the partial cell values, and
    * parsing continues. A tokenizer desync (unterminated quote → {@code UncheckedIOException} at
    * iterator advance) is sent to {@code malformed} with {@code rawValues == null} and stops this
-   * file — the rest of the stream is suspect.
+   * file — the rest of the stream is suspect. A remote transport that dropped is not a desync: it is
+   * thrown, the read fails ({@code TransportReadFailure}, #2682).
    */
   public void readAll(Path file, Config cfg,
                       Consumer<Map<String, Object>> rows,
@@ -118,7 +132,8 @@ public class CsvFileReader {
    * resume) and stopping once {@code maxGood} good rows have been delivered — so only {@code maxGood}
    * rows are ever held downstream and the unread tail is never parsed or materialized. Good rows go
    * to {@code rows}, isolated malformed rows to {@code malformed}; a tokenizer desync is file-fatal
-   * (one entry, then stop). Returns the events consumed past {@code skip} and whether the file was
+   * (one entry, then stop); a remote transport that dropped fails the read ({@code TransportReadFailure},
+   * #2682). Returns the events consumed past {@code skip} and whether the file was
    * exhausted (EOF or desync). The skip prefix is still parsed each call — the connector re-opens the
    * file per chunk — but it is never retained.
    */
@@ -126,7 +141,7 @@ public class CsvFileReader {
                            Consumer<Map<String, Object>> rows,
                            Consumer<MalformedRecord> malformed) throws Exception {
     Config effective = cfg == null ? autoDetect(file) : cfg;
-    return readWindow(decoding(file, effective.encoding()), file.toString(),
+    return readWindow(decoding(file, effective.encoding()), String.valueOf(file.getFileName()),
         effective, skip, maxGood, rows, malformed);
   }
 
@@ -208,9 +223,10 @@ public class CsvFileReader {
     // #1863: false while the table has not begun, and only a read from the top can be in that state — a resumed
     // window's config does not ask (skipLeadingShortRows is off), so it starts mid-table.
     boolean preamble = effective.skipLeadingShortRows();
+    CSVFormat format = buildFormat(effective);   // a format the parser refuses is the configuration's, never the header's
     CSVParser opened;
     try {
-      opened = buildFormat(effective).parse(rdr);
+      opened = format.parse(rdr);
     } catch (CheckpointingReader.UndecodableByteException headerBytes) {
       // The first record, header included, holds a byte the encoding does not map: nothing was read.
       if (seen >= skip) {
@@ -218,12 +234,22 @@ public class CsvFileReader {
         consumed++;
       }
       return new Scan(consumed, true, null, 0L, List.of());
+    } catch (TransportReadFailure dropped) {
+      throw dropped;   // the transport's, never the header's (#2682)
+    } catch (IOException unread) {
+      if (!quoteLeftOpen(unread)) throw unread;   // a disk, a mount, a copy: the reader's to say, never the header's
+      throw new CsvHeaderRefusedException(fileLabel, headerRefusal(unread, effective), unread);
+    } catch (IllegalArgumentException refused) {
+      if (!nameMissing(refused)) throw refused;   // not a refusal this reader knows: a defect, as any other
+      throw new CsvHeaderRefusedException(fileLabel, headerRefusal(refused, effective), refused);
     }
     try (CSVParser parser = opened) {
       Set<String> nullSet = new HashSet<>(effective.nullValues());
-      Map<String, String> originalToStripped = strippedHeaders(parser, effective.bomStrip());
-      int declaredColumns = parser.getHeaderNames().size();
+      Map<String, String> originalToStripped = strippedHeaders(fileLabel, parser.getHeaderNames(), effective);
+      int declaredColumns = originalToStripped.size();
       List<String> headers = List.copyOf(originalToStripped.values());
+      // at the file's start only: a window that reads up to its place again has rows of it in the table already
+      if (skip == 0 && effective.hasHeader() && !headers.isEmpty()) required.get().check(fileLabel, headers);   // an empty file has none
       Iterator<CSVRecord> it = parser.iterator();
       while (good < maxGood) {
         CSVRecord rec;
@@ -236,6 +262,9 @@ public class CsvFileReader {
           // UncheckedIOException — the stream is desynced, so this file is fatal. Narrowed to the
           // I/O wrapper on purpose: any OTHER RuntimeException (e.g. an NPE) is a real defect and
           // must propagate to fail the run loudly, not masquerade as a "malformed source" entry.
+          // A remote transport that dropped is not the file's (#2682): where a desync's "read to its
+          // end" would archive the file with the rest of it unread, the read fails and the cursor stays.
+          TransportReadFailure.rethrowIfDropped(tokenizerDesync);
           if (seen >= skip) {
             long line = lineBase + parser.getCurrentLineNumber();
             // A byte the encoding cannot decode sits in the record after the last one read (#1887): the parser's
@@ -263,7 +292,7 @@ public class CsvFileReader {
         try {
           row = effective.lines()
               ? lineRow(rec, headers.get(0), nullSet, effective.bomStrip())
-              : toRow(rec, originalToStripped, declaredColumns, nullSet, effective.bomStrip());
+              : toRow(rec, originalToStripped, nullSet, effective.bomStrip());
         } catch (IllegalArgumentException badColumns) {
           // Column-count mismatch: isolate this row, keep going.
           malformed.accept(new MalformedRecord(
@@ -288,7 +317,7 @@ public class CsvFileReader {
    * cannot be checkpointed (rows already delivered are fine; only the cursor stays legacy-shaped).
    */
   private Scan boundary(Iterator<CSVRecord> it, CSVParser parser, CheckpointingReader ckpt,
-                        long charBase, long lineBase, long consumed, List<String> headers) {
+                        long charBase, long lineBase, long consumed, List<String> headers) throws TransportReadFailure {
     // Chunk is full. Peek one record ahead so a file that ends exactly on this boundary is
     // reported as exhausted now — sparing the next chunk a full re-open + skip just to hit EOF.
     if (ckpt == null) {
@@ -297,7 +326,9 @@ public class CsvFileReader {
         more = it.hasNext();
         if (more) rowsTokenized++;   // the peek parses one record ahead
       } catch (UncheckedIOException desyncAhead) {
-        more = true;   // a tokenizer desync sits just past the boundary; the next window isolates it
+        // a tokenizer desync, or a transport that dropped, sits just past the boundary: the window's rows are whole, and
+        // the next window reopens the file — it isolates the desync, or meets the transport again
+        more = true;
       }
       return new Scan(consumed, !more, null, 0L, headers);
     }
@@ -315,6 +346,9 @@ public class CsvFileReader {
       peeked = it.next();
       rowsTokenized++;
     } catch (UncheckedIOException desyncAhead) {
+      // A dropped transport keeps the anchor this window resumed from: "more, no checkpoint" would send
+      // every window left of the file back to byte 0 (#2682).
+      TransportReadFailure.rethrowIfDropped(desyncAhead);
       // Desync just past the boundary: report "more" with no checkpoint — the caller writes a
       // legacy cursor and the next (fallback) window isolates it, exactly as the plain path.
       return new Scan(consumed, false, null, 0L, headers);
@@ -374,12 +408,24 @@ public class CsvFileReader {
   /**
    * Map each header key to its BOM-stripped, trimmed form, parsed once and reused per row. The
    * trim is unconditional: a legacy export may pad its header line to a display width (#1853).
-   * Two names equal after trimming collapse like any repeated name (see {@link #toRow}).
+   *
+   * <p>A name given twice is refused (#2713): a row is a map, so one of the two columns would be lost, and a window
+   * resumed past the header would count the values of a full row as one too many. The columns are said by their places: a
+   * name is a value of the first row when {@code has_header} is set on a file without one. Two cases are two names, as in
+   * the table.
    */
-  private Map<String, String> strippedHeaders(CSVParser parser, boolean bomStrip) {
+  private static Map<String, String> strippedHeaders(String fileLabel, List<String> names, Config effective) {
     Map<String, String> originalToStripped = new LinkedHashMap<>();
-    for (String originalKey : parser.getHeaderMap().keySet()) {
-      originalToStripped.put(originalKey, stripBom(originalKey, bomStrip).strip());
+    Map<String, Integer> places = new HashMap<>();
+    for (int i = 0; i < names.size(); i++) {
+      String name = stripBom(names.get(i), effective.bomStrip()).strip();
+      Integer first = places.putIfAbsent(name, i);
+      if (first != null) {
+        throw new CsvHeaderRefusedException(fileLabel, (effective.hasHeader() ? "its header row" : "parser.columns")
+            + " gives columns " + (first + 1) + " and " + (i + 1) + " the same name, and one of them would be lost: rename one",
+            null);
+      }
+      originalToStripped.put(names.get(i), name);
     }
     return originalToStripped;
   }
@@ -396,23 +442,10 @@ public class CsvFileReader {
    * <p>The extra-values guard is not decoration: without it this loop walks the DECLARED keys and
    * never looks at what follows, so a third value on a two-column row was dropped without a trace
    * — a row the run counted as written, with nothing in the DLQ to say a field had gone missing.
-   *
-   * <p>{@code declaredColumns} is the count of declared NAMES, not of {@code originalToStripped}
-   * entries: Commons CSV collapses a repeated name in its header MAP ({@code a,b,a} → 2 entries)
-   * while the records still carry all three values, so counting the map would quarantine every row
-   * of a legacy export that repeats a column name.
-   *
-   * <p><b>A repeated name is still lossy, and this guard does not pretend otherwise.</b>
-   * Counting names makes the guard right about WIDTH; it cannot make the OUTPUT whole, because a
-   * row is a {@code Map} and a map cannot hold the same key twice — {@code a,b,a} yields two
-   * entries with the last duplicate winning, so the first {@code a} value is dropped exactly as
-   * a surplus value used to be. The captured {@code headers} list inherits that collapse, which
-   * is why a resumed window declares fewer columns than the first one and can quarantine rows the
-   * first window accepted. Both predate this guard and need a decision it has no business making
-   * alone — rename the repeats, or refuse the file at apply time.
    */
   private Map<String, Object> toRow(CSVRecord rec, Map<String, String> originalToStripped,
-                                    int declaredColumns, Set<String> nullSet, boolean bomStrip) {
+                                    Set<String> nullSet, boolean bomStrip) {
+    int declaredColumns = originalToStripped.size();
     if (rec.size() > declaredColumns) {
       // "are declared", not "the header declares": a headerless file declares its columns in the
       // config, and this sentence is what the operator reads in `lm dlq get`.
@@ -463,9 +496,29 @@ public class CsvFileReader {
    * library's exception text, which names its own classes.
    */
   private static String desyncSentence(UncheckedIOException desync) {
-    return String.valueOf(desync.getMessage()).contains("encapsulated token")
+    return quoteLeftOpen(desync)
         ? "A quoted value does not close where expected: the file cannot be read past this line"
         : "The file cannot be read past this line";
+  }
+
+  /** Whether Commons CSV failed on a quote that does not close: its own text, read to sort the failure, never shown. */
+  static boolean quoteLeftOpen(Throwable failure) {
+    return Throwables.causeChain(failure).stream().anyMatch(t -> String.valueOf(t.getMessage()).contains("encapsulated token"));
+  }
+
+  /** Whether Commons CSV refused a header with an empty name: its own text, read to sort the failure, never shown. */
+  static boolean nameMissing(Throwable failure) {
+    return Throwables.causeChain(failure).stream().anyMatch(t -> String.valueOf(t.getMessage()).startsWith("A header name is missing"));
+  }
+
+  /**
+   * What is wrong with a header Commons CSV refused, in the hub's words (#2683): a quote left open, an empty name — in
+   * the file's header row, or in {@code parser.columns} when the file has none — else a header row that cannot be read.
+   */
+  static String headerRefusal(Exception refused, Config effective) {
+    if (quoteLeftOpen(refused)) return "a quoted value in its header row does not close where expected";
+    if (nameMissing(refused)) return effective.hasHeader() ? "its header row has an empty column name" : "parser.columns names an empty column";
+    return "its header row could not be read";
   }
 
   /**

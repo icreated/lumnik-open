@@ -11,7 +11,9 @@ import io.lumnik.hub.connector.mapping.hooks.ColumnEffect;
 import io.lumnik.hub.connector.mapping.hooks.HookId;
 import io.lumnik.hub.hook.KotlinScriptHost;
 import io.lumnik.hub.hook.ScriptFailures;
+import io.lumnik.hub.hook.ScriptRefusedException;
 import io.lumnik.hub.hook.kts.KtsScriptRunner;
+import io.lumnik.hub.hook.kts.ScriptCompileException;
 import io.lumnik.hub.json.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,6 +22,7 @@ import javax.script.SimpleBindings;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Escape hatch cell hook: runs an arbitrary Kotlin .kts script over the current row.
@@ -80,11 +83,11 @@ public class KotlinCellHook implements CellHook {
       throw new MappingValidationException("kotlin hook: 'column' is not a parameter of a script — "
           + "on-error's default decides a value it declares unreadable");
     }
-    try {
-      scriptHost.check(script.asText());   // reads a hooks: file again, so an edit is taken up per chunk
-    } catch (IllegalArgumentException | IllegalStateException e) {
-      throw new MappingValidationException("kotlin hook: " + e.getMessage(), e);
-    }
+    String reference = script.asText();
+    inWords(reference, () -> {
+      scriptHost.check(reference);   // reads a hooks: file again, so an edit is taken up per chunk
+      return null;
+    });
   }
 
   @Override
@@ -98,19 +101,14 @@ public class KotlinCellHook implements CellHook {
     bindings.put("unreadable", (Runnable) state::refuseCell);
 
     String reference = params.path("script").asText();
-    KtsScriptRunner.Compiled script;
-    try {
-      // Compiled by check(), before the chunk; pinned by its first row, so every row of the chunk runs
-      // the same version even when another run's check() replaces it meanwhile — this runs once per ROW.
-      // The chunk records the version it pinned, so the run can say which rule produced its rows (#1430).
-      script = state.pinned(reference, () -> {
-        KotlinScriptHost.Loaded loaded = scriptHost.loaded(reference);
-        state.scripts().add(loaded.version());
-        return loaded.compiled();
-      });
-    } catch (IllegalArgumentException | IllegalStateException e) {
-      throw new MappingValidationException("kotlin hook: " + e.getMessage(), e);
-    }
+    // Compiled by check(), before the chunk; pinned by its first row, so every row of the chunk runs
+    // the same version even when another run's check() replaces it meanwhile — this runs once per ROW.
+    // The chunk records the version it pinned, so the run can say which rule produced its rows (#1430).
+    KtsScriptRunner.Compiled script = inWords(reference, () -> state.pinned(reference, () -> {
+      KotlinScriptHost.Loaded loaded = scriptHost.loaded(reference);
+      state.scripts().add(loaded.version());
+      return loaded.compiled();
+    }));
     try {
       script.evaluate(new SimpleBindings(bindings));
     } catch (Exception e) {
@@ -118,6 +116,21 @@ public class KotlinCellHook implements CellHook {
       // and the message reaches the run (#1432, #1090). The cause keeps it for the hub's log.
       throw new ScriptFailedException(
           "kotlin hook " + reference + " failed: " + ScriptFailures.kindAndLine(e), e);
+    }
+  }
+
+  /**
+   * {@code call}, its refusals in the hub's words: a script that does not compile by its script, line and column, never
+   * the compiler's report, which the host has logged (#2683); the host's refusals of a reference as it wrote them, naming
+   * the reference the manifest wrote. Any other exception under the call is no refusal: its text is never pasted.
+   */
+  private static <T> T inWords(String reference, Supplier<T> call) {
+    try {
+      return call.get();
+    } catch (ScriptCompileException e) {
+      throw new ScriptFailedException("kotlin hook " + reference + " " + ScriptFailures.doesNotCompile(e), e);
+    } catch (ScriptRefusedException e) {
+      throw new MappingValidationException("kotlin hook: " + e.getMessage(), e);
     }
   }
 

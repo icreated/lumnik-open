@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.mapping.writer;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 
@@ -14,7 +15,8 @@ import java.util.Set;
  * Specification for hybrid JSONB storage: promoted typed columns + raw {@code data JSONB} payload.
  *
  * @param table         Fully-qualified target table, e.g. {@code ext.stripe_charges}
- * @param uniqueKeyPath JsonPath to extract the external idempotency key from each item
+ * @param uniqueKeyPath JsonPath to extract the external idempotency key from each item; {@code null} when none is
+ *                      declared, a row then being known by its whole content, its {@code row_hash} (#2704)
  * @param promote       Columns to extract and store in typed Postgres columns
  * @param uniqueKeyTransform the transform the key's value goes through, as a promote entry's (#1630)
  */
@@ -89,7 +91,7 @@ public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedC
      */
     public HybridJsonbSpec {
         Optional<String> problem = targetProblem(table);
-        if (problem.isPresent()) throw new IllegalArgumentException("target.table " + problem.get() + ": " + table);
+        if (problem.isPresent()) throw new ConfigValidationException("target.table " + problem.get() + ": " + table);
     }
 
     public HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedColumn> promote) {
@@ -103,7 +105,7 @@ public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedC
      */
     @SuppressWarnings("unchecked")
     public static HybridJsonbSpec fromTargetConfig(Map<String, Object> t) {
-        if (t == null) throw new IllegalArgumentException("endpoint config missing 'target'");
+        if (t == null) throw new ConfigValidationException("endpoint config missing 'target'");
         String table = t.get("table") instanceof String s ? s : null;   // anything else is refused as no name
         // A path, or { path, transform } (#1630): Spring Data REST names an item only by its self link.
         Object rawKey = t.get("unique_key");

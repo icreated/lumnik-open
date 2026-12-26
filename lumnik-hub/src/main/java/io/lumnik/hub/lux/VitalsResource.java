@@ -5,11 +5,11 @@ import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.api.AppScope;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.lux.VitalStore.StoredVital;
 import io.lumnik.hub.metric.MetricStore;
-import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -17,16 +17,16 @@ import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Reads and deletes of kind:Vital (#2336). A vital follows its metric's current scope ({@link VitalStore#visible}):
@@ -50,18 +50,17 @@ public class VitalsResource {
                             BigDecimal critical, String owner, long revision, String appliedAt, String status) {}
 
     @Inject VitalStore store;
+    @Inject LuxService lux;
     @Inject MetricStore metrics;
     @Inject AuditRecorder audit;
 
+    /** The vitals the caller may read; {@code scope=} keeps the open app's ({@link AppScope}). */
     @GET
     @RequiresPermission("lm_user")
-    public List<VitalView> list() {
+    public List<VitalView> list(@Context UriInfo uri) {
+        Optional<String> app = AppScope.of(uri.getQueryParameters());
         long tenant = RequireTenant.current();
-        List<StoredVital> stored = store.list(tenant);
-        Set<String> names = stored.stream().map(StoredVital::metric).collect(Collectors.toSet());
-        Map<String, StoredMetric> byName = names.isEmpty() ? Map.of() : metrics.findAll(tenant, names);
-        return stored.stream()
-            .filter(v -> VitalStore.visible(Optional.ofNullable(byName.get(v.metric()))))
+        return lux.found(tenant, Optional.empty()).where(m -> VitalStore.visible(m, app)).vitals().stream()
             .map(VitalsResource::view)
             .toList();
     }

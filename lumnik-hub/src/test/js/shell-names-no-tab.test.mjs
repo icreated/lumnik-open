@@ -14,7 +14,8 @@ const TAB_IDS = [...new Set([...TABS.map((t) => t.id), 'search'])];
 for (const file of ['components/app.mjs', 'components/tabbar.mjs']) {
   test(`${file} names no tab id`, () => {
     const code = readFileSync(join(SRC, file), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\bparams\.get\('state'\)/g, '');   // the sign-in's OAuth `state`, read from the address: not the tab
     const hits = TAB_IDS.filter((id) => new RegExp(`['"\`]${id}['"\`]`).test(code));
     assert.deepEqual(hits, [], `${file} hand-wires a tab: add it to tabs.mjs instead (${hits.join(', ')})`);
   });

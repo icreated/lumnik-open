@@ -104,22 +104,28 @@ class CsvFullRefreshTest {
     reader(file).read(500, ConnectorCursor.empty(), ReaderTestContexts.of(scope));
 
     CsvFullRefresh.Pass pass = scope.pass();
-    assertThat(pass.fromStart).isTrue();
     assertThat(pass.events).isEqualTo(3);
   }
 
+  /** #2716: a position another run left mid-file is not resumed, the file unchanged or not. */
   @Test
-  void a_run_that_resumes_the_file_half_read_does_not_start_it(@TempDir Path dir) throws Exception {
+  void a_file_another_run_left_half_read_is_read_from_its_first_row(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("ref.csv");
     Files.writeString(file, "id,name\n1,a\n2,b\n3,c\n");
-    // An earlier run stopped after two rows: its position is mid-file.
     var first = reader(file).read(2, ConnectorCursor.empty(), ReaderTestContexts.of(new MapScope()));
     ConnectorCursor midFile = ((ReadResult.HasMore<?>) first).nextCursor();
 
     MapScope scope = new MapScope();
-    reader(file).read(500, midFile, ReaderTestContexts.of(scope));
+    ConnectorContext run = ReaderTestContexts.of(scope);
+    var again = (ReadResult.HasMore<Map<String, Object>>) reader(file).read(2, midFile, run);
 
-    assertThat(scope.pass().fromStart).as("the first two rows were met by another run").isFalse();
+    assertThat(again.records()).extracting(r -> r.get("id")).containsExactly("1", "2");
+    assertThat(again.nextCursor().value()).as("the engine fails a run whose position does not move")
+        .isNotEqualTo(midFile.value());
+    // its own position, it goes on from
+    var rest = reader(file).read(2, again.nextCursor(), run);
+    assertThat(ReaderTestContexts.rowsOf(rest)).extracting(r -> r.get("id")).containsExactly("3");
+    assertThat(scope.pass().events).isEqualTo(3);
   }
 
   @Test
@@ -198,8 +204,7 @@ class CsvFullRefreshTest {
   }
 
   /**
-   * #2268 review: a run that read no file (gone, renamed) did not resume one: a failed run's staged half is published
-   * only by a run that reads the rest of the file.
+   * #2268 review: a run that read no file (gone, renamed) publishes nothing.
    */
   @Test
   void a_run_that_read_no_file_publishes_nothing(@TempDir Path drop) throws Exception {
@@ -218,18 +223,15 @@ class CsvFullRefreshTest {
     Mockito.verifyNoInteractions(type.stage);
   }
 
-  /**
-   * #2270 review: a run that resumed version 1 of a snapshot and then met a newer version would publish the tail of one
-   * beside the whole other: refused, the stage discarded.
-   */
+  /** #2716 review: a first load removes nothing, and still publishes no mix of two versions of the file. */
   @Test
-  void a_resumed_run_that_met_a_newer_snapshot_is_refused() {
+  void a_file_rewritten_while_it_was_read_is_refused_even_when_no_row_would_go() {
     CsvFileConnectorType type = new CsvFileConnectorType();
     type.stage = Mockito.mock(RefreshStage.class);
     MapScope scope = new MapScope();
     FileDescriptor v1 = new FileDescriptor("/export/ref.csv", 10, Instant.parse("2026-11-02T06:00:00Z"), null);
     FileDescriptor v2 = new FileDescriptor("/export/ref.csv", 12, Instant.parse("2026-11-03T06:00:00Z"), null);
-    scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(false, v1)).observe(v2, v2, 3);
+    scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(v1)).observe(v2, v2, 3);
     ConnectorContext ctx = new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "ref",
         CsvFileConnectorType.TYPE_ID, Map.of("name", "ref", "refresh", Map.of("snapshot", true),
             "transport", Map.of("kind", "sftp", "path", "/export/ref.csv")),

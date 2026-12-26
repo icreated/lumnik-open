@@ -5,6 +5,7 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -28,7 +29,7 @@ class GraphQlEngineIT {
 
     @BeforeAll
     static void start() {
-        wm = new WireMockServer(0);
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         configureFor("localhost", wm.port());
     }
@@ -150,5 +151,7 @@ class GraphQlEngineIT {
         assertInstanceOf(RunStatus.Failed.class, s);
         assertTrue(((RunStatus.Failed) s).message().contains("error"),
             "Expected error message to mention 'error', got: " + ((RunStatus.Failed) s).message());
+        assertFalse(((RunStatus.Failed) s).message().contains("not found"),
+            "the source's error message is its own, never served (#2683), got: " + ((RunStatus.Failed) s).message());
     }
 }

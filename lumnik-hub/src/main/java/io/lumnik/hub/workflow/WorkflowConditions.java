@@ -6,6 +6,9 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.TableScope;
+import javax.sql.DataSource;
 
 /**
  * What a sweep has already said about a workflow, one entry per (tenant, workflow, condition) (#1588). A table gone,
@@ -17,6 +20,8 @@ final class WorkflowConditions {
 
     /** The table or a declared column is gone (SQLSTATE 42P01 / 42703). */
     static final String DECLARATION = "declaration";
+    /** The table left the workflow's scope (#2729). */
+    static final String SCOPE = "scope";
     /** {@code spec.on.order} is missing or cannot order. */
     static final String ORDER = "order";
     /** Keys with an invalid or null order value. */
@@ -58,6 +63,15 @@ final class WorkflowConditions {
     void standDown(long tenant, String workflow, String condition, String why, String remedy) {
         if (holds(tenant, workflow, condition, why))
             log.warnf("%s sweep standing down for tenant %d workflow %s: %s. %s", sweep, tenant, workflow, why, remedy);
+    }
+
+    /** Whether the workflow's scope no longer carries its table (#2729): it stands down, and resumes once it is back. */
+    boolean leftItsScope(DataSource admin, long tenant, WorkflowGraph g) {
+        boolean carried = Jdbc.transaction(admin, "WorkflowConditions.leftItsScope",
+            (Jdbc.TxFunction<Boolean>) c -> TableScope.carried(c, tenant, g.scope(), g.table()));
+        if (carried) resumed(tenant, g.name(), SCOPE, g.table() + " is in its scope again");
+        else standDown(tenant, g.name(), SCOPE, TableScope.left(g.scope(), g.table()), "Nothing further will be logged for it until then.");
+        return !carried;
     }
 
     /** A cited or declared column the relation lost (#1588): one condition per column. */

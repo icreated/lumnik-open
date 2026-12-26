@@ -72,7 +72,7 @@ public record MappingTarget(
    * stored in a tenant-isolated Postgres table managed by {@link io.lumnik.hub.connector.mapping.writer.HybridJsonbWriter}.
    *
    * @param table         Fully-qualified target table, e.g. {@code ext.stripe_charges}
-   * @param uniqueKeyPath JsonPath to extract the external idempotency key from each item
+   * @param uniqueKeyPath JsonPath to extract the external idempotency key from each item; {@code null}: its content
    * @param promote       Columns to extract and store in typed Postgres columns
    * @param endpointId    REST endpoint lineage (stored in each row)
    */

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.outbound.OutboundAddress;
 import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.jdbc.spi.JdbcDialect;
@@ -21,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
@@ -76,14 +78,18 @@ public class HikariPoolRegistry {
   /** A pool, built by one of its askers, and the instant it was last asked for. */
   private static final class Held {
     private final FutureTask<HikariDataSource> build;
+    private final AtomicBoolean started = new AtomicBoolean();
     // Read and written inside the map's compute calls only: the lock on the key is its synchronisation.
     long askedAtNanos;
 
     Held(Callable<HikariDataSource> build) { this.build = new FutureTask<>(build); }
 
-    /** Builds the pool if nobody has started to, else waits for the one who did. Rethrows a failed build. */
+    /**
+     * Waits for the pool, built once on a thread of its own: on an asker's, that run's cancel would interrupt the build
+     * and fail every other run waiting for it (#2741). Rethrows a failed build.
+     */
     HikariDataSource pool() {
-      build.run();   // a no-op once started
+      if (started.compareAndSet(false, true)) Thread.ofVirtual().name("jdbc-pool-build").start(build);
       try {
         return build.get();
       } catch (ExecutionException e) {
@@ -185,7 +191,7 @@ public class HikariPoolRegistry {
     try {
       Class.forName(driverClass, false, HikariPoolRegistry.class.getClassLoader());
     } catch (ClassNotFoundException | LinkageError e) {
-      throw new IllegalStateException("JDBC driver '" + driverClass + "' of dialect '" + dialect.id()
+      throw new ConnectorException("JDBC driver '" + driverClass + "' of dialect '" + dialect.id()
           + "' is not on the classpath", e);
     }
   }

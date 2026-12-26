@@ -78,8 +78,8 @@ class RestProberTest {
     }
 
     /**
-     * #1395: a source that writes the credential it received into its refusal — the probe's failure quotes that
-     * body (ResponseStatusGuard), so it reaches the caller without the credential.
+     * #1395: a source that writes the credential it received into its refusal — the probe's failure quoted that
+     * body (ResponseStatusGuard). Since #2683 it quotes no body: the status and what the hub did.
      */
     @Test
     void aRefusalThatEchoesTheCredentialFailsTheProbeWithoutIt() {
@@ -95,8 +95,7 @@ class RestProberTest {
         };
 
         assertThatThrownBy(() -> prober.probe(connector(Map.of("base_url", "http://erp.invalid")), "/partners", "draft"))
-            .hasMessageContaining("Bearer <redacted>")
-            .satisfies(e -> assertThat(e.getMessage()).doesNotContain("probe-tok-a1b2c3"));
+            .hasMessage("upstream returned HTTP 401 (permanent) — refusing to ingest its body as data");
     }
 
     /** The connection block a declarative manifest keeps its base URL in — nothing in the body. */
@@ -176,9 +175,9 @@ class RestProberTest {
     /**
      * A schema is never inferred from an error body — {@link
      * io.lumnik.hub.connector.rest.ResponseStatusGuard} is the rule, and the message it raises
-     * already carries the upstream status and a bounded excerpt of what came back. The resource
-     * turns that into a 502; what matters here is that the refusal happens at all, and says which
-     * status caused it.
+     * carries the upstream status, never the body: the source's words are its own (#2683); a
+     * pre-flight's sample shows them. The resource turns that into a 502; what matters here is that
+     * the refusal happens at all, and says which status caused it.
      */
     @Test
     void anUpstreamRefusalIsNamed_notInferredFrom() {
@@ -187,8 +186,7 @@ class RestProberTest {
         assertThatThrownBy(() -> prober.probe(connector(Map.of("base_url", "http://erp.invalid")),
                                               "/partners", "draft"))
             .isInstanceOf(ConnectorException.class)
-            .hasMessageContaining("HTTP 401")
-            .hasMessageContaining("expected_auth");
+            .hasMessageContaining("HTTP 401");
     }
 
     /**

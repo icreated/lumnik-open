@@ -1,6 +1,7 @@
 package io.lumnik.extraction.spi.ask;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -11,6 +12,10 @@ import java.util.stream.Stream;
  * example value, allowed-values domain) that reduces hallucination in generated SQL.
  */
 public record SchemaCard(String scope, List<Table> tables) {
+
+    public SchemaCard {
+        tables = requireList(tables, "tables");
+    }
 
     /**
      * A column the SQL-generation model may use. Beyond the structural {@code label}, optional
@@ -61,6 +66,7 @@ public record SchemaCard(String scope, List<Table> tables) {
                         List<Joined> joined, List<Composed> composed, List<Duration> durations) {
         public Table {
             requireName(name, "table name");
+            columns = requireList(columns, "columns");
             points = points == null ? List.of() : List.copyOf(points);
             measures = measures == null ? List.of() : List.copyOf(measures);
             distributions = distributions == null ? List.of() : List.copyOf(distributions);
@@ -184,6 +190,14 @@ public record SchemaCard(String scope, List<Table> tables) {
                 what + " must not be null or blank — a schema card whose name cannot name anything is "
                     + "unusable, and every reader of the card dereferences it");
         }
+    }
+
+    /** A list every reader of the card walks: a card stored without it, or with a null in it, is refused when it is read (#2670). */
+    private static <T> List<T> requireList(List<T> list, String what) {
+        if (list == null || list.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException(what + " must be a list with no null in it");
+        }
+        return List.copyOf(list);   // the check holds for every reader, as it does for the card's other lists
     }
 
     public List<String> tableNames() {

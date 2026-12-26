@@ -294,6 +294,11 @@ public class MappingEngine {
     }
   }
 
+  /** What {@code mapping} (null: none) needs from the source's own columns (#2721). */
+  public SourceColumns sourceColumns(JsonNode mapping) {
+    return SourceColumns.of(mapping, catalog);
+  }
+
   /** Whether one of these cell hooks carries values across rows — its state then outlives the chunk (#1452). */
   public boolean carriesState(List<HookInvocation> cell) {
     return cell.stream().map(inv -> catalog.cell(inv.name())).anyMatch(h -> h != null && h.carriesState());

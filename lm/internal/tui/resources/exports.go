@@ -154,8 +154,8 @@ func (p *Exports) Refresh() {
 	})
 }
 
-// listWithLastRun reads the exports, then each one's newest run: the hub's list carries no run
-// status, so the LAST RUN column costs one runs?limit=1 per export (off the loop), lastRunFanOut
+// listWithLastRun reads the exports, then each one's newest run: the hub's list says how
+// the last ended run ended, never that one is running, so the LAST RUN column costs one runs?limit=1 per export (off the loop), lastRunFanOut
 // at a time.
 func (p *Exports) listWithLastRun() ([]exportRow, error) {
 	list, err := p.client.ExportList()
@@ -192,10 +192,12 @@ func exportCells(r exportRow) []string {
 		exportState(r)}
 }
 
-// exportState is why an export on a Workflow entry is not delivering (#2233, #2234): its queue held, or its
-// subscription unable to fire. Empty while it delivers.
+// exportState is why an export is not delivering: a unit moved under it (#2485), its queue held (#2234), or its
+// subscription unable to fire (#2233). Empty while it delivers: a failed run is LAST RUN's to say.
 func exportState(r exportRow) string {
 	switch {
+	case r.UnitSuspended != "":
+		return "suspended: " + r.UnitSuspended + " — apply it again"
 	case r.Queue != nil:
 		return r.Queue.State
 	case r.Waiting != "":

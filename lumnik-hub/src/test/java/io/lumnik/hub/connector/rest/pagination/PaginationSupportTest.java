@@ -18,6 +18,13 @@ class PaginationSupportTest {
 
     private static final ObjectMapper M = new ObjectMapper();
 
+    /** #2658: a JSON boolean where a list belongs is named by its JSON type, never by its Java class. */
+    @Test
+    void a_boolean_at_response_path_is_named_by_its_json_type() throws Exception {
+        assertEquals("pagination.response_path must read a list, not a boolean",
+            PaginationSupport.firstPageRefusal(M.readTree("{\"items\":true}"), "$.items"));
+    }
+
     @Test
     void items_reads_the_list_at_response_path() throws Exception {
         var json = M.readTree("{\"data\":[{\"id\":1},{\"id\":2}]}");

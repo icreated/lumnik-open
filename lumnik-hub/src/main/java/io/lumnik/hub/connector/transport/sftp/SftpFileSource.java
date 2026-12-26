@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.transport.sftp;
 
 import io.lumnik.hub.connector.Globs;
+import io.lumnik.hub.connector.runtime.RunFailureText;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
@@ -10,7 +11,10 @@ import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
@@ -149,8 +153,11 @@ public class SftpFileSource implements FileSource, SeekableSource {
             }
             out.sort(Comparator.comparing(FileDescriptor::lastModified));
             return out.stream();
-        } catch (IOException e) {
-            throw new RuntimeException("SFTP list failed for " + parent, e);
+        } catch (IOException | UncheckedIOException e) {
+            closeIfInterrupted(e);
+            // readDir's iterator hands a refusal back unchecked, while it walks the folder (a folder the user may not
+            // read): the same words as the one it throws opening it (#2683)
+            throw new SftpReadFailedException("list", parent, e);
         }
     }
 
@@ -172,9 +179,10 @@ public class SftpFileSource implements FileSource, SeekableSource {
             }
             return Optional.ofNullable(listed(parent, nameRegex, name, a));
         } catch (IOException e) {
+            closeIfInterrupted(e);
             if (e instanceof SftpException s && (s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE
                     || s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_PATH)) return Optional.empty();
-            throw new RuntimeException("SFTP stat failed for " + path, e);
+            throw new SftpReadFailedException("stat", path, e);
         }
     }
 
@@ -191,9 +199,10 @@ public class SftpFileSource implements FileSource, SeekableSource {
             return Optional.of(new FileDescriptor(path, Math.max(0, a.getSize()),
                 Instant.ofEpochMilli(a.getModifyTime().toMillis()), null));
         } catch (IOException e) {
+            closeIfInterrupted(e);
             if (e instanceof SftpException s && (s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE
                     || s.getStatus() == SftpConstants.SSH_FX_NO_SUCH_PATH)) return Optional.empty();
-            throw new RuntimeException("SFTP stat failed for " + path, e);
+            throw new SftpReadFailedException("stat", path, e);
         }
     }
 
@@ -215,9 +224,10 @@ public class SftpFileSource implements FileSource, SeekableSource {
     public InputStream open(FileDescriptor file) {
         ensureConnected();
         try {
-            return sftp.read(file.path());
+            return new WatchedInputStream(sftp.read(file.path()));
         } catch (IOException e) {
-            throw new RuntimeException("SFTP open failed for " + file.path(), e);
+            closeIfInterrupted(e);
+            throw new SftpReadFailedException("open", file.path(), e);
         }
     }
 
@@ -242,11 +252,69 @@ public class SftpFileSource implements FileSource, SeekableSource {
         }
         try {
             SftpClient.CloseableHandle handle = sftp.open(file.path());
-            return new PositionedInputStream(sftp, handle, byteOffset);
+            return new WatchedInputStream(new PositionedInputStream(sftp, handle, byteOffset));
         } catch (IOException e) {
+            closeIfInterrupted(e);
             throw new RuntimeException(
                 "SFTP openAt failed for " + file.path() + " at offset " + byteOffset, e);
         }
+    }
+
+    /**
+     * An interrupted wait closes the session (#2741): a run's cancel, on a server that may have stopped answering. Every
+     * later request of the same run, the {@code CLOSE} of the file being read among them, would wait for it as long as
+     * MINA does, ten minutes; on a closed session they fail at once.
+     */
+    private void closeIfInterrupted(Exception failure) {
+        if (!RunFailureText.interrupted(failure)) return;
+        SftpConnection abandoned;
+        synchronized (this) {
+            abandoned = connection;
+        }
+        if (abandoned != null) abandoned.close();
+    }
+
+    /** A file being read, whose interrupted read closes the session before the caller closes the file. */
+    private final class WatchedInputStream extends FilterInputStream {
+        WatchedInputStream(InputStream file) {
+            super(file);
+        }
+
+        @Override
+        public int read() throws IOException {
+            return watched(in::read);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            return watched(() -> in.read(b, off, len));
+        }
+
+        @Override
+        public long transferTo(OutputStream out) throws IOException {
+            return watched(() -> in.transferTo(out));   // the file's own: it writes straight from its packets
+        }
+
+        @Override
+        public void close() throws IOException {
+            watched(() -> {
+                in.close();
+                return null;
+            });
+        }
+
+        private <T> T watched(Read<T> read) throws IOException {
+            try {
+                return read.run();
+            } catch (IOException e) {
+                closeIfInterrupted(e);
+                throw e;
+            }
+        }
+    }
+
+    private interface Read<T> {
+        T run() throws IOException;
     }
 
     /** Streams an open SFTP handle from a fixed starting offset, advancing it read by read. */
@@ -304,11 +372,12 @@ public class SftpFileSource implements FileSource, SeekableSource {
                     "CUSTOM_KOTLIN must be invoked by the connector runtime");
             }
         } catch (IOException e) {
+            closeIfInterrupted(e);
             throw new RuntimeException("SFTP markProcessed failed for " + file.path(), e);
         }
     }
 
-    private void mkdirs(String path) {
+    private void mkdirs(String path) throws IOException {
         String[] parts = path.split("/");
         StringBuilder current = new StringBuilder();
         for (String p : parts) {
@@ -319,7 +388,9 @@ public class SftpFileSource implements FileSource, SeekableSource {
             current.append(p).append("/");
             try {
                 sftp.mkdir(current.toString());
-            } catch (IOException _) {}
+            } catch (IOException there) {
+                if (RunFailureText.interrupted(there)) throw there;   // a cancel: nothing more is asked of the server
+            }
         }
     }
 

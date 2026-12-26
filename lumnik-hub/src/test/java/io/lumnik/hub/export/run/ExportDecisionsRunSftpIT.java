@@ -85,7 +85,7 @@ class ExportDecisionsRunSftpIT {
         sftp = SftpTestImage.container(USER + ":" + PASS + ":1001::out");
         sftp.start();
         port = sftp.getMappedPort(22);
-        fingerprint = SftpTestImage.hostKeyFingerprint(sftp, USER, PASS);
+        fingerprint = SftpTestImage.hostKeyFingerprint(sftp);
     }
 
     @AfterAll

@@ -251,8 +251,14 @@ public class MetricRefreshStore {
             || reads.get().filter(r -> r.entities().contains(reached)).isPresent());
     }
 
+    /** The materialised metrics computed over one of {@code entities}, lower-case, for a tenant. */
+    public List<Materialised> materialisedOn(Connection c, long tenant, Set<String> entities) {
+        return over(c, tenant, (entity, reads) -> entities.contains(entity));
+    }
+
     /**
-     * The materialised, valid metrics of {@code tenant}'s universe, in name order, that pass {@code test}: given the
+     * The materialised, valid metrics of {@code tenant}'s universe, in the order of their names' bytes (every path that
+     * withdraws several takes their publish locks in it), that pass {@code test}: given the
      * metric's entity, lower-case, and its {@link MetricWatermark#reads}, read on {@code c} when asked, once per entity.
      */
     private List<Materialised> over(Connection c, long tenant,
@@ -261,7 +267,7 @@ public class MetricRefreshStore {
         Map<String, Optional<Reads>> reads = new HashMap<>();
         return Jdbc.query(c, "MetricRefreshStore.materialisedOver", "SELECT name, lower(entity), definition_version "
             + "FROM core.metric_manifest WHERE materialize AND status = 'valid' AND " + READS_UNIVERSE
-            + " ORDER BY name", ps -> bindUniverse(ps, tenant),
+            + " ORDER BY name COLLATE \"C\"", ps -> bindUniverse(ps, tenant),
             rs -> new Over(rs.getString(1), rs.getString(2), rs.getInt(3))).stream()
             .filter(o -> test.test(o.entity(),
                 () -> reads.computeIfAbsent(o.entity(), e -> MetricWatermark.reads(c, tenant, e))))

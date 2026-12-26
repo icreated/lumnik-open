@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.jdbc;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import org.junit.jupiter.api.AfterEach;
@@ -162,7 +163,8 @@ class HikariPoolRegistryIT {
       @Override public String id() { return "ghost"; }
       @Override public String driverClass() { return "no.such.Driver"; }
     };
-    IllegalStateException e = assertThrows(IllegalStateException.class,
+    // a packaging defect, not the tenant's configuration: a family refusal, never a door's 400 (#2683)
+    ConnectorException e = assertThrows(ConnectorException.class,
         () -> registry.acquire(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 1L, ghost));
     assertEquals("JDBC driver 'no.such.Driver' of dialect 'ghost' is not on the classpath", e.getMessage());
     assertEquals(0, registry.poolCount(), "no pool is cached for a refused driver");

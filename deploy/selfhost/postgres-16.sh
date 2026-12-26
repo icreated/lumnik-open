@@ -107,6 +107,7 @@ dump_postgres_16() {
   rc=$?
   ((errexit)) && set -e
   if ((rc != 0)) || [[ ! -s "$PG16_DIR/lumnik.dump" ]]; then
+    rm -rf "$PG16_DIR"   # a dump cut short is no snapshot, and would count as one in backup.sh --keep (#2731)
     echo "!! could not dump the PostgreSQL 16 database (above): nothing was moved; the 16 volume is untouched, re-run" \
       "this script" >&2
     exit 1

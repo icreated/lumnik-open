@@ -228,4 +228,13 @@ class ParseQuantityHookTest {
         assertThatThrownBy(() -> hook.validateParams(yaml(params))).isInstanceOf(MappingValidationException.class)
             .hasMessageContaining(words);
     }
+
+    /** #2701: 12.5 kg under a declared comma was 125 kg. */
+    @Test
+    void the_separator_that_was_not_declared_is_refused_with_its_reason() {
+        assertThat(applied(COMMA, "12.5 kg")).containsEntry("qty", null).containsEntry("unit", null);
+        assertThat(cellErrors()).isEqualTo(1);
+        assertThat(state.cellRefusal()).startsWith("a separator other than decimal-separator");
+        assertThat(applied(COMMA, "1.234,5 kg")).containsEntry("qty", new BigDecimal("1234.5"));
+    }
 }

@@ -2,7 +2,9 @@ package io.lumnik.hub.manifest;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.lumnik.hub.json.JsonFailures;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -52,22 +54,24 @@ public final class ManifestSurface {
     /**
      * {@link #readTree(String)} for a door: any failure — SnakeYAML and Jackson raise a mix of
      * checked and unchecked ones for a null or malformed body — becomes the one refusal every kind
-     * speaks, {@code invalid kind:<kind> manifest: …}. An empty or blank-only body does not throw
-     * here; the parser's own {@code kind must be} check refuses it.
+     * speaks, {@code invalid kind:<kind> manifest: …}, said by its kind and its line, never the parser's own text,
+     * which quotes the body (#2675); the parser's failure stays the cause. An empty or blank-only body does not throw
+     * here, the parser's own {@code kind must be} check refuses it.
      */
     public JsonNode readTree(String yaml, String kind) {
         return readTree(MAPPER, yaml, kind);
     }
 
     /**
-     * {@link #readTree(String, String)} with {@code mapper}, a {@link HubYaml} mapper configured further: for a kind
-     * whose values the shared reading would change (a decimal read through a double). The same refusal.
+     * {@link #readTree(String, String)} with {@code mapper}: a {@link HubYaml} mapper configured further, for a kind
+     * whose values the shared reading would change (a decimal read through a double), or the JSON one of a door that
+     * takes both forms. The same refusal.
      */
-    public static JsonNode readTree(YAMLMapper mapper, String yaml, String kind) {
+    public static JsonNode readTree(ObjectMapper mapper, String text, String kind) {
         try {
-            return mapper.readTree(yaml);
+            return mapper.readTree(text);
         } catch (Exception e) {
-            throw new IllegalArgumentException("invalid kind:" + kind + " manifest: " + e.getMessage(), e);
+            throw new IllegalArgumentException("invalid kind:" + kind + " manifest: " + JsonFailures.wordsWithLine(e), e);
         }
     }
 

@@ -39,6 +39,26 @@ class ConnectorApplyValidationTest {
                   .body("errors.path", hasItem("spec.auth"));
     }
 
+    /** #2675: a body that does not parse is a 400 said by its kind and line, never the parser's text nor a 500. */
+    @Test void applyBodyThatDoesNotParse_returns400_byItsLine() {
+        given().config(YamlBody.CONFIG).contentType("application/yaml")
+            .body("apiVersion: connectors.lumnik.io/v1\nkind: Connector\nmetadata:\n  name: \"unterminated\n")
+            .header("X-Tenant-Id", "1")
+            .when().post("/api/platform/connectors/apply")
+            .then().statusCode(400)
+                  .body("error", equalTo("invalid kind:Connector manifest: line 4: it is not well-formed"));
+    }
+
+    /** #2675: the JSON form too, read by the hub's JSON mapper: a 400 by its line, never Jackson's text, which quotes the token. */
+    @Test void applyJsonBodyThatDoesNotParse_returns400_byItsLine() {
+        given().contentType("application/json")
+            .body("{\"apiVersion\": \"connectors.lumnik.io/v1\",\n \"kind\": }")
+            .header("X-Tenant-Id", "1")
+            .when().post("/api/platform/connectors/apply")
+            .then().statusCode(400)
+                  .body("error", equalTo("invalid kind:Connector manifest: line 2: it is not well-formed"));
+    }
+
     /** #1489: a scope named no is text through the apply door — only the bearer-without-a-token error (on the auth block) is left. */
     @Test void applyReadsYaml11BooleanWordsAsText() {
         String yaml = """

@@ -20,11 +20,14 @@ import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
+import io.lumnik.hub.metric.MetricWatermark;
 import io.lumnik.hub.process.MetricJoinWatch;
+import io.lumnik.hub.process.ProcessClockSweep;
 import io.lumnik.hub.process.RowColumnFit;
 import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.process.RowUnitFit;
 import io.lumnik.hub.process.RowWatchStore;
+import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
 import io.lumnik.hub.tenant.ManifestOwner;
@@ -42,6 +45,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -57,6 +61,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -81,6 +86,7 @@ public class EntityViewCompiler {
   @Inject MetricViewCompiler metrics;
   @Inject MetricStore metricStore;
   @Inject MetricRefreshStore refreshes;
+  @Inject SearchProjectionMarkStore searchMarks;
 
   /** Test seams of {@link #reshape} (#1600): after the dependency walk, and after the views are dropped. */
   private volatile ConnectionWork afterWalk = c -> {};
@@ -528,7 +534,7 @@ public class EntityViewCompiler {
    *
    * {@code ddl} must be a compatible widening: the metrics over the rebuilt entities keep their definition version
    * (#2156) and get no new {@code core.metric_definition} row, so a change that could alter how a value reads must take
-   * the apply's (semantic) path, which bumps it.
+   * the apply's (semantic) path, which bumps it. Except one an earlier hub compiled by other rules: a new version.
    *
    * <p>One {@link Jdbc#transaction(Connection, String, Jdbc.TxFunction)} on {@code c}, the caller's admin connection,
    * which must be in autocommit. Never a second connection from the pool while the caller holds one — that shape
@@ -707,15 +713,7 @@ public class EntityViewCompiler {
 
   /** Names the lookup's physical columns once each; LIMIT 0 reads nothing but keeps the relation locked to commit. */
   static String preflightSql(EntityManifest.Join j) {
-    return preflightSql(j.table(), lookupColumns(j));
-  }
-
-  /** The lookup's physical columns, once each: its key, then what it maps. */
-  private static LinkedHashSet<String> lookupColumns(EntityManifest.Join j) {
-    LinkedHashSet<String> cols = new LinkedHashSet<>();
-    cols.add(j.to());
-    cols.addAll(j.map().keySet());
-    return cols;
+    return preflightSql(j.table(), j.columnsRead());
   }
 
   /** The same probe for a source: every mapped physical column, once. */
@@ -739,7 +737,7 @@ public class EntityViewCompiler {
   /** #2439: a span's readings, as a lookup's table: ingested within the Entity's scopes, registered, its columns there. */
   private void preflight(Connection c, List<String> scopes, Caller caller, String name, EntityManifest.Span s)
       throws SQLException {
-    LinkedHashSet<String> columns = new LinkedHashSet<>(List.of(s.readingColumn(), s.at(), s.condition().column()));
+    Set<String> columns = s.columnsRead();
     requireIngested(c, scopes, caller, "readings", s.readings());
     refuseRunProvenance(c, "readings", s.readings(), columns);
     Function<String, RuntimeException> missing = dbMessage -> new MissingLookupColumnException(s.readings(), dbMessage,
@@ -750,9 +748,9 @@ public class EntityViewCompiler {
 
   private void preflight(Connection c, List<String> scopes, Caller caller, EntityManifest.Join j) throws SQLException {
     requireIngested(c, scopes, caller, "lookup", j.table());
-    refuseRunProvenance(c, "lookup", j.table(), lookupColumns(j));
+    refuseRunProvenance(c, "lookup", j.table(), j.columnsRead());
     Function<String, RuntimeException> missing = dbMessage -> new MissingLookupColumnException(j.table(), dbMessage);
-    requireRegistered(c, caller, j.table(), lookupColumns(j), missing);
+    requireRegistered(c, caller, j.table(), j.columnsRead(), missing);
     probe(c, preflightSql(j), missing);
   }
 
@@ -1412,7 +1410,37 @@ public class EntityViewCompiler {
           + " WITH (security_invoker = true) AS " + viewBody(m, compileSources(c, m, Map.of(), Map.of())), ps -> {});
       replaced.add(m.name());
     }
+    if (!replaced.isEmpty()) readAgain(c, owner, replaced);
     return replaced;
+  }
+
+  /**
+   * #2719: the rows of {@code replaced}, and of the owner's Entities reading them at any depth, read otherwise with no run
+   * to say so: what follows runs is told here, in the views' own transaction. The stored results over them stop serving
+   * until they are computed again, a build already on its way included; the row Processes read the rows again and
+   * decide, nothing forgotten, and once more those a withdrawn result reaches when it is published; the Search indexes
+   * are owed a projection. In the hub's lock order: each join's memory, the Processes' rows and watches, and last the
+   * publish locks, by metric ({@link MetricRefreshStore#withdraw}).
+   */
+  private void readAgain(Connection c, long owner, List<String> replaced) {
+    Set<String> names = replaced.stream().map(n -> n.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+    Set<String> moved = new TreeSet<>(Jdbc.query(c, "EntityViewCompiler.readAgain", "SELECT name FROM "
+        + "connector.entity_manifest WHERE " + ManifestOwner.OWNED_BY, ps -> ManifestOwner.bind(ps, 1, owner),
+        rs -> rs.getString(1).toLowerCase(Locale.ROOT)).stream()
+        .filter(n -> names.contains(n) || MetricWatermark.reads(c, owner, n)
+            .filter(r -> !Collections.disjoint(r.entities(), names)).isPresent()).toList());
+    List<MetricRefreshStore.Materialised> over = refreshes.materialisedOn(c, owner, moved);
+    record Join(String entity, String metric) {}
+    over.stream().flatMap(m -> MetricJoiners.of(c, m.metric(), owner).stream().map(e -> new Join(e.entity(), m.metric())))
+        .sorted(Comparator.comparing(Join::entity).thenComparing(Join::metric))
+        .forEach(join -> MetricJoinWatch.reachAllAtNextResult(c, owner, join.entity(), join.metric()));
+    long event = ProcessClockSweep.tick(Instant.now());
+    for (String entity : moved) {
+      RowWatchStore.replayAllOn(c, owner, VIEW_PREFIX + entity, "the tenant named a unit", event);
+      for (String index : searchMarks.validIndexNamesForEntity(c, owner, entity))
+        searchMarks.markAll(c, owner, index, entity, "units-apply");
+    }
+    over.forEach(m -> refreshes.withdraw(c, owner, m.metric(), m.definitionVersion(), "apply"));
   }
 
   /**

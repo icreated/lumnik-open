@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.pagination;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 
@@ -22,10 +23,10 @@ public class OffsetPaginationStrategy implements PaginationStrategy {
         this.responsePath = c.get("response_path");
         this.inBody       = PaginationSupport.bindsInBody(c);
         if (Text.blank(offsetParam) || Text.blank(limitParam)) {
-            throw new IllegalArgumentException("offset pagination requires 'offset_param' and 'limit_param'");
+            throw new ConfigValidationException("offset pagination requires 'offset_param' and 'limit_param'");
         }
         if (inBody && oneParameter()) {
-            throw new IllegalArgumentException("param_binding body needs two parameters: offset_param and limit_param differ");
+            throw new ConfigValidationException("param_binding body needs two parameters: offset_param and limit_param differ");
         }
     }
 

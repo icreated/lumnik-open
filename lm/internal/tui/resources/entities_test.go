@@ -133,7 +133,7 @@ func TestEntities_resolutionActions(t *testing.T) {
 		t.Errorf("Del did not delete after a yes: %v", h.calls)
 	}
 	if len(questions) != 3 || !strings.HasSuffix(questions[2], "[Delete]") ||
-		!strings.Contains(questions[2], "for every tenant") || !strings.Contains(questions[2], "every search index over it") {
+		!strings.Contains(questions[2], "for every tenant if the entity is shared") || !strings.Contains(questions[2], "every search index over it") {
 		t.Errorf("questions = %q, want the delete naming what goes, answered by Delete", questions)
 	}
 }

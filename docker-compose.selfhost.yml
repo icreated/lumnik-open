@@ -168,6 +168,11 @@ services:
       # The one folder of the hub's container a csv-file connector's local transport reads, each tenant in its own
       # <folder>/<tenant id> (docs/connectors/csv.md). Empty: the local transport reads nothing.
       LUMNIK_CSV_LOCAL_ROOT: ${LUMNIK_CSV_LOCAL_ROOT:-}
+      # Where the hub may connect, and the largest REST response it reads (docs/security/outbound-addresses.md).
+      # The application's defaults, duplicated as for the model knobs.
+      LUMNIK_OUTBOUND_ALLOW_PRIVATE: ${LUMNIK_OUTBOUND_ALLOW_PRIVATE:-true}
+      LUMNIK_OUTBOUND_ALLOW_LOOPBACK: ${LUMNIK_OUTBOUND_ALLOW_LOOPBACK:-false}
+      LUMNIK_OUTBOUND_MAX_RESPONSE_MB: ${LUMNIK_OUTBOUND_MAX_RESPONSE_MB:-64}
       # How many endpoint runs one hub drives at once (docs/operations/upgrade.md).
       LUMNIK_CONNECTOR_MAX_CONCURRENT_SCHEDULED_RUNS: ${LUMNIK_CONNECTOR_MAX_CONCURRENT_SCHEDULED_RUNS:-4}
       # Your own IdP (docs/security/byo-idp.md, docs/security/offboarding.md): the claim that identifies a user,

@@ -158,6 +158,7 @@ class ProcessScopeBindingUnitTest {
             @Override public Optional<String> findYaml(long tenantId, String name) {
                 return Optional.of("apiVersion: apps.lumnik.io/v1");
             }
+            @Override public Set<String> outOfScope(long tenantId) { return Set.of(); }
             @Override public Map<UUID, RowWatchStore.Phased> rowPhases(long tenantId) {
                 return Map.of();
             }

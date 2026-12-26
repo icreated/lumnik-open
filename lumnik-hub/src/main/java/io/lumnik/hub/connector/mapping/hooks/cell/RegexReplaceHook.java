@@ -49,7 +49,7 @@ public class RegexReplaceHook implements CellHook {
       // reference to a group the pattern does not have blows up mid-run.
       throw new MappingValidationException(
           "regex-replace hook: 'replacement' is not usable with this pattern "
-              + "(a lone '$' or '\\\\' is a group reference — escape it): " + e.getMessage(), e);
+              + "(a lone '$' or '\\\\' is a group reference — escape it)", e);
     }
   }
 

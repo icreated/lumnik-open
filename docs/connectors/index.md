@@ -24,13 +24,14 @@ they are request shapes of a `rest-generic` endpoint, with the same auth, retry 
 ```mermaid
 flowchart LR
   src["legacy source"] --> t["transport / engine"] --> p["parser"]
-  p --> m["mapping & transforms"] --> tbl["hub table"] --> rag["RAG chunks"]
+  p --> m["mapping & transforms"] --> tbl["hub table"] --> use["views · entities ·<br/>questions · exports"]
 ```
 
 Every connector reads the source and writes a hub table. Each tenant sees only its own rows.
 
 - A `csv-file` connector can repair the data on the way: [Transformers](transformers.md).
-- On lumnik Pro with the AI on, the table also feeds the [scoped chat](../rag/scopes.md).
+- On lumnik Pro with the AI on, `lm ask` answers questions over the table, in its
+  [scope](../rag/scopes.md).
 
 ## The lifecycle — every connector, same three commands
 
@@ -65,19 +66,19 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
     $ lm apply -f orders.yaml
     Applied connector "orders" — 1 endpoint
     $ lm connector run orders
-    run scheduled: 6806802f-ed3c-46d6-8eeb-a0f7cff94e77
+    run scheduled: c777a877-3973-434c-8ba2-0912f327b8ef
     ```
 
     "Scheduled" is not "done" — the result lands in the run ledger a few seconds later:
 
     ```
     $ lm run list --connector orders
-    ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-    6806802f  orders     default   Completed  10  8    2        2             2026-10-19 01:41  2026-10-19 01:41
-    $ lm dlq list --run 6806802f-ed3c-46d6-8eeb-a0f7cff94e77
+    ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+    c777a877  orders     default   Completed  10  8    2        2             2026-12-24 16:00  2026-12-24 16:00  2026-12-24 16:00
+    $ lm dlq list --run c777a877-3973-434c-8ba2-0912f327b8ef
     ID        CONNECTOR  RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-    7c863b7a  orders     6806802f  MalformedSource  1                     /tmp/exports/sales-orders.csv:10 — Record has 5 values but o…
-    004c3b56  orders     6806802f  MalformedSource  1                     /tmp/exports/sales-orders.csv:7 — Record has 4 values but on…
+    971416c1  orders     c777a877  MalformedSource  1                     sales-orders.csv:9 — Record has 2 values but 3 columns are d…
+    a2e505cd  orders     c777a877  MalformedSource  1                     sales-orders.csv:6 — Record has 5 values but only 3 columns …
     ```
 
     Ten rows read, eight written, two set aside in the dead-letter queue with their reason.
@@ -91,9 +92,23 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 
 - A hub runs at most **4** scheduled endpoints at once. The others wait; a waiting endpoint has
   no run in `lm run list` yet.
-- `lm run cancel <id>` stops a run after its current batch of rows.
+- `lm run cancel <id>` stops a run: at once when it waits for its source, after the current batch when it is writing.
+- A run that stays `Running` for too long: [A source that goes silent](#a-source-that-goes-silent).
 - Raising the limit, and queuing manual runs:
   [Turning on the run queue](../operations/upgrade.md#turning-on-the-run-queue).
+
+### A source that goes silent
+
+`lm run list` shows a run `Running` for much longer than usual, and its `IN` no longer moves:
+
+- **A REST source** that sends nothing for 60 seconds is asked again, 5 times in all. Then the run ends `Failed`, with
+  `timeout`.
+- **A database** the network no longer reaches is noticed in 2 to 15 minutes, and the run ends `Failed`. A slow query is
+  never cut: a database that is there but does not answer keeps its run.
+- **An SFTP server** that stops answering ends the run `Failed` after about 10 minutes.
+- **In every case**, `lm run cancel <id>` ends the run at once. What it was reading is thrown away, and the next run
+  starts where the last batch written ended. A slow query may still finish on the database: the hub only stops waiting
+  for it.
 
 ### Freshness follows the schedule
 

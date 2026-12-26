@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.pagination;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -65,14 +66,14 @@ class BodyBindingTest {
     void page_and_size_of_one_name_are_refused_in_the_body() {
         assertThatThrownBy(() -> new PagePaginationStrategy(Map.of("param_binding", "body",
                 "page_param", "page", "size_param", "page", "response_path", "$")))
-            .isInstanceOf(IllegalArgumentException.class);
+            .isInstanceOf(ConfigValidationException.class);
     }
 
     @Test
     void a_missing_offset_param_is_named() {
         assertThatThrownBy(() -> new OffsetPaginationStrategy(Map.of("param_binding", "body",
                 "limit_param", "limit", "response_path", "$")))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("offset_param");
+            .isInstanceOf(ConfigValidationException.class).hasMessageContaining("offset_param");
     }
 
     @Test
@@ -120,6 +121,6 @@ class BodyBindingTest {
     void an_unknown_binding_is_refused() {
         assertThatThrownBy(() -> new OffsetPaginationStrategy(Map.of("param_binding", "header",
                 "offset_param", "offset", "limit_param", "limit", "response_path", "$")))
-            .isInstanceOf(IllegalArgumentException.class);
+            .isInstanceOf(ConfigValidationException.class);
     }
 }

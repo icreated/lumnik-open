@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import org.junit.jupiter.api.Test;
@@ -34,7 +35,7 @@ class NonePaginationStrategyTest {
 
     @Test
     void a_missing_response_path_is_refused() {
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new NonePaginationStrategy(Map.of()));
+        ConfigValidationException e = assertThrows(ConfigValidationException.class, () -> new NonePaginationStrategy(Map.of()));
         assertEquals("none pagination requires 'response_path'", e.getMessage());
     }
 }

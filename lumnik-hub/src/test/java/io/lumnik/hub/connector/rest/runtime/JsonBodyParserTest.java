@@ -32,7 +32,7 @@ class JsonBodyParserTest {
     void an_html_login_page_served_with_200_is_refused() {
         RestResponse login = ok("text/html;charset=UTF-8", "<html><form action=\"j_security_check\">…</form></html>");
         ConnectorException e = assertThrows(ConnectorException.class, () -> JsonBodyParser.INSTANCE.reparse(login));
-        assertTrue(e.getMessage().contains("Content-Type text/html;charset=UTF-8"), e::getMessage);
+        assertTrue(e.getMessage().contains("Content-Type text/html;charset=utf-8"), e::getMessage);   // canonical (#2683)
         assertFalse(e.getMessage().contains("j_security_check"), e::getMessage);
     }
 

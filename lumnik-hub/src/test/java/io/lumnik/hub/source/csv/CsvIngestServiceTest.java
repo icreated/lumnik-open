@@ -39,7 +39,6 @@ class CsvIngestServiceTest {
         form.name = name;
         form.scope = "system";
         form.tags = "demo";
-        form.sampleRows = 10;
         form.limit = -1;
 
         CsvIngestResult result = TenantContext.callAsSystem(() -> {
@@ -222,7 +221,6 @@ class CsvIngestServiceTest {
         form.file = csv.toFile();
         form.name = "test_noragcfg_" + System.nanoTime();
         form.scope = "billing";
-        form.sampleRows = 10;
         form.limit = -1;
 
         CsvIngestResult result = TenantContext.callAsSystem(() -> {
@@ -268,7 +266,6 @@ class CsvIngestServiceTest {
         form.file = csv.toFile();
         form.name = "test_readytochat_" + System.nanoTime();
         form.scope = scope;
-        form.sampleRows = 10;
         form.limit = -1;
 
         CsvIngestResult result = TenantContext.callAsSystem(() -> {

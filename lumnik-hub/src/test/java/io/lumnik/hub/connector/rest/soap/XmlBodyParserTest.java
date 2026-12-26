@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.rest.RestResponse;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
@@ -33,6 +34,17 @@ class XmlBodyParserTest {
 
     private RestResponse raw(String body) {
         return new RestResponse(200, Map.of(), body, null);
+    }
+
+    /** #2680: refused by its Content-Type, never by the body nor Woodstox's text, which the run showed as the cause's line. */
+    @Test
+    void a_body_that_is_not_xml_is_refused_by_its_content_type() {
+        RestResponse html = new RestResponse(200, Map.of("Content-Type", List.of("text/html")), "<html><p>login", null);
+
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body.Out").reparse(html))
+            .isInstanceOf(ConnectorException.class)
+            .hasMessage("SOAP response is not valid XML (Content-Type text/html)")
+            .hasNoCause();
     }
 
     @Test

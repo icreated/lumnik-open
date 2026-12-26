@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.runtime;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import org.junit.jupiter.api.Test;
 
@@ -21,15 +22,23 @@ class RestEndpointWriterHybridTableValidationTest {
     @Test
     void rejects_a_table_containing_a_single_quote() {
         assertThatThrownBy(() -> writer.parseHybridSpec(Map.of("table", "ext.o'r", "unique_key", "$.id")))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(ConfigValidationException.class)
             .hasMessageContaining("table");
     }
 
     @Test
     void rejects_a_table_containing_a_dollar_quote_tag() {
         assertThatThrownBy(() -> writer.parseHybridSpec(Map.of("table", "ext.orders$$evil", "unique_key", "$.id")))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(ConfigValidationException.class)
             .hasMessageContaining("table");
+    }
+
+    /** #2704: a one-shot load declares no key; a REST endpoint always does. */
+    @Test
+    void rejects_a_target_without_a_key() {
+        assertThatThrownBy(() -> writer.parseHybridSpec(Map.of("table", "ext.stripe_charges")))
+            .isInstanceOf(ConfigValidationException.class)
+            .hasMessageContaining("unique_key");
     }
 
     @Test

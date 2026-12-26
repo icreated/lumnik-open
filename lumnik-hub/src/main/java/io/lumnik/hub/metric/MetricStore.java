@@ -44,6 +44,16 @@ public class MetricStore {
         return Jdbc.queryOne(c, "MetricStore.find", FIND, findBinder(tenant, name), MetricStore::stored);
     }
 
+    /**
+     * Holds the metric the tenant reads under {@code name} until the caller's transaction ends (#2761): its next apply,
+     * which may move it to another scope, waits, and one in flight is waited for. Before any watch is locked: an apply
+     * takes its own row first.
+     */
+    public static void hold(Connection c, long tenant, String name) {
+        Jdbc.query(c, "MetricStore.hold", "SELECT 1 FROM core.metric_manifest WHERE name = ? AND " + ManifestOwner.READS
+            + " FOR SHARE", findBinder(tenant, name), rs -> 1);
+    }
+
     private static final String FIND = "SELECT " + COLUMNS + " FROM core.metric_manifest WHERE name = ? AND "
         + ManifestOwner.READS;
 

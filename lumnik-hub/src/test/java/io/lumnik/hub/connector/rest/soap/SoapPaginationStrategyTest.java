@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.soap;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
@@ -89,14 +90,14 @@ class SoapPaginationStrategyTest {
     void non_numeric_page_size_fails_fast() {
         assertThatThrownBy(() -> new SoapPaginationStrategy(Map.of(
                 "kind", "soap", "page_size", "abc", "response_path", "$.Body.Out.Items")))
-            .isInstanceOf(IllegalStateException.class);
+            .isInstanceOf(ConfigValidationException.class);
     }
 
     @Test
     void zero_page_size_fails_fast() {
         assertThatThrownBy(() -> new SoapPaginationStrategy(Map.of(
                 "kind", "soap", "page_size", "0", "response_path", "$.Body.Out.Items")))
-            .isInstanceOf(IllegalStateException.class);
+            .isInstanceOf(ConfigValidationException.class);
     }
 
     @Test

@@ -6,10 +6,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.Urls;
+import io.lumnik.hub.json.JsonNodes;
 
 import java.util.List;
 import java.util.Map;
@@ -47,8 +49,7 @@ public final class PaginationSupport {
                 + " (or use the source's preset)";
         }
         if (rows instanceof List<?>) return null;
-        String type = jsonType(rows);
-        return "pagination.response_path must read a list, not " + ("aeiou".indexOf(type.charAt(0)) >= 0 ? "an " : "a ") + type;
+        return "pagination.response_path must read a list, not " + JsonNodes.typeOf(rows);
     }
 
     /**
@@ -104,7 +105,7 @@ public final class PaginationSupport {
     static Boolean flag(JsonNode json, String path, String key) {
         Object v = one(JsonPathExtractor.read(json, path), key);
         if (v == null || v instanceof Boolean) return (Boolean) v;
-        throw new ConnectorException("pagination." + key + " must read a boolean, not a " + jsonType(v));
+        throw new ConnectorException("pagination." + key + " must read a boolean, not " + JsonNodes.typeOf(v));
     }
 
     /**
@@ -128,9 +129,8 @@ public final class PaginationSupport {
             v = link.get("href");
         }
         if (v == null || v instanceof CharSequence) return v == null || v.toString().isBlank() ? null : v.toString();
-        String type = jsonType(v);
         throw new ConnectorException("pagination.link_path must read a URL or a link object with href, not "
-            + ("aeiou".indexOf(type.charAt(0)) >= 0 ? "an " : "a ") + type);
+            + JsonNodes.typeOf(v));
     }
 
     /**
@@ -143,7 +143,7 @@ public final class PaginationSupport {
         if (v instanceof CharSequence text && text.toString().strip().matches("-?\\d{1,18}")) {
             return Long.parseLong(text.toString().strip());
         }
-        throw new ConnectorException("pagination." + key + " must read a number, not a " + jsonType(v));
+        throw new ConnectorException("pagination." + key + " must read a number, not " + JsonNodes.typeOf(v));
     }
 
     /**
@@ -170,16 +170,6 @@ public final class PaginationSupport {
     /** An optional config value: a blank one means none, as an absent one does (a templated manifest leaves {@code ""}). */
     public static String optional(String value) {
         return Text.blank(value) ? null : value;
-    }
-
-    private static String jsonType(Object v) {
-        return switch (v) {
-            case CharSequence s -> "string";
-            case Number n -> "number";
-            case List<?> l -> "list";
-            case Map<?, ?> m -> "object";
-            default -> v.getClass().getSimpleName();
-        };
     }
 
     /**
@@ -212,7 +202,7 @@ public final class PaginationSupport {
     public static boolean bindsInBody(Map<String, String> c) {
         String binding = c.getOrDefault(PARAM_BINDING, "query");
         if (!binding.equals("query") && !binding.equals(BODY)) {
-            throw new IllegalArgumentException("param_binding must be query or body");
+            throw new ConfigValidationException("param_binding must be query or body");
         }
         return binding.equals(BODY);
     }

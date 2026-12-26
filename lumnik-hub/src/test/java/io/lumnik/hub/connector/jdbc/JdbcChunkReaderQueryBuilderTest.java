@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.jdbc;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,7 +98,7 @@ class JdbcChunkReaderQueryBuilderTest {
     JdbcCursor cursor = new JdbcCursor("updated", "2026-05-23T10:00:00Z",
         Map.of("c_bpartner_id", 42L));
     JdbcRunBound bound = new JdbcRunBound(List.of("updated", "c_bpartner_id"),
-        List.of("2026-09-12T08:14:22Z", 900L));
+        List.of("2026-09-12T08:14:22Z", 900L), Instant.EPOCH);
 
     String sql = qb.buildSelect("public", "c_bpartner", "updated",
         List.of("c_bpartner_id"), cursor, bound, 500, JdbcQueryBuilder.Mode.WATERMARK).sql();
@@ -109,7 +110,7 @@ class JdbcChunkReaderQueryBuilderTest {
 
   @Test
   void ceiling_is_the_only_clause_on_a_first_run() {
-    JdbcRunBound bound = new JdbcRunBound(List.of("updated", "id"), List.of("x", 1L));
+    JdbcRunBound bound = new JdbcRunBound(List.of("updated", "id"), List.of("x", 1L), Instant.EPOCH);
 
     String sql = qb.buildSelect("public", "t", "updated", List.of("id"),
         JdbcCursor.empty(), bound, 500, JdbcQueryBuilder.Mode.WATERMARK).sql();
@@ -152,7 +153,7 @@ class JdbcChunkReaderQueryBuilderTest {
   @Test
   void a_ceiling_needs_one_value_per_key_column() {
     assertThrows(IllegalArgumentException.class,
-        () -> new JdbcRunBound(List.of("updated", "id"), List.of("only-one")));
+        () -> new JdbcRunBound(List.of("updated", "id"), List.of("only-one"), Instant.EPOCH));
   }
 
   @Test
@@ -161,7 +162,7 @@ class JdbcChunkReaderQueryBuilderTest {
     // every row with no watermark — rows a cursorless first pass has always read, since Postgres
     // sorts NULL LAST on an ASC order. Measured before this clause existed: 10 of 12 rows,
     // `Completed`, no dead letter, no log line.
-    JdbcRunBound bound = new JdbcRunBound(List.of("updated", "id"), List.of("x", 1L));
+    JdbcRunBound bound = new JdbcRunBound(List.of("updated", "id"), List.of("x", 1L), Instant.EPOCH);
 
     String watermark = qb.buildSelect("public", "t", "updated", List.of("id"),
         JdbcCursor.empty(), bound, 500, JdbcQueryBuilder.Mode.WATERMARK).sql();
@@ -169,7 +170,7 @@ class JdbcChunkReaderQueryBuilderTest {
 
     // FULL mode pages on the primary key, which cannot be null — no such clause, and none wanted.
     String full = qb.buildSelect("public", "t", null, List.of("id"),
-        JdbcCursor.empty(), new JdbcRunBound(List.of("id"), List.of(1L)), 500,
+        JdbcCursor.empty(), new JdbcRunBound(List.of("id"), List.of(1L), Instant.EPOCH), 500,
         JdbcQueryBuilder.Mode.FULL).sql();
     assertTrue(full.contains("WHERE (\"id\") <= (?)"), full);
     assertFalse(full.contains("IS NULL"), full);

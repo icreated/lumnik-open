@@ -146,7 +146,7 @@ class CsvCarryRunIT {
         Ids ids = connector("carry_resume", file, CELL);
         TestCarryHook.failWhen = "700";
         assertThat(runAgain(ids)).isInstanceOf(RunStatus.Failed.class);
-        // #2268: a failed full refresh publishes nothing — its first chunk waits in the stage for the run that resumes
+        // #2268: a failed full refresh publishes nothing — its first chunk stays in the stage until the next run
         assertThat(scalarText("SELECT count(*) FROM connector.t_carry_resume")).as("nothing published").isEqualTo("0");
         assertThat(scalarText("SELECT count(*) FROM connector_refresh.t_carry_resume")).as("chunk 1 staged")
             .isEqualTo("500");
@@ -156,10 +156,29 @@ class CsvCarryRunIT {
         assertThat(snapshot("carry_resume")).isEqualTo(snapshot("carry_continuous"));
     }
 
-    /** A changed mapping never reuses a carry mid-file; after reset-cursor the file is read from its start. */
+    /** One file is the table: the run after a stopped one reads it from its start (#2716), a changed mapping included. */
+    @Test
+    void a_changed_mapping_reads_the_one_file_from_its_start() throws Exception {
+        Ids ids = connector("carry_changed_one", csv(1200).toString(), CELL);
+        TestCarryHook.failWhen = "700";
+        assertThat(runAgain(ids)).isInstanceOf(RunStatus.Failed.class);
+        TestCarryHook.failWhen = null;
+
+        changeMapping(ids, List.of(
+            Map.of("parse-date", Map.of("column", "d", "formats", List.of("yyyyMMdd", "yyyy-MM-dd"))),
+            Map.of("test-carry", Map.of("column", "d"))));
+
+        assertThat(runAgain(ids)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(scalarText("SELECT count(*) FROM connector.t_carry_changed_one WHERE seq = row_no::bigint"))
+            .isEqualTo("1200");
+    }
+
+    /** In a drop folder, a changed mapping never reuses a carry mid-file; after reset-cursor the file is read from its start. */
     @Test
     void a_changed_mapping_refuses_to_resume_mid_file() throws Exception {
-        Ids ids = connector("carry_changed", csv(1200).toString(), CELL);
+        Path dir = Files.createTempDirectory("carry_changed_");
+        Files.copy(csv(1200), dir.resolve("a.csv"));
+        Ids ids = connector("carry_changed", dir.resolve("*.csv").toString(), CELL);
         TestCarryHook.failWhen = "700";
         assertThat(runAgain(ids)).isInstanceOf(RunStatus.Failed.class);
         TestCarryHook.failWhen = null;

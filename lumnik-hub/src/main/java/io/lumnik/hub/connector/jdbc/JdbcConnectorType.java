@@ -15,6 +15,7 @@ import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
 import io.lumnik.hub.connector.mapping.MappingEngine;
+import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.connector.mapping.spec.ErrorPolicy;
 import io.lumnik.hub.connector.mapping.spec.HookInvocation;
@@ -33,6 +34,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 
 import java.util.*;
@@ -102,7 +105,7 @@ public class JdbcConnectorType implements ConnectorType {
    */
   private record Wiring(String url, String user, String password, String dialectId, String schema,
                         String table, String watermark, List<String> pk, JdbcChunkReader.Mode mode,
-                        JdbcDialect dialect, ZoneId zone) {
+                        JdbcDialect dialect, ZoneId zone, Duration lookback) {
 
     List<String> keyColumns() {
       return JdbcQueryBuilder.keyColumns(watermark, pk, mode.forQuery());
@@ -129,14 +132,16 @@ public class JdbcConnectorType implements ConnectorType {
         "full".equals(modeStr) ? JdbcChunkReader.Mode.FULL : JdbcChunkReader.Mode.WATERMARK,
         dialectRegistry.resolve(dialectId),
         // The zone the source's naive times were written in (#1328).
-        Zones.orUtc(ctx.configValue("zone", String.class, null)));
+        Zones.orUtc(ctx.configValue("zone", String.class, null)),
+        Objects.requireNonNullElse(Lookback.parse("lookback", ctx.config().get("lookback")),
+            JdbcChunkReader.DEFAULT_LOOKBACK));
   }
 
   @Override
   public ItemReader<?> reader(ConnectorContext ctx) {
     Wiring w = wiringOf(ctx);
     return new JdbcChunkReader(w.url(), w.user(), w.password(), w.dialectId(), w.schema(), w.table(),
-        w.watermark(), w.pk(), w.mode(), w.dialect(), poolRegistry, w.zone());
+        w.watermark(), w.pk(), w.mode(), w.dialect(), poolRegistry, w.zone(), w.lookback());
   }
 
   /**
@@ -161,6 +166,7 @@ public class JdbcConnectorType implements ConnectorType {
     }
     String probe = new JdbcQueryBuilder(w.dialect())
         .buildCeilingProbe(w.schema(), w.table(), w.watermark(), w.pk(), w.mode().forQuery());
+    Instant began = ctx.clock().instant();
     try (Connection conn = poolRegistry.acquire(w.url(), w.user(), w.password(), ctx.tenantId(), w.dialect())
              .getConnection();
          PreparedStatement ps = conn.prepareStatement(probe);
@@ -173,7 +179,7 @@ public class JdbcConnectorType implements ConnectorType {
       // Read as the rows are, every digit (#2607): a time key as the driver's java.sql.Time, to the millisecond,
       // was a ceiling below a row the table held.
       for (int i = 1; i <= keys.size(); i++) values.add(w.dialect().readColumn(rs, i));
-      return new RunStart(new JdbcRunBound(keys, values), List.of());
+      return new RunStart(new JdbcRunBound(keys, values, began), List.of());
     } catch (SQLException | RuntimeException e) {
       // A connection-class failure (SQLSTATE 08…) is the one the READER cannot survive either: no
       // pool hands out a connection to a database that is down, so degrading to an unbounded run
@@ -395,7 +401,7 @@ public class JdbcConnectorType implements ConnectorType {
       ResolvedCredential cred = ctx.credentials().resolve(UUID.fromString(credId.toString()));
       if (cred instanceof ResolvedCredential.Basic b) return b.password();
       throw new ConfigValidationException(
-          "jdbc-generic requires a Basic credential; got: " + cred.getClass().getSimpleName());
+          "jdbc-generic needs a username and password credential; this connector's credential is of another kind");
     }
     // Plain-text password in config (dev/test only).
     String pw = ctx.configValue("password", String.class, "");

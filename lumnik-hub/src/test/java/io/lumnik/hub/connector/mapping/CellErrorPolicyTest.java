@@ -408,4 +408,32 @@ class CellErrorPolicyTest {
         .isInstanceOf(MappingValidationException.class)
         .hasMessage("on-error: fail — split could not read a value of column 'v': 3 parts for 2 names");
   }
+
+  /** #2700, #2701: a value that was stored as another one is counted, or dead-lettered with its reason. */
+  @Test
+  void a_day_that_does_not_exist_and_a_separator_not_declared_are_counted_or_dead_lettered() {
+    String mapping = """
+        id: cell-error-policy
+        version: 1
+        target: x
+        cell:
+          - { parse-date: { column: due, formats: ["dd/MM/yyyy"] } }
+          - { parse-number: { column: amount, decimal-separator: "," } }
+        """;
+    MappingState soft = new MappingState();
+    List<Map<String, Object>> written = engine.transform(MappingLoader.load(mapping), List.of(
+        new HashMap<>(Map.of("due", "31/02/2026", "amount", "12.5"))), soft, false);
+    assertThat(written).singleElement().satisfies(r ->
+        assertThat(r).containsEntry("due", null).containsEntry("amount", null));
+    assertThat(soft.counters().cellErrors()).hasValue(2);
+
+    MappingState dlq = new MappingState();
+    assertThat(engine.transform(MappingLoader.load(mapping + "on-error: { default: dlq }\n"), List.of(
+        new HashMap<>(Map.of("due", "31/02/2026", "amount", "12,5")),
+        new HashMap<>(Map.of("due", "28/02/2026", "amount", "12.5"))), dlq, false)).isEmpty();
+    assertThat(dlq.dropped()).extracting(d -> ((SkipReason.MappingFailed) d.reason()).message()).containsExactly(
+        "parse-date could not read the value: none of the declared formats",
+        "parse-number could not read the value: a separator other than decimal-separator stands elsewhere than between "
+            + "groups of three digits");
+  }
 }

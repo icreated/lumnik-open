@@ -1,6 +1,7 @@
 package io.lumnik.hub.api.sources;
 
 import io.lumnik.common.tenant.CallerBound;
+import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.connector.ConnectorScope;
 import io.lumnik.hub.event.RowEventGate;
@@ -71,11 +72,9 @@ public class CsvIngestResource {
      */
     @ServerExceptionMapper
     public Response refused(IllegalArgumentException e) {
-        // A message-less IllegalArgumentException is legal Java: toString() names its type, which
-        // says more than ApiErrors' generic "Bad Request" fallback would; /api/platform/* is
-        // integrator-only, so the type name is no leak.
-        String reason = e.getMessage() != null ? e.getMessage() : e.toString();
-        return ApiErrors.badRequest(reason);
+        // ApiErrors answers a message-less one with its status's words; the log keeps what it was (#2658)
+        if (Text.blank(e.getMessage())) LOG.warnf(e, "one-shot CSV ingest refused with no reason");
+        return ApiErrors.badRequest(e.getMessage());
     }
 
     /**

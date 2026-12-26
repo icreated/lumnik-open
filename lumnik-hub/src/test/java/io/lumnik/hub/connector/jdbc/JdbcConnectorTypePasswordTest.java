@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.jdbc;
 
 import io.lumnik.hub.connector.api.types.ConnectorContext;
+import io.lumnik.hub.connector.api.types.ResolvedCredential;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import org.junit.jupiter.api.AfterEach;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,5 +55,16 @@ class JdbcConnectorTypePasswordTest {
         assertThatThrownBy(() -> type.resolvePassword(ctx("PATH")))
             .isInstanceOf(ConfigValidationException.class)
             .hasMessage("password_env 'PATH' is not in lm secret");
+    }
+
+    /** #2658: a credential of another kind is refused in words, never by its Java class. */
+    @Test
+    void a_credential_of_another_kind_is_named_in_words() {
+        var ctx = new ConnectorContext(null, null, null, 1L, "c", JdbcConnectorType.TYPE_ID,
+            Map.of("_credentialId", UUID.randomUUID().toString()), null, null,
+            id -> new ResolvedCredential.ApiKey("k"), null, null, null);
+        assertThatThrownBy(() -> type.resolvePassword(ctx))
+            .isInstanceOf(ConfigValidationException.class)
+            .hasMessage("jdbc-generic needs a username and password credential; this connector's credential is of another kind");
     }
 }

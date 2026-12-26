@@ -480,7 +480,7 @@ func (n *NewKind) SelectedDescribe() (string, string, bool) {
 				return "", err
 			}
 			var def output.ConfigDef
-			if err := json.Unmarshal(raw, &def); err != nil {
+			if err := client.ReadAnswer("", raw, &def); err != nil {
 				return "", err
 			}
 			var b strings.Builder

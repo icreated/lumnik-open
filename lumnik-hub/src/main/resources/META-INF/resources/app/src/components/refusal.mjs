@@ -9,3 +9,13 @@ export function Refusal({ kind, message }) {
   const cls = kind === 'scope' || kind === 'abstention' ? 'refusal' : 'error';
   return html`<div class=${cls}>${message}</div>`;
 }
+
+/** The session ended: the shell takes over, the screen says nothing of its own. */
+export function lostAuth(e) {
+  return Boolean(e && e.kind === 'auth');
+}
+
+/** What a screen keeps of a read that failed, for Refusal to say. */
+export function failed(e) {
+  return { status: 'error', kind: (e && e.kind) || 'error', message: (e && e.message) || String(e) };
+}

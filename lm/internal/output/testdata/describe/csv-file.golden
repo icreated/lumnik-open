@@ -90,6 +90,9 @@ parser               optional  [NESTED, HIGH]
     Column names in file order
     required when has_header is false and lines is off
     → Add parser.columns: [code, name, ...] in file order
+  optional_columns     optional  [LIST, MEDIUM]
+    Columns a file may come without. Any other column the mapping or an Entity reads is required: a file whose header lacks it is refused
+    → Write optional_columns: [note, phone]
 schedule             optional  [STRING, MEDIUM]
   Cron expression for recurring ingestion
 after_process        REQUIRED  [STRING, MEDIUM]

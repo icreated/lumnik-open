@@ -62,3 +62,31 @@ func TestAPIErrorNoTenantSaysHowToSetTheIdentity(t *testing.T) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
+
+// #2674: the hub's hint beside a refusal is the operator's gesture; lm says it on a line of its own.
+func TestAPIErrorSaysTheHubsHint(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{503, `{"error":"the model runtime failed or is unreachable (ollama-analytic)","hint":"is the model runtime (Ollama) running?"}`,
+			"API error 503: the model runtime failed or is unreachable (ollama-analytic)\n  hint: is the model runtime (Ollama) running?"},
+		{409, `{"error":"no schema discovered for scope 'nowhere' — apply an entity or run discovery first","hint":"lm entity apply registers a schema for the scope; ask again after it lands"}`,
+			"API error 409: no schema discovered for scope 'nowhere' — apply an entity or run discovery first\n  hint: lm entity apply registers a schema for the scope; ask again after it lands"},
+		{429, `{"error":"rate limit exceeded","hint":"slow down"}`, "rate limited (429): rate limit exceeded\n  hint: slow down"},
+		{503, `{"error":"model unavailable","hint":"  "}`, "API error 503: model unavailable"},
+	} {
+		if got := (&APIError{Status: tc.status, Body: tc.body}).Error(); got != tc.want {
+			t.Errorf("status %d: got %q, want %q", tc.status, got, tc.want)
+		}
+	}
+}
+
+// #2674: a hint that is not a string is ignored, never costing the hub's message.
+func TestAPIErrorKeepsTheMessageBesideAHintThatIsNotAString(t *testing.T) {
+	e := &APIError{Status: 503, Body: `{"error":"model unavailable","hint":{"doc":"x"}}`}
+	if got := e.Error(); got != "API error 503: model unavailable" {
+		t.Errorf("Error() = %q, want the message alone", got)
+	}
+}

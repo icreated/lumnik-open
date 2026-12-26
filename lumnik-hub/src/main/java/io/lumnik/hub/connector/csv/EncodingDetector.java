@@ -4,13 +4,18 @@ import com.ibm.icu.text.CharsetDetector;
 import com.ibm.icu.text.CharsetMatch;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class EncodingDetector {
-  /** What ICU looks at: the first bytes of the file. */
+  /** What ICU looks at: the bytes around the first one above ASCII, or the head of a file that holds none. */
   private static final int SAMPLE = 8192;
 
   private EncodingDetector() {}
@@ -31,10 +36,18 @@ public final class EncodingDetector {
    */
   public record Guess(Charset charset, int confidence, boolean weak) {}
 
+  /**
+   * The charset of {@code file}, read whole (#2712): a file that decodes as UTF-8 to its end is UTF-8. Any other is
+   * ICU's to guess, on the bytes around its first accent: the head of an export can hold none, and says nothing then.
+   */
   public static Guess guess(Path file) {
     byte[] sample;
-    try (var in = Files.newInputStream(file)) {
-      sample = in.readNBytes(SAMPLE);
+    try (SeekableByteChannel in = Files.newByteChannel(file)) {
+      Scan scan = scan(in);
+      if (scan.utf8()) return new Guess(StandardCharsets.UTF_8, 100, false);
+      // from a multiple of 4 bytes, where a character of UTF-16 or UTF-32 starts
+      in.position(Math.max(0, scan.firstAboveAscii() - SAMPLE / 2) & ~3L);
+      sample = Channels.newInputStream(in).readNBytes(SAMPLE);
     } catch (IOException e) {
       return new Guess(StandardCharsets.UTF_8, 0, false);
     }
@@ -53,6 +66,36 @@ public final class EncodingDetector {
         && holdsAByteAboveAscii(sample)
         && (match.getConfidence() < DOUBTED || holdsAnAccentOfADosPage(sample));
     return new Guess(charset, match.getConfidence(), weak);
+  }
+
+  /** {@code utf8}: accents, all of them UTF-8's. Otherwise where the first byte above ASCII sits, -1 without one. */
+  private record Scan(boolean utf8, long firstAboveAscii) {}
+
+  /**
+   * Reads up to the first byte UTF-8 has no character for, so to the end of a UTF-8 file only. A NUL in the head is a
+   * letter's other half in UTF-16, which UTF-8 reads too: ICU is asked.
+   */
+  private static Scan scan(SeekableByteChannel in) throws IOException {
+    CharsetDecoder strict = StandardCharsets.UTF_8.newDecoder();   // reports a malformed byte
+    ByteBuffer bytes = ByteBuffer.allocate(64 * 1024);
+    CharBuffer chars = CharBuffer.allocate(bytes.capacity());
+    long at = 0;
+    long first = -1;
+    boolean nul = false;
+    boolean end = false;
+    while (!end) {
+      int kept = bytes.position();   // a character the last read cut
+      end = in.read(bytes) < 0;
+      for (int i = kept; i < bytes.position(); i++, at++) {
+        byte b = bytes.get(i);
+        if (b < 0 && first < 0) first = at;
+        nul |= b == 0 && at < SAMPLE;
+      }
+      bytes.flip();
+      if (nul || strict.decode(bytes, chars.clear(), end).isError()) return new Scan(false, first);
+      bytes.compact();
+    }
+    return new Scan(first >= 0, first);
   }
 
   public static Charset detect(Path file) {

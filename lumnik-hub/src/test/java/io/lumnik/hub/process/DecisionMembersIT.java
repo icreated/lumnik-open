@@ -227,6 +227,21 @@ class DecisionMembersIT {
         assertThat(members.path("matched").asInt()).isEqualTo(1);
     }
 
+    /** #2729: the zones stayed in the scope, their detectors left it: decided, and nothing of them is said there. */
+    @Test
+    void membersThatLeftTheScopeAreNotReadIntoItsDecision() throws Exception {
+        applyProcess(PROCESS).statusCode(200);
+        UUID id = processId();
+        baseline.runFor(id);
+        exec("UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE lower(name) = 'mbdetector'");
+        now = Instant.parse("2026-12-12T07:30:00Z");
+        sweep.sweepFor(id);
+        baseline.runFor(id);
+
+        assertThat(members().has("unread")).isTrue();
+        assertThat(members().toString()).doesNotContain("D-14");
+    }
+
     /** The review of #2426: members that cannot be read never hold the decision back; it says they were not read. */
     @Test
     void aDecisionWhoseMembersCannotBeReadStillDecides() throws Exception {

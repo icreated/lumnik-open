@@ -296,6 +296,25 @@ class MetricJoinWatchIT {
         assertThat(decisions()).containsExactly("O-1");
     }
 
+    /** #2719: rows judged while the metric served no result are judged again when it does, its figures moved or not. */
+    @Test
+    void aResultWithdrawnMeanwhileReachesEveryGroupAtTheNextOne() {
+        owes(T, "C-1", "1300");
+        owes(T, "C-2", "200");
+        publish(T);
+        order("O-3", "C-1");   // written while no result served: judged without one, it said nothing
+
+        Jdbc.transaction(adminDs, "MetricJoinWatchIT.reach", c -> {
+            MetricJoinWatch.reachAllAtNextResult(c, T, "MjwCommande", METRIC);
+        });
+        execSql(adminDs, "DELETE FROM connector.t_mjw_factures WHERE client = 'C-2'");
+        publish(T);
+
+        assertThat(decisions()).as("C-1 did not move").containsExactly("O-3");
+        assertThat(scalar(adminDs, "SELECT count(*) FROM core.metric_join_group WHERE metric = '" + METRIC + "'"))
+            .as("C-2's group went").isEqualTo(1);
+    }
+
     /**
      * #2636: a metric's publication queues its fan-out too; given up after its last failed page, it keeps a dead letter
      * on the publication, whose replay takes it up again — the work rows are all that is left of which groups changed.

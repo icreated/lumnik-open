@@ -17,7 +17,7 @@ The load tests below measure throughput and latency, not disk. What grows, and w
 
 | Data | Purged? | When | Window | Setting |
 |---|---|---|---|---|
-| Ingested tables (`connector.t_*`), RAG corpus (`rag.chunk`), run history | never ([no retention policy](../security/gdpr.md#where-personal-data-can-live)) | when the connector is deleted, or by hand | — | — |
+| Ingested tables (`connector.t_*`), run history | never ([no retention policy](../security/gdpr.md#where-personal-data-can-live)) | when the connector is deleted, or by hand | — | — |
 | Event outbox | yes, never past the slowest consumer | daily 04:30 | 30 days | `LUMNIK_EVENTS_RETENTION_DAYS` |
 | Audit trail | yes | daily 04:45 | 365 days (`0` disables) | `LUMNIK_AUDIT_RETENTION_DAYS` |
 | Webhook delivery journal (payloads and receiver responses) | yes | daily 05:00 | 90 days | `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` |
@@ -39,7 +39,8 @@ $ docker compose -f docker-compose.selfhost.yml exec postgres psql -U lumnik -d 
 ```
 
 - **No growth multiplier is measured.** The mirror is roughly your declared source tables plus
-  system columns; `rag.chunk` adds the text and a 768-float vector per chunk.
+  system columns. The chat's own content stays small: your workflows and one entry per loaded file,
+  never a row.
 - **[Backups](backup-restore.md) grow with the mirror**; `backup.sh --keep N` bounds how many
   dumps you keep.
 

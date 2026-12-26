@@ -112,8 +112,8 @@ public class RunAdminResource {
 
   /**
    * Requests cancellation of a run. Cooperative, same as {@link ConnectorEngine#cancel(UUID)}: a
-   * 202 means the request was recorded, not that the run has stopped — it ends after the chunk in
-   * flight, or may complete normally if that chunk was already reaching EndOfStream.
+   * 202 means the request was recorded, not that the run has stopped — one waiting on its source
+   * ends at once, one that is writing after that chunk, or completes if that chunk was its last.
    *
    * <p>There is a real window between the run row being created ({@code Running} in the ledger) and
    * the engine's chunk loop registering the run (endpoint/connector lookup, advisory-lock

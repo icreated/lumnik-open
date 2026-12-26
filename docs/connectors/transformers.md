@@ -66,10 +66,13 @@ dataset:
 |---|---|
 | `c_bpartner_id,name,created,isactive` | passes |
 | `c_bpartner_id,name,created` | passes: every `columns`, one of `any-of` |
-| `c_bpartner_id,name` | **fails the run**: `none of required headers found: [created, isactive]` |
-| `name,created` | **fails the run**: `required header missing: c_bpartner_id` |
+| `c_bpartner_id,name` | **fails the run**: `its header row has none of the columns 'created', 'isactive', one of which the mapping reads` |
+| `name,created` | **fails the run**: `its header row has no column 'c_bpartner_id', which the mapping reads` |
 
-A headerless file is checked against the `parser.columns` you declared.
+- **A column another hook or an entity reads is required without it**
+  ([A column that goes missing](csv.md#a-column-that-goes-missing)). `require-headers` guards the others, and says in
+  one line what the file must look like.
+- A headerless file is checked against the `parser.columns` you declared.
 
 ### `skip-empty-rows` — blank lines in the export
 
@@ -330,11 +333,15 @@ cell:
 | `31/12/2019` | `2019-12-31`: a **date** |
 | `2004-10-18 23:42:39` | `2004-10-18 23:42:39+00`: a **timestamp** |
 | `12/31/2019` | *(empty)*, +1 `cell_errors`: no format matched |
+| `31/02/2026` | *(empty)*, +1 `cell_errors`: February has no 31st |
 
 - Formats are tried in order.
 - `dd` is the day, `MM` the month, `yyyy` the year. **Lowercase `mm` means minutes**: the classic
   trap.
 - A format with a time (`HH:mm`) gives a timestamp. Without, a date.
+- **Do not mix dates and timestamps in one column.** The table shows each form alone in its column. Mixed,
+  the column may become text, or a date that loses the times, depending on which rows come first. Write
+  each form to a column of its own.
 
 #### Which time zone a time is in
 
@@ -390,6 +397,8 @@ cell:
 | `1 234,56 €` | `1234.56` |
 | `(123)` | `-123` |
 | `$1,234.50` with `decimal-separator: "."` | `1234.50` |
+| `1.234,56` | `1234.56`: the dot groups thousands |
+| `12.5` | *(empty)*, +1 `cell_errors`: the comma is declared, and this dot does not group thousands |
 | `n/a` | *(empty)*, +1 `cell_errors` |
 
 It removes currency signs and spaces. A new column is a decimal column (`NUMERIC`): each value
@@ -405,10 +414,11 @@ Without `decimal-separator`, the transformer reads a number only when it can mea
 | `1,234,567` · `1.234.567` | `1234567`: a repeated separator groups thousands |
 | `12,5` · `0,125` · `1234,567` | `12.5` · `0.125` · `1234.567` |
 | `1,234` · `1.234` | *(empty)*, +1 `cell_errors` |
+| `1,23.5` · `1.23,5` | *(empty)*, +1 `cell_errors`: the first separator does not group thousands |
 
 `1,234` is 1234 in a US export and 1.234 in a French one. The transformer does not guess. The dead
 letter says why: `one separator before three digits reads two ways: declare decimal-separator`.
-Say which separator the source writes, and every value reads one way.
+Say which separator the source writes, and `1,234` reads one way.
 
 #### An integer column: `integer: true`
 
@@ -818,7 +828,7 @@ ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  S
 ```
 
 ```
-lumnik=> select account, booked_on, label, amount from connector.t_bank_statement;
+lumnik=> select account, booked_on, label, amount from connector.t_bank_statement order by account, booked_on;
     account     | booked_on  |        label         | amount
 ----------------+------------+----------------------+---------
  FR76-3000-0001 | 2026-10-01 | Solde initial        | 1200.00
@@ -845,7 +855,7 @@ Without care, `SO-2` would inherit `ACME`. `reset-when` forgets what is carried 
 ```
 
 ```
-lumnik=> select type, order_no, customer, sku, qty from connector.t_order_lines;
+lumnik=> select type, order_no, customer, sku, qty from connector.t_order_lines order by order_no, type, sku;
  type | order_no | customer |   sku   | qty
 ------+----------+----------+---------+-----
  H    | SO-1     | ACME     |         |

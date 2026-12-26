@@ -53,8 +53,8 @@ lm connector run csv-local-simple
 
 - The sample data uses `row_id` (not `id`) as the primary key column.  A source
   column sharing one of the hub's seven reserved column names (`id`, `_row_hash`,
-  `_ingested_at`, `_source`, `_run_id`, `_mapping_version`, `tenant_id`) is refused
-  at ingestion time.
+  `_ingested_at`, `_source`, `_run_id`, `_mapping_version`, `tenant_id`), or named
+  `_row_hash_form_one`, is refused at ingestion time.
 - These manifests are the live E2E corpus consumed by the `lm`-binary test suite;
   treat any edit as a code change and verify it does not break the suite.
 - Remote transport examples (SFTP, S3) are in `30-sftp-key.yaml` and `40-s3-prefix.yaml`; the

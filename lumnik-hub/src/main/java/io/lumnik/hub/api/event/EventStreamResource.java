@@ -8,14 +8,20 @@ import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.quarkus.agroal.DataSource;
+import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.common.annotation.Blocking;
 import io.smallrye.mutiny.Multi;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.sse.OutboundSseEvent;
+import jakarta.ws.rs.sse.Sse;
+import org.eclipse.microprofile.jwt.JsonWebToken;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.RestStreamElementType;
 
@@ -24,10 +30,14 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -47,6 +57,12 @@ import java.util.regex.Pattern;
  * <p>{@link TenantWide}: the stream carries every scope's events — what a webhook receives, pulled
  * instead of pushed — so a caller bound to a scope is refused it, as the subscriptions are (#1207).
  *
+ * <p>One stream is one request, judged once: it ends with the caller's token, and after {@link #LIFE} at the latest,
+ * whatever the token's own life (#2736). The next one is judged again: an archived account is refused, and a role taken
+ * away is seen as soon as the token says so. Each event carries its position as its {@code id}, and one is sent alone at the start
+ * and past events the topics leave out: a client that gives
+ * the last back ({@code Last-Event-ID}, as a browser does by itself) misses nothing of the time between.
+ *
  * Path: GET /api/platform/events/stream?topic=connector.run.*
  */
 @TenantWide
@@ -56,15 +72,31 @@ public class EventStreamResource {
 
   private static final Logger LOG = Logger.getLogger(EventStreamResource.class);
 
+  /** The longest one stream lives: the bundled realm's token, for an IdP whose tokens live hours. */
+  static final Duration LIFE = Duration.ofMinutes(5);
+
+  /**
+   * The largest payload sent, in bytes. An event is one line, its payload a JSON text inside JSON, so up to twice as long:
+   * under the 1 MiB {@code lm} reads of an event ({@code maxSSEData}). A larger one is said by its size, never left to end
+   * the client's stream: it would ask for the same event again, for ever (#2769 review).
+   */
+  static final int PAYLOAD = 500_000;
+
+  private static final Pattern POSITION = Pattern.compile("(\\d{1,18})-(\\d{1,18})");
+
   @Inject
   @DataSource("admin")
   AgroalDataSource dataSource;
+
+  @Inject
+  SecurityIdentity identity;
 
   @GET
   @Blocking
   @Produces(MediaType.SERVER_SENT_EVENTS)
   @RestStreamElementType(MediaType.APPLICATION_JSON)
-  public Multi<Map<String, Object>> stream(@QueryParam("topic") List<String> topics) {
+  public Multi<OutboundSseEvent> stream(@QueryParam("topic") List<String> topics,
+      @HeaderParam("Last-Event-ID") String lastEventId, @Context Sse sse) {
     List<Pattern> patterns = (topics == null ? List.<String>of() : topics).stream()
         .map(EventStreamResource::topicToPattern)
         .toList();
@@ -72,14 +104,16 @@ public class EventStreamResource {
     // is bound, so it cannot resolve it itself. (Why the predicate is the isolation —
     // BYPASSRLS datasource — is on fetchSince, next to the WHERE.)
     long tenant = RequireTenant.current();
-    // Start at the horizon (#1570), resolved eagerly here on the request thread so an event settling
-    // before the first tick is still delivered: what was decided before the subscription is history,
-    // what is still settling is shown when it settles — a few events committed a moment earlier may
-    // show with it. A null start (UNINITIALISED) means the horizon could not be read: never ORIGIN,
-    // which would replay the tenant's whole history to a live client.
-    AtomicReference<Position> cursor = new AtomicReference<>(startingPoint());
+    // Carry on from the position the client gives back. Without one, start at the horizon (#1570), resolved eagerly here on
+    // the request thread so an event settling before the first tick is still delivered: what was decided before is
+    // history, what is still settling is shown when it settles — a few events committed a moment earlier may show with it.
+    // A null start (UNINITIALISED) means the horizon could not be read: never ORIGIN by itself, which would replay the
+    // tenant's whole history to a live client.
+    Position start = position(lastEventId).orElseGet(this::startingPoint);
+    AtomicReference<Position> cursor = new AtomicReference<>(start);
+    Multi<OutboundSseEvent> from = start == null ? Multi.createFrom().empty() : Multi.createFrom().item(at(sse, start));
 
-    return Multi.createFrom().ticks().every(Duration.ofSeconds(1))
+    Multi<OutboundSseEvent> live = Multi.createFrom().ticks().every(Duration.ofSeconds(1))
         .onOverflow().drop()
         .flatMap(tick -> {
           Position since = cursor.get();
@@ -91,12 +125,65 @@ public class EventStreamResource {
           }
           Poll poll = fetchSince(tenant, since, patterns);
           cursor.set(poll.cursor());
-          return Multi.createFrom().iterable(poll.events());
+          List<OutboundSseEvent> out = new ArrayList<>();
+          for (Shown e : poll.events()) out.add(sse.newEventBuilder().id(id(e.at()))
+              .mediaType(MediaType.APPLICATION_JSON_TYPE).data(Map.class, e.body()).build());
+          // read further than what was shown, the topics leaving the rest out: said too, or each stream would start over
+          // from the last match, further behind each time
+          Position shown = poll.events().isEmpty() ? since : poll.events().getLast().at();
+          if (!poll.cursor().equals(shown)) out.add(at(sse, poll.cursor()));
+          return Multi.createFrom().iterable(out);
         });
+    return Multi.createBy().concatenating().streams(from, live).select().first(life());
   }
 
+  /** What is left of the caller's token, {@link #LIFE} at most; never none, which would end nothing. */
+  private Duration life() {
+    long expires = identity.getPrincipal() instanceof JsonWebToken token ? token.getExpirationTime() : 0;
+    if (expires <= 0) return LIFE;   // dev-bypass: no token
+    Duration left = Duration.between(Instant.now(), Instant.ofEpochSecond(expires));
+    if (left.compareTo(LIFE) > 0) return LIFE;
+    return left.isPositive() ? left : Duration.ofMillis(1);
+  }
+
+  /** A position alone, no event with it. */
+  private static OutboundSseEvent at(Sse sse, Position p) {
+    return sse.newEventBuilder().id(id(p)).comment("at").build();
+  }
+
+  private static String id(Position p) {
+    return p.xact() + "-" + p.id();
+  }
+
+  /** A position this door gave; empty for any other text, and the stream then starts from now. */
+  private Optional<Position> position(String lastEventId) {
+    if (lastEventId == null) return Optional.empty();
+    Matcher m = POSITION.matcher(lastEventId.strip());
+    if (!m.matches()) return Optional.empty();
+    Position asked = new Position(Long.parseLong(m.group(1)), Long.parseLong(m.group(2)));
+    return ofThisCluster(asked) ? Optional.of(asked) : Optional.empty();
+  }
+
+  /**
+   * Whether this cluster may have given the position: one past the next transaction was given by another, whose dump was
+   * restored here (#2277), and nothing would ever come after it. Equal is the horizon of an idle cluster. Unread, it is
+   * taken: the polls that follow fail too, and hold it.
+   */
+  private boolean ofThisCluster(Position asked) {
+    try {
+      return Jdbc.exists(dataSource, "EventStreamResource.position", "SELECT 1 WHERE ? <= " + EventOutboxRow.NEXT_XACT,
+          ps -> ps.setLong(1, asked.xact()));
+    } catch (RuntimeException e) {
+      LOG.debugf(e, "event stream: could not judge the position asked");
+      return true;
+    }
+  }
+
+  /** One event shown, at its position. */
+  private record Shown(Position at, Map<String, Object> body) {}
+
   /** A poll's matching events and the cursor to resume from — the last row actually scanned. */
-  private record Poll(List<Map<String, Object>> events, Position cursor) {}
+  private record Poll(List<Shown> events, Position cursor) {}
 
   /**
    * Compile a client-supplied topic glob to an anchored regex. Only {@code *} is a wildcard; every
@@ -135,7 +222,7 @@ public class EventStreamResource {
   }
 
   private Poll fetchSince(long tenant, Position since, List<Pattern> patterns) {
-    List<Map<String, Object>> out = new ArrayList<>();
+    List<Shown> out = new ArrayList<>();
     // event_outbox schema (V24, V85): id, tenant_id, org_id, event_type, source, entity, entity_key,
     // payload, dedup_key, occurred_at, created_at, xact_id. Never a wall-clock cursor: created_at is
     // the TRANSACTION time (now()), so a whole transaction's rows share it and a cursor that reached
@@ -146,7 +233,9 @@ public class EventStreamResource {
     // lower id after a higher one: an id cursor moved past it and the tail never showed it (#1570). The
     // cursor is now (xact_id, id), the order the durable consumers read too, and a poll reads only
     // what is decided (EventOutboxRow.DECIDED) — rides V85's (tenant_id, xact_id, id) index.
-    String sql = "SELECT id, xact_id, event_type, payload, created_at FROM core.event_outbox " +
+    String sql = "SELECT id, xact_id, event_type, created_at, octet_length(payload::text) AS size, " +
+                 "CASE WHEN octet_length(payload::text) <= " + PAYLOAD + " THEN payload::text END AS payload " +
+                 "FROM core.event_outbox " +
                  "WHERE tenant_id = ? AND " + EventOutboxRow.DECIDED + " AND (xact_id, id) > (?, ?) " +
                  "ORDER BY xact_id, id LIMIT 500";
     Position last = since;
@@ -162,11 +251,13 @@ public class EventStreamResource {
           if (!patterns.isEmpty() && patterns.stream().noneMatch(p -> p.matcher(eventType).matches())) {
             continue;
           }
-          out.add(Map.of(
-              "topic",      eventType,
-              "payload",    rs.getString("payload"),
-              "capturedAt", Jdbc.instant(rs, "created_at").toString()
-          ));
+          String payload = rs.getString("payload");
+          Map<String, Object> body = new LinkedHashMap<>();
+          body.put("topic", eventType);
+          body.put("payload", payload == null ? "{}" : payload);
+          if (payload == null) body.put("payloadOmitted", rs.getLong("size"));
+          body.put("capturedAt", Jdbc.instant(rs, "created_at").toString());
+          out.add(new Shown(last, body));
         }
       }
     } catch (SQLException e) {

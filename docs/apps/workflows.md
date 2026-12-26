@@ -35,7 +35,7 @@ declared graph instead of inventing one.
 - **[Dormancy.](#dormancy-the-memory-of-the-breathing)** A key and a threshold turn the
   declaration into a watch: a document unmoved in a non-terminal state past the threshold is a
   `decision.dormant.*` in the inbox.
-- **[A tape that outlives the alert.](#reading-the-tape)** Every watched document's state, since
+- **[A tape beside the alert.](#reading-the-tape)** Every watched document's state, since
   when, and whether it alerted.
 - **[One column, one lifecycle.](#one-column-one-lifecycle)** A second lifecycle on the same
   column is refused, naming the first.
@@ -715,9 +715,9 @@ An entry starts silently: what is already inside when it starts is not news.
 - **`spec.on.key`, and a key that identifies a document for good.** An ERP that reuses a loading
   number makes the new loading look like the old one.
 - **A table that sees a document come back.** A loading that returns to a status it already had
-  must become a new row. A keyed table (JDBC, a REST endpoint, a one-shot import) and a CSV read
-  from one local file, or one remote file declared a snapshot, do. A glob, another remote file or a
-  Kafka topic without a key do not. Here the
+  must become a new row. A keyed table (JDBC, a REST endpoint) and a CSV read from one local file,
+  or one remote file declared a snapshot, do. A glob, another remote file, a Kafka topic without a
+  key or a table loaded with `lm csv ingest` do not. Here the
   loadings source is switched to one file per day, `path: acme-desk/loadings-*.csv`:
 
     ```
@@ -958,8 +958,9 @@ the sweep on. Alerts land in `lm inbox` (and the PWA's *Inbox* tab) for users ho
 workflow's scope and for users with no `scope:` role. To push them to an external system,
 `lm integration add` ([Processes](processes.md#delivery-is-opt-in)).
 
-**Don't treat the inbox as a register of everything asleep.** A document alerts once per stall,
-and the alert ages out with the event log (30 days by default). The tape keeps it — see
+**Don't treat the inbox as a register of everything asleep.** A document alerts once per stall.
+The alert stays in the inbox until someone acks it; an acked one ends up
+[deleted](inbox.md#who-sees-which-decision). The tape keeps the trace: see
 [Re-alert semantics](#re-alert-semantics).
 
 ### Add the value the report says nobody declared
@@ -1069,8 +1070,8 @@ it into a workflow, and checking it against your data: [Proposal dossiers](propo
 
     | | |
     |---|---|
-    | **A permanently stuck document** | alerts once; the alert leaves `lm inbox` with the event retention (`lumnik.events.retention-days`, 30 by default) |
-    | **What to do** | ack the alert into your own tracker, or raise `lumnik.events.retention-days` beyond your review cadence |
+    | **A permanently stuck document** | alerts once; the alert stays in `lm inbox` until someone acks it |
+    | **What to do** | copy the alert into your own tracker, then ack it: no second alert comes for the same stall |
     | **What stays** | the tape: `lm observations list` keeps `ALERTED` until the document moves |
 
     ### Reading the tape

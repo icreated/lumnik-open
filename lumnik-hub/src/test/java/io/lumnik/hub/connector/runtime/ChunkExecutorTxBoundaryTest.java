@@ -17,6 +17,8 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorCursorEntity;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.domain.ConnectorRun;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
@@ -120,14 +122,14 @@ class ChunkExecutorTxBoundaryTest {
                 @Override public void prepare(List<Map<String, Object>> records, ConnectorContext c) {
                     txDuringPrepare.set(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
                     prepareCalled.set(true);
-                    if (prepareFails) throw new IllegalStateException("prepare blew up");
+                    if (prepareFails) throw new ConnectorException("prepare blew up");   // a family, as production throws (#2683)
                 }
 
                 @Override public WriteOutcome write(List<Map<String, Object>> items, ConnectorContext c) {
                     txDuringWrite.set(QuarkusTransaction.getStatus() == Status.STATUS_ACTIVE);
                     writeCalled.set(true);
                     prepareBeforeWrite.set(prepareCalled.get());
-                    if (writerFails) throw new IllegalStateException("writer blew up");
+                    if (writerFails) throw new ConnectorException("writer blew up");
                     return new WriteOutcome.AllWritten(items.size());
                 }
             };
@@ -148,7 +150,7 @@ class ChunkExecutorTxBoundaryTest {
         @Override public void validateConfig(Map<String, Object> config) { /* nothing to validate */ }
 
         @Override public ItemReader<Map<String, Object>> reader(ConnectorContext ctx) {
-            throw new IllegalStateException(REFUSAL);
+            throw new ConfigValidationException(REFUSAL);   // a secret not served is a configuration refused
         }
     }
 

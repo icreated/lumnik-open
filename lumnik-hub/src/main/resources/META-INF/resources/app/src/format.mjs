@@ -2,13 +2,32 @@
 // (m/index.html, ~L474), with `now` injected so tests can pin it instead of racing Date.now().
 
 import { DOOR_CONFLICTS } from './door-tokens.mjs';
-import { numberFormat } from './locale.mjs';
+import { dateFormat, numberFormat } from './locale.mjs';
 
 export function since(iso, now = Date.now()) {
   const s = (now - Date.parse(iso)) / 1000;
   if (s < 3600) return `il y a ${Math.max(1, Math.round(s / 60))} min`;
   if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
   return `il y a ${Math.round(s / 86400)} j`;
+}
+
+// "3 déc. à 07:00": in `zone` when given — a deadline is local to its expectation — else in the reader's own; null when
+// the date is absent or unreadable.
+export function when(iso, zone) {
+  const t = new Date(iso);
+  if (!iso || Number.isNaN(t.getTime())) return null;
+  try {
+    return dayAndTime(t, zone);
+  } catch {
+    // a zone the hub reads and this browser does not (UTC+02:00): the date in UTC, and said so
+    return `${dayAndTime(t, 'UTC')} UTC`;
+  }
+}
+
+function dayAndTime(t, timeZone) {
+  const day = dateFormat({ day: 'numeric', month: 'short', timeZone }).format(t);
+  const time = dateFormat({ hour: '2-digit', minute: '2-digit', timeZone }).format(t);
+  return `${day} à ${time}`;
 }
 
 // missing values render as an honest em dash, not a blank — 0/'' are present values and pass through

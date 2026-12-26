@@ -1,6 +1,7 @@
 package io.lumnik.hub.workflow;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -15,7 +16,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @QuarkusTest
@@ -435,5 +438,86 @@ class WorkflowDormancySweepIT {
             manifests.delete(TENANT, "aaa-garbled");
             manifests.delete(other, "wf-sweep-garbled-it");
         }
+    }
+
+    /** #2729: the connector writing the table left the Workflow's scope: nothing is said there until it is back. */
+    @Test
+    void a_table_that_left_the_scope_alerts_nothing_until_it_is_back() throws Exception {
+        UUID writer = UUID.randomUUID();
+        try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+            s.execute("INSERT INTO connector.connector (id, tenant_id, org_id, name, type_id, config, tags) VALUES ('" + writer
+                + "', " + TENANT + ", 0, 'wf-sweep-writer', 'csv-file', '{}', '{finance}')");
+            s.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
+                + "connector_id) VALUES (" + TENANT + ", 'wf-sweep-it', 'connector', 't_wf_sweep_it', '{}'::jsonb, '" + writer + "')");
+        }
+        try {
+            sweep.sweepNow();
+            ageAll();
+            sweep.sweepNow();
+            assertThat(dormantEvents()).isEmpty();
+            assertThat(manifests.listByTenant(TENANT)).singleElement()
+                .extracting(WorkflowManifestStore.StoredWorkflow::disabledReason).asString().contains("not in the 'demo' scope");
+
+            try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+                s.execute("UPDATE connector.connector SET tags = '{finance,demo}' WHERE id = '" + writer + "'");
+            }
+            sweep.sweepNow();
+            ageAll();
+            sweep.sweepNow();
+            assertThat(dormantEvents()).hasSize(2);
+        } finally {
+            try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+                s.execute("DELETE FROM connector.dynamic_table WHERE mapping_id = 'wf-sweep-it'");
+                s.execute("DELETE FROM connector.connector WHERE id = '" + writer + "'");
+            }
+        }
+    }
+
+    /**
+     * #2761 review: the scope is asked before the documents are read, the alert written after. The table leaves the scope
+     * in between, in the middle of the sweep: nothing is published there, and the alert is not taken for sent.
+     */
+    @Test
+    void a_table_that_leaves_the_scope_during_the_sweep_alerts_nothing() throws Exception {
+        UUID writer = UUID.randomUUID();
+        try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+            s.execute("INSERT INTO connector.connector (id, tenant_id, org_id, name, type_id, config, tags) VALUES ('" + writer
+                + "', " + TENANT + ", 0, 'wf-sweep-writer', 'csv-file', '{}', '{demo}')");
+            s.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
+                + "connector_id) VALUES (" + TENANT + ", 'wf-sweep-it', 'connector', 't_wf_sweep_it', '{}'::jsonb, '" + writer + "')");
+        }
+        try {
+            sweep.sweepNow();
+            ageAll();
+            // the hook runs at each workflow swept: this one alone, or the table would leave before its scope is asked
+            List<String> others = othersDisabled();
+            sweep.afterRead(() -> tag(writer, "finance"));
+            sweep.sweepNow();
+            others.forEach(id -> execSql(adminDs, "UPDATE core.workflow_manifest SET enabled = true WHERE id = '" + id + "'"));
+            assertThat(dormantEvents()).isEmpty();
+            assertThat(observations.loadAll(TENANT, WF).get("CMD-ACTIF").alertedAt()).as("not taken for sent").isNull();
+
+            sweep.afterRead(() -> {});
+            tag(writer, "demo");
+            sweep.sweepNow();
+            ageAll();
+            sweep.sweepNow();
+            assertThat(dormantEvents()).as("back in the scope").hasSize(2);
+        } finally {
+            sweep.afterRead(() -> {});
+            try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+                s.execute("DELETE FROM connector.dynamic_table WHERE mapping_id = 'wf-sweep-it'");
+                s.execute("DELETE FROM connector.connector WHERE id = '" + writer + "'");
+            }
+        }
+    }
+
+    private List<String> othersDisabled() {
+        return Jdbc.query(adminDs, "others", "UPDATE core.workflow_manifest SET enabled = false WHERE enabled AND tenant_id <> "
+            + TENANT + " RETURNING id::text", _ -> {}, rs -> rs.getString(1));
+    }
+
+    private void tag(UUID connector, String scope) {
+        execSql(adminDs, "UPDATE connector.connector SET tags = '{" + scope + "}' WHERE id = '" + connector + "'");
     }
 }

@@ -24,7 +24,7 @@ hub or your sources back toward the manifest. The only watchers are a `Workflow`
 [due-date](apps/workflows.md#due-date-a-deadline-the-data-carries) sweeps. They raise alerts, and
 never change the manifest or the data.
 
-## Eight kinds, three families
+## Eleven kinds, four families
 
 | `kind:` | `apiVersion:` to write | What it declares | Apply | Owning page |
 |---|---|---|---|---|
@@ -35,10 +35,14 @@ never change the manifest or the data.
 | `Process` | `apps.lumnik.io/v1` | a reaction to a row landing | `lm process apply -f` | [Processes](apps/processes.md) |
 | `Workflow` | `apps.lumnik.io/v1` | a document lifecycle over a status column | `lm workflow apply -f` | [Workflows](apps/workflows.md) |
 | `Export` | `apps.lumnik.io/v1` | a managed delivery of an entity's rows | `lm export apply -f` | [Exports](apps/exports.md) |
+| `Metric` | `apps.lumnik.io/v1` | a figure and how it is computed | `lm metric apply -f` | [Metrics](apps/metrics.md) |
+| `Vital` | `apps.lumnik.io/v1` | when a figure becomes a problem: two thresholds | `lm vital apply -f` | [Vitals and Lux](apps/lux.md) |
+| `Units` | `apps.lumnik.io/v1` | the language and units your tenant reads its figures in | `lm units apply -f` | [Units](units.md) |
 | `SearchIndex` | `search.lumnik.io/v1` | which entity columns an optional Search provider indexes | `lm search apply -f` | [Search](search/search-indexes.md) |
 
 - **Ingest and fuse:** `Connector`, `Entity`.
 - **Apps:** `View`, `App`, `Process`, `Workflow`, `Export`.
+- **Figures:** `Metric`, `Vital`, `Units`.
 - **Search:** `SearchIndex`.
 
 `Connector` is the only kind applied with the bare `lm apply -f`; every other kind has its
@@ -54,10 +58,13 @@ own prefixed `apply`.
 | `App` | `lm app list` | `lm app get NAME` (manifest) | `lm app rm NAME` | |
 | `Process` | `lm process list` | — | `lm process rm NAME` | `enable`, `disable` |
 | `Workflow` | `lm workflow list` | `lm workflow get NAME` (manifest) | `lm workflow rm NAME` | `enable`, `disable` |
-| `Export` | `lm export list` | `lm export get NAME` (manifest) | — | `run`, `runs`, `status`, `retry` |
+| `Metric` | `lm metric list` | `lm metric get NAME` (figures) | `lm metric delete NAME` | |
+| `Vital` | `lm vital list` | `lm vital get NAME` | `lm vital rm NAME` | `lm status` shows the verdicts |
+| `Units` | — | `lm units get` | `lm units rm` | |
+| `Export` | `lm export list` | `lm export get NAME` (manifest) | `lm export rm NAME` | `run`, `runs`, `status`, `retry` |
 | `SearchIndex` | `lm search status` | `lm search status NAME` | `lm search rm NAME` | `query`, `rebuild`, `cancel` |
 
-- An `Export` cannot be removed. Re-applying it without `spec.schedule` lifts its schedule.
+- To stop an `Export`'s schedule and keep it, apply it again without `spec.schedule`.
 - No single command lists every kind; each kind keeps its own `list`.
 
 Full command tables: [CLI & TUI reference](cli/lm-reference.md).

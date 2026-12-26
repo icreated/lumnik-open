@@ -4,6 +4,8 @@ import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.runtime.OwnedRunScope;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.mapping.SourceColumns;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
@@ -19,9 +21,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** #2270 code review: one remote file declared a snapshot, read by the remote reader. */
 class FileSourceCursorReaderSnapshotTest {
@@ -87,7 +91,7 @@ class FileSourceCursorReaderSnapshotTest {
     }
 
     private static CsvFullRefresh.Pass pass(OwnedRunScope scope) {
-        return scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(false, null));
+        return scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(null));
     }
 
     /** The position a read hands on: mid-file, or — a snapshot read to its end ends the run (#2275) — its final one. */
@@ -137,7 +141,6 @@ class FileSourceCursorReaderSnapshotTest {
 
         CsvFullRefresh.Pass pass = pass(scope);
         assertThat(pass.read()).isTrue();
-        assertThat(pass.fromStart).isTrue();
         assertThat(pass.events).isZero();
     }
 
@@ -168,6 +171,120 @@ class FileSourceCursorReaderSnapshotTest {
 
         assertThat(((ReadResult.HasMore<Map<String, Object>>) r).records()).extracting(row -> row.get("id"))
             .containsExactly("7");
-        assertThat(pass(again).fromStart).isTrue();
+    }
+
+    @Test
+    void a_snapshot_another_run_left_half_read_is_read_again_from_its_first_row() {
+        // #2716: the same version, resumed, would publish its tail beside the rows the table holds.
+        source.listed = new FileDescriptor(PATH, 18, T1, null);
+        source.content = "id,name\n1,a\n2,b\n";
+        ConnectorCursor midFile = next(reader("none").read(1, ConnectorCursor.empty(), ReaderTestContexts.of(run())));
+
+        ConnectorContext again = ReaderTestContexts.of(run());
+        ReadResult<Map<String, Object>> first = reader("none").read(1, midFile, again);
+        ReadResult<Map<String, Object>> second = reader("none").read(1, next(first), again);
+
+        assertThat(ReaderTestContexts.rowsOf(first)).extracting(row -> row.get("id")).containsExactly("1");
+        assertThat(next(first).value()).isNotEqualTo(midFile.value());
+        assertThat(ReaderTestContexts.rowsOf(second)).extracting(row -> row.get("id")).containsExactly("2");
+    }
+
+    /** A position a run stored after its second chunk of five rows, one row a chunk: the run stopped there. */
+    private ConnectorCursor stoppedAtTheSecondChunk() {
+        source.listed = new FileDescriptor(PATH, 28, T2, null);
+        source.content = "id,name\n1,a\n2,b\n3,c\n4,d\n5,e\n";
+        ConnectorContext stopped = ReaderTestContexts.of(run());
+        ConnectorCursor first = next(reader("none").read(1, ConnectorCursor.empty(), stopped));
+        ConnectorCursor second = next(reader("none").read(1, first, stopped));
+        source.opened = false;
+        return second;
+    }
+
+    @Test
+    void a_snapshot_gone_after_a_stopped_run_is_refused_never_an_empty_success() {
+        // #2756 review: read as "no file", the run was Completed though the interrupted snapshot was never read again.
+        ConnectorCursor midFile = stoppedAtTheSecondChunk();
+        source.listed = null;
+
+        assertThatThrownBy(() -> reader("none").read(1, midFile, ReaderTestContexts.of(run())))
+            .isInstanceOf(ConnectorException.class)
+            .hasMessageContaining(PATH).hasMessageContaining("is gone").hasMessageContaining("reset-cursor");
+    }
+
+    @Test
+    void a_snapshot_back_after_a_refusal_is_read_from_its_first_row() {
+        ConnectorCursor midFile = stoppedAtTheSecondChunk();
+        FileDescriptor file = source.listed;
+        source.listed = null;
+        assertThatThrownBy(() -> reader("none").read(1, midFile, ReaderTestContexts.of(run())));
+        source.listed = file;
+
+        ReadResult<Map<String, Object>> read = reader("none").read(1, midFile, ReaderTestContexts.of(run()));
+
+        assertThat(ReaderTestContexts.rowsOf(read)).extracting(row -> row.get("id")).containsExactly("1");
+    }
+
+    /** Every row a run reads from {@code from}, one row a chunk, to the end of the file. */
+    private List<Object> readToTheEnd(ConnectorCursor from) {
+        ConnectorContext run = ReaderTestContexts.of(run());
+        List<Object> ids = new ArrayList<>();
+        ConnectorCursor at = from;
+        while (true) {
+            ReadResult<Map<String, Object>> read = reader("none").read(1, at, run);
+            ReaderTestContexts.rowsOf(read).forEach(row -> ids.add(row.get("id")));
+            if (!(read instanceof ReadResult.HasMore<Map<String, Object>> more)) return ids;
+            at = more.nextCursor();
+        }
+    }
+
+    /** The position of a run that read version T2 whole, one row. */
+    private ConnectorCursor readWhole() {
+        source.listed = new FileDescriptor(PATH, 12, T2, null);
+        source.content = "id,name\n1,a\n";
+        return next(reader("none").read(500, ConnectorCursor.empty(), ReaderTestContexts.of(run())));
+    }
+
+    /** An export put back with its own date, older than the last one read whole. */
+    private void putBackAnOlderOne() {
+        source.listed = new FileDescriptor(PATH, 20, T1, null);
+        source.content = "id,name\n7,x\n8,y\n9,z\n";
+        source.opened = false;
+    }
+
+    /** #2756 review: the first chunk passed the watermark, the second was told the file had disappeared. */
+    @Test
+    void an_older_snapshot_is_read_to_its_end_after_a_stopped_run() {
+        ConnectorCursor whole = readWhole();
+        source.listed = new FileDescriptor(PATH, 18, T2.plusSeconds(60), null);
+        source.content = "id,name\n1,a\n2,b\n";
+        source.opened = false;
+        ConnectorCursor midFile = next(reader("none").read(1, whole, ReaderTestContexts.of(run())));
+        putBackAnOlderOne();
+
+        assertThat(readToTheEnd(midFile)).containsExactly("7", "8", "9");
+    }
+
+    /** With no run stopped either: a snapshot is the file as it stands, its date orders nothing. */
+    @Test
+    void an_older_snapshot_put_back_is_a_version_like_any_other() {
+        ConnectorCursor whole = readWhole();
+        putBackAnOlderOne();
+
+        assertThat(readToTheEnd(whole)).containsExactly("7", "8", "9");
+    }
+
+    /** #2721: a remote file's header is judged as a local one's: refused before any row is handed on. */
+    @Test
+    void a_file_whose_header_lacks_a_required_column_is_refused() {
+        source.listed = new FileDescriptor(PATH, 20, T1, null);
+        source.content = "invoice,days_late\nF1,3\n";
+        Map<String, Object> config = Map.of("transport", Map.of("kind", "sftp", "path", PATH));
+        var reader = new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(Map.of()), registry,
+            () -> new RequiredColumns(new SourceColumns(Set.of("days_overdue"), List.of(), Set.of(), Set.of(), false), Set.of(),
+                Set.of()));
+
+        assertThatThrownBy(() -> reader.read(10, ConnectorCursor.empty(), ReaderTestContexts.newRun()))
+            .isInstanceOf(CsvHeaderRefusedException.class).hasMessageContaining(PATH).hasMessageContaining("'days_overdue'");
+        assertThat(source.marked).as("the file stays where it is").isEmpty();
     }
 }

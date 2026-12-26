@@ -42,7 +42,8 @@ public final class RegexParams {
       return Pattern.compile(pattern);
     } catch (PatternSyntaxException e) {
       throw new MappingValidationException(
-          hook + " hook: '" + knob + "' is not a valid regex: " + e.getDescription(), e);
+          hook + " hook: '" + knob + "' is not a valid regex"
+              + (e.getIndex() >= 0 ? " near index " + e.getIndex() : ""), e);   // its place, never the JDK's text (#2683)
     }
   }
 }

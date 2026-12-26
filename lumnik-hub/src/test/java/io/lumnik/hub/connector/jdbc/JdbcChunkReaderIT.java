@@ -42,7 +42,7 @@ class JdbcChunkReaderIT {
     JdbcChunkReader reader = new JdbcChunkReader(
         PG.getJdbcUrl(), "u", "p", "postgres", "public", "c_bp", "updated",
         List.of("id"), JdbcChunkReader.Mode.WATERMARK,
-        new PostgresDialect(), registry, ZoneOffset.UTC);
+        new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     ConnectorCursor cursor = ConnectorCursor.empty();
     int chunks = 0, total = 0;

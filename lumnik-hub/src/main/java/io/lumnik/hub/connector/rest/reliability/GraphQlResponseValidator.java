@@ -6,7 +6,9 @@ import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestResponse;
-import io.lumnik.hub.connector.rest.Snippets;
+
+import io.lumnik.hub.json.JsonNodes;
+import java.util.Set;
 
 /**
  * GraphQL returns HTTP 200 even on failure, carrying an {@code errors[]} array. Without this,
@@ -48,11 +50,12 @@ public final class GraphQlResponseValidator implements ResponseValidator {
         JsonNode root;
         try {
             root = M.readTree(body);
-        } catch (Exception e) {
-            throw new ConnectorException("GraphQL response is not valid JSON: " + Snippets.bound(body), e);
+        } catch (Exception notJson) {
+            // the Content-Type, never the body nor the parser's text, which the run showed (#2680), as JsonBodyParser says it
+            throw new ConnectorException("GraphQL response is not valid JSON (" + response.contentTypeLabel() + ")");
         }
-        if (root == null || !root.isObject()) {
-            throw new ConnectorException("GraphQL response is not a JSON object: " + Snippets.bound(body));
+        if (!root.isObject()) {
+            throw new ConnectorException("GraphQL response is " + JsonNodes.kindOf(root) + ", not a JSON object");
         }
 
         JsonNode errors = root.get("errors");
@@ -60,12 +63,16 @@ public final class GraphQlResponseValidator implements ResponseValidator {
             // GraphQL errors MUST be a list; a non-array errors is a malformed envelope that would
             // otherwise slip past the non-empty check below and ingest nothing.
             if (!errors.isArray()) {
-                throw new ConnectorException("GraphQL response 'errors' must be an array: " + Snippets.bound(body));
+                throw new ConnectorException("GraphQL response 'errors' is " + JsonNodes.kindOf(errors) + ", not a list");
             }
             if (!errors.isEmpty()) {
-                String first = errors.get(0).path("message").asText("(no message)");
-                throw new ConnectorException(
-                    "GraphQL response carried " + errors.size() + " error(s); first: " + first);
+                // The source's message is its own, never served (#2683); a code GraphQL servers share is — Apollo's code,
+                // else graphql-java's and Spring for GraphQL's classification.
+                JsonNode extensions = errors.get(0).path("extensions");
+                String code = SHARED_CODES.contains(extensions.path("code").asText())
+                    ? extensions.path("code").asText() : extensions.path("classification").asText();
+                throw new ConnectorException("GraphQL response carried " + errors.size() + " error(s)"
+                    + (SHARED_CODES.contains(code) ? ", the first coded " + code : ""));
             }
         }
 
@@ -73,9 +80,21 @@ public final class GraphQlResponseValidator implements ResponseValidator {
         // would silently ingest an empty batch (e.g. { "data": null } or a non-GraphQL body).
         JsonNode data = root.get("data");
         if (data == null || data.isNull()) {
-            throw new ConnectorException(
-                "GraphQL response has no errors and null/absent data (malformed envelope): " + Snippets.bound(body));
+            throw new ConnectorException("GraphQL response has no errors and null/absent data (malformed envelope)");
         }
     }
+
+    /**
+     * The error words GraphQL servers share — Apollo's {@code extensions.code}, graphql-java's and Spring for GraphQL's
+     * {@code extensions.classification}, Hasura's codes: fixed words; any other is the source's own.
+     */
+    private static final Set<String> SHARED_CODES = Set.of(
+        "GRAPHQL_PARSE_FAILED", "GRAPHQL_VALIDATION_FAILED", "BAD_USER_INPUT", "PERSISTED_QUERY_NOT_FOUND",
+        "PERSISTED_QUERY_NOT_SUPPORTED", "OPERATION_RESOLUTION_FAILURE", "BAD_REQUEST", "INTERNAL_SERVER_ERROR",
+        "UNAUTHENTICATED", "FORBIDDEN",
+        "InvalidSyntax", "ValidationError", "DataFetchingException", "OperationNotSupported", "ExecutionAborted",
+        "NullValueInNonNullableField", "UNAUTHORIZED", "NOT_FOUND", "INTERNAL_ERROR",
+        "access-denied", "invalid-jwt", "invalid-headers", "validation-failed", "parse-failed", "not-found",
+        "permission-error", "constraint-violation", "unexpected");
 
 }

@@ -165,8 +165,8 @@ done
 ```
 
 - `--force` skips the `delete` confirmation both commands ask for.
-- An entity delete drops its view **for every tenant**, and every search index over it.
-- A connector delete drops its table, its run history and its RAG chunks. Its stored credential
+- An entity delete drops its view, and every search index over it.
+- A connector delete drops its table and its run history. Its stored credential
   goes too when no other connector uses it.
 - Entities go before connectors: a connector whose table feeds an entity is refused with a `409`
   naming the entity.

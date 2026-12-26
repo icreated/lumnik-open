@@ -57,39 +57,51 @@ class InProgressFromCursorTest {
   @ParameterizedTest
   @ValueSource(strings = {"null", "\"\"", "\"   \""})
   void a_missing_or_blank_path_is_refused(String path) throws Exception {
-    refused(block(path, "10", "3", OK_ENC, OK_TS, OK_DELIM));
+    refused(block(path, "10", "3", OK_ENC, OK_TS, OK_DELIM), INCOMPLETE);
   }
 
   @Test
   void a_negative_size_is_refused() throws Exception {
-    refused(block(OK_PATH, "-1", "3", OK_ENC, OK_TS, OK_DELIM));
+    refused(block(OK_PATH, "-1", "3", OK_ENC, OK_TS, OK_DELIM), INCOMPLETE);
   }
 
   @Test
   void a_negative_row_count_is_refused() throws Exception {
-    refused(block(OK_PATH, "10", "-1", OK_ENC, OK_TS, OK_DELIM));
+    refused(block(OK_PATH, "10", "-1", OK_ENC, OK_TS, OK_DELIM), INCOMPLETE);
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"null", "\"\"", "\";;\""})
   void a_missing_or_multi_character_delimiter_is_refused(String delimiter) throws Exception {
-    refused(block(OK_PATH, "10", "3", OK_ENC, OK_TS, delimiter));
+    refused(block(OK_PATH, "10", "3", OK_ENC, OK_TS, delimiter), INCOMPLETE);
   }
 
   @Test
   void an_unknown_encoding_is_refused() throws Exception {
-    refused(block(OK_PATH, "10", "3", "\"no-such-charset\"", OK_TS, OK_DELIM));
+    refused(block(OK_PATH, "10", "3", "\"no-such-charset\"", OK_TS, OK_DELIM), UNREADABLE);
   }
 
   @Test
   void an_unparsable_timestamp_is_refused() throws Exception {
-    refused(block(OK_PATH, "10", "3", OK_ENC, "\"yesterday\"", OK_DELIM));
+    refused(block(OK_PATH, "10", "3", OK_ENC, "\"yesterday\"", OK_DELIM), UNREADABLE);
   }
 
-  private static void refused(String block) throws Exception {
+  /** #2680: a value of the wrong type is said by its field, never by Jackson's text, which named this record's class. */
+  @Test
+  void a_value_of_the_wrong_type_is_refused_by_its_field() throws Exception {
+    refused(block(OK_PATH, "\"abc\"", "3", OK_ENC, OK_TS, OK_DELIM), "\"size\" has the wrong type");
+  }
+
+  private static final String INCOMPLETE = "incomplete in-progress fields";
+  private static final String UNREADABLE = "its encoding or its lastModified is not readable";
+
+  /** Refused loudly, saying why in the hub's words (#2680), never a library's text. */
+  private static void refused(String block, String why) throws Exception {
     JsonNode node = cursor(block);
     assertThatThrownBy(() -> FileSourceCursorReader.InProgress.fromCursor(node))
         .isInstanceOf(ConnectorException.class)
-        .hasMessageContaining("refusing to restart the partially-ingested file");
+        .hasMessageStartingWith("remote CSV in-progress cursor is unreadable (" + why + ") — ")
+        .hasMessageContaining("refusing to restart the partially-ingested file")
+        .message().doesNotContain("InProgress").doesNotContain("io.lumnik");
   }
 }

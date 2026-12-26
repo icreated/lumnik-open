@@ -540,6 +540,7 @@ COMPOSED   pressure_rise: 0.6 bar  (formula(pressure_bar - pressure_bar_before);
   It decides at 14:38, when both moved past their limits; at 14:33, +0.4 bar and −11 m³/h, it
   stays silent. The decision reads both packets, each with its unit and when it was measured
   (`lm` shows the instant in its own time zone).
+
 - **Each subject's rows are read by its key.** A read of one compressor reads its own packets; a
   read of the whole Entity reads each compressor's. The Process's apply names the index the hub
   builds for it:
@@ -839,7 +840,7 @@ LIMIT 500
   neither does the model answer in the question's own language.
 - The hub's own sentences (the zero-row warning above) follow the same language.
 - The SQL and the lines `lm` writes (`data as of`, the table, the row count) stay in English.
-- A re-apply updates what the chat knows of the entity, in every tenant. A scope it left, or a
+- A re-apply updates what the chat knows of the entity. A scope it left, or a
   column it dropped, is no longer offered to the chat.
 - If a scope is missing from the chat, `lm source rediscover --scope <tag>` refreshes it.
 
@@ -1516,12 +1517,12 @@ up to 1000). The TUI's `:conflicts` page shows the full ledger under `d`.
 $ lm connector delete acme-desk-erp
 Error: API error 409: table connector.t_acme_desk_erp feeds entity acmecustomer — remove the entity first (lm entity delete acmecustomer)
 $ lm entity delete acmecustomer
-Type 'delete' to delete entity acmecustomer — its view, for every tenant: delete
+Type 'delete' to delete entity acmecustomer — its view (for every tenant if the entity is shared): delete
 deleted: acmecustomer
 $ lm connector delete acme-desk-erp
 Error: API error 409: table connector.t_acme_desk_erp feeds entity acmecustomercrmfirst — remove the entity first (lm entity delete acmecustomercrmfirst)
 $ lm entity delete acmecustomercrmfirst
-Type 'delete' to delete entity acmecustomercrmfirst — its view, for every tenant: delete
+Type 'delete' to delete entity acmecustomercrmfirst — its view (for every tenant if the entity is shared): delete
 deleted: acmecustomercrmfirst
 $ lm connector delete acme-desk-erp
 Type 'delete' to delete connector acme-desk-erp (csv-file) — 11 rows of connector.t_acme_desk_erp, its run history and RAG chunks: delete
@@ -1531,9 +1532,9 @@ deleted: acme-desk-erp
 The `409` names one entity at a time: delete each entity that reads the table, then the connector.
 
 - `lm entity delete` (`lm_admin`) drops the view, the manifest and every search index over the
-  entity. It removes the entity from every card that lists it, in every tenant. The prompt names
-  the search indexes when there are some.
-- An entity is declared once for the whole hub: deleting it removes it **for every tenant**.
+  entity. Questions can no longer read it. The prompt names the search indexes when there are some.
+- **An entity belongs to the tenant that applied it:** deleting it touches that tenant only. One applied
+  from `hubadmin` is shared: deleting it removes it for every tenant.
 - In a script, pass `--force`; without it and without a keyboard nothing is deleted:
   `aborted: no confirmation read (EOF) — pass --force in a script`.
 - A scope-bound integrator must hold **all** the entity's scopes. An unknown name is a `404`.

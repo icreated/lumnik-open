@@ -2,6 +2,7 @@ package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
@@ -16,11 +17,13 @@ import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -358,6 +361,25 @@ public class EntityRegistry {
   /** Every manifest this tenant reads, sorted by name — deterministic iteration for the aggregate reads. */
   public List<EntityManifest> all(long tenant) {
     return sorted(byName.values().stream().filter(h -> ManifestOwner.reads(tenant, h.owner())).map(Held::manifest));
+  }
+
+  /**
+   * The columns of {@code table} (without its schema) this tenant's Entities read (#2721). A shared Entity is not the
+   * tenant's to change, and its table may be another tenant's file under the same name: of one, only the columns this
+   * tenant's own data has brought.
+   */
+  public Set<String> columnsReadFrom(long tenant, String table) {
+    Set<String> columns = new LinkedHashSet<>();
+    Set<String> shared = new LinkedHashSet<>();
+    for (Held h : byName.values()) {
+      if (ManifestOwner.reads(tenant, h.owner())) (h.owner() == null ? shared : columns).addAll(h.manifest().columnsReadFrom(table));
+    }
+    if (!shared.isEmpty()) {
+      shared.retainAll(Jdbc.transaction(adminDsInstance.get(), "EntityRegistry.columnsReadFrom",
+          (Jdbc.TxFunction<Set<String>>) c -> DynamicTableRegistry.columns(c, tenant, EntityViewCompiler.SCHEMA, table).mine()));
+      columns.addAll(shared);
+    }
+    return columns;
   }
 
   /** Every manifest, whoever owns it: the hub's own work only (see the class). */

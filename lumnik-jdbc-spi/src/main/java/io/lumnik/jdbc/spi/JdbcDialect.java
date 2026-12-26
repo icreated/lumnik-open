@@ -46,7 +46,8 @@ public interface JdbcDialect {
   /**
    * The driver properties that bound a connection (#2002): {@code connect} for opening it and logging in, always;
    * {@code read} for each read, when present. The hub's doors ask for one; a run does not, its query may rightly run
-   * long. No default: the names and units are the driver's.
+   * long. With or without {@code read}, the properties that make the driver notice a connection the network dropped
+   * (#2741): a dead connection is not a slow query. No default: the names and units are the driver's.
    */
   Map<String, String> timeoutProperties(Duration connect, Optional<Duration> read);
 

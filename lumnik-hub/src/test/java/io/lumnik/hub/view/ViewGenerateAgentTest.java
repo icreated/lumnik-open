@@ -112,6 +112,21 @@ class ViewGenerateAgentTest {
         assertTrue(chat.prompts.get(1).contains("rejected"));
     }
 
+    /** #2664: the model reads the parser's detail to correct itself; the reader reads the kind, in words. */
+    @Test
+    void anAnswerOfTheWrongShape_retriesWithTheParsersDetail_andFailsInWords() {
+        String wrong = "{\"table\":\"connector.v_customer\",\"columns\":[\"name\"],\"abstain\":\"maybe\"}";
+        FakeChat chat = new FakeChat(wrong, wrong);
+
+        ViewGenerateAgent.Outcome out = agent().generate(card(), "clients", "les clients", chat);
+
+        // the words, and the parser's detail, which names the type it wanted: the model's own answer never says it
+        assertTrue(chat.prompts.get(1).contains("\"abstain\" has the wrong type — the parser said:"), chat.prompts.get(1));
+        assertTrue(chat.prompts.get(1).contains("boolean"), chat.prompts.get(1));
+        assertEquals(ViewGenerateAgent.Outcome.Status.FAILED, out.status());
+        assertEquals("model output could not be read: \"abstain\" has the wrong type", out.message());
+    }
+
     @Test
     void doubleFailure_isAnHonestRefusalCarryingTheRawOutput() {
         String bad = GOOD.replace("\"name\"", "\"customer_name\"");

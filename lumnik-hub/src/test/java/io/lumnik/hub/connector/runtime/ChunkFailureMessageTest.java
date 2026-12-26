@@ -1,9 +1,12 @@
 package io.lumnik.hub.connector.runtime;
 
+import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.transport.sftp.SftpAuthRefusedException;
 import io.lumnik.hub.connector.transport.sftp.SftpConnectFailedException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.hub.connector.domain.Connector;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.mapping.hooks.cell.ScriptFailedException;
@@ -50,8 +53,7 @@ class ChunkFailureMessageTest {
         "column \"ordered_at\" is of type timestamp with time zone but expression is of type "
         + "character varying\n  Hint: You will need to rewrite or cast the expression.",
         "42804");
-    String msg = messageFor(new RuntimeException(
-        "HybridJsonbWriter failed for ext.acme_ts_notransform", pg));
+    String msg = messageFor(new ConnectorException("the write to ext.acme_ts_notransform failed", pg));
 
     assertThat(msg)
         .as("the wrapper still names the table the SQLSTATE message cannot")
@@ -68,7 +70,7 @@ class ChunkFailureMessageTest {
     // Class 22 is data_exception: `invalid input syntax for type bigint: "abc"` carries a stored
     // value. Surfacing it would turn a failure message into a channel for row content.
     SQLException pg = new SQLException("invalid input syntax for type bigint: \"abc\"", "22P02");
-    String msg = messageFor(new RuntimeException("HybridJsonbWriter failed for ext.orders", pg));
+    String msg = messageFor(new ConnectorException("the write to ext.orders failed", pg));
 
     assertThat(msg).contains("ext.orders").contains("SQLSTATE 22P02");
     assertThat(msg).doesNotContain("abc");
@@ -105,12 +107,12 @@ class ChunkFailureMessageTest {
 
   /**
    * A real JDK refusal, thrown before any I/O: a space in the composed URL makes {@code URI.create}
-   * inside the real client refuse it. Its message and its cause's both carried the whole URL; the
-   * type stays the one every caller already handles.
+   * inside the real client refuse it. Its message and its cause's both carried the whole URL; a
+   * configuration the hub refuses now (#2683), said where, never quoting it.
    */
   @Test
   void a_url_the_client_cannot_parse_is_stored_without_quoting_it() {
-    Exception refused = assertThrows(IllegalArgumentException.class,
+    Exception refused = assertThrows(ConfigValidationException.class,
         () -> new RestHttpClient(TestOutbound.ADDRESSES).execute(RestRequest.get(SOURCE + " w")));
 
     String msg = messageFor(refused);
@@ -123,7 +125,7 @@ class ChunkFailureMessageTest {
   void a_failure_that_already_says_everything_is_not_repeated() {
     // The REST guard's refusal is its own root: nothing to append, and appending would print the
     // same sentence twice on the one line an operator reads.
-    String msg = messageFor(new IllegalStateException("upstream returned HTTP 500 (transient)"));
+    String msg = messageFor(new TransientFailureException("upstream returned HTTP 500 (transient)", null));   // the guard's type
     assertThat(msg).isEqualTo("upstream returned HTTP 500 (transient)");
   }
 
@@ -161,5 +163,16 @@ class ChunkFailureMessageTest {
     String refused = messageFor(new SftpAuthRefusedException(
         "SFTP connect failed: the server refused the credentials", mina));
     assertThat(refused).isEqualTo("SFTP connect failed: the server refused the credentials");
+  }
+
+  /** #2688: a chunk failing on a worker whose thread is interrupted is the interrupt, whatever the failure says. */
+  @Test
+  void a_failure_on_an_interrupted_worker_is_the_interrupt() {
+    Thread.currentThread().interrupt();
+    try {
+      assertThat(messageFor(new IllegalStateException("socket closed SENTINEL-7f3"))).isEqualTo(RunFailureText.INTERRUPTED);
+    } finally {
+      Thread.interrupted();
+    }
   }
 }

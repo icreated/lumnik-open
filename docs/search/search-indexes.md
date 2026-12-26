@@ -251,8 +251,8 @@ the deleted row. Only the `ready` outcome means it is gone (`failed` and `cancel
 
 ## When the entity changes
 
-When an entity is re-applied without a column a SearchIndex uses, every tenant's SearchIndex over it
-turns **`invalid`**. The entity apply is never refused because of Search. An invalid index serves no
+When an entity is re-applied without a column a SearchIndex uses, the SearchIndex turns **`invalid`**: for
+an entity applied from `hubadmin`, each tenant's does. The entity apply is never refused because of Search. An invalid index serves no
 query until it is **re-applied** successfully; restoring the column alone does not revalidate it.
 
 `lm search status` says so in its `STATUS` column; what was built before stays under `LAST REBUILD`:

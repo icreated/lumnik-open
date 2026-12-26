@@ -19,7 +19,7 @@ metadata:
   scopes: [clients]     # ← this IS the scope
 ```
 
-- Every table and chunk the connector ingests carries its scopes. A tenant's scopes are those of
+- Every table the connector writes carries its scopes. A tenant's scopes are those of
   its connectors and its [fused entities](../entities.md).
 - `metadata.scopes` is the only place: `metadata.tags` or `spec.target.tags` is refused at validate,
   with the line to paste instead.
@@ -61,8 +61,9 @@ LIMIT 500
   try: lm conflicts list  — where this scope has source conflicts or lookup ambiguities, row by row
 ```
 
-- `lm scopes` lists the scopes the chat has indexed content in. `CHUNKS` is what the chat can
-  cite. `CONNECTORS` counts only connectors whose rows the chat indexed: it often reads `0`.
+- `lm scopes` lists the scopes the chat has indexed content in. `CHUNKS` counts the
+  passages it can find: a workflow, or a loaded file's name and columns. `CONNECTORS` counts only the files
+  loaded with `lm csv ingest`: it often reads `0`.
 - `lm connector scope ls <connector>` shows a connector's declared scopes, run or not;
   `lm source schema --scope <tag>` shows what is askable.
 - Moving a connector to another scope moves its tables between the two scopes' schema cards at once

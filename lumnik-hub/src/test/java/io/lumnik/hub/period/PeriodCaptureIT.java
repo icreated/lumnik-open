@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.period.CloseSnapshot.Subject;
@@ -18,6 +19,7 @@ import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.ScopeMove;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -492,5 +494,39 @@ class PeriodCaptureIT {
 
         Subject v01 = bySubject(store.find(T, "pc-ef").orElseThrow(), "matricule").get("M-1");
         assertThat(v01.values()).extracting(v -> v.get("column")).contains("plafond_x1").doesNotContain("plafond", "matricule");
+    }
+
+    /** #2729: a close is stored in its tiers' scope: refused once the Entity they judge has left it. */
+    @Test
+    void anEntityThatLeftTheTiersScopeIsNotClosedThere() {
+        execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE lower(name) = 'pccommande'");
+
+        assertThatThrownBy(() -> close(rows("pc-left"))).isInstanceOf(CloseSnapshotStore.Refused.class)
+            .hasMessageContaining("not in the 'credit' scope");
+    }
+
+    /**
+     * #2761 review: a close is written whole in the scope the Entity is in, or refused: a move committed under it left
+     * its lines in a scope where the same close, asked just after, answers 409.
+     */
+    @Test
+    void anEntityMovedWhileItsPeriodIsClosedWaitsForTheClose() throws Exception {
+        publish();
+        assertThat(ScopeMove.waits(adminDs, "LOCK TABLE core.close_snapshot IN SHARE MODE", () -> close(rows("pc-moved")),
+            c -> Jdbc.update(c, "move", "UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE name = 'pccommande'",
+                _ -> {}))).isTrue();
+
+        execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE name = 'pccommande'");
+        assertThatThrownBy(() -> close(rows("pc-after"))).isInstanceOf(Refused.class).hasMessageContaining("not in the 'credit' scope");
+    }
+
+    @Test
+    void aMetricMovedWhileItsPeriodIsClosedWaitsForTheClose() throws Exception {
+        publish();
+        PeriodRequest onMetric = new PeriodRequest("pc-metric-moved", List.of(new TierRequest("gold", "pc-m-gold")), "standard",
+            null, null);
+        assertThat(ScopeMove.waits(adminDs, "LOCK TABLE core.close_snapshot IN SHARE MODE", () -> close(onMetric),
+            c -> Jdbc.update(c, "move", "UPDATE core.metric_manifest SET scope = 'finance' WHERE name = '" + METRIC + "'",
+                _ -> {}))).isTrue();
     }
 }

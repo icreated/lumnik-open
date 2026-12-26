@@ -46,7 +46,7 @@ class JdbcChunkReaderFullModeIT {
     HikariPoolRegistry registry = new HikariPoolRegistry(TestOutbound.ADDRESSES);
     JdbcChunkReader r = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "ref", null, List.of("id"),
-        JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC);
+        JdbcChunkReader.Mode.FULL, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     int firstRun = drainCount(r, ConnectorCursor.empty());
     int secondRun = drainCount(r, ConnectorCursor.empty());

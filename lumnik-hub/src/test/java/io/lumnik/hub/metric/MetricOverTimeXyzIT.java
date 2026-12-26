@@ -142,4 +142,89 @@ class MetricOverTimeXyzIT extends MetricOverTimeITSupport {
             .replace("of: quantite", "of: poids")));
         assertThat(xyz("FLOAT")).containsExactly("X", "0.0500", "0", "12");
     }
+
+    private String line(String article, int week, String quantite) {
+        return "'U" + article + week + quantite + "', '" + article + "', '" + FIRST_WEDNESDAY.plusWeeks(week) + "', " + quantite;
+    }
+
+    private static final String UNKNOWN = "xyz_mean IS NULL, xyz_stddev IS NULL, xyz_period_count";
+
+    /** #2710: a week with rows and no amount was a 0, which made a steady article irregular without a word. */
+    @Test
+    void aWeekWhoseAmountsAreAllEmptyIsUnknownNeverZero() {
+        weekly("GAP", 10, 10, 10, 10, null, 10, 10, 10, 10, 10, 10, 10);
+        weekly("FULL", 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10);
+        weekly("QUIETWEEK", 10, 10, 10, 10, null, 10, 10, 10, 10, 10, 10, 10);
+        rows(line("GAP", 4, "NULL"));
+        applied(metric(XYZ));
+
+        assertThat(xyz("GAP")).as("no class, no cv, the periods still counted").containsExactly("-", "-", "-", "12");
+        assertThat(readAt(UNKNOWN, "GAP")).containsExactly("t", "t", "12");
+        assertThat(xyz("FULL")).containsExactly("X", "0.0000", "0", "12");
+        assertThat(xyz("QUIETWEEK")).as("a week with no row is a 0").containsExactly("X", "0.3015", "0", "12");
+    }
+
+    @Test
+    void anEmptyAmountBesideAFilledOneIsAPartialSumAsEverywhere() {
+        weekly("PARTIAL", 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10);
+        rows(line("PARTIAL", 4, "NULL"));
+        applied(metric(XYZ));
+        assertThat(xyz("PARTIAL")).containsExactly("X", "0.0000", "0", "12");
+    }
+
+    @Test
+    void anArticleWhoseAmountsAreAllEmptyHasNoMean() {
+        rows(line("BLANK", 0, "NULL"), line("BLANK", 5, "NULL"));
+        applied(metric(XYZ));
+        assertThat(readAt(UNKNOWN, "BLANK")).containsExactly("t", "t", "12");
+    }
+
+    /** Before the window, it is in no period of the series. */
+    @Test
+    void anUnknownWeekOutsideTheWindowChangesNothing() {
+        weekly("OLD", 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10);
+        rows(line("OLD", -3, "NULL"));
+        applied(metric(XYZ));
+        assertThat(xyz("OLD")).containsExactly("X", "0.0000", "0", "12");
+    }
+
+    @Test
+    void anUnknownWeekInSeasonIsUnknownAndOutOfSeasonIsNot() {
+        weekly("AUTUMN", 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10);
+        weekly("SUMMER", 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10);
+        rows(line("AUTUMN", 6, "NULL"), line("SUMMER", -10, "NULL"));
+        sql("DELETE FROM connector." + TABLE + " WHERE article = 'AUTUMN' AND quantite IS NOT NULL AND ordered_on = '"
+            + FIRST_WEDNESDAY.plusWeeks(6) + "'");
+        applied(metric(XYZ.replace("horizon: 12 }", "horizon: 8, season: { from: 9, to: 11 } }")));
+        assertThat(readAt(UNKNOWN, "AUTUMN")).containsExactly("t", "t", "8");
+        assertThat(xyz("SUMMER")).containsExactly("X", "0.0000", "0", "8");
+    }
+
+    @Test
+    void aCountIsNeverUnknown() {
+        weekly("STEADY", 10, 10, 10, 10, null, 10, 10, 10, 10, 10, 10, 10);
+        rows(line("STEADY", 4, "NULL"));
+        applied(metric(XYZ.replace("quantite: { sum: quantite, unit: u }", "lignes: { count: rows }")
+            .replace("of: quantite", "of: lignes")));
+        assertThat(xyz("STEADY")).containsExactly("X", "0.0000", "0", "12");
+    }
+
+    /**
+     * #2767 review: a measure's own filter. A week with rows of which none passes it is a 0, as a week with no row; one
+     * whose passing rows hold no amount is unknown. The rows it leaves out say nothing, whatever they hold.
+     */
+    @Test
+    void aFilteredSumIsUnknownOnlyWhenARowThatPassesHoldsNoAmount() {
+        for (String article : List.of("CANCELLED", "BLANK", "BESIDE"))
+            weekly(article, 10, 10, 10, 10, null, 10, 10, 10, 10, 10, 10, 10);
+        sql("UPDATE connector." + TABLE + " SET poids = 1");   // the rows that pass
+        rows(line("CANCELLED", 4, "99"), line("BLANK", 4, "NULL"), line("BESIDE", 4, "NULL"));
+        sql("UPDATE connector." + TABLE + " SET poids = 1 WHERE line_no LIKE 'UBLANK%'");
+        sql("UPDATE connector." + TABLE + " SET poids = 0 WHERE poids IS NULL");
+        applied(metric(XYZ.replace("{ sum: quantite, unit: u }", "{ sum: quantite, unit: u, where: [\"poids=1\"] }")));
+
+        assertThat(xyz("CANCELLED")).as("only rows the filter leaves out: 0").containsExactly("X", "0.3015", "0", "12");
+        assertThat(xyz("BESIDE")).as("left out, and without an amount: 0 too").containsExactly("X", "0.3015", "0", "12");
+        assertThat(xyz("BLANK")).as("a row that passes, its amount missing").containsExactly("-", "-", "-", "12");
+    }
 }

@@ -55,7 +55,24 @@ class ViewSuggestionTest {
     void refuses_malformed_json() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
             () -> ViewSuggestion.parse("{\"columns\": [unquoted]}"));
-        assertTrue(e.getMessage().contains("not valid JSON"));
+        assertEquals("model output could not be read: it is not well-formed", e.getMessage());
+    }
+
+    /** #2664: the kind and the place in words, never Jackson's text (a Java type, the record's class). */
+    @Test
+    void a_field_of_the_wrong_type_is_said_in_words() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> ViewSuggestion.parse("{\"table\": \"t\", \"columns\": [\"a\"], \"abstain\": \"maybe\"}"));
+
+        assertEquals("model output could not be read: \"abstain\" has the wrong type", e.getMessage());
+    }
+
+    @Test
+    void a_list_entry_of_the_wrong_type_names_its_place() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> ViewSuggestion.parse("{\"table\": \"t\", \"columns\": [\"a\", {\"b\": 1}]}"));
+
+        assertEquals("model output could not be read: \"columns[1]\" has the wrong type", e.getMessage());
     }
 
     @Test

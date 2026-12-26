@@ -115,7 +115,8 @@ class EmailDeliveryIT {
         assertEquals("broken@delivery.local", rows.get(0)[0]);
         assertFalse((Boolean) rows.get(0)[1]);
         assertEquals(3, ((Number) rows.get(0)[2]).intValue(), "a render is deterministic: given up at once, never retried");
-        assertTrue(String.valueOf(rows.get(0)[3]).startsWith("render"), "the kind of failure: " + rows.get(0)[3]);
+        // #2658: the kind of failure in words, never the renderer's class
+        assertEquals("render: failed on this event", rows.get(0)[3]);
         assertTrue((Boolean) rows.get(1)[1]);
         assertEquals(1, ((Number) rows.get(1)[2]).intValue());
     }

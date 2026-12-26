@@ -17,6 +17,7 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
@@ -230,7 +231,9 @@ public class WorkflowApplyResource {
                 }
                 ApplyScopeBoundary.refuseUnlessApplied(
                     store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
-                return entryEpochs.reconcile(c, tenant, g);
+                List<String> said = new ArrayList<>(entryEpochs.reconcile(c, tenant, g));
+                if (!TableScope.carried(c, tenant, g.scope(), g.table())) said.add(TableScope.left(g.scope(), g.table()));
+                return said;
             }));
             // truth.check issues SET LOCAL, which needs an ambient transaction (see
             // TenantRlsScope); index() must NOT have one. Scoping the transaction to the check
@@ -529,7 +532,7 @@ public class WorkflowApplyResource {
             try {
                 sink.index(tenant, "workflow:" + g.name(), List.of(g.scope()), chunkBuilder.build(g));
             } catch (Exception e) {
-                LOG.warnf("workflow chunk indexing failed on sink %s: %s", sink.name(), e.getMessage());
+                LOG.warnf(e, "workflow chunk indexing failed on sink %s", sink.name());
             }
         }
     }

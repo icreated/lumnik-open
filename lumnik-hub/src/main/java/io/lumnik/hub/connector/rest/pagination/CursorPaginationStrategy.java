@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 
@@ -19,7 +20,7 @@ public class CursorPaginationStrategy implements PaginationStrategy {
         this.binding = switch (kind) {
             case "query"  -> new QueryParamCursorBinding(cfg.get("cursor_param"));
             case "header" -> new HeaderCursorBinding(cfg.get("cursor_param"));
-            default       -> throw new IllegalArgumentException("Unknown cursor_binding: " + kind);
+            default       -> throw new ConfigValidationException("Unknown cursor_binding: " + kind);
         };
     }
 

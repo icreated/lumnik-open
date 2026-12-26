@@ -105,7 +105,7 @@ class JdbcChunkReaderModeSwitchIT {
 
   private static JdbcChunkReader reader(String watermarkColumn, JdbcChunkReader.Mode mode) {
     return new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
-        "public", "t", watermarkColumn, List.of("id"), mode, new PostgresDialect(), REGISTRY, ZoneOffset.UTC);
+        "public", "t", watermarkColumn, List.of("id"), mode, new PostgresDialect(), REGISTRY, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
   }
 
   private static int count(ReadResult<Map<String, Object>> r) {

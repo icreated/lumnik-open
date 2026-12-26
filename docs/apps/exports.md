@@ -197,6 +197,12 @@ format:
 and [`format-number: { decimal-separator: "," }`](#format-number-decimal-comma-fixed-decimals) on each
 decimal column. `lm entity export` writes the default, with no BOM: only an Export declares it.
 
+!!! warning "A text that starts with `=`, `+`, `-` or `@` can become a formula"
+    The file carries each value exactly as the source holds it. If someone typed `=HYPERLINK(…)` as a
+    customer name, Excel runs it when you double-click the file. When you do not trust what is typed in
+    the source, open Excel first: **Data → From Text/CSV**, choose the file, **Transform Data**, set the
+    text columns to *Text*, then **Close & Load**.
+
 ## Shape the file for a partner
 
 A partner's file spec usually asks for its own header names, its own codes, its own number
@@ -286,7 +292,8 @@ columns:
     Error: API error 400: spec.columns[1].unit: weight holds kg — kg is a mass and m a length: one cannot become the other
     ```
 
-  The other refusals:
+    The other refusals:
+
     - the column holds no unit;
     - the unit is one the hub does not know, with its suggestion (`Lb`: did you mean `lb`?);
     - the column's unit is read from each row and no filter holds it to one;
@@ -809,6 +816,7 @@ Its file is `/inbound/loading-WH%2FOUT%2F0050-1.csv`.
     - `scope logistics is not declared by entity Parcel`
 
     A delivery reserved or started meanwhile fails `definition` with the same sentence.
+
 - Deliveries already waiting when the Workflow is disabled are still delivered: the loadings did
   enter. If the Workflow is removed, they fail: its scope can no longer be checked.
 
@@ -879,6 +887,7 @@ retry. Then you tell the receiver.
     ```text
     entity Parcel was applied while this run started: run it again
     ```
+
 - **An Export of a metric is not suspended:** it delivers the metric's figures, in the unit the metric
   declares. When its column moves to another unit, the hub converts the figure into it, or the metric
   itself waits, invalid ([Change a column's unit](../units.md#change-a-columns-unit)).
@@ -1043,6 +1052,8 @@ efc8b39b  Completed  entry    LD-0042 #3      2        2     147    2026-12-02 1
 - `lm export list` says `paused` or `suspended`. `lm export status` adds the cause, the next attempt
   and how many deliveries wait; `-o yaml` carries them too. In the TUI, `:exports` has a STATE
   column, and `d` describes the queue.
+- `lm export list` also says when the last run of an export failed. `lm status` lists every export
+  that needs a hand, [under the vitals](lux.md#an-export-that-did-not-leave).
 
 ## Deliver a metric's newest result
 

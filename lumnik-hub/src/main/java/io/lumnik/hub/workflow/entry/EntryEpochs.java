@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow.entry;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.process.watch.WatchTransition.Watch.State;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowManifest.EntryDef;
@@ -62,8 +63,10 @@ public class EntryEpochs {
      * gone unseen meanwhile.
      */
     public void reconcileWriters(long tenant, WorkflowGraph g) {
-        Optional<String> blind = writers.blindness(tenant, g.table());
+        Optional<String> unseen = writers.blindness(tenant, g.table());
         Jdbc.transaction(adminDs, "EntryEpochs.reconcileWriters", c -> {
+            Optional<String> blind = TableScope.carried(c, tenant, g.scope(), g.table()) ? unseen
+                : Optional.of(TableScope.left(g.scope(), g.table()));   // #2729
             for (EntryDef e : g.entries()) {
                 Optional<Watch> w = EntryStore.lockWatch(c, tenant, g.name(), e.name());
                 if (w.isEmpty()) continue;

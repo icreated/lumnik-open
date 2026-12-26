@@ -5,6 +5,7 @@ import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
+import org.jboss.logging.Logger;
 
 /**
  * The path guard shared by every identity resource: resolve by id, or 404 — and for a tenanted
@@ -12,6 +13,8 @@ import jakarta.ws.rs.NotFoundException;
  * caller can never probe another tenant's id space.
  */
 public final class Require {
+
+    private static final Logger LOG = Logger.getLogger(Require.class);
 
     private Require() {}
 
@@ -68,6 +71,7 @@ public final class Require {
         Long caller = CurrentTenantHolder.get();
         if (caller == null) return;
         if (!caller.equals(urlTenantId)) {
+            LOG.warnf("Access denied: tenant not granted, tenant=%d, asked=%d", caller, urlTenantId);
             throw new ForbiddenException("tenant not granted");
         }
     }

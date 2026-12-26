@@ -2,6 +2,8 @@ package io.lumnik.hub.connector.csv;
 
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
+import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.runtime.OwnedRunScope;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -169,8 +171,7 @@ class CsvGlobListingScopeTest {
 
     assertThatThrownBy(() -> drain(glob(), scope, 4, cursor, 100))
         .isInstanceOf(RuntimeException.class)
-        .hasMessageContaining("Failed to read CSV")
-        .hasMessageContaining("b.csv");
+        .hasMessageEndingWith("b.csv could not be read: it is no longer there");
   }
 
   @Test
@@ -213,8 +214,8 @@ class CsvGlobListingScopeTest {
     CountingRunScope next = run("next-run");
 
     assertThatThrownBy(() -> readChunk(glob(), next, 4, cursor))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining(dir.resolve("a.csv").toString())
+        .isInstanceOf(ConnectorException.class)
+        .hasMessageContaining(GlobReaders.ANYWHERE.named(dir.resolve("a.csv")))
         .hasMessageContaining("reset-cursor");
   }
 
@@ -322,13 +323,14 @@ class CsvGlobListingScopeTest {
   }
 
   @Test
-  void a_listing_failure_keeps_todays_message_and_is_retried_by_the_next_ask() throws Exception {
+  void a_listing_failure_says_so_and_is_retried_by_the_next_ask() throws Exception {
     Path later = dir.resolve("later");
     String pattern = later.resolve("*.csv").toString();
 
     assertThatThrownBy(() -> readChunk(pattern, scope, 4, ConnectorCursor.empty()))
         .isInstanceOf(RuntimeException.class)
-        .hasMessage("Failed to resolve path pattern: " + pattern)
+        .isInstanceOf(AuthoredRunFailure.class)
+        .hasMessage("csv-file: the files of " + GlobReaders.ANYWHERE.named(Path.of(pattern)) + " could not be listed")
         .hasCauseInstanceOf(IOException.class);
 
     Files.createDirectory(later);

@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.reliability;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.Duration;
 import java.util.Optional;
@@ -65,7 +66,7 @@ public class RateLimiterRegistry {
 
     static RateLimiter parse(String spec) {
         describeProblem(spec).ifPresent(problem -> {
-            throw new IllegalArgumentException("default_rate_limit " + problem);
+            throw new ConfigValidationException("default_rate_limit " + problem);
         });
 
         Matcher m = SPEC.matcher(spec.trim());

@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -31,7 +30,7 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
   private static final Logger LOG = Logger.getLogger(OwnedRunScope.class);
 
   private final Object owner;
-  private final BooleanSupplier cancelRequested;
+  private final RunCancel cancel;
   /** Insertion order is creation order: close walks it backwards. A key invalidated then rebuilt re-enters last. */
   private final Map<Object, AutoCloseable> open = new LinkedHashMap<>();
   /** Guarded by {@link #open}'s monitor, as the map is. */
@@ -39,18 +38,23 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
 
   /** @param owner only labels the log lines — the run id */
   public OwnedRunScope(Object owner) {
-    this(owner, () -> false);
+    this(owner, new RunCancel());
   }
 
-  /** @param cancelRequested the engine's cancel flag for this run, read by {@link #cancelRequested()} */
-  public OwnedRunScope(Object owner, BooleanSupplier cancelRequested) {
+  /** @param cancel the engine's cancel of this run, read by {@link #cancelRequested()} */
+  OwnedRunScope(Object owner, RunCancel cancel) {
     this.owner = owner;
-    this.cancelRequested = Objects.requireNonNull(cancelRequested, "a run scope needs its run's cancel flag");
+    this.cancel = Objects.requireNonNull(cancel, "a run scope needs its run's cancel");
   }
 
   @Override
   public boolean cancelRequested() {
-    return cancelRequested.getAsBoolean();
+    return cancel.requested();
+  }
+
+  @Override
+  public <T> T interruptibly(Supplier<T> call) {
+    return cancel.interruptibly(call);
   }
 
   @Override
@@ -59,11 +63,12 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
     Objects.requireNonNull(key, "a run scope resource needs a key");
     synchronized (open) {
       if (closed) {
-        throw new IllegalStateException("run " + owner + ": the scope is closed, resource '" + key + "' was asked for after the run ended");
+        // never the key: it may hold a path on the hub's server (#2656), and its class is no word for a reader (#2658)
+        throw new IllegalStateException("run " + owner + ": the scope is closed, a run resource was asked for after the run ended");
       }
       AutoCloseable held = open.get(key);
       if (held != null) return (T) held;
-      T built = Objects.requireNonNull(factory.get(), "the factory for run scope resource '" + key + "' returned null");
+      T built = Objects.requireNonNull(factory.get(), "a run resource's factory returned null");
       open.put(key, built);
       return built;
     }

@@ -53,18 +53,18 @@ $ lm validate -f docs/connectors/jdbc/10-full-dump.yaml
 $ lm apply -f docs/connectors/jdbc/10-full-dump.yaml
 Applied connector "demo-invoices" — 1 endpoint
 $ lm connector run demo-invoices
-run scheduled: d36a90a0-c658-4335-baa4-d63f685b59e0
+run scheduled: 47028eb3-2c55-4e6a-b942-a3d2e7fbaccf
 ```
 
 "Scheduled" is not "done" — the run ledger is where the result lands:
 
 ```
 $ lm run list --connector demo-invoices
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-d36a90a0  demo-invoices  invoices  Completed  4   4    0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+47028eb3  demo-invoices  invoices  Completed  4   4    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
 ```
 
-`STARTED` / `ENDED` print in **your terminal's** time zone (these screens: Paris, UTC+2).
+`STARTED` / `ENDED` print in **your terminal's** time zone (these screens: Paris).
 `schedule` is evaluated in UTC.
 
 What landed in `connector.t_invoices` — every source column:
@@ -94,9 +94,11 @@ What landed in `connector.t_invoices` — every source column:
 
 Both modes remember where the last run stopped:
 
-- **`mode: full`** remembers the **last primary key** it read. The next run continues past it.
+- **`mode: full`** remembers the **last primary key** it read. The next run continues past it. A row saved late, with a
+  lower key, is missed.
 - **`mode: watermark`** remembers the **last value of a column that moves on every change**,
-  plus that row's key. The next run reads everything past that value.
+  plus that row's key. The next run starts a little before that value
+  ([why](#a-change-that-arrives-late)).
 
 | | `mode: full` | `mode: watermark` |
 |---|---|---|
@@ -105,7 +107,7 @@ Both modes remember where the last run stopped:
 | a row **inserted** with a lower key (a backfill) | **never read** | read — the insert stamps the column |
 | a row **updated** in place | **never read again** | read again |
 | a row **deleted** | never noticed | never noticed |
-| a run with nothing changed | 0 rows | 0 rows |
+| a run with nothing changed | 0 rows | the last rows, for 10 minutes; then 0 rows |
 | declares | `pk_columns` | `pk_columns` **and** `watermark_column` |
 
 ### The watermark manifest
@@ -132,21 +134,21 @@ UPDATE demo.invoices SET status = 'paid', updated_at = '2026-09-08 09:10:00' WHE
 
 ```
 $ lm run list --connector demo-invoices
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-87b4931c  demo-invoices  invoices  Completed  0   0    0        0             2026-10-19 01:40  2026-10-19 01:40
-5e3330f8  demo-invoices  invoices  Completed  1   1    0        0             2026-10-19 01:40  2026-10-19 01:40
-772a43f1  demo-invoices  invoices  Completed  5   5    0        0             2026-10-19 01:40  2026-10-19 01:40
-55bd41b4  demo-invoices  invoices  Completed  1   1    0        0             2026-10-19 01:40  2026-10-19 01:40
-d36a90a0  demo-invoices  invoices  Completed  4   4    0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+c80be15e  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+609cb567  demo-invoices  invoices  Completed  3   3    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+4707c1f6  demo-invoices  invoices  Completed  5   5    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+02cd31fa  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+47028eb3  demo-invoices  invoices  Completed  4   4    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
 ```
 
 | run | mode | source change before it | `IN` | why |
 |---|---|---|---|---|
-| d36a90a0 | full | — | 4 | first read, no cursor |
-| 55bd41b4 | full | 1 insert, 1 update | **1** | only the insert — its key sorts past the cursor. The update is invisible to a key cursor |
-| 772a43f1 | watermark | the manifest changed mode | 5 | the table restarts — see [What restarts a table](#resume-restart-reset) |
-| 5e3330f8 | watermark | 1 update | **1** | the changed row's `updated_at` is past the cursor |
-| 87b4931c | watermark | — | 0 | nothing past the cursor |
+| 47028eb3 | full | — | 4 | first read, no cursor |
+| 02cd31fa | full | 1 insert, 1 update | **1** | only the insert — its key sorts past the cursor. The update is invisible to a key cursor |
+| 4707c1f6 | watermark | the manifest changed mode | 5 | the table restarts — see [What restarts a table](#resume-restart-reset) |
+| 609cb567 | watermark | 1 update | **3** | the changed row, and the two rows of that morning, read again |
+| c80be15e | watermark | — | 1 | the last row, read again. Later on, 0: [a change that arrives late](#a-change-that-arrives-late) |
 
 After run 2 the hub still said invoice 1002 was `open` while the source said `paid`: `mode: full`
 does not see updates.
@@ -169,13 +171,38 @@ does not see updates.
     - **A numeric primary key as the watermark.** `lm source jdbc discover` suggests one when
       it finds no timestamp (see `price_list` [below](#discover)) — it behaves like `mode: full`.
 
+### A change that arrives late { #a-change-that-arrives-late }
+
+A change can carry the same date as the last row read, or a slightly older one when someone was still saving it while
+the run passed. So each run starts **10 minutes before the last value it read**.
+
+- **`IN` counts the rows read again.** A row that did not change is not written, and raises no event.
+- **It stops by itself.** On a table that no longer changes, `IN` goes back to 0 after the margin has passed.
+- **Your source saves in long batches?** Give a longer margin, on the table or under `defaults`:
+
+    ```yaml
+    lookback: 2h        # s, m or h; 10m by default
+    ```
+
+    Apply it: the next run looks that far back, with nothing to reset.
+
+- **The column is a date without a time,** or its last value is a round one like `07:45:00`: each run reads the last day
+  again, and the one before, until the day after.
+- **The column is rounded to the month or the week:** give a `lookback` that long, in hours: `lookback: 750h`.
+- **The column is a number:** only the rows with the last number are read again, at each run. A number saved late, below
+  it, is still missed: prefer a date.
+- **Thousands of rows share one date,** after a bulk import for instance: the runs of the next 10 minutes read them all
+  again; for a date without a time, those of the next day. If that is too long, `lookback: 0s` starts right after the
+  last row read. A late change can then be missed.
+- **The source writes its local time, without a time zone:** in autumn, one hour happens twice. `lookback: 2h` covers it.
+
 ## Connection
 
 ```yaml
 connection:
   url: jdbc:postgresql://db.acme.io:5432/billing   # required
   user: ro_user                                    # required
-  password_env: ACME_DB_PASSWORD                   # required — a hub variable, else an lm secret
+  password_env: ACME_DB_PASSWORD                   # required — the name of an lm secret
   dialect: postgres                                # optional, inferred from the url
   zone: Europe/Paris                               # optional, UTC when absent
 ```
@@ -235,14 +262,15 @@ Each entry in `source.tables[]` is an **endpoint** of the connector:
 
 ```
 $ lm run list --connector demo-erp
-ID        CONNECTOR  ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-122112a8  demo-erp   price_list  Completed  0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
-d2eb4159  demo-erp   warehouses  Completed  0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
-4013a639  demo-erp   price_list  Completed  3   3    0        0             2026-10-19 01:41  2026-10-19 01:41
-664b8c9b  demo-erp   warehouses  Completed  2   2    0        0             2026-10-19 01:41  2026-10-19 01:41
+ID        CONNECTOR  ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+65f0ccd0  demo-erp   warehouses  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+39dfd7ed  demo-erp   price_list  Completed  0   0    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+c4c6be28  demo-erp   warehouses  Completed  2   2    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+d72d7f7f  demo-erp   price_list  Completed  3   3    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
 ```
 
-The first run read `warehouses` (2 rows) and `price_list` (3); the second found nothing new.
+The first run read `warehouses` (2 rows) and `price_list` (3); the second found nothing
+new: it read the last row of `warehouses` again ([why](#a-change-that-arrives-late)).
 `ENDPOINT` is also the second half of the endpoint commands' address:
 `lm endpoint reset-cursor demo-erp/warehouses`.
 
@@ -255,6 +283,7 @@ The first run read `warehouses` (2 rows) and `price_list` (3); the second found 
 | `schema` | yes (here or in `defaults`) | The source schema |
 | `mode` | yes (here or in `defaults`) | `full` or `watermark` |
 | `watermark_column` | when `mode: watermark` | The column that moves on every change |
+| `lookback` | no | How far before the last value a `watermark` run starts: `10m` by default, `0s` for none ([why](#a-change-that-arrives-late)) |
 | `pk_columns` | yes (here or in `defaults`) | The paging key and the hub table's key: one row per key. It must be unique **together** |
 | `indexes` | no | Postgres indexes to create on the hub table |
 | `rename` | no | Source column name → hub column name |
@@ -394,6 +423,9 @@ ID        CONNECTOR        ENDPOINT    STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  S
 ded8b2ac  demo-price-list  price_list  Failed  0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
 ✖ run failed: source column 'id' collides with a hub system column (_ingested_at, _mapping_version, _row_hash, _run_id, _source, id, tenant_id); it must reach the hub under another name — jdbc: source.tables[].rename; csv: a map-columns row hook under spec.mapping; kafka: no rename exists, the field must be renamed in the topic payload
 ```
+
+A column named [`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one) fails the run too, with its own message: the hub
+keeps that name for its own use on every table.
 
 `rename:` is the fix:
 
@@ -601,7 +633,7 @@ break theirs.
   - A table where it is empty on every row is read again at each run.
   - To be sure of every row, fill the column or read the table in `mode: full`.
 - **Changing `mode`, `watermark_column` or `pk_columns` reads the table again once.** `IN` shows
-  the full count; the table does not grow (run 772a43f1 above).
+  the full count; the table does not grow (run 4707c1f6 above).
 
 ### Restarting a table on purpose
 
@@ -611,11 +643,11 @@ the table name. It prints nothing; the next run's `IN` is the proof:
 ```
 $ lm endpoint reset-cursor demo-invoices/invoices
 $ lm connector run demo-invoices
-run scheduled: 22607df2-5515-425d-af55-46b9b6c26963
+run scheduled: d85fb5cf-d37d-4dfe-9003-9a0aaef5deef
 $ lm run list --connector demo-invoices --limit 2
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-22607df2  demo-invoices  invoices  Completed  5   5    0        0             2026-10-19 01:40  2026-10-19 01:40
-87b4931c  demo-invoices  invoices  Completed  0   0    0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+d85fb5cf  demo-invoices  invoices  Completed  5   5    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+c80be15e  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
 note: result hit the limit of 2 — there may be more
 ```
 
@@ -797,6 +829,7 @@ Error: validation failed: 1 error(s)
 | `mode` present and in {watermark, full} | ERROR | `spec.source.tables[i].mode` |
 | `schema` present, on the table or in `defaults` | ERROR | `spec.source.tables[i].schema` |
 | `mode: watermark` declares `watermark_column` | ERROR | `spec.source.tables[i].watermark_column` |
+| `lookback` is a number of `s`, `m` or `h` | ERROR | `spec.source.tables[i].lookback` |
 | `pk_columns` is a non-empty list | ERROR | `spec.source.tables[i].pk_columns` |
 | `chunk_size` is refused — chunking is fixed at 500 | ERROR | `spec.source.tables[i].chunk_size` |
 | No unknown per-table key | WARNING | `spec.source.tables[i].<key>` |
@@ -819,6 +852,7 @@ Error: validation failed: 1 error(s)
 | `password_env '...' is not in lm secret` | the tenant's `lm secret` does not hold that name | `lm secret set <NAME>`, or attach a credential through the guided flow |
 | `lm validate`: `required field missing` at `spec.source.tables[i].schema` | no `schema` on the table nor in `defaults` | add `schema:` — see [Per-table keys](#per-table-keys) |
 | `source column 'id' collides with a hub system column` | the source has a column named like one of the seven | add `rename: { id: source_id }` on that table |
+| `source column '_row_hash_form_one' is a name the hub keeps for a full refresh's own use` | the source has a column of that name | add a `rename:` for it on that table |
 | run `Failed`: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes that hub table | add `target: <name>` on that table — see [Two connectors reading a table of the same name](#two-connectors-reading-a-table-of-the-same-name) |
 | the run reads 0 rows and nothing is wrong | the cursor is already past everything | expected — change a row at the source, or `lm endpoint reset-cursor` |
 | updated rows never arrive | `mode: full`, or a watermark column the application does not move | switch to `watermark` on a column that moves |

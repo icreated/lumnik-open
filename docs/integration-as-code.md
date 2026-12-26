@@ -1,7 +1,7 @@
 # Integration as code
 
 An integrator who defrosts one ERP writes its universe once: a directory of YAML manifests,
-one per connector, entity, view, app, process and workflow. That directory *is* the installation.
+one per connector, entity, metric, view, app, process, workflow and so on. That directory *is* the installation.
 It goes in git, it is reviewed in a pull request, and it is replayed against another tenant
 by a loop.
 
@@ -16,8 +16,8 @@ This page is the operating manual for that. Four habits of `lm` make the loop po
 
 | In git | Never in git | Rebuilt, not stored |
 |---|---|---|
-| `kind: Connector`, `Entity`, `View`, `App`, `Process`, `Workflow`, `Export`, `SearchIndex` manifests | secret **values** — manifests carry the *name* (`password_env`, `token_env`, `key_env`), never the credential | the dynamic tables under schema `connector` (ingestion writes them) |
-| Kotlin scripts (`.kts`) — the operator copies them into the hub's [hooks directory](deploy.md#offer-kotlin-scripts-to-the-integrators); `lm hook scripts` lists them | the OIDC token in `~/.lm/config.yaml` | the RAG corpus (re-indexed from what was ingested) |
+| `kind: Connector`, `Entity`, `View`, `App`, `Process`, `Workflow`, `Export`, `Metric`, `Vital`, `Units`, `SearchIndex` manifests | secret **values** — manifests carry the *name* (`password_env`, `token_env`, `key_env`), never the credential | the dynamic tables under schema `connector` (ingestion writes them) |
+| Kotlin scripts (`.kts`) — the operator copies them into the hub's [hooks directory](deploy.md#offer-kotlin-scripts-to-the-integrators); `lm hook scripts` lists them | the OIDC token in `~/.lm/config.yaml` | the chat's content (indexed again when you apply a workflow or load a file) |
 | the apply order (below) — a `Makefile` or a numbered prefix | ingested rows, dead letters, run history | discovered schema cards (`lm source rediscover`) |
 
 Credentials are referenced by name and resolved in the hub's secret store,
@@ -26,21 +26,26 @@ Credentials are referenced by name and resolved in the hub's secret store,
 - A manifest is therefore safe to commit.
 - The same manifest works against dev, staging and production: only the name travels.
 
-!!! danger "Two fields break that, and a repository should ban them"
-    Two manifest fields take a secret **inline**, both declared *dev/test only*:
+!!! danger "Some fields break that, and a repository should ban them"
+    These take a secret **inline**, for development and tests only:
 
     | Field | Kind | What it does |
     |---|---|---|
-    | `spec.connection.password` | `jdbc-generic` | **Wins over `password_env`** when both are present — a manifest that looks safe because it names an env var is still overridden by the plain-text line above it. |
+    | `spec.connection.password` | `jdbc-generic` | **Wins over `password_env`** when both are present — a manifest that looks safe because it names a secret is still overridden by the plain-text line above it. |
     | `spec.auth.token_value` | `rest-generic` | A literal bearer token. `token_env` is read first, so nothing is overridden — but the secret itself is in the file. |
+    | `value` of a header that carries a credential, such as `Authorization` | `rest-generic` | The secret is in the file. Name it with `value_env` instead. |
+    | a password or a token inside a URL: `url`, `base_url`, `token_url`, an endpoint's path | both | The same. |
 
-    `lm validate` and `lm apply` name both — `WARN spec.connection.password`,
+    `lm validate` and `lm apply` name the first two — `WARN spec.connection.password`,
     `WARN spec.auth.token_value` — but a warning exits 0, so it gates nothing. Close them in CI,
-    before the validator runs:
+    before the validator runs. The first line finds the two fields, the second a credential in a URL:
 
     ```bash
-    ! grep -rnE '^[[:space:]]*(password|token_value):' 10-connectors/
+    ! grep -rnE '(^|[{,[:space:]])"?(password|token_value)"?[[:space:]]*:' 10-connectors/
+    ! grep -rniE '://[^/@[:space:]]+:[^/@[:space:]]+@|[?&;][a-z_]*(password|pwd|token|api_?key|secret)=' 10-connectors/
     ```
+
+    No line finds a header's `value`: look for it in review.
 
 ```text
 acme-si/
@@ -85,7 +90,7 @@ Applied connector "acme-desk-erp" — 1 endpoint
 
 - **In** — `-f -` reads the manifest from stdin, at every `-f` door (`apply`, `validate`,
   `entity apply`, `view apply`, `app apply`, `process apply`, `workflow apply`,
-  `export apply`, `search apply`, `connector apply`).
+  `export apply`, `metric apply`, `vital apply`, `units apply`, `search apply`, `connector apply`).
 - **Out** — `-o json` (or `yaml`) on every listing, plus the two discovery surfaces a
   generator reads: `lm source schema` and `lm source jdbc list-tables`. Notes such as
   *"result hit the limit"* go to **stderr**.

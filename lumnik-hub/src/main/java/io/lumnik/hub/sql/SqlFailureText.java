@@ -4,6 +4,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.error.Throwables;
 
 import io.lumnik.common.text.Text;
+import java.sql.BatchUpdateException;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
@@ -73,6 +74,12 @@ public final class SqlFailureText {
     /** What a caller may read of one failure: a database failure's first line only when its class is
      *  structural, else its SQLSTATE; anything else's first line. */
     private static String said(Throwable t) {
+        // A batch's own message is the driver's envelope — "Batch entry 0 INSERT … VALUES (…) was aborted" — whatever its
+        // class: its SQLSTATE alone. The server's sentence, when the batch carries it beneath, is the root instead (#2752).
+        if (t instanceof BatchUpdateException batch) {
+            return "SQLSTATE " + (batch.getSQLState() == null ? "unknown" : batch.getSQLState())
+                + " (a batch's own message quotes the rows it wrote, so it is withheld; the server log has it).";
+        }
         if (t instanceof SQLException sql) {
             String state = sql.getSQLState() == null && sql instanceof SQLFeatureNotSupportedException
                 ? "0A000" : sql.getSQLState();
@@ -126,7 +133,11 @@ public final class SqlFailureText {
      */
     public static String ownMessage(Throwable failure) {
         String own = failure.getMessage();
-        return Text.blank(own) ? null : Jdbc.forReader(withoutDriverText(own, failure));   // in words (#2262)
+        if (Text.blank(own)) return null;
+        // A wrapper built from its cause alone (new RuntimeException(cause)) holds cause.toString(), the cause's class
+        // and message: its own message is its cause's (#2658).
+        if (failure.getCause() != null && own.equals(failure.getCause().toString())) return ownMessage(failure.getCause());
+        return Jdbc.forReader(withoutDriverText(own, failure));   // in words (#2262)
     }
 
     /**

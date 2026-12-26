@@ -17,13 +17,14 @@ the next commitment.
 
 ## Isolation lives in the database
 
-Tenant isolation is not application code you have to trust. PostgreSQL Row-Level Security enforces
-it, below the application, so a bug in the application cannot bypass it. Three database roles carry
-three trust levels:
+The database keeps each tenant's ingested rows apart: a query on them that forgets to filter still
+returns one tenant's rows only. Three things are outside this protection: a wrong tenant in the user's
+token, the decisions and definitions the hub filters itself, and its maintenance work, which sees every
+tenant. Three database roles carry three trust levels:
 
-- requests run **under RLS**, on a role that owns nothing;
+- requests on your data run **under RLS**, on a role that owns nothing;
 - SQL written by the model runs on a role that can **only read**;
-- migrations, table creation and purges run on a third role, which bypasses RLS.
+- migrations, table creation, purges and the inbox run on a third role, which bypasses RLS.
 
 Which work uses which role, and what RLS does not protect against:
 [RLS & database roles](security/rls.md).

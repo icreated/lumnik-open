@@ -8,8 +8,41 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/spf13/cobra"
 )
+
+// #2663: an answer lm cannot read prints its words; the decoder's own text, which names Go types, only under -v.
+func TestRun_anUnreadableAnswerShowsTheDecoderOnlyWhenVerbose(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		root := &cobra.Command{
+			Use: "x", SilenceErrors: true, SilenceUsage: true,
+			RunE: func(*cobra.Command, []string) error {
+				var out struct {
+					N int `json:"n"`
+				}
+				return client.ReadAnswer("GET /api/x", []byte(`{"n":"x"}`), &out)
+			},
+		}
+		root.PersistentFlags().BoolP("verbose", "v", false, "")
+		args := []string{}
+		if verbose {
+			args = []string{"-v"}
+		}
+		root.SetArgs(args)
+		var out, errb bytes.Buffer
+		if code := Run(root, &out, &errb); code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		s := errb.String()
+		if !strings.HasPrefix(s, "Error: the hub's answer to GET /api/x could not be read: lm ") {
+			t.Fatalf("verbose=%v: got %q", verbose, s)
+		}
+		if got := strings.Contains(s, "Go struct field"); got != verbose {
+			t.Fatalf("verbose=%v: the decoder's text shown=%v in %q", verbose, got, s)
+		}
+	}
+}
 
 // The returned-error path is the one that produces today's 3 OTK findings:
 // a hub error body with a raw bidi/NUL rune, printed on exit.

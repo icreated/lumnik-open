@@ -9,6 +9,9 @@ import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Says when events wait (#1570).
@@ -29,14 +32,36 @@ public class EventHorizonWatch {
     /** How long an event may wait before the hub says so. A normal open transaction lasts seconds. */
     static final Duration PATIENCE = Duration.ofMinutes(2);
 
+    /**
+     * Each consumer's lag in seconds (#2691): the age of the first event it may read and has not, 0 when there is none.
+     * A cursor given by another cluster stands above every new event (#2277), so nothing is ever after it: its lag is
+     * the age of the first event written since it last moved.
+     */
+    private static final String LAG =
+        "SELECT c.consumer_name, greatest(extract(epoch FROM now() - n.created_at), 0) "
+        + "FROM core.event_consumer c LEFT JOIN LATERAL ("
+        + "(SELECT created_at FROM core.event_outbox WHERE " + EventOutboxRow.DECIDED
+        + " AND (xact_id, id) > (c.last_xact_id, c.last_event_id) ORDER BY xact_id, id LIMIT 1) UNION ALL "
+        + "(SELECT created_at FROM core.event_outbox WHERE c.last_xact_id >= " + EventOutboxRow.NEXT_XACT
+        + " AND created_at > c.updated_at ORDER BY created_at LIMIT 1)) n ON true";
+
     @Inject EntityManager em;
+    @Inject EventGauges gauges;
 
     @Scheduled(every = "60s", delayed = "60s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void tick() {
-        TenantContext.runAsSystem(this::check);
+        try {
+            TenantContext.runAsSystem(this::check);
+        } catch (RuntimeException e) {
+            gauges.unknown();
+            throw e;
+        }
     }
 
-    /** How many committed events have waited longer than {@link #PATIENCE}; a warning when any has. */
+    /**
+     * How many committed events have waited longer than {@link #PATIENCE}; a warning when any has. What it read goes to
+     * the {@link EventGauges} too.
+     */
     @Transactional
     public long check() {
         em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
@@ -62,6 +87,13 @@ public class EventHorizonWatch {
                       + "look for a database session left idle in transaction.",
                       waiting, PATIENCE.toMinutes());
         }
+        gauges.known(lagSeconds(), waiting, elsewhere);
         return waiting;
+    }
+
+    private Map<String, Double> lagSeconds() {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = em.createNativeQuery(LAG).getResultList();
+        return rows.stream().collect(Collectors.toMap(r -> (String) r[0], r -> ((Number) r[1]).doubleValue()));
     }
 }

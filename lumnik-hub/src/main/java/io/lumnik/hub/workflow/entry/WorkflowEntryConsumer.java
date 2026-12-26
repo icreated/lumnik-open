@@ -1,6 +1,9 @@
 package io.lumnik.hub.workflow.entry;
 
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.event.DeadLetterReplayer;
 import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
@@ -10,6 +13,7 @@ import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowManifest.EntryDef;
 import io.lumnik.hub.workflow.WorkflowRegistry;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -42,6 +46,7 @@ public class WorkflowEntryConsumer implements DeadLetterReplayer {
     @Inject WorkflowRegistry registry;
     @Inject EntryEvaluator evaluator;
     @Inject EventDeadLetters deadLetters;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     @Scheduled(every = "${lumnik.workflow.entries.every:5s}", concurrentExecution = SKIP)
     void tick() {
@@ -96,6 +101,11 @@ public class WorkflowEntryConsumer implements DeadLetterReplayer {
             .filter(g -> name == null || g.name().equals(name)).toList();
         if (graphs.isEmpty()) throw new IllegalStateException(name == null
             ? "no workflow with entries watches the table any more" : "workflow '" + name + "' has no entries any more");
-        for (WorkflowGraph g : graphs) evaluate(event, g);
+        for (WorkflowGraph g : graphs) {
+            evaluate(event, g);
+            if (!Jdbc.transaction(adminDs, "WorkflowEntryConsumer.replay", (Jdbc.TxFunction<Boolean>) c ->
+                    TableScope.carried(c, event.getTenantId(), g.scope(), g.table())))
+                throw new IllegalStateException("workflow '" + g.name() + "' decides nothing: its table is not in its scope");
+        }
     }
 }

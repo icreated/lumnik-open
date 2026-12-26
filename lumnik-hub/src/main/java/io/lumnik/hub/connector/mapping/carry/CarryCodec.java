@@ -84,7 +84,7 @@ public final class CarryCodec {
     try {
       bytes = M.writeValueAsBytes(root).length;
     } catch (JsonProcessingException e) {
-      throw new CarryRefusedException("the carried values could not be written: " + e.getOriginalMessage());
+      throw new CarryRefusedException("the carried values could not be written");   // never Jackson's text, which names a type (#2683)
     }
     if (bytes > MAX_BYTES) {
       throw new CarryRefusedException("the carried values take " + bytes + " bytes, above 64 KiB — a carried value "

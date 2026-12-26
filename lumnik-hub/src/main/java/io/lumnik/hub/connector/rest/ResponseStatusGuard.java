@@ -60,13 +60,15 @@ public final class ResponseStatusGuard {
                 + " — refusing to follow it or ingest its body as data");
         }
 
-        String detail = " — refusing to ingest its body as data: " + Snippets.bound(resp.body());
         if (RETRYABLE.contains(status)) {
-            throw new TransientFailureException(
-                "upstream returned HTTP " + status + " (transient)" + detail, null);
+            throw new TransientFailureException("upstream returned HTTP " + status + " (transient)" + NOT_DATA, null);
         }
-        throw new ConnectorException("upstream returned HTTP " + status + " (permanent)" + detail);
+        throw new ConnectorException("upstream returned HTTP " + status + " (permanent)" + NOT_DATA);
     }
+
+    /** What the hub did with the body, never the body: it is the source's own and can carry business data (#2683); a
+     *  pre-flight's sample shows it. */
+    private static final String NOT_DATA = " — refusing to ingest its body as data";
 
     /**
      * Where a redirect pointed, said by its scheme and host only (#1166): a {@code Location} can

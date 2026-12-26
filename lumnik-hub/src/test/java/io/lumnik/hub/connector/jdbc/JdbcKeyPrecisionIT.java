@@ -149,7 +149,7 @@ class JdbcKeyPrecisionIT {
 
         Drained run = driver.drain(fixture(table, "k"), before);
 
-        assertThat(run.processed()).as("the row after 500").isEqualTo(1);
+        assertThat(run.processed()).as("the row the last run stopped at (#2717), and the one after").isEqualTo(2);
     }
 
     /** A cursor persisted before #2607 holds a time key to the second: it still resumes, after that second. */

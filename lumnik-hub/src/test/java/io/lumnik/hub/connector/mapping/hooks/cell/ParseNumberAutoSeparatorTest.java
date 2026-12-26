@@ -98,4 +98,26 @@ class ParseNumberAutoSeparatorTest {
     assertThat(parse("decimal-separator: \"" + separator + "\"", value, new MappingState()))
         .isEqualTo(new BigDecimal(expected));
   }
+
+  /** #2763 review: with both separators, the last is the decimal one, and the other groups thousands or nothing does. */
+  @ParameterizedTest(name = "{0} → {1}")
+  @CsvSource(delimiter = '|', nullValues = "refused", textBlock = """
+      1,234.5       | 1234.5
+      1.234,5       | 1234.5
+      -1.234.567,89 | -1234567.89
+      12,34,567.50  | 1234567.50
+      001,234.50    | 1234.50
+      1,23.5        | refused
+      1.23,5        | refused
+      12,5.75       | refused
+      1.2.3,4       | refused
+      1234,567.8    | refused
+      ,123.5        | refused
+      """)
+  void autoReadsTheOtherSeparatorOnlyBetweenThousands(String value, String expected) throws Exception {
+    MappingState state = new MappingState();
+    assertThat(parse("", value, state)).isEqualTo(expected == null ? null : new BigDecimal(expected));
+    assertThat(state.cellRefusal()).isEqualTo(expected == null
+        ? "a thousands separator stands elsewhere than between groups of three digits" : null);
+  }
 }

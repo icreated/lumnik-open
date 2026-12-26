@@ -33,6 +33,7 @@ flowchart LR
 | You run | Roles it needs |
 |---|---|
 | `lm connector …`, `lm run …`, `lm dlq …`, `lm endpoint …`, `lm csv ingest`, `lm apply -f` (connector) | `lm_integrator` |
+| `lm metric apply` and `delete`, `lm vital apply` and `rm`, `lm units apply` and `rm`, `lm period close`, `lm status` | `lm_integrator` |
 | `lm view apply`, `lm app apply`, `lm workflow …`, `lm search …` (but `query`), `lm export …`, `lm hook scripts`, `lm secret list` | `lm_integrator` |
 | `lm entity apply`, `lm entity delete`, `lm entity resolve`, `lm entity assert-same`, `lm entity assert-distinct` | `lm_admin` |
 | `lm process …` (every subcommand, list included) | `lm_admin` |
@@ -41,6 +42,7 @@ flowchart LR
 | `lm observations …` | `lm_integrator` **and** `lm_admin` |
 | `lm integration …`, `lm outputs …`, `lm notify deliveries`, `lm notify replay` | `lm_integrator` **and** `lm_admin` |
 | `lm notify add`, `list`, `rm`, user and SCIM token administration | `lm_admin` |
+| `lm metric list` and `get`, `lm vital list` and `get`, `lm units get`, `lm period list` and `get` | `lm_user` |
 | `lm entity get`, `lm view …` (read), `lm inbox`, `lm ask`, `lm chat`, `lm search query`, the PWA | `lm_user` |
 
 The bundled `integrator` account holds the three roles, so every line works with it. Check this
@@ -48,9 +50,11 @@ table when the client's own IdP grants the roles.
 
 ### On a hub with several tenants
 
-Each tenant sees only the entities, views and apps applied for it. Those applied as `hubadmin` are shared with
-every tenant. On a hub with several tenants, only `lm_superadmin` runs `lm entity apply` and `delete`, `lm view apply` and `delete`, `lm app apply` and `delete`, and
-`lm rag reindex`. With one tenant, the table above holds.
+Each tenant sees only the entities, views, apps, metrics, vitals and units applied for it. Those applied as
+`hubadmin` are shared with every tenant.
+
+**On a hub with several tenants, only `lm_superadmin` applies and removes them**, and runs `lm rag reindex`.
+With one tenant, the table above holds.
 
 - **Several tenants** means two tenants besides `hubadmin`. The bundled `default` tenant is one, so the first tenant
   you create turns the rule on, at the next write. An archived tenant still counts. You have nothing to do while a tenant is created: a
@@ -194,6 +198,7 @@ refused all of them, whatever its other roles:
 - outputs: `lm integration`, `lm notify`, `lm outputs`, the live event stream;
 - the event dead letters, `/api/platform/events/dead-letters`;
 - the platform reindex, `lm rag reindex`;
+- the tenant's units, `lm units get`, `apply`, `rm`;
 - users, roles and organisations, `/api/tenants/{tid}/…`, and SCIM tokens;
 - tenants, `/api/tenants` (`lm_superadmin`).
 
@@ -243,7 +248,7 @@ The password never left the hub, whatever host `base_url` named.
 | `Error: API error 403: missing role lm_integrator` | the platform gate, in front of every `/api/platform/*` path | Grant `lm_integrator` |
 | `Error: API error 403 (forbidden): no details from the server — your account may lack the required role` | the endpoint's role gate (an empty-body `403`) | Grant the role the gesture needs: [the table above](#which-role-for-which-gesture) |
 | `Error: access refused (403): scope not granted` | the scope gate: the caller holds `scope:*` roles and none matches the resource | Grant the matching `scope:<tag>`, or remove all scope roles to go tenant-wide |
-| `scope not granted` on `lm integration`, `lm notify`, `lm outputs`, `lm secret`, `lm hook list`/`get`, `lm rag reindex`, or on `/api/tenants/…` | these endpoints are tenant-wide: the caller holds any `scope:*` role | Use an account with no `scope:*` role ([the list](#what-a-scope-bound-caller-cannot-do); outputs: [Outputs](../outputs.md)) |
+| `scope not granted` on `lm integration`, `lm notify`, `lm outputs`, `lm secret`, `lm hook list`/`get`, `lm units`, `lm rag reindex`, or on `/api/tenants/…` | these endpoints are tenant-wide: the caller holds any `scope:*` role | Use an account with no `scope:*` role ([the list](#what-a-scope-bound-caller-cannot-do); outputs: [Outputs](../outputs.md)) |
 | `Error: connector "orders" not found`, an empty `lm run list` or `lm dlq list`, or `scope not granted` on `lm connector scope`, `lm run …`, `lm dlq …` — though an unscoped account sees the connector | the caller holds `scope:*` roles, but not every scope that connector carries | Grant every scope the connector carries, or use an account with no scope role |
 | `scope not granted` on `lm csv ingest` | the ingest asks for a scope the caller does not hold; without `--scope` it asks for `system` | Pass `--scope <tag>` with a granted tag |
 | `scope not granted` on `lm source jdbc add` | the guided add creates a scopeless connector | Declare the connector in a manifest with `scopes:`, or use an account with no scope role |

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.pagination;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import org.junit.jupiter.api.Test;
 
@@ -39,12 +40,22 @@ class VariableCursorBindingTest {
         // ClassCastException cause — while preserving the variable-name context.
         RestRequest req = RestRequest.post("http://x/graphql", "[1,2,3]");
 
-        IllegalStateException ex = assertThrows(IllegalStateException.class,
+        // The endpoint's configuration, refused in its own words: what a failed run serves (#2683).
+        ConfigValidationException ex = assertThrows(ConfigValidationException.class,
             () -> new VariableCursorBinding("after").bind(req, "CUR"));
 
         assertTrue(ex.getMessage().contains("after"), () -> "context lost: " + ex.getMessage());
-        assertNotNull(ex.getCause());
-        assertTrue(ex.getCause().getMessage() != null && ex.getCause().getMessage().contains("JSON object"),
-            () -> "expected a clear 'not a JSON object' cause, got: " + ex.getCause());
+        assertTrue(ex.getMessage().contains("is a list, not a JSON object"), () -> "no clear reason: " + ex.getMessage());
+    }
+
+    @Test
+    void a_body_that_is_not_json_is_refused_without_quoting_it() {
+        RestRequest req = RestRequest.post("http://x/graphql", "{ query: secret-looking-text");
+
+        ConfigValidationException ex = assertThrows(ConfigValidationException.class,
+            () -> new VariableCursorBinding("after").bind(req, "CUR"));
+
+        assertTrue(ex.getMessage().contains("after") && ex.getMessage().contains("not valid JSON"), ex::getMessage);
+        assertFalse(ex.getMessage().contains("secret-looking-text"), ex::getMessage);
     }
 }

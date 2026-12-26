@@ -19,8 +19,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Map;
@@ -149,40 +152,73 @@ public class SourceKeyIndex {
    * A key of this chunk that this run already wrote with other content (#1196): a watermark reader pages
    * on {@code (watermark, key)}, so the rows of a key that is not one sit in any two chunks, and the upsert
    * would keep the later without a word. A row this run rewrote unchanged (a chunk read again) has the same
-   * hash and is not one. Read through this tenant's key index, the predicate written out so the planner
-   * can use it.
+   * hash and is not one. Read through this tenant's key index ({@link KeyProbe}): a chunk costs its own keys, however
+   * many rows the run has written.
    */
   public void refuseRepeatedKeyInRun(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                      List<Map<String, Object>> sys, Map<String, String> types,
                                      long tenantId, String source, UUID runId) {
     if (runId == null) return;
-    List<String> key = spec.key();
-    StringBuilder values = new StringBuilder();
-    for (int r = 0; r < rows.size(); r++) {
-      values.append(r == 0 ? "(" : ", (");
-      for (String col : key) values.append("CAST(? AS ").append(types.getOrDefault(col, "TEXT")).append("), ");
-      values.append("?)");
-    }
-    StringBuilder on = new StringBuilder();
-    for (int i = 0; i < key.size(); i++) {
-      on.append(i == 0 ? "" : " AND ").append("t.").append(quoteIdent(key.get(i))).append(" IS NOT DISTINCT FROM v.c").append(i);
-    }
-    String columns = IntStream.range(0, key.size()).mapToObj(i -> "c" + i).collect(Collectors.joining(", "));
-    String sql = "SELECT 1 FROM " + fqn(spec) + " t JOIN (VALUES " + values + ") v(" + columns + ", h) ON " + on
-        + " WHERE " + predicate("t.", tenantId, source)
-        + " AND t._run_id = ? AND t._row_hash <> v.h LIMIT 1";
-    try (Connection c = adminDs.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-      int i = 1;
-      for (int r = 0; r < rows.size(); r++) {
-        for (String col : key) ps.setObject(i++, DynamicTableWriter.bindable(rows.get(r).get(col), types.get(col)));
-        ps.setString(i++, (String) sys.get(r).get("_row_hash"));
-      }
-      ps.setObject(i, runId);
-      try (ResultSet rs = ps.executeQuery()) {
-        if (rs.next()) throw repeatedKey(spec, "this run read two different rows with the same key", false);
+    try (Connection c = adminDs.getConnection()) {
+      for (KeyProbe probe : probes(spec, rows, sys)) {
+        try (PreparedStatement ps = c.prepareStatement(probe.sql(spec, types, tenantId, source))) {
+          probe.bind(ps, types, runId);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) throw repeatedKey(spec, "this run read two different rows with the same key", false);
+          }
+        }
       }
     } catch (SQLException e) {
       throw new ConnectorException(Jdbc.failureText("SourceKeyIndex.refuseRepeatedKeyInRun", e), e);
+    }
+  }
+
+  /** The chunk's rows, one probe per set of key columns they leave NULL: one probe for a key always filled. */
+  static Collection<KeyProbe> probes(MappingTarget.Table spec, List<Map<String, Object>> rows,
+                                     List<Map<String, Object>> sys) {
+    Map<List<String>, KeyProbe> byFilled = new LinkedHashMap<>();
+    for (int i = 0; i < rows.size(); i++) {
+      Map<String, Object> row = rows.get(i);
+      List<String> filled = spec.key().stream().filter(col -> row.get(col) != null).toList();
+      KeyProbe probe = byFilled.computeIfAbsent(filled, f -> new KeyProbe(f, new ArrayList<>()));
+      probe.rows().add(new Keyed(row, (String) sys.get(i).get("_row_hash")));
+    }
+    return byFilled.values();
+  }
+
+  /** A row of the chunk and its {@code _row_hash}. */
+  record Keyed(Map<String, Object> row, String hash) {}
+
+  /**
+   * Rows that fill the same key columns, and the question asked for them. A filled column is compared with {@code =}
+   * and an empty one with {@code IS NULL}, the two forms an index serves: PostgreSQL has none for
+   * {@code IS NOT DISTINCT FROM}, which compared every row of the chunk with every row of the run (#2714).
+   *
+   * <p>One lookup per key, {@code LIMIT 1} since the index holds one row for it. The limit also keeps the planner from
+   * joining the two sets: a first load outruns ANALYZE, and a table believed small would be read whole at each chunk.
+   */
+  record KeyProbe(List<String> filled, List<Keyed> rows) {
+
+    /** The index's predicate is written out, so the planner can use it. */
+    String sql(MappingTarget.Table spec, Map<String, String> types, long tenantId, String source) {
+      String row = filled.stream().map(col -> "CAST(? AS " + types.getOrDefault(col, "TEXT") + "), ")
+          .collect(Collectors.joining("", "(", "?)"));
+      String columns = IntStream.range(0, filled.size()).mapToObj(i -> "c" + i + ", ").collect(Collectors.joining());
+      String sameKey = spec.key().stream()
+          .map(col -> "t." + quoteIdent(col) + (filled.contains(col) ? " = v.c" + filled.indexOf(col) : " IS NULL"))
+          .collect(Collectors.joining(" AND "));
+      return "SELECT 1 FROM (VALUES " + String.join(", ", Collections.nCopies(rows.size(), row)) + ") v(" + columns
+          + "h) CROSS JOIN LATERAL (SELECT t._run_id, t._row_hash FROM " + fqn(spec) + " t WHERE " + sameKey + " AND "
+          + predicate("t.", tenantId, source) + " LIMIT 1) held WHERE held._run_id = ? AND held._row_hash <> v.h LIMIT 1";
+    }
+
+    void bind(PreparedStatement ps, Map<String, String> types, UUID runId) throws SQLException {
+      int i = 1;
+      for (Keyed keyed : rows) {
+        for (String col : filled) ps.setObject(i++, DynamicTableWriter.bindable(keyed.row().get(col), types.get(col)));
+        ps.setString(i++, keyed.hash());
+      }
+      ps.setObject(i, runId);
     }
   }
 

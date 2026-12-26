@@ -11,8 +11,11 @@ import org.postgresql.copy.CopyManager;
 import org.postgresql.core.BaseConnection;
 
 import javax.sql.DataSource;
+import java.io.IOException;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.List;
 
 /**
@@ -51,18 +54,18 @@ public abstract class CopyItemWriter<T> implements ItemWriter<T> {
    */
   protected abstract String toCsvRow(T item);
 
-  /**
-   * Executes a COPY FROM for all items.
-   * <p>
-   * If the list is empty, returns {@link WriteOutcome.AllWritten AllWritten}(0).
-   * On error, returns {@link WriteOutcome.AllFailed AllFailed}.
-   * </p>
-   */
   /** The datasource the batch runs on; a seam so a test can hand a failing one. */
   protected DataSource dataSource() {
     return CDI.current().select(DataSource.class).get();
   }
 
+  /**
+   * Executes a COPY FROM for all items.
+   * <p>
+   * If the list is empty, returns {@link WriteOutcome.AllWritten AllWritten}(0).
+   * A database failure returns {@link WriteOutcome.AllFailed AllFailed}; anything else propagates as a chunk failure.
+   * </p>
+   */
   @Override
   public WriteOutcome write(List<T> items, ConnectorContext ctx) {
     if (items.isEmpty()) {
@@ -78,9 +81,12 @@ public abstract class CopyItemWriter<T> implements ItemWriter<T> {
       }
       long rows = copy.copyIn(copyCommand(), new StringReader(sb.toString()));
       return new WriteOutcome.AllWritten((int) rows);
-    } catch (Exception e) {
-      // The same rule as ChunkExecutor.failure: a batch failure quotes its row, and class 22/23 text is withheld (#1679).
-      return new WriteOutcome.AllFailed(SqlFailureText.withCause(e), e);
+    } catch (SQLException e) {
+      // A database failure, as the run's funnel says one: the server's sentence, class 22/23 text withheld (#1648, #1679).
+      // Anything else — a row toCsvRow could not write — propagates: a chunk failure the funnel words (#2688).
+      return new WriteOutcome.AllFailed(SqlFailureText.rootMessage(e), e);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);   // copyIn's signature: a StringReader does not throw
     }
   }
 }

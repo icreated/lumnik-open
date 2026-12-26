@@ -74,7 +74,7 @@ public class SessionCookies {
     Session current(AuthSpec.Owner owner, String login, Open open) throws Exception {
         while (true) {
             Slot slot = slots.computeIfAbsent(owner, k -> new Slot(clock.instant()));
-            slot.lock.lock();
+            slot.lock.lockInterruptibly();   // a cancelled run does not wait out another's call (#2741)
             try {
                 if (slot.dropped) continue;
                 slot.askedAt = clock.instant();

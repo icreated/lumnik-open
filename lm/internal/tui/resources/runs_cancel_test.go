@@ -55,7 +55,8 @@ func TestRunsHandleKey_cInvokesCancel(t *testing.T) {
 // finish normally).
 func TestRunsCancel_successToastsRequestedNeverClaimsCancelled(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
+		w.WriteHeader(http.StatusAccepted) // RunAdminResource's answer for a run in flight
+		_, _ = w.Write([]byte(`{"status":"cancellation requested","runId":"run-1"}`))
 	}))
 	defer srv.Close()
 

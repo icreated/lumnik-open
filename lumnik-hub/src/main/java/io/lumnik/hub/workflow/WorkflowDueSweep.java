@@ -5,6 +5,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
@@ -134,6 +135,7 @@ public class WorkflowDueSweep {
                 if (g.due() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
+                    if (conditions.leftItsScope(adminDs, tenant, g)) continue;
                     CitedColumns.rebuiltOnce(() -> {
                         sweepOne(tenant, g, now);
                         return null;
@@ -339,6 +341,8 @@ public class WorkflowDueSweep {
             // deadline this read missed and the insert still finds fresh (a ledger row deleted between) asks it inside.
             if (anyFresh(tenant, g, docs)) health.get();
             Jdbc.transaction(adminDs, "WorkflowDueSweep.alert", c -> {
+                // the table may have left the scope since the sweep began: nothing said, nor remembered as said (#2761)
+                if (!TableScope.held(c, tenant, g.scope(), g.table())) return;
                 if (!Jdbc.exists(c, "WorkflowDueSweep.stillDeclared", STILL_DECLARED_SQL, ps -> {
                     ps.setLong(1, tenant);
                     ps.setString(2, g.name());

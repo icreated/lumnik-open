@@ -43,7 +43,7 @@ LIMIT 500
 
 | You see | It means | Do this |
 |---|---|---|
-| `Error: API error 409: no schema discovered for scope '…' — apply an entity or run discovery first` | Ask knows no table in this scope yet | Run a connector of that scope, or apply an entity. Then `lm source rediscover --scope <tag>` |
+| `Error: API error 409: no schema discovered for scope '…' — apply an entity or run discovery first`, then `  hint: lm entity apply registers a schema for the scope; ask again after it lands` | Ask knows no table in this scope yet | Run a connector of that scope, or apply an entity. Then `lm source rediscover --scope <tag>` |
 | *I have no data declared for this scope yet…* | the scope exists, with no table | Same |
 | *I can't answer that from the data available for this scope — the question doesn't map to the declared schema.* | the question names nothing the scope holds | Rephrase with the words of the columns: `lm source schema --scope <tag>` lists them |
 | *… not a declared value of segment (known: GOLD, SILVER, BRONZE)* | you asked about a value the entity does not declare | A typo: ask again. A real value: add it to the entity's `values`, re-apply |

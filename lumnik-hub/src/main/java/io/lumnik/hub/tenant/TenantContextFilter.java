@@ -4,6 +4,7 @@ import io.lumnik.common.security.CurrentRolesHolder;
 import io.lumnik.common.tenant.Caller;
 import io.lumnik.common.tenant.CurrentTenantHolder;
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.security.RefusalLog;
 import io.lumnik.hub.api.ApiErrors;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -64,6 +65,8 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
 
     @Inject
     Instance<JsonWebToken> jwtInstance;
+
+    @Inject RefusalLog refusals;
 
     /** The Act-1 seam: the JIT implementation ships with the closed side; absent → 401 on
      *  user_id-less JWTs (fail closed). */
@@ -324,7 +327,7 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
     }
 
     private void abort(ContainerRequestContext ctx, String msg) {
-        LOG.warnf("JWT auth rejected: %s", msg);
+        refusals.claims(msg);
         ctx.abortWith(ApiErrors.unauthorized(msg));
     }
 
@@ -337,15 +340,19 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
      * names the claim; its value goes to DEBUG only.
      */
     private Optional<Long> parseLongClaim(JsonWebToken token, String claim) {
-        Object raw = token.getClaim(claim);
-        if (raw == null) return Optional.empty();
-        Optional<Long> id = wholeNumber(raw instanceof JsonNumber jn ? jn.bigDecimalValue() : raw);
-        if (id.isEmpty() || id.get() <= 0) {
+        Optional<Long> id = idClaim(token, claim);
+        if (id.isEmpty() && token.getClaim(claim) != null) {
             LOG.warnf("Invalid %s claim: not a positive integer", claim);   // the name, never the value
-            LOG.debugf("  (%s=%s)", claim, raw);
-            return Optional.empty();
+            LOG.debugf("  (%s=%s)", claim, token.getClaim(claim));
         }
         return id;
+    }
+
+    /** {@link #parseLongClaim}'s reading, without a word: the platform gate's, which names the caller it refuses. */
+    public static Optional<Long> idClaim(JsonWebToken token, String claim) {
+        Object raw = token.getClaim(claim);
+        if (raw == null) return Optional.empty();
+        return wholeNumber(raw instanceof JsonNumber jn ? jn.bigDecimalValue() : raw).filter(id -> id > 0);
     }
 
     /** A whole number from a claim value — a Number with no fraction, or a string of digits; empty otherwise. */

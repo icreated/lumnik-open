@@ -74,7 +74,7 @@ class CsvTypeInferenceTest {
         Locale previous = Locale.getDefault();
         try {
             Locale.setDefault(Locale.forLanguageTag("tr"));
-            assertThat(new CsvIngestService().inferSchema(List.of(Map.of("ID", "7", "amount", "12")))
+            assertThat(inferred(List.of(Map.of("ID", "7", "amount", "12")))
                 .stream().map(p -> p.name()).toList()).containsExactly("amount");
         } finally {
             Locale.setDefault(previous);
@@ -85,7 +85,7 @@ class CsvTypeInferenceTest {
     @Test
     void a_header_named_as_a_column_of_the_hybrid_table_is_not_promoted() {
         for (String reserved : new TreeSet<>(HybridJsonbSpec.RESERVED_COLUMNS)) {
-            assertThat(new CsvIngestService().inferSchema(List.of(Map.of(reserved, "7", "amount", "12")))
+            assertThat(inferred(List.of(Map.of(reserved, "7", "amount", "12")))
                 .stream().map(p -> p.name()).toList())
                 .as("%s stays out of the promoted columns", reserved).containsExactly("amount");
         }
@@ -98,7 +98,25 @@ class CsvTypeInferenceTest {
     }
 
     private static SqlType promotedType(List<Map<String, Object>> sample, String col) {
-        return new CsvIngestService().inferSchema(sample).stream()
+        return inferred(sample).stream()
             .filter(p -> p.name().equals(col)).findFirst().orElseThrow().type();
+    }
+
+    /** #2715: a number does not start with a useless zero, a code does. */
+    @ParameterizedTest
+    @CsvSource({
+        "01000, TEXT", "00, TEXT", "-01, TEXT", "00.5, TEXT", "01.5, TEXT", "00012345678901, TEXT",
+        "0, BIGINT", "-0, BIGINT", "10, BIGINT", "-12, BIGINT", "0.5, DECIMAL", "-0.5, DECIMAL", "0.050, DECIMAL",
+        "9223372036854775807, BIGINT", "9223372036854775808, DECIMAL", "123456789012345678901234, DECIMAL", "123456789012345678901234567890123456789, TEXT",
+    })
+    void a_value_is_typed_only_as_what_it_reads_back_as(String cell, SqlType type) {
+        assertThat(promotedType(List.of(row("v", cell)), "v")).isEqualTo(type);
+        assertThat(promotedType(List.of(row("v", cell), row("v", "7")), "v")).as("beside a number").isEqualTo(type);
+    }
+
+    private static List<HybridJsonbSpec.PromotedColumn> inferred(List<Map<String, Object>> rows) {
+        CsvIngestService.ColumnTypes types = new CsvIngestService.ColumnTypes(Map.of());
+        rows.forEach(types::add);
+        return types.columns();
     }
 }

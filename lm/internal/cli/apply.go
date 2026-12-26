@@ -70,8 +70,8 @@ func printApplied[T any](cmd *cobra.Command, resp []byte, human func(io.Writer, 
 		return output.PrintObject(cmd.OutOrStdout(), format, json.RawMessage(resp))
 	}
 	var applied T
-	if err := json.Unmarshal(resp, &applied); err != nil {
-		return fmt.Errorf("the hub's answer to the apply is not readable: %w", err)
+	if err := client.ReadAnswer("", resp, &applied); err != nil {
+		return err
 	}
 	human(cmd.OutOrStdout(), applied)
 	return nil

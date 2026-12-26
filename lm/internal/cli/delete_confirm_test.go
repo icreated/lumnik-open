@@ -67,7 +67,7 @@ var destructiveDeletes = []struct {
 		"Type 'delete' to delete connector orders (csv-file) — 1204 rows of connector.t_orders, its run history and RAG chunks: ",
 		"/api/platform/connectors/c1"},
 	{[]string{"entity", "delete", "product"},
-		"Type 'delete' to delete entity product — its view, for every tenant, and search index pool-products: ",
+		"Type 'delete' to delete entity product — its view (for every tenant if the entity is shared), and search index pool-products: ",
 		"/api/entities/product"},
 	{[]string{"search", "rm", "pool-products"},
 		"Type 'delete' to delete search index pool-products over entity Product — its projected documents are purged: ",
@@ -141,7 +141,7 @@ func TestDestructiveDelete_forceAsksNothing(t *testing.T) {
 // An entity no search index covers names its view alone.
 func TestEntityDelete_withoutAnIndexNamesItsViewAlone(t *testing.T) {
 	_, out, _ := runDelete(t, "", "entity", "delete", "Customer")
-	if want := "Type 'delete' to delete entity Customer — its view, for every tenant: "; !strings.HasPrefix(out, want) {
+	if want := "Type 'delete' to delete entity Customer — its view (for every tenant if the entity is shared): "; !strings.HasPrefix(out, want) {
 		t.Errorf("out = %q, want %q", out, want)
 	}
 }

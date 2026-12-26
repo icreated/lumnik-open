@@ -423,14 +423,14 @@ func cancelToast(t *testing.T, word string) string {
 
 func TestRuns_cancelOfAQueuedRunToastsThatItHadNotStarted(t *testing.T) {
 	got := cancelToast(t, "cancelled")
-	if !strings.Contains(got, "it had not started") || strings.Contains(got, "current chunk") {
+	if !strings.Contains(got, "it had not started") || strings.Contains(got, "batch it is writing") {
 		t.Errorf("toast = %q", got)
 	}
 }
 
 func TestRuns_cancelOfARunningRunToastsTheChunkBoundary(t *testing.T) {
 	got := cancelToast(t, "cancellation requested")
-	if !strings.Contains(got, "ends after the current chunk") {
+	if !strings.Contains(got, "ends at once, or after the batch it is writing") {
 		t.Errorf("toast = %q", got)
 	}
 }

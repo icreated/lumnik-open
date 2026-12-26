@@ -116,8 +116,10 @@ class CsvCarryChunkingTest {
     var resumed = GlobReaders.of(glob, parser, false, true);
     ConnectorCursor cursor = ((ReadResult.HasMore<Map<String, Object>>) first).nextCursor();
 
+    // #2656: the file by the name its manifest gives it (here, under GlobReaders' root "/"), never its absolute path
     assertThatThrownBy(() -> resumed.read(2, cursor, ReaderTestContexts.newRun()))
-        .isInstanceOf(StaleCarryException.class).hasMessageContaining("lm endpoint reset-cursor");
+        .isInstanceOf(StaleCarryException.class).hasMessageContaining("lm endpoint reset-cursor")
+        .hasMessageContaining(GlobReaders.ANYWHERE.named(a)).message().doesNotContain(a.toString());
   }
 
   /**

@@ -2,7 +2,6 @@ package client
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -35,7 +34,9 @@ type CsvIngestPromote struct {
 type CsvIngestFile struct {
 	SourceFile     string             `json:"sourceFile"`
 	TableName      string             `json:"tableName"`
+	RowsRead       int                `json:"rowsRead"`
 	RowsWritten    int                `json:"rowsWritten"`
+	TableRows      *int64             `json:"tableRows"` // nil from a hub older than #2704
 	PromoteColumns []CsvIngestPromote `json:"promoteColumns"`
 	Refreshed      bool               `json:"refreshed"`
 }
@@ -50,6 +51,7 @@ type CsvIngestResult struct {
 	RowsRead       int                `json:"rowsRead"`
 	RowsWritten    int                `json:"rowsWritten"`
 	RowsSkipped    int                `json:"rowsSkipped"`
+	TableRows      *int64             `json:"tableRows"` // what the table holds after the load; nil from a hub older than #2704
 	PromoteColumns []CsvIngestPromote `json:"promoteColumns"`
 	Warnings       []string           `json:"warnings"`
 	AskableScopes  []string           `json:"askableScopes"`
@@ -106,7 +108,7 @@ func (c *Client) CsvIngest(file *os.File, sourcePath string, opts CsvIngestOpts)
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body) // a refusal reads what arrived
 	if resp.StatusCode >= 300 {
 		apiErr := &APIError{Status: resp.StatusCode, Body: string(body), RetryAfter: resp.Header.Get("Retry-After")}
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
@@ -114,10 +116,13 @@ func (c *Client) CsvIngest(file *os.File, sourcePath string, opts CsvIngestOpts)
 		}
 		return nil, apiErr
 	}
+	if readErr != nil {
+		return nil, readErr // a body cut short fails as itself (#2663)
+	}
 
 	var result CsvIngestResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("parse response: %w (body=%s)", err, string(body))
+	if err := ReadAnswer("POST /api/platform/sources/csv/ingest", body, &result); err != nil {
+		return nil, err
 	}
 	result.Scope = opts.Scope
 	result.SourceFile = sourcePath

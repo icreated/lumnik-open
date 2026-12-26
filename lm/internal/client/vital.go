@@ -34,12 +34,8 @@ type Vital struct {
 
 // VitalApply sends a raw kind:Vital manifest, byte for byte.
 func (c *Client) VitalApply(yaml []byte) (*VitalApplied, error) {
-	data, err := c.doRaw("POST", "/api/vitals/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
 	var out VitalApplied
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := c.doRawInto("POST", "/api/vitals/apply", "application/yaml", yaml, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

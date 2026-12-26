@@ -221,12 +221,12 @@ func newRunCmd() *cobra.Command {
 					"• cancelled — the run never started; re-read with: lm run get %s\n", id)
 				return err
 			}
-			// The 202 is a request recorded, not a run stopped — the run ends after the
-			// current chunk at the earliest. This is not a query result, so — same stdout/
+			// The 202 is a request recorded, not a run stopped — one that is writing
+			// ends after its batch. This is not a query result, so — same stdout/
 			// stderr contract as the alerts above — it goes to stderr, keeping stdout clean
 			// for every output format and machine consumer (incl. the OTK).
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(),
-				"• cancellation requested — the run ends after the current chunk; re-read with: lm run get %s\n", id)
+				"• cancellation requested — the run ends at once, or after the batch it is writing; re-read with: lm run get %s\n", id)
 			return err
 		},
 	})

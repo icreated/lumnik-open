@@ -11,8 +11,8 @@ import java.util.List;
  * column (with the parameter path that names it), read the first present of several, remove one, add one — replayed in
  * that order, as the hook runs them: {@code map-columns} renames one after another, then drops, so a column a rename
  * adds can be dropped and a rename can follow another. {@code unknownAfter}: the hook may add, change or remove any key
- * (a Kotlin script), so nothing is known after it. Read by the csv-file validator, which walks a mapping before any row
- * exists; the run never reads it.
+ * (a Kotlin script), so nothing is known after it. Read by the validators, before any row exists,
+ * and by a csv-file run, to know which columns its file must bring (#2721).
  */
 public record ColumnEffect(List<Step> steps, boolean unknownAfter) {
 

@@ -1,7 +1,6 @@
 package resources
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"sync/atomic"
@@ -188,7 +187,7 @@ func (i *Inbox) SelectedDescribe() (string, string, bool) {
 			return "", err
 		}
 		var d client.InboxDetail
-		if err := json.Unmarshal(raw, &d); err != nil {
+		if err := client.ReadAnswer("", raw, &d); err != nil {
 			return "", err
 		}
 		return esc(output.DecisionDetail(d)), nil

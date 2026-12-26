@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AuthProviderRegistryTest {
     @Inject AuthProviderRegistry registry;
     @Test void unknown_kind_throws() {
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(AuthConfigException.class,
             () -> registry.build(new AuthSpec("nonsense", Map.of(), null)));
     }
 }

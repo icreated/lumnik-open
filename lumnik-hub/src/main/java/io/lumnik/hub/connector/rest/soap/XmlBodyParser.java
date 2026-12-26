@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.soap;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -11,7 +12,6 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.DottedPath;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.ResponseStatusGuard;
-import io.lumnik.hub.connector.rest.Snippets;
 import io.lumnik.hub.connector.rest.runtime.BodyParser;
 
 import javax.xml.stream.XMLInputFactory;
@@ -60,20 +60,24 @@ public final class XmlBodyParser implements BodyParser {
         // than kept as a second copy that could drift from it.
         ResponseStatusGuard.refuseNonSuccess(raw);
         JsonNode tree = strippedTree(raw.body());
+        if (tree == null) {
+            // the Content-Type, never the body nor the parser's text, which the run showed (#2680), as XmlRestBodyParser
+            throw new ConnectorException("SOAP response is not valid XML (" + raw.contentTypeLabel() + ")");
+        }
         if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
         return new RestResponse(raw.status(), raw.headers(), raw.body(), tree);
     }
 
-    /** Parse XML → JSON with namespace prefixes stripped. Shared with {@link SoapFaultValidator}. */
+    /** Parse XML → JSON with namespace prefixes stripped; null when the body is not XML. Shared with {@link SoapFaultValidator}. */
     public static JsonNode strippedTree(String body) {
         if (Text.blank(body)) return JsonNodeFactory.instance.objectNode();
         JsonNode parsed;
         try {
             parsed = XML.readTree(body);
-        } catch (Exception e) {
-            throw new ConnectorException("SOAP response is not valid XML: " + Snippets.bound(body), e);
+        } catch (JsonProcessingException notXml) {
+            return null;
         }
-        return stripNamespaces(parsed);
+        return stripNamespaces(parsed);   // its own defect is the hub's, never "not XML"
     }
 
     /** Recursively rename {@code prefix:local} keys to {@code local}. Last-writer-wins on a collision. */

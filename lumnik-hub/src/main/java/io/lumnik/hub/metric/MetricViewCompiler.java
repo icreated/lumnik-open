@@ -33,6 +33,7 @@ import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -62,6 +63,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 @ApplicationScoped
 public class MetricViewCompiler {
 
+    private static final Logger LOG = Logger.getLogger(MetricViewCompiler.class);
     private static final ObjectMapper JSON = Mappers.writing().build();
 
     /** How many times {@link #apply} or {@link #delete} starts over when the row moves to an entity it does not hold. */
@@ -561,7 +563,7 @@ public class MetricViewCompiler {
     /**
      * Why a metric is compiled again (#2156): an entity apply may change what the number means, so it is a new version
      * ({@link #SEMANTIC}); a {@code reshape} only widens a column the engine guarantees compatible, so the views are
-     * recreated under the same version ({@link #REPRESENTATIONAL}).
+     * recreated under the same version ({@link #REPRESENTATIONAL}), unless an earlier hub compiled them by other rules.
      */
     public enum Recompilation { SEMANTIC, REPRESENTATIONAL }
 
@@ -570,7 +572,8 @@ public class MetricViewCompiler {
      * manifest, against the view the entity's apply has just rebuilt on {@code c}, in its transaction, under the locks
      * {@link #dropOver} took; each compilation pins the readers' literal settings itself ({@link #compileOn}). One
      * that compiles is valid, and at {@link Recompilation#SEMANTIC} one version more: the semantic version, #2156
-     * ({@link Recompilation#REPRESENTATIONAL} keeps it). One that no longer does (a column gone, a type changed, a scope the
+     * ({@link Recompilation#REPRESENTATIONAL} keeps it, unless an earlier hub compiled it by other rules, {@link
+     * CompiledRules}). One that no longer does (a column gone, a type changed, a scope the
      * entity no longer carries, an entity its owner does not read) is invalid with its reason: its view stays dropped
      * and its version as it was. So is one that fails in the database (a literal its column's new type cannot read):
      * each compilation runs under a savepoint, and its failure is rolled back alone. The entity is never refused for a
@@ -600,9 +603,6 @@ public class MetricViewCompiler {
         // what the metric's apply would answer: a manifest is read by its owner, or shared (#2050)
         if (entityOwner != null && !entityOwner.equals(s.owner()))
             return invalidated(c, s, notFound(columns.entity()).getMessage());
-        // an invalid metric served nothing at its old version, so what it becomes is a new definition whatever the cause
-        boolean semantic = kind == Recompilation.SEMANTIC || !"valid".equals(s.status());
-        int version = semantic ? s.definitionVersion() + 1 : s.definitionVersion();
         Savepoint savepoint = c.setSavepoint();
         try {
             Validated v = MetricValidator.validate(MetricManifestParser.INSTANCE.parse(s.yaml()), columns);
@@ -611,6 +611,11 @@ public class MetricViewCompiler {
             v.waits().ifPresent(why -> {
                 throw new IllegalArgumentException(why);
             });
+            // an invalid metric served nothing at its old version, so what it becomes is a new definition whatever the
+            // cause; and so is one compiled by other rules (#2710, #2711): its figures move, its shape or not
+            boolean semantic = kind == Recompilation.SEMANTIC || !"valid".equals(s.status()) 
+                || !CompiledRules.stored(c, reader(s), s.name(), s.definitionVersion()).equals(CompiledRules.of(v));
+            int version = semantic ? s.definitionVersion() + 1 : s.definitionVersion();
             if (semantic) compileOn(c, v, version);
             else compileViews(c, v, version);
             requireJoinsKept(c, s, v.m());
@@ -628,8 +633,15 @@ public class MetricViewCompiler {
                 rollback.addSuppressed(failed);
                 throw rollback;
             }
+            // a refusal says all; anything else keeps its class and stack in the log, its reason says the label (#2658)
+            if (!isRefusal(failed)) LOG.warnf(failed, "metric %s: compiling it over its entity failed", s.name());
             return invalidated(c, s, reasonOf(failed));
         }
+    }
+
+    /** A tenant that reads the metric: its owner, the hub's own for a shared one. */
+    private static long reader(StoredMetric s) {
+        return s.owner() == null ? DeploymentTenancy.HUBADMIN_TENANT : s.owner();
     }
 
     /**
@@ -638,9 +650,8 @@ public class MetricViewCompiler {
      */
     private void requireJoinsKept(Connection c, StoredMetric s, MetricManifest m) {
         if (!m.materialize()) return;
-        long reader = s.owner() == null ? DeploymentTenancy.HUBADMIN_TENANT : s.owner();
         try {
-            JoinedMetricGuard.requireKept(c, reader, store, m, Optional.empty(), MetricJoiners.of(c, s.name(), s.owner()));
+            JoinedMetricGuard.requireKept(c, reader(s), store, m, Optional.empty(), MetricJoiners.of(c, s.name(), s.owner()));
         } catch (MetricJoinedException broken) {
             throw new IllegalArgumentException(broken.getMessage(), broken);   // the reason an invalid metric gives
         }
@@ -648,13 +659,17 @@ public class MetricViewCompiler {
 
     /**
      * What an invalid metric says it failed on, never blank (V103 wants a reason on every invalid row): a refusal's own
-     * message, which quotes the manifest at most; for anything else, a database failure above all, only its SQLSTATE or
-     * its class ({@link Jdbc#failureText}): a driver's text quotes values ({@code 22P02} the literal it could not read).
+     * message, which quotes the manifest at most; for anything else, a database failure above all, only its SQLSTATE, or
+     * the label alone ({@link Jdbc#failureTextForReader}): a driver's text quotes values ({@code 22P02} the literal it
+     * could not read), and a class is the log's (#2658).
      */
     static String reasonOf(Exception e) {
-        if (e instanceof IllegalArgumentException && Text.present(e.getMessage()) && Jdbc.sqlStateOf(e) == null)
-            return e.getMessage();
-        return Jdbc.failureText("compiling the metric over its entity", e);
+        return isRefusal(e) ? e.getMessage() : Jdbc.failureTextForReader("compiling the metric over its entity", e);
+    }
+
+    /** A refusal the hub wrote: an {@link IllegalArgumentException} with a message and no database failure. */
+    private static boolean isRefusal(Exception e) {
+        return e instanceof IllegalArgumentException && Text.present(e.getMessage()) && Jdbc.sqlStateOf(e) == null;
     }
 
     private MetricOutcome invalidated(Connection c, StoredMetric s, String reason) {

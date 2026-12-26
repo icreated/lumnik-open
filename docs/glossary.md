@@ -14,11 +14,12 @@ Sources are never written to. [Deploy it](deploy.md).
 events. GraphQL and SOAP are REST endpoints of another shape.
 [Overview](connectors/index.md).
 
-**Manifest / `kind:`** — the YAML you apply. Eight kinds in three families: `Connector` and
+**Manifest / `kind:`** — the YAML you apply. Eleven kinds in four families: `Connector` and
 `Entity` (ingestion and fusion); `View`, `App`, `Process`, `Workflow` and `Export` (the
-[app ladder](apps/views.md)); `SearchIndex` ([Search](search/search-indexes.md)). Each kind has its
-own command: `lm apply -f` for a connector, `lm <kind> apply -f` for the others (`lm entity`,
-`view`, `app`, `process`, `workflow`, `export`, `search`). [How lumnik works](how-it-works.md).
+[app ladder](apps/views.md)); `Metric`, `Vital` and `Units` ([figures](apps/metrics.md));
+`SearchIndex` ([Search](search/search-indexes.md)). Each kind has its own command: `lm apply -f` for a
+connector, `lm <kind> apply -f` for the others (`lm entity`, `view`, `app`, `process`, `workflow`,
+`export`, `metric`, `vital`, `units`, `search`). [How lumnik works](how-it-works.md).
 
 **Endpoint** — one source inside a connector: a table, a file, a REST resource. A connector
 run reads each enabled endpoint. `lm endpoint disable`, `reset-cursor` and `purge` act on one
@@ -79,11 +80,11 @@ question in `lm chat` answer `this hub's build has no Ask`.
 over the live hub, fenced by the guards. [`lm ask`](cli/lm-reference.md), TUI `:ask`,
 the PWA chat. [When Ask refuses](transparency/ask-honesty.md).
 
-**Semantic mode** — retrieval-only chat: it cites ingested chunks and never generates
-SQL. [HTTP API](rag/http-api.md).
+**Semantic mode** — `lm chat`: it answers from your workflows and the list of your loaded files. It
+does not read your rows. [HTTP API](rag/http-api.md).
 
-**Chunk** — the retrieval unit: a slice of ingested data, indexed for the chat in one scope,
-and cited as a source. [Models & providers](rag/models.md).
+**Chunk** — one passage the chat can find: a workflow's description, or one loaded file's name and
+columns, in one scope. [Models & providers](rag/models.md).
 
 **Guard** — a check between your question and the answer. A guard refuses, and says what to do
 next, rather than guess. An empty result is never phrased as a confident *"there are none"*. A
@@ -120,6 +121,10 @@ past the declared threshold raises a `decision.dormant.<workflow>` alert.
 
 **Inbox** — where alerts and decisions surface for a human to see and acknowledge.
 [Inbox](apps/inbox.md).
+
+**Metric (`kind: Metric`)** — a figure and its formula, declared once: open orders, amount late,
+average delay. Everyone then reads the same number: `lm metric get NAME`, the app, an export.
+[Metrics](apps/metrics.md).
 
 **Vital (`kind: Vital`)** — a declared rule over one figure of a metric: two thresholds, `watch`
 and `critical`, in the direction the figure gets worse. It gives the business answer: `healthy`,

@@ -5,6 +5,7 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -42,7 +43,7 @@ class DeadSourceIsNotAnEmptySyncIT {
 
     @BeforeAll
     static void start() {
-        wm = new WireMockServer(0);
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         configureFor("localhost", wm.port());
     }
@@ -142,6 +143,8 @@ class DeadSourceIsNotAnEmptySyncIT {
             "an expired credential must not read as an empty upstream");
         assertTrue(failed.message().contains("401"),
             "the failure must name the status, got: " + failed.message());
+        assertFalse(failed.message().contains("token expired"),
+            "the source's answer is its own, never served (#2683), got: " + failed.message());
         assertFalse(failed.retryable(),
             "a credential failure is permanent — retrying the chunk cannot fix it");
     }

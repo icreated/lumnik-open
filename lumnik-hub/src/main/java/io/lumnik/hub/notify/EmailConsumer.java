@@ -2,6 +2,7 @@ package io.lumnik.hub.notify;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.error.Throwables;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.DeadLetterReplayer;
 import io.lumnik.hub.event.EntityFilters;
@@ -136,7 +137,7 @@ public class EmailConsumer implements DeadLetterReplayer {
         int recorded = 0;
         for (NotificationRule rule : matching) {
             Rendered r = render(rule, row);
-            if (r.failure() != null)
+            if (r.failure() != null && !r.failure().startsWith(NotificationDeliveries.RENDER_FAILURE))   // render() said it
                 LOG.warnf("notification_rule %d, event %d: %s — recorded as a delivery given up", rule.getId(), row.getId(), r.failure());
             Long id = deliveries.record(row.getTenantId(), rule.getId(), row.getId(), row.getEventType(),
                 rule.getRecipient(), subject, r.html(), leasedUntil, r.failure());
@@ -166,7 +167,10 @@ public class EmailConsumer implements DeadLetterReplayer {
                 .data("payloadJson", renderPayload(row.getPayload()))
                 .render(), null);
         } catch (RuntimeException e) {
-            return new Rendered("", NotificationDeliveries.RENDER_FAILURE + e.getClass().getSimpleName());
+            // the class only: a renderer's message can quote the event's values (#2658)
+            LOG.warnf("notification_rule %d, event %d: template %s failed on the event (%s)",
+                rule.getId(), row.getId(), template, e.getClass().getName());
+            return new Rendered("", NotificationDeliveries.RENDER_FAILURE + "failed on this event");
         }
     }
 
@@ -211,7 +215,9 @@ public class EmailConsumer implements DeadLetterReplayer {
             transport.send(mail);
         } catch (RuntimeException e) {
             failure = MailFailure.describe(e);
-            LOG.warnf("Email delivery %d failed (%s) — the attempt is counted", id, failure);
+            // the kind and the root's class, never the server's text: it quotes the address (#2658)
+            LOG.warnf("Email delivery %d failed (%s, %s) — the attempt is counted", id, failure,
+                Throwables.causeChain(e).getLast().getClass().getName());
         }
         String outcome = failure;
         if (!inNewTransaction(() -> deliveries.finish(id, lease, outcome)))

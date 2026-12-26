@@ -85,7 +85,17 @@ class EntryWritersTest {
     }
 
     @Test
-    void the_one_shot_import_writes_its_hybrid_target_not_a_csv_table() {
+    void a_one_shot_import_writes_its_hybrid_target_not_a_csv_table_and_without_a_key() {
+        Path p = classify("csv-file", Map.of("kind", "local", "path", "x.csv", "dormant", true,
+            "target", Map.of("kind", "hybrid", "table", "ext.import")));
+        assertThat(p.table()).isEqualTo("ext.import");
+        assertThat(p.keyed()).isFalse();
+        assertThat(p.why()).startsWith("a one-shot load is written without a key");
+    }
+
+    /** #2704: an import first loaded before it keeps the key it was given. */
+    @Test
+    void a_one_shot_import_loaded_before_is_keyed() {
         Path p = classify("csv-file", Map.of("kind", "local", "path", "x.csv", "dormant", true,
             "target", Map.of("kind", "hybrid", "table", "ext.import", "unique_key", "$.id")));
         assertThat(p.table()).isEqualTo("ext.import");

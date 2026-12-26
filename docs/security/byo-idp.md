@@ -8,6 +8,12 @@
     `user_id` claim naming a hub row, which a customer IdP does not know.
     [Editions](../editions.md#feature-by-feature)
 
+!!! note "Helm has a mode for it, the self-host stack does not"
+    - **Helm:** [`auth.mode=oidc-external`](#kubernetes-authmodeoidc-external).
+    - **Self-host:** no ready-made setting, and we have not tested it. To try it, on a test machine
+      first: in a compose file of your own, set `OIDC_AUTH_SERVER_URL` and
+      `QUARKUS_OIDC_TOKEN_ISSUER` of the `hub` service to your IdP's address.
+
 ```mermaid
 sequenceDiagram
   participant U as user

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/resources"
 	"github.com/rivo/tview"
 )
@@ -22,6 +23,7 @@ type onboarding struct {
 	pick   func(tables []client.JdbcTable, done func([]client.JdbcTable))
 	say    func(string)
 	fail   func(string)
+	read   func(title, body string)
 	done   func(page string)
 }
 
@@ -147,8 +149,11 @@ func (o onboarding) csv() {
 					o.fail("ingest: " + err.Error())
 					return
 				}
-				o.say(fmt.Sprintf("✓ ingested %s into %s — %d rows written", path, res.TableName, res.RowsWritten))
+				o.say(ingestedLine(path, res))
 				o.done("tables")
+				if len(res.Warnings) > 0 { // whole sentences: a view that wraps and stays, never the one-row footer
+					o.read(" warnings of the load ", tview.Escape(strings.Join(res.Warnings, "\n\n")))
+				}
 			}
 		})
 	})
@@ -163,6 +168,7 @@ func (a *App) onboard(kind string) bool {
 		pick:   a.pickTables,
 		say:    func(m string) { a.footer.SetToast(a.tv, m, 5*time.Second) },
 		fail:   a.showError,
+		read:   a.showText,
 		done:   a.switchTo,
 	}
 	switch kind {
@@ -191,4 +197,13 @@ func (a *App) pickTables(tables []client.JdbcTable, done func([]client.JdbcTable
 		})
 	a.setRoot(list)
 	a.tv.SetFocus(list)
+}
+
+// ingestedLine says what the load wrote, and what the table now holds when the hub tells it (#2704).
+func ingestedLine(path string, res *client.CsvIngestResult) string {
+	line := fmt.Sprintf("✓ ingested %s into %s — %s written", path, res.TableName, output.RowCount(res.RowsWritten))
+	if res.TableRows != nil {
+		line += fmt.Sprintf(", %d in the table", *res.TableRows)
+	}
+	return line
 }

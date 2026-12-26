@@ -1,5 +1,7 @@
 package io.lumnik.hub.export.run;
 
+import io.lumnik.hub.testsupport.TestServers;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -28,9 +30,7 @@ final class TogglePort implements AutoCloseable {
     }
 
     static TogglePort to(int target) throws IOException {
-        try (ServerSocket free = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
-            return new TogglePort(target, free.getLocalPort());
-        }
+        return new TogglePort(target, TestServers.closedPort());
     }
 
     int port() {

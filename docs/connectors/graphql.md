@@ -77,8 +77,8 @@ refused. `lm source rest test` says so before any run:
 ```
 $ lm source rest test acme-graphql-errors
 ENDPOINT      METHOD  STATUS  ITEMS  VERDICT
-errors-array  POST    200     0      GraphQL response carried 1 error(s); first: Cannot query field 'boom' on type 'Query'
-null-data     POST    200     0      GraphQL response has no errors and null/absent data (malformed envelope): {"data": null}
+errors-array  POST    200     0      GraphQL response carried 1 error(s)
+null-data     POST    200     0      GraphQL response has no errors and null/absent data (malformed envelope)
 Error: 2 of 2 enabled endpoint(s) did not answer with readable data
 ```
 
@@ -90,18 +90,23 @@ A run fails with the same message:
 
 ```
 $ lm run list --connector acme-graphql-errors
-ID        CONNECTOR            ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-2ca12c44  acme-graphql-errors  null-data     Failed  0   0    0        0             2026-10-19 01:45  2026-10-19 01:45
-84f519e9  acme-graphql-errors  errors-array  Failed  0   0    0        0             2026-10-19 01:45  2026-10-19 01:45
+ID        CONNECTOR            ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+89a76b49  acme-graphql-errors  null-data     Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
+b2a77e5c  acme-graphql-errors  errors-array  Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
 
-$ lm run get 84f519e9
-ID        CONNECTOR            ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-84f519e9  acme-graphql-errors  errors-array  Failed  0   0    0        0             2026-10-19 01:45  2026-10-19 01:45
-✖ run failed: GraphQL response carried 1 error(s); first: Cannot query field 'boom' on type 'Query'
+$ lm run get b2a77e5c
+ID        CONNECTOR            ENDPOINT      STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+b2a77e5c  acme-graphql-errors  errors-array  Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:29  
+✖ run failed: GraphQL response carried 1 error(s)
 ```
 
-Nothing is ingested and nothing is dead-lettered. Fix the query, or the permission it needs,
-and run again.
+Nothing is ingested and nothing is dead-lettered.
+
+The message never quotes the server's answer: its error messages are its own, and they can carry
+business data. It names the count, and the first error's `extensions.code` when it is one GraphQL
+servers share (`UNAUTHENTICATED`, `FORBIDDEN`, `GRAPHQL_VALIDATION_FAILED`…). To read the answer
+itself, ask the pre-flight: `lm source rest test acme-graphql-errors -o json` shows it in
+`sample`. Then fix the query, or the permission it needs, and run again.
 
 ## Headers
 
@@ -178,7 +183,7 @@ credential. `lm run list` shows one run per endpoint.
 
 | Symptom | Cause | Gesture |
 |---|---|---|
-| Run fails though the HTTP status was 200 | an `errors[]` array, or `data: null` with no errors | read the message in `lm run get` — it carries the server's first error verbatim |
+| Run fails though the HTTP status was 200 | an `errors[]` array, or `data: null` with no errors | `lm source rest test <connector> -o json` shows the server's answer in `sample`: the run's message names the count and a shared code, never the server's words |
 | Run failed on `pagination.response_path reads nothing on the first page` | `response_path` does not match the envelope | `lm source rest test <connector>` shows the same message as its verdict; check `response_path` against the answer |
 | `cursor_binding: variable` refused at apply | that binding is only valid on `relay` on a graphql endpoint | use `query` or `header` binding on a plain REST endpoint |
 | Run failed on `the source sent back the cursor it was given while saying more pages` | `cursor_path` reads a value that does not change, or `cursor_var` is not the query's variable | point `cursor_path` at `pageInfo.endCursor`, the opaque cursor the server hands back; check `cursor_var` against the query |

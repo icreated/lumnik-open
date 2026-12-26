@@ -145,6 +145,7 @@ class ExportQueueListIT extends ExportEntryITSupport {
             });
         enter("42");
 
-        assertThat(listed()).containsEntry("waiting", "a run is writing a table of entity " + ENTITY_NAME);
+        assertThat(listed()).containsEntry("waiting", "a run is writing a table of entity " + ENTITY_NAME)
+            .containsEntry("waitingPasses", true);
     }
 }

@@ -92,10 +92,10 @@ func TestOnboardJdbc(t *testing.T) {
 
 // A one-shot CSV ingest of a local file runs in lm ui too (#1117).
 func TestOnboardCsv(t *testing.T) {
-	var path string
+	var path, read string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
-		_, _ = w.Write([]byte(`{"tableName":"t_clients","rowsRead":3,"rowsWritten":3}`))
+		_, _ = w.Write([]byte(`{"tableName":"t_clients","rowsRead":3,"rowsWritten":3,"warnings":["2 rows of the file replaced another"]}`))
 	}))
 	defer srv.Close()
 	file := filepath.Join(t.TempDir(), "clients.csv")
@@ -108,9 +108,13 @@ func TestOnboardCsv(t *testing.T) {
 		ask:    (&answers{replies: []string{file, "", "clients"}}).ask,
 		say:    func(m string) { said = append(said, m) },
 		fail:   func(m string) { t.Errorf("failed: %s", m) },
+		read:   func(_, body string) { read = body },
 		done:   func(string) {},
 	}
 	o.csv()
+	if read != "2 rows of the file replaced another" {
+		t.Errorf("the warnings are read in a view that stays, got %q", read)
+	}
 	if path != "/api/platform/sources/csv/ingest" || !strings.Contains(strings.Join(said, "|"), "t_clients") {
 		t.Errorf("path %q, said %q", path, said)
 	}

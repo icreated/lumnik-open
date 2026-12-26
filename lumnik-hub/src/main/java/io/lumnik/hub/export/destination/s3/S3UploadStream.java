@@ -4,6 +4,7 @@ import io.lumnik.common.error.Throwables;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.rest.OutboundFailure;
+import io.lumnik.hub.connector.transport.s3.S3Failure;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -109,7 +110,7 @@ class S3UploadStream extends OutputStream {
         } catch (RuntimeException e) {
             // Not only SdkException: a timed-out attempt can surface as an UncheckedIOException.
             throw new FileDestinationException(fault(e), "S3 destination: part upload to s3://" + bucket + "/" + key
-                + " failed (" + describe(e) + ", uploadId=" + uploadId + ")", e);
+                + " failed (" + S3Failure.describe(e) + ", uploadId=" + uploadId + ")", e);
         }
     }
 
@@ -224,16 +225,6 @@ class S3UploadStream extends OutputStream {
 
     private static final Set<String> TRANSIENT_CODES =
         Set.of("RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "RequestLimitExceeded");
-
-    /** Status and S3 error code only — never the request, whose {@code toString()} can carry
-     *  headers. Anything that is not a store answer is said in words, never by its class (#2258). */
-    static String describe(RuntimeException e) {
-        if (e instanceof AwsServiceException ase) {
-            String code = ase.awsErrorDetails() == null ? null : ase.awsErrorDetails().errorCode();
-            return "HTTP " + ase.statusCode() + (code == null ? "" : " " + code);
-        }
-        return OutboundFailure.describe(e);
-    }
 
     private static byte[] sha256(byte[] bytes, int length) {
         try {

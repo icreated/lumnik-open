@@ -418,7 +418,7 @@ func (p *Entities) deleteEntity(name string) {
 	if p.confirm == nil || p.inFlight.busy("Del", p.toast) { // no question for a press that would be dropped
 		return
 	}
-	p.confirm(fmt.Sprintf("Delete entity %q? Its view is dropped for every tenant, every search index over it goes, and its connectors are freed.", name), "Delete", func() {
+	p.confirm(fmt.Sprintf("Delete entity %q? Its view is dropped (for every tenant if the entity is shared), every search index over it goes, and its connectors are freed.", name), "Delete", func() {
 		p.inFlight.background(p.app, "Del", p.toast, func() func() {
 			err := p.client.EntityDelete(name)
 			return func() {

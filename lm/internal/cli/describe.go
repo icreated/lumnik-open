@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 
+	"github.com/icreated/lumnik-open/lm/internal/client"
 	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -33,7 +33,7 @@ func newDescribeConnectorTypeCmd() *cobra.Command {
 				return err
 			}
 			var def output.ConfigDef
-			if err := json.Unmarshal(raw, &def); err != nil {
+			if err := client.ReadAnswer("", raw, &def); err != nil {
 				return err
 			}
 			// -o is a persistent root flag, so it arrives here whether or not this command looks

@@ -9,8 +9,8 @@ import {
 //                              : declared ∩ offered ∩ registry (declared order, first = landing).
 const ids = (list) => list.map((t) => t.id);
 
-test('the registry draws fiches, inbox, chat, search and metrics, in that order', () => {
-  assert.deepEqual(ids(TABS), ['fiches', 'inbox', 'chat', 'search', 'metrics']);
+test('the registry draws fiches, inbox, chat, search, metrics and state, in that order', () => {
+  assert.deepEqual(ids(TABS), ['fiches', 'inbox', 'chat', 'search', 'metrics', 'state']);
   for (const t of TABS) {
     assert.equal(typeof t.label, 'string');
     assert.equal(typeof t.icon, 'string');
@@ -210,8 +210,8 @@ test('applyProbes: no tab with a probe is a no-op that returns the same tabs', a
   assert.deepEqual(ids(await applyProbes(tabs, {})), ['a', 'b']);
 });
 
-test('the search and metrics entries carry a probe; the others do not', () => {
-  const probed = ['search', 'metrics'];
+test('the search, metrics and state entries carry a probe; the others do not', () => {
+  const probed = ['search', 'metrics', 'state'];
   for (const id of probed) assert.equal(typeof TABS.find((t) => t.id === id).probe, 'function', `${id} has a probe`);
   for (const t of TABS.filter((x) => !probed.includes(x.id))) assert.equal(t.probe, undefined, `${t.id} has no probe`);
 });

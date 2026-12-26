@@ -314,6 +314,17 @@ func TestAppListCmd_aBodyThatIsNotAListIsSaidPlainly(t *testing.T) {
 	}
 }
 
+// #2663: a list of apps of a shape lm does not know is a list: it names the request and says what to do.
+func TestAppListCmd_aListOfAppsOfAnotherShapeSaysWhatToDo(t *testing.T) {
+	appListServer(t, http.StatusOK, `[{"name":"a","default":"yes"}]`)
+
+	_, err := runApp(t, "list")
+
+	if err == nil || !strings.HasPrefix(err.Error(), "the hub's answer to GET /api/apps could not be read: lm ") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // -o json is byte-exact (the repo's rule for an explicitly requested machine format), so what keeps a hub-supplied
 // title from driving the terminal is JSON itself: a control character is escaped, and a raw one is not valid JSON.
 func TestAppListCmd_jsonNeverCarriesARawControlCharacterToTheTerminal(t *testing.T) {

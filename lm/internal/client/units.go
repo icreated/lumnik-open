@@ -1,7 +1,5 @@
 package client
 
-import "encoding/json"
-
 // UnitsApplied is the hub's answer to applying a kind:Units manifest.
 type UnitsApplied struct {
 	Name     string `json:"name" yaml:"name"`
@@ -23,12 +21,8 @@ type Units struct {
 
 // UnitsApply sends a raw kind:Units manifest, byte for byte.
 func (c *Client) UnitsApply(yaml []byte) (*UnitsApplied, error) {
-	data, err := c.doRaw("POST", "/api/units/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
 	var out UnitsApplied
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := c.doRawInto("POST", "/api/units/apply", "application/yaml", yaml, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

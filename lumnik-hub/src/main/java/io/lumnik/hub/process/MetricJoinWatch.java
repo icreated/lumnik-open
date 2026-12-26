@@ -102,7 +102,7 @@ public class MetricJoinWatch {
         Jdbc.transaction(adminDs, "MetricJoinWatch.compare", c -> {
             // the Entity as its apply left it: an apply changing its joins waits for this, and this for it
             EntityDefinitionLock.shared(c, entity);
-            Jdbc.advisoryXactLock(c, "MetricJoinWatch.memory", "metric_join_memory:" + tenant + ":" + entity + ":" + metric);
+            lockMemory(c, tenant, entity, metric);
             // the enabled Processes, read under those locks (#2304): an enable committed before them is reset and stepped
             // here. The enable door takes the Entity's lock shared only, as this does, and not the memory's: the compare
             // does not exclude it, so one committing after this read is not — as for an enable right after the
@@ -218,12 +218,8 @@ public class MetricJoinWatch {
                     started.add(name);
                 }
                 case REPLAY -> {
-                    if (held.phase() == RowWatchStore.Phase.OBSERVING) {
-                        RowWatchStore.replay(c, tenant, id, held.fingerprint(), next.cause(), eventId);
+                    if (RowWatchStore.replayOrOwe(c, tenant, id, held.phase(), held.fingerprint(), next.cause(), eventId))
                         started.add(name);
-                    } else {
-                        RowWatchStore.oweReplay(c, tenant, id, eventId);
-                    }
                 }
                 case CONTINUE, RECORD, NONE -> { }
             }
@@ -501,6 +497,21 @@ public class MetricJoinWatch {
                     ps.setInt(4, current.definitionVersion());
                     ps.setLong(5, current.id());
                 }, rs -> rs.getString(1)).orElse(null);   // the generation is held: one row, its absent null or not
+    }
+
+    private static void lockMemory(Connection c, long tenant, String entity, String metric) {
+        Jdbc.advisoryXactLock(c, "MetricJoinWatch.memory", "metric_join_memory:" + tenant + ":" + entity + ":" + metric);
+    }
+
+    /**
+     * Has the metric's next result reach the rows of every group, moved or not: those {@code entity}'s Processes judge
+     * until then are judged without it (#2719). Each group is kept, so one the next result no longer has is reached too.
+     */
+    public static void reachAllAtNextResult(Connection c, long tenant, String entity, String metric) {
+        String joiner = entity.toLowerCase(Locale.ROOT);
+        lockMemory(c, tenant, joiner, metric);
+        Jdbc.update(c, "MetricJoinWatch.reachAll", "UPDATE core.metric_join_group SET values_digest = ''::bytea WHERE "
+            + "tenant_id = ? AND entity = ? AND metric = ?", ps -> bindJoin(ps, 1, tenant, joiner, metric));
     }
 
     private static void forgetGroups(Connection c, long tenant, String entity, String metric) {

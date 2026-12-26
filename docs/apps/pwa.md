@@ -177,6 +177,30 @@ groups (violet) and the share of the value (amber).
 
 ![The same ABC on a display: class A in the side panel](img/pwa-10-metrics-display.png)
 
+### État — can I trust the figure?
+
+Present when the app's scope holds a [vital](lux.md#declare-a-vital), a rule over one figure. One card
+per rule, the most serious first. Each card gives two answers, and never mixes them:
+
+- **What the rule says of the figure:** « Dans le vert », « À surveiller », « Critique », or
+  « Pas de réponse » with why.
+- **Whether its data can be trusted:** « Données à jour », « Arrivée des données non surveillée »,
+  « Données à vérifier », « Données en retard », « Mise à jour en échec ».
+
+![The accounting export did not come: the share is in the green, its data is late](img/pwa-11-state.png){ width="260" }
+
+The example is [the one of Lux](lux.md#the-example), its deadline moved to the evening.
+
+- The date of the data is always there. When there is a doubt, a sentence says which one. When there
+  are too many to list, the card says that others remain.
+- A screen left open reads the state again every 5 minutes.
+- « Dans le vert » is green only when the data is up to date. Otherwise it stays grey.
+- A source without an [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)
+  is grey: nobody declared when its data must come.
+- The card names no source, no file and no run. The integrator reads them in
+  [`lm status`](lux.md#read-lm-status), which gives the same two answers.
+- The card shows no figure. A card is called by its metric's `title`: write one that people know.
+
 ## Choosing the tabs
 
 | Tab | Shown |
@@ -186,6 +210,7 @@ groups (violet) and the share of the value (amber).
 | Chat | on lumnik Pro, AI on |
 | Search | on a hub with Search, for a user who may read an index |
 | Metrics | when the app's scope holds a valid metric that classifies its groups |
+| État | when the app's scope holds a vital |
 
 To show fewer, or reorder them, list them in the app's manifest:
 
@@ -194,7 +219,7 @@ spec:
   tabs: [fiches, inbox]
 ```
 
-- The manifest names are `fiches`, `inbox`, `chat`, `search`, and `metrics`.
+- The manifest names are `fiches`, `inbox`, `chat`, `search`, `metrics`, and `state` (the État tab).
 - Refused at apply: an empty list, a tab named twice, more than 16 tabs.
 - The app opens on the first tab of the list that the hub has.
 - A tab the hub does not have is accepted, with a warning. It appears the day the hub has it, so

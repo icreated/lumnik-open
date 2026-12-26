@@ -7,7 +7,7 @@
 |---|---|
 | **Roles** | `lumnik_app` (requests) · `lumnik_readonly` (LLM-generated SQL, views, exports) · `lumnik_admin` (migrations, DDL, purge) |
 | **Policy** | `tenant_id = current tenant`; no tenant set means **zero rows**, never an error, never every row |
-| **Coverage** | every tenanted table, including the `connector.t_*` tables ingestion creates |
+| **Coverage** | your data: ingested rows, runs, rows set aside. Not the inbox nor the definitions: see [below](#what-rls-does-not-protect-against) |
 | **Encrypted at rest** | tenant secrets, connector and webhook credentials only; ingested data is plaintext |
 | **TLS** | terminates at the edge you put in front; plain HTTP behind it |
 
@@ -27,9 +27,9 @@ Created at install by the PostgreSQL init script, outside the migrations:
 
 | Role | Can | Cannot | Used for |
 |---|---|---|---|
-| `lumnik_app` | read and write rows, **under RLS** | bypass a policy; own a table | every request the hub serves |
+| `lumnik_app` | read and write rows, **under RLS** | bypass a policy; own a table | the requests on your data |
 | `lumnik_readonly` | `SELECT`, **under RLS**; the session is read-only | write anything; resolve an unqualified table name; [change its tenant](#what-the-read-only-role-cannot-call) | ask-to-SQL, `kind:View` render and detail, workflow data checks, the Search projection, export runs, `lm entity export` |
-| `lumnik_admin` | everything; **bypasses RLS**; owns every table | be enlisted in a request transaction by accident | migrations, dynamic table DDL, retention purges, connector delete, secret resolution, the workflow dormancy sweep |
+| `lumnik_admin` | everything; **bypasses RLS**; owns every table | be enlisted in a request transaction by accident | migrations, dynamic table DDL, retention purges, connector delete, secret resolution, the inbox, the workflow dormancy sweep |
 
 - `lumnik_app` owns nothing. PostgreSQL lets a table's owner bypass its own policies; that rule
   never applies to a request.
@@ -40,9 +40,8 @@ Created at install by the PostgreSQL init script, outside the migrations:
 - The hub resolves the tenant from the JWT's `tenant_id` claim, then issues
   `SET LOCAL app.current_tenant = '<id>'` once per transaction. `SET LOCAL` dies with the
   transaction; nothing leaks onto the pooled connection.
-- Background work runs as the system sentinel `'0'`. A token claiming a tenant of `0` or below
-  is not refused: the hub sets no tenant on its connections, so the request runs and sees
-  **zero rows**. It is never elevated to the sentinel.
+- Background work runs under the tenant `'0'`, which no user can ask for. A token whose tenant is
+  0, negative or not a whole number is refused: `401 {"error":"missing or invalid tenant_id claim"}`.
 - On the read-only datasource the same tenant is set, the session is read-only, and
   `search_path` is empty: every query must name the schema it reads.
 
@@ -159,18 +158,13 @@ USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigi
   sentinel, so background work can see across tenants on purpose.
 - Tables ingestion creates on the fly (`connector.t_*` and the mapping targets) get the same
   policy the moment they are created.
-- Saved views and entity manifests carry no `tenant_id`: they are hub-wide definitions, bound to
-  users by [scope grants](../rag/scopes.md#binding-users-to-scopes-opt-in). The rows they render
-  still pass through RLS.
 
 ## Credentials
 
 - All three passwords are generated **per install** and injected as environment variables:
   `LUMNIK_APP_DB_PASSWORD`, `LUMNIK_ADMIN_DB_PASSWORD`, `LUMNIK_READONLY_DB_PASSWORD`.
 - **Self-host rotation**: put the new value in `.env`, re-run `deploy/selfhost/up.sh` with the
-  flags you installed with. Every run sets the three roles' passwords to the `.env` values. On a
-  TLS install, run the [overlay command](../deploy.md#one-https-origin-the-tls-proxy) again
-  afterwards.
+  flags you installed with. Every run sets the three roles' passwords to the `.env` values.
 - **Helm**: the release Secret carries the three values. On a cluster with an existing volume,
   rotate at the database (`ALTER ROLE … PASSWORD`) and upgrade with the matching values.
 
@@ -190,6 +184,11 @@ A hub table is named after its source. Two tenants that ingest the same source w
 
 ## What RLS does NOT protect against
 
+- **The inbox.** The hub filters the decisions by tenant itself. A bug there is one the database would not
+  catch.
+- **The definitions.** Entities, views, apps, metrics, vitals and units belong to the tenant that applied
+  them. The hub checks it, not the database: another tenant gets a `404`. The rows they show pass
+  through RLS.
 - **The admin datasource.** `lumnik_admin` bypasses RLS. Code using it filters by tenant
   itself; a bug there is a cross-tenant bug RLS will not catch.
 - **The database superuser**, or anyone holding the `lumnik_admin` credentials.
@@ -221,10 +220,10 @@ $ lm secret set SFTP_ERP_PASSWORD
 Value for SFTP_ERP_PASSWORD:
 Created secret "SFTP_ERP_PASSWORD"
 $ lm secret list
-NAME                           ROTATED_AT                     DESCRIPTION
-ACME_API_KEY                   -
-ACME_BASIC_PW                  -
-SFTP_ERP_PASSWORD              -
+NAME                           ROTATED_AT                     SCOPES               DESCRIPTION
+ACME_API_KEY                   -                              -
+ACME_BASIC_PW                  -                              -
+SFTP_ERP_PASSWORD              -                              -
 ```
 
 ## Data at rest: what is encrypted, and what is not

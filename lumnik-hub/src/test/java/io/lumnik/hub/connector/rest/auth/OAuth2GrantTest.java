@@ -94,6 +94,20 @@ class OAuth2GrantTest {
             .isEqualTo("OAuth2 token refused by the authorization server: HTTP 503");
     }
 
+    /** #2683: a well-formed code is still the server's choice; only the codes OAuth 2.0 defines are said. */
+    @Test
+    void a_code_oauth_does_not_define_is_not_said() {
+        assertThat(OAuth2Grant.refusal(RestResponse.of(400, Map.of(), "{\"error\":\"SENTINEL-7f3\"}")))
+            .isEqualTo("OAuth2 token refused by the authorization server: HTTP 400");
+        assertThat(OAuth2Grant.refusal(RestResponse.of(400, Map.of(), "{\"error\":\"invalid_grant\"}")))
+            .isEqualTo("OAuth2 token refused by the authorization server: HTTP 400 invalid_grant");
+        // code-review of #2683 3/4: a code a server sends at this endpoint, and one written in capitals, still said
+        assertThat(OAuth2Grant.refusal(RestResponse.of(400, Map.of(), "{\"error\":\"access_denied\"}")))
+            .isEqualTo("OAuth2 token refused by the authorization server: HTTP 400 access_denied");
+        assertThat(OAuth2Grant.refusal(RestResponse.of(401, Map.of(), "{\"error\":\"INVALID_CLIENT\"}")))
+            .isEqualTo("OAuth2 token refused by the authorization server: HTTP 401 invalid_client");
+    }
+
     @Test
     void the_fingerprint_and_the_text_carry_no_secret() {
         assertThat(grant().fingerprint()).doesNotContain(SECRET).contains("SAAS_SECRET");

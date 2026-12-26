@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.audit.CanonicalHash;
+import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.api.ItemReader;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
@@ -18,7 +19,6 @@ import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.ResponseStatusGuard;
-import io.lumnik.hub.connector.rest.auth.AuthConfigException;
 import io.lumnik.hub.connector.rest.auth.AuthProvider;
 import io.lumnik.hub.connector.rest.auth.AuthProviderRegistry;
 import io.lumnik.hub.connector.rest.auth.AuthSpec;
@@ -139,7 +139,6 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     private static final String RUN_SECONDS = "runSeconds";
     /** Added to the run's length: clocks drift, and a change committed as the run ended may carry a later stamp. */
     private static final long LOOKBACK_MARGIN_SECONDS = 60;
-    private static final Pattern LOOKBACK = Pattern.compile("(\\d{1,6})([smh])");
     private static final Pattern INTEGER_MARK = Pattern.compile("-?\\d+");
     /** The fraction of a second as the mark wrote it: {@code .378}, {@code .378123}, or none. */
     private static final Pattern FRACTION = Pattern.compile("T\\d{2}:\\d{2}:\\d{2}(?:\\.(\\d{1,9}))?");
@@ -313,22 +312,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         Map<String, Object> inc = mapConfig(cfg, "incremental");
         String mode = String.valueOf(inc.getOrDefault("mode", "full"));
         return new Incremental(WATERMARK.equals(mode), (String) inc.get("param"), (String) inc.get("watermark_path"),
-            lookback(inc.get("lookback")));
-    }
-
-    /** {@code incremental.lookback}: {@code 90s}, {@code 10m}, {@code 2h}, {@code 0s}; absent means "the run's own length". */
-    public static Duration lookback(Object declared) {
-        if (declared == null) return null;
-        Matcher m = LOOKBACK.matcher(String.valueOf(declared).strip());
-        if (!m.matches()) {
-            throw new ConnectorException("incremental.lookback must be a number of s, m or h (e.g. 10m, 0s)");
-        }
-        long n = Long.parseLong(m.group(1));
-        return switch (m.group(2)) {
-            case "s" -> Duration.ofSeconds(n);
-            case "m" -> Duration.ofMinutes(n);
-            default -> Duration.ofHours(n);
-        };
+            Lookback.parse("incremental.lookback", inc.get("lookback")));
     }
 
     /**
@@ -387,7 +371,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
      */
     static RestRequest firstRequest(PaginationStrategy pag, Map<String, Object> cfg, ConnectorEndpoint ep,
                                     UnaryOperator<String> secrets) {
-        EndpointConfig ec = new EndpointConfig((String) cfg.get("base_url"), ep.getMethod(), ep.getPath(), cfg);
+        // a stored row may lack it (the flat CRUD skips validateConfig): refused by name, never an NPE in Urls.join (#2683)
+        EndpointConfig ec = new EndpointConfig(RestConnectorType.requireBaseUrl(cfg), ep.getMethod(), ep.getPath(), cfg);
         return PaginationSupport.withJsonContentType(RequestHeaders.apply(pag.first(ec, null), cfg.get(HEADERS), secrets));
     }
 
@@ -896,12 +881,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
 
     /** #1859: the protocol a connector declares; absent, the client negotiates as it always did. */
     private static RestHttpClient speaking(Object httpVersion, RestHttpClient client) {
-        if (httpVersion == null) return client;
-        try {
-            return client.speaking(String.valueOf(httpVersion));
-        } catch (IllegalArgumentException unknown) {
-            throw new AuthConfigException(unknown.getMessage());
-        }
+        return httpVersion == null ? client : client.speaking(String.valueOf(httpVersion));
     }
 
     /** Builds the {@link AuthSpec} from the connector's auth config block, for the connector it authenticates. */

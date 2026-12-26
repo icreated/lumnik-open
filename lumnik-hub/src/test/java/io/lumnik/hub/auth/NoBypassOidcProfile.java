@@ -9,6 +9,7 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
@@ -133,6 +134,11 @@ public final class NoBypassOidcProfile implements QuarkusTestProfile {
      *  signed JWT for an explicit, non-default tenant AND an explicit role set together — the two
      *  existing public overloads only vary one of those independently. */
     public static String token(Set<String> roles, Long actingAsTenant, long tenantId) {
+        return token(roles, actingAsTenant, tenantId, Duration.ofMinutes(5));
+    }
+
+    /** {@link #token(Set, Long, long)}, for as long as {@code life}; a negative one is expired already. */
+    public static String token(Set<String> roles, Long actingAsTenant, long tenantId, Duration life) {
         JwtClaimsBuilder claims = Jwt.claims()
             .issuer(ISSUER)
             .audience(AUDIENCE)
@@ -140,7 +146,7 @@ public final class NoBypassOidcProfile implements QuarkusTestProfile {
             .claim("tenant_id", tenantId)
             .claim("user_id", 1)
             .groups(roles)
-            .expiresIn(Duration.ofMinutes(5));
+            .expiresAt(Instant.now().plus(life));
         if (actingAsTenant != null) claims = claims.claim("acting_as_tenant", actingAsTenant);
         return claims.sign(privateKey());
     }

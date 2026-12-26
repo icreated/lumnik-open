@@ -30,7 +30,7 @@ type chatSession struct {
 func newChatCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "chat",
-		Short: "Open an interactive REPL chat with your data",
+		Short: "Chat about your workflows and loaded files (for your rows: lm ask)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := ClientFromCmd(cmd)
 			if err != nil {

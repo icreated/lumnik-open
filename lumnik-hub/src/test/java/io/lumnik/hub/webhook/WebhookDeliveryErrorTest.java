@@ -4,6 +4,7 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.outbound.OutboundAddress;
+import io.lumnik.hub.testsupport.TestServers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -115,7 +116,7 @@ class WebhookDeliveryErrorTest {
     @ParameterizedTest(name = "every worker of the common pool busy: {0}")
     @ValueSource(booleans = {false, true})
     void a_body_that_trickles_is_given_up_at_its_deadline(boolean commonPoolBusy) throws InterruptedException {
-        WireMockServer wm = new WireMockServer(0);
+        WireMockServer wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         CountDownLatch release = new CountDownLatch(1);
         try {
@@ -141,7 +142,7 @@ class WebhookDeliveryErrorTest {
      */
     @Test
     void a_body_read_whole_leaves_no_deadline_scheduled() {
-        WireMockServer wm = new WireMockServer(0);
+        WireMockServer wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         try {
             wm.stubFor(WireMock.post("/fast").willReturn(WireMock.ok("done")));

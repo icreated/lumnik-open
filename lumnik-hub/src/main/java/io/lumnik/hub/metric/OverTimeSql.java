@@ -28,8 +28,9 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  *   holds it, and the window's first period;</li>
  *   <li>{@code ot<i>_first}: each group's first period ever;</li>
  *   <li>{@code ot<i>_series}: each group's periods from its first (never before the window) to the last complete one,
- *   an empty one 0 — a NULL bound makes no period, so no coverage means no series;</li>
- *   <li>{@code ot<i>_stats}: the statistics per group, the series' first period and its count.</li>
+ *   one with no row 0, one whose rows hold no value NULL (#2710) — a NULL bound makes no period, so no coverage means no
+ *   series;</li>
+ *   <li>{@code ot<i>_stats}: the statistics per group, NULL when a period is, the series' first period and its count.</li>
  * </ol>
  *
  * <p>With a season (#2333), a sixth, {@code ot<i>_periods}, comes before {@code _bounds}: the newest {@code horizon}
@@ -41,6 +42,13 @@ public final class OverTimeSql {
 
     /** The transaction-local setting a build sets to the coverage it read; absent outside a build. */
     public static final String SETTING = "lumnik.metric_coverage_as_of";
+
+    /**
+     * A period's value, {@code r} its rows when it has any: none is 0, rows that hold no value are not known to be. A
+     * measure's own filter is in {@code _v} already: over rows of which none passes, a sum is written 0
+     * ({@code MetricCompiler.filteredSql}), so a NULL here is always a row that counts, its amount missing.
+     */
+    private static final String VALUE = "CASE WHEN r._k IS NULL THEN 0 ELSE r._v END";
 
     private OverTimeSql() {}
 
@@ -81,7 +89,7 @@ public final class OverTimeSql {
             // unchanged since #2248: every group walks the window from its first period
             ctes.add(p + "_bounds AS (SELECT " + coverage + " AS _cov, (" + coveragePeriod + " - " + step
                 + ")::date AS _last, (" + coveragePeriod + " - " + step + " * " + e.horizon() + ")::date AS _start)");
-            series = "SELECT f._k, s._p::date AS _p, coalesce(r._v, 0) AS _v FROM " + p + "_first f CROSS JOIN "
+            series = "SELECT f._k, s._p::date AS _p, " + VALUE + " AS _v FROM " + p + "_first f CROSS JOIN "
                 + p + "_bounds b CROSS JOIN LATERAL generate_series(greatest(f._first, b._start)::timestamp, "
                 + "b._last::timestamp, " + step + ") AS s(_p) LEFT JOIN " + p + "_rows r ON r._k = f._k AND r._p = "
                 + "s._p::date";
@@ -93,12 +101,14 @@ public final class OverTimeSql {
                 + ") AS g(_p) WHERE " + inSeason(e, "g._p::date") + " ORDER BY 1 DESC LIMIT " + e.horizon() + ")");
             ctes.add(p + "_bounds AS (SELECT " + coverage + " AS _cov, max(_p) AS _last, min(_p) AS _start FROM " + p
                 + "_periods)");
-            series = "SELECT f._k, s._p, coalesce(r._v, 0) AS _v FROM " + p + "_first f JOIN " + p + "_periods s ON "
+            series = "SELECT f._k, s._p, " + VALUE + " AS _v FROM " + p + "_first f JOIN " + p + "_periods s ON "
                 + "s._p >= f._first LEFT JOIN " + p + "_rows r ON r._k = f._k AND r._p = s._p";
         }
 
         List<String> stats = new ArrayList<>();
-        for (SeriesStatistic s : statistics) stats.add(s.sql("_v") + " AS _" + s.suffix());
+        // over a period unknown, none is known: read on the others, a mean or a class would say a rhythm nobody saw
+        for (SeriesStatistic s : statistics)
+            stats.add("CASE WHEN count(*) = count(_v) THEN " + s.sql("_v") + " END AS _" + s.suffix());
         stats.add("min(_p) AS _start");
         stats.add("count(*) AS _n");
         String statsSql = "SELECT _k, " + String.join(", ", stats) + " FROM " + p + "_series GROUP BY _k";

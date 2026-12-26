@@ -101,7 +101,7 @@ class MetricLifecycleIT {
     @BeforeEach
     void aTableAndAnEntityOverIt() throws Exception {
         clean();
-        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "order_no", "status", "amount bigint");
+        EntitySourceTableFixture.create(adminDs, TABLE, ENTITY_VIEW, "order_no", "status", "amount bigint", "at timestamptz");
         entity(FULL, HUB);
     }
 
@@ -153,6 +153,30 @@ class MetricLifecycleIT {
         });
         assertThat(comment("metric2150_life_sum")).isEqualTo(comment);
         assertThat(versions("metric2150_life_sum")).containsExactly(1);
+        consistent();
+    }
+
+    /**
+     * #2711: a widening compiles the metric by this hub's rules: over one an earlier hub compiled, the figures move, so
+     * it is a new version with a build owed, never other figures under the old number.
+     */
+    @Test
+    void a_reshape_over_a_metric_compiled_by_other_rules_is_a_new_version() throws Exception {
+        entity(FULL.replace("match: [order_no]", "match: [order_no]\nzone: Europe/Paris")
+            .replace("amount: amount }", "amount: amount, at: at }"), HUB);
+        String august = "materialize: true\nwhere: [\"at>=2026-08-01\"]\nmeasures:\n  top: { max: amount, unit: EUR }";
+        applied(metric("metric2150_life_before", august));
+        applied(metric("metric2150_life_since", august));
+        sql("UPDATE core.metric_definition SET citation = citation - 'rules' WHERE name = 'metric2150_life_before'");
+        sql("DELETE FROM core.metric_refresh WHERE metric LIKE 'metric2150_life%'");
+
+        widenAmount();
+
+        assertThat(versions("metric2150_life_before")).containsExactly(1, 2);
+        assertThat(comment("metric2150_life_before")).isEqualTo("lumnik metric v2");
+        assertThat(versions("metric2150_life_since")).as("compiled by the same rules").containsExactly(1);
+        assertThat(Jdbc.query(adminDs, "owed", "SELECT DISTINCT metric FROM core.metric_refresh WHERE metric LIKE "
+            + "'metric2150_life%'", ps -> {}, rs -> rs.getString(1))).isSubsetOf("metric2150_life_before");
         consistent();
     }
 

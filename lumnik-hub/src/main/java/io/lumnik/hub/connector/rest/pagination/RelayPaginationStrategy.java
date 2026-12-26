@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.graphql.GraphQlRequestBuilder;
@@ -26,7 +27,7 @@ public class RelayPaginationStrategy implements PaginationStrategy {
             case QUERY      -> new QueryParamCursorBinding(c.get("cursor_param"));
             case "header"   -> new HeaderCursorBinding(c.get("cursor_param"));
             case "variable" -> new VariableCursorBinding(c.get("cursor_var"));
-            default         -> throw new IllegalArgumentException("Unknown cursor_binding: " + kind);
+            default         -> throw new ConfigValidationException("Unknown cursor_binding: " + kind);
         };
     }
 

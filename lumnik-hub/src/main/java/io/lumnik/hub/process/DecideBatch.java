@@ -29,15 +29,26 @@ final class DecideBatch {
     private final Map<String, Optional<EntityManifest>> entities = new HashMap<>();
     private final Map<Version, Optional<StoredCitation>> citations = new HashMap<>();
     private final Map<String, Optional<Dated>> dates = new HashMap<>();
+    private final HeldScopes scopes;
     private final Map<String, Validity> validities = new HashMap<>();
     private final Map<String, Optional<ProcessManifestStore.StoredProcess>> processes = new HashMap<>();
     private final Map<ProcessManifestStore.StoredProcess, ProcessConsumer.Rule> rules = new HashMap<>();
     private final Map<List<String>, List<Map<String, Object>>> parentRows = new HashMap<>();
     final JoinedWindows.Memo windows = new JoinedWindows.Memo();
 
+    /** {@code scopes}: what the batch's Processes read, held before their watches. */
+    DecideBatch(HeldScopes scopes) {
+        this.scopes = scopes;
+    }
+
     /** The stored Entity {@code name}, as the tenant reads it. */
     Optional<EntityManifest> entity(Connection c, long tenant, String name) {
         return entities.computeIfAbsent(name, n -> MetricJoiners.storedEntity(c, tenant, n));
+    }
+
+    /** Whether {@code scope} still carries {@code view} (#2729): what a decision reads beside its own row, too. */
+    boolean carried(Connection c, long tenant, String scope, String view) {
+        return scopes.carries(c, tenant, scope, view);
     }
 
     /** The Process {@code name} of the tenant, enabled or not (#2425): a parent holding a child's decisions. */

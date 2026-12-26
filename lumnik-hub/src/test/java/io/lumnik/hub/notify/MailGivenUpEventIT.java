@@ -101,7 +101,7 @@ class MailGivenUpEventIT {
         assertEquals(1L, ((Number) row[0]).longValue(), "the event belongs to the delivery's tenant");
         assertEquals(String.valueOf(deliveryId()), row[1]);
         assertEquals("given.test.fired", row[2]);
-        assertEquals("IllegalStateException", row[3]);
+        assertEquals("unexpected failure", row[3]);
         assertEquals("delivery_id,event_type,failure,rule_id", row[4], "never the mail: only these keys");
     }
 

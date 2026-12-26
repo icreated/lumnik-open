@@ -44,7 +44,7 @@ class JdbcChunkReaderWatermarkIT {
     HikariPoolRegistry registry = new HikariPoolRegistry(TestOutbound.ADDRESSES);
     JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "t", "updated", List.of("id"),
-        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC);
+        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     // Drain all 100 initial rows; capture final cursor position
     ConnectorCursor cursor = drainAll(reader, ConnectorCursor.empty());
@@ -75,7 +75,7 @@ class JdbcChunkReaderWatermarkIT {
     HikariPoolRegistry registry = new HikariPoolRegistry(TestOutbound.ADDRESSES);
     JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "tn", "updated", List.of("id"),
-        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC);
+        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     ReadResult<Map<String, Object>> first = reader.read(500, ConnectorCursor.empty(), null);
     assertEquals(3, ((ReadResult.HasMore<Map<String, Object>>) first).records().size(),
@@ -100,7 +100,7 @@ class JdbcChunkReaderWatermarkIT {
     HikariPoolRegistry registry = new HikariPoolRegistry(TestOutbound.ADDRESSES);
     JdbcChunkReader reader = new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "tall", "updated", List.of("id"),
-        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC);
+        JdbcChunkReader.Mode.WATERMARK, new PostgresDialect(), registry, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
 
     ReadResult<Map<String, Object>> r = reader.read(500, ConnectorCursor.empty(), null);
     assertInstanceOf(ReadResult.EndOfStream.class, r);

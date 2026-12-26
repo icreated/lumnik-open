@@ -68,7 +68,7 @@ One endpoint, two modes, selected by the `mode` field:
 | `question` | string | the natural-language question — **required** (blank → 400) | — |
 | `mode` | string | `"analytic"` (case-insensitive) = text-to-SQL over the ingested hub; anything else or absent = semantic retrieval + chat | semantic |
 | `scope` | string | the data-scope tag — see below | your default / `system` |
-| `corpus` | string | **semantic only**: restrict retrieval to one corpus (usually a connector source, see [corpora](#corpora)) | all corpora |
+| `corpus` | string | **semantic only**: restrict retrieval to one corpus (a workflow or a loaded file, see [corpora](#corpora)) | all corpora |
 | `topK` | integer | **semantic only**: how many chunks to retrieve as context, 1 to 50. Outside → `400 {"error":"topK must be between 1 and 50"}` | 10 |
 | `lang` | string | the answer language, a two-letter code (`"fr"`) — see below | the question's |
 | `previous` | string | **analytic only**: the question the last answer was given for, so that this one may continue it (*« Et HAWARD ? »*) — see [follow-up questions](#follow-up-questions) | — |
@@ -106,9 +106,11 @@ One endpoint, two modes, selected by the `mode` field:
 
 ### Semantic response
 
-The question is embedded, the top-K most similar chunks are retrieved (tenant-isolated, tag- and
-corpus-filtered), and the LLM answers **from that context only**, citing chunks inline with
-`[row:hash]` tags:
+This mode answers from your workflows and the list of the files loaded with `lm csv ingest`. **It does
+not read your rows.** For a question about them, use the analytic mode (`lm ask`).
+
+The hub finds the passages closest to the question, in your tenant and scope. The model answers **from
+those passages only**:
 
 ```json
 {
@@ -132,11 +134,7 @@ following `lang`), `citations` is `[]` and `abstained` is `true`:
 The semantic answer is the model's text, checked by no guard: here it ends with a stray sentence.
 Read it with care; for figures, use the analytic mode.
 
-- `citations` lists the row hashes of every retrieved chunk that is a row — the context the model
-  saw. `lm data row HASH` shows the row behind one.
-- A `kind: Workflow` lifecycle chunk has no row hash: an answer drawn only from lifecycles has
-  `"citations": []`.
-- The `[row:hash]` tags inside `answer` are the ones the model says it used.
+- `citations` is always `[]` here: no passage is a row.
 
 ### Analytic response (`mode: "analytic"`)
 
@@ -393,7 +391,7 @@ The retrieval layer under the semantic chat: the nearest chunks, no model answer
 }
 ```
 
-One hit shown. `rowHash` is `null` on a workflow's chunk; on a row's chunk, `lm data row HASH` shows the row. `similarity` runs from 0 to 1. The same scope binding applies: a
+One hit shown. `rowHash` is `null`: no passage is a row. `similarity` runs from 0 to 1. The same scope binding applies: a
 scope outside a bound user's grants → `403 {"error":"scope not granted"}`.
 
 ## Scopes
@@ -429,9 +427,8 @@ that has no row on this hub ([BYO IdP](../security/byo-idp.md#troubleshooting)).
 GET /api/platform/rag/corpora     (lm_integrator)
 ```
 
-Lists the corpora with indexed chunks (no `lm` command; `:corpus` in `lm chat` picks one). A corpus is usually a connector source, but not
-always: applying a [`kind: Workflow`](../apps/workflows.md) indexes its declared lifecycle
-under `workflow:<name>`, which is backed by a manifest rather than an ingest run.
+Lists the corpora with indexed chunks (no `lm` command; `:corpus` in `lm chat` picks one). A corpus is a workflow
+(`workflow:<name>`) or a file loaded with `lm csv ingest` (`oneshot:<table>`).
 
 ```json
 [
@@ -467,7 +464,8 @@ POST /api/platform/rag/rediscover?scope=<tag>    (lm_admin)    lm source redisco
 
 `schema` returns the scope's **schema card** — the exact tables/columns (with business labels,
 descriptions, examples and declared value-domains) the analytic mode is allowed to query.
-`404` if no card exists for the scope; run discovery first. `rediscover` rebuilds the card from
+`404` if no card exists for the scope; run discovery first. `409` if the stored card cannot be read (edited by
+hand, or in a shape this hub does not know); rediscovery replaces it. `rediscover` rebuilds the card from
 the ingested tables and returns a summary:
 
 ```json
@@ -495,9 +493,8 @@ POST /api/platform/rag/reindex    (lm_admin)    lm rag reindex
   `202 {"status": "reindex_started"}` after the rebuild has run, so allow for the embedding time.
   `status` shows whether it indexed: `indexedAt` moves only when a store took the chunks, and
   stays unchanged with no embedding model. Every tenant shares that corpus, so a
-  caller holding any `scope:*` role is refused: `403 {"error": "scope not granted"}`. Chunks of ingested rows are not
-  touched: they are written at ingestion and erased with their connector
-  ([GDPR → erasure](../security/gdpr.md#the-rights-in-practice)).
+  caller holding any `scope:*` role is refused: `403 {"error": "scope not granted"}`. Your workflows and
+  your loaded files are not touched: apply or load them again to index them again.
 
 ## Metric (`GET /api/metrics/{name}`)
 
@@ -697,6 +694,7 @@ two of its nine columns shown:
   ]
 }
 ```
+
 - `definition` states the rule. The instant is `coverageAsOf`, and each row's `<entry>_coverage_as_of`.
 - `coverageAsOf` is absent when no source attested a period yet, and on a metric without `over_time`.
 - A metric without `over_time` has no `overTime` key.
@@ -794,8 +792,9 @@ type refuses: `400`, naming the parameter, never the value sent.
 | `403` | `{"error": "scope not granted"}` | a scope-bound user asked outside their granted set — the [uniform refusal](scopes.md#binding-users-to-scopes-opt-in) across the whole read surface; on `reindex`, any scope-bound user |
 | `404` | `{"error": "No schema card found for scope: ..."}` | `GET .../schema` on a scope with no discovered schema card yet |
 | `409` | `{"error": "no schema discovered for scope '...' — apply an entity or run discovery first", "hint": "lm entity apply registers a schema for the scope; ask again after it lands"}` | analytic ask on a scope with no schema card at all — a fresh install, or a scope with no `kind: Entity` applied yet |
+| `409` | `{"error": "the stored schema card for scope '...' cannot be read (...) — re-run discovery, or apply the entity again, to replace it"}` | a door that reads the scope's card (`GET .../schema`, the views, a workflow or process apply that reads it; the ask adds the `hint` above): the stored card was edited by hand, or written in a shape this hub does not know |
 | `429` | `{"error": "rate limit exceeded"}` + `Retry-After: <seconds>` header | bucket exhausted — honor `Retry-After` before retrying |
-| `503` | `{"error": "...", "hint": "..."}` | the model or embedding service is missing or unreachable — a deployment problem, not a caller problem. (An analytic ask whose SQL already ran is not a `503` when only the answer could not be written: it is a `200` with `abstained: true`, the rows and the SQL.) |
+| `503` | `{"error": "...", "hint": "..."}` | the model or embedding service is missing or unreachable — a deployment problem, not a caller problem. The error names the model, never its runtime's address; the hint says what an operator checks. A reply that reached its output limit reads `the model's reply reached its output limit and was cut (…)`, and its hint names `ASK_SQL_NUM_PREDICT`. (An analytic ask whose SQL already ran is not a `503` when only the answer could not be written: it is a `200` with `abstained: true`, the rows and the SQL.) |
 | `503` | `{"error": "metric not computed yet", "since": "<instant>"}` + `Retry-After: 60` header | `GET /api/metrics/{name}` on a [materialised metric](../apps/metrics.md#heavy-metrics) with no computed result yet for your tenant; `since` is when its computation was asked for, absent when none is pending — retry after `Retry-After` |
 | `503` | `{"error": "analytic ask is unavailable: the readonly database role is not hardened", "hint": "an operator must harden the readonly database role: docs/security/rls.md#what-the-read-only-role-cannot-call"}` | analytic ask before the install step for the read-only role has run — [what to do](../security/rls.md#what-the-read-only-role-cannot-call) |
 

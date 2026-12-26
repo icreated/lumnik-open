@@ -123,17 +123,20 @@ final class RowEntryWriter {
     static void evaluate(Connection c, ObjectMapper json, Supplier<Instant> clock, long tenant, List<Evaluation> es,
                          Rows rows)
             throws SQLException {
+        // before any watch: what the Processes read stays in their scopes until this commits (#2761)
+        HeldScopes scopes = HeldScopes.of(c, tenant, es.stream().map(e -> e.rule().process()).toList());
         List<Held> held = new ArrayList<>();
         // the watches shared in Process-name order, as a reset of a view's row Processes locks them: never in a circle
         Map<String, List<Evaluation>> byProcess = new TreeMap<>();
         for (Evaluation e : es) byProcess.computeIfAbsent(e.rule().process().name(), k -> new ArrayList<>()).add(e);
-        for (List<Evaluation> ofOne : byProcess.values()) held.addAll(resolve(c, tenant, ofOne));
-        decide(c, json, clock, tenant, held, rows);
+        for (List<Evaluation> ofOne : byProcess.values()) held.addAll(resolve(c, tenant, ofOne, scopes));
+        decide(c, json, clock, tenant, held, rows, scopes);
     }
 
     /** One Process's evaluations, its phase judged: none to decide when it parks them, is gone or is off. */
-    private static List<Held> resolve(Connection c, long tenant, List<Evaluation> es) {
+    private static List<Held> resolve(Connection c, long tenant, List<Evaluation> es, HeldScopes scopes) {
         String name = es.get(0).rule().process().name();
+        if (leftItsScope(c, tenant, es.get(0).rule().process(), scopes)) return List.of();
         Optional<Shared> shared = RowWatchStore.shareByName(c, tenant, name);
         if (shared.isEmpty()) {
             heal(c, tenant, name, es);
@@ -163,6 +166,38 @@ final class RowEntryWriter {
             .map(ProcessConsumer.Rule::of);
     }
 
+    /** The cause of a watch started again for a table that left its Process's scope. */
+    static final String LEFT_ITS_SCOPE = "the table left the scope";
+
+    /**
+     * Whether the Process's scope no longer carries its table (#2729). Its watch starts again, once: what it kept of
+     * its rows is stale from here on, and a row that left its condition and came back meanwhile would be read as never
+     * having moved. The baseline is taken when the table is back ({@link RowWatchStore#ENABLED}), silent as an enable's.
+     * A held rule older than the stored one is judged on the stored one: it may be applied in the new scope already.
+     */
+    private static boolean leftItsScope(Connection c, long tenant, ProcessManifestStore.StoredProcess held,
+                                        HeldScopes scopes) {
+        if (scopes.carries(c, tenant, held.scope(), held.onTable())) return false;
+        Optional<UUID> process = RowWatchStore.keySharedRowProcessId(c, tenant, held.name());
+        if (process.isEmpty()) return true;   // removed meanwhile, or now on a metric
+        Optional<ProcessManifestStore.StoredProcess> now = RowWatchStore.storedProcess(c, tenant, process.get());
+        if (now.isPresent() && scopes.carries(c, tenant, now.get().scope(), now.get().onTable())) return false;
+        RowWatchStore.lock(c, tenant, process.get()).filter(w -> w.phase() == Phase.OBSERVING)
+            .ifPresent(w -> RowWatchStore.reset(c, tenant, process.get(), w.fingerprint(), LEFT_ITS_SCOPE));
+        return true;
+    }
+
+    /**
+     * Those whose Process's scope still carries its table (#2729): asked here, where every decision of a row Process is
+     * born, live, from the clock or from a baseline, and held since the transaction began ({@link HeldScopes}).
+     */
+    private static List<Held> stillInScope(Connection c, long tenant, List<Held> held, HeldScopes scopes) {
+        return held.stream().filter(h -> {
+            ProcessManifestStore.StoredProcess p = h.evaluation().rule().process();
+            return scopes.carries(c, tenant, p.scope(), p.onTable());
+        }).toList();
+    }
+
     /**
      * A row Process without a watch (none after V121 and an apply, which write one; a hub of another version could leave
      * one): it starts a baseline now, the subject parked for it, rather than deciding on a guess or never again.
@@ -189,8 +224,9 @@ final class RowEntryWriter {
      * an evaluation skipped under the first is not done again, and its row's change waits for that row's next
      * evaluation.
      */
-    static void decide(Connection c, ObjectMapper json, Supplier<Instant> clock, long tenant, List<Held> held, Rows rows)
-            throws SQLException {
+    static void decide(Connection c, ObjectMapper json, Supplier<Instant> clock, long tenant, List<Held> held, Rows rows,
+                       HeldScopes scopes) throws SQLException {
+        held = stillInScope(c, tenant, held, scopes);
         // a digest is fixed-width hex: its text, then the process's, orders by (digest, process); a subject met twice
         // for one Process in a batch is held and decided once
         Map<String, Held> byOrder = new TreeMap<>();
@@ -204,7 +240,7 @@ final class RowEntryWriter {
         // the clock a line reads (#2409): one instant for the batch, once its subjects are held and their rows read
         Instant at = clock.get();
         // each stored Entity, each citation and each windows text read once per batch
-        DecideBatch batch = new DecideBatch();
+        DecideBatch batch = new DecideBatch(scopes);
         for (int i = 0; i < ordered.size(); i++) {
             Held h = ordered.get(i);
             Evaluation e = h.evaluation();
@@ -234,7 +270,7 @@ final class RowEntryWriter {
                 Map<String, Object> evidence = RowEvidence.of(c, tenant, rule, cited, content, batch);
                 DecisionMembers members = rule.process().members();
                 if (members != null)
-                    evidence.put(MemberEvidence.MEMBERS, MemberEvidence.of(c, tenant, members, content, at, rows, batch));
+                    evidence.put(MemberEvidence.MEMBERS, MemberEvidence.of(c, tenant, rule.process().scope(), members, content, at, rows, batch));
                 ProcessConsumer.emit(json, c, tenant, rule.process(), shown.message(), shown.fields(), band,
                     heldSince(content, before.get(i)), e.entity(), e.key(content), e.dedupKey(), evidence);
             }

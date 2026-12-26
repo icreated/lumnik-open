@@ -1,6 +1,6 @@
 # Backup & Restore (self-host)
 
-> A hot `pg_dump` of the hub's database and of Keycloak's. A restore drops and recreates them.
+> One command saves the hub's data and its users, without stopping anything. Another brings them back.
 > `.env` is not covered.
 
 The self-host stack holds its data in two databases of one PostgreSQL (`selfhost_pg18` volume). Both
@@ -27,6 +27,8 @@ to back up `.env`. The snapshot lands at the repo root:
 | `backups/<UTC-stamp>/lumnik.dump` | always |
 | `backups/<UTC-stamp>/keycloak.dump` | unless you passed `--no-keycloak` |
 
+**If a backup fails, nothing is kept of it.** The script says why and exits with an error. Your earlier backups stay.
+
 `backups/` is readable by its owner only (files `600`, folders `700`), whatever your umask, and
 each run tightens the snapshots an older version left open. One file holds every tenant's data,
 the other Keycloak's password hashes and signing keys. Keep it that way when you copy them off
@@ -51,8 +53,23 @@ The dump grows with the [unpurged mirror](sizing.md#storage-the-sizing-question-
 10 3 * * *  cd /opt/lumnik && deploy/selfhost/backup.sh --keep 14 >> /var/log/lumnik-backup.log 2>&1
 ```
 
+**Look at the date of the newest folder** from time to time: a night that failed leaves none.
+
 Ship `backups/` to another machine (rsync, restic, object storage): a backup on the database's
 own disk is only half a backup.
+
+## Check a snapshot
+
+Do it after copying a backup to another machine, or for one taken before v1.24.0:
+
+```bash
+for db in lumnik keycloak; do
+  docker compose -f docker-compose.selfhost.yml exec -T postgres \
+    pg_restore -f /dev/null < backups/<UTC-stamp>/$db.dump && echo "$db: whole"
+done
+```
+
+You want `whole` for both, or for `lumnik` alone if you back up with `--no-keycloak`. Otherwise that backup cannot be restored: use another one.
 
 ## Restore
 
@@ -62,16 +79,20 @@ Same machine (roll back data):
 deploy/selfhost/restore.sh backups/<UTC-stamp>
 ```
 
-The script asks first and waits for Enter:
+The script checks the backup, shows the disk space, then waits for Enter:
 
 ```
+==> reading the snapshot to its end
+    the live databases take 15 MB; 8939 MB are free for the restored copy beside them
 !! This OVERWRITES the hub database (and Keycloak's, if present in the snapshot)
    with backups/<UTC-stamp>. Press Enter to continue, Ctrl-C to abort.
 ```
 
-- **The hub is stopped** for the whole restore, and Keycloak while its database is replaced.
-- **The `lumnik` and `keycloak` databases are dropped and recreated**, then each dump is restored
-  into its own: anything created after the snapshot is gone, users included.
+- **The hub is down** during the restore, and sign-in for a moment at the end.
+- **You get the data of the backup.** What was created since is gone, users included.
+- **If something goes wrong, or you press Ctrl-C, you keep the data you had.** The hub starts again on it, and the
+  script says `the stack keeps the data it had`.
+- **Leave room on the disk** for a second copy of the data while it runs.
 - It ends with `==> done.` and the hub started again.
 
 Fresh machine (disaster recovery):
@@ -112,7 +133,10 @@ Restore while the hub is stopped, as `restore.sh` does.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `backup.sh` exits: `!! --keep must be a positive integer >= 1 (got: 0)` | `--keep 0` or a non-numeric value | Pass a positive integer. |
-| `backup.sh` exits: `!! pg_dump produced an empty file` | the dump captured nothing (database unreachable, stack down) | Check the stack (`docker compose -f docker-compose.selfhost.yml ps`) and retry. |
+| `backup.sh` exits: `!! pg_dump of lumnik failed: no snapshot was kept`, or `produced an empty file` | the database could not be read (stack down, container restarted) | Check the stack (`docker compose -f docker-compose.selfhost.yml ps`) and retry. |
+| `backup.sh` exits: `!! the dump of lumnik cannot be read back: no snapshot was kept` | the dump was cut short, most often by a full disk | Free some space (`df -h .`) and retry. |
+| `restore.sh` exits: `!! backups/<UTC-stamp>/lumnik.dump is damaged or cut short: nothing was changed` | the backup is damaged | Restore an earlier one. [Check it](#check-a-snapshot) first. |
+| `restore.sh` exits: `!! an earlier restore was cut off after it put its data in place` | the machine stopped at the very end of that restore. You are on the restored data; the data from before it is still there, under the names the message gives | If the restored data is right, delete each older copy the message names: `docker compose -f docker-compose.selfhost.yml exec postgres sh -c 'dropdb -U "$POSTGRES_USER" lumnik_before_restore'`. |
 | `restore.sh` appears to hang | it waits for Enter (`Press Enter to continue, Ctrl-C to abort`) | Press Enter to proceed. |
 | `restore.sh` exits: `!! backups/<UTC-stamp> holds Keycloak's store from before it moved to PostgreSQL (keycloak-data.tgz).` | the snapshot was taken while Keycloak kept its own file, before [Keycloak moved to PostgreSQL](upgrade.md#keycloak-runs-in-production-mode-on-postgresql); nothing was changed | Check out the release that took it, restore with its scripts, then come back and run `up.sh`: it moves the realm. |
 | Users who logged in before a restore show up as brand-new accounts | the public origin/issuer changed between backup and restore | [Keep the same public address](../security/byo-idp.md#keep-the-same-public-address). |

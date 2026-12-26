@@ -1,12 +1,15 @@
 package io.lumnik.hub.connector.csv;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.lumnik.common.error.Throwables;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ItemReader;
+import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
@@ -18,16 +21,20 @@ import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.connector.transport.FileSourceRegistry;
 import io.lumnik.hub.connector.transport.SeekableSource;
+import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.connector.transport.cursor.FileProcessingCursor;
+import io.lumnik.hub.json.JsonFailures;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.charset.Charset;
+import java.net.SocketTimeoutException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -101,10 +108,12 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private boolean startsAFile;
     /** The run's scope, where the files read to their end are recorded (#2248). */
     private RunScope scope;
+    /** The run, as the positions it stores name it (#2716). */
+    private String run;
     /** A declared snapshot (#2270): the run records its pass over the file, as the local full refresh does. */
     private final boolean holdsTheSourceState;
     /** One parser per reader lifetime, so its parse-work counter can span a test-driven run. */
-    private final CsvFileReader reader = new CsvFileReader();
+    private final CsvFileReader reader;
 
     /** Test-visible: records tokenized across every window this reader has run (O(R) proof). */
     long rowsTokenized() {
@@ -120,6 +129,14 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     FileSourceCursorReader(Map<String, Object> config,
                            CsvFileConnectorType.ParserOverrides overrides,
                            FileSourceRegistry registry) {
+        this(config, overrides, registry, () -> RequiredColumns.NONE);
+    }
+
+    /** @param required what the header of each file must hold (#2721) */
+    FileSourceCursorReader(Map<String, Object> config,
+                           CsvFileConnectorType.ParserOverrides overrides,
+                           FileSourceRegistry registry, Supplier<RequiredColumns> required) {
+        this.reader = new CsvFileReader(required);
         this.holdsTheSourceState = CsvFullRefresh.isFullRefresh(config);
         this.transport = CsvFileConnectorType.resolveTransport(config);
         this.overrides = overrides;
@@ -145,29 +162,32 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         // session every 500 rows.
         startsAFile = false;
         scope = ctx.scope();
-        try {
-            FileSource source = source(ctx);
-            FileProcessingCursor fpc = cursor.isEmpty()
-                ? FileProcessingCursor.defaultCursor()
-                : FileProcessingCursor.fromJson(cursor.value().toString());
-            InProgress ip = cursor.isEmpty() ? null : InProgress.fromCursor(cursor.value());
+        run = String.valueOf(ctx.runId());
+        FileSource source = source(ctx);
+        FileProcessingCursor fpc = cursor.isEmpty()
+            ? FileProcessingCursor.defaultCursor()
+            : FileProcessingCursor.fromJson(cursor.value().toString());
+        InProgress ip = cursor.isEmpty() ? null : InProgress.fromCursor(cursor.value());
 
-            if (ip != null) {
-                return continueFile(source, fpc, ip, chunkSize);
-            }
-
-            archiveCommitted(source, fpc, ctx.scope());
-
-            FileDescriptor next = nextFile(source, fpc, ctx.scope());
-            if (next == null) return new ReadResult.EndOfStream<>(List.of());
-
+        if (ip != null && holdsTheSourceState && !run.equals(ip.run())) {
+            // #2716: a snapshot another run left half-read is read from its first row, as one local file is: whatever
+            // its date, and refused when it is not there
+            FileDescriptor one = source.statExact(String.valueOf(transport.get("path")))
+                .orElseThrow(() -> CsvFullRefresh.goneHalfRead(String.valueOf(transport.get("path"))));
             startsAFile = true;
-            return startFile(source, fpc, next, chunkSize, ctx.scope());
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new ConnectorException("remote read failed: " + e.getMessage(), e);
+            return startFile(source, fpc, one, chunkSize, scope);
         }
+        if (ip != null) {
+            return continueFile(source, fpc, ip, chunkSize);
+        }
+
+        archiveCommitted(source, fpc, ctx.scope());
+
+        FileDescriptor next = nextFile(source, fpc, ctx.scope());
+        if (next == null) return new ReadResult.EndOfStream<>(List.of());
+
+        startsAFile = true;
+        return startFile(source, fpc, next, chunkSize, ctx.scope());
     }
 
     /** A snapshot's version once a window was read (null: gone); any other file is not asked again. */
@@ -215,9 +235,10 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      */
     private FileDescriptor nextFile(FileSource source, FileProcessingCursor fpc, RunScope scope) {
         if (holdsTheSourceState) {
-            // #2270: a snapshot is the one file it names, asked by name — an empty export is listed by no listing
+            // #2270: a snapshot is the one file it names, asked by name — an empty export is listed by no listing. Its
+            // date orders nothing (#2756): an older export put back is the source's state as it stands.
             FileDescriptor one = source.statExact(String.valueOf(transport.get("path"))).orElse(null);
-            if (one == null || one.lastModified().isBefore(fpc.watermark())) return null;
+            if (one == null) return null;
             if (fpc.alreadyProcessed(one)) {
                 // #2360: the version last read, still there — the run says so, as a local run does, not "no file"
                 CsvFileConnectorType.Unchanged.of(scope).files++;
@@ -290,19 +311,26 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         try {
             temp = Files.createTempFile("csv_conn_remote_", ".csv");
         } catch (IOException e) {
-            throw new ConnectorException("temp create failed: " + e.getMessage(), e);
+            throw new CsvFileConnectorType.LocalFileFailure("csv-file: the hub could not make a local copy of " + next.path(), e);
         }
         try {
-            try (InputStream in = source.open(next)) {
-                Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            try (InputStream in = source.open(next); OutputStream out = LocalCopyFailure.marking(Files.newOutputStream(temp))) {
+                in.transferTo(out);   // the transport's own transferTo: SFTP's writes straight from its packets
+            } catch (LocalCopyFailure | FileSystemException local) {
+                throw localCopyFailed(next.path(), local);
+            } catch (IOException transport) {
+                // reading the remote, its close included
+                throw new RemoteReadException(next.path(), RemoteReadException.transferFailed(transport), transport);
             }
             CsvFileReader.Config cfg = CsvFileConnectorType.effectiveConfig(temp, overrides, scope, next.path());
             Windowed w = firstWindow(source, next, temp, cfg, chunkSize, rows);
             return advance(fpc, next, cfg, w, rows, 0L, versionAfter(source, next));
         } catch (RuntimeException e) {
             throw e;
+        } catch (FileSystemException e) {
+            throw localCopyFailed(next.path(), e);   // reading the copy back
         } catch (Exception e) {
-            throw new ConnectorException("remote read failed for " + next.path() + ": " + e.getMessage(), e);
+            throw new RemoteReadException(next.path(), RemoteReadException.readFailed(e), e);   // the copy's CSV
         } finally {
             try { Files.deleteIfExists(temp); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
@@ -349,10 +377,11 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
 
     private ReadResult<Map<String, Object>> continueFile(FileSource source, FileProcessingCursor fpc,
                                                          InProgress ip, int chunkSize) {
-        // One stat of this file, not a listing of the whole source (#898). The watermark filter is
-        // listSince's inclusive boundary, so the answer is still the one the listing would give.
-        FileDescriptor now = (holdsTheSourceState ? source.statExact(ip.path()) : source.stat(ip.path()))
-            .filter(f -> !f.lastModified().isBefore(fpc.watermark()))
+        // One stat of this file, not a listing of the whole source (#898). In a drop folder, the watermark filter is
+        // listSince's inclusive boundary, so the answer is still the one the listing would give. A snapshot is in no
+        // listing: whatever its date, it is there (#2756).
+        FileDescriptor now = (holdsTheSourceState ? source.statExact(ip.path())
+            : source.stat(ip.path()).filter(f -> !f.lastModified().isBefore(fpc.watermark())))
             .orElse(null);
         // A partially-ingested file that mutated or vanished is NOT resumable: skip-parse over
         // different bytes would silently misalign with the committed rows, and a silent restart
@@ -394,8 +423,10 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 try {
                     w = reader.readWindowCheckpointed(rdr, ip.path(), headerless,
                         0L, chunkSize, ip.lineBase(), rows::add, malformedBuffer::add);
+                } catch (RuntimeException e) {
+                    throw e;   // as the fallback's: an authored failure beneath stays the one the run says
                 } catch (Exception e) {
-                    throw new ConnectorException("remote read failed for " + ip.path() + ": " + e.getMessage(), e);
+                    throw new RemoteReadException(ip.path(), RemoteReadException.readFailed(e), e);
                 }
                 return advance(fpc, now, headerless, windowed(w, ip.anchorByte()), rows, ip.rowsProcessed(),
                     versionAfter(source, now));
@@ -409,7 +440,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         CsvFileReader.Config cfg = new CsvFileReader.Config(
             enc, delim, overrides.hasHeader(), overrides.bomStrip(), overrides.nullValues(), overrides.columns(),
             overrides.skipLeadingShortRows(), overrides.escape());
-        try (InputStream in = source.open(now)) {
+        try (InputStream in = TransportReadFailure.marking(source.open(now))) {
             // REPORT decoder semantics on every path: a byte the encoding does not map is said (#1887).
             Reader r = new CheckpointingReader(in, enc);
             CsvFileReader.Window w = reader.readWindow(
@@ -420,8 +451,39 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new ConnectorException("remote read failed for " + ip.path() + ": " + e.getMessage(), e);
+            throw new RemoteReadException(ip.path(), RemoteReadException.readFailed(e), e);
         }
+    }
+
+    /**
+     * A remote read that failed, in the hub's words (#2680): the transport's own failure, else the file's CSV — never a
+     * library's message, which the run showed. Authored: the run stores it as
+     * written; the cause reaches the hub's log.
+     */
+    static final class RemoteReadException extends ConnectorException implements AuthoredRunFailure {
+        RemoteReadException(String path, String why, Exception cause) {
+            super("remote read failed for " + path + ": " + why, cause);
+        }
+
+        /** The transport's own failure, reading or closing its stream: a timeout, else a transfer that failed. */
+        static String transferFailed(Exception cause) {
+            return Throwables.causeChain(cause).stream().anyMatch(SocketTimeoutException.class::isInstance)
+                ? "the transfer timed out" : "the transfer failed";
+        }
+
+        /**
+         * A failure while reading the file's CSV: the transport's stream ({@link TransportReadFailure}), else the CSV. A
+         * header the parser refuses is not one: {@link CsvHeaderRefusedException} says it, for a local file too.
+         */
+        static String readFailed(Exception cause) {
+            return Throwables.causeChain(cause).stream().anyMatch(TransportReadFailure.class::isInstance)
+                ? transferFailed(cause) : "its CSV could not be parsed";
+        }
+    }
+
+    /** The first window's local copy that failed (a full disk, say): the system's message is the copy's path on the server (#2656). */
+    private static RuntimeException localCopyFailed(String path, IOException e) {
+        return new CsvFileConnectorType.LocalFileFailure("csv-file: the hub could not keep a local copy of " + path, e);
     }
 
     /** openAt + resume; any failure here is pre-parse (no rows delivered) → safe to fall back. */
@@ -430,10 +492,16 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         InputStream in = null;
         try {
             in = seekable.openAt(now, ip.anchorByte());
-            return CheckpointingReader.resume(in, enc, ip.charDelta());
+            return CheckpointingReader.resume(TransportReadFailure.marking(in), enc, ip.charDelta());
         } catch (Exception seekOrResumeFailed) {
             if (in != null) {
                 try { in.close(); } catch (IOException _) { /* best-effort */ }
+            }
+            // A transport that dropped while the resume read its way to the anchor is not a seek the source cannot do:
+            // the read fails and keeps its anchor, where the fallback would re-stream from byte 0 with no checkpoint
+            // for any window left of the file (#2682).
+            if (Throwables.causeChain(seekOrResumeFailed).stream().anyMatch(TransportReadFailure.class::isInstance)) {
+                throw new RemoteReadException(now.path(), RemoteReadException.transferFailed(seekOrResumeFailed), seekOrResumeFailed);
             }
             LOG.warnf(seekOrResumeFailed,
                 "csv checkpoint resume failed for %s at byte %d — using the streamed skip-parse fallback",
@@ -469,7 +537,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      * Advances the cursor after a window on {@code fd}. A file is only promoted into the
      * watermark/lastBatch bookkeeping when EXHAUSTED — mid-file windows keep the incoming
      * watermark untouched and carry the position in {@code inProgress}, so a crashed run resumes
-     * the file instead of re-listing past it. lastBatch de-dups files sharing the watermark
+     * the file instead of re-listing past it (a snapshot is read from its first row, #2716). lastBatch de-dups files sharing the watermark
      * second — listSince is inclusive at the boundary, so it re-returns them, and files strictly
      * older than the new watermark are excluded, leaving only same-second entries.
      */
@@ -478,9 +546,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                                                     List<Map<String, Object>> rows, long priorRows,
                                                     FileDescriptor after) {
         if (holdsTheSourceState) {
-            // #2270: the run's first window says whether it read the snapshot from its first row; the version taken
-            // again after the window says whether the file was rewritten while it was read
-            scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(priorRows == 0, fd))
+            // #2270: the version taken again after the window says whether the file was rewritten while it was read
+            scope.resource(new CsvFullRefresh.PassKey(), () -> new CsvFullRefresh.Pass(fd))
                 .observe(fd, after, rows.size() + malformedBuffer.size());
         }
         if (w.exhausted()) {
@@ -499,7 +566,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         }
         InProgress next = new InProgress(fd.path(), fd.size(), fd.lastModified().toString(), fd.etag(),
             priorRows + w.consumed(), cfg.encoding().name(), String.valueOf(cfg.delimiter()),
-            w.anchorByte(), w.charDelta(), w.lineBase(), w.headers());
+            w.anchorByte(), w.charDelta(), w.lineBase(), w.headers(), run);
         return new ReadResult.HasMore<>(rows, encodeCursor(fpc, next));
     }
 
@@ -509,7 +576,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             if (ip != null) n.set(IN_PROGRESS, M.valueToTree(ip));
             return new ConnectorCursor(n, Instant.now());
         } catch (Exception e) {
-            throw new ConnectorException("cursor serialize failed: " + e.getMessage(), e);
+            throw new ConnectorException("the reader's cursor could not be written", e);   // the hub's own records: a defect, its cause for the log
         }
     }
 
@@ -532,13 +599,15 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      *       windows have no local copy to re-detect from, and re-detection on a different window
      *       could drift mid-file;</li>
      *   <li>optionally a checkpoint ({@code anchorByte}/{@code charDelta}/{@code lineBase}/
-     *       {@code headers}) for the seekable fast path, mirroring {@link CsvCursor}.</li>
+     *       {@code headers}) for the seekable fast path, mirroring {@link CsvCursor};</li>
+     *   <li>the {@code run} that wrote it, as {@link CsvCursor} does (#2716).</li>
      * </ul>
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record InProgress(String path, long size, String lastModified, String etag,
                       long rowsProcessed, String encoding, String delimiter,
-                      Long anchorByte, Long charDelta, Long lineBase, List<String> headers) {
+                      Long anchorByte, Long charDelta, Long lineBase, List<String> headers,
+                      String run) {
 
         /** The descriptor of the bytes ingestion started on — the version token to verify. */
         FileDescriptor startedVersion() {
@@ -570,17 +639,27 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         static InProgress fromCursor(JsonNode cursorNode) {
             JsonNode n = cursorNode.get(IN_PROGRESS);
             if (n == null || n.isNull()) return null;
+            InProgress ip;
             try {
-                InProgress ip = TOLERANT.treeToValue(n, InProgress.class);
+                ip = TOLERANT.treeToValue(n, InProgress.class);
+            } catch (JacksonException corrupt) {
+                throw unreadable(JsonFailures.words(corrupt), n);   // Jackson's text named this record's class (#2680)
+            }
+            if (ip.incomplete()) throw unreadable("incomplete in-progress fields", n);
+            try {
                 Charset.forName(ip.encoding());
                 Instant.parse(ip.lastModified());
-                if (ip.incomplete()) throw new IllegalArgumentException("incomplete in-progress fields");
-                return ip;
-            } catch (Exception corrupt) {
-                throw new ConnectorException("remote CSV in-progress cursor is unreadable ("
-                    + corrupt.getMessage() + ") — refusing to restart the partially-ingested file"
-                    + " silently; reset the endpoint cursor to re-ingest. Cursor block: " + n);
+            } catch (RuntimeException corrupt) {
+                throw unreadable("its encoding or its lastModified is not readable", n);
             }
+            return ip;
+        }
+
+        private static ConnectorException unreadable(String why, JsonNode n) {
+            // the block holds the file's headers, the source's data: for the operator reading the log, never the run (#2683)
+            LOG.warnf("remote CSV in-progress cursor is unreadable (%s): %s", why, n);
+            return new ConnectorException("remote CSV in-progress cursor is unreadable (" + why
+                + ") — refusing to restart the partially-ingested file silently; reset the endpoint cursor to re-ingest.");
         }
     }
 
@@ -599,6 +678,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private void archiveCommitted(FileSource source, FileProcessingCursor fpc, RunScope scope) {
         if (afterProcess == AfterProcessAction.LEAVE || fpc.lastBatch() == null) return;
         for (FileProcessingCursor.Entry e : fpc.lastBatch()) {
+            if (scope.cancelRequested()) return;   // the next run archives the rest
             FileDescriptor read = e.descriptor(fpc.watermark());
             if (!stillThere(source, read)) continue;
             try {

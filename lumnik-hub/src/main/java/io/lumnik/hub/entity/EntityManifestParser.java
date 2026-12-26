@@ -8,6 +8,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.hub.connector.mapping.Zones;
 import io.lumnik.hub.entity.resolution.NormalizerAllowlist;
+import io.lumnik.hub.json.JsonFailures;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.metric.MetricManifestParser;
@@ -466,12 +467,11 @@ public class EntityManifestParser {
   private Read deserialize(String yamlText) {
     try {
       JsonNode tree = yaml.readTree(yamlText);
-      if (tree != null) {
-        requireFormulaShapes(tree);
-        requireDurationShapes(tree);
-        requireSpanShapes(tree);
-        requireSourceUnitsShapes(tree);
-      }
+      if (tree == null || tree.isMissingNode() || tree.isNull()) throw new ManifestRefusal("the manifest is empty");
+      requireFormulaShapes(tree);
+      requireDurationShapes(tree);
+      requireSpanShapes(tree);
+      requireSourceUnitsShapes(tree);
       EntityManifest read = yaml.readValue(yamlText, EntityManifest.class);
       if (read == null || read.joins().isEmpty())
         return new Read(read, IntStream.range(0, read == null ? 0 : read.joins().size()).boxed().toList());
@@ -499,7 +499,7 @@ public class EntityManifestParser {
     } catch (ManifestRefusal refusal) {
       throw new IllegalArgumentException(refusal.getMessage());
     } catch (Exception e) {
-      throw new IllegalArgumentException("Invalid Entity manifest: " + e.getMessage(), e);
+      throw new IllegalArgumentException("Invalid Entity manifest: " + JsonFailures.wordsWithLine(e), e);   // #2670
     }
   }
 

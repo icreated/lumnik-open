@@ -5,6 +5,7 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventHorizonWatch;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.testsupport.TestThreads;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -27,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
@@ -40,6 +42,7 @@ class EventSpineIT {
     @Inject EntityManager em;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject EventHorizonWatch watch;
+    @Inject MeterRegistry registry;
 
     @BeforeEach
     @Transactional
@@ -178,6 +181,7 @@ class EventSpineIT {
                 ps.executeUpdate();                            // newer, committed, held behind the blocker
             }
             assertEquals(1L, TenantContext.callAsSystem(watch::check));
+            assertEquals(1, registry.get("lumnik_events_held").tag("cause", "open_transaction").gauge().value());
             open.rollback();
         }
         assertEquals(0L, TenantContext.callAsSystem(watch::check));
@@ -390,5 +394,43 @@ class EventSpineIT {
         // cursor advanced past the poison row: a re-sweep must NOT redeliver it
         TenantContext.runAsSystem(() -> sweeper.sweep("it-poison", 100, r -> seen.add(r.getEventType())));
         assertEquals(1, seen.stream().filter("spine.test.after"::equals).count());
+    }
+
+    /** #2691: a consumer that stops shows the age of what it left behind; one that read everything shows 0. */
+    @Test
+    void aStoppedConsumerShowsItsLag() {
+        seed(1L, "spine.test.read");
+        awaitDecided();
+        TenantContext.runAsSystem(() -> sweeper.sweep("it-stopped", 100, r -> { }));
+        seed(1L, "spine.test.left");
+        execSql(adminDs, "UPDATE core.event_outbox SET created_at = now() - interval '10 minutes' WHERE event_type = 'spine.test.left'");
+        awaitDecided();
+        TenantContext.runAsSystem(() -> sweeper.sweep("it-moving", 100, r -> { }));
+
+        TenantContext.callAsSystem(watch::check);
+
+        assertEquals(600, lag("it-stopped"), 60);
+        assertEquals(0, lag("it-moving"));
+    }
+
+    /**
+     * #2277 seen by a gauge (#2691): a cursor given by another cluster stands above every new event. Nothing is after it,
+     * and it is not caught up: it reads nothing.
+     */
+    @Test
+    void aCursorFromAnotherClusterIsNotCaughtUp() {
+        execSql(adminDs, "INSERT INTO core.event_consumer (consumer_name, last_xact_id, last_event_id, updated_at) "
+            + "VALUES ('it-restored', " + EventOutboxRow.NEXT_XACT + " + 1000000, 1, now() - interval '1 hour')");
+        seed(1L, "spine.test.unreachable");
+        execSql(adminDs, "UPDATE core.event_outbox SET created_at = now() - interval '10 minutes'");
+        awaitDecided();
+
+        TenantContext.callAsSystem(watch::check);
+
+        assertEquals(600, lag("it-restored"), 60);
+    }
+
+    private double lag(String consumer) {
+        return registry.get("lumnik_event_consumer_lag_seconds").tag("consumer", consumer).gauge().value();
     }
 }

@@ -11,6 +11,7 @@ import io.lumnik.hub.process.watch.WatchTransition.Action;
 import io.lumnik.hub.process.watch.WatchTransition.Row;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.ScopeMove;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -30,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static io.lumnik.hub.process.MetricWatchFixture.METRIC;
+import static io.lumnik.hub.process.MetricWatchFixture.OTHER_METRIC;
 import static io.lumnik.hub.process.MetricWatchFixture.PROCESS;
 import static io.lumnik.hub.process.MetricWatchFixture.STOCK;
 import static io.lumnik.hub.process.MetricWatchFixture.metric;
@@ -492,5 +495,116 @@ class MetricWatchEvaluatorIT {
             return ProcessWatchStore.lock(c, 1, id).orElseThrow();
         });
         assertThat(after).isEqualTo(before);
+    }
+
+    /** #2761 review: a decision shows the metric's values: the metric does not change scope under it. */
+    @Test
+    void a_metric_moved_while_a_decision_is_written_waits_for_it() throws Exception {
+        f.publish(1, "A=18", "B=8");
+        f.apply(1, PROCESS, "stock < 15", null);
+        f.publish(1, "A=8", "B=8");
+
+        assertThat(ScopeMove.waits(adminDs, "SELECT 1 FROM core.process_watch w JOIN core.process_manifest p "
+                + "ON p.id = w.process_id WHERE p.name = '" + PROCESS + "' FOR UPDATE OF w", () -> f.evaluate(1, PROCESS),
+                c -> Jdbc.update(c, "move", "UPDATE core.metric_manifest SET scope = 'elsewhere' WHERE name = '" + METRIC + "'",
+                    _ -> {}))).isTrue();
+
+        assertThat(f.decisions(1, PROCESS)).as("decided before the move").hasSize(1);
+    }
+
+    /**
+     * #2761 review: the Process is applied on another metric while its evaluation waits for the watch. The first metric
+     * was the one held: evaluated all the same, the second could still change scope before the commit.
+     */
+    @Test
+    void a_process_applied_on_another_metric_meanwhile_is_evaluated_with_that_one_held() throws Exception {
+        f.applyMetric(MetricWatchFixture.metric(MetricWatchFixture.STOCK).replace("name: " + METRIC, "name: " + OTHER_METRIC));
+        f.publish(1, "A=18", "B=8");
+        f.build(1, OTHER_METRIC);
+        f.apply(1, PROCESS, "stock < 15", null);
+        UUID id = f.watching(1, PROCESS).id();
+        String onOther = MetricWatchFixture.process(PROCESS, "stock < 15").replace("metric: " + METRIC, "metric: " + OTHER_METRIC);
+
+        try (Connection door = adminDs.getConnection(); Connection writes = adminDs.getConnection()) {
+            door.setAutoCommit(false);
+            writes.setAutoCommit(false);
+            ProcessWatchStore.lock(door, 1, id);
+            try (Statement st = writes.createStatement()) {
+                st.execute("LOCK TABLE core.process_watch_subject IN SHARE MODE");   // stops the evaluation at its first write
+            }
+            CompletableFuture<Action> evaluation = CompletableFuture.supplyAsync(() -> evaluator.evaluate(1, id),
+                TestThreads.OWN);
+            LockWaits.awaitBlockedBy(adminDs, door);   // the first metric held, the watch awaited
+            store.upsert(1, new ProcessManifestParser().parse(onOther), onOther, null);
+            door.commit();
+            LockWaits.awaitBlockedBy(adminDs, writes);   // on the second metric now, before its commit
+
+            assertThatThrownBy(() -> Jdbc.transaction(adminDs, "move", (Jdbc.TxBody) c -> {
+                Jdbc.query(c, "timeout", "SELECT set_config('lock_timeout', '500ms', true)", _ -> {}, rs -> 1);
+                Jdbc.update(c, "move", "UPDATE core.metric_manifest SET scope = 'elsewhere' WHERE name = '" + OTHER_METRIC + "'",
+                    _ -> {});
+            })).as("the metric evaluated is the one held").satisfies(e ->
+                assertThat(Jdbc.sqlStateOf(e)).isEqualTo("55P03"));
+
+            writes.commit();
+            assertThat(evaluation.get(30, TimeUnit.SECONDS)).isEqualTo(Action.BASELINE);
+        }
+    }
+
+    /**
+     * #2711: a metric compiled by an earlier hub keeps its figures until it is applied again. Its watch goes on comparing
+     * until then; the generation the new rules move is a silent baseline, never decisions on a change of hours.
+     */
+    @Test
+    void a_metric_compiled_by_other_rules_is_a_new_baseline_when_it_is_applied_again_and_not_before() {
+        f.applyEntity("{ code: code, stock: stock, qty: qty, at: at }", "Europe/Paris");
+        String yaml = MetricWatchFixture.metric(MetricWatchFixture.STOCK).replace("  materialize: true",
+            "  where: [\"at>=2026-08-01\"]\n  materialize: true");
+        f.applyMetric(yaml);
+        asCompiledByAnEarlierHub();
+        f.publish(1, "A=18", "B=18");
+        f.sql("UPDATE connector." + MetricWatchFixture.TABLE + " SET at = '2026-08-15T12:00:00Z'");
+        f.build(1);
+        f.apply(1, PROCESS, "stock < 15", null);
+
+        f.sql("UPDATE connector." + MetricWatchFixture.TABLE + " SET stock = 8 WHERE code = 'A'");
+        f.build(1);
+        assertThat(f.evaluate(1, PROCESS)).as("the upgrade alone starts nothing again").isEqualTo(Action.COMPARE);
+        assertThat(f.decisions(1, PROCESS)).hasSize(1);
+
+        // at 00:30 in Paris on 1 August: the row the new rules bring in takes B under the bound
+        f.sql("INSERT INTO connector." + MetricWatchFixture.TABLE + " (tenant_id, code, stock, at) VALUES (1, 'B', -10, "
+            + "'2026-07-31T22:30:00Z')");
+        f.applyMetric(yaml);
+        f.build(1);
+        assertThat(f.evaluate(1, PROCESS)).isEqualTo(Action.BASELINE);
+        assertThat(f.decisions(1, PROCESS)).as("no decision on the change of hours").hasSize(1);
+        assertThat(f.watch(1, PROCESS).baselineCause()).contains("stock");
+    }
+
+    /** The filter's midnight moves with the zone: the figures of before and after do not compare. */
+    @Test
+    void an_entity_moved_to_another_zone_is_a_new_baseline_for_a_dated_filter() {
+        String map = "{ code: code, stock: stock, qty: qty, at: at }";
+        f.applyEntity(map, "Europe/Paris");
+        f.applyMetric(MetricWatchFixture.metric(MetricWatchFixture.STOCK).replace("  materialize: true",
+            "  where: [\"at>=2026-08-01\"]\n  materialize: true"));
+        f.publish(1, "A=18", "A=-10");
+        f.sql("UPDATE connector." + MetricWatchFixture.TABLE + " SET at = CASE WHEN stock > 0 THEN "
+            + "'2026-08-15T12:00:00Z'::timestamptz ELSE '2026-07-31T23:00:00Z' END");
+        f.applyEntity(map, "America/New_York");
+        f.build(1);
+        f.apply(1, PROCESS, "stock < 15", null);
+
+        f.applyEntity(map, "Europe/Paris");   // the row of 01:00 in Paris on 1 August comes in: 8
+        f.build(1);
+
+        assertThat(f.evaluate(1, PROCESS)).isEqualTo(Action.BASELINE);
+        assertThat(f.decisions(1, PROCESS)).isEmpty();
+    }
+
+    /** The definition as a hub before the rules wrote it. */
+    private void asCompiledByAnEarlierHub() {
+        f.sql("UPDATE core.metric_definition SET citation = citation - 'rules' WHERE name = '" + METRIC + "'");
     }
 }

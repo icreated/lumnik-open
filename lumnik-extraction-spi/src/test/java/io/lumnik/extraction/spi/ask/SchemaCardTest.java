@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -82,6 +83,17 @@ class SchemaCardTest {
         assertThatThrownBy(() -> new SchemaCard.Table(name, "label", List.of()))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("table name");
+    }
+
+    /** #2670: the lists every reader walks are refused null, or holding a null, where the card is built. */
+    @Test
+    void aCardOrATableWithoutItsListIsRefused() {
+        assertThatThrownBy(() -> new SchemaCard("s", null))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("tables must be a list with no null in it");
+        assertThatThrownBy(() -> new SchemaCard("s", Arrays.asList((SchemaCard.Table) null)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("tables must be a list with no null in it");
+        assertThatThrownBy(() -> new SchemaCard.Table("connector.t", "label", null))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("columns must be a list with no null in it");
     }
 
     /** The label and the grounding stay optional — only the NAME is load-bearing. */

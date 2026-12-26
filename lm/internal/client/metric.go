@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,12 +185,8 @@ func (m *MetricResult) Cell(r int, col string) string { return cellText(m.Rows[r
 
 // MetricApply sends a raw kind:Metric manifest, byte for byte.
 func (c *Client) MetricApply(yaml []byte) (*MetricApplied, error) {
-	data, err := c.doRaw("POST", "/api/metrics/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
 	var out MetricApplied
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := c.doRawInto("POST", "/api/metrics/apply", "application/yaml", yaml, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -211,16 +206,15 @@ func (c *Client) MetricGet(name string) (*MetricResult, error) {
 	if err := checkMetricName(name); err != nil {
 		return nil, err
 	}
-	data, err := c.doRaw("GET", "/api/metrics/"+url.PathEscape(name), "", "application/json", nil)
+	p := "/api/metrics/" + url.PathEscape(name)
+	data, err := c.doRaw("GET", p, "", "application/json", nil)
 	if err != nil {
 		return nil, notComputedYet(err)
 	}
 	// A cell is a metric value, often money: json.Number keeps the exact text the hub sent, where float64
 	// would round a decimal of more than 15 significant digits.
 	var out MetricResult
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&out); err != nil {
+	if err := readAnswerNumbers("GET "+p, data, &out); err != nil {
 		return nil, err
 	}
 	if m := out.Materialization; m != nil {

@@ -13,6 +13,7 @@ import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.api.AppScope;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.inbox.DecisionExplainer.Explained;
@@ -21,6 +22,7 @@ import io.lumnik.hub.metric.HeldByNames;
 import io.lumnik.hub.process.MetricDecisionEvidence;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.llm.spi.ModelReplyCutException;
 import io.lumnik.llm.spi.ModelUnavailableException;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
@@ -31,7 +33,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -239,8 +240,10 @@ public class InboxResource {
                 case Refused r -> Response.ok(Map.of("refused", r.reason())).build();
             };
         } catch (ModelUnavailableException e) {
-            LOG.warnf("decision %d of tenant %d: no explanation, %s", id, tenant, e.getMessage());
-            return ApiErrors.status(503, "model unavailable").build();
+            LOG.warnf(e, "decision %d of tenant %d: no explanation", id, tenant);
+            // a reply cut by its output limit came from a model that answered: it says so, not "unavailable"
+            String why = e instanceof ModelReplyCutException ? e.getMessage() : "model unavailable";
+            return ApiErrors.status(503, why, "hint", e.hint()).build();
         }
     }
 
@@ -249,12 +252,7 @@ public class InboxResource {
      * the caller does not hold the uniform 403, both thrown.
      */
     private static Visibility visibilityFor(MultivaluedMap<String, String> query) {
-        String scope = ApiErrors.orBadRequest(() -> ApiErrors.once(query, "scope"));
-        if (scope == null) return visibility(null);
-        if (!ScopeGrants.IDENTIFIER.matcher(scope).matches())
-            throw new WebApplicationException(ApiErrors.badRequest("scope must be a lowercase identifier"));
-        if (!ScopeGrants.allows(scope)) throw new WebApplicationException(ApiErrors.scopeNotGranted());
-        return visibility(scope);
+        return visibility(AppScope.of(query).orElse(null));
     }
 
     /**

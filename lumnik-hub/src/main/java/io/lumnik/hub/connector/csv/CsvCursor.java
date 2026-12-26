@@ -6,6 +6,7 @@ import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
+import java.nio.charset.Charset;
 import java.time.Instant;
 import java.util.List;
 import java.util.function.Supplier;
@@ -13,7 +14,7 @@ import java.util.function.Supplier;
 /**
  * Resume cursor for the CSV file connector.
  *
- * <p>Legacy JSON shape (always valid, always written by non-checkpointable windows):
+ * <p>Legacy JSON shape (always valid):
  * {@code {"file":"/imports/x.csv","rowsProcessed":42}} — on resume the connector re-opens the
  * file and skips {@code rowsProcessed} events (the skip-parse path).
  *
@@ -23,7 +24,12 @@ import java.util.function.Supplier;
  * the anchor, skip the char delta), {@code lineBase} (physical lines before the anchor record,
  * so DLQ line numbers stay file-absolute in resumed windows), {@code headers} (the stripped
  * column names, so a resumed window can parse mid-file without the header line) and
- * {@code version} (the bytes the checkpoint was taken against). Compatibility is bidirectional by construction: a legacy
+ * {@code version} (the bytes the checkpoint was taken against) and {@code encoding} (the charset its characters were
+ * counted in: a build that guesses the file otherwise must not resume on that count, #2712).
+ *
+ * <p>Every position mid-file names the {@code run} that wrote it (#2716): the run that meets another's position is on
+ * its first read, and asks whether the file may be resumed at all. It also keeps a file read again from its first row
+ * from storing the very position it found, which the engine reads as a run that does not move. Compatibility is bidirectional by construction: a legacy
  * cursor deserializes with the checkpoint fields {@code null} and {@link #hasCheckpoint()}
  * false → fallback path; an extended cursor still carries valid legacy fields, so an old build
  * (or a fallback window) reads {@code file}/{@code rowsProcessed} and skip-parses correctly.
@@ -32,7 +38,8 @@ import java.util.function.Supplier;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record CsvCursor(String file, long rowsProcessed,
                         Long anchorByte, Long charDelta, Long lineBase,
-                        List<String> headers, Version version, Boolean complete) {
+                        List<String> headers, Version version, Boolean complete, String encoding,
+                        String run) {
 
   /**
    * The version token: identifies the bytes the checkpoint describes. {@code lastModified} is
@@ -79,7 +86,7 @@ public record CsvCursor(String file, long rowsProcessed,
     }
   }
 
-  /** Legacy two-field cursor — the shape every fallback window keeps writing. */
+  /** A position with no version or run: a file's start, or one stored before #2716. */
   public CsvCursor(String file, long rowsProcessed) {
     this(file, rowsProcessed, null, null, null, null, null);
   }
@@ -87,7 +94,7 @@ public record CsvCursor(String file, long rowsProcessed,
   /** The shape every cursor had before {@code complete} existed: a position inside a file. */
   public CsvCursor(String file, long rowsProcessed, Long anchorByte, Long charDelta, Long lineBase,
                    List<String> headers, Version version) {
-    this(file, rowsProcessed, anchorByte, charDelta, lineBase, headers, version, null);
+    this(file, rowsProcessed, anchorByte, charDelta, lineBase, headers, version, null, null, null);
   }
 
   /**
@@ -99,7 +106,7 @@ public record CsvCursor(String file, long rowsProcessed,
    * because the file is known to have been read in full.
    */
   public static CsvCursor finished(String file, long rowsProcessed, Version version) {
-    return new CsvCursor(file, rowsProcessed, null, null, null, null, version, true);
+    return new CsvCursor(file, rowsProcessed, null, null, null, null, version, true, null, null);
   }
 
   /** True for a cursor written by {@link #finished}: its file was read to the end. */
@@ -120,6 +127,11 @@ public record CsvCursor(String file, long rowsProcessed,
         && headers != null && !headers.isEmpty()
         && version != null
         && anchorByte < version.size();
+  }
+
+  /** Whether the checkpoint's characters were counted in {@code charset}; a cursor that does not say cannot tell. */
+  public boolean countedIn(Charset charset) {
+    return charset.name().equals(encoding);
   }
 
   // Tolerant reads: the persisted node also carries "type":"CsvFile", and a build must never

@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ScriptVersion;
 import io.lumnik.hub.connector.api.types.SkipReason;
 import io.lumnik.hub.connector.api.types.WriteOutcome;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.MappingEngine;
 import io.lumnik.hub.connector.mapping.MappingState;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
@@ -168,6 +169,12 @@ public class RestEndpointWriter implements ItemWriter<Map<String, Object>> {
     HybridJsonbSpec parseHybridSpec(Map<String, Object> t) {
         // The parse (and its DDL-identifier guard) lives on the spec itself — one parser,
         // every reader. This wrapper stays for the writer's existing call sites and tests.
-        return HybridJsonbSpec.fromTargetConfig(t);
+        HybridJsonbSpec spec = HybridJsonbSpec.fromTargetConfig(t);
+        // The validator requires it; a config stored past it must not fall to a one-shot load's rule, a row known by
+        // its content (#2704), and add a version of each row at every run.
+        if (spec.uniqueKeyPath() == null) {
+            throw new ConfigValidationException("target.unique_key is required on " + spec.table());
+        }
+        return spec;
     }
 }

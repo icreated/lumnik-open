@@ -473,8 +473,8 @@ What `lm source rest test` and a failed run say:
 | `token_url` cannot be reached | `OAuth2 token request failed: host not resolved` |
 | The answer carries no token | `OAuth2 token response carries no access_token` |
 
-`invalid_client` and similar codes come from the authorization server. The secret and the token
-are never shown.
+`invalid_client` and the other codes OAuth 2.0 defines come from the authorization server. A code
+outside them, the server's description, the secret and the token are never shown.
 
 ### A form login (session)
 
@@ -844,7 +844,7 @@ source publishes a count, it checks the run against it.
 
 | Guard | Behaviour |
 |---|---|
-| Retry | `408`, `429`, `500`, `502`, `503`, `504`, timeouts and network errors are tried again: 5 attempts in all, with growing pauses, or the wait the source's `Retry-After` header asks. Then the run fails. Other statuses are not retried |
+| Retry | `408`, `429`, `500`, `502`, `503`, `504`, timeouts and network errors are tried again: 5 attempts in all, with growing pauses, or the wait the source's `Retry-After` header asks, 5 minutes at most. Then the run fails. Other statuses are not retried |
 | Page cap | **10 000 pages** per endpoint per run. Reached before the source's last page, the run fails: `reached the page cap (10000 pages) before the source's last page`. The rows already read stay; the run is not called complete |
 | Rate limit | `default_rate_limit` (default `100/s`): `count/window`, window `s`, `m` or `h` with an optional integer (`100/s`, `100/5m`, `1000/h`). One bucket per connector, shared by all its endpoints — set it to the strictest endpoint's limit |
 
@@ -859,18 +859,22 @@ serving each page:
 
 ```
 $ lm run list --connector acme-outage
-ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-b3e0c1db  acme-outage  flaky     Completed  2400  2400  0        0             2026-10-19 01:40  2026-10-19 01:40
-a05e8be8  acme-outage  down      Failed     0     0     0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+ed226940  acme-outage  flaky     Completed  2400  2400  0        0             2026-12-25 22:29  2026-12-25 22:30  2026-12-25 22:29
+4ff98ea3  acme-outage  down      Failed     0     0     0        0             2026-12-25 22:29  2026-12-25 22:30  
 
-$ lm run get a05e8be8
-ID        CONNECTOR    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-a05e8be8  acme-outage  down      Failed  0   0    0        0             2026-10-19 01:40  2026-10-19 01:40
-✖ run failed: upstream returned HTTP 500 (transient) — refusing to ingest its body as data: {"error": "this endpoint is down and stays down"}
+$ lm run get 4ff98ea3
+ID        CONNECTOR    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+4ff98ea3  acme-outage  down      Failed  0   0    0        0             2026-12-25 22:29  2026-12-25 22:30  
+✖ run failed: upstream returned HTTP 500 (transient) — refusing to ingest its body as data
 ```
 
 A final non-2xx fails the run: it is never reported as an empty sync. A request that succeeds
 on retry does not fail it: the flaky endpoint completes with all 2 400 rows.
+
+The message names the status, never the body: the source's answer is its own, and it can carry
+business data. To read it, ask the pre-flight below with `-o json`: it shows the answer in
+`sample`.
 
 The pre-flight sends **one** request without retry, so a flaky source shows red there:
 
@@ -1077,7 +1081,7 @@ An upstream error is reported instead of a draft:
 
 ```
 $ lm source rest probe acme-partners --endpoint /open/nope
-Error: API error 502: upstream returned HTTP 404 (permanent) — refusing to ingest its body as data: {"error": "unknown resource", "known": ["down", "drf", "flaky", "hdr", "liar", "link", "offset", "open", "spring", "v1"], "resource": "/open/nope"}
+Error: API error 502: upstream returned HTTP 404 (permanent) — refusing to ingest its body as data
 ```
 
 A connector that is not `rest-generic` is refused by name.
@@ -1232,6 +1236,9 @@ change, unless you `lm endpoint reset-cursor` first.
 | Run failed on `the source answered the same page twice in a row` | the source ignores the paging parameter and answers page one again — PrestaShop, for one, ignores `offset=` | check the pagination's parameter names against the API's documentation, or use the source's preset |
 | Run failed on `reached the page cap` | 10 000 pages and the source still has more — often a page size too small, or a source that never says it is done | raise the page size; if the source really has more, split the endpoint (a filter in `path:`) |
 | `429 Too Many Requests` from the API | `default_rate_limit` exceeds what the API tolerates | lower it (`100/s` → `50/s`); it is one bucket for the whole connector |
+| Run failed on `the source answered HTTP 429 and asks to wait 24 hours before the next call` | the API's quota is spent; a run waits 5 minutes at most | run the connector again after that time; lower `default_rate_limit`, or schedule it less often |
+| Run failed on `timeout` | the source did not answer, or stopped in the middle of an answer, for 60 seconds, 5 times | check the source and the network between it and the hub, then run again |
+| Run failed on `the source was still sending one answer after 15 minutes` | the source is very slow, or its page is too large | lower the page size |
 | Sync stops picking up new rows | the stored watermark is stale or points at a column the source does not touch | `lm endpoint reset-cursor <connector>/<endpoint>` → the next run is a full read |
 | A run reads far more pages than expected | `cursor`, `body-link` and `link-header` send no size parameter | put the size in the endpoint's `path:` — see [the page-size warning](rest/pagination.md#strategies) |
 | `lm apply` refused with an unknown transform | a `promote` entry's `transform:` is not one of the supported values | see [Transform a promoted value](#transform-a-promoted-value) |

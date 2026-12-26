@@ -7,6 +7,7 @@ import io.lumnik.hub.api.connector.handler.RestConnectorApplyHandler;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -40,7 +41,7 @@ class PaginationPresetEngineIT {
 
     @BeforeAll
     static void start() {
-        wm = new WireMockServer(0);
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         configureFor("localhost", wm.port());
     }

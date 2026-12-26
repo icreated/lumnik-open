@@ -81,9 +81,13 @@ public class ExportRegistryResource {
                          @JsonInclude(JsonInclude.Include.NON_NULL) List<String> processes,
                          String destinationKind, String schedule,
                          String on, String waiting,
+                         // #2697: true when that wait ends on its own; absent when a person must end it
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Boolean waitingPasses,
                          @JsonInclude(JsonInclude.Include.NON_NULL) ExportQueueHold.Hold queue,
                          // #2485: why a unit moved under it; it runs again once applied again
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String unitSuspended) {}
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String unitSuspended,
+                         // #2697: how its last run ended; absent when it never ran to an end
+                         @JsonInclude(JsonInclude.Include.NON_NULL) ExportRunLedger.LastRun lastRun) {}
 
     @GET
     @Transactional
@@ -101,35 +105,53 @@ public class ExportRegistryResource {
         Map<String, Integer> pending = entries ? store.pendingByExport(tenant) : Map.of();
         Map<String, Boolean> writing = new HashMap<>();   // several Exports may read one entity
         Map<String, MetricNow> metricsNow = new HashMap<>();   // several Exports may read one metric
+        Map<String, ExportRunLedger.LastRun> lastRuns = exports.isEmpty() ? Map.of() : ledger.lastEnded(tenant);
         return Response.ok(exports.stream()
-            .map(e -> listed(tenant, e, enabled, graphs, holds, pending, writing, metricsNow)).toList()).build();
+            .map(e -> listed(tenant, e, enabled, graphs, holds, pending, writing, metricsNow,
+                lastRuns.get(e.name()))).toList()).build();
     }
 
     private Listed listed(long tenant, ExportManifestStore.Summary e, Map<String, Boolean> enabled,
                           Map<String, Optional<WorkflowGraph>> graphs, Map<String, ExportQueueHold.Hold> holds,
                           Map<String, Integer> pending, Map<String, Boolean> writing,
-                          Map<String, MetricNow> metricsNow) {
-        if (e.onMetric() != null)
+                          Map<String, MetricNow> metricsNow, ExportRunLedger.LastRun last) {
+        if (e.onMetric() != null) {
+            Wait wait = metricWaiting(tenant, e, metricsNow);
             return new Listed(e.name(), e.scope(), null, e.sourceMetric(), null, e.destinationKind(), null,
-                "newest result of " + e.onMetric(), metricWaiting(tenant, e, metricsNow).orElse(null), holds.get(e.name()),
-                e.unitSuspended());
+                "newest result of " + e.onMetric(), wait.why(), wait.passes(), holds.get(e.name()), e.unitSuspended(),
+                last);
+        }
         ExportManifest.On on = e.on();
         if (on == null)
             return new Listed(e.name(), e.scope(), e.entityName(), e.sourceMetric(), e.sourceDecisions(),
-                e.destinationKind(), e.schedule(), null, null, holds.get(e.name()), e.unitSuspended());
+                e.destinationKind(), e.schedule(), null, null, null, holds.get(e.name()), e.unitSuspended(), last);
         EntityManifest entity = entities.findReloadingIfMissing(tenant, e.entityName());
-        String waiting = ExportSubscription.waiting(on, e.scope(),
+        Wait wait = Wait.until(ExportSubscription.waiting(on, e.scope(),
                 graphs.computeIfAbsent(on.workflow(), name -> ExportSubscription.workflow(workflows, tenant, name)),
-                enabled.getOrDefault(on.workflow(), false), entity)
-            .orElse(null);
+                enabled.getOrDefault(on.workflow(), false), entity));
         ExportQueueHold.Hold held = holds.get(e.name());
         // Deliveries that wait behind a connector run say so (#2234): the loading's parcels may still be landing. A held
         // queue says why it waits instead.
-        if (waiting == null && held == null && entity != null && pending.getOrDefault(e.name(), 0) > 0
+        if (wait == Wait.NONE && held == null && entity != null && pending.getOrDefault(e.name(), 0) > 0
                 && writing.computeIfAbsent(entity.name(), name -> writers.writing(tenant, entity)))
-            waiting = "a run is writing a table of entity " + entity.name();
+            wait = Wait.passing("a run is writing a table of entity " + entity.name());
         return new Listed(e.name(), e.scope(), e.entityName(), null, null, e.destinationKind(), e.schedule(), on.label(),
-            waiting, held, e.unitSuspended());
+            wait.why(), wait.passes(), held, e.unitSuspended(), last);
+    }
+
+    /** Why an Export's deliveries wait, null when they do not, and whether that ends with nobody's hand (#2697). */
+    private record Wait(String why, Boolean passes) {
+
+        static final Wait NONE = new Wait(null, null);
+
+        /** One a person ends: a subscription that cannot fire. */
+        static Wait until(Optional<String> fixed) {
+            return fixed.map(why -> new Wait(why, null)).orElse(NONE);
+        }
+
+        static Wait passing(String why) {
+            return new Wait(why, true);
+        }
     }
 
     /** A metric as the list reads it once per request: as stored, its view's columns, and whether a result is current. */
@@ -139,14 +161,14 @@ public class ExportRegistryResource {
      * Why a publication of the metric cannot be delivered to this Export now (#2243): the metric as it is now, against
      * the Export's stored definition.
      */
-    private Optional<String> metricWaiting(long tenant, ExportManifestStore.Summary e, Map<String, MetricNow> metricsNow) {
+    private Wait metricWaiting(long tenant, ExportManifestStore.Summary e, Map<String, MetricNow> metricsNow) {
         Optional<ExportManifestStore.Row> row = store.find(tenant, e.name());
-        if (row.isEmpty()) return Optional.empty();
+        if (row.isEmpty()) return Wait.NONE;
         ExportManifest manifest;
         try {
             manifest = parser.parse(row.get().yaml());
         } catch (IllegalArgumentException bad) {
-            return Optional.of("its stored manifest no longer reads: " + bad.getMessage());
+            return Wait.until(Optional.of("its stored manifest no longer reads: " + bad.getMessage()));
         }
         MetricNow now = metricsNow.computeIfAbsent(e.sourceMetric(), name -> Jdbc.transaction(adminDs,
             "ExportRegistryResource.metricNow", (Jdbc.TxFunction<MetricNow>) c -> {
@@ -157,7 +179,9 @@ public class ExportRegistryResource {
                     Set.copyOf(EntityViewCompiler.columnTypesOf(c, MetricCompiler.viewName(m.name())).keySet()),
                     MetricReader.currentGeneration(c, tenant, m.name(), m.definitionVersion()).isPresent());
             }));
-        return MetricSource.waiting(manifest, now.metric(), now.columns(), now.computed());
+        Optional<String> gap = MetricSource.waiting(manifest, now.metric(), now.columns(), true);
+        if (gap.isPresent() || now.computed()) return Wait.until(gap);
+        return MetricSource.waiting(manifest, now.metric(), now.columns(), false).map(Wait::passing).orElse(Wait.NONE);
     }
 
     /**

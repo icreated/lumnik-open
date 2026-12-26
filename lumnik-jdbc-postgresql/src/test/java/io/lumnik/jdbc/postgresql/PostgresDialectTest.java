@@ -6,6 +6,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import jdk.net.ExtendedSocketOptions;
+
+import java.net.Socket;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -212,10 +215,22 @@ class PostgresDialectTest {
   /** #2002: a connect and a login always bounded, the reads only when asked. */
   @Test
   void timeouts_are_the_drivers_properties_in_seconds() {
-    assertEquals(Map.of("connectTimeout", "10", "loginTimeout", "10"),
+    String sockets = KeepAliveSocketFactory.class.getName();
+    assertEquals(Map.of("connectTimeout", "10", "loginTimeout", "10", "tcpKeepAlive", "true", "socketFactory", sockets),
         d.timeoutProperties(Duration.ofSeconds(10), Optional.empty()));
-    assertEquals(Map.of("connectTimeout", "10", "loginTimeout", "10", "socketTimeout", "30"),
+    assertEquals(Map.of("connectTimeout", "10", "loginTimeout", "10", "tcpKeepAlive", "true", "socketFactory", sockets,
+            "socketTimeout", "30"),
         d.timeoutProperties(Duration.ofSeconds(10), Optional.of(Duration.ofSeconds(30))));
+  }
+
+  /** #2741: the system's own default waits two hours on Linux before it asks a silent connection anything. */
+  @Test
+  void a_socket_asks_a_silent_server_within_two_minutes() throws Exception {
+    try (Socket s = new KeepAliveSocketFactory().createSocket()) {
+      assertEquals(60, s.getOption(ExtendedSocketOptions.TCP_KEEPIDLE));
+      assertEquals(15, s.getOption(ExtendedSocketOptions.TCP_KEEPINTERVAL));
+      assertEquals(4, s.getOption(ExtendedSocketOptions.TCP_KEEPCOUNT));
+    }
   }
 
   /**

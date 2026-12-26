@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.hub.metric.CompiledRules;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
 import io.lumnik.hub.metric.MetricColumns.Kind;
@@ -59,12 +60,13 @@ public record WatchFingerprint(JsonNode json) {
      * {@code rule} is the Process's, parsed; each column it names must be a column of the metric's row. A {@code when}
      * Process writes its condition, as it always has. A table of bands (#2301) writes, in its place, each band's name
      * and its lines in declared order, then the default's name: renaming a band or the default, or reordering the
-     * bands, is a new baseline. Its columns are those of every band's lines.
+     * bands, is a new baseline. Its columns are those of every band's lines. {@code rules} are those the metric's stored
+     * version was compiled by ({@link CompiledRules}): a column whose figure follows one says so.
      */
-    public static WatchFingerprint of(Validated v, Rule rule) {
-        if (!rule.table().declared()) return of(v, rule.conds());
+    public static WatchFingerprint of(Validated v, Rule rule, List<String> rules) {
+        if (!rule.table().declared()) return of(v, rule.conds(), rules);
         ObjectNode doc = JSON.createObjectNode();
-        SequencedMap<String, Column> closure = observed(doc, v, rule.conds());
+        SequencedMap<String, Column> closure = observed(doc, v, rule.conds(), rules);
         ArrayNode bands = doc.putArray("bands");
         for (int i = 0; i < rule.lines().size(); i++)
             condition(bands.addObject().put("name", rule.table().bands().get(i).name()), rule.lines().get(i), closure);
@@ -73,9 +75,9 @@ public record WatchFingerprint(JsonNode json) {
     }
 
     /** A {@code when} Process's fingerprint: {@code when} is its parsed condition. */
-    private static WatchFingerprint of(Validated v, List<ViewFilter> when) {
+    private static WatchFingerprint of(Validated v, List<ViewFilter> when, List<String> rules) {
         ObjectNode doc = JSON.createObjectNode();
-        condition(doc, when, observed(doc, v, when));
+        condition(doc, when, observed(doc, v, when, rules));
         return new WatchFingerprint(doc);
     }
 
@@ -83,7 +85,8 @@ public record WatchFingerprint(JsonNode json) {
      * Writes who is observed, and every column {@code read} depends on, each with its kind and its definition, into
      * {@code doc}; returns those columns.
      */
-    private static SequencedMap<String, Column> observed(ObjectNode doc, Validated v, List<ViewFilter> read) {
+    private static SequencedMap<String, Column> observed(ObjectNode doc, Validated v, List<ViewFilter> read,
+                                                          List<String> rules) {
         doc.put("metric", v.m().name());
         doc.put("source", v.e().entity());
         MetricColumns.keys(v).forEach(doc.putArray("keys")::add);
@@ -94,6 +97,8 @@ public record WatchFingerprint(JsonNode json) {
             ObjectNode column = columns.putObject(name);
             column.put("kind", c.kind().stored());
             if (c.definition() != null) column.put("definition", c.definition());
+            List<String> followed = CompiledRules.of(v, name, rules);
+            if (!followed.isEmpty()) followed.forEach(column.putArray("rules")::add);
             if (!c.labels().isEmpty()) c.labels().forEach(column.putArray("labels")::add);
         });
         return closure;

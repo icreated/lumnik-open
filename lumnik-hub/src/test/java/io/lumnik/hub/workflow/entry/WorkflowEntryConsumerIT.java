@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.OutboxKey;
+import io.lumnik.hub.testsupport.ScopeMove;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.workflow.WorkflowGraph;
 import io.lumnik.hub.workflow.WorkflowManifest;
@@ -50,6 +52,7 @@ class WorkflowEntryConsumerIT {
     @Inject WorkflowEntryConsumer consumer;
     @Inject WorkflowManifestStore store;
     @Inject DynamicTableWriter dynamic;
+    @Inject DynamicTableRegistry registry;
     @Inject UserTransaction utx;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -375,5 +378,27 @@ class WorkflowEntryConsumerIT {
         assertThat((String) e.get("_dedup")).matches("workflow-entered:" + TENANT
             + ":loading:ready-to-ship:[0-9a-f]{64}:1");
         assertThat((String) e.get("definition")).matches("sha256:[0-9a-f]{64}");
+    }
+
+    /** #2761 review: a connector of another scope starts writing the table while an entry is published: it waits. */
+    @Test
+    void a_writer_out_of_the_scope_waits_for_the_entry_being_published() throws Exception {
+        MappingTarget.Table spec = table("loading_no");
+        watch("loading", fqn(spec), "loading_no", "status", "ready", "[READY]");
+        write(spec, "L-1", "PREPARING");
+        tick();
+        write(spec, "L-1", "READY");
+        UUID stranger = UUID.randomUUID();
+        execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, org_id, name, type_id, config, tags) VALUES ('" + stranger
+            + "', " + TENANT + ", 0, 'stranger', 'csv-file', '{}', '{lab}')");
+        try {
+            assertThat(ScopeMove.waits(adminDs, "SELECT 1 FROM core.workflow_entry_watch WHERE tenant_id = " + TENANT
+                + " FOR UPDATE", this::tick, c -> registry.register(c, TENANT, "stranger", spec.schema(), spec.name(),
+                    Map.of("status", "TEXT"), stranger))).isTrue();
+            assertThat(entered()).as("published before the move").hasSize(1);
+        } finally {
+            execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE connector_id = '" + stranger + "'");
+            execSql(adminDs, "DELETE FROM connector.connector WHERE id = '" + stranger + "'");
+        }
     }
 }

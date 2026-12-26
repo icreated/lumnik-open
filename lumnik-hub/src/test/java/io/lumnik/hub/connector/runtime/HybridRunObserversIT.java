@@ -13,6 +13,7 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -63,7 +64,7 @@ class HybridRunObserversIT {
 
     static WireMockServer wm;
 
-    @BeforeAll static void up()   { wm = new WireMockServer(0); wm.start(); configureFor("localhost", wm.port()); }
+    @BeforeAll static void up()   { wm = new WireMockServer(TestServers.onLoopback()); wm.start(); configureFor("localhost", wm.port()); }
     @AfterAll  static void down() { if (wm != null) wm.stop(); }
 
     private String bare;

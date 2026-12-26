@@ -24,6 +24,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -121,6 +122,8 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
         errs.addAll(linesConflicts(spec));
         errs.addAll(skipLeadingNeedsDeclaredColumns(spec));
         errs.addAll(escapeConflicts(spec));
+        errs.addAll(optionalColumnsNeedAHeader(spec));
+        errs.addAll(columnsDeclaredTwice(spec));
         errs.addAll(scheduleCronIsValid(spec));
         WindowField.check(spec.path("window"), errs);
         errs.addAll(aggregatorRefused(spec));
@@ -286,6 +289,21 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
     }
 
     /**
+     * #2721: {@code optional_columns} answers a header that lacks a column. Without a header line there is none to lack
+     * it: the columns are the declared ones, and accepting the key would promise a check that never runs.
+     */
+    private static List<ValidationError> optionalColumnsNeedAHeader(JsonNode spec) {
+        JsonNode parser = spec.path("parser");
+        if (!parser.path(CsvFileConnectorType.OPTIONAL_COLUMNS).isArray()
+            || !(parser.path("lines").asBoolean(false) || headerless(parser))) {
+            return List.of();
+        }
+        return List.of(new ValidationError("spec.parser." + CsvFileConnectorType.OPTIONAL_COLUMNS, Severity.ERROR,
+            "a file read without a header line has no header to lack a column: its columns are the declared ones",
+            List.of("Remove parser.optional_columns")));
+    }
+
+    /**
      * #1877: the escape character is the third special character of a CSV line, and the tokenizer cannot tell it apart
      * from the quote or the delimiter: one equal to either would be read as that one. {@code lines: true} answers for
      * itself ({@link #linesConflicts}).
@@ -314,6 +332,24 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
         List<ValidationError> errs = new ArrayList<>();
         CronField.check(spec.path("schedule"), errs,
             "Example: schedule: \"0 6 * * *\" (daily at 06:00 UTC)");
+        return errs;
+    }
+
+    /** #2713: a row holds one value per name, so of two columns under one name, one would be lost. */
+    private static List<ValidationError> columnsDeclaredTwice(JsonNode spec) {
+        JsonNode parser = spec.path("parser");
+        if (!headerless(parser) || !parser.path("columns").isArray()) return List.of();   // read by nothing otherwise
+        List<ValidationError> errs = new ArrayList<>();
+        Map<String, Integer> places = new HashMap<>();
+        for (int i = 0; i < parser.path("columns").size(); i++) {
+            JsonNode name = parser.path("columns").get(i);
+            if (JsonNodes.blankOrNull(name)) continue;   // the block's own refusal
+            Integer first = places.putIfAbsent(name.asText().strip(), i);
+            if (first == null) continue;
+            errs.add(new ValidationError("spec.parser.columns[" + i + "]", Severity.ERROR,
+                "the same name as columns[" + first + "]: one of the two columns would be lost",
+                List.of("Give each column of the file its own name")));
+        }
         return errs;
     }
 

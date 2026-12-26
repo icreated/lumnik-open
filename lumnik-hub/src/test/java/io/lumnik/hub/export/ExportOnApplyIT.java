@@ -173,7 +173,8 @@ class ExportOnApplyIT {
         assertThat(listed()).containsEntry("on", "loading/ready-to-ship").containsEntry("waiting", null);
 
         workflows.setEnabled(TENANT, "loading", false);
-        assertThat(listed()).as("13a").containsEntry("waiting", "workflow loading is disabled");
+        assertThat(listed()).as("13a").containsEntry("waiting", "workflow loading is disabled")
+            .doesNotContainKey("waitingPasses");
         workflows.setEnabled(TENANT, "loading", true);
 
         declareWorkflow("");

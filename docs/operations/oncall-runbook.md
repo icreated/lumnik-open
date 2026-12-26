@@ -50,18 +50,12 @@ Then: [which log to read, by symptom](../recipes/logs.md).
 3. [The ask and the model](../recipes/troubleshooting.md#the-ask-and-the-model): the symptom
    table, with the fix for each.
 
-## The nightly login mystery, pre-solved
-
-Logins fail for ~15 seconds at a fixed night hour: your [backup cron](backup-restore.md) is
-stopping Keycloak to copy its store (the example schedules it at 03:10). Issued tokens keep
-working. Check your crontab's hour before opening an incident.
-
 ## The restart matrix — cost and command
 
 | Container | Safe? | Command (repo root) | What it costs |
 |---|---|---|---|
 | `hub` | yes | `docker compose -f docker-compose.selfhost.yml restart hub` | see below |
-| `keycloak` | yes, briefly | `docker compose -f docker-compose.selfhost.yml restart keycloak` | **New logins fail during the window; issued tokens keep working.** The store survives on its volume. |
+| `keycloak` | yes, briefly | `docker compose -f docker-compose.selfhost.yml restart keycloak` | **New logins fail during the window; issued tokens keep working.** Users and passwords are kept: they are in PostgreSQL. |
 | `postgres` | be gentle | `docker compose -f docker-compose.selfhost.yml restart postgres` | A full outage while it lasts. Expect a failed request or two right after. Interrupted runs resume on their cursor. |
 | Ollama (host) | yes | Linux: `systemctl restart ollama` · macOS/Windows: the Ollama app | The first ask after the restart is a cold load (tens of seconds). `OLLAMA_KEEP_ALIVE=-1` keeps the model resident ([the trap list](../quickstart/prerequisites.md)). |
 | `caddy` (proxy) | yes | `docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml restart caddy` | A blip on the https origin. Certificates and the internal CA survive on the `tls_caddy_data` volume (`docker volume ls` shows `<project>_tls_caddy_data`). |
@@ -71,6 +65,7 @@ What a `hub` restart costs:
 - **Rate-limit counters** reset ([rate limits](rate-limits.md)) — harmless.
 - **A jdbc or CSV run in flight** stops and resumes on its cursor at the next trigger
   ([how jdbc cursors resume](../connectors/jdbc.md#resume-restart-reset)).
+- **A CSV file that is the whole table** is read again from its first row at the next trigger.
 - **A REST run in flight** restarts its pagination from page one.
 - **The boot window**: the compose healthcheck allows up to ~210 s before `unhealthy`; a restart
   on an already-migrated database is much faster.

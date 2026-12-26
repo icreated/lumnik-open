@@ -3,7 +3,7 @@ package io.lumnik.hub.connector.exceptions;
 import io.lumnik.hub.connector.rest.OutboundFailure;
 
 /**
- * A call to the source that threw: its message is the failure's kind and class
+ * A call to the source that threw: its message is the failure's kind in words
  * ({@link OutboundFailure#describe}), never the exception's own message, which can quote the
  * source URL — userinfo, a token in the path or the query (#1166).
  *

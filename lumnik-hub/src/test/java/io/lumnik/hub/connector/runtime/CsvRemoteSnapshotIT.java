@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -74,8 +75,12 @@ class CsvRemoteSnapshotIT {
 
     /** The export job's gesture: the whole file rewritten, with a modification time later than the last one. */
     private static void export(String file, String... rows) throws Exception {
+        exportAt(String.format("2026110206%02d.00", ++minute), file, rows);
+    }
+
+    /** The file written with the modification time {@code at}, as {@code touch -t} reads it. */
+    private static void exportAt(String at, String file, String... rows) throws Exception {
         String body = "code,label\n" + String.join("\n", rows) + "\n";
-        String at = String.format("2026110206%02d.00", ++minute);
         var done = sftp.execInContainer("sh", "-c", "printf '%s' \"$1\" > /home/" + USER + "/export/" + file
             + " && touch -t " + at + " /home/" + USER + "/export/" + file + " && chown " + USER + " /home/" + USER
             + "/export/" + file, "sh", body);
@@ -197,6 +202,51 @@ class CsvRemoteSnapshotIT {
         assertThat(refused).isInstanceOf(RunStatus.Failed.class);
         assertThat(((RunStatus.Failed) refused).message()).contains("empty").contains("nothing was removed");
         assertThat(codes("t_snapshot_emptied")).hasSize(5);
+    }
+
+    /** {@code n} rows labelled {@code label}, more than one chunk of them; the row {@code stopAt} holds n/a. */
+    private static String[] many(int n, String label, int stopAt) {
+        String[] out = new String[n];
+        for (int i = 0; i < n; i++) out[i] = String.format("R%04d,%s", i, i == stopAt ? "n/a" : label);
+        return out;
+    }
+
+    private void configure(UUID id, Consumer<Map<String, Object>> change) {
+        TenantContext.runAsSystem(() -> {
+            try {
+                utx.begin();
+                Connector c = connectors.findById(id);
+                Map<String, Object> config = new HashMap<>(c.getConfig());
+                change.accept(config);
+                c.setConfig(config);
+                utx.commit();
+            } catch (Exception e) {
+                try { utx.rollback(); } catch (Exception _) { /* nothing to roll back */ }
+                throw new RuntimeException(e);
+            }
+        });
+    }
+
+    /** #2756 review: stopped in the second chunk, then an older export put back, longer than a chunk: read to its end. */
+    @Test
+    void an_older_snapshot_put_back_after_a_stopped_run_replaces_the_table() throws Exception {
+        export("older.csv", many(1200, "1", -1));
+        UUID id = seed("snapshot_older", "older.csv", true);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        configure(id, c -> c.put("mapping", Map.of("on-error", Map.of("default", "fail"),
+            "cell", List.of(Map.of("parse-number", Map.of("column", "label", "decimal-separator", "."))))));
+        export("older.csv", many(1200, "2", 700));
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        assertThat(latestRun(id).getFirst()).as("stopped in the second chunk").isEqualTo(500L);
+        configure(id, c -> c.remove("mapping"));
+        exportAt("202611010600.00", "older.csv", many(1200, "3", -1));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(latestRun(id)).containsExactly(1200L, 0L);
+        assertThat(codes("t_snapshot_older")).hasSize(1200).allMatch(code -> code.endsWith("=3"));
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(latestRun(id)).as("then unchanged").containsExactly(0L, 1L);
     }
 
     @Test

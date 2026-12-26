@@ -1,6 +1,7 @@
 package io.lumnik.hub.process;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.State;
 
@@ -88,10 +89,12 @@ public final class RowWatchStore {
      * Whether a watch's Process is on: a baseline is claimed and renewed for one that is only (#2291), its next enable
      * taking a new one. The Process is the watch's own, by id and by tenant (#2323): both columns are named with the
      * watch's table, for an unqualified {@code tenant_id} here is the manifest's, which would make the test always true.
+     * One whose table left its scope (#2729) is on for nobody: its baseline waits for the table to be back.
      * For a statement on {@code core.process_row_watch} without an alias.
      */
     static final String ENABLED = "EXISTS (SELECT 1 FROM core.process_manifest m WHERE m.id = core.process_row_watch.process_id "
-        + "AND m.tenant_id = core.process_row_watch.tenant_id AND m.enabled)";
+        + "AND m.tenant_id = core.process_row_watch.tenant_id AND m.enabled AND "
+        + TableScope.carries("m.scope", "m.on_table", "m.tenant_id") + ")";
 
     /**
      * Whether a watch's Process reads a table (#2323): a metric's has no table name. For the same statements as
@@ -176,7 +179,27 @@ public final class RowWatchStore {
      */
     public static void resetAllOn(Connection c, Long tenant, String view, String cause,
                                   Function<HeldWatch, List<RowAnchor>> anchorsOf) {
-        record Watching(long tenant, UUID process, String fingerprint, List<RowAnchor> anchors, String name) {}
+        for (Watching w : held(c, tenant, view)) {
+            start(c, w.tenant(), w.process(), w.fingerprint(), cause, null,
+                anchorsOf.apply(new HeldWatch(w.tenant(), w.process(), w.name(), w.anchors())));
+            restart(c, w.tenant(), w.process());
+        }
+    }
+
+    /**
+     * Has {@code tenant}'s enabled Processes on {@code view} read every row again and decide, nothing forgotten: the
+     * rows read otherwise with no write to say so (#2719), each under {@code event}'s key. Held as {@link #resetAllOn}
+     * holds them.
+     */
+    public static void replayAllOn(Connection c, long tenant, String view, String cause, long event) {
+        for (Watching w : held(c, tenant, view)) replayOrOwe(c, tenant, w.process(), w.phase(), w.fingerprint(), cause, event);
+    }
+
+    private record Watching(long tenant, UUID process, String fingerprint, List<RowAnchor> anchors, String name,
+                            Phase phase) {}
+
+    /** The watches of the enabled Processes on {@code view}, held, their Processes' rows before them. */
+    private static List<Watching> held(Connection c, Long tenant, String view) {
         // the rows first, alone: within one statement, the order its locks are taken in is not guaranteed
         Jdbc.query(c, "RowWatchStore.rowsOfView", "SELECT id FROM core.process_manifest WHERE on_table = ? "
                 + "AND (?::bigint IS NULL OR tenant_id = ?::bigint) ORDER BY tenant_id, name COLLATE \"C\" FOR KEY SHARE",
@@ -186,7 +209,7 @@ public final class RowWatchStore {
                 ps.setObject(3, tenant);
             }, rs -> rs.getObject(1, UUID.class));
         List<Watching> watching = Jdbc.query(c, "RowWatchStore.watchingView", "SELECT w.tenant_id, w.process_id, "
-                + "w.fingerprint, w.anchors::text, m.name FROM core.process_row_watch w JOIN core.process_manifest m ON m.id = "
+                + "w.fingerprint, w.anchors::text, m.name, w.phase FROM core.process_row_watch w JOIN core.process_manifest m ON m.id = "
                 + "w.process_id AND m.tenant_id = w.tenant_id WHERE m.on_table = ? "
                 + "AND (?::bigint IS NULL OR w.tenant_id = ?::bigint) "
                 // the names' bytes, as a batch shares them (RowEntryWriter.evaluate): a collation would order 'ree-z'
@@ -196,20 +219,15 @@ public final class RowWatchStore {
                 ps.setObject(2, tenant);
                 ps.setObject(3, tenant);
             }, rs -> new Watching(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3),
-                RowAnchor.parse(rs.getString(4)), rs.getString(5)));
-        if (watching.isEmpty()) return;
-        // still on the view too: one an apply moved off it meanwhile is not reset under the view's cause
+                RowAnchor.parse(rs.getString(4)), rs.getString(5), Phase.valueOf(rs.getString(6))));
+        if (watching.isEmpty()) return watching;
+        // still on the view too: one an apply moved off it meanwhile is left alone
         Set<UUID> enabled = new HashSet<>(Jdbc.query(c, "RowWatchStore.enabledOfView", "SELECT id FROM "
                 + "core.process_manifest WHERE id = ANY (?) AND on_table = ? AND enabled", ps -> {
                 ps.setArray(1, c.createArrayOf("uuid", watching.stream().map(Watching::process).toArray()));
                 ps.setString(2, view);
             }, rs -> rs.getObject(1, UUID.class)));
-        for (Watching w : watching) {
-            if (!enabled.contains(w.process())) continue;
-            start(c, w.tenant(), w.process(), w.fingerprint(), cause, null,
-                anchorsOf.apply(new HeldWatch(w.tenant(), w.process(), w.name(), w.anchors())));
-            restart(c, w.tenant(), w.process());
-        }
+        return watching.stream().filter(w -> enabled.contains(w.process())).toList();
     }
 
     /**
@@ -232,8 +250,16 @@ public final class RowWatchStore {
         restart(c, tenant, process);
     }
 
+    /** {@link #replay} when the watch observes, {@link #oweReplay} during a run: whether a run starts here. */
+    public static boolean replayOrOwe(Connection c, long tenant, UUID process, Phase phase, String fingerprint, String cause,
+                                      long event) {
+        if (phase == Phase.OBSERVING) replay(c, tenant, process, fingerprint, cause, event);
+        else oweReplay(c, tenant, process, event);
+        return phase == Phase.OBSERVING;
+    }
+
     /**
-     * What a row with no group reads changed for the condition, the watch observing (#2304): a run from the first row
+     * What the rows read changed for the condition with no write to say so, the watch observing (#2304): a run from the first row
      * that decides, keyed on {@code event}; nothing forgotten.
      */
     public static void replay(Connection c, long tenant, UUID process, String fingerprint, String cause, long event) {

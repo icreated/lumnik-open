@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.workflow.entry.EntryStore;
 import io.quarkus.agroal.DataSource;
@@ -254,12 +255,14 @@ public class WorkflowManifestStore {
     }
 
     public List<StoredWorkflow> listByTenant(long tenantId) {
-        String sql = "SELECT name, scope, on_table, on_column, enabled, yaml_text, disabled_reason "
-                   + "FROM core.workflow_manifest WHERE tenant_id = ? ORDER BY name";
+        String sql = "SELECT name, scope, on_table, on_column, enabled, yaml_text, disabled_reason, enabled AND NOT ("
+                   + TableScope.carries("w.scope", "w.on_table", "w.tenant_id") + ") "
+                   + "FROM core.workflow_manifest w WHERE tenant_id = ? ORDER BY name";
         return Jdbc.query(adminDs, "WorkflowManifestStore.listByTenant", sql,
             ps -> ps.setLong(1, tenantId),
             rs -> new StoredWorkflow(rs.getString(1), rs.getString(2), rs.getString(3),
-                    rs.getString(4), rs.getBoolean(5), rs.getString(6), rs.getString(7)));
+                    rs.getString(4), rs.getBoolean(5), rs.getString(6),
+                    rs.getBoolean(8) ? TableScope.left(rs.getString(2), rs.getString(3)) : rs.getString(7)));   // #2729
     }
 
     /**

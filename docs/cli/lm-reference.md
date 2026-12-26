@@ -12,7 +12,7 @@ Flags:
       --context string   Override the current context from ~/.lm/config.yaml
   -h, --help             help for lm
   -o, --output string    Output format: table|json|yaml (default "table")
-      --server string    Override the server URL
+      --server string    Override the server URL; another hub than the context's gets no stored token, only --token
       --token string     Override the auth token (sent as-is; the context's refresh is not run). Shows in ps and the shell history: prefer LUMNIK_TOKEN
   -v, --verbose          Verbose output (debug logs)
 ```
@@ -20,6 +20,10 @@ Flags:
 - `--token` skips the context's stored session and its refresh, so a token from elsewhere works even
   when the stored one has expired. A value on the command line shows in `ps` and the shell history:
   prefer `LUMNIK_TOKEN`.
+- An answer of the hub that `lm` cannot read says what to do, and names the request where `lm` knows it. JSON of a
+  shape `lm` does not know most often means an `lm` from another release than the hub: install the `lm` of the
+  hub's release. An answer that is not JSON at all most often comes from a proxy or a login page answering for the
+  hub. `-v` adds the decoder's own words, for a bug report.
 - A value written on several lines (a memo, say) shows on one line in a table, the break written `\n`.
   `-o json` and `-o yaml` give it as it is.
 - Five commands use `-o` for an output **file** instead: `lm source rest from-openapi`, `lm view get`,
@@ -149,7 +153,9 @@ A one-shot ingest:
 ```
 $ lm csv ingest stock.csv --scope retail --name stock-count
 Ingested stock.csv into ext.stock_count
+  • rows read:       3
   • rows written:    3
+  • rows in table:   3
   • promoted cols:   4
       - sku (text)
       - label (text)
@@ -181,7 +187,7 @@ lm connector apply -f c.yaml
 |---|---|
 | `lm run list` / `lm run get ID` | connector runs, **one row per endpoint** (records in/out/skipped); `list` is newest first, `--connector NAME`, `--limit N`. An `EVALUATED` column appears once an enabled [Process](../apps/processes.md) reads a listed run's table: whether it has evaluated the rows the run wrote. `get --wait-evaluated [--timeout D] [--interval D]` waits for it, and exits 1 when the hub cannot say (no enabled Process reads the run's table, a Process that reads it was changed after the run started, or the hub kept no evaluation record for the run) |
 | `lm run accept-loss ID` / `lm run accept-loss --connector NAME [--endpoint NAME]` | accept as lost the cells an ended run did not deliver as declared (most often emptied): Lux stops counting them against the source. Records who and when; the values are not delivered or corrected, the run keeps its count. Without `ID`, every ended run of the source that still owes values: [Values a run emptied](../apps/lux.md#values-a-run-emptied) |
-| `lm run cancel ID` | stop a run. A `Running` run stops at its next chunk; a `Queued` one ends at once. Refusals: [Stopping a run](tui.md#stopping-a-run) |
+| `lm run cancel ID` | stop a run. A run waiting for its source, or `Queued`, ends at once; one that is writing ends after its current batch. Refusals: [Stopping a run](tui.md#stopping-a-run) |
 | `lm dlq list` / `lm dlq get ID` | dead-letter entries (reason + offending row); `--run RUN`, `--connector NAME`, `--endpoint NAME` (with `--connector`), `list --limit N` |
 | `lm dlq replayed ID --new-run-id RUN` / `lm dlq discard ID` | close an entry: carried again by that run, or dropped; without `ID`, every pending entry of `--run`, or of `--connector` (`--endpoint`) — [the rules](../recipes/diagnose-a-run.md) |
 | `lm conflicts list` | fused-entity rows with a source conflict or a lookup ambiguity (`--limit N`, `--entity NAME`) |
@@ -197,19 +203,19 @@ lm connector apply -f c.yaml
 | `lm notify replay ID` | send one given-up mail again; prints where it stands |
 | `lm outputs list` | what was sent out and whether it arrived, failures first (`--limit N`) |
 | `lm outputs replay ID` | re-send one failed delivery as a new attempt |
-| `lm data tables` / `lm data row HASH` | dynamic tables with your row count (`unknown` when it could not be counted); the raw row behind a citation, a timestamp as its UTC instant |
+| `lm data tables` | dynamic tables with your row count (`unknown` when it could not be counted) |
 | `lm secret set/list/describe/scope/rm` | encrypted secrets; values never returned. `set NAME` prompts without echo, `set NAME -` reads stdin, `set NAME VALUE` warns (shell history). `--description`, `rm --force`. `scope NAME SCOPES` replaces the scopes a secret serves (comma-separated, `""` for none): a connector or an export reads it only when it carries all of them. `rm` does not check references: a connector naming the secret fails at its next run |
 
 The two tables you will read most:
 
 ```
 $ lm run list --connector orders
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-884f487d  orders     default   Completed  10  8    2        2             2026-10-19 01:38  2026-10-19 01:38
-$ lm dlq list --run 884f487d
-ID        CONNECTOR  RUN       REASON           ATTEMPTS  MESSAGE
-b6bc9601  orders     884f487d  MalformedSource  1         /tmp/exports/orders.csv:9 — Record has 2 values but 5 column…
-b4176d39  orders     884f487d  MalformedSource  1         /tmp/exports/orders.csv:8 — Record has 6 values but only 5 c…
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+c777a877  orders     default   Completed  10  8    2        2             2026-12-24 16:00  2026-12-24 16:00  2026-12-24 16:00
+$ lm dlq list --run c777a877
+ID        CONNECTOR  RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
+971416c1  orders     c777a877  MalformedSource  1                     sales-orders.csv:9 — Record has 2 values but 3 columns are d…
+a2e505cd  orders     c777a877  MalformedSource  1                     sales-orders.csv:6 — Record has 5 values but only 3 columns …
 ```
 
 !!! tip "The ID columns are abbreviated — and the abbreviation works"
@@ -248,7 +254,7 @@ b4176d39  orders     884f487d  MalformedSource  1         /tmp/exports/orders.cs
 | Command | What it does |
 |---|---|
 | `lm ask [--scope S] [--lang XX] [--previous "question"] "question"` | analytic text-to-SQL over the fused hub: the answer, a `data as of` line, any [disputed rows](../transparency/ask-rules.md#disputed-rows-a-disclosure-not-a-veto), the rows the query returned and **the SQL that ran** ([the guards](../transparency/ask-honesty.md)). `--lang` sets the answer language (default: from `LC_ALL`, `LC_MESSAGES` or `LANG`; with none of them, the question's own language). Without `--scope`, asks your default scope. `--previous` names the question this one continues: "Et SUP-004 ?" is answered as the full question, shown on an `understood as` line. `-o json\|yaml` for a script |
-| `lm chat` | interactive REPL chat — in-REPL commands: `:corpus NAME` (or `all`), `:scope TAG` (or `default`), `:topK N` (default 10; the hub takes 1 to 50), `:clear`, `:help`, `:exit` |
+| `lm chat` | a conversation about your workflows and loaded files; for your rows, `lm ask`. In-REPL commands: `:corpus NAME` (or `all`), `:scope TAG` (or `default`), `:topK N` (default 10; the hub takes 1 to 50), `:clear`, `:help`, `:exit` |
 | `lm scopes` / `lm scope` / `lm scope set TAG` | list scopes (a scope-bound user sees only granted ones); show/set your default; `lm scope set ""` clears it (`404 no user record on this hub…`: see [Tenants, users & scopes](../security/identity-admin.md)) |
 | `lm rag search/status/reindex` | semantic search (`--top-k N`, 1 to 50, default 5); corpus status; re-index of the platform corpus (manifests, API, hooks) |
 
@@ -330,6 +336,15 @@ P-1008  Filtration Lyon 1008
 | `lm period close NAME --tier NAME=PROCESS… --default NAME [--replaces NAME]` | [close a period](../apps/periods.md): every subject of the tiers' source, its figures and its tier at the cut, kept as it was. `lm_integrator` |
 | `lm period close NAME --process NAME [--replaces NAME]` | [close a period on a table of bands](../apps/periods.md#close-by-a-table-of-bands): its bands are the tiers, its default the default tier. Exclusive with `--tier` and `--default`. `lm_integrator` |
 | `lm period list` / `lm period get NAME` | the closed periods your scopes can see; one close whole, each subject with its tier, its place in each tier and its figures |
+
+## Figures and trust
+
+| Command | What it does |
+|---|---|
+| `lm metric apply -f FILE` / `list` / `get NAME` / `delete NAME` | declare a [`kind: Metric`](../apps/metrics.md); list them; read the figures; delete one |
+| `lm vital apply -f FILE` / `list` / `get NAME` / `rm NAME` | two thresholds on one figure: a [`kind: Vital`](../apps/lux.md) |
+| `lm status [RULE] [--check]` | for each vital, is the figure good and can its data be trusted. `--check` prints one line for a monitoring tool and sets the [exit code](../apps/lux.md#in-a-monitoring-tool) |
+| `lm units apply -f FILE` / `get` / `rm` | the language and units your tenant reads its figures in: [`kind: Units`](../units.md) |
 
 ## Admin & platform
 

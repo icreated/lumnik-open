@@ -1,5 +1,6 @@
 package io.lumnik.hub.export.destination.s3;
 
+import io.lumnik.hub.connector.transport.s3.S3Failure;
 import io.lumnik.hub.export.destination.FileDestination;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
@@ -59,13 +60,13 @@ public class S3FileDestination implements FileDestination {
             if (isCollision(e)) {
                 throw new FileDestinationCollisionException(
                     "S3 destination: s3://" + bucket + "/" + key + " already exists — refusing to overwrite"
-                        + " a previously delivered artifact (" + S3UploadStream.describe(e) + ")", e);
+                        + " a previously delivered artifact (" + S3Failure.describe(e) + ")", e);
             }
             // A 409 ConditionalRequestConflict lands here too: a concurrent conditional write is in
             // flight, nothing is delivered yet, so it is an ordinary failure, not a collision.
             throw new FileDestinationException(S3UploadStream.fault(e),
                 "S3 destination: publishing s3://" + bucket + "/" + key + " failed ("
-                    + S3UploadStream.describe(e) + uploadIdSuffix() + ")", e);
+                    + S3Failure.describe(e) + uploadIdSuffix() + ")", e);
         }
         state = State.COMMITTED;
         return new PublishedArtifact("s3", "s3://" + bucket + "/" + key, published.versionId(), published.etag());

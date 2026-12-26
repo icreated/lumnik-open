@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import io.lumnik.hub.connector.api.types.RunBound;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -26,16 +27,18 @@ import java.util.List;
  *                   {@link JdbcQueryBuilder#keyColumns} hands the SELECT, so placeholders and values
  *                   cannot drift apart
  * @param values     one value per key column, as the dialect's {@code readColumn} read it, like the rows (#2607)
+ * @param measuredAt when the run began to look at the source, by the hub's clock (#2717)
  */
-public record JdbcRunBound(List<String> keyColumns, List<Object> values) implements RunBound {
+public record JdbcRunBound(List<String> keyColumns, List<Object> values, Instant measuredAt) implements RunBound {
 
-  public JdbcRunBound(List<String> keyColumns, List<Object> values) {
+  public JdbcRunBound(List<String> keyColumns, List<Object> values, Instant measuredAt) {
     if (keyColumns.size() != values.size()) {
       throw new IllegalArgumentException(
           "a ceiling needs one value per key column: " + keyColumns + " vs " + values);
     }
     this.keyColumns = List.copyOf(keyColumns);
     this.values = List.copyOf(values);
+    this.measuredAt = measuredAt;
   }
 
   /**

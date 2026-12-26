@@ -1,4 +1,5 @@
 package io.lumnik.hub.connector.rest.pagination;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.*;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,7 @@ class PagePaginationStrategyTest {
     @Test void missing_page_param_fails_fast() {
         // page_param is required for page pagination — omitting it would leave the strategy broken and
         // crash later in next(). Fail fast at construction with a clear message instead.
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ConfigValidationException.class,
             () -> new PagePaginationStrategy(Map.of("response_path", "$.content")));
     }
 

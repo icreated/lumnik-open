@@ -247,6 +247,13 @@
           "when" : "has_header is false and lines is off"
         },
         "recommendations" : [ "Add parser.columns: [code, name, ...] in file order" ]
+      }, {
+        "name" : "optional_columns",
+        "type" : "LIST",
+        "importance" : "MEDIUM",
+        "required" : false,
+        "doc" : "Columns a file may come without. Any other column the mapping or an Entity reads is required: a file whose header lacks it is refused",
+        "recommendations" : [ "Write optional_columns: [note, phone]" ]
       } ]
     }
   }, {

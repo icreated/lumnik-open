@@ -4,6 +4,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,6 +36,44 @@ class EntityManifestParserTest {
     assertThat(m.sources().get(0).map()).containsExactly(
         entry("ROW_ID", "id"), entry("NAME", "name"), entry("OU_TYPE_CD", "segment"));
     assertThat(m.canonicalColumns()).containsExactly("id", "name", "segment");
+  }
+
+  /** #2670: a key of the wrong shape is named in words, and its line, never by Jackson's text (a Java type, a class). */
+  @Test
+  void a_key_of_the_wrong_shape_is_named_in_words_and_its_line() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(CUSTOMER_YAML.replace("match: [id]", "match: {id: 1}")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Invalid Entity manifest: line 3: \"match\" has the wrong type");
+  }
+
+  /** An empty manifest, or one of comments only, says so: not a value of the wrong type. */
+  @ParameterizedTest
+  @ValueSource(strings = {"", "# draft\n"})
+  void an_empty_manifest_says_so(String text) {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(text))
+        .isInstanceOf(IllegalArgumentException.class).hasMessage("the manifest is empty");
+  }
+
+  /**
+   * A syntax error names the line SnakeYAML marks: an unterminated quote's own line, not the end of the text where it
+   * stopped; a tab's line, not the value Jackson read before it (measured: line 9 and line 6 otherwise).
+   */
+  @Test
+  void a_syntax_error_names_the_line_of_the_problem() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(CUSTOMER_YAML.replace("    map:\n", "    map: \"unterminated\n")))
+        .isInstanceOf(IllegalArgumentException.class).hasMessage("Invalid Entity manifest: line 6: it is not well-formed");
+    assertThatThrownBy(() -> new EntityManifestParser().parse(CUSTOMER_YAML.replace("      ROW_ID: id", "\tROW_ID: id")))
+        .isInstanceOf(IllegalArgumentException.class).hasMessage("Invalid Entity manifest: line 7: it is not well-formed");
+  }
+
+  /** SnakeYAML reads a \\U escape with Integer.parseInt: past 0x7FFFFFFF the JDK's refusal quotes it, never served. */
+  @Test
+  void a_text_that_is_not_well_formed_names_its_line_never_the_jdks_words() {
+    assertThatThrownBy(() -> new EntityManifestParser().parse(CUSTOMER_YAML.replace("name: Customer", "name: \"\\UFFFFFFFF\"")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Invalid Entity manifest: line ")
+        .hasMessageEndingWith(": it is not well-formed")
+        .message().doesNotContain("FFFFFFFF", "radix");
   }
 
   /** #1489: a column named no or on is text — YAML 1.1's boolean words are not booleans here. */

@@ -44,11 +44,7 @@ func (p ProcessInfo) StateText() string {
 
 // ProcessApply sends a kind:Process manifest for create-or-update.
 func (c *Client) ProcessApply(yaml []byte) (json.RawMessage, error) {
-	data, err := c.doRaw("POST", "/api/processes/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(data), nil
+	return c.doRawJSON("POST", "/api/processes/apply", "application/yaml", yaml)
 }
 
 // ProcessManifest returns the stored manifest yaml for one process — the edit round-trip.

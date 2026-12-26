@@ -10,11 +10,7 @@ import (
 // AppApply sends a raw YAML kind:App manifest to the hub.
 // Content-Type: application/yaml. Returns the raw JSON response.
 func (c *Client) AppApply(yaml []byte) (json.RawMessage, error) {
-	data, err := c.doRaw("POST", "/api/apps/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(data), nil
+	return c.doRawJSON("POST", "/api/apps/apply", "application/yaml", yaml)
 }
 
 // AppList returns the scope-bound registry (GET /api/apps, lm_user) as the hub sent it: the raw JSON, so
@@ -42,7 +38,7 @@ type AppInfo struct {
 // body itself.
 func DecodeApps(raw json.RawMessage) ([]AppInfo, error) {
 	var apps []AppInfo
-	if err := json.Unmarshal(raw, &apps); err != nil {
+	if err := ReadAnswer("GET /api/apps", raw, &apps); err != nil {
 		return nil, err
 	}
 	return apps, nil

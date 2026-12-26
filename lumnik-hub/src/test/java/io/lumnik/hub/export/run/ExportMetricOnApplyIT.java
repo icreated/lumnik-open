@@ -80,14 +80,16 @@ class ExportMetricOnApplyIT extends ExportMetricITSupport {
     @Test
     void theListSaysTheMetricIsNotComputedYet() {
         applyOn();
-        listed().body("[0].waiting", equalTo("metric exp2242_coverage is not computed yet"));
+        listed().body("[0].waiting", equalTo("metric exp2242_coverage is not computed yet"))
+            .body("[0].waitingPasses", equalTo(true));
     }
 
     @Test
     void theListSaysTheMetricIsNotMaterialised() {
         applyOn();
         fixture.applyMetric(false, "stock: { sum: qty, unit: u }");
-        listed().body("[0].waiting", equalTo("metric exp2242_coverage is not materialised"));
+        listed().body("[0].waiting", equalTo("metric exp2242_coverage is not materialised"))
+            .body("[0].waitingPasses", nullValue());
     }
 
     @Test

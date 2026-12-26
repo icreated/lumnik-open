@@ -11,7 +11,7 @@
 # The demo API triggers them from the query text: a query mentioning `boom` gets the errors
 # array, one mentioning `nullData` gets the null envelope.
 #
-# Expect: both endpoints Failed, each naming what came back.
+# Expect: both endpoints Failed, each naming what was refused — never quoting the answer.
 
 apiVersion: connectors.lumnik.io/v1
 kind: Connector

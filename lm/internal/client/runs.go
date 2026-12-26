@@ -78,7 +78,7 @@ func (c *Client) RunAcceptLossAll(connectorID, endpointID string) (int, error) {
 // RunCancel asks the hub to cancel a run via POST /api/platform/runs/{id}/cancel and returns the hub's
 // status word: "cancelled" for a run that had not started (it is already ended), "cancellation
 // requested" for one in flight. For the latter a 202 only means the request was
-// recorded — the chunk loop reads the flag at the next chunk boundary, so
+// recorded: a run that is writing ends after its batch, so
 // this never guarantees the run has stopped. A non-2xx (already ended, or no
 // chunk loop is watching it) surfaces the hub's own {"error": …} message via
 // APIError, unchanged.

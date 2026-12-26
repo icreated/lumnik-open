@@ -82,7 +82,7 @@ class EmailDeliveryRetryIT {
         Object[] first = delivery();
         assertFalse((Boolean) first[0]);
         assertEquals(1, ((Number) first[1]).intValue(), "the first send is attempt 1");
-        assertEquals("IllegalStateException", first[2], "the class, never the message: it quotes the address");
+        assertEquals("unexpected failure", first[2], "the kind in words, never the message: it quotes the address");
         assertTrue((Boolean) first[3], "the claim is released: the retry sweep may take it");
 
         TenantContext.runAsSystem(consumer::retryBatch);

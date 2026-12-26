@@ -165,7 +165,7 @@ func TestOTK(t *testing.T) {
 	status := suite.Run()
 
 	v := oracle.AggregateTier(tier, allFindings)
-	t.Logf("OTK verdict: tier=%s passed=%v findings=%d", v.Tier, v.Passed, len(v.Findings))
+	t.Logf("OTK verdict: mode=%s tier=%s passed=%v findings=%d", res.Mode, v.Tier, v.Passed, len(v.Findings))
 	for _, f := range v.Findings {
 		t.Logf("  %s", f)
 	}

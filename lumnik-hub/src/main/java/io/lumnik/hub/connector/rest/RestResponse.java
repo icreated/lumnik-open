@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json) {
 
@@ -24,8 +26,40 @@ public record RestResponse(int status, Map<String,List<String>> headers, String 
             .map(e -> e.getValue().isEmpty() ? null : e.getValue().get(0));
     }
 
-    /** {@code Content-Type …} as a refusal names it — the type, never the body. */
+    /**
+     * {@code Content-Type …} as a refusal names it — the header is the source's text too (#2683): a media type and a
+     * charset the hub knows ({@link #MEDIA_TYPES}, {@link #CHARSETS}) are said in their canonical spelling; any other has
+     * a generic label, and nothing else in the header is said.
+     */
     public String contentTypeLabel() {
-        return header("Content-Type").map(t -> "Content-Type " + t).orElse("no Content-Type");
+        return header("Content-Type").map(RestResponse::mediaType).orElse("no Content-Type");
     }
+
+    private static String mediaType(String header) {
+        Matcher type = MEDIA_TYPE.matcher(header);
+        if (!type.lookingAt() || !MEDIA_TYPES.contains(type.group(1).toLowerCase(Locale.ROOT))) return "an unrecognised Content-Type";
+        String known = type.group(1).toLowerCase(Locale.ROOT);
+        Matcher charset = CHARSET.matcher(header);
+        if (!charset.find()) return "Content-Type " + known;
+        String cs = charset.group(1).toLowerCase(Locale.ROOT);
+        return "Content-Type " + known + (CHARSETS.contains(cs) ? ";charset=" + cs : " with an unrecognised charset");
+    }
+
+    /** A media type, {@code type/subtype}, then the header's end or its parameters (RFC 9110 §8.3). */
+    private static final Pattern MEDIA_TYPE = Pattern.compile("\\s*([A-Za-z0-9!#$&^_.+-]{1,64}/[A-Za-z0-9!#$&^_.+-]{1,64})\\s*(?:;|$)");
+    /** Its {@code charset} parameter, a token. */
+    private static final Pattern CHARSET =
+        Pattern.compile(";\\s*charset\\s*=\\s*\"?([A-Za-z0-9._:-]{1,40})\"?\\s*(?:;|$)", Pattern.CASE_INSENSITIVE);
+
+    /** The media types an API answers with, and the pages a proxy or a login wall answers with instead. */
+    private static final Set<String> MEDIA_TYPES = Set.of(
+        "application/json", "application/problem+json", "application/hal+json", "application/ld+json",
+        "application/vnd.api+json", "application/graphql-response+json", "application/x-ndjson", "application/xml",
+        "application/problem+xml", "application/soap+xml", "application/atom+xml", "application/rss+xml",
+        "application/xhtml+xml", "text/xml", "text/html", "text/plain", "text/csv", "application/yaml", "text/yaml",
+        "application/x-yaml", "application/javascript", "text/javascript", "application/x-www-form-urlencoded",
+        "multipart/form-data", "application/octet-stream", "application/pdf", "application/zip", "application/gzip");
+    /** The charsets the IANA names for the text a web API sends. */
+    private static final Set<String> CHARSETS = Set.of(
+        "utf-8", "utf-16", "utf-16be", "utf-16le", "us-ascii", "iso-8859-1", "iso-8859-15", "windows-1252");
 }

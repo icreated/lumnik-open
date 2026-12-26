@@ -10,7 +10,6 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManifestSurfaceTest {
 
@@ -18,13 +17,16 @@ class ManifestSurfaceTest {
         .group("", "root", Set.of("kind"))
         .build();
 
-    /** The kind-specific refusal every parser used to write by hand. */
+    /**
+     * The kind-specific refusal every parser used to write by hand: the kind and the line of the problem, never
+     * SnakeYAML's own text, which quotes the body (#2675). The parser's failure stays the cause, for the log.
+     */
     @Test
-    void aBodyThatDoesNotParseIsRefusedNamingTheKind() {
+    void aBodyThatDoesNotParseIsRefusedByItsKindAndLine() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-            () -> ROOT_ONLY.readTree("kind: [unclosed", "View"));
+            () -> ROOT_ONLY.readTree("kind: View\nname: \"unterminated\nother: x\n", "View"));
 
-        assertTrue(e.getMessage().startsWith("invalid kind:View manifest: "), e.getMessage());
+        assertEquals("invalid kind:View manifest: line 2: it is not well-formed", e.getMessage());
         assertNotNull(e.getCause());
     }
 

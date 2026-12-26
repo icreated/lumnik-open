@@ -7,6 +7,84 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.24.0 — 2026-12-26
+
+A value that reads wrong is refused or said, never stored as another one. A figure counts an unknown as unknown, and
+cuts its dates in your time zone. A failure says what happened in plain words. A dropped connection, a silent source or a
+stopped run no longer leaves a wrong table or a stuck run. A backup is whole or absent. The business user reads Lux in the
+app, in a tab « État ». No database migration. `lm` 1.20.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Check the backups you already have.** One cut short by a full disk may look like a good one. The guide gives the
+  command.
+- **Look for names such as `SociÃ©tÃ©`** in a table loaded from a CSV with no `parser.encoding`. The rows stored keep
+  their wrong letters until you load the file again.
+- **Look for missing rows** if an SFTP or S3 connection dropped during a long CSV file. Put a fresh copy of the file in
+  the source folder.
+- **Apply your metrics again once,** `lm metric apply -f <file>`, when they filter on a date, use `over_time`, or read a
+  unit you named after loading rows. Until then they keep their old figures.
+- **Load again the tables that lost rows or zeros.** `lm csv ingest` kept one row per value of the first column, and read
+  `01000` as `1000`. Delete the load, then load the file again.
+- **Some CSV files that passed are refused:** a header that gives two columns one name, or that lacks a column your mapping
+  or an entity reads. The message says which. For a column a file may come without, use `parser.optional_columns`.
+- **Dead letters or empty cells may appear** where a date or a number was read wrong: `31/02/2026`, or `12.5` when you
+  declared a comma.
+- **A process may stop** if its entity or its connector is no longer in its scope. `lm process list` says why.
+- **A tool of yours on the live event stream** must open it again every 5 minutes.
+- **Scripts that read a failure's text:** a run's message gives a status or a code, no longer the source's answer. A
+  dead letter names a local file as its manifest does, no longer by its full path.
+- **An app that lists no tabs gets « État »** when its scope holds a vital. To leave it out, list the tabs you want in
+  `spec.tabs`.
+- **Install the new `lm` with the hub.** The exports under `lm status` and the hints need it.
+
+### Added
+- **A tab « État » in the app.** One card per vital: is the figure good, and can its data be trusted. It names no
+  source and no file. Its name in `spec.tabs` is `state`.
+- **The exports that need a hand, under `lm status`:** one on hold, one that cannot start, one whose last run failed.
+  `lm status --check` and `-o json` do not change. `lm export list` says a failed last run too.
+- **An alert when events stop moving.** Three gauges on the management port tell when processes, exports, webhooks and
+  emails no longer receive events: `lumnik_event_consumer_lag_seconds`, `lumnik_events_held` and
+  `lumnik_events_check_age_seconds`.
+- **The next step under an error.** `lm` prints the hub's hint on a line of its own, and so does the TUI.
+
+### Changed
+- **`lm csv ingest` keeps every row,** and tells the rows read, written and in the table apart.
+- **`lm csv ingest` keeps the zeros of a code,** and looks at every row to choose a column's type.
+- **A date in a metric's filter starts at midnight in the entity's time zone,** as its months do.
+- **A week with sales and no amount is unknown** in `over_time`: the mean and the class are empty. It counted 0.
+- **The live event stream** ends with the caller's token, and carries on where it stopped: no event is lost.
+- **A failed run says its cause in plain words.** A REST, GraphQL or SOAP source is named by its status or a standard
+  code. To read what it answered, run `lm source rest test <connector> -o json` and look at `sample`: it holds up to
+  2,000 characters. A message that reads `an internal step failed` has its cause in the hub's log.
+- **A manifest that does not parse** is refused by its line. A typo in a Connector manifest answers `400`, where it
+  answered `500`.
+- **A Kotlin hook that does not compile** is named by its script, line and column. The full report is in the hub's log.
+- **An email that could not be sent** reads `unexpected failure`, or `render: failed on this event` when its template
+  fails.
+- **When `lm` cannot read an answer,** it names the request and says what to do. `-v` adds the detail for a bug report.
+
+### Fixed
+- **A CSV run stopped in the middle of a file** no longer leaves each row twice.
+- **A JDBC row saved late,** or at the same instant as the last one read, is no longer missed.
+- **A source that never answers** no longer keeps its run for ever, nor the scheduled runs behind it.
+- **A unit you name converts the rows already loaded,** and the metrics over them are computed again.
+- **Accents far from the start of a CSV file.** A UTF-8 file is read as UTF-8 wherever its first accent is.
+- **A connection that drops during a long SFTP or S3 file** fails the run, and the next run reads the rest. The file was
+  archived or deleted with its end unread.
+- **The first load of a large JDBC table with a key** no longer slows down as the table grows.
+- **`backup.sh` keeps whole backups only.** A failed one leaves nothing behind and exits with an error.
+- **`restore.sh` that fails leaves the data you had.** It needs room on the disk for a second copy while it runs.
+- **A schema card that cannot be read** answers `409` and says what to do. Several pages answered `500`.
+- **On a phone, the tab bar** no longer covers the end of a long list.
+
+### Security
+- **A process no longer decides in a scope its table has left.** Workflows and period closes stop too.
+- **Every refused call leaves a line in the log,** never the token. A flood is counted instead of filling the disk.
+- **An open event stream no longer outlives its token.**
+- **A failed run no longer shows the source's answer,** which can hold business data.
+- **Runs and dead letters no longer show the server's folders.**
+
 ## v1.23.0 — 2026-12-24
 
 The hub runs on Java 25 and Quarkus 3.40 LTS. A manifest value the YAML readers read apart is refused, by line and

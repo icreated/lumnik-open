@@ -41,8 +41,9 @@ final class MemberEvidence {
     /** What a decision says of members it could not read: never a reason to hold the decision back. */
     static final String UNREAD = "the members' view could not be read when it decided";
 
-    static Map<String, Object> of(Connection c, long tenant, DecisionMembers d, Map<String, Object> row, Instant at,
+    static Map<String, Object> of(Connection c, long tenant, String scope, DecisionMembers d, Map<String, Object> row, Instant at,
                                   RowEntryWriter.Rows rows, DecideBatch batch) {
+        if (!batch.carried(c, tenant, scope, d.view())) return unread(d);   // the members left the scope (#2729)
         Object key = row.get(d.rowColumn());
         List<Map<String, Object>> read;
         try {
@@ -51,10 +52,7 @@ final class MemberEvidence {
         } catch (RuntimeException e) {
             // the members' Entity applied again without a column, or gone, since the Process: the decision stands
             LOG.warnf(e, "process members: %s could not be read", d.view());
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("entity", d.entity());
-            out.put("unread", UNREAD);
-            return out;
+            return unread(d);
         }
         boolean capped = read.size() > FusedRowReader.MEMBERS_READ;
         if (capped) read = read.subList(0, FusedRowReader.MEMBERS_READ);
@@ -80,6 +78,13 @@ final class MemberEvidence {
         out.put("matched", matched.size());
         if (unknown > 0) out.put("unknown", unknown);
         out.put("listed", listed);
+        return out;
+    }
+
+    private static Map<String, Object> unread(DecisionMembers d) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("entity", d.entity());
+        out.put("unread", UNREAD);
         return out;
     }
 

@@ -116,7 +116,7 @@ class JdbcChunkReaderCompositeKeyIT {
   private static JdbcChunkReader reader(String watermarkColumn, JdbcChunkReader.Mode mode) {
     return new JdbcChunkReader(PG.getJdbcUrl(), "u", "p", "postgres",
         "public", "order_lines", watermarkColumn, List.of("order_id", "line_no"),
-        mode, new PostgresDialect(), REGISTRY, ZoneOffset.UTC);
+        mode, new PostgresDialect(), REGISTRY, ZoneOffset.UTC, JdbcChunkReader.DEFAULT_LOOKBACK);
   }
 
   /** Reads to exhaustion from {@code start}, returning every row the HasMore chunks carried. */

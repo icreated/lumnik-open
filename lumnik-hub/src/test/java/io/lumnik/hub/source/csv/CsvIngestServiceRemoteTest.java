@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -74,6 +75,9 @@ class CsvIngestServiceRemoteTest {
             admin.putObject(
                 b -> b.bucket(BUCKET).key("data/customers.csv"),
                 RequestBody.fromString("id,email\n1,alice@x\n2,bob@x\n", StandardCharsets.UTF_8));
+            admin.putObject(
+                b -> b.bucket(BUCKET).key("twice/orders.csv"),
+                RequestBody.fromString("code,label,code\nA,x,B\n", StandardCharsets.UTF_8));
         }
     }
 
@@ -101,6 +105,16 @@ class CsvIngestServiceRemoteTest {
         assertTrue(result.tableName().startsWith("ext."), "table must be in ext schema");
         assertNotNull(result.connectorId());
         assertNotNull(result.endpointId());
+    }
+
+    /** #2713: a folder may hold many files: the refusal names the one to correct, as the source does. */
+    @Test
+    void a_refused_file_of_a_folder_is_named() {
+        CsvIngestForm form = s3Form();
+        form.transport.put("prefix", "twice/");
+        assertThatThrownBy(() -> TenantContext.callAsSystem(() -> service.execute(form, 1L)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("twice/orders.csv: ").hasMessageContaining("columns 1 and 3 the same name");
     }
 
     /**

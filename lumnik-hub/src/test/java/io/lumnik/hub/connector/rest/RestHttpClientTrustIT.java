@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest;
 
 import io.lumnik.hub.testsupport.TestOutbound;
 import com.github.tomakehurst.wiremock.WireMockServer;
+import io.lumnik.hub.testsupport.TestServers;
 import java.util.ArrayList;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,7 +13,6 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
-import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -37,7 +37,7 @@ class RestHttpClientTrustIT {
             "-storepass", "changeit", "-keypass", "changeit");
         otherPem = exportPem(other, "other");
 
-        wm = new WireMockServer(options().dynamicPort().dynamicHttpsPort()
+        wm = new WireMockServer(TestServers.onLoopback().dynamicHttpsPort()
             .keystorePath(store.toString()).keystorePassword("changeit").keyManagerPassword("changeit")
             .keystoreType("PKCS12"));
         wm.start();

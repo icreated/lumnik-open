@@ -5,11 +5,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * Jackson helpers: the null/blank tests of optional config fields read as nodes (the NullNode.asText()=="null" trap),
- * and the reader of the JSON the hub keeps in its own columns.
+ * the reader of the JSON the hub keeps in its own columns, and the name a refusal gives a decoded value's type.
  */
 public final class JsonNodes {
+
     private static final ObjectMapper JSON = Mappers.reading().build();
 
     private JsonNodes() {}
@@ -77,5 +81,32 @@ public final class JsonNodes {
      *  Like its siblings, a null reference (node.get() on an absent field) means absent. */
     public static String textOrNull(JsonNode node) {
         return node != null && node.isTextual() && !node.asText().isBlank() ? node.asText() : null;
+    }
+
+    /** A decoded JSON value's type with its article, as a refusal names it — never its Java class (#2658). */
+    /** A JSON node's kind in {@link #typeOf}'s words — {@code a list}, {@code an object} — never Jackson's enum name. */
+    public static String kindOf(JsonNode node) {
+        return switch (node.getNodeType()) {
+            case ARRAY -> "a list";
+            case OBJECT, POJO -> "an object";
+            case STRING -> "a string";
+            case NUMBER -> "a number";
+            case BOOLEAN -> "a boolean";
+            case NULL -> "null";
+            case MISSING -> "nothing";
+            case BINARY -> "a value of another kind";
+        };
+    }
+
+    public static String typeOf(Object value) {
+        return switch (value) {
+            case null -> "null";
+            case CharSequence _ -> "a string";
+            case Number _ -> "a number";
+            case Boolean _ -> "a boolean";
+            case List<?> _ -> "a list";
+            case Map<?, ?> _ -> "an object";
+            default -> "a value of another kind";
+        };
     }
 }

@@ -1,7 +1,12 @@
 package io.lumnik.hub.connector.rest.reliability;
 
+import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.rest.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.io.EOFException;
 import java.security.cert.CertificateException;
 import javax.net.ssl.SSLHandshakeException;
@@ -99,5 +104,41 @@ class RetryExecutorTest {
     void retryAfter_absentOrUnreadable_leavesTheBackoff() {
         assertEquals(-1L, RetryExecutor.retryAfterMillis(Optional.empty(), NOW));
         assertEquals(-1L, RetryExecutor.retryAfterMillis(Optional.of("soon"), NOW));
+        assertEquals(-1L, RetryExecutor.retryAfterMillis(Optional.of("-99999999999999999999"), NOW));
+    }
+
+    /** #2741: slept as sent, a day's wait held the run, its lock and one of the hub's four scheduled places. */
+    @ParameterizedTest
+    @ValueSource(strings = {"86400", "301", "9223372036854775807", "9223372036854775808",
+        "+99999999999999999999", "9999999999999999999999999999999999999999", "Fri, 21 Oct 2095 07:28:00 GMT"})
+    @Timeout(5)
+    void aWaitLongerThanARunMayTakeFailsAndSaysSo(String retryAfter) {
+        AtomicInteger n = new AtomicInteger();
+        TransientFailureException refused = assertThrows(TransientFailureException.class, () -> new RetryExecutor(P).execute(() -> {
+            n.incrementAndGet();
+            return RestResponse.of(429, Map.of("Retry-After", List.of(retryAfter)), "{}");
+        }));
+        assertEquals(1, n.get(), "the source is not called again");
+        assertTrue(refused.getMessage().contains("HTTP 429") && refused.getMessage().contains("5 minutes at most"),
+            refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"301, wait 301 seconds", "86400, wait 24 hours", "99999999999999999999, wait more than a year"})
+    void theRefusalSaysTheWaitAsked(String retryAfter, String said) {
+        TransientFailureException refused = assertThrows(TransientFailureException.class, () -> new RetryExecutor(P)
+            .execute(() -> RestResponse.of(429, Map.of("Retry-After", List.of(retryAfter)), "{}")));
+        assertTrue(refused.getMessage().contains(said), refused.getMessage());
+    }
+
+    /** #2741: a cancel interrupts the wait; taken for a network failure, it was one more attempt. */
+    @Test
+    void anInterruptIsNeverRetried() {
+        AtomicInteger n = new AtomicInteger();
+        assertThrows(InterruptedException.class, () -> new RetryExecutor(P).execute(() -> {
+            n.incrementAndGet();
+            throw new InterruptedException();
+        }));
+        assertEquals(1, n.get());
     }
 }

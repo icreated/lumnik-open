@@ -229,10 +229,26 @@ class ParentHoldIT {
      * The review of #2452: a parent applied again under another scope, after its child, is no parent of the child's
      * scope any more — it holds nothing, and what it judges is never seen from the child's scope.
      */
+    /** #2729: the parent's Entity left the scope: what it says of a site is not known there, and the zones decide. */
+    @Test
+    void aParentWhoseEntityLeftTheScopeHoldsNothing() {
+        applyProcess(SITE_DARK).statusCode(200);
+        applyProcess(ZONE_NOT_ATTESTED).statusCode(200);
+        execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{other}' WHERE lower(name) = 'phsite'");
+        baseline.runFor(id("ph-site-dark"));
+        baseline.runFor(id("ph-zone"));
+
+        passes("07:30");
+        assertThat(decided()).as("no site is said dark, and its zones are not held")
+            .containsExactlyInAnyOrder("Z-11", "Z-21", "Z-22");
+    }
+
     @Test
     void aParentMovedToAnotherScopeHoldsNothing() {
         applyProcess(SITE_DARK).statusCode(200);
         applyProcess(ZONE_NOT_ATTESTED).statusCode(200);
+        // the Entity is in both scopes: a Process decides only where its table is (#2729)
+        execSql(adminDs, "UPDATE connector.entity_manifest SET scopes = '{ph,other}' WHERE lower(name) = 'phsite'");
         applyProcess(SITE_DARK.replace("scope: ph", "scope: other")).statusCode(200);   // the same name, scope other
         baseline.runFor(id("ph-site-dark"));
         baseline.runFor(id("ph-zone"));

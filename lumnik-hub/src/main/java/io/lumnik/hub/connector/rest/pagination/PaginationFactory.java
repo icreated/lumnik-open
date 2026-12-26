@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.pagination;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.soap.SoapPaginationStrategy;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,7 +37,7 @@ public class PaginationFactory {
                     ? CustomPaginationStrategy.fromInlineScript(inline, c.get("response_path"))
                     : CustomPaginationStrategy.fromClasspath(scriptRef, c.get("response_path"));
             }
-            default -> throw new IllegalArgumentException("Unknown pagination kind: " + kind);
+            default -> throw new ConfigValidationException("Unknown pagination kind: " + kind);
         };
     }
 }

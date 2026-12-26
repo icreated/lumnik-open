@@ -1,10 +1,12 @@
 package io.lumnik.hub.connector.csv;
 
 import io.lumnik.hub.connector.api.types.ConnectorContext;
+import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.api.types.RunScope;
 import io.lumnik.hub.connector.api.types.SyncMode;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -37,5 +39,14 @@ final class ReaderTestContexts {
     static ConnectorContext of(RunScope scope) {
         return new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "erp", "csv-file",
             Map.of(), new SyncMode.Incremental(), null, null, Clock.systemUTC(), null, scope);
+    }
+
+    /** The rows one read handed on, whether the run goes on or ends there. */
+    static List<Map<String, Object>> rowsOf(ReadResult<Map<String, Object>> read) {
+        return switch (read) {
+            case ReadResult.HasMore<Map<String, Object>> more -> more.records();
+            case ReadResult.EndOfStream<Map<String, Object>> end -> end.records();
+            case ReadResult.EmptyButOpen<Map<String, Object>> _ -> List.of();
+        };
     }
 }

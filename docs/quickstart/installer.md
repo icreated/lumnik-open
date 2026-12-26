@@ -99,7 +99,9 @@ One command loads it, in a scope you name:
 ```
 $ lm csv ingest stock.csv --scope retail --name stock-count
 Ingested stock.csv into ext.stock_count
+  • rows read:       3
   • rows written:    3
+  • rows in table:   3
   • promoted cols:   4
       - sku (text)
       - label (text)

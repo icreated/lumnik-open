@@ -126,4 +126,13 @@ class MetricOverTimeSbIT extends MetricOverTimeITSupport {
         // one unit every third week: mean 1/3, stddev 0.4714, cv 1.4142, Z — the Z that sb parts
         assertThat(readAt("sb, xyz", "RARE")).containsExactly("intermittent", "Z");
     }
+
+    /** #2710: the week is unknown, not a week without demand: no active count, no adi, no class. */
+    @Test
+    void aWeekWhoseAmountsAreAllEmptyLeavesNoClass() {
+        weekly("RARE", 1, null, null, 1, null, null, 1, null, null, 1, null, null);
+        rows("'RX', 'RARE', '" + FIRST_WEDNESDAY.plusWeeks(1) + "', NULL");
+        applied(metric(SB));
+        assertThat(sb("RARE")).containsExactly("-", "-", "-", "-", "-", "12");
+    }
 }

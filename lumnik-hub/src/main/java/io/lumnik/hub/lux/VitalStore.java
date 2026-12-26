@@ -171,6 +171,11 @@ public class VitalStore {
         return metric.isPresent() ? ScopeGrants.allows(metric.get().scope()) : ScopeGrants.granted().isEmpty();
     }
 
+    /** {@link #visible(Optional)}, kept to {@code app}, the open app's scope, when one is asked. */
+    static boolean visible(Optional<StoredMetric> metric, Optional<String> app) {
+        return visible(metric) && (app.isEmpty() || metric.map(StoredMetric::scope).equals(app));
+    }
+
     /**
      * Why the caller may not read vital {@code name}, {@code vital} as the tenant reads it, its metric found by
      * {@code metricOf}; empty when it may. In the order that hides the next: none is a {@code 404}; one it may not see

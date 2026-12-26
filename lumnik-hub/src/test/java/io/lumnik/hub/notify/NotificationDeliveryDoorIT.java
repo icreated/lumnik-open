@@ -179,7 +179,7 @@ class NotificationDeliveryDoorIT {
 
         Object[] r = row(gaveUpSend);
         assertThat((Boolean) r[0]).isFalse();
-        assertThat(r[2]).as("the class, never the message: it quotes the address").isEqualTo("IllegalStateException");
+        assertThat(r[2]).as("the kind in words, never the message: it quotes the address").isEqualTo("unexpected failure");
     }
 
     @Test

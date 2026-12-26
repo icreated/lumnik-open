@@ -22,7 +22,12 @@ The port is `quarkus.management.port`, 9000 unless you moved it.
 
 ## The settings
 
-Each is read at startup. A change takes a restart.
+Each is read at startup. On the self-host stack, set it in `.env`, then re-run
+`./deploy/selfhost/up.sh` with the flags you installed with. To check what the hub received:
+
+```bash
+docker compose -f docker-compose.selfhost.yml exec hub env | grep OUTBOUND
+```
 
 - **`LUMNIK_OUTBOUND_ALLOW_LOOPBACK`**, default `false`.
   - Set it to `true` for a hub run as a plain process on the source's own machine.
@@ -32,8 +37,8 @@ Each is read at startup. A change takes a restart.
     sit on private addresses.
   - For a source inside the cluster, set the chart value `outbound.allowPrivate=true`
     (`LUMNIK_OUTBOUND_ALLOW_PRIVATE=true make k8s-up` on kind).
-  - On the self-host stack, the hub's database and Keycloak are on private addresses too. Set
-    `false` when tenants must not reach them.
+  - On the self-host stack, `false` keeps the people who write connectors away from the hub's own
+    database and Keycloak. It also refuses **every source on your LAN**: keep `true` if your ERP is there.
 - **`LUMNIK_OUTBOUND_MAX_RESPONSE_MB`**, default `64`: the largest REST response the hub reads.
 
 ## What a refusal looks like

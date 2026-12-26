@@ -68,7 +68,7 @@ public class OAuth2Tokens {
     OAuth2Token current(AuthSpec.Owner owner, String grant, Fetch fetch) throws Exception {
         while (true) {
             Slot slot = slots.computeIfAbsent(owner, k -> new Slot(clock.instant()));
-            slot.lock.lock();
+            slot.lock.lockInterruptibly();   // a cancelled run does not wait out another's call (#2741)
             try {
                 if (slot.dropped) continue;
                 Instant now = clock.instant();

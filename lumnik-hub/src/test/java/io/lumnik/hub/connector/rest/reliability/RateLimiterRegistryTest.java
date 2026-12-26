@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.reliability;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -44,7 +45,7 @@ class RateLimiterRegistryTest {
     @Test
     void a_spec_that_does_not_parse_fails_and_keeps_the_current_limiter() {
         RateLimiter current = registry.forConnector(connector, "10/s");
-        assertThrows(IllegalArgumentException.class, () -> registry.forConnector(connector, "ten per second"));
+        assertThrows(ConfigValidationException.class, () -> registry.forConnector(connector, "ten per second"));
         assertSame(current, registry.forConnector(connector, "10/s"));
     }
 }

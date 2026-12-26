@@ -102,10 +102,16 @@ class ResponseStatusGuardTest {
             .hasMessageContaining(String.valueOf(status));
     }
 
+    /**
+     * The source's answer is its own and can carry business data (#2683): the refusal says the status and what the hub
+     * did, never the body.
+     */
     @Test
-    void the_refusal_carries_a_bounded_excerpt_of_the_body() {
-        String huge = "x".repeat(10_000);
-        assertThatThrownBy(() -> ResponseStatusGuard.refuseNonSuccess(resp(500, huge)))
-            .satisfies(e -> assertThat(e.getMessage()).hasSizeLessThan(400));
+    void the_refusal_says_the_status_never_the_body() {
+        String body = "{\"error\":\"no order SENTINEL-7f3 for customer 4111222233334444\"}";
+        assertThatThrownBy(() -> ResponseStatusGuard.refuseNonSuccess(resp(500, body)))
+            .hasMessage("upstream returned HTTP 500 (transient) — refusing to ingest its body as data");
+        assertThatThrownBy(() -> ResponseStatusGuard.refuseNonSuccess(resp(401, body)))
+            .hasMessage("upstream returned HTTP 401 (permanent) — refusing to ingest its body as data");
     }
 }

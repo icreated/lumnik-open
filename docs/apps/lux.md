@@ -27,7 +27,8 @@ did not come. So the answer is not confirmed.
   `late`, `unknown`, `unwatched`, `attested`. `attested` means every source delivered as declared,
   and the figure is computed on what they delivered.
 - **CONFIRMED** is `yes` when the business answer is known and the trust is `attested`. The figure
-  is then computed on every row the sources sent, except the rows your mapping skips on purpose.
+  is then computed on every row the sources sent, except those your mapping skips on purpose and
+  [those the entity leaves out](#what-lux-does-not-see).
 
 The two answers read together:
 
@@ -44,6 +45,18 @@ The two answers read together:
 - **Lux decides nothing by itself.** The business answer is the rule you declare. `late` means a
   declared delivery did not come. Nothing else is late.
 - **Reading Lux changes nothing.** `lm status` opens no decision and computes no metric.
+
+## What Lux does not see { #what-lux-does-not-see }
+
+A figure can be confirmed without two things the entity leaves out of it:
+
+| Left out | Where to look | What to do |
+|---|---|---|
+| a row whose match key is empty: an invoice without its number | nowhere: the run counts the row as loaded | add [`validate-row`](../connectors/transformers-reference.md#row-hooks) to the mapping, `required: [invoice_no]`: the row becomes a dead letter, and the trust falls until it is dealt with |
+| a value whose unit the hub does not know: `90 000` in `KGS.` | `_units`, in `lm entity get` | name the unit in your [`kind: Units`](../units.md#a-tenants-own-units-specunits): the value then counts |
+
+Do the first before you rely on a vital: an empty key is ordinary in some exports, and nothing else
+says it.
 
 ## The example
 
@@ -105,10 +118,10 @@ A vital names a metric, one of its measures, and two thresholds:
 - `metric` names a metric with `materialize: true` and no `by`: its result is one row. A metric
   with `periods`, `over_time` or `across` is refused. So is an invalid metric: `lm metric list`
   shows its status and why.
-- A metric with [`durations`](metrics-durations.md) is read when each has `open: empty`: two dates
-  of a row then give a share, such as the orders delivered late. One with `open: coverage`, read
-  by a measure or not, is refused: its result is cut at the sources' coverage, which a vital does
-  not read yet.
+- A metric with [`durations`](metrics-durations.md) is read when each duration has `open: empty`.
+  Two dates of a row then give a share, such as the orders delivered late. A metric with a
+  duration `open: coverage` is refused, even when no measure reads that duration: a vital does not
+  read a result cut at the sources' coverage.
 - `measure` is one of its measures.
 - `above` says the figure gets worse as it grows; `below`, as it falls. Declare one of them.
 - `watch` and `critical` are two numbers, written without quotes, with at most 64 digits on each
@@ -322,6 +335,41 @@ These captures were taken with `lumnik.metric.materialize.drain-every=1m` (env
 stays long enough to show. The hub then computes a due metric once a minute. The default is every
 5 seconds ([scheduled background work](../operations/observability.md#scheduled-background-work)).
 
+### The export renames a column
+
+One morning the export writes `days_late` where it wrote `days_overdue`. The file came on time, but the share can no
+longer be computed from it. Its run is refused and names the column:
+
+```text
+$ lm connector run accounting
+run scheduled: 39f7c63e-f7e1-4527-a8b3-80596752c33c
+$ sleep 3; lm run get 39f7c63e
+ID        CONNECTOR   ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+39f7c63e  accounting  default   Failed  0   0    0        0             2026-12-26 14:21  2026-12-26 14:21  
+✖ run failed: csv-file: accounting/open-items.csv: its header row has no column 'days_overdue', which the mapping reads — no row of the file was loaded. Put the column back in the file, or, if the file may come without it, name it in parser.optional_columns
+$ lm status overdue-share
+RULE           BUSINESS  TRUST   CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   failed  no         2026-12-26 13:21  accounting/default: last run failed
+
+overdue-share
+  accounting/default: last run failed
+    path: vital:overdue-share > metric:overdue_share > entity:OpenItem > table:connector.t_accounting > endpoint:accounting/default
+```
+
+The figure is still the one of the last good file, and it is not confirmed. Once the corrected file comes and the
+connector runs, it is confirmed again:
+
+```text
+$ lm status
+RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   attested  yes        2026-12-26 14:21
+```
+
+The source names the columns its file must bring, with
+[`require-headers`](../connectors/transformers.md#require-headers-refuse-a-file-with-the-wrong-shape). Those that the
+`mapping:` or the entity reads are required without it. A column the file may come without, or one renamed for good:
+[A column that goes missing](../connectors/csv.md#a-column-that-goes-missing).
+
 ### A paused connector
 
 A paused connector expects nothing. Nothing then says whether its file came, so the trust is
@@ -343,9 +391,36 @@ RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
 overdue-share  healthy   attested  yes        2026-12-12 02:21
 ```
 
-A resume does not deliver a file. If a deadline was missed before the pause, the trust is `late`
-again after the resume, under the same decision. It stays `late` until a new file comes. Deadlines
-that pass while the connector is paused are not judged.
+A resume does not deliver a file. If a miss was judged before the pause, the trust is `late` again
+after the resume, and the inbox keeps the same decision. It stays `late` until a new file comes.
+Deadlines that pass while the connector is paused are not judged.
+
+### An export that did not leave
+
+Under the vitals, `lm status` lists the exports that need a hand. Here the figure is confirmed, and
+the file for the bank did not leave:
+
+```text
+$ lm status
+RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   attested  yes        2026-12-26 00:13
+
+EXPORT           SOURCE    STATE
+overdue-to-bank  OpenItem  last run failed 2026-12-26 00:13 (publication) — lm export status overdue-to-bank
+$ lm status --check; echo "exit $?"
+LUX OK - 1 rule healthy and confirmed
+exit 0
+```
+
+- An export is listed when its queue is [held](exports.md), when its subscription cannot fire, or
+  when its last run failed. When every export is fine, there is no second table.
+- A wait that ends on its own is not listed: a connector run still writing, or a metric's first
+  result still to come. `lm export list` shows it.
+- **An export changes no verdict.** It sends a figure out, it does not make it. `--check` and
+  `-o json` say nothing of the exports: a script reads them with `lm export list -o json`.
+- You see the exports of your scopes, whatever they send: not only those of the vitals above.
+- Only the last ended run counts. An export that delivers one file per document may have an older
+  failed one: `lm export runs NAME` lists them.
 
 ## Every reason, and what to do
 
@@ -365,7 +440,7 @@ business answer, `trust.reasons[].code` for the trust.
 | `critical` | The figure is past `critical`. | Act on it. | `rule.critical` |
 | `unknown` — `not computed yet` | The metric has no result yet: right after its apply, its entity's apply, or `lm endpoint purge` on a table it reads. | Wait. The hub computes it in the background. | `result.none` |
 | `unknown` — `no value` | The result holds no value for this measure: no row, or a division by 0. | Read the figure with `lm metric get`. | `value.unknown` |
-| `unknown` — `the rule no longer fits its metric` | The metric was deleted, lost the measure, is invalid, or was applied again in a form a vital refuses: with a `by`, `periods`, `over_time`, `across` or a duration with `open: coverage`, or without `materialize: true`. Or this hub no longer reads the vital itself: `lm vital list` says `no longer valid on this hub`. | Fix the metric, or apply the vital on another one. `lm metric list` shows why a metric is invalid. A vital no longer valid: apply it again, or remove it. | `policy.invalid` |
+| `unknown` — `the rule no longer fits its metric` | The metric was deleted, lost the measure, is invalid, or was applied again in a form a vital refuses ([Declare a vital](#declare-a-vital)). Or this hub no longer reads the vital itself: `lm vital list` says `no longer valid on this hub`. | Fix the metric, or apply the vital on another one. `lm metric list` shows why a metric is invalid. A vital no longer valid: apply it again, or remove it. | `policy.invalid` |
 | `unknown` — `could not be evaluated` | The hub could not read the figure. | The hub's log has a `lux:` line naming the vital or the part that failed. | `evaluation.error` |
 
 ### The trust
@@ -379,7 +454,7 @@ business answer, `trust.reasons[].code` for the trust.
 | `<metric>: no date for its data` | `unknown` | The figure has no `DATA AS OF`. The metric has no result yet, the vital no longer fits it, or no source beneath it has ever attested its data. | Read the business answer first. Then the other reasons: they name the source to run. | `attestation.none` |
 | `<connector>/<endpoint>: never attested` | `unknown` | No run of this source has read its data to the end yet. | Run the connector. Check `lm run list`. | `attestation.none` |
 | `<table>: never attested` | `unknown` | No connector of yours writes this table. | Check which connector should feed it, and run it. | `attestation.none` |
-| `result needs recomputing` | `unknown` | Something beneath the figure changed after it was computed: a run changed the data, or a metric it joins was computed again or has a new definition. Beneath a metric cut at its sources' coverage (`periods`, `over_time`, a duration with `open: coverage`), that coverage moved into a new period, or the connectors and endpoints writing those sources changed. | Wait: usually seconds. If it stays, `lm metric get` shows a `last error:` line. | `result.behind` |
+| `result needs recomputing` | `unknown` | Something beneath the figure changed after it was computed. A run changed the data. A metric it joins was computed again, or has a new definition. Or a metric it joins is cut at its sources' coverage (`periods`, `over_time`, `open: coverage`), and that coverage moved into a new period, or the connectors and endpoints that write those sources changed. | Wait: usually seconds. If it stays, `lm metric get` shows a `last error:` line. | `result.behind` |
 | `computed by an older hub: what it holds cannot be proven yet — wait for the next computation` | `unknown` | The figure was computed by an older version of the hub. | Wait: the hub computes it again on its own. | `result.unproven` |
 | `joined too deep to follow` | `unknown` | The metric reads a chain of more than three metrics, each joining the next. Lux stops there. | Shorten the chain. | `attestation.depth` |
 | `last run incomplete` | `unknown` | The source's last run ended `Partial`: it stopped before the end of its source, the source removed rows it had not read yet, or it read a file under an encoding it guessed. | `lm run list --connector <name>`, then `lm run get <id>`: its `run partial:` line says why. Fix it and run again. | `run.partial` |
@@ -534,12 +609,12 @@ right rows beside the wrong ones. Start the connector over:
     Error: API error 409: table connector.t_accounting feeds entity openitem — remove the entity first (lm entity delete openitem)
     ```
 
-    `lm entity delete` removes the entity's view, its manifest and every search index over it, for
-    every tenant ([remove an entity](../entities.md#remove)). Until it is applied again, the
+    `lm entity delete` removes the entity's view, its manifest and every search index over it
+    ([remove an entity](../entities.md#remove)). Until it is applied again, the
     metric over it is `invalid` (`entity deleted`), and the vital reads
     `the rule no longer fits its metric`.
 
-2. `lm connector delete` removes the connector's rows, its run history and its RAG chunks
+2. `lm connector delete` removes the connector's rows, and its run history
    ([target table](../connectors/csv.md#target-table)).
 3. Apply the connector again with `parser.encoding`, and run it over the files still in the folder.
 4. Apply the entities again. The metric is computed again, and the vital follows.
@@ -703,6 +778,9 @@ it raises an alert. Remove the check from the tool first, or declare another vit
 ## Who sees what
 
 - `lm status` needs the integrator role. `lm vital list` and `lm vital get` need a user's.
+- The business user reads the same two answers in the app's
+  [État tab](pwa.md#etat-can-i-trust-the-figure), in words and dates, for the app's scope. No source
+  is named there, to anyone. Over HTTP: `GET /api/lux`, with `?scope=` to keep one scope.
 - A vital follows its metric's scope. A user bound to scopes sees the vitals whose metric is in
   them. Another scope's vital, by name, is refused: `scope not granted`.
 - A source the reader may not see still lowers the trust. It is never named: its reason says
@@ -792,7 +870,7 @@ Each reason also carries its `component`, its `path`, and, for a delivery, `sinc
 | **Kind** | `Vital` — `apps.lumnik.io/v1` |
 | **Over** | one measure of a metric with `materialize: true` and one row of result |
 | **Declares** | `metric`, `measure`, `above` or `below` with `watch` and `critical`, an optional `owner`, an optional `unit` |
-| **Commands** | `lm vital apply -f` · `lm vital rm` · `lm status` — `lm_integrator`. `lm vital list` · `lm vital get` — `lm_user`, the vitals of the metrics you may read |
+| **Commands** | `lm vital apply -f` · `lm vital rm` · `lm status` — `lm_integrator`. `lm vital list` · `lm vital get` — `lm_user`, the vitals of the metrics you may read. The app's État tab — `lm_user` |
 | **HTTP** | `POST /api/vitals/apply`, `GET /api/vitals`, `GET` and `DELETE /api/vitals/{name}`; `GET /api/platform/lux` and `/api/platform/lux/{name}` |
 | **Edition** | Open |
 

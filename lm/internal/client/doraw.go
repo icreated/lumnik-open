@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -20,6 +21,28 @@ import (
 // contentType and accept are set only when non-empty; body may be nil (GET).
 func (c *Client) doRaw(method, path, contentType, accept string, body []byte) ([]byte, error) {
 	return c.doRawOn(c.http, 0, method, path, contentType, accept, body)
+}
+
+// doRawInto is doRaw for a JSON answer, read into out: an answer lm cannot read names this request (#2663).
+func (c *Client) doRawInto(method, path, contentType string, body []byte, out any) error {
+	data, err := c.doRaw(method, path, contentType, "application/json", body)
+	if err != nil {
+		return err
+	}
+	return ReadAnswer(method+" "+path, data, out)
+}
+
+// doRawJSON is doRaw for a JSON answer kept as the hub wrote it (-o json prints it): an answer that is not JSON names
+// this request, instead of failing later where it is printed (#2663).
+func (c *Client) doRawJSON(method, path, contentType string, body []byte) (json.RawMessage, error) {
+	data, err := c.doRaw(method, path, contentType, "application/json", body)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, unreadable(method+" "+path, data, json.Unmarshal(data, new(json.RawMessage)))
+	}
+	return json.RawMessage(data), nil
 }
 
 // doRawSlow is doRaw for model-bound endpoints (view generate): the stream client

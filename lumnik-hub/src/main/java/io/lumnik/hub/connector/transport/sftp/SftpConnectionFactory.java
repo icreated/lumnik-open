@@ -147,8 +147,8 @@ public final class SftpConnectionFactory {
                               FilePasswordProvider.EMPTY,
                               k.pemContent());
         } catch (Exception e) {
-            throw new SftpKeyUnreadableException(
-                "SFTP key auth: failed to parse private key: " + e.getMessage(), e);
+            // never the SSH library's text, which can quote the key's lines (#2683)
+            throw new SftpKeyUnreadableException("SFTP key auth: the private key could not be read", e);
         }
         if (pairs == null || pairs.isEmpty()) {
             throw new SftpKeyUnreadableException("SFTP key auth: no key pair parsed from key_env PEM", null);

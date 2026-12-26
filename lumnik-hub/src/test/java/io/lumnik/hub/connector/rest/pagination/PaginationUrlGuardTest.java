@@ -35,17 +35,34 @@ class PaginationUrlGuardTest {
     }
 
     /**
-     * A next link is read out of the source's body, and a signed one carries its token in the query:
-     * the refusal reaches the run's failure text, so it shows the link the way every URL in a message
-     * is shown — without userinfo, query or fragment (#1166).
+     * A next link is read out of the source's answer (#1166, #2683): the refusal names what the guard compared — a
+     * scheme, a host, a port — never the link, its path or its credential.
      */
     @Test
-    void the_refusal_never_quotes_the_links_credential() {
+    void the_refusal_names_what_it_compared_never_the_link() {
         ConnectorException e = assertThrows(ConnectorException.class,
-            () -> PaginationUrlGuard.vet("http://user:pw@evil.example/p/next?k=v", CURRENT));
+            () -> PaginationUrlGuard.vet("http://user:pw@evil.example/p/SENTINEL-7f3?k=v", CURRENT));
 
-        assertEquals("Refusing to follow pagination URL 'http://…@evil.example/p/next': host 'evil.example'"
-            + " differs from the connector's host 'api.example.com'", e.getMessage());
+        assertEquals("Refusing to follow a pagination URL read from the source: its host differs from the connector's"
+            + " host 'api.example.com'", e.getMessage());
+    }
+
+    /** A relative link (RFC 8288 allows one) is said as such, not as a wrong scheme (code-review of #2683 3/4). */
+    @Test
+    void a_relative_link_is_said_to_be_relative() {
+        ConnectorException e = assertThrows(ConnectorException.class, () -> PaginationUrlGuard.vet("/v1/items?page=2", CURRENT));
+
+        assertEquals("Refusing to follow a pagination URL read from the source: it is a relative link, and only an"
+            + " absolute http or https link is followed", e.getMessage());
+    }
+
+    /** A link_path aimed by mistake at a business text: the text is refused, never quoted (#2683). */
+    @Test
+    void a_text_that_is_no_url_is_refused_without_quoting_it() {
+        for (String text : new String[] {"order SENTINEL-7f3 for acme", "acme.example/SENTINEL-7f3", "http:///SENTINEL-7f3"}) {
+            ConnectorException e = assertThrows(ConnectorException.class, () -> PaginationUrlGuard.vet(text, CURRENT));
+            assertFalse(e.getMessage().contains("SENTINEL"), e.getMessage());
+        }
     }
 
     /**
@@ -68,7 +85,7 @@ class PaginationUrlGuardTest {
         for (String link : new String[] {"//user:pw@evil.example/p/next?sig=SECRET", "//user:p@ss@evil.example/p"}) {
             ConnectorException e = assertThrows(ConnectorException.class,
                 () -> PaginationUrlGuard.vet(link, CURRENT));
-            for (String leak : new String[] {"user", "pw", "ss@", "SECRET"}) {   // the path is shown on purpose (forDisplay)
+            for (String leak : new String[] {"user", "pw", "ss@", "SECRET"}) {
                 assertFalse(e.getMessage().contains(leak), "shows " + leak + ": " + e.getMessage());
             }
         }

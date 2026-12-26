@@ -118,7 +118,7 @@ public class JdbcSourceResource {
       return ApiErrors.badRequest(refused.getMessage());
     } catch (Exception e) {
       LOG.errorf(e, "Discovery failed for %s/%s", JdbcConnectionConfig.forDisplay(req.url()), schema);
-      return ApiErrors.status(502, Jdbc.failureText("JDBC discovery", e)).build();
+      return ApiErrors.status(502, Jdbc.failureTextForReader("JDBC discovery", e)).build();
     }
   }
 
@@ -170,7 +170,7 @@ public class JdbcSourceResource {
       } catch (Exception e) {
         LOG.errorf(e, "Failed to describe table %s", tableReq.table());
         return ApiErrors.status(502,
-            "Failed processing table '" + tableReq.table() + "': " + Jdbc.failureText("describe", e)).build();
+            "Failed processing table '" + tableReq.table() + "': " + Jdbc.failureTextForReader("describe", e)).build();
       }
     }
 
@@ -216,7 +216,7 @@ public class JdbcSourceResource {
         // Thrown, not returned: the throw rolls back (all or nothing, no half-added source), where
         // setRollbackOnly + return would make QuarkusTransaction's commit fail as a 500.
         throw new WebApplicationException(ApiErrors.status(502,
-            "Failed processing table '" + p.tableReq().table() + "': " + Jdbc.failureText("persist", e)).build());
+            "Failed processing table '" + p.tableReq().table() + "': " + Jdbc.failureTextForReader("persist", e)).build());
       }
     }
     // After the loop: a refused table rolls the whole add back, and its connectors with it (#1193).

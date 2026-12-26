@@ -1,5 +1,6 @@
 package io.lumnik.hub.view;
 
+import com.fasterxml.jackson.core.JacksonException;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.AbstentionGuard;
@@ -93,16 +94,28 @@ public class ViewGenerateAgent {
         try {
             return tryOnce(card, scope, description, raw);
         } catch (IllegalArgumentException first) {
-            LOG.infof("view generation rejected, retrying once: %s", first.getMessage());
+            String why = forTheModel(first);
+            LOG.infof("view generation rejected, retrying once: %s", why);
             // Bounded echo: the retry prompt must not amplify a runaway answer (the full raw
             // still rides on the FAILED outcome).
-            String raw2 = orEmpty(chat.chat(prompt + RETRY_SUFFIX.formatted(first.getMessage(), clip(raw))));
+            String raw2 = orEmpty(chat.chat(prompt + RETRY_SUFFIX.formatted(why, clip(raw))));
             try {
                 return tryOnce(card, scope, description, raw2);
             } catch (IllegalArgumentException second) {
+                LOG.infof("view generation rejected again: %s", forTheModel(second));
                 return Outcome.failed(second.getMessage(), raw2);
             }
         }
+    }
+
+    /**
+     * What the model reads of a rejection: the words, and for the parser's rejection its own text as well, whose
+     * detail (the type it wanted, where) helps the model correct itself.
+     */
+    private static String forTheModel(IllegalArgumentException rejected) {
+        return rejected.getCause() instanceof JacksonException parser
+            ? rejected.getMessage() + " — the parser said: " + parser.getOriginalMessage()
+            : rejected.getMessage();
     }
 
     private static String clip(String s) {

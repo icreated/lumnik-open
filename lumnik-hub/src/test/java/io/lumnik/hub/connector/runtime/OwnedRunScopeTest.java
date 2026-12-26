@@ -47,6 +47,20 @@ class OwnedRunScopeTest {
         assertThat(scope.resource("a", () -> tracked("a"))).isNotSameAs(scope.resource("b", () -> tracked("b")));
     }
 
+    /** #2656, #2658: a key may hold a path on the hub's server, and this message can become a run's: it names neither. */
+    record PathKey(String path) {}
+
+    @Test
+    void a_resource_asked_after_close_names_neither_the_key_nor_its_class() {
+        OwnedRunScope scope = new OwnedRunScope("run-1");
+        scope.close();
+
+        assertThatThrownBy(() -> scope.resource(new PathKey("/srv/drop/1/orders/*.csv"), () -> tracked("x")))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageEndingWith("the scope is closed, a run resource was asked for after the run ended")
+            .message().doesNotContain("/srv/drop").doesNotContain("PathKey");
+    }
+
     @Test
     void close_runs_newest_first_and_only_once() {
         OwnedRunScope scope = new OwnedRunScope("run-1");
@@ -216,6 +230,6 @@ class OwnedRunScopeTest {
     void a_null_cancel_flag_is_refused_at_construction() {
         assertThatThrownBy(() -> new OwnedRunScope("run", null))
             .isInstanceOf(NullPointerException.class)
-            .hasMessage("a run scope needs its run's cancel flag");
+            .hasMessage("a run scope needs its run's cancel");
     }
 }

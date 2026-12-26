@@ -129,19 +129,11 @@ func newExportListCmd() *cobra.Command {
 			return output.Print(cmd.OutOrStdout(), outputFormat(cmd),
 				[]string{"NAME", "SOURCE", "SCOPE", "DESTINATION", "ON", "STATE"}, exports,
 				func(e client.ExportSummary) []string {
-					on, state := e.Schedule, ""
+					on := e.Schedule
 					if e.On != "" {
 						on = e.On
 					}
-					switch {
-					case e.UnitSuspended != "": // #2485: applying it again releases it, never resume
-						state = "suspended: " + e.UnitSuspended + " — apply it again"
-					case e.Queue != nil:
-						state = queueState(e.Name, e.Queue)
-					case e.Waiting != "":
-						state = "waiting: " + e.Waiting
-					}
-					return []string{e.Name, e.Source(), e.Scope, e.DestinationKind, on, state}
+					return []string{e.Name, e.Source(), e.Scope, e.DestinationKind, on, exportState(e)}
 				})
 		},
 	}
@@ -664,6 +656,26 @@ func printExportRun(cmd *cobra.Command, run *client.ExportRun) error {
 	}
 	p.flush(cmd.OutOrStdout())
 	return nil
+}
+
+// exportState is why an export needs a hand, in one cell — lm export list's STATE, lm status's (#2697); "" when it does
+// not. A held queue already names the failure that held it; a subscription that cannot fire does not.
+func exportState(e client.ExportSummary) string {
+	switch {
+	case e.UnitSuspended != "": // #2485: applying it again releases it, never resume
+		return "suspended: " + e.UnitSuspended + " — apply it again"
+	case e.Queue != nil:
+		return queueState(e.Name, e.Queue)
+	}
+	var why []string
+	if e.Waiting != "" {
+		why = append(why, "waiting: "+e.Waiting)
+	}
+	if r := e.LastRun; r != nil && r.Status == client.ExportRunFailed {
+		why = append(why, fmt.Sprintf("last run failed %s (%s) — lm export status %s", output.HumanTime(r.EndedAt),
+			r.FailureCode, e.Name))
+	}
+	return strings.Join(why, "; ")
 }
 
 // queueState is a held queue in one cell (#2234): its state, how many deliveries wait, and when it tries again —

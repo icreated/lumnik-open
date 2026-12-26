@@ -2,7 +2,7 @@
 
 <section class="lm-hero" markdown>
 <p class="lm-eyebrow">Guided onboarding</p>
-<p class="lm-lead" markdown="span">From an empty machine to a running hub, a fused entity, scoped chat that cites its sources, and a workflow that flags what stopped moving — in three half-days.</p>
+<p class="lm-lead" markdown="span">From an empty machine to a running hub, a fused entity, questions answered with the query behind them, and a workflow that flags what stopped moving — in three half-days.</p>
 <div class="lm-meta" markdown>
 <div class="lm-meta-item" markdown>
 <strong>Audience</strong>

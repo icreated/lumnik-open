@@ -35,37 +35,22 @@ const noTenant = "no tenant in security context"
 
 // isNoTenant reports whether body is the hub's no-tenant refusal.
 func isNoTenant(body []byte) bool {
-	var m struct {
-		Err string `json:"error"`
-	}
-	return json.Unmarshal(body, &m) == nil && m.Err == noTenant
+	msg, _ := (&APIError{Body: string(body)}).Said()
+	return msg == noTenant
 }
 
 // Error renders a human-readable message for the API failure: it surfaces the
-// hub's uniform {"error": …} body when present, and falls back to guidance for
-// the common bodyless 401/403 responses Quarkus returns.
+// hub's uniform {"error": …} body when present, with the hint the hub gives beside it on an indented line of its own
+// (the operator's gesture, #2674), and falls back to guidance for the common bodyless 401/403 responses Quarkus
+// returns.
 func (e *APIError) Error() string {
 	if body := strings.TrimSpace(e.Body); body != "" {
 		// The hub's refusals are uniform {"error": …} — surface the message, not raw JSON.
-		var m struct {
-			Err string `json:"error"`
-		}
-		if json.Unmarshal([]byte(body), &m) == nil && m.Err != "" {
-			switch e.Status {
-			case 403:
-				return fmt.Sprintf("access refused (403): %s", m.Err)
-			case 429:
-				if e.RetryAfter != "" {
-					return fmt.Sprintf("rate limited (429): %s, retry in %ss", m.Err, e.RetryAfter)
-				}
-				return fmt.Sprintf("rate limited (429): %s", m.Err)
-			default:
-				if e.Status == 401 && m.Err == noTenant {
-					return fmt.Sprintf("API error 401: %s — if this hub runs dev-bypass (make k8s-up), "+
-						"give the context an identity: lm config set-context NAME --tenant ID --user ID", m.Err)
-				}
-				return fmt.Sprintf("API error %d: %s", e.Status, m.Err)
+		if msg, hint := e.Said(); msg != "" {
+			if hint != "" {
+				return e.refusal(msg) + "\n  hint: " + hint
 			}
+			return e.refusal(msg)
 		}
 		return fmt.Sprintf("API error %d: %s", e.Status, body)
 	}
@@ -80,6 +65,41 @@ func (e *APIError) Error() string {
 		return "API error 413 (request too large): the hub accepts a request body up to 10 MB"
 	default:
 		return fmt.Sprintf("API error %d (no details from the server)", e.Status)
+	}
+}
+
+// Said is the hub's uniform {"error": …, "hint": …}: its message, "" when the body is not one, and the hint the hub
+// gave beside it, trimmed, "" when none or not a string — a hint never costs the message (#2674).
+func (e *APIError) Said() (msg, hint string) {
+	var m struct {
+		Err  string          `json:"error"`
+		Hint json.RawMessage `json:"hint"`
+	}
+	if json.Unmarshal([]byte(e.Body), &m) != nil || m.Err == "" {
+		return "", ""
+	}
+	if json.Unmarshal(m.Hint, &hint) != nil {
+		hint = ""
+	}
+	return m.Err, strings.TrimSpace(hint)
+}
+
+// refusal is the hub's message said for its status.
+func (e *APIError) refusal(msg string) string {
+	switch e.Status {
+	case 403:
+		return fmt.Sprintf("access refused (403): %s", msg)
+	case 429:
+		if e.RetryAfter != "" {
+			return fmt.Sprintf("rate limited (429): %s, retry in %ss", msg, e.RetryAfter)
+		}
+		return fmt.Sprintf("rate limited (429): %s", msg)
+	default:
+		if e.Status == 401 && msg == noTenant {
+			return fmt.Sprintf("API error 401: %s — if this hub runs dev-bypass (make k8s-up), "+
+				"give the context an identity: lm config set-context NAME --tenant ID --user ID", msg)
+		}
+		return fmt.Sprintf("API error %d: %s", e.Status, msg)
 	}
 }
 
@@ -296,7 +316,7 @@ func (c *Client) doOnCtx(ctx context.Context, hc *http.Client, timeout time.Dura
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, readErr := io.ReadAll(resp.Body) // a refusal reads what arrived; only an answer to decode needs it whole
 	// Snapshot auth state under the mutex: authorize()/ReloadContext() write ctx.Access
 	// under c.mu on other goroutines — reading it here unguarded is a data race.
 	//
@@ -329,10 +349,13 @@ func (c *Client) doOnCtx(ctx context.Context, hc *http.Client, timeout time.Dura
 		}
 		return apiErr
 	}
-	if out != nil && len(data) > 0 {
-		return json.Unmarshal(data, out)
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil // no answer is read, or the hub says itself there is none
 	}
-	return nil
+	if readErr != nil {
+		return readErr // a body cut short (a timeout, a reset) fails as itself, never as an unreadable answer (#2663)
+	}
+	return ReadAnswer(method+" "+path, data, out) // an empty 200 where an answer is expected is not a zero answer
 }
 
 // Token is the access token a request would send now: the `lm login` session's, renewed (and the renewal kept) when

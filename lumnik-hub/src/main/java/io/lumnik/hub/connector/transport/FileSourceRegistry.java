@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.transport;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -16,6 +17,6 @@ public class FileSourceRegistry {
         for (FileSourceFactory f : factories) {
             if (f.kind().equals(kind)) return f.build(transportCfg);
         }
-        throw new IllegalArgumentException("Unknown transport kind: " + kind);
+        throw new ConfigValidationException("Unknown transport kind: " + kind);
     }
 }

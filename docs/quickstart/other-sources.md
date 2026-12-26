@@ -18,8 +18,8 @@ $ lm secret set SFTP_EXPORT_PASSWORD --description "nightly export server"
 Value for SFTP_EXPORT_PASSWORD:
 Created secret "SFTP_EXPORT_PASSWORD"
 $ lm secret list
-NAME                           ROTATED_AT                     DESCRIPTION
-SFTP_EXPORT_PASSWORD           -                              nightly export server
+NAME                           ROTATED_AT                     SCOPES               DESCRIPTION
+SFTP_EXPORT_PASSWORD           -                              -                    nightly export server
 ```
 
 - No command prints a secret back. Lost it? Set it again.

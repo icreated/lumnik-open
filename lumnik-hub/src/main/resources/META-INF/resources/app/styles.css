@@ -8,7 +8,10 @@
   --danger: #e0708a; --ok: #6fd39a;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; height: 100%; }
+html { height: 100%; }
+/* min-height, never height: past a fixed height the content overflows body, whose padding-bottom then counts for
+   nothing, and the tab bar covers the end of the page (#2695) */
+body { margin: 0; min-height: 100%; }
 body {
   background: var(--bg); color: var(--ink);
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -148,9 +151,8 @@ body.sheet-open #sheet { transform: translateY(0); }
 /* Matrix-F width fix: the thread stays a centered column even where `main` goes unbounded
    (≥640px, widened above for the B4 data table) — the chat root owns its own cap. */
 .chat-col { max-width: 640px; margin: 0 auto; }
-/* The end of the thread must clear the fixed input AND the tab bar under it (~63 + 56px): body's own
-   padding-bottom does not count once html/body are height:100% and the thread overflows them. */
-.msgs { display: flex; flex-direction: column; gap: 10px; padding-bottom: calc(env(safe-area-inset-bottom) + 108px); }
+/* The end of the thread must clear the fixed input too (~63px); body's padding-bottom clears the tab bar under it. */
+.msgs { display: flex; flex-direction: column; gap: 10px; padding-bottom: 44px; }
 .bubble { max-width: 86%; border-radius: 16px; padding: 10px 14px; font-size: 15.5px; overflow-wrap: anywhere; }
 .bubble.me { align-self: flex-end; background: var(--accent); color: #17122e; border-bottom-right-radius: 5px; }
 .bubble.bot { align-self: flex-start; background: var(--card); border: 1px solid var(--edge); border-bottom-left-radius: 5px; }
@@ -371,3 +373,14 @@ button.more {
   font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 /* #2195: the values wrap whole (each held by no-break spaces), a value wider than the card still breaks */
 .metric-values { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; margin-left: auto; }
+
+/* ---- État (#2695): two verdicts side by side, never one colour for both ---- */
+.card.vital { cursor: default; }
+.card.vital:active { transform: none; }
+.card.vital p { margin: 8px 0 0; font-size: 15px; line-height: 1.4; }
+.card.vital .foot { margin-top: 8px; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
+.verdicts { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+.verdict { font-size: 14px; border: 1px solid currentColor; border-radius: 8px; padding: 3px 10px; color: var(--dim); }
+.verdict.ok { color: var(--ok); }
+.verdict.warn { color: var(--lumen); }
+.verdict.bad { color: var(--danger); }

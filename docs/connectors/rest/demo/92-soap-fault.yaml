@@ -1,10 +1,10 @@
 # 92-soap-fault.yaml — the run that must fail.
 #
 # A SOAP service says "no" with a <soap:Fault>, sent with HTTP 500 or with HTTP 200. Both fail
-# the run, naming the faultstring. A Fault is the service's answer: it is never retried.
+# the run, naming the Fault's SOAP code. A Fault is the service's answer: it is never retried.
 # Compare 93, the same status with a retry.
 #
-# Expect: BOTH endpoints Failed, 0 rows written, the run message naming the faultstring.
+# Expect: BOTH endpoints Failed, 0 rows written, the run message naming the Fault's SOAP code.
 
 apiVersion: connectors.lumnik.io/v1
 kind: Connector

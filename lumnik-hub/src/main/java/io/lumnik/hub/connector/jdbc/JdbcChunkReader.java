@@ -6,15 +6,19 @@ import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.jdbc.spi.JdbcDialect;
+import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.mapping.writer.SchemaInferrer;
 import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 import io.lumnik.hub.connector.mapping.writer.WallClockTimestamp;
 
 import org.jboss.logging.Logger;
 import java.sql.*;
+import java.sql.Date;
 import java.util.*;
+import java.time.Duration;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.time.ZoneId;
@@ -25,7 +29,7 @@ import java.time.ZoneId;
  * <p>Two modes:
  * <ul>
  *   <li>WATERMARK — reads rows changed since the last cursor (watermark column, with the whole
- *       primary key as tiebreak)</li>
+ *       primary key as tiebreak), a run starting {@code lookback} before the last one's (#2717)</li>
  *   <li>FULL — reads all rows ordered by the whole primary key, enabling chunked full scans</li>
  * </ul>
  *
@@ -70,11 +74,19 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
   private final JdbcQueryBuilder qb;
   /** The zone the source writes its date-times in, without saying it: the connection's {@code zone} (#1328). */
   private final ZoneId zone;
+  /** How far before the last run's watermark this one starts (#2717). */
+  private final Duration lookback;
+
+  /**
+   * A change stamped at or before the watermark a run reached may become visible after it passed: a transaction still
+   * open then. Ten minutes covers a long one. A manifest that declares none gets it (JdbcConnectorType).
+   */
+  public static final Duration DEFAULT_LOOKBACK = Duration.ofMinutes(10);
 
   public JdbcChunkReader(String url, String user, String password, String dialectId,
                          String schema, String table, String watermarkColumn,
                          List<String> pkColumns, Mode mode,
-                         JdbcDialect dialect, HikariPoolRegistry poolRegistry, ZoneId zone) {
+                         JdbcDialect dialect, HikariPoolRegistry poolRegistry, ZoneId zone, Duration lookback) {
     this.url = url;
     this.user = user;
     this.password = password;
@@ -87,6 +99,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     this.poolRegistry = poolRegistry;
     this.qb = new JdbcQueryBuilder(dialect);
     this.zone = zone;
+    this.lookback = lookback;
   }
 
   @Override
@@ -124,7 +137,17 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     JdbcRunBound bound = ctx != null && ctx.bound() instanceof JdbcRunBound b ? b : null;
 
     // One row past the chunk, read only to see whether it repeats the chunk's last key (#1196).
-    JdbcQueryBuilder.Select select = qb.buildSelect(schema, table, watermarkColumn, pkColumns, jc, bound, chunkSize + 1, qMode);
+    // #2717: a run starts a little before the greatest watermark another one reached, that value included, until
+    // nothing older can arrive; it goes on from its own positions exactly.
+    String run = ctx != null ? String.valueOf(ctx.runId()) : null;
+    JdbcCursor.Passage passage = jc.passage();
+    boolean startsBefore = run != null && jc.value() != null && !lookback.isZero()
+        && (passage == null || !run.equals(passage.run()) && mayStillArrive(passage));
+    JdbcQueryBuilder.Select select = startsBefore
+        ? qb.buildFirstSelect(schema, table, watermarkColumn, pkColumns, bound, chunkSize + 1)
+        : qb.buildSelect(schema, table, watermarkColumn, pkColumns, jc, bound, chunkSize + 1, qMode);
+    List<Object> from = startsBefore
+        ? List.of(Lookback.before(passage == null ? jc.value() : passage.mark(), lookback)) : cursorKeyValues(jc, qMode);
     String sql = select.sql();
 
     // The pool is asked inside the try: one that cannot start is the same unreachable source (#1389).
@@ -137,7 +160,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
       // only inside a transaction (it then reads through a server-side cursor); this pool's connections are
       // autocommit, so PostgreSQL still sends the whole result at once, as before.
       ps.setFetchSize(chunkSize + 2);
-      int next = bind(ps, select.cursorPlan(), cursorKeyValues(jc, qMode), 1);
+      int next = bind(ps, select.cursorPlan(), from, 1);
       bind(ps, select.ceilingPlan(), bound == null ? List.of() : bound.values(), next);
 
       try (ResultSet rs = ps.executeQuery()) {
@@ -174,23 +197,25 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
           return new ReadResult.EndOfStream<>(rows);
         }
         if (rows.size() > chunkSize) refuseKeyCutByTheChunk(rows.getLast(), rows.get(chunkSize - 1), qMode);
-        if (rows.size() > chunkSize) rows.removeLast();
+        boolean more = rows.size() > chunkSize;
+        if (more) rows.removeLast();
         Map<String, Object> resumeRow = lastRowToResumeFrom(rows);
         // Rows with no watermark only: none can be a resume point, and the same cursor back as HasMore
         // would read them again for ever. The stream ends on them, bare: no position is stored, so the
         // next run reads them again (an upsert by key, IN counts them) (#1921).
         if (resumeRow == null) return new ReadResult.EndOfStream<>(rows);
-        return new ReadResult.HasMore<>(rows, buildNextCursor(resumeRow).toConnectorCursor());
+        return new ReadResult.HasMore<>(rows, buildNextCursor(resumeRow, jc, bound, ctx, !more).toConnectorCursor());
       }
 
     } catch (SQLException | RuntimeException e) {
       SourceUnreachableException unreachable = JdbcUnreachable.of(schema + "." + table, e);
       if (unreachable != null) throw unreachable;
       if (e instanceof RuntimeException r) throw r;
-      // A provider refusing a column type (JdbcDialect.readColumn) names the column and the type: its words.
-      if (e instanceof SQLFeatureNotSupportedException refused)
-        throw new RuntimeException("JDBC read failed on " + schema + "." + table + ": " + refused.getMessage(), e);
-      throw new RuntimeException(Jdbc.failureText("JDBC read on " + schema + "." + table, e), e);
+      // Families, so the table travels (#2683). A provider refusing a column type (JdbcDialect.readColumn) names the
+      // column and the type: the run reads them as the root, class 0A.
+      if (e instanceof SQLFeatureNotSupportedException)
+        throw new ConnectorException("JDBC read failed on " + schema + "." + table, e);
+      throw new ConnectorException(Jdbc.failureText("JDBC read on " + schema + "." + table, e), e);
     }
   }
 
@@ -287,10 +312,9 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     return null;
   }
 
-  /**
-   * Build the next cursor from the last row read, the watermark's value as read: {@link JdbcCursor} keeps its type.
-   */
-  private JdbcCursor buildNextCursor(Map<String, Object> lastRow) {
+  /** Build the next cursor from the last row read, the watermark's value as read: {@link JdbcCursor} keeps its type. */
+  private JdbcCursor buildNextCursor(Map<String, Object> lastRow, JdbcCursor before, JdbcRunBound bound,
+                                     ConnectorContext ctx, boolean ended) {
     String col = cursorColumn();
     Object wmValue = col.isEmpty() ? null : lastRow.get(col);
 
@@ -301,7 +325,45 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
       pkMap.put(pkCol, lastRow.get(pkCol));
     }
 
-    return new JdbcCursor(col, wmValue, pkMap);
+    // A full scan has no watermark to start before.
+    return new JdbcCursor(col, wmValue, pkMap,
+        wmValue == null || ctx == null ? null : passage(wmValue, before, bound, ctx, ended));
+  }
+
+  /**
+   * The passage stored with a position at {@code value} (#2717). A watermark never reached before is seen now; one
+   * already reached is settled once a run that began late enough after it was first seen has passed again.
+   */
+  private JdbcCursor.Passage passage(Object value, JdbcCursor before, JdbcRunBound bound, ConnectorContext ctx,
+                                     boolean ended) {
+    String run = String.valueOf(ctx.runId());
+    JdbcCursor.Passage last = before.passage();
+    if (last == null || passes(value, last.mark())) {
+      return new JdbcCursor.Passage(run, value, ctx.clock().instant(), null, ended);
+    }
+    Duration open = Lookback.settlesAfter(last.mark(), lookback);
+    boolean settled = open != null && bound != null && !bound.measuredAt().isBefore(last.since().plus(open));
+    return new JdbcCursor.Passage(run, last.mark(), last.since(), settled ? lookback : null, ended);
+  }
+
+  /**
+   * Whether a run that starts from another's {@code passage} looks before it. What settled with a shorter lookback than
+   * the manifest now declares is looked at again (#2757): the window it closed was not that long. A value that says
+   * nothing of elapsed time never settles: a run stopped among rows sharing one is gone on from exactly, or a load cut
+   * each time would never get past them.
+   */
+  private boolean mayStillArrive(JdbcCursor.Passage passage) {
+    boolean settled = passage.settled() != null && passage.settled().compareTo(lookback) >= 0;
+    return !settled && (passage.ended() || Lookback.settlesAfter(passage.mark(), lookback) != null);
+  }
+
+  /** Whether {@code value}, read after {@code mark} was reached, is past it. Only a timestamp or a date is read before it. */
+  private static boolean passes(Object value, Object mark) {
+    return switch (value) {
+      case Timestamp t when mark instanceof Timestamp m -> t.toLocalDateTime().isAfter(m.toLocalDateTime());
+      case Date d when mark instanceof Date m -> d.toLocalDate().isAfter(m.toLocalDate());
+      default -> !value.equals(mark);
+    };
   }
 
   /** The {@code col} this reader stamps on the cursors it writes: the watermark column, or {@code ""} for a full scan. */

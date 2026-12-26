@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.transport;
 
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -15,7 +16,7 @@ class FileSourceRegistryTest {
 
     @Test
     void unknown_kind_throws() {
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ConfigValidationException.class,
             () -> registry.build(Map.of("kind", "nonsense")));
     }
 

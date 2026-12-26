@@ -164,20 +164,18 @@ class RunMutationPathsIT {
         assertThat(rowsOf("connector_refresh." + spec.name(), TENANT)).isZero();
     }
 
+    /** #2716: a stopped run's rows stay out of the next publication, and leave the stage with it. */
     @Test
-    void a_resumed_full_refresh_publishes_what_the_failed_run_staged_too() {
-        // #2268: a run that failed mid-file published nothing; the run that resumes the file publishes the whole of it,
-        // every row landed under the run that published it.
+    void a_full_refresh_never_publishes_what_a_stopped_run_staged() {
         MappingTarget.Table spec = fullRefresh(newTable());
-        UUID failed = run(TENANT);
-        write(spec, TENANT, failed, row("A", 1), row("B", 1));
-        UUID resumed = run(TENANT);
-        write(spec, TENANT, resumed, row("C", 1));
+        UUID stopped = run(TENANT);
+        write(spec, TENANT, stopped, row("A", 1), row("B", 1));
+        UUID next = run(TENANT);
+        write(spec, TENANT, next, row("C", 1));
 
-        assertThat(sweeper.publishResumed(spec, TENANT, SOURCE, resumed, CONNECTOR).inserted()).isEqualTo(3);
-        assertThat(rowsOf(at(spec), TENANT)).isEqualTo(3);
-        assertThat(count("SELECT count(*) FROM " + at(spec) + " WHERE tenant_id = " + TENANT + " AND _run_id = '"
-            + resumed + "'")).isEqualTo(3);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, next, CONNECTOR, false).inserted()).isEqualTo(1);
+        assertThat(rowsOf(at(spec), TENANT)).isEqualTo(1);
+        assertThat(rowsOf("connector_refresh." + spec.name(), TENANT)).isZero();
     }
 
     @Test

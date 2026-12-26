@@ -106,6 +106,12 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
 - A series never starts before its window. `daily` spans the 104 days before 1 December, from
   19 August. Every order is older: each product reads 0 on every day, a mean of 0 and a spread of 0.
   A product with a past and nothing in the window has no demand. It is not an unknown.
+- A week with no row is a 0: nothing was ordered. A week whose orders have no amount at all is not:
+  something was ordered, and nobody knows for how much. The mean, the spread and the class are then
+  empty for that product, and `_period_count` still counts the week. A mean empty beside a count
+  above 0 says this, and nothing else. Correct the amount at the source.
+- A week where some orders have an amount and others do not adds up those it has, as
+  [every sum does](metrics.md).
 - A row with no date is in no period. A product with no dated row has no series: its statistics
   are empty and `_period_count` is 0, whatever its total.
 - Periods are read in the entity's zone, `zone:` in the [entity](../entities.md). The demo entity
@@ -346,7 +352,9 @@ The class stays empty when:
   spread of 0. Its cv is shown, its class is not;
 - **the mean is 0 or less.** There is no demand to be regular;
 - **a period is negative** (a return larger than the orders of its week). The cv of a net demand can
-  be computed; its letter would claim more than the data says.
+  be computed; its letter would claim more than the data says;
+- **a period has rows and no value** (every amount of a week empty). The mean, the spread, the cv and
+  `xyz_negative_periods` are empty too: see [Reading it](#reading-it).
 
 The class comes with its numbers wherever you read it:
 
@@ -459,7 +467,8 @@ The class stays empty when:
 
 - **the series has fewer than 8 periods**, as XYZ's;
 - **fewer than 2 periods are active.** One size has no spread;
-- **a period is negative.** A return is not a demand.
+- **a period is negative.** A return is not a demand;
+- **a period has rows and no value**, as XYZ's. Every other statistic is empty too.
 
 The adi and the cv2 are rounded to 4 decimals before they are compared to a bound, so a class always
 matches the numbers it shows.
@@ -593,7 +602,7 @@ the last 12 weeks in season:
 
 ```
 $ lm metric apply -f winter.yaml
-Applied metric "demand_season" (definition version 1)
+Applied metric "demand_season" (definition version 2)
 $ lm metric get demand_season -o json | jq -r '.definition.overTime[0].definition'
 series of order_value by week of ordered_on (UTC): the 12 complete weeks of November to February before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
 $ lm metric get demand_season

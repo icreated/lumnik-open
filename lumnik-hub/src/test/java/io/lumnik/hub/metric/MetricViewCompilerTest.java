@@ -29,13 +29,13 @@ class MetricViewCompilerTest {
             .isEqualTo("spec.scope 'desk' is not a scope of E");
     }
 
-    /** V103 wants a reason on every invalid row: a refusal without a message still names its kind. */
+    /** V103 wants a reason on every invalid row: a refusal without a message still says what failed. */
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = "   ")
     void aRefusalWithoutAMessageIsNeverBlank(String message) {
         assertThat(MetricViewCompiler.reasonOf(new IllegalArgumentException(message)))
-            .isEqualTo("compiling the metric over its entity failed (IllegalArgumentException)");
+            .isEqualTo("compiling the metric over its entity failed");
     }
 
     /** A database failure is its SQLSTATE only: 22P02's text quotes the literal it could not read. */
@@ -49,9 +49,9 @@ class MetricViewCompilerTest {
     }
 
     @Test
-    void anyOtherFailureIsItsClass() {
+    void anyOtherFailureIsTheLabelAloneNeverItsClass() {
         assertThat(MetricViewCompiler.reasonOf(new IllegalStateException("x")))
-            .isEqualTo("compiling the metric over its entity failed (IllegalStateException)");
+            .isEqualTo("compiling the metric over its entity failed");
     }
 
     /**

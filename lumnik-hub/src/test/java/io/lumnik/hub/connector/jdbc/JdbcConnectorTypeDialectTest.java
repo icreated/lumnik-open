@@ -72,6 +72,16 @@ class JdbcConnectorTypeDialectTest {
             .isEqualTo("postgres");
     }
 
+    /** #2683: the refusal the run will serve as written never carries the url a flat-CRUD row may hold. */
+    @Test
+    void a_url_with_no_scheme_reaches_the_run_unquoted() {
+        Map<String, Object> cfg = base();
+        cfg.put("url", "sentinel-user:s3cr3t@host/db");
+        assertThatThrownBy(() -> type.resolveDialectId(cfg))
+            .isInstanceOf(ConfigValidationException.class)
+            .hasMessage("invalid JDBC URL: it must start with jdbc:<db>:");
+    }
+
     @Test
     void missing_dialect_and_non_inferable_url_is_rejected() {
         Map<String, Object> cfg = base();

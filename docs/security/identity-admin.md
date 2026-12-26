@@ -75,7 +75,8 @@ it until a Keycloak account points at it.
 Scope roles are created on demand. The shipped realm has none: zero `scope:*` roles means
 unscoped, tenant-wide.
 
-1. **Realm roles → Create role**: name it `scope:ventes`, the tag your manifests use in `spec.scope`.
+1. **Realm roles → Create role**: name it `scope:ventes`. `ventes` is a scope
+   your connectors and entities declare under `scopes:`.
 2. **Users →** the user → **Role mapping → Assign role** → `scope:ventes`.
 
 To revoke, remove that role from the same **Role mapping** tab.
@@ -111,19 +112,28 @@ automatically an admin. What each one opens: [Roles & permissions](role-manageme
 
 ### Onboard a new tenant
 
-**1. Create the tenant**, as `lm_superadmin` (the bundled `hubadmin` account):
+**1. Create the tenant**, as `lm_superadmin` (the bundled `hubadmin` account). Sign in with the
+`HUBADMIN_PASSWORD` of `.env`, in a context of its own:
 
 ```bash
-curl -s -X POST https://your-hub.example.com/api/tenants \
+lm config set-context admin --server http://localhost:8080 \
+  --oidc-issuer http://localhost:8180/realms/lumnik
+lm login --context admin        # sign in as hubadmin in the browser
+TOKEN=$(lm token --context admin)
+```
+
+- Behind the TLS proxy, use `https://your-hub.example.com` and
+  `https://your-hub.example.com/realms/lumnik`.
+- If the browser is already signed in as someone else, open the link in a private window.
+
+```bash
+curl -s -X POST http://localhost:8080/api/tenants \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"code": "ACME", "name": "Acme Corp"}'    # both required; note the returned id
 ```
 
-`$TOKEN` is a `hubadmin` token: mint it as in [Test the API](../recipes/test-the-api.md#mint-a-token),
-with `username=hubadmin` and `HUBADMIN_PASSWORD`.
-
-Your first tenant besides `default` makes the hub multi-tenant: from then on, entities, views, apps and
-`lm rag reindex` are written by `lm_superadmin` only. Give it to the integrator who serves a tenant, beside their
+Your first tenant besides `default` makes the hub multi-tenant: from then on, only `lm_superadmin`
+applies and removes entities, views, apps, metrics, vitals and units, and runs `lm rag reindex`. Give it to the integrator who serves a tenant, beside their
 roles ([Roles & permissions](role-management.md#on-a-hub-with-several-tenants)).
 
 **2. Create its first administrator**: a Keycloak account as in [Add a user](#add-a-user), with

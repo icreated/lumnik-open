@@ -1,17 +1,28 @@
 package io.lumnik.hub.connector.csv;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
+import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.api.types.RunNotes;
 import io.lumnik.hub.connector.runtime.OwnedRunScope;
+import io.lumnik.hub.connector.transport.LocalRoot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -136,7 +147,25 @@ class EncodingGuessTest {
     GlobReaders.of(f.toString(), undeclared)
         .read(500, ConnectorCursor.empty(), ReaderTestContexts.of(scope));
 
-    assertThat(RunNotes.of(scope).sentences()).singleElement().asString().contains(f.toString(), "parser.encoding");
+    assertThat(RunNotes.of(scope).sentences()).singleElement().asString().contains(GlobReaders.ANYWHERE.named(f), "parser.encoding");
+  }
+
+  /** #2656: under a tenant's folder, the note names the file as its manifest writes it, never the server's path. */
+  @Test
+  void the_note_names_a_local_file_as_its_manifest_writes_it(@TempDir Path tmp) throws Exception {
+    Path orders = Files.createDirectories(tmp.resolve("1/orders"));
+    LocalRoot tenant = LocalRoot.at(tmp).forTenant(1);
+    write(orders, "machines.csv", "code,label,since\n" + FOXPRO.replace(",20261002", ""), Charset.forName("IBM850"));
+    var undeclared = new CsvFileConnectorType.ParserOverrides(null, null, true, true,
+        List.of("", "NULL", "null", "#N/A"), null);
+    var scope = new OwnedRunScope("test");
+
+    new CsvFileConnectorType.CsvGlobCursorReader(tenant, tenant.resolve("orders/machines.csv"), undeclared, false, false)
+        .read(500, ConnectorCursor.empty(), ReaderTestContexts.of(scope));
+
+    assertThat(RunNotes.of(scope).sentences()).singleElement().asString()
+        .startsWith("orders/machines.csv: the encoding was guessed")
+        .doesNotContain(tmp.toString()).doesNotContain(tmp.toRealPath().toString());
   }
 
   @Test
@@ -154,5 +183,150 @@ class EncodingGuessTest {
     assertThat(said).as("one sentence for the run, not one per file").hasSize(1);
     assertThat(said.get(0)).contains("dos-0.csv", "parser.encoding", "999 more file(s)")
         .doesNotContain("dos-1.csv");
+  }
+
+  /** #2712: an export whose first accent comes after the 8 KB ICU looks at. */
+  private static byte[] lateAccents(Charset cs, int asciiBytes) {
+    String line = "12345;PLAIN CUSTOMER NAME;LYON\n";
+    String head = "id;nom;ville\n" + line.repeat(asciiBytes / line.length() + 1);
+    return (head.substring(0, asciiBytes) + FRENCH).getBytes(cs);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {100, 8_000, 8_192, 9_000, 65_536, 300_000})
+  void an_accent_anywhere_in_a_utf8_file_reads_as_utf8(int asciiBytes, @TempDir Path tmp) throws Exception {
+    Path f = Files.write(tmp.resolve("late.csv"), lateAccents(StandardCharsets.UTF_8, asciiBytes));
+
+    var guess = EncodingDetector.guess(f);
+
+    assertThat(guess.charset()).isEqualTo(StandardCharsets.UTF_8);
+    assertThat(guess.weak()).as("the whole file decodes: nothing is left to guess").isFalse();
+  }
+
+  /** Every place a multi-byte character can be cut by the edge of a read, for 2, 3 and 4 bytes. */
+  @ParameterizedTest
+  @ValueSource(strings = {"é", "€", "😀"})
+  void a_character_cut_by_the_edge_of_a_read_is_still_utf8(String character, @TempDir Path tmp) throws Exception {
+    for (int edge : List.of(8_192, 65_536)) {
+      for (int before = 0; before <= 4; before++) {
+        Path f = write(tmp, "cut.csv", "x".repeat(edge - before) + character + "\n", StandardCharsets.UTF_8);
+        assertThat(EncodingDetector.guess(f).charset()).as("%d bytes before %d", before, edge)
+            .isEqualTo(StandardCharsets.UTF_8);
+      }
+    }
+  }
+
+  @Test
+  void a_late_accent_in_windows_1252_reads_as_a_latin_page(@TempDir Path tmp) throws Exception {
+    Path f = Files.write(tmp.resolve("late.csv"), lateAccents(Charset.forName("windows-1252"), 20_001));
+
+    var guess = EncodingDetector.guess(f);
+
+    assertThat(Files.readString(f, guess.charset())).contains("Électricité générale", "Saint-Étienne", "Noël en été");
+    assertThat(guess.weak()).isFalse();
+  }
+
+  @Test
+  void a_late_accent_in_a_dos_page_is_said_to_be_a_guess(@TempDir Path tmp) throws Exception {
+    Path f = Files.write(tmp.resolve("late.csv"), lateAccents(Charset.forName("IBM850"), 20_000));
+
+    assertThat(EncodingDetector.guess(f).weak()).as("no page above ASCII was seen in the head: the doubt was lost").isTrue();
+  }
+
+  @Test
+  void a_utf16_file_without_a_mark_keeps_its_guess(@TempDir Path tmp) throws Exception {
+    for (Charset cs : List.of(StandardCharsets.UTF_16LE, StandardCharsets.UTF_16BE)) {
+      // its ASCII letters are valid UTF-8, with a NUL beside each
+      assertThat(EncodingDetector.guess(write(tmp, "ascii16.csv", "id;name\n1;Alpha\n2;Beta\n".repeat(20), cs)).charset())
+          .isEqualTo(cs);
+      assertThat(EncodingDetector.guess(Files.write(tmp.resolve("late16.csv"), lateAccents(cs, 20_001))).charset())
+          .isEqualTo(cs);
+    }
+  }
+
+  /** One accent UTF-8 cannot read, late in a UTF-8 file: still UTF-8, and the reader names that line. */
+  @Test
+  void a_stray_byte_does_not_turn_a_utf8_file_into_another_page(@TempDir Path tmp) throws Exception {
+    byte[] text = lateAccents(StandardCharsets.UTF_8, 20_000);
+    byte[] stray = Arrays.copyOf(text, text.length + 1);
+    stray[text.length] = (byte) 0xE9;
+
+    assertThat(EncodingDetector.guess(Files.write(tmp.resolve("stray.csv"), stray)).charset())
+        .isEqualTo(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void a_nul_past_the_head_leaves_a_utf8_file_utf8(@TempDir Path tmp) throws Exception {
+    Path f = write(tmp, "nul.csv", "x".repeat(20_000) + "\0" + FRENCH, StandardCharsets.UTF_8);
+
+    assertThat(EncodingDetector.guess(f).charset()).isEqualTo(StandardCharsets.UTF_8);
+  }
+
+  /** The whole path of a run: the accent sits in a later chunk than the head the guess used to read. */
+  @Test
+  void a_run_reads_the_late_accents_of_a_utf8_file_chunk_after_chunk(@TempDir Path tmp) throws Exception {
+    Path f = Files.write(tmp.resolve("late.csv"), lateAccents(StandardCharsets.UTF_8, 60_000));
+    var undeclared = CsvFileConnectorType.buildParserOverrides(Map.of());
+    var ctx = ReaderTestContexts.of(new OwnedRunScope("test"));
+    var reader = GlobReaders.of(f.toString(), undeclared);
+    List<Map<String, Object>> rows = new ArrayList<>();
+
+    ReadResult<Map<String, Object>> read = reader.read(500, ConnectorCursor.empty(), ctx);
+    while (read instanceof ReadResult.HasMore(var chunk, var next)) {
+      rows.addAll(chunk);
+      read = reader.read(500, next, ctx);
+    }
+    rows.addAll(((ReadResult.EndOfStream<Map<String, Object>>) read).records());
+
+    assertThat(rows).hasSizeGreaterThan(1_000).extracting(row -> row.get("nom"))
+        .contains("Café crème et thé glacé", "Noël en été");
+  }
+
+  /** A load the previous version read in a single-byte page and left half-way: its characters are not UTF-8's. */
+  @Test
+  void a_position_counted_in_another_page_is_resumed_by_its_rows(@TempDir Path tmp) throws Exception {
+    Path f = write(tmp, "half.csv", "id;nom\n" + IntStream.range(0, 3_000).mapToObj(i -> i + ";Société Générale n° " + i + "\n")
+        .collect(Collectors.joining()), StandardCharsets.UTF_8);
+    var ctx = ReaderTestContexts.of(new OwnedRunScope("test"));
+    var before = GlobReaders.of(f.toString(), CsvFileConnectorType.buildParserOverrides(Map.of("encoding", "ISO-8859-1")));
+    var half = (ReadResult.HasMore<Map<String, Object>>) before.read(700, ConnectorCursor.empty(), ctx);
+    var now = GlobReaders.of(f.toString(), CsvFileConnectorType.buildParserOverrides(Map.of()));
+
+    ObjectNode stored = (ObjectNode) half.nextCursor().value().deepCopy();
+    for (JsonNode position : List.of(stored, stored.deepCopy().without("encoding"))) {   // the second: as #2712 found it
+      var next = (ReadResult.HasMore<Map<String, Object>>) now.read(500, new ConnectorCursor(position, Instant.now()), ctx);
+      assertThat(next.records().getFirst()).containsEntry("id", "700").containsEntry("nom", "Société Générale n° 700");
+    }
+  }
+
+  @Test
+  void an_empty_file_is_utf8(@TempDir Path tmp) throws Exception {
+    assertThat(EncodingDetector.guess(Files.write(tmp.resolve("empty.csv"), new byte[0])).charset())
+        .isEqualTo(StandardCharsets.UTF_8);
+  }
+
+  /** The guess reads the whole file, and a run asks for it at every chunk: read once per run, again once it changed. */
+  @Test
+  void a_run_guesses_a_file_once_until_it_changes(@TempDir Path tmp) throws Exception {
+    Path f = write(tmp, "list.csv", FRENCH, StandardCharsets.UTF_8);
+    var scope = new OwnedRunScope("test");
+    var o = CsvFileConnectorType.buildParserOverrides(Map.of());
+
+    var first = CsvFileConnectorType.guessOnce(f, scope);
+    assertThat(CsvFileConnectorType.guessOnce(f, scope)).isSameAs(first);
+
+    write(tmp, "list.csv", FRENCH + FRENCH, Charset.forName("windows-1252"));
+    assertThat(CsvFileConnectorType.effectiveConfig(f, o, scope, "list.csv").encoding())
+        .isNotEqualTo(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void a_declared_encoding_that_is_wrong_still_finds_the_delimiter(@TempDir Path tmp) throws Exception {
+    Path f = write(tmp, "latin1.csv", FRENCH, StandardCharsets.ISO_8859_1);
+    var o = CsvFileConnectorType.buildParserOverrides(Map.of("encoding", "UTF-8"));
+
+    var cfg = CsvFileConnectorType.effectiveConfig(f, o, new OwnedRunScope("test"), "latin1.csv");
+
+    assertThat(cfg.delimiter()).isEqualTo(';');
   }
 }

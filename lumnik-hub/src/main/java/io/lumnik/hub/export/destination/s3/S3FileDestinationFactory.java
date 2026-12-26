@@ -4,6 +4,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.connector.transport.s3.S3Clients;
+import io.lumnik.hub.connector.transport.s3.S3Failure;
 import io.lumnik.hub.export.AuthoredFailure;
 import io.lumnik.hub.export.destination.FileDestination;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
@@ -148,7 +149,7 @@ public class S3FileDestinationFactory implements FileDestinationFactory {
             if (e instanceof AwsServiceException ase && (ase.statusCode() == 404 || ase.statusCode() == 403))
                 return;
             throw new FileDestinationException(S3UploadStream.fault(e), "S3 destination: pre-check of s3://" + bucket + "/" + key
-                + " failed (" + S3UploadStream.describe(e) + ")", e);
+                + " failed (" + S3Failure.describe(e) + ")", e);
         }
         throw new FileDestinationCollisionException("S3 destination: s3://" + bucket + "/" + key
             + " already exists — refusing to overwrite a previously delivered artifact", null);

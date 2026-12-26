@@ -103,6 +103,20 @@ public final class LocalRoot {
         return confine(dir.resolve(path)).toString();
     }
 
+    /**
+     * {@code file} as its tenant's manifest names it: relative to this folder (#2656). The hub's own path is the
+     * server's layout, and a name a tenant reads never shows it: a file outside the folder, or under a root that is off,
+     * is named by its file name alone.
+     */
+    public String named(Path file) {
+        if (dir != null && file.startsWith(dir)) {
+            Path inside = dir.relativize(file).normalize();
+            if (!inside.startsWith("..")) return inside.toString();
+        }
+        Path name = file.getFileName();
+        return name == null ? "" : name.toString();
+    }
+
     /** Why a local path's form is refused, with the gesture that fixes it. */
     public enum FormRefusal {
         ABSOLUTE_PATH(ABSOLUTE, "Write it from the tenant's folder of the hub's local root: /data/drop/1/orders/*.csv is orders/*.csv"),

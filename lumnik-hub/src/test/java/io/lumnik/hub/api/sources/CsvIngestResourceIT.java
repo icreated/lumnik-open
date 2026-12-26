@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -76,12 +77,10 @@ class CsvIngestResourceIT {
 
     /**
      * A malformed row is the installer's to fix, so it is a 400 naming the line (#1248) — never the
-     * anonymous 500, and never the hub's upload temp path. Once inside the inference sample, once
-     * past it (the full read).
+     * anonymous 500, and never the hub's upload temp path.
      */
-    @ParameterizedTest
-    @ValueSource(ints = {0, 1})
-    void a_malformed_row_is_a_400_naming_its_line(int sampleRows) throws Exception {
+    @Test
+    void a_malformed_row_is_a_400_naming_its_line() throws Exception {
         File csv = Files.createTempFile("it_bad_", ".csv").toFile();
         Files.writeString(csv.toPath(), "id,x\n1,a\n2,b,c\n");
 
@@ -90,12 +89,35 @@ class CsvIngestResourceIT {
             .multiPart("file", csv)
             .multiPart("name", "it_bad_" + System.nanoTime())
             .multiPart("scope", "system");
-        if (sampleRows > 0) req = req.multiPart("sample_rows", String.valueOf(sampleRows));
         req.post("/api/platform/sources/csv/ingest")
             .then()
             .statusCode(400)
             .body("error", containsString("line 3"))
             .body("error", containsString("3 values but only 2 columns"))
+            .body("error", not(containsString("upload")));
+
+        csv.delete();
+    }
+
+    /** #2713: a header that cannot be read as it is, a name given twice or none, is a 400 in the same way. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        code,label,code | its header row gives columns 1 and 3 the same name
+        code,label,     | its header row has an empty column name
+        """)
+    void a_refused_header_is_a_400_saying_what_is_wrong(String header, String said) throws Exception {
+        File csv = Files.createTempFile("it_head_", ".csv").toFile();
+        Files.writeString(csv.toPath(), header + "\nA,x,B\n");
+
+        RestAssured.given()
+            .header("X-Tenant-Id", "1")
+            .multiPart("file", csv)
+            .multiPart("name", "it_head_" + System.nanoTime())
+            .multiPart("scope", "system")
+            .post("/api/platform/sources/csv/ingest")
+            .then()
+            .statusCode(400)
+            .body("error", containsString(said))
             .body("error", not(containsString("upload")));
 
         csv.delete();
@@ -119,7 +141,6 @@ class CsvIngestResourceIT {
             .multiPart("file", csv)
             .multiPart("name", name)
             .multiPart("scope", "system")
-            .multiPart("sample_rows", "1")
             .post("/api/platform/sources/csv/ingest")
             .then()
             .statusCode(400)
@@ -169,7 +190,9 @@ class CsvIngestResourceIT {
             .then()
             .statusCode(200)
             .body("refreshed", equalTo(true))
-            .body("rowsWritten", equalTo(1));
+            .body("rowsRead", equalTo(1))
+            .body("rowsWritten", equalTo(0))
+            .body("tableRows", equalTo(1));
 
         csv.delete();
     }

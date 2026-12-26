@@ -10,10 +10,10 @@ What it fails on is **kept**. It is a *dead letter*: the event, who failed on it
 
 | Field | Meaning |
 |---|---|
-| `consumer` | `process`, `webhook` or `email`; `process-fanout` for a process's fan-out given up (below) |
+| `consumer` | `process`, `webhook`, `email`, or `process-fanout` (below) |
 | `eventType`, `entity`, `entityKey` | The event it failed on |
-| `target` | What failed. Empty: the consumer failed on the whole event. `process:<name>`: that process failed, or its Entity could not be set up; the others on the same event decided. `entities`: the processes on an Entity over the event's table could not be listed; the table's own decided, the replay does the others' work, and closes the letter when none is left |
-| `target` of `process-fanout` | `process:<name>`: a change in a joined table, or a metric's publication, queued that process's work over the rows it reaches. The work failed five times in a row, about 100 seconds, and stopped. The replay takes it up where it stopped, and closes the letter when nothing is left to take up |
+| `target` | What failed. Empty: the whole event. `process:<name>`: that process failed, or its Entity could not be set up. The other processes ran. `entities`: the hub could not list the processes on an Entity over this table. The processes on the table itself ran. The replay runs the others, and closes the letter once none is left |
+| `target` of `process-fanout` | `process:<name>`: a change in a joined table, or a new metric result, gave that process work over many rows. The work failed five times in a row, over about 100 seconds, and stopped. The replay takes it up where it stopped, and closes the letter once nothing is left |
 | `error` | The kind of failure: `SQLSTATE` and its code when the database refused, else `a failure outside the database`. Never its message |
 | `failedAt`, `replayedAt` | When it failed, and when it was redone |
 

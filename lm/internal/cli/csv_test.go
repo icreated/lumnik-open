@@ -237,7 +237,7 @@ func TestCsvIngestSummary_staysTruthfulWithoutTheChatDoor(t *testing.T) {
 func TestCsvIngestSummary_saysBreathOnRefresh(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"connectorId":"00000000-0000-0000-0000-000000000001","endpointId":"00000000-0000-0000-0000-000000000002","tableName":"ext.test","rowsRead":3,"rowsWritten":3,"promoteColumns":[],"warnings":[],"askableScopes":["sales"],"chatAvailable":true,"refreshed":true}`)
+		_, _ = io.WriteString(w, `{"connectorId":"00000000-0000-0000-0000-000000000001","endpointId":"00000000-0000-0000-0000-000000000002","tableName":"ext.test","rowsRead":3,"rowsWritten":0,"rowsSkipped":3,"tableRows":3,"promoteColumns":[],"warnings":[],"askableScopes":["sales"],"chatAvailable":true,"refreshed":true}`)
 	}))
 	defer srv.Close()
 	setupCfg(t, srv.URL)
@@ -255,14 +255,19 @@ func TestCsvIngestSummary_saysBreathOnRefresh(t *testing.T) {
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("execute: %v (out=%s)", err, out.String())
 	}
-	if !strings.Contains(out.String(), "Re-ingested ") || !strings.Contains(out.String(), " — refreshed, rows deduplicated by key\n") {
-		t.Errorf("a refreshed ingest must say so:\n%s", out.String())
+	// #2704: nothing written is not an empty table.
+	for _, want := range []string{"Loaded " + csv + " into ext.test again\n", "  • rows read:       3\n",
+		"  • rows written:    0 (3 already there, or twice in the file)\n", "  • rows in table:   3\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("a file loaded again does not say %q:\n%s", want, out.String())
+		}
 	}
 }
 
 // #1920: a prefix of several files lands in one table each. The summary said "one load": the last
 // table, the summed rows, the first file's columns.
 func TestCsvIngestSummary_namesEachTableOfAMultiFileBatch(t *testing.T) {
+	seven := int64(7)
 	r := &client.CsvIngestResult{
 		TableName:     "ext.beta",
 		RowsWritten:   3,
@@ -270,7 +275,7 @@ func TestCsvIngestSummary_namesEachTableOfAMultiFileBatch(t *testing.T) {
 		AskableScopes: []string{"billing"},
 		ChatAvailable: true,
 		Files: []client.CsvIngestFile{
-			{SourceFile: "prefix/alpha.csv", TableName: "ext.alpha", RowsWritten: 2,
+			{SourceFile: "prefix/alpha.csv", TableName: "ext.alpha", RowsRead: 5, RowsWritten: 2, TableRows: &seven,
 				PromoteColumns: []client.CsvIngestPromote{{Name: "id", Type: "bigint"}, {Name: "email", Type: "text"}}},
 			{SourceFile: "prefix/beta.csv", TableName: "ext.beta", RowsWritten: 1, Refreshed: true,
 				PromoteColumns: []client.CsvIngestPromote{{Name: "city", Type: "text"}}},
@@ -280,7 +285,8 @@ func TestCsvIngestSummary_namesEachTableOfAMultiFileBatch(t *testing.T) {
 	printCsvIngestSummary(&out, r)
 	got := out.String()
 	for _, want := range []string{"Ingested 2 files", "ext.alpha", "ext.beta", "alpha.csv", "beta.csv",
-		"- email (text)", "- city (text)", "3", "ext.beta — prefix/beta.csv: 1 rows, 1 promoted cols — refreshed"} {
+		"- email (text)", "- city (text)", "3", "ext.beta — prefix/beta.csv: 1 row, 1 promoted cols — loaded again",
+		"ext.alpha — prefix/alpha.csv: 5 rows read, 2 written, 7 in table, 2 promoted cols"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("batch summary does not mention %q:\n%s", want, got)
 		}

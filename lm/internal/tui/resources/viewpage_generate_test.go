@@ -618,3 +618,43 @@ func TestHintsCarryGenerate(t *testing.T) {
 		t.Errorf("issues hints must teach e/Esc: %q", h)
 	}
 }
+
+// #2674: a failure with the hub's hint is read whole on the re-opened prompt, word-wrapped at 80 columns — the footer
+// is one row, and the 503's message alone fills it.
+func TestGenerateFailureWithAHintIsReadWholeAt80Columns(t *testing.T) {
+	v, _, _ := newTestViewPage("clients")
+	v.client = fakeHub(t, 503, `{"error":"the model runtime failed or is unreachable (ollama-analytic)",`+
+		`"hint":"is the model runtime (Ollama) running, the model pulled, with enough free memory and fresh GPU drivers?"}`, 200, renderJSON)
+	v.pages.SetRect(0, 0, 80, 24)
+
+	v.generate("clients", "combien de clients Platinum")
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Fini()
+	sim.SetSize(80, 24)
+	v.pages.Draw(sim)
+	sim.Show()
+	cells, w, _ := sim.GetContents()
+	var rows []string
+	for y := 0; y*w < len(cells); y++ {
+		var row strings.Builder
+		for _, c := range cells[y*w : (y+1)*w] {
+			if len(c.Runes) > 0 {
+				row.WriteRune(c.Runes[0])
+			}
+		}
+		rows = append(rows, strings.TrimSpace(row.String()))
+	}
+	screen := strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
+	for _, want := range []string{
+		"API error 503: the model runtime failed or is unreachable (ollama-analytic)",
+		"hint: is the model runtime (Ollama) running, the model pulled, with enough free memory and fresh GPU drivers?",
+	} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("not on the 80-column screen: %q\nscreen: %q", want, screen)
+		}
+	}
+}

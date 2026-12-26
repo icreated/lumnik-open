@@ -549,11 +549,20 @@ public class DynamicTableRegistry {
     return columns.contains("connector_id") ? "connector_id = ?" : null;
   }
 
+  /**
+   * The advisory lock on who writes a table for a tenant (#2761): a registration takes it exclusive, whoever acts on the
+   * table's writers in a transaction ({@code TableScope.held}) shared — a writer not registered yet has no row to lock.
+   * Its own key, not {@code TableLock}'s table key: a hybrid write holds that one shared while it registers.
+   */
+  public static String writersKey(long tenantId, String fqn) {
+    return "table-writers:" + tenantId + ":" + fqn;
+  }
+
   /** Upsert the schema registry entry, linking it to its owning connector (for scope discovery). */
   public void register(Long tenantId, String mappingId, String tableSchema, String tableName,
                        Map<String, String> schema, UUID connectorId) {
-    Jdbc.update(adminDs, "DynamicTableRegistry.register", REGISTER_SQL,
-        registerBinder(tenantId, mappingId, tableSchema, tableName, schema, connectorId));
+    Jdbc.transaction(adminDs, "DynamicTableRegistry.register",
+        (Jdbc.TxBody) c -> register(c, tenantId, mappingId, tableSchema, tableName, schema, connectorId));
   }
 
   /**
@@ -561,10 +570,12 @@ public class DynamicTableRegistry {
    * connection — so {@code DynamicTableWriter.createSchema} can write it inside the SAME
    * transaction that holds its advisory lock and creates the table, instead of checking out a
    * second connection from the pool while the first sits idle (round 3 review: that pattern
-   * starves the admin pool under enough concurrent distinct-table creations).
+   * starves the admin pool under enough concurrent distinct-table creations). Within a transaction: it takes the
+   * table's {@link #writersKey} until the end of it.
    */
   public void register(Connection c, Long tenantId, String mappingId, String tableSchema, String tableName,
                        Map<String, String> schema, UUID connectorId) {
+    Jdbc.advisoryXactLock(c, "DynamicTableRegistry.register writers", writersKey(tenantId, tableSchema + "." + tableName));
     Jdbc.update(c, "DynamicTableRegistry.register", REGISTER_SQL,
         registerBinder(tenantId, mappingId, tableSchema, tableName, schema, connectorId));
   }

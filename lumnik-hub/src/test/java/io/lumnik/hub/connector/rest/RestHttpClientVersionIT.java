@@ -1,14 +1,15 @@
 package io.lumnik.hub.connector.rest;
 
+import io.lumnik.hub.connector.rest.auth.AuthConfigException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
-import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import io.lumnik.hub.testsupport.TestServers;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ class RestHttpClientVersionIT {
         keytool("-exportcert", "-rfc", "-alias", "server", "-keystore", store.toString(), "-storepass", "changeit",
             "-file", file.toString());
         pem = Files.readString(file);
-        wm = new WireMockServer(options().dynamicPort().dynamicHttpsPort()
+        wm = new WireMockServer(TestServers.onLoopback().dynamicHttpsPort()
             .keystorePath(store.toString()).keystorePassword("changeit").keyManagerPassword("changeit")
             .keystoreType("PKCS12"));
         wm.start();
@@ -92,7 +93,7 @@ class RestHttpClientVersionIT {
 
     @Test
     void a_version_the_jdk_client_has_no_name_for_is_refused() {
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> client().speaking("3"));
+        AuthConfigException e = assertThrows(AuthConfigException.class, () -> client().speaking("3"));
         assertEquals("http_version must be 1.1 or 2", e.getMessage());
     }
 

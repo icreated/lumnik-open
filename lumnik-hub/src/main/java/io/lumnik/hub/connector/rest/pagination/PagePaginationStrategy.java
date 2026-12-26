@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.pagination;
 
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 
@@ -24,7 +25,7 @@ public class PagePaginationStrategy implements PaginationStrategy {
     public PagePaginationStrategy(Map<String, String> c) {
         this.pageParam      = c.get("page_param");
         if (Text.blank(pageParam)) {
-            throw new IllegalArgumentException("page pagination requires 'page_param'");
+            throw new ConfigValidationException("page pagination requires 'page_param'");
         }
         // size_param is optional; a blank one is absent, so first() never emits an empty-name param.
         this.sizeParam      = PaginationSupport.optional(c.get("size_param"));
@@ -38,7 +39,7 @@ public class PagePaginationStrategy implements PaginationStrategy {
         this.responsePath   = c.get("response_path");
         this.inBody         = PaginationSupport.bindsInBody(c);
         if (inBody && pageParam.equals(sizeParam)) {
-            throw new IllegalArgumentException("param_binding body writes page and size as two keys: page_param and size_param differ");
+            throw new ConfigValidationException("param_binding body writes page and size as two keys: page_param and size_param differ");
         }
     }
 

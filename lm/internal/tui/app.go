@@ -599,8 +599,15 @@ func (a *App) confirmAs(question, yesLabel string, yes func()) {
 }
 
 func (a *App) showError(msg string) {
-	// msg carries raw server/os error text — escaped here (DynamicColors footer).
-	a.footer.SetHints("ERROR: " + tview.Escape(msg))
+	// msg carries raw server/os error text — escaped here (DynamicColors footer). The footer is one row: an error of
+	// several lines (a refusal and its hint, #2674) is said on it, its non-blank lines joined.
+	var lines []string
+	for _, line := range strings.Split(msg, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	a.footer.SetHints("ERROR: " + tview.Escape(strings.Join(lines, " · ")))
 }
 
 func (a *App) bindGlobalKeys() {
@@ -1000,13 +1007,15 @@ func (a *App) startLive() {
 }
 
 func (a *App) dispatchEvent(ev client.SSEEvent) {
-	var m map[string]any
-	if err := json.Unmarshal([]byte(ev.Data), &m); err != nil {
-		return
-	}
-	topic, _ := m["topic"].(string)
-	if !strings.HasPrefix(topic, "connector.run.") {
-		return
+	if !ev.TooLarge { // one without its data is of the topics asked for: runs
+		var m map[string]any
+		if err := json.Unmarshal([]byte(ev.Data), &m); err != nil {
+			return
+		}
+		topic, _ := m["topic"].(string)
+		if !strings.HasPrefix(topic, "connector.run.") {
+			return
+		}
 	}
 	// A run starting or ending is when a connector's status, an endpoint's and the dead letters
 	// change. Only the page in front is refreshed: switchTo refetches on arrival, so a hidden page

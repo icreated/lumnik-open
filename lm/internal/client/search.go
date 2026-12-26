@@ -1,9 +1,7 @@
 package client
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
@@ -52,12 +50,8 @@ type SearchIndexApplied struct {
 
 // SearchIndexApply sends a raw kind:SearchIndex manifest, byte for byte.
 func (c *Client) SearchIndexApply(yaml []byte) (*SearchIndexApplied, error) {
-	data, err := c.doRaw("POST", "/api/search-indexes/apply", "application/yaml", "application/json", yaml)
-	if err != nil {
-		return nil, err
-	}
 	var out SearchIndexApplied
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := c.doRawInto("POST", "/api/search-indexes/apply", "application/yaml", yaml, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -166,15 +160,14 @@ func (c *Client) SearchQuery(p SearchQueryParams) (*SearchResult, error) {
 	for _, f := range p.Facets {
 		v.Add("facet."+f[0], f[1])
 	}
-	data, err := c.doRaw("GET", "/api/search?"+v.Encode(), "", "application/json", nil)
+	path := "/api/search?" + v.Encode()
+	data, err := c.doRaw("GET", path, "", "application/json", nil)
 	if err != nil {
 		return nil, err
 	}
 	// a displayed figure is printed as the hub rounded it: json.Number, never a float64 (#2535 review)
 	var out SearchResult
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&out); err != nil {
+	if err := readAnswerNumbers("GET "+path, data, &out); err != nil {
 		return nil, err
 	}
 	if out.Hits == nil {

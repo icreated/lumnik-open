@@ -51,6 +51,10 @@ public final class SourceBlockValidator {
                 "The column a watermark read moves forward on", null)
                 .requiredWhen("mode", "watermark")
                 .hint("Example: watermark_column: updated_at")
+            .optionalCustom("lookback", Type.STRING, Importance.LOW,
+                "How far before the last watermark a run starts, to catch a change committed late: 10m unless declared, "
+                    + "0s to start right after the last row read", ConfigDefValidators.lookback())
+                .hint("Example: lookback: 2h")
             // Checked on the defaults-merged table, like schema: `defaults.pk_columns` satisfies it.
             .require("pk_columns", Type.LIST, Importance.HIGH, "Primary key columns (non-empty; here or in defaults)")
                 .nonEmpty()

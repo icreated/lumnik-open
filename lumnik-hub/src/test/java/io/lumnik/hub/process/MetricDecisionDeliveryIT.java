@@ -2,13 +2,13 @@ package io.lumnik.hub.process;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.testsupport.EventItSupport;
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.hub.webhook.WebhookConsumer;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -52,7 +52,7 @@ class MetricDecisionDeliveryIT {
 
     @BeforeAll
     static void startWm() {
-        wm = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
     }
 

@@ -115,12 +115,17 @@ public class PostgresDialect implements JdbcDialect {
         PGProperty.REQUIRE_AUTH.getName(), "!gss,!sspi");
   }
 
-  /** pgjdbc's own properties, in seconds: {@code connectTimeout}, {@code loginTimeout}, {@code socketTimeout}. */
+  /**
+   * pgjdbc's own properties, in seconds: {@code connectTimeout}, {@code loginTimeout}, {@code socketTimeout}; and the
+   * sockets that notice a connection the network dropped ({@link KeepAliveSocketFactory}).
+   */
   @Override
   public Map<String, String> timeoutProperties(Duration connect, Optional<Duration> read) {
     Map<String, String> p = new HashMap<>();
     p.put(PGProperty.CONNECT_TIMEOUT.getName(), String.valueOf(connect.toSeconds()));
     p.put(PGProperty.LOGIN_TIMEOUT.getName(), String.valueOf(connect.toSeconds()));
+    p.put(PGProperty.TCP_KEEP_ALIVE.getName(), "true");
+    p.put(PGProperty.SOCKET_FACTORY.getName(), KeepAliveSocketFactory.class.getName());
     read.ifPresent(r -> p.put(PGProperty.SOCKET_TIMEOUT.getName(), String.valueOf(r.toSeconds())));
     return p;
   }

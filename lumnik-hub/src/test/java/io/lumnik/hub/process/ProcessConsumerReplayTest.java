@@ -14,6 +14,7 @@ import io.lumnik.hub.event.EventDeadLetters;
 import java.sql.SQLException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import java.util.Set;
 
 /**
  * #2633: the replay of what an Entity look-up left unresolved. The table's own process is a {@code process:own} on
@@ -28,6 +29,7 @@ class ProcessConsumerReplayTest {
             @Override public List<StoredProcess> findEnabledFor(long tenantId, String table) {
                 return List.of(new StoredProcess("own", null, table, List.of(), "decision.own", "m", List.of(), null, true, null, 0));
             }
+            @Override public Set<String> outOfScope(long tenantId) { return Set.of(); }
         };
         consumer.tables = new DynamicTableRegistry() {
             @Override public String rowHashColumn(Long tenantId, String fqn) { return "_row_hash"; }

@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -92,6 +93,11 @@ public class LuxService {
         public Optional<StoredMetric> metricOf(StoredVital v) {
             return Optional.ofNullable(metrics.get(v.metric()));
         }
+
+        /** Those whose metric, empty when gone, {@code keep} accepts. */
+        Found where(Predicate<Optional<StoredMetric>> keep) {
+            return new Found(vitals.stream().filter(v -> keep.test(metricOf(v))).toList(), metrics);
+        }
     }
 
     /** A vital the caller may read, its metric as found ({@code metric} empty when gone), and whether it fits it. */
@@ -137,6 +143,16 @@ public class LuxService {
             .orElseGet(() -> vitals.list(tenant));
         Set<String> names = stored.stream().map(StoredVital::metric).collect(Collectors.toSet());
         return new Found(stored, names.isEmpty() ? Map.of() : metrics.findAll(tenant, names));
+    }
+
+    /** The title of the metric each vital of {@code found} judges, by vital name; none when it has none to read. */
+    Map<String, String> titles(Found found) {
+        Map<String, String> titles = new HashMap<>();
+        for (StoredVital v : found.vitals()) {
+            found.metricOf(v).flatMap(m -> manifests.of(m.name(), m.yaml())).map(MetricManifest::title)
+                .ifPresent(title -> titles.put(v.name(), title));
+        }
+        return titles;
     }
 
     /** Every vital of {@code tenant} the caller may read, or the one named, in name order. */

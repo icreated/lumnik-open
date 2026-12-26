@@ -2,14 +2,21 @@ package io.lumnik.hub.process;
 
 import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.ScopeMove;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -25,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.util.UUID;
 
 /**
  * #1833: a Process on a {@code match:} Entity fires on a change in one of the Entity's source tables, and
@@ -43,6 +51,7 @@ class ProcessOnEntityIT {
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ProcessConsumer consumer;
+    @Inject RowBaseline baseline;
 
     private static final String ENTITY = """
         kind: Entity
@@ -198,5 +207,74 @@ class ProcessOnEntityIT {
         awaitSwept();
 
         assertThat(decisions(1)).extracting(Decision::entityKey).containsExactly("C-1");
+    }
+
+    /**
+     * #2729: the Entity moved to another scope, its data with it. The Process stayed: a row landing after the move raised
+     * a decision its first scope read. Back in the scope, the Process carries on, and what was not decided is met anew.
+     */
+    @Test
+    void anEntityThatLeftTheProcesssScopeDecidesNothingThereUntilItIsBack() {
+        String warned = given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(ENTITY.replace("scopes: [poe]", "scopes: [finance]"))
+            .post("/api/entities/apply").then().statusCode(200).extract().asString();
+        assertThat(warned).as("the hub administrator's own tenant has no Process on it").doesNotContain("poe-gold");
+        change(1, "t_poe_erp", "e1-c1");
+        awaitSwept();
+        assertThat(decisions(1)).isEmpty();
+
+        String listed = given().headers(TestIdentity.tenantAndUser(1)).get("/api/processes")
+            .then().statusCode(200).extract().asString();
+        assertThat(listed).contains("suspended").contains("connector.v_poecustomer is not in the 'poe' scope");
+
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(ENTITY).post("/api/entities/apply").then().statusCode(200);
+        baseline.runFor(Jdbc.queryOne(adminDs, "id", "SELECT id FROM core.process_manifest WHERE tenant_id = 1 "
+            + "AND name = 'poe-gold'", _ -> {}, rs -> rs.getObject(1, UUID.class)).orElseThrow());
+        exec("UPDATE connector.t_poe_crm SET segment = 'GOLD' WHERE _row_hash = 'm1-c2'");
+        change(1, "t_poe_erp", "e1-c1");   // inside since the time away: its starting point
+        change(1, "t_poe_crm", "m1-c2");   // enters now
+        awaitSwept();
+        assertThat(decisions(1)).extracting(Decision::entityKey).containsExactly("C-2");
+    }
+
+    /** #2729 review: a letter replayed while nothing can be decided stays open, or its event is lost for good. */
+    @Test
+    void aReplayWhileTheTableIsOutOfTheScopeIsAFailure() {
+        exec("UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE lower(name) = 'poecustomer'");
+        change(1, "t_poe_erp", "e1-c1");
+        EventOutboxRow event = Jdbc.queryOne(adminDs, "event", "SELECT to_jsonb(o)::text FROM core.event_outbox o "
+            + "WHERE source = 'it-poe'", _ -> {}, rs -> EventOutboxRow.restored(rs.getString(1))).orElseThrow();
+
+        assertThatThrownBy(() -> consumer.replay(event, "process:poe-gold")).hasMessageContaining("not in its scope");
+    }
+
+    /** #2761 review: the move waits for a decision that has asked for its scope, and is never committed under it. */
+    @Test
+    void anEntityMovedWhileADecisionIsWrittenWaitsForIt() throws Exception {
+        change(1, "t_poe_erp", "e1-c1");
+
+        assertThat(ScopeMove.waits(adminDs, "SELECT 1 FROM core.process_row_watch w JOIN core.process_manifest p "
+                + "ON p.id = w.process_id WHERE p.name = 'poe-gold' FOR UPDATE OF w", this::awaitSwept, c -> Jdbc.update(c, "move",
+                "UPDATE connector.entity_manifest SET scopes = '{finance}' WHERE name = 'poecustomer'", _ -> {})))
+            .isTrue();
+
+        assertThat(decisions(1)).as("decided before the move").extracting(Decision::entityKey).containsExactly("C-1");
+    }
+
+    /** #2729: the apply that takes an Entity out of a Process's scope says which one it suspends. */
+    @Test
+    void anApplyThatMovesTheEntitySaysWhatItSuspends() {
+        exec("UPDATE connector.entity_manifest SET owner_tenant_id = 1 WHERE name = 'poecustomer'");
+        exec("UPDATE connector.dynamic_table SET schema_inferred = '{\"code\":\"text\",\"credit_limit\":\"text\","
+            + "\"customer\":\"text\",\"segment\":\"text\"}' WHERE tenant_id = 1 AND mapping_id IN ('poe-erp', 'poe-crm')");
+
+        try {
+            given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1)).contentType("application/yaml")
+                .body(ENTITY.replace("scopes: [poe]", "scopes: [finance]")).post("/api/entities/apply").then().statusCode(200)
+                .body("warnings", hasItem(allOf(containsString("process poe-gold is suspended"), containsString("'poe' scope"))));
+        } finally {
+            exec("UPDATE connector.entity_manifest SET owner_tenant_id = NULL WHERE name = 'poecustomer'");
+        }
     }
 }

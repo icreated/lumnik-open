@@ -39,8 +39,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * would refuse a refresh that changed many values and lost nothing. A row another source landed is neither counted
  * nor removed.
  *
- * <p>The stage is a logged table: a run that resumes a file after a crash publishes what the failed run staged, and
- * crash recovery empties an unlogged one. It has the live table's columns and types, and one of its own, {@link
+ * <p>The stage is a logged table: crash recovery empties an unlogged one, and a run that outlives a database restart
+ * between two of its chunks would publish the rest of the file as the whole of it. It has the live table's columns and types, and one of its own, {@link
  * #FORM_ONE} (#2603), with a partial index for the rows that fill it; no default, no constraint, one unique index
  * on {@code (tenant_id, _source, _row_hash, _run_id)}, which collapses a run's duplicate rows as the live table's
  * {@code (tenant_id, _row_hash)} does, and keeps a failed run's leftovers from shadowing the next run's rows.
@@ -103,14 +103,9 @@ public class RefreshStage {
 
   /**
    * What the publication's transaction hands back: what it did, the rows it met but did not insert, and its rows that
-   * met the transition (#2603): replaced by themselves under their corrected hash, or stored twice by a resumed one.
+   * met the transition (#2603), replaced by themselves under their corrected hash.
    */
-  private record Done(Published published, long skipped, RunTableStats.HashTransition transition) {
-
-    Done storedTwice(long rows) {
-      return new Done(published, skipped, transition.plus(new RunTableStats.HashTransition(0, rows)));
-    }
-  }
+  private record Done(Published published, long skipped, RunTableStats.HashTransition transition) {}
 
   private static final RunTableStats.HashTransition NONE = RunTableStats.HashTransition.NONE;
 
@@ -206,7 +201,7 @@ public class RefreshStage {
       if (!DynamicTableWriter.tableExists(c, table)) return new Count(0, 0, 0);
       boolean staged = DynamicTableWriter.tableExists(c, stage);
       String sql = "SELECT (SELECT count(*) FROM " + table + " l WHERE " + mine("l") + "), "
-          + (staged ? "(SELECT count(DISTINCT s._row_hash) FROM " + stage + " s WHERE " + staged(true)
+          + (staged ? "(SELECT count(*) FROM " + stage + " s WHERE " + staged()
                     + " AND " + notElsewhere(table) + "), "
                     + "(SELECT count(*) FROM " + table + " l WHERE " + mine("l") + " AND " + notStaged(stage) + ")"
                     : "0, (SELECT count(*) FROM " + table + " l WHERE " + mine("l") + ")");
@@ -226,24 +221,11 @@ public class RefreshStage {
 
   /**
    * Publishes the rows this run staged, reading the file from its first row: the new ones inserted, and, when
-   * {@code sweep}, the live rows it did not meet removed. The source's stage is emptied.
+   * {@code sweep}, the live rows it did not meet removed. Without it nothing goes: the caller counted none to remove, and
+   * one landed since was judged by no guard. The source's stage is emptied.
    */
   public Published publish(MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
                            boolean sweep) {
-    return publish(live, tenantId, source, runId, connectorId, true, sweep);
-  }
-
-  /**
-   * Publishes every row the source staged, a failed run's first half and this run's second half — the whole file —
-   * when this run resumed a file mid-way. It removes nothing: no guard judged a whole read.
-   */
-  public Published publishResumed(MappingTarget.Table live, long tenantId, String source, UUID runId,
-                                  UUID connectorId) {
-    return publish(live, tenantId, source, runId, connectorId, false, false);
-  }
-
-  private Published publish(MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
-                            boolean thisRunOnly, boolean sweep) {
     String tableName = live.schema() + "." + live.name();
     // Asked before the transaction, as the other writers ask it: a run holds its lock and ONE connection more (#897),
     // and a gate waiting for a third inside it ran out of slots and published the rows without events (#2576).
@@ -259,20 +241,16 @@ public class RefreshStage {
         Map<String, String> staged = types(c, of(live));
         List<String> business = columns.keySet().stream().filter(col -> staged.containsKey(col)
             && !DynamicTableWriter.SYSTEM_COLUMNS.contains(col) && !NOT_COPIED.contains(col)).toList();
-        // A stage made before #2603 has no form-1 column until a chunk is staged into it: a run that resumes at the end
-        // of its file publishes it as it stands, and none of its rows carries a form-1 hash.
-        boolean moved = staged.containsKey(FORM_ONE)
-            && stagedMoved(c, stage, tenantId, source, thisRunOnly ? runId : null);
-        if (sweep && moved) hashOnly(c, business, table, stage, tenantId, source, runId);
+        // A stage made before #2603 has no form-1 column until a chunk is staged into it: none of its rows carries a
+        // form-1 hash.
+        boolean moved = sweep && staged.containsKey(FORM_ONE) && stagedMoved(c, stage, tenantId, source, runId);
+        if (moved) hashOnly(c, business, table, stage, tenantId, source, runId);
         // The old versions go first: a declared unique index over a changed row would refuse the new one beside them.
         long removed = !sweep ? 0 : Jdbc.update(c, "RefreshStage.publish", "DELETE FROM " + table + " l WHERE "
             + mine("l") + " AND " + notStaged(stage), ps -> bind(ps, bind(ps, 1, tenantId, source, null), tenantId,
                 source, runId));
         Done published = insert(c, columns, staged, table, stage, tableName, emission, tenantId, source, runId,
-            connectorId, thisRunOnly, sweep && moved, removed);
-        if (!sweep && moved) {
-          published = published.storedTwice(storedTwice(c, business, table, stage, tenantId, source, runId));
-        }
+            connectorId, moved, removed);
         RunMutations.record(c, tenantId, runId, live.schema(), live.name(), published.published().inserted(), removed);
         empty(c, stage, tenantId, source);
         return published;
@@ -295,7 +273,7 @@ public class RefreshStage {
   private static boolean stagedMoved(Connection c, String stage, long tenantId, String source, UUID runId)
       throws SQLException {
     return Jdbc.queryOne(c, "RefreshStage.stagedMoved", "SELECT EXISTS (SELECT 1 FROM " + stage + " s WHERE "
-        + staged(runId != null) + " AND s." + FORM_ONE + " IS NOT NULL)", ps -> bind(ps, 1, tenantId, source, runId),
+        + staged() + " AND s." + FORM_ONE + " IS NOT NULL)", ps -> bind(ps, 1, tenantId, source, runId),
         rs -> rs.getBoolean(1)).orElse(false);
   }
 
@@ -309,26 +287,10 @@ public class RefreshStage {
     DynamicTableWriter.exec(c, "CREATE TEMP TABLE " + HASH_ONLY + " (_row_hash text PRIMARY KEY) ON COMMIT DROP");
     Jdbc.update(c, "RefreshStage.hashOnly", "INSERT INTO " + HASH_ONLY + " SELECT DISTINCT s._row_hash FROM " + stage
         + " s JOIN " + table + " l ON l.tenant_id = s.tenant_id AND l._row_hash = s." + FORM_ONE + " WHERE "
-        + staged(true) + " AND " + mine("l") + " AND " + notStaged(stage) + " AND "
+        + staged() + " AND " + mine("l") + " AND " + notStaged(stage) + " AND "
         + DynamicTableWriter.sameContent("s", "l", business),
         ps -> bind(ps, bind(ps, bind(ps, 1, tenantId, source, runId), tenantId, source, null), tenantId, source,
             runId));
-  }
-
-  /**
-   * A resumed publication removes nothing: a staged row it inserted under its corrected hash, beside the live row that
-   * holds its form-1 hash with the same {@code business} columns, is now stored twice. Counted, as the keyless write
-   * counts it (#2552): the run's end warns.
-   */
-  private static long storedTwice(Connection c, List<String> business, String table, String stage, long tenantId,
-                                  String source, UUID runId) throws SQLException {
-    return Jdbc.queryOne(c, "RefreshStage.storedTwice", "SELECT count(DISTINCT n._row_hash) FROM " + stage + " s JOIN "
-        + table + " n ON n.tenant_id = s.tenant_id AND n._row_hash = s._row_hash AND n._run_id = ? JOIN " + table
-        + " l ON l.tenant_id = s.tenant_id AND l._row_hash = s." + FORM_ONE + " WHERE " + staged(false) + " AND "
-        + DynamicTableWriter.sameContent("n", "l", business), ps -> {
-          ps.setObject(1, runId);
-          bind(ps, 2, tenantId, source, null);
-        }, rs -> rs.getLong(1)).orElse(0L);
   }
 
   /**
@@ -339,8 +301,7 @@ public class RefreshStage {
    */
   private Done insert(Connection c, Map<String, String> liveColumns, Map<String, String> staged, String table,
                       String stage, String tableName, RowEventGate.Emission emission, long tenantId, String source,
-                      UUID runId, UUID connectorId, boolean thisRunOnly, boolean hashOnly, long removed)
-      throws SQLException {
+                      UUID runId, UUID connectorId, boolean hashOnly, long removed) throws SQLException {
     List<String> columns = liveColumns.keySet().stream()
         .filter(col -> !NOT_COPIED.contains(col) && staged.containsKey(col)).toList();
     List<String> present = emission.carried().stream().filter(columns::contains).toList();
@@ -348,8 +309,8 @@ public class RefreshStage {
         .toList();
     String sql = "INSERT INTO " + table + " AS live ("
         + String.join(", ", columns.stream().map(col -> quoteIdent(col)).toList())
-        + ") SELECT DISTINCT ON (s._row_hash) " + String.join(", ", select) + " FROM " + stage
-        + " s WHERE " + staged(thisRunOnly) + " ORDER BY s._row_hash, s._run_id"
+        + ") SELECT " + String.join(", ", select) + " FROM " + stage
+        + " s WHERE " + staged()
         + " ON CONFLICT (tenant_id, _row_hash) DO NOTHING RETURNING _row_hash, "
         + (hashOnly ? "EXISTS (SELECT 1 FROM " + HASH_ONLY + " h WHERE h._row_hash = live._row_hash)" : "false")
         + DynamicTableWriter.returningCarried(null, present);
@@ -360,7 +321,7 @@ public class RefreshStage {
          PreparedStatement outbox = c.prepareStatement(DynamicTableWriter.OUTBOX_SQL)) {
       ps.setFetchSize(FLUSH_EVERY);
       ps.setObject(1, runId);
-      bind(ps, 2, tenantId, source, thisRunOnly ? runId : null);
+      bind(ps, 2, tenantId, source, runId);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           inserted++;
@@ -379,8 +340,8 @@ public class RefreshStage {
     } catch (JsonProcessingException e) {
       throw new SQLException("RefreshStage.publish: an event payload", e);
     }
-    long met = Jdbc.queryOne(c, "RefreshStage.publish", "SELECT count(DISTINCT s._row_hash) FROM " + stage + " s WHERE "
-        + staged(thisRunOnly), ps -> bind(ps, 1, tenantId, source, thisRunOnly ? runId : null), rs -> rs.getLong(1))
+    long met = Jdbc.queryOne(c, "RefreshStage.publish", "SELECT count(*) FROM " + stage + " s WHERE "
+        + staged(), ps -> bind(ps, 1, tenantId, source, runId), rs -> rs.getLong(1))
         .orElse(0L);
     return new Done(new Published(inserted, removed), Math.max(0, met - inserted),
         new RunTableStats.HashTransition(replaced, 0));
@@ -412,14 +373,14 @@ public class RefreshStage {
     return alias + ".tenant_id = ? AND " + alias + "._source = ?";
   }
 
-  /** The staged rows of this tenant and source, this run's only when {@code thisRunOnly}. */
-  private static String staged(boolean thisRunOnly) {
-    return mine("s") + (thisRunOnly ? " AND s._run_id = ?" : "");
+  /** The rows this run staged for this tenant and source. */
+  private static String staged() {
+    return mine("s") + " AND s._run_id = ?";
   }
 
   /** A live row {@code l} this run did not stage. */
   private static String notStaged(String stage) {
-    return "NOT EXISTS (SELECT 1 FROM " + stage + " s WHERE " + staged(true) + " AND s._row_hash = l._row_hash)";
+    return "NOT EXISTS (SELECT 1 FROM " + stage + " s WHERE " + staged() + " AND s._row_hash = l._row_hash)";
   }
 
   /** A staged row {@code s} whose content another source of the tenant does not already hold in {@code table}. */

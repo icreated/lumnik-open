@@ -53,8 +53,8 @@ public class EntryWriters {
 
     /**
      * One endpoint writing a table: whose, which table, why a return does not reach it (null: it does), and whether it
-     * writes by a key, a row keeping its {@code id} across a change (#2292): a hybrid target, upserted on its
-     * {@code external_id}, and a JDBC table, whose {@code pk_columns} is required.
+     * writes by a key, a row keeping its {@code id} across a change (#2292): a hybrid target that declares
+     * a {@code unique_key} (a one-shot load declares none, #2704), and a JDBC table, whose {@code pk_columns} is required.
      */
     public record Path(UUID endpointId, String connector, String endpoint, String table, String why, boolean keyed) {
         public boolean seesReturns() {
@@ -69,7 +69,9 @@ public class EntryWriters {
                                    Map<String, Object> config) {
         // a hybrid target first: the one-shot import is a csv-file connector writing one (#2001)
         if (config.get("target") instanceof Map<?, ?> target && target.get("table") instanceof String table)
-            return Optional.of(new Path(endpointId, connector, endpoint, table, null, true));
+            return Optional.of(target.get("unique_key") != null
+                ? new Path(endpointId, connector, endpoint, table, null, true)
+                : new Path(endpointId, connector, endpoint, table, "a one-shot load is written without a key; a csv-file connector on the file is read whole at each run", false));
         boolean jdbc = "jdbc-generic".equals(type);   // pk_columns is required: the one connector type written by a key
         String name = jdbc ? JdbcConnectorType.hubName(config) : (String) config.get("name");
         if (name == null) return Optional.empty();

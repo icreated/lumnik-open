@@ -204,7 +204,9 @@ public final class HubYaml {
                     default -> { }
                 }
             }
-        } catch (YAMLException notYaml) {
+        } catch (YAMLException | IllegalArgumentException notYaml) {
+            // not YAML: the parser says so, with its line. SnakeYAML reads a \U escape with Integer.parseInt, whose
+            // NumberFormatException quotes the text and is no YAMLException (#2670)
             return new VersionDependentValues(List.of(), 0);
         }
         return new VersionDependentValues(found.named, found.more);

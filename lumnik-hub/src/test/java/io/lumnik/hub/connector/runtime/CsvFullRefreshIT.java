@@ -29,7 +29,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -425,7 +428,7 @@ class CsvFullRefreshIT {
 
     @Test
     void the_stage_is_crash_safe(@TempDir Path dir) throws Exception {
-        // #2268 review: a resumed run publishes what a failed one staged; crash recovery must not empty it (UNLOGGED).
+        // Crash recovery empties an UNLOGGED table: a run that outlives a database restart would publish half a file.
         Path file = dir.resolve("ref.csv");
         write(file, "C1,a");
         run(seed(file.toString(), "refresh_logged", null));
@@ -504,18 +507,7 @@ class CsvFullRefreshIT {
 
         // The integrator raises the threshold and runs again: the same, unchanged file is re-read
         // in full — a refused run must not leave a position that skips it.
-        TenantContext.runAsSystem(() -> {
-            try {
-                utx.begin();
-                Connector c = connectors.findById(id);
-                Map<String, Object> config = new HashMap<>(c.getConfig());
-                config.put("refresh", Map.of("max_removed", "50%"));
-                c.setConfig(config);
-                utx.commit();
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        });
+        configure(id, c -> c.put("refresh", Map.of("max_removed", "50%")));
         assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
         assertThat(codes("t_refresh_threshold")).hasSize(6);
     }
@@ -549,6 +541,209 @@ class CsvFullRefreshIT {
         write(dir.resolve("2026-01-02.csv"), "Z,new");
         assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
         assertThat(codes("t_refresh_glob")).hasSize(6);
+    }
+
+    // ── #2716: a run stopped mid-file (a failing chunk, a cancel, a hub that dies: the same stored state) ───
+
+    /** Stops the run on the row holding {@code n/a}, in the file's second chunk: the first one is stored. */
+    private static final Map<String, Object> STOPS_ON_NA = Map.of("mapping", Map.of("on-error", Map.of("default", "fail"),
+        "cell", List.of(Map.of("parse-number", Map.of("column", "stock", "decimal-separator", ".")))));
+
+    /** The same mapping, the row holding {@code n/a} landing with an empty stock. */
+    private static final Map<String, Object> LANDS_NA = Map.of("mapping", Map.of("cell",
+        List.of(Map.of("parse-number", Map.of("column", "stock", "decimal-separator", ".")))));
+
+    /** {@code n} rows holding {@code label}, more than one chunk of them; the row {@code stopAt} holds n/a. */
+    private static String[] many(int n, String label, int stopAt) {
+        String[] out = new String[n];
+        for (int i = 0; i < n; i++) out[i] = String.format("R%04d,%s,%s", i, label, i == stopAt ? "n/a" : "1");
+        return out;
+    }
+
+    private static void writeStock(Path file, String... rows) throws Exception {
+        Files.writeString(file, "code,label,stock\n" + String.join("\n", rows) + "\n");
+        Files.setLastModifiedTime(file, FileTime.from(Instant.parse("2026-01-01T00:00:00Z").plusSeconds(++stamp)));
+    }
+
+    /** The table's rows per label. */
+    private Map<String, Long> labels(String table) {
+        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT label, count(*) FROM connector." + table
+                 + " WHERE tenant_id = 1 GROUP BY label")) {
+            Map<String, Long> out = new HashMap<>();
+            while (rs.next()) out.put(rs.getString(1), rs.getLong(2));
+            return out;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private void configure(UUID id, Consumer<Map<String, Object>> change) {
+        TenantContext.runAsSystem(() -> {
+            try {
+                utx.begin();
+                Connector c = connectors.findById(id);
+                Map<String, Object> config = new HashMap<>(c.getConfig());
+                change.accept(config);
+                c.setConfig(config);
+                utx.commit();
+            } catch (Exception e) {
+                try { utx.rollback(); } catch (Exception _) { /* no transaction to roll back */ }
+                throw new RuntimeException(e);
+            }
+        });
+    }
+
+    /** A table holding 1,200 rows « old », then a run over the same codes, now « new », stopped in its second chunk. */
+    private UUID stoppedMidFile(Path file, String table) throws Exception {
+        writeStock(file, many(1200, "old", -1));
+        UUID id = seed(file.toString(), table, null, Map.of());
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        configure(id, c -> c.putAll(STOPS_ON_NA));
+        writeStock(file, many(1200, "new", 700));
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        assertThat(latestRun(id)[0]).as("stopped in the second chunk, the first one stored").isEqualTo(500);
+        assertThat(labels("t_" + table)).as("a stopped run publishes nothing").isEqualTo(Map.of("old", 1200L));
+        configure(id, c -> c.remove("mapping"));
+        return id;
+    }
+
+    private long staged(String table) {
+        return scalar(adminDs, "SELECT count(*) FROM connector_refresh.t_" + table);
+    }
+
+    @Test
+    void the_run_after_a_stopped_one_replaces_the_table_and_never_doubles_it(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        UUID id = stoppedMidFile(file, "refresh_stopped");
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(latestRun(id)[0]).as("read from its first row").isEqualTo(1200);
+        assertThat(labels("t_refresh_stopped")).isEqualTo(Map.of("new", 1200L));
+        assertThat(staged("refresh_stopped")).isZero();
+    }
+
+    @Test
+    void a_file_replaced_after_a_stopped_run_is_read_from_its_first_row(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        UUID id = stoppedMidFile(file, "refresh_stopped_replaced");
+        writeStock(file, many(1100, "newer", -1));   // today's export, 100 rows gone at the source
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(labels("t_refresh_stopped_replaced")).isEqualTo(Map.of("newer", 1100L));
+        assertThat(removed(id)).isEqualTo(100);
+    }
+
+    @Test
+    void the_guard_judges_the_run_after_a_stopped_one(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        UUID id = stoppedMidFile(file, "refresh_stopped_guard");
+        writeStock(file, many(600, "cut", -1));   // half the rows: a truncated export
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+
+        assertThat(labels("t_refresh_stopped_guard")).isEqualTo(Map.of("old", 1200L));
+    }
+
+    /** #2756 review: the file is gone before the next run. Nothing was read again: the run says so, and never succeeds. */
+    @Test
+    void a_file_gone_after_a_stopped_run_fails_the_run_until_it_is_back(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        UUID id = stoppedMidFile(file, "refresh_stopped_gone");
+        Path away = Files.move(file, dir.resolve("away.csv"));
+
+        RunStatus gone = run(id);
+
+        assertThat(gone).isInstanceOf(RunStatus.Failed.class);
+        assertThat(((RunStatus.Failed) gone).message()).contains("ref.csv is gone").contains("reset-cursor");
+        assertThat(labels("t_refresh_stopped_gone")).isEqualTo(Map.of("old", 1200L));
+
+        Files.move(away, file);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(labels("t_refresh_stopped_gone")).isEqualTo(Map.of("new", 1200L));
+    }
+
+    /** A refusal leaves a position mid-file too, once the file is longer than a chunk: the next run reads it whole. */
+    @Test
+    void a_refused_file_longer_than_a_chunk_is_read_whole_again(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        writeStock(file, many(1200, "old", -1));
+        UUID id = seed(file.toString(), "refresh_refused_long", null);
+        run(id);
+        writeStock(file, many(700, "new", -1));
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        configure(id, c -> c.put("refresh", Map.of("max_removed", "off")));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(labels("t_refresh_refused_long")).isEqualTo(Map.of("new", 700L));
+    }
+
+    /** Runs that stop one after the other do not pile their rows up in the stage. */
+    @Test
+    void stopped_runs_do_not_pile_up_in_the_stage(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        UUID id = stoppedMidFile(file, "refresh_stopped_twice");
+        long once = staged("refresh_stopped_twice");
+        configure(id, c -> c.putAll(STOPS_ON_NA));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+
+        assertThat(once).isEqualTo(500);
+        assertThat(staged("refresh_stopped_twice")).isEqualTo(once);
+    }
+
+    /** What the upgrade note tells: a table an earlier release doubled is repaired by a read from the start. */
+    @Test
+    void a_table_doubled_by_an_earlier_release_is_repaired(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, rows(10).toArray(String[]::new));
+        UUID id = seed(file.toString(), "refresh_doubled", null);
+        run(id);
+        execSql(adminDs, "INSERT INTO connector.t_refresh_doubled (tenant_id, _source, _row_hash, _run_id, code, label) "
+            + "SELECT tenant_id, _source, 'x' || _row_hash, _run_id, code, 'before' FROM connector.t_refresh_doubled");
+        execSql(adminDs, "DELETE FROM connector.connector_cursor WHERE endpoint_id IN (SELECT id FROM connector.connector_endpoint "
+            + "WHERE connector_id = '" + id + "')");
+
+        assertThat(run(id)).as("half the rows would go: the guard speaks").isInstanceOf(RunStatus.Failed.class);
+        configure(id, c -> c.put("refresh", Map.of("max_removed", "off")));
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(labels("t_refresh_doubled")).isEqualTo(Map.of("v", 10L));
+    }
+
+    /** A drop folder: the file a stopped run half read was replaced, and is read from its first row. */
+    @Test
+    void a_drop_folders_file_replaced_after_a_stopped_run_is_read_from_its_first_row(@TempDir Path dir)
+        throws Exception {
+        Path file = dir.resolve("g-1.csv");
+        writeStock(file, many(1200, "half", 700));
+        UUID id = seed(dir.resolve("g-*.csv").toString(), "refresh_glob_stopped", null, STOPS_ON_NA);
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        configure(id, c -> c.putAll(LANDS_NA));
+        writeStock(file, many(1300, "today", -1));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(labels("t_refresh_glob_stopped")).containsEntry("today", 1300L);
+    }
+
+    /** The same file, unchanged: the drop folder goes on where the stopped run was. */
+    @Test
+    void a_drop_folders_unchanged_file_resumes_where_the_stopped_run_was(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("g-1.csv");
+        writeStock(file, many(1200, "same", 700));
+        UUID id = seed(dir.resolve("g-*.csv").toString(), "refresh_glob_resumed", null, STOPS_ON_NA);
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        configure(id, c -> c.putAll(LANDS_NA));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(latestRun(id)[0]).isEqualTo(700);
+        assertThat(labels("t_refresh_glob_resumed")).isEqualTo(Map.of("same", 1200L));
     }
 
     // ── #2442: what a run leaves its stream's content as, which Lux reads ─────────────────────

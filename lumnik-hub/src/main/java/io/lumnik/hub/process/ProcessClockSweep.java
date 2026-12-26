@@ -66,7 +66,7 @@ public class ProcessClockSweep {
     }
 
     /** A run's key: minus the tick's epoch second, never an outbox id. */
-    static long tick(Instant at) {
+    public static long tick(Instant at) {
         return -at.getEpochSecond();
     }
 

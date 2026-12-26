@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.outbound.OutboundAddress;
 import io.lumnik.hub.testsupport.TestOutbound;
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.hub.validator.ConfigDefRunner;
 import io.lumnik.hub.validator.EnvelopeValidator;
 import io.lumnik.hub.validator.ValidationError;
@@ -46,7 +47,7 @@ class OpenApiImporterTest {
      * the URL itself before, past the address rule, and followed every remote {@code $ref} in it.
      */
     @Test void the_spec_is_fetched_once_and_no_remote_ref_in_it_is_followed() {
-        WireMockServer wm = new WireMockServer(0);
+        WireMockServer wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         try {
             String remote = "http://localhost:" + wm.port() + "/remote.yaml";
@@ -79,7 +80,7 @@ class OpenApiImporterTest {
     @ParameterizedTest
     @ValueSource(strings = {"<html><body>hello</body></html>", "{\"content\": [], \"totalPages\": 1}", "[]", ""})
     void a_page_that_is_not_a_spec_is_refused_by_name(String page) {
-        WireMockServer wm = new WireMockServer(0);
+        WireMockServer wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         try {
             wm.stubFor(WireMock.get("/page").willReturn(WireMock.ok(page)));
@@ -96,7 +97,7 @@ class OpenApiImporterTest {
      * fetch into the hub; the conversion must survive it, and follow no remote {@code $ref} either.
      */
     @Test void a_swagger_2_spec_is_drafted_and_its_remote_ref_not_followed() {
-        WireMockServer wm = new WireMockServer(0);
+        WireMockServer wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
         try {
             String remote = "http://localhost:" + wm.port() + "/remote.json";

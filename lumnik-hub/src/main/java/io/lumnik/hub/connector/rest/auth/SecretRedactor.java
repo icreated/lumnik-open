@@ -18,8 +18,8 @@ public final class SecretRedactor {
     /** The scheme word of an Authorization value: {@code Bearer}, {@code Basic}, … */
     private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9_-]*");
     /**
-     * Below this length a bare value in a body that is not ingested is replaced only where it stands alone, so an
-     * error text stays readable; oauth2 refuses a token this short ({@code OAuth2Grant}).
+     * Below this length a bare value in a body that is not ingested is replaced only where it stands alone, so a
+     * pre-flight's sample stays readable; oauth2 refuses a token this short ({@code OAuth2Grant}).
      */
     static final int MIN_LENGTH = 8;
     private static final String REDACTED = "<redacted>";
@@ -53,7 +53,8 @@ public final class SecretRedactor {
      * {@code resp} without the credentials {@code signed} carried, wherever its body repeats them — a 401 or a
      * GraphQL error that echoes the Authorization header, a debug page that prints its query (#1393 security
      * review). Applied where a data-plane response is born ({@code RestHttpClient.exchange}), so the validators,
-     * the retries, a run's failure text, a pre-flight's sample and the ingested rows all see the same body.
+     * the retries, a pre-flight's sample and the ingested rows all see the same body; a run's failure text quotes none
+     * of it (#2683).
      *
      * <p>No length tells a bare credential from a value of the rows: a token {@code 12345678} and a
      * {@code "customer_id":12345678} are the same text (#1394 reviews). So a body to ingest — a 2xx its validator

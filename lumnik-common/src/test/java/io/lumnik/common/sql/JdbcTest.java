@@ -490,6 +490,20 @@ class JdbcTest {
         assertThat(Jdbc.failureText("T.op", new SQLException("no state"))).isEqualTo("T.op failed (no SQLSTATE)");
     }
 
+    /**
+     * #2658: under a label in words, a reader outside the log is given a database failure's SQLSTATE, and for anything
+     * else the label alone: its class is the log's.
+     */
+    @Test
+    void failure_text_for_a_reader_says_the_sqlstate_or_the_label_alone_never_a_class() {
+        assertThat(Jdbc.failureTextForReader("describe", new SQLException("ERROR: 4111-1111", "22P02")))
+            .isEqualTo("describe failed (SQLSTATE 22P02)");
+        assertThat(Jdbc.failureTextForReader("describe", new RuntimeException("wrapped", new SQLException("x"))))
+            .isEqualTo("describe failed (no SQLSTATE)");
+        assertThat(Jdbc.failureTextForReader("describe", new IllegalStateException("token s3cr3t")))
+            .isEqualTo("describe failed");
+    }
+
     /** A caller that keeps its own type re-labels a helper's failure: a checked failure that is not SQL keeps its class,
      *  not the name of the helper's private wrapper (Copilot on #1666). */
     @Test

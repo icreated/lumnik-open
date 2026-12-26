@@ -114,7 +114,8 @@ public class RowHasher {
   }
 
   /**
-   * Compute a stable SHA-256 hex hash of the row.
+   * Compute a stable SHA-256 hex hash of the row. A one-shot load's rows are known by it alone (#2704): a form that
+   * changes for a row of texts would write every one of them again beside itself.
    * Keys are sorted to ensure order-independence.
    */
   public String hash(Map<String, Object> row) {

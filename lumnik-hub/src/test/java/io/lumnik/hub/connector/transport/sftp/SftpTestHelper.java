@@ -8,7 +8,11 @@ import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 
 import java.nio.charset.StandardCharsets;
+import java.security.PublicKey;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -25,7 +29,7 @@ public final class SftpTestHelper implements AutoCloseable {
     private final SftpClient sftpClient;
 
     public SftpTestHelper(String host, int port, String user, String password) throws Exception {
-        client = SshClient.setUpDefaultClient();
+        client = SftpConnectionFactory.withoutTheHubsOwnSsh(SshClient.setUpDefaultClient());   // the hub's own posture
         client.setServerKeyVerifier((s, addr, key) -> true);
         client.start();
         session = client.connect(user, host, port).verify(10_000).getSession();
@@ -86,19 +90,47 @@ public final class SftpTestHelper implements AutoCloseable {
     /** Reads the container's own host key fingerprint, so a test compares against the real server
      *  instead of a hardcoded value. */
     public static String readHostKeyFingerprint(String host, int port, String user, String password) throws Exception {
-        var seen = new AtomicReference<String>();
-        try (SshClient probe = SshClient.setUpDefaultClient()) {
+        return HostKeyFingerprint.of(presentedKey(host, port, user, password));
+    }
+
+    /**
+     * The host key {@code host:port} presents, over a client that reads none of this machine's SSH setup, as the hub's
+     * own (#2002): MINA's default would offer {@code ~/.ssh/id_*} and read {@code ~/.ssh/config}. With a password the
+     * session authenticates; without one (a key-only user) it stops once the key exchange is done.
+     */
+    public static PublicKey presentedKey(String host, int port, String user, String password) throws Exception {
+        return presentedKey(host, port, user, password, Duration.ofSeconds(20));
+    }
+
+    /** {@link #presentedKey(String, int, String, String)} within {@code left}: no phase waits past it, none past 10 s. */
+    public static PublicKey presentedKey(String host, int port, String user, String password, Duration left)
+            throws Exception {
+        long end = System.nanoTime() + left.toNanos();
+        var seen = new AtomicReference<PublicKey>();
+        try (SshClient probe = SftpConnectionFactory.withoutTheHubsOwnSsh(SshClient.setUpDefaultClient())) {
             probe.setServerKeyVerifier((s, addr, key) -> {
-                seen.set(HostKeyFingerprint.of(key));
+                seen.set(key);
                 return true;
             });
             probe.start();
-            try (var session = probe.connect(user, host, port).verify(10_000).getSession()) {
-                session.addPasswordIdentity(password);
-                session.auth().verify(10_000);
+            try (var session = probe.connect(user, host, port).verify(phase(end)).getSession()) {
+                if (password == null || password.isEmpty()) {
+                    var reached = session.waitFor(EnumSet.of(ClientSession.ClientSessionEvent.WAIT_AUTH), phase(end));
+                    if (!reached.contains(ClientSession.ClientSessionEvent.WAIT_AUTH)) {
+                        throw new IllegalStateException("the key exchange did not finish");
+                    }
+                } else {
+                    session.addPasswordIdentity(password);
+                    session.auth().verify(phase(end));
+                }
             }
         }
         return seen.get();
+    }
+
+    /** What a phase may wait, in milliseconds: the time left before {@code end}, at most 10 s, at least 1 ms. */
+    private static long phase(long end) {
+        return Math.max(1, Math.min(10_000, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime())));
     }
 
     @Override

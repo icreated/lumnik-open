@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -128,16 +129,29 @@ public final class TemporalText {
      * is a refusal (ingestion) or simply "not a temporal operand" (a filter).
      */
     public static Instant parse(String s) {
+        return switch (read(s)) {
+            case LocalDateTime clock -> clock.toInstant(ZoneOffset.UTC);
+            case OffsetDateTime at -> at.toInstant();
+            case null, default -> null;
+        };
+    }
+
+    /** A date (its midnight) or a date-time written with no offset, as its clock; {@code null} for any other text. */
+    public static LocalDateTime clock(String s) {
+        return read(s) instanceof LocalDateTime clock ? clock : null;
+    }
+
+    /** The one reading: a {@link LocalDateTime} without an offset, an {@link OffsetDateTime} with one, else null. */
+    private static Temporal read(String s) {
         if (s == null) return null;
         // Normalize the space date/time separator, the first of two PG-isms vs strict ISO.
         String t = s.strip().replace(' ', 'T');
         int timeAt = t.indexOf('T');
         try {
-            if (timeAt < 0) return LocalDate.parse(t).atStartOfDay(ZoneOffset.UTC).toInstant();
-            if (!hasZone(t, timeAt))
-                return LocalDateTime.parse(t).atOffset(ZoneOffset.UTC).toInstant();
+            if (timeAt < 0) return LocalDate.parse(t).atStartOfDay();
+            if (!hasZone(t, timeAt)) return LocalDateTime.parse(t);
             // PG renders a whole-hour offset as "+00" / "-05"; OffsetDateTime reads that as it stands (#1727).
-            return OffsetDateTime.parse(t).toInstant();
+            return OffsetDateTime.parse(t);
         } catch (DateTimeParseException notATimestamp) {
             return null;
         }

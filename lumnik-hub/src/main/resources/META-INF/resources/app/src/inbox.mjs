@@ -1,7 +1,7 @@
 // The Décisions tab's reads: the open app's decisions (#2220), for its list and its badge alike, and one decision's
 // detail (#2222). The hub narrows to the scope; this client never widens.
 import { amount, measure } from './metrics.mjs';
-import { cell, withHeldBy } from './format.mjs';
+import { cell, when, withHeldBy } from './format.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 import { WORDS } from './filters.mjs';
 
@@ -356,25 +356,6 @@ function expected(expects) {
   if (!isObject(expects) || typeof expects.by !== 'string' || !Array.isArray(expects.on)) return null;
   const days = expects.on.length === 7 ? 'tous les jours' : expects.on.map((d) => DAYS[d] ?? d).join(', ');
   return [`avant ${expects.by} (${expects.zone}) — ${days}`];
-}
-
-// "3 déc. à 07:00": in `zone` when given — a deadline is local to its expectation — else in the reader's own; null when
-// the date is absent or unreadable.
-function when(iso, zone) {
-  const t = new Date(iso);
-  if (!iso || Number.isNaN(t.getTime())) return null;
-  try {
-    return dayAndTime(t, zone);
-  } catch {
-    // a zone the hub reads and this browser does not (UTC+02:00): the date in UTC, and said so
-    return `${dayAndTime(t, 'UTC')} UTC`;
-  }
-}
-
-function dayAndTime(t, timeZone) {
-  const day = dateFormat({ day: 'numeric', month: 'short', timeZone }).format(t);
-  const time = dateFormat({ hour: '2-digit', minute: '2-digit', timeZone }).format(t);
-  return `${day} à ${time}`;
 }
 
 // A date column's deadline is the end of its day in the declared zone: the day, then when it passed there. A

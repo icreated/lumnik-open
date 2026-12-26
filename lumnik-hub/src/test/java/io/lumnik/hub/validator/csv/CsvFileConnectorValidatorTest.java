@@ -171,7 +171,7 @@ class CsvFileConnectorValidatorTest {
     @CsvSource(delimiter = '|', value = {
         "file:/hooks/ean-check.kts|classpath:<resource> or hooks:<name>.kts",
         "classpath:mapping/no-such-script.kts|mapping/no-such-script.kts",
-        "classpath:mapping/does-not-compile.kts|does-not-compile.kts:2:",   // its line; the column is the compiler's
+        "classpath:mapping/does-not-compile.kts|does not compile at line 2, column ",   // the column is the compiler's; never its report (#2683)
         "hooks:ean-check.kts|no hooks directory"})
     void aKotlinScriptThisHubCannotRun_isRefusedAtApply(String script, String said) throws Exception {
         ValidationResult r = service.validate(withKotlinCell("classpath:mapping/uppercase-phone.kts", script));
@@ -1276,6 +1276,49 @@ class CsvFileConnectorValidatorTest {
         // lm csv ingest has no such flag: the refusal points at no gesture that does not exist.
         assertTrue(r.errors().stream().noneMatch(e -> e.message().contains("lm csv ingest")
                 || e.recommendations().stream().anyMatch(h -> h.contains("lm csv ingest"))),
+            () -> r.errors().toString());
+    }
+
+    /** #2721: the key answers a header line: without one it would promise a check that never runs. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        true  | ["note", "phone"] | ''
+        false | ["note"]      | spec.parser.optional_columns
+        true  | ["note", ""]  | spec.parser.optional_columns
+        true  | ["note", " "] | spec.parser.optional_columns
+        true  | [7]           | spec.parser.optional_columns
+        true  | "note"        | spec.parser.optional_columns
+        """)
+    void optional_columns_are_names_and_need_a_header(boolean hasHeader, String columns, String refused) throws Exception {
+        JsonNode doc = withShortRows("\"error\"", hasHeader);
+        ObjectNode parser = (ObjectNode) doc.path("spec").path("parser");
+        parser.remove("short_rows");
+        parser.set("optional_columns", mapper.readTree(columns));
+
+        ValidationResult r = service.validate(doc);
+
+        assertEquals(refused.isEmpty() ? List.of() : List.of(refused), r.errors().stream().map(e -> e.path()).toList(),
+            () -> r.errors().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.path().contains("optional_columns")), () -> r.warnings().toString());
+    }
+
+    /** #2713: declared twice, a name would hold one of the two columns. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        ["code", "label"]          | ''
+        ["code", "Code"]           | ''
+        ["code", "label", "code"]  | spec.parser.columns[2]
+        ["code", " code "]         | spec.parser.columns[1]
+        """)
+    void a_column_declared_twice_is_refused(String columns, String refused) throws Exception {
+        JsonNode doc = withShortRows("\"error\"", false);
+        ObjectNode parser = (ObjectNode) doc.path("spec").path("parser");
+        parser.remove("short_rows");
+        parser.set("columns", mapper.readTree(columns));
+
+        ValidationResult r = service.validate(doc);
+
+        assertEquals(refused.isEmpty() ? List.of() : List.of(refused), r.errors().stream().map(e -> e.path()).toList(),
             () -> r.errors().toString());
     }
 }

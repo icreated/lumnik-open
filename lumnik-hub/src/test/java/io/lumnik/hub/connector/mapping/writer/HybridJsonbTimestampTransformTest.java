@@ -56,7 +56,8 @@ class HybridJsonbTimestampTransformTest {
 
   /**
    * A value that is genuinely not a timestamp must still fail the run — the point of the fix is to
-   * stop refusing valid ISO-8601, not to start inventing dates. What changes is only the wording.
+   * stop refusing valid ISO-8601, not to start inventing dates. What changes is only the wording:
+   * the value is the source's data, said by its type, never quoted (#2683).
    */
   @ParameterizedTest
   @ValueSource(strings = {"18/04/2008", "not-a-date", "2026-02-30", ""})
@@ -65,10 +66,8 @@ class HybridJsonbTimestampTransformTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("ordered_at")        // WHICH column, on a wide promote block
         .hasMessageContaining("parse_iso8601")     // and which transform is doing the refusing
-        // Quoted, not merely present: every string contains "", so an unquoted check would be
-        // vacuously true for the empty value — the one case where seeing the delimiters is the
-        // whole point, since the message would otherwise read "cannot read  as a timestamp".
-        .hasMessageContaining("'" + raw + "'");
+        .hasMessageContaining("cannot read a string as a timestamp")
+        .hasMessageNotContaining("'" + raw + "'");
   }
 
   /**

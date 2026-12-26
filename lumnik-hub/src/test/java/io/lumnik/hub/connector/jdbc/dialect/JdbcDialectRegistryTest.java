@@ -115,6 +115,20 @@ class JdbcDialectRegistryTest {
         .hasMessageNotContaining("//h/d");
   }
 
+  /** #2683: a url with no scheme to read may be anything, its credentials included: refused, never quoted. */
+  @Test
+  void a_url_with_no_scheme_is_an_invalid_jdbc_url_never_quoted() {
+    // one colon, and two: what stands before a url's second colon is its credentials when it is no jdbc: url
+    for (String url : new String[] {"sentinel-user:s3cr3t@host/db", "sentinel-user:s3cr3t@host:5432/db", "s3cr3t"}) {
+      for (String explicit : new String[] {null, "postgres"}) {
+        assertThatThrownBy(() -> registry(ORA, PG).resolveFor(url, explicit))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("invalid JDBC URL: it must start with jdbc:<db>:")
+            .hasMessageNotContaining("sentinel").hasMessageNotContaining("s3cr3t");
+      }
+    }
+  }
+
   @Test
   void without_a_dialect_and_several_accepting_providers_it_is_ambiguous_never_first_wins() {
     JdbcDialectRegistry r = registry(new Stub("b-pg", "jdbc:postgresql:"), new Stub("a-pg", "jdbc:postgresql:"));

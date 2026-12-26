@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,7 +38,8 @@ func newStatusCmd() *cobra.Command {
 		Use:   "status [RULE]",
 		Short: "Show what each declared rule concludes, and how far its data is attested",
 		Long: "Show the business verdict and the trust verdict of each rule, side by side. With RULE, show that rule and the " +
-			"path from it down to each source that lowers its trust.\n\n" +
+			"path from it down to each source that lowers its trust. Without RULE, the exports that need a hand come " +
+			"below: they change no verdict.\n\n" +
 			"With --check, print one line and exit with the monitoring plugins' codes: 0 OK, 1 WARNING (a watch, or a " +
 			"verdict not confirmed), 2 CRITICAL, 3 UNKNOWN: a rule is unknown, no rule is declared, or the hub could not be asked.",
 		Args: underCheck(func(cmd *cobra.Command, args []string) error {
@@ -80,6 +80,8 @@ func newStatusCmd() *cobra.Command {
 				for _, r := range answer.Rules {
 					printPaths(out, r)
 				}
+			} else {
+				printExportsToSee(cmd, c)
 			}
 			return nil
 		}),
@@ -110,9 +112,8 @@ func hubFailure(err error) string {
 	if errors.Is(err, client.ErrAuth) {
 		return "the session ended, run lm login"
 	}
-	var syntax *json.SyntaxError
-	var shape *json.UnmarshalTypeError
-	if errors.As(err, &syntax) || errors.As(err, &shape) {
+	var unreadable *client.AnswerUnreadable
+	if errors.As(err, &unreadable) {
 		return "the hub's answer could not be read"
 	}
 	return "no answer from the hub"
@@ -159,6 +160,30 @@ func checked(cmd *cobra.Command, err error) error {
 		words = f.words
 	}
 	return &VerdictExit{Code: checkUnknown, Line: "LUX UNKNOWN - " + words}
+}
+
+// printExportsToSee prints, under the rules, the exports that need a hand (#2697), and nothing when none does. An export
+// takes a figure out, it does not make it: it changes no verdict, so --check never comes here, and exports that cannot
+// be read are said on stderr with the rules already shown.
+func printExportsToSee(cmd *cobra.Command, c *client.Client) {
+	exports, err := c.ExportList()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "! the exports could not be read: %v\n", err)
+		return
+	}
+	var rows [][]string
+	for _, e := range exports {
+		if e.WaitingPasses {
+			e.Waiting = "" // no hand is needed: lm export list still says it
+		}
+		if state := exportState(e); state != "" {
+			rows = append(rows, []string{e.Name, e.Source(), state})
+		}
+	}
+	if len(rows) > 0 {
+		fmt.Fprintln(cmd.OutOrStdout())
+		printTable(cmd.OutOrStdout(), "", []string{"EXPORT", "SOURCE", "STATE"}, rows)
+	}
 }
 
 func ruleName(r client.LuxRule) string {

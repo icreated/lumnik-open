@@ -12,6 +12,7 @@ import jakarta.interceptor.AroundInvoke;
 import jakarta.interceptor.Interceptor;
 import jakarta.interceptor.InvocationContext;
 import jakarta.ws.rs.WebApplicationException;
+import org.jboss.logging.Logger;
 
 import java.util.Set;
 
@@ -29,6 +30,8 @@ import java.util.Set;
 @Priority(Interceptor.Priority.PLATFORM_BEFORE + 100)
 public class DeploymentWideInterceptor {
 
+    private static final Logger LOG = Logger.getLogger(DeploymentWideInterceptor.class);
+
   static final String REFUSAL = "deployment-wide: this hub serves several tenants, and entities, views, apps and the "
       + "platform corpus are written by lm_superadmin only";
 
@@ -45,11 +48,16 @@ public class DeploymentWideInterceptor {
       return ctx.proceed();
     }
     if (ManifestOwner.fromTheHub(CurrentTenantHolder.get())) {
-      throw new WebApplicationException(ApiErrors.forbidden(HUB_REFUSAL));
+      throw refused(ctx, roles, HUB_REFUSAL);
     }
     try (Verdict verdict = tenancy.hold()) {
-      if (verdict.multiTenant()) throw new WebApplicationException(ApiErrors.forbidden(REFUSAL));
+      if (verdict.multiTenant()) throw refused(ctx, roles, REFUSAL);
       return ctx.proceed();
     }
+  }
+
+  private static WebApplicationException refused(InvocationContext ctx, Set<String> roles, String why) {
+    LOG.warnf("Access denied: deployment-wide, required=[lm_superadmin], actual=%s, method=%s", roles, ctx.getMethod().getName());
+    return new WebApplicationException(ApiErrors.forbidden(why));
   }
 }

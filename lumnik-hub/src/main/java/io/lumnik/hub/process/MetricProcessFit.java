@@ -2,6 +2,7 @@ package io.lumnik.hub.process;
 
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.common.unit.Vocabulary;
+import io.lumnik.hub.metric.CompiledRules;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricColumns.Column;
 import io.lumnik.hub.metric.MetricColumns.Kind;
@@ -79,18 +80,22 @@ public class MetricProcessFit {
      * It fits: the metric, as validated now, and the Process's rule, parsed once — its {@code when} or its table of
      * bands (#2301). {@code periodEntries} are the periods entries whose columns the Process reads (#2304), in the
      * order it cites them, each once. {@code keys} are the metric's group keys: built once per evaluation, never once
-     * per decision.
+     * per decision. {@code rules} are those the metric's stored version was compiled by ({@link CompiledRules}).
      */
-    public record Fits(StoredMetric metric, Validated v, Rule rule, List<String> periodEntries, List<String> keys)
-        implements Fit {
+    public record Fits(StoredMetric metric, Validated v, Rule rule, List<String> periodEntries, List<String> keys,
+                       List<String> rules) implements Fit {
 
         public Fits(StoredMetric metric, Validated v, Rule rule, List<String> periodEntries) {
-            this(metric, v, rule, periodEntries, MetricColumns.keys(v));
+            this(metric, v, rule, periodEntries, MetricColumns.keys(v), List.of());
+        }
+
+        Fits compiledBy(List<String> rules) {
+            return new Fits(metric, v, rule, periodEntries, keys, rules);
         }
 
         /** Whether two generations compare for this Process on this metric (spec §10). */
         public WatchFingerprint fingerprint() {
-            return WatchFingerprint.of(v, rule);
+            return WatchFingerprint.of(v, rule, rules);
         }
 
         /**
@@ -138,8 +143,10 @@ public class MetricProcessFit {
      */
     public Fit check(Connection c, long tenant, StoredProcess p, Predicate<String> reads) {
         StoredMetric m = metrics.find(c, tenant, p.onMetric()).orElse(null);
-        return fit(m, () -> MetricValidator.validate(MetricManifestParser.INSTANCE.parse(m.yaml()),
+        Fit fit = fit(m, () -> MetricValidator.validate(MetricManifestParser.INSTANCE.parse(m.yaml()),
             compiler.columnsOf(c, tenant, m.entity(), m.owner())), p, reads);   // its owner's units (#2541)
+        if (!(fit instanceof Fits fits)) return fit;
+        return fits.compiledBy(CompiledRules.stored(c, tenant, m.name(), m.definitionVersion()));
     }
 
     /**

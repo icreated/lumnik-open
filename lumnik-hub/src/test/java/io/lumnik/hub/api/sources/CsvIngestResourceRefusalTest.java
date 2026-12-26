@@ -29,8 +29,7 @@ class CsvIngestResourceRefusalTest {
         Response r = resource.refused(new IllegalArgumentException());
 
         assertEquals(400, r.getStatus(), "a missing message must not turn the refusal into a 500");
-        assertNotNull(asError(r), "the error field must survive a null message");
-        assertFalse(asError(r).isBlank(), "an empty reason teaches nothing");
+        assertEquals("Bad Request", asError(r), "the status's words, never the exception's class (#2658)");
     }
 
     @SuppressWarnings("unchecked")

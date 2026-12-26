@@ -22,6 +22,10 @@ The metric declares that number once:
 - `scope` is who may read the metric. It must be one of the entity's scopes.
 - `where: status~cours` keeps every status that contains `cours`, in any case. One filter catches
   `En cours`, `encours`, and an `EN COURS` typed tomorrow.
+- `where: ordered_at>=2026-08-01` starts at midnight in the entity's [`zone`](../entities-types.md), as the
+  months of `by: [{ month: ordered_at }]` do.
+  Without a `zone`, midnight is UTC. To name an instant yourself, write its offset:
+  `ordered_at>=2026-08-01T00:00:00Z`.
 - `count: rows` counts the orders that pass `where`.
 - `sum: amount` adds their amounts. A sum always carries a `unit`. A count has none. When the
   column holds another unit of the same kind (`kg` for a sum in `t`), the hub converts the figure

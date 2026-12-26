@@ -33,7 +33,7 @@ public class CalloutResource {
 
         String fqn = resolveEntityClassName(moduleId, entityType);
         CalloutBinding b = registry.findCallout(fqn, field)
-            .orElseThrow(() -> new NotFoundException("No callout for " + fqn + "#" + field));
+            .orElseThrow(() -> new NotFoundException("No callout for " + moduleId + "/" + entityType + "#" + field));
 
         Class<?> entityClass = Class.forName(fqn);
         Object entityInstance = mapper.convertValue(partialEntity, entityClass);

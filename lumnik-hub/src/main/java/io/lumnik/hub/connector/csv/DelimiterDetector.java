@@ -1,6 +1,8 @@
 package io.lumnik.hub.connector.csv;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -14,7 +16,8 @@ public final class DelimiterDetector {
   private static final char[] CANDIDATES = { ',', ';', '\t', '|' };
 
   public static char detect(Path file, Charset encoding) {
-    try (Reader rdr = Files.newBufferedReader(file, encoding)) {
+    // a byte the encoding cannot read is replaced: it is no reason to miss the delimiter
+    try (Reader rdr = new BufferedReader(new InputStreamReader(Files.newInputStream(file), encoding))) {
       char[] buf = new char[8192];
       int n = rdr.read(buf);
       if (n <= 0) return ',';

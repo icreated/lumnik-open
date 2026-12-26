@@ -721,7 +721,8 @@ class ProcessApplyResourceIT {
             Assertions.assertFalse(refused.getMessage().contains("pra-audit") || refused.getMessage().matches(".*\\d.*"),
                 refused.getMessage());
         listedPraWindow().body("find { it.name == 'pra-audit' }.enabled", is(true))
-            .body("find { it.name == 'pra-audit' }.reason", nullValue());
+            // its card was written by hand: the Entity is not in that scope, which a list says (#2729)
+            .body("find { it.name == 'pra-audit' }.reason", containsString("not in the 'audit' scope"));
         Assertions.assertEquals(RAW_ORDERS, storedOrders(), "the stored Entity is as it was");
         Assertions.assertEquals(view, ordersView(), "the view is as it was");
     }

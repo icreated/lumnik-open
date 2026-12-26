@@ -6,6 +6,7 @@ import io.lumnik.hub.entity.EntityFormulaCitation;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.JoinedWindows;
 import io.lumnik.hub.entity.MetricJoiners;
+import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.metric.MetricColumns;
 import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricReader;
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import io.quarkus.agroal.DataSource;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -70,6 +72,7 @@ public class PeriodCapture {
     private static final int FETCH = 1000;
 
     @Inject AgroalDataSource ds;   // lumnik_app: the source's own RLS applies, and the close's grants
+    @Inject @DataSource("admin") AgroalDataSource adminDs;   // holds what the close reads in its scope
     @Inject CloseSnapshotStore store;
     @Inject ProcessManifestStore processes;
     @Inject MetricProcessFit fit;
@@ -94,25 +97,40 @@ public class PeriodCapture {
      */
     public CloseSnapshot close(long tenant, Long closedBy, PeriodRequest request, Predicate<String> mayClose) {
         try {
-            return Jdbc.transaction(ds, "PeriodCapture.close", c -> {
-                Jdbc.repeatableRead(c);   // the transaction's first statement: one snapshot for everything below
-                TenantRlsScope.applyToOwnTransaction(c, tenant);
-                // the cut: the transaction's own instant, the database's clock the runs' ends are written in
-                Instant cut = Jdbc.queryOne(c, "PeriodCapture.cut", "SELECT now()", ps -> { },
-                    rs -> Jdbc.instant(rs, 1)).orElseThrow();
-                PeriodTiers.Resolved tiers = PeriodTiers.resolve(c, tenant, request, processes, mayClose);
-                Judge judge = Judge.of(tiers, cut);
-                Captured captured = "entity".equals(tiers.source().kind())
-                    ? entity(c, tenant, tiers, judge) : metric(c, tenant, tiers, judge);
-                CloseSnapshot close = new CloseSnapshot(request.name(), tiers.scope(), tiers.source(), tiers.tiers(),
-                    tiers.defaultTier(), captured.metrics(), captured.freshness(), cut, closedBy,
-                    request.replaces(), null, captured.subjects().size(), captured.subjects());
-                store.insert(c, tenant, close);
-                return close;
+            // Held on a transaction around the close's own, to its commit (#2761): the close reads one snapshot, and what
+            // it waited for inside it would not be seen. Its Processes are resolved here to know what to hold.
+            return Jdbc.transaction(adminDs, "PeriodCapture.held", held -> {
+                PeriodTiers.Resolved asked = PeriodTiers.resolve(held, tenant, request, processes, mayClose);
+                if ("metric".equals(asked.source().kind())) MetricStore.hold(held, tenant, asked.source().name());
+                else if (!TableScope.held(held, tenant, asked.scope(), asked.processes().getFirst().onTable()))
+                    throw new Refused(409, TableScope.left(asked.scope(), asked.processes().getFirst().onTable()));
+                return closeHeld(tenant, closedBy, request, mayClose, asked);
             });
         } catch (RuntimeException e) {
             throw store.refusal(e, tenant, request.name(), request.replaces()).orElseThrow(() -> e);
         }
+    }
+
+    private CloseSnapshot closeHeld(long tenant, Long closedBy, PeriodRequest request, Predicate<String> mayClose,
+                                    PeriodTiers.Resolved asked) {
+        return Jdbc.transaction(ds, "PeriodCapture.close", c -> {
+            Jdbc.repeatableRead(c);   // the transaction's first statement: one snapshot for everything below
+            TenantRlsScope.applyToOwnTransaction(c, tenant);
+            // the cut: the transaction's own instant, the database's clock the runs' ends are written in
+            Instant cut = Jdbc.queryOne(c, "PeriodCapture.cut", "SELECT now()", ps -> { },
+                rs -> Jdbc.instant(rs, 1)).orElseThrow();
+            PeriodTiers.Resolved tiers = PeriodTiers.resolve(c, tenant, request, processes, mayClose);
+            if (!tiers.scope().equals(asked.scope()) || !tiers.source().equals(asked.source()))
+                throw new Refused(409, "the period's processes were applied again while it closed; close it again");
+            Judge judge = Judge.of(tiers, cut);
+            Captured captured = "entity".equals(tiers.source().kind())
+                ? entity(c, tenant, tiers, judge) : metric(c, tenant, tiers, judge);
+            CloseSnapshot close = new CloseSnapshot(request.name(), tiers.scope(), tiers.source(), tiers.tiers(),
+                tiers.defaultTier(), captured.metrics(), captured.freshness(), cut, closedBy,
+                request.replaces(), null, captured.subjects().size(), captured.subjects());
+            store.insert(c, tenant, close);
+            return close;
+        });
     }
 
     /** The tiers in priority order, each with its condition parsed once, and the default. */

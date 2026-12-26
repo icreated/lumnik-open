@@ -113,12 +113,10 @@ public class RestDiscoveryResource {
             // and land as a 500. `ConfigValidationException` is caught before its supertype.
             return ApiErrors.badRequest("connector " + c.getName() + ": " + misconfigured.getMessage());
         } catch (ConnectorException refused) {
-            // ResponseStatusGuard already named the status and bounded an excerpt of the body —
+            // ResponseStatusGuard already named the status, never the body (#2683) —
             // TransientFailureException extends this, so one catch covers the 429 and the 401.
             // Throwing it on turned a diagnosable refusal into Internal Server Error + an error id.
-            // The message carries a bounded excerpt of the UPSTREAM BODY (ResponseStatusGuard), which
-            // can hold a token or personal data. It is returned to the caller who asked for it and
-            // goes no further: an application log is broader, longer-lived, and shipped elsewhere.
+            // It is returned to the caller who asked for it; the log names the connector and the path.
             LOG.warnf("REST probe refused for connector %s path %s (detail returned to the caller)",
                 cid, Urls.forDisplay(endpointPath));
             return ApiErrors.status(502, refused.getMessage()).build();
@@ -136,7 +134,7 @@ public class RestDiscoveryResource {
     }
 
     /**
-     * The 502 body of a source nobody answered on: the failure's kind and class, never its
+     * The 502 body of a source nobody answered on: the failure's kind in words, never its
      * message, which can quote the integrator's URL — userinfo, a token in the path or the query
      * (#1164). Never empty either: a ConnectException's message can be null.
      */

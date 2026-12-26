@@ -18,7 +18,7 @@ Ingestion reads your ERP and never writes back. The source stays the system of r
 <div class="lm-meta-item" markdown>
 <strong>Isolated by RLS</strong>
 
-Row-Level Security on every tenanted table. The request-path role cannot bypass it.
+The database keeps each tenant's ingested rows apart. A query from the chat cannot go around it.
 </div>
 <div class="lm-meta-item lm-meta-item--accent" markdown>
 <strong>Read-only role under LLM SQL</strong>
@@ -72,7 +72,7 @@ flowchart LR
     jwt -->|"API · views · ingestion"| app
     jwt -->|"LLM-generated SQL"| ro
   end
-  app --> pg[("PostgreSQL<br/>tenant policy on<br/>every tenanted table")]
+  app --> pg[("PostgreSQL<br/>each tenant's rows<br/>kept apart")]
   ro --> pg
   adm -->|"migrations · DDL · purge"| pg
   hub -.- llm["Ollama<br/>local by default"]
@@ -135,10 +135,10 @@ lumnik=*> SELECT count(*) FROM connector.t_orders;
 
 ```
 $ lm secret list
-NAME                           ROTATED_AT                     DESCRIPTION
-ACME_API_KEY                   -
-ACME_BASIC_PW                  -
-SFTP_ERP_PASSWORD              -
+NAME                           ROTATED_AT                     SCOPES               DESCRIPTION
+ACME_API_KEY                   -                              -
+ACME_BASIC_PW                  -                              -
+SFTP_ERP_PASSWORD              -                              -
 ```
 
 ```
@@ -188,43 +188,48 @@ Which edition you run decides the rows marked *edition* below. [Editions](../edi
 
 | Question | Answer, in short | Page |
 |---|---|---|
-| What stops tenant A reading tenant B? | PostgreSQL Row-Level Security on every tenanted table; the request role cannot bypass it. | [RLS](rls.md) |
+| What stops tenant A reading tenant B? | The database keeps your data apart, with Row-Level Security: ingested rows, runs, rows set aside. The hub keeps the rest apart itself: the decisions of the inbox, and your entities, views, apps, metrics, vitals and units. | [RLS](rls.md) |
 | Can we plug in our own IdP? | Any OIDC issuer. Tested with Keycloak only. *Edition:* first login needs JIT provisioning, absent from lumnik Open. | [BYO IdP](byo-idp.md) |
 | Is password guessing throttled? | The shipped realm has brute-force detection on. With your own IdP it is your IdP's policy. | [Users & scopes](identity-admin.md) |
 | Does a departure cut access, and how fast? | Archive the hub row: the next request is refused. Disable in the IdP alone: a live token keeps working until it expires (5 minutes on the bundled realm). | [Offboarding](offboarding.md#the-clock) |
 | Are stored credentials encrypted? | pgcrypto AES-256 under two keys held in `.env`. No key rotation tooling. | [Secrets at rest](rls.md#secrets-at-rest-the-master-key) |
 | Is our ingested data encrypted at rest? | **No.** Mirror tables and the RAG corpus are plaintext columns. Disk and backup encryption are your layer. | [Data at rest](rls.md#data-at-rest-what-is-encrypted-and-what-is-not) |
 | Is traffic encrypted end to end? | TLS at the edge only. Plain HTTP behind it, on your internal network. | [Data in transit](rls.md#data-in-transit-where-tls-stops) |
-| Can we honour access and erasure requests? | Access is manual. Erasure of ingested data is a rebuild: delete the entity (for every tenant) and the connector, re-apply, re-ingest. | [GDPR](gdpr.md#the-rights-in-practice) |
-| Who did what, when? | Configuration applies and deletes, entity reads, direct searches, data leaving the hub and users written through SCIM (*edition*: SCIM is absent from lumnik Open); not questions, SQL or webhook settings. | [The audit trail](#the-audit-trail) |
-| Can one tenant exhaust our capacity? | Chat, RAG search, view generation and direct search are capped per tenant per minute. Single node only. | [Rate limits](../operations/rate-limits.md) |
+| Can we honour access and erasure requests? | Access is manual. Erasure of ingested data is a rebuild: delete the entity and the connector, apply them again, run again. Closed periods and resolved identities stay. | [GDPR](gdpr.md#the-rights-in-practice) |
+| Who did what, when? | Configuration applies and deletes, user writes, entity reads, direct searches and data leaving the hub. Not questions, SQL or webhook settings. *Edition:* SCIM is absent from lumnik Open. | [The audit trail](#the-audit-trail) |
+| Can one tenant exhaust our capacity? | Chat, search and view generation are limited per user and per minute, under a ceiling per tenant. Each hub counts on its own: with two hubs, the real limit is up to twice the setting. | [Rate limits](../operations/rate-limits.md) |
 | Can we recover from data loss? | Scripted hot PostgreSQL dump at the cron interval you choose. No point-in-time recovery. | [Backup & restore](../operations/backup-restore.md) |
 | How long are ingested rows kept? | Until the connector is deleted. | [GDPR](gdpr.md#where-personal-data-can-live) |
-| Does the hub log personal data? | At the default level the login path logs no subject or issuer, and chat logs counts, never a question or a row. `DEBUG` may echo data. There is no written log-content policy. | [Reading the logs](../recipes/logs.md) |
-| Can the model write, or read another tenant? | No. Generated SQL runs as `lumnik_readonly` under RLS: one `SELECT`, `LIMIT 500`. No conversation history is stored. Nothing leaves your network unless you configure a cloud provider. | [Ask honesty](../transparency/ask-honesty.md) |
+| Does the hub log personal data? | It can. A login logs no name, and a chat that succeeds logs counts only. But a question that fails can leave a value in the log, a customer's name for instance, and `DEBUG` logs more. Protect the hub's log like your data. | [Reading the logs](../recipes/logs.md) |
+| Can the model write, or read another tenant? | No. Generated SQL runs as `lumnik_readonly` under RLS: one `SELECT`, `LIMIT 500`. No conversation history is stored. Nothing leaves your network unless you configure a cloud provider: it then receives the questions and [the rows they return](gdpr.md#the-posture-in-three-sentences). | [Ask honesty](../transparency/ask-honesty.md) |
 | How do we report a vulnerability? | Email `contact@lumnik.fr`, subject `[lumnik security]`, never a public issue. Acknowledgment within 72 hours, fix or mitigation within 14 days. Supported: the latest `v1.x`. | `SECURITY.md`, at the root of every edition |
 
 ## The audit trail
 
 Rows land in `core.audit_event` within about two seconds of the gesture. Each row carries the
-tenant, and the acting user when there is one (a JIT first login and SCIM have none). A gesture
+tenant and the acting user. A JIT first login and a SCIM write have no acting user. A gesture
 lands once, also when several hub replicas run.
 
 | `entity_type` | `operation` | `changes` carries | Written by |
 |---|---|---|---|
-| `User` | `CREATE`, `UPDATE` | `login`, `email`, `locked`, `defaultScope`, `archivedAt`, `deletedAt`, after the write; `via: scim` for a SCIM write | the users API, `lm scope set`, JIT first login and SCIM (both with no actor) |
+| `User` | `CREATE`, `UPDATE` | `login`, `email`, `locked`, `defaultScope`, `archivedAt`, `deletedAt`, after the write; `via: scim` for a SCIM write | the users API, `lm scope set`, JIT first login and SCIM |
 | `Secret` | `CREATE`, `UPDATE`, `DELETE` | `name`, `description`, `rotatedAt`; never the value | `lm secret set`, `lm secret rm` |
 | `Connector` | `APPLY`, `DELETE` | `name`, `type`, `tags`, `via`; `manifest_sha256` when `via` = `manifest`. Never the configuration | see `via` below |
 | `Entity` | `APPLY`, `DELETE` | `scopes`; `manifest_sha256` on `APPLY` | `lm entity apply`, `lm entity delete` |
 | `Entity` | `READ` | nothing | `lm entity get`, the entity API |
 | `Entity` | `EGRESS` | rows, bytes, SHA-256 of the file | `lm entity export` |
 | `SearchIndex` | `APPLY`, `DELETE`, `REBUILD`, `CANCEL` | `DELETE` by an entity delete names that entity and lands in the tenant that owned the index; `REBUILD`/`CANCEL` carry the run id | `lm search …`, `lm entity delete` |
+| `Metric` | `APPLY`, `DELETE` | `scope`; `manifest_sha256` on `APPLY` | `lm metric apply`, `lm metric delete` |
+| `Vital` | `APPLY`, `DELETE` | `scope` and `manifest_sha256` on `APPLY` | `lm vital apply`, `lm vital rm` |
+| `Units` | `APPLY`, `DELETE` | `manifest_sha256` on `APPLY` | `lm units apply`, `lm units rm` |
+| `period` | `close` | `scope`, the tiers, how many subjects, the close it replaces | `lm period close` |
 | `Search` | `READ` | entities hit, hit count; never the query text | `lm search query`, the PWA's Search tab |
 | `SavedView` | `APPLY`, `DELETE` | `scope`; `manifest_sha256` on `APPLY` | `lm view apply`, `lm view rm` |
 | `WorkflowManifest` | `APPLY`, `UPDATE`, `DELETE` | `scope`; `table`, `column` and `manifest_sha256` on `APPLY`; `enabled` on `UPDATE` | `lm workflow apply`, `disable`, `enable`, `rm` |
 | `Process` | `APPLY`, `UPDATE`, `DELETE` | `scope`; `table` and `manifest_sha256` on `APPLY`; `enabled` on `UPDATE` | `lm process apply`, `disable`, `enable`, `rm` |
 | `AppRegistration` | `APPLY`, `DELETE` | `scope`, `manifest_sha256`, `demoted_default` (the app that lost the default flag) | `lm app apply`, `lm app rm` |
-| `Export` | `APPLY` | `scope`, entity, `manifest_sha256` | `lm export apply` |
+| `Export` | `APPLY`, `DELETE` | `scope`, `manifest_sha256`; the entity on `APPLY` | `lm export apply`, `lm export rm` |
+| `Export` | `UPDATE` | `scope`, `suspended`, `reason` | an entity or metric apply that suspends the export |
 | `Export` | `EGRESS` | entity, rows, bytes, SHA-256 of the file, destination kind and location | each delivered export run |
 
 The `via` of a `Connector` row names the gesture:
@@ -251,7 +256,7 @@ $ lm entity get Customer --filter email=jeanne.martin@example.com
 CUSTOMER_ID  NAME           EMAIL                      CITY  _CONFLICTS
 C-1001       Jeanne Martin  jeanne.martin@example.com  Lyon  {}
 $ lm entity delete customer
-Type 'delete' to delete entity customer — its view, for every tenant: delete
+Type 'delete' to delete entity customer — its view (for every tenant if the entity is shared): delete
 deleted: customer
 $ lm connector delete erp-customers
 Type 'delete' to delete connector erp-customers (csv-file) — 3 rows of connector.t_erp_customers, its run history and RAG chunks: delete
@@ -283,12 +288,17 @@ $ shasum -a 256 erp-customers.yaml
 
 - Anything not in the table above, e.g. webhook targets, notification rules, SCIM tokens,
   tenants, orgs, hook toggles.
+- **Who opened a view or a record**, with `lm view` or in the app. Only `lm entity get` and a direct
+  search are recorded.
+- Who read the inbox, a metric's figures or the conflicts.
 - Questions asked, the SQL that ran, chat and RAG searches.
 - Connector runs (they have their own [run ledger](../connectors/index.md)), a connector's
   endpoint edits, pause and resume.
 
 ### Retention and integrity
 
+- **A line can be missing.** When the hub cannot write it, the action still goes through, and the hub's log says
+  `Audit capture skipped for …`. Set an alert on that text.
 - A nightly purge deletes rows older than `LUMNIK_AUDIT_RETENTION_DAYS` (default 365; `0` keeps
   forever). There is no per-row erasure.
 - No read surface: query the table directly, as above, as `lumnik_admin` or as `lumnik_app`
@@ -306,8 +316,19 @@ them. [Reading the logs](../recipes/logs.md)
 | role | `Access denied: required=[…], actual=[…], method=…` |
 | scope | `Access denied: scope not granted, granted=[…]` |
 | SCIM | `SCIM auth refused: GET /scim/v2/… reason=missing` or `reason=unknown-or-revoked` |
-| token | `JWT auth rejected: <reason>` |
+| platform API | `Platform API refused: GET /api/platform/secrets status=403 user=12 actual=[lm_user] required=lm_integrator`; `status=401 user=-` for a call without a token |
+| tenant | `Access denied: tenant not granted, tenant=2, asked=1`: the caller's tenant, then the one in the address |
+| what every tenant shares | `Access denied: deployment-wide, required=[lm_superadmin], actual=[…], method=…` |
+| token without what the hub reads in it, or no token | `JWT auth rejected: <reason>` |
+| token the hub does not take | `JWT auth rejected: GET /api/… status=401 expired token`, `token for another audience`, `token of another issuer` or `invalid token` |
+| impersonation | `acting_as_tenant claim rejected: bearer lacks lm_superadmin` |
 | deactivated user | `login denied: user is deactivated` or `login denied: external identity is deactivated` |
+
+- The path is written as it came, escaped, without its query, up to 200 characters. `user` is the caller's number in lumnik, never a name.
+- Past 120 lines in a minute, the platform API's `401`, its `403`, the two kinds of refused token and SCIM are each counted
+  instead. The next line of that kind says how many were left out: `401: 940 more refusals since … were not written`.
+- An `expired token` line is ordinary: a tool that calls with its last token before it renews it leaves one. Many
+  `invalid token` lines are not.
 
 ## Not built yet
 
@@ -325,7 +346,8 @@ Collect these for your risk register.
 **Personal data**
 
 - No DSAR export endpoint. No automated hard-delete of user accounts. No deletion propagation
-  from sources to mirror tables. No API to erase a dead-letter payload.
+  from sources to mirror tables. No command to erase a row set aside, a closed period or a resolved
+  identity.
   [GDPR](gdpr.md#not-built-yet-recorded-not-hidden)
 
 **Database trust boundary**
@@ -333,8 +355,8 @@ Collect these for your risk register.
 - Whoever holds `lumnik_admin` or the superuser reads every tenant. Code on the admin datasource
   filters by tenant itself; RLS will not catch a bug there.
 - RLS trusts the tenant the hub resolved from the JWT.
-- Saved views and entity manifests are hub-wide definitions, bound by scope grants. The data
-  they render still goes through RLS.
+- Entities, views, apps, metrics, vitals, units and the inbox's decisions are kept apart by the hub, not
+  by the database. The rows a view shows go through RLS.
 - The business-scope boundary inside a tenant is a guard on generated SQL, not a database policy.
 
 **Capacity & recovery**
@@ -365,6 +387,11 @@ Collect these for your risk register.
 **Supply chain**
 
 - The hub image is published without a signature or an SBOM attestation.
+
+**Exported files**
+
+- A text that starts with `=`, `+`, `-` or `@` can become a formula when Excel opens the file:
+  [open it as text](../apps/exports.md#open-it-in-excel).
 
 **The model**
 

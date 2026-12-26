@@ -5,6 +5,7 @@ import io.lumnik.jdbc.spi.Comparison;
 import io.lumnik.jdbc.spi.KeyComparison;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JdbcQueryBuilderPlanTest {
 
   private static final JdbcCursor CURSOR = new JdbcCursor("u", "2026-01-01T00:00:00Z", Map.of("id", 1L));
-  private static final JdbcRunBound BOUND = new JdbcRunBound(List.of("u", "id"), List.of("x", 9L));
+  private static final JdbcRunBound BOUND = new JdbcRunBound(List.of("u", "id"), List.of("x", 9L), Instant.EPOCH);
 
   /** PostgreSQL for everything but the two fragments, which expand the tuple like Oracle would. */
   private static class ExpandingDialect extends PostgresDialect {

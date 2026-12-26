@@ -4,10 +4,28 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JsonNodesTest {
+
+    /** #2658: a decoded JSON value is named by its JSON type with its article, never by its Java class. */
+    @Test void typeOf_namesTheJsonTypeNeverTheJavaClass() {
+        assertThat(JsonNodes.typeOf("x")).isEqualTo("a string");
+        assertThat(JsonNodes.typeOf(42)).isEqualTo("a number");
+        assertThat(JsonNodes.typeOf(new BigDecimal("4.2"))).isEqualTo("a number");
+        assertThat(JsonNodes.typeOf(true)).isEqualTo("a boolean");
+        assertThat(JsonNodes.typeOf(List.of())).isEqualTo("a list");
+        assertThat(JsonNodes.typeOf(Map.of())).isEqualTo("an object");
+        assertThat(JsonNodes.typeOf(null)).isEqualTo("null");
+        assertThat(JsonNodes.typeOf(new Object())).isEqualTo("a value of another kind");
+    }
+
     private final ObjectMapper m = new ObjectMapper();
 
     @Test void nonBlank_trueOnlyForNonBlankText() {

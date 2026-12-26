@@ -27,6 +27,10 @@ whether the account still exists.
 
 Do both. Your own IdP's lifespans may differ.
 
+**A live event stream already open** (`lm ui`, or your own tool on `/api/platform/events/stream`) is one long request. It
+ends with its token, and after 5 minutes at the latest. The next one is judged as any call: refused once the hub row is
+archived, or once the token has expired.
+
 IdP verification is off by default and costs one IdP round trip per request. On Helm, set
 `auth.verifyWithIdp=true`. On self-host, set `LUMNIK_AUTH_VERIFY_WITH_IDP=true` in `.env`, then
 run `./deploy/selfhost/up.sh`.
@@ -40,8 +44,7 @@ the tenant. Check *before* the last day that the departing consultant is not the
     - Archive: `DELETE /api/tenants/{tid}/users/{id}` (or SCIM `active: false`). Their next
       `lm` call prints `Error: access refused (403): user is deactivated`.
     - Disable: console at `http://localhost:8180`, realm `lumnik` → Users → the account →
-      **Enabled: off**. No new token is issued. On Helm's bundled Keycloak this does not survive
-      a pod restart: there, archiving the hub row is the step that lasts.
+      **Enabled: off**. No new token is issued.
 2. **Revoke any SCIM token they minted**: `DELETE /api/tenants/{tid}/scim-tokens/{id}`,
    immediate. [Token lifecycle](scim.md#token-lifecycle)
 3. **Change every password they read in `.env`**, as a planned window, not a 5 p.m. gesture.
@@ -56,8 +59,6 @@ the tenant. Check *before* the last day that the departing consultant is not the
           tenant_id and user_id: admin-only
         ```
 
-      On a TLS install, run the [overlay command](../deploy.md#one-https-origin-the-tls-proxy)
-      again afterwards: `up.sh` leaves it out.
     - **The Postgres superuser**: `up.sh` does not change it. Set it in the database, then the
       same value as `POSTGRES_PASSWORD` in `.env`:
 

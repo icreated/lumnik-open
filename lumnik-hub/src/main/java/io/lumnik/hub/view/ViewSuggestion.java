@@ -3,6 +3,7 @@ package io.lumnik.hub.view;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.hub.json.JsonFailures;
 
 import java.util.List;
 
@@ -28,7 +29,8 @@ public record ViewSuggestion(String table, String title, List<String> columns,
         try {
             return MAPPER.readValue(s.substring(start, end + 1), ViewSuggestion.class);
         } catch (Exception e) {
-            throw new IllegalArgumentException("model output is not valid JSON: " + e.getMessage(), e);
+            // the kind and the place in words; the parser's own text stays the cause, for the model's retry (#2664)
+            throw new IllegalArgumentException("model output could not be read: " + JsonFailures.words(e), e);
         }
     }
 

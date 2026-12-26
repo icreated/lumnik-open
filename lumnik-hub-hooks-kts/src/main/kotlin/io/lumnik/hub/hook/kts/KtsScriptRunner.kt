@@ -5,10 +5,10 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import javax.script.Bindings
 import kotlin.script.experimental.api.KotlinType
-import kotlin.script.experimental.api.ResultWithDiagnostics
 import kotlin.script.experimental.api.ScriptCompilationConfiguration
 import kotlin.script.experimental.api.ScriptDiagnostic
 import kotlin.script.experimental.api.ScriptEvaluationConfiguration
+import kotlin.script.experimental.api.SourceCode
 import kotlin.script.experimental.api.onSuccess
 import kotlin.script.experimental.api.providedProperties
 import kotlin.script.experimental.api.valueOr
@@ -103,12 +103,29 @@ class KtsScriptRunner {
         val klass = host.runInCoroutineContext {
             host.compiler(script, compilation)
                 .onSuccess { it.getClass(ScriptEvaluationConfiguration.Default) }
-        }.valueOr { throw IllegalStateException("Kotlin script compilation failed for $name:\n${it.render()}") }
+        }.valueOr { failure ->
+            val errors = failure.reports.filter { it.severity >= ScriptDiagnostic.Severity.ERROR }
+            throw ScriptCompileException(name, errors.firstNotNullOfOrNull { it.location?.start },
+                errors.joinToString("\n") { it.render(withStackTrace = false) })
+        }
         // The compiler declares the provided property's exact type on the generated constructor.
         return Compiled(klass.java.getConstructor(Bindings::class.java))
     }
+}
 
-    private fun ResultWithDiagnostics.Failure.render(): String =
-        reports.filter { it.severity >= ScriptDiagnostic.Severity.ERROR }
-            .joinToString("\n") { it.render(withStackTrace = false) }
+/**
+ * A script that does not compile (#2683). Its message says nothing of the compiler's [report] — whose words can quote
+ * the script's text, and which only the hub's log reads — so a refusal that forgets this type pastes none of it. The
+ * message names the compiled resource (an internal path, for a csv-file hook): a refusal names the reference the
+ * manifest wrote instead, with [refusal].
+ */
+class ScriptCompileException(script: String, at: SourceCode.Position?, val report: String) :
+    IllegalStateException("Kotlin script $script ${said(at)}") {
+
+    /** "does not compile at line N, column C" — the first located error's position, or none when the compiler gave none. */
+    val refusal: String = said(at)
+
+    private companion object {
+        fun said(at: SourceCode.Position?) = "does not compile" + if (at == null) "" else " at line ${at.line}, column ${at.col}"
+    }
 }

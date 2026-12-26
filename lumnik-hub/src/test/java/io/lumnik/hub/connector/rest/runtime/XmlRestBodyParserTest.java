@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.runtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
@@ -105,6 +106,28 @@ class XmlRestBodyParserTest {
         assertThatThrownBy(() -> new XmlRestBodyParser("$.a").reparse(json))
             .isInstanceOf(ConnectorException.class)
             .hasMessage("the response is not readable XML (Content-Type application/json)");
+    }
+
+    /**
+     * #2683, Sergey's review of #2692: the header is the source's too. A media type and a charset the hub knows are said,
+     * in their canonical spelling; any other — a sentinel in the subtype, in the charset, another parameter, a header
+     * that is no media type — has a generic label. The capture in rest.md (text/xml;charset=utf-8) reads the same.
+     */
+    @Test
+    void a_content_type_is_said_only_in_the_types_and_charsets_the_hub_knows() {
+        assertThat(refusalFor("Text/XML; Charset=UTF-8; note=SENTINEL-7f3"))
+            .isEqualTo("the response is not readable XML (Content-Type text/xml;charset=utf-8)");
+        assertThat(refusalFor("application/x-sentinel-7f3; charset=utf-8"))
+            .isEqualTo("the response is not readable XML (an unrecognised Content-Type)");
+        assertThat(refusalFor("application/json; charset=sentinel-7f3"))
+            .isEqualTo("the response is not readable XML (Content-Type application/json with an unrecognised charset)");
+        assertThat(refusalFor("order SENTINEL-7f3 for acme"))
+            .isEqualTo("the response is not readable XML (an unrecognised Content-Type)");
+    }
+
+    private static String refusalFor(String contentType) {
+        RestResponse json = RestResponse.of(200, Map.of("Content-Type", List.of(contentType)), "{}");
+        return assertThrows(ConnectorException.class, () -> new XmlRestBodyParser("$.a").reparse(json)).getMessage();
     }
 
     @Test

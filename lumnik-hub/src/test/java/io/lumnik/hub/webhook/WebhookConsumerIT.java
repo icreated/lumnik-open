@@ -1,12 +1,12 @@
 package io.lumnik.hub.webhook;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.EventConsumerPosition;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.TestServers;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -34,7 +34,7 @@ class WebhookConsumerIT {
 
     @BeforeAll
     static void startWm() {
-        wm = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
+        wm = new WireMockServer(TestServers.onLoopback());
         wm.start();
     }
 

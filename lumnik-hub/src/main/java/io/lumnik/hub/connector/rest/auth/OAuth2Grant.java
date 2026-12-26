@@ -12,8 +12,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -25,8 +27,16 @@ final class OAuth2Grant {
     /** A token whose lifetime the server did not state, or stated in a form this does not read: a 401 renews it anyway. */
     private static final long UNSTATED_SECONDS = 300;
     private static final long MAX_MARGIN_SECONDS = 60;
-    /** An RFC 6749 §5.2 error code, read only in this shape: the body around it is the server's and is never shown. */
-    private static final Pattern ERROR_CODE = Pattern.compile("[A-Za-z0-9_.-]{1,64}");
+    /**
+     * The error codes OAuth 2.0 defines for a token request (RFC 6749 §5.2, RFC 8707's {@code invalid_target}, RFC 9449's
+     * DPoP codes), and the authorization errors servers also answer here (§4.1.2.1, OpenID Connect's). Compared without
+     * case, said in lower case. The body around one is the server's and is never shown; a code outside them is the
+     * server's choice too (#2683).
+     */
+    private static final Set<String> ERROR_CODES = Set.of("invalid_request", "invalid_client", "invalid_grant",
+        "unauthorized_client", "unsupported_grant_type", "invalid_scope", "invalid_target", "invalid_dpop_proof",
+        "use_dpop_nonce", "access_denied", "server_error", "temporarily_unavailable", "interaction_required",
+        "login_required", "consent_required");
     private static final Pattern SECONDS = Pattern.compile("\\d{1,9}");
 
     private final String tokenUrl;
@@ -115,9 +125,8 @@ final class OAuth2Grant {
     }
 
     static String refusal(RestResponse resp) {
-        JsonNode error = resp.json().path("error");
-        String code = error.isTextual() && ERROR_CODE.matcher(error.asText()).matches() ? " " + error.asText() : "";
-        return "OAuth2 token refused by the authorization server: HTTP " + resp.status() + code;
+        String error = resp.json().path("error").asText().toLowerCase(Locale.ROOT);
+        return "OAuth2 token refused by the authorization server: HTTP " + resp.status() + (ERROR_CODES.contains(error) ? " " + error : "");
     }
 
     private static String encode(String s) {

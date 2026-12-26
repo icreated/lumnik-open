@@ -85,7 +85,7 @@ public class WebhookDeliveryService {
             Thread.currentThread().interrupt();
             return DeliveryResult.failure("interrupted", 0, durationMs(start));
         } catch (Exception e) {
-            // The kind and the class, never the message (#1162): see OutboundFailure.
+            // The kind in words, never the message (#1162): see OutboundFailure.
             return DeliveryResult.failure(OutboundFailure.describe(e), 0, durationMs(start));
         }
     }

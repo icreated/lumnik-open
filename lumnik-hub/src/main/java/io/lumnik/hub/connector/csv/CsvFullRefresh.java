@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.csv;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.api.types.StreamEnd;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.writer.RefreshStage;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
@@ -17,9 +18,10 @@ import java.util.UUID;
  * drop folder and only ever adds — a glob grows file by file, and a remote transport keeps a
  * watermark over the files it took.
  *
- * <p>A run sweeps only when it read the file from its first row to its end and the run succeeded:
- * an unchanged file is not read again, and a run that resumed a file half-read by a failed one did
- * not meet the first half. Neither removes anything.
+ * <p>A run reads the file from its first row, always: one that a stopped run (a failure, a cancel, a hub that died)
+ * left half-read is not resumed (#2716). A resumed run cannot judge the whole file: it published the new rows beside
+ * the old ones, and the finished position kept any later run from repairing it. An unchanged file is not read again,
+ * and removes nothing.
  *
  * <p>Two guards, both refusing the run with nothing removed: an empty file, and a removal larger than
  * {@code refresh.max_removed} of the source's rows (30% unless declared; {@code off} or
@@ -41,7 +43,7 @@ public final class CsvFullRefresh {
     Map<String, Object> transport;
     try {
       transport = CsvFileConnectorType.resolveTransport(config);
-    } catch (IllegalArgumentException e) {
+    } catch (ConfigValidationException noTransport) {
       return Optional.empty();
     }
     String kind = String.valueOf(transport.getOrDefault("kind", "local"));
@@ -149,6 +151,16 @@ public final class CsvFullRefresh {
       + "parts of two versions — nothing was removed. The next run reads it again in full.";
 
   /**
+   * The file a stopped run left half-read is not there (#2756): the run fails, since read as "no file" it would end
+   * Completed with the interrupted refresh never done. Nothing is lost, and nothing to reset once the file is back.
+   */
+  static ConnectorException goneHalfRead(String file) {
+    return new ConnectorException("csv-file: " + file + " is gone, and the last run stopped before its end: the table "
+        + "still holds the version before. Put the file back and run again. If it will not come back, reset the "
+        + "endpoint's cursor (lm endpoint reset-cursor <connector>/<endpoint>).");
+  }
+
+  /**
    * The run-scope key of a run's {@link Pass} over its one file. No path in it: the reader holds the absolute path the
    * manifest's relative one names (#2001), the end of the stream holds the manifest's, and a key built from either
    * would miss the other — a full refresh has one file per run, so the key needs none.
@@ -156,22 +168,19 @@ public final class CsvFullRefresh {
   record PassKey() {}
 
   /**
-   * How the run's read of the file went: whether it started at the first row, how many rows it met,
-   * and whether the file stayed the same version from the first read to the last. Holds no resource;
+   * How the run's read of the file went: how many rows it met, and whether the file stayed the same version from the first read to the last. Holds no resource;
    * the run scope only keeps {@code AutoCloseable}s.
    */
   static final class Pass implements AutoCloseable {
-    final boolean fromStart;
     private final FileDescriptor first;
     boolean changed;
     long events;
 
-    Pass(boolean fromStart, FileDescriptor first) {
-      this.fromStart = fromStart;
+    Pass(FileDescriptor first) {
       this.first = first;
     }
 
-    /** Whether a read of this run met the file at all: a run that found none resumed nothing (#2268). */
+    /** Whether a read of this run met the file at all: a run that found none has nothing to publish (#2268). */
     boolean read() {
       return first != null;
     }

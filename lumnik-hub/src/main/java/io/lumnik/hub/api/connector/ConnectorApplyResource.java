@@ -16,6 +16,7 @@ import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.manifest.HubYaml;
+import io.lumnik.hub.manifest.ManifestSurface;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.UnitsStore;
@@ -59,7 +60,8 @@ public class ConnectorApplyResource {
         if (Text.blank(body)) {
             return ApiErrors.badRequest("empty body");
         }
-        JsonNode doc = body.trim().startsWith("{") ? json.readTree(body) : YAML.readTree(body);
+        JsonNode doc = ApiErrors.orBadRequest(
+            () -> ManifestSurface.readTree(body.trim().startsWith("{") ? json : YAML, body, "Connector"));
 
         // metadata.tenant may still be declared (documented) but can no longer CHOOSE the
         // tenant: it must match the authenticated one — never a silent cross-tenant apply.

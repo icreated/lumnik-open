@@ -168,7 +168,10 @@ They follow the live event stream, which your own tooling can read too:
 | Door | `GET /api/platform/events/stream?topic=connector.run.*` (`Accept: text/event-stream`) |
 | `topic` | repeatable; `*` is a wildcard over the event type; none = every event |
 | Each element | `{"topic": "<type>", "payload": "<JSON as a string>", "capturedAt": "<ISO-8601>"}` |
+| Size | one element is one line, under 1 MiB. A payload over 500 000 bytes is left out: `payload` is `"{}"`, and `payloadOmitted` gives its size in bytes |
 | Order | an event shows once every older database transaction has ended: none is missed, and one left open delays them all ([Outputs](outputs.md#the-three-roads-out)) |
+| Its end | the stream ends with the caller's token, and after 5 minutes at the latest: open another. `lm ui` does it by itself |
+| Carrying on | each event has an `id`, and some come alone, with no event. Send the last one back in the `Last-Event-ID` header: no event of the time between is missed. Without it, the stream starts from now |
 | Scope-bound caller | refused (`scope not granted`); in `lm ui` the views then refresh only when opened |
 
 ## Keep a connector credential: the secret store
@@ -242,19 +245,6 @@ The refused run sent nothing: the secret is checked before any request leaves th
 Why: a scope-bound integrator may write connectors in its own scopes. Without this rule it could
 name the tenant's `ERP_PASSWORD` in one, point `base_url` at its own server, and receive the
 password ([role management](security/role-management.md#what-a-scope-bound-caller-cannot-do)).
-
-## Trace a citation back to its source row
-
-```bash
-lm data row <HASH>
-```
-
-Takes the `row_hash` of a chat citation and prints the raw source row (all values as text).
-It answers `404` when the hash resolves to nothing in your tenant. A scope-bound caller reads the
-row only if every connector writing its table carries one of its scopes.
-
-A citation names a content, not a row. Two rows of a REST table with the same content (different
-`external_id`) share one chunk and one hash: the command prints the oldest of them.
 
 ## Check migration drift
 
