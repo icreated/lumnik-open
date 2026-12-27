@@ -89,6 +89,15 @@ public class AppManifestParser {
         return parse(readTree(yaml));
     }
 
+    /**
+     * {@link #parse(JsonNode)} for the apply door: a {@code default} that is no boolean is refused, where a stored
+     * manifest reads it as false (#2744).
+     */
+    public AppManifest parseStrictly(JsonNode root) {
+        ManifestKeys.requireBoolean(root.path(SPEC), "default", "spec.default");
+        return parse(root);
+    }
+
     public AppManifest parse(JsonNode root) {
         if (!"App".equals(ManifestKeys.text(root, "kind")))
             throw new IllegalArgumentException("kind must be 'App'");

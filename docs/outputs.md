@@ -80,8 +80,8 @@ $ echo -n "$SIGNING_SECRET" | lm integration add n8n \
     --url https://n8n.example.com/webhook/lumnik --events 'decision.*' --secret-stdin
 registered: n8n (id 1001) — forwards subscribed events from now on
 $ lm integration list
-ID    NAME  URL                      EVENTS      ENABLED
-1001  n8n   https://n8n.example.com  decision.*  true
+ID    NAME  URL                      EVENTS      ENABLED  WAITING
+1001  n8n   https://n8n.example.com  decision.*  true     0
 ```
 
 ### What arrives, and how to verify it
@@ -104,6 +104,17 @@ X-Lumnik-Signature: sha256=<hex HMAC-SHA256 of the raw request body, keyed with 
 
 - An event leaves within about 5 seconds.
 - A failed delivery is tried 3 times in all, about 30 seconds apart. Then you replay it.
+- A target that does not answer three times in a row rests: 60 seconds, then up to 10 minutes. `lm integration
+  list` shows `resting until`. Its events wait, in order, and no other target is delayed.
+- `lm integration test` and a replay wait for the delivery in flight, then go before the queue. They reach a target
+  that rests, or an integration switched off. After 30 seconds without a turn, the hub answers `503`: nothing was
+  sent, try again.
+- An integration switched off keeps the events already waiting. Switched on again, it sends them, oldest first.
+  Events that happen while it is off are not kept for it: they are never sent.
+- **An event that waits is dropped after 90 days**, unsent, counted from the event or from its last try. The
+  setting is `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS`, below.
+- **Before you switch an integration on, read `WAITING`**: how many events will leave, how old they are, and when
+  the oldest is dropped.
 - An event can arrive twice (a hub stopped mid-send): deduplicate on `X-Lumnik-Event-Id`. The test
   POST carries no event id.
 - The hub reads the subscriptions as it writes each batch. If it cannot, for example when its
@@ -139,7 +150,7 @@ replayed: delivery 1001 — a new attempt is on record
 
 | What | Kept | Setting | Purged |
 |---|---|---|---|
-| delivery journal (payload + receiver's response) | 90 days; `0` = forever | `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` | nightly — a purged delivery cannot be replayed |
+| delivery journal (payload + receiver's response), events still waiting included | 90 days; `0` = forever | `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` | nightly — a purged delivery cannot be replayed |
 | events | 30 days by default; an open decision until acked, an acked one that long after its ack | `LUMNIK_EVENTS_RETENTION_DAYS` | nightly |
 
 ## Route events to email

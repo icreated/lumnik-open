@@ -6,7 +6,6 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
@@ -21,10 +20,9 @@ import org.jboss.logging.Logger;
  * choice, logged once a day, never a silent accident. It is deliberately not the events window — the
  * outbox serves consumers, this journal serves whoever is debugging an integration.
  *
- * <p>Only finished deliveries go: succeeded, or failed with every attempt spent. A row the retry sweep
- * still owns ({@code succeeded = FALSE AND attempts < 3}, which includes a first delivery not yet
- * POSTed) or holds a lease on is never deleted — the predicate says so rather than relying on retries
- * ending within a minute — and {@code FOR UPDATE SKIP LOCKED} passes over a row being claimed right now.
+ * <p>Whatever its outcome: a delivery that waits for a target that rests, or for an integration switched off, goes with
+ * its age too (#2742), or the queue of a receiver gone for good would keep its payloads for ever. A row claimed is never
+ * deleted, and {@code FOR UPDATE SKIP LOCKED} passes over one being claimed right now.
  * Replay re-sends a delivery's own payload, so a purged delivery is the first thing that can no longer be
  * replayed.
  *
@@ -45,7 +43,6 @@ public class WebhookDeliveryRetentionPurger {
         WITH pick AS MATERIALIZED (
              SELECT id FROM core.webhook_delivery
               WHERE attempted_at < NOW() - make_interval(days => ?)
-                AND (succeeded OR attempts >= 3)
                 AND (claimed_until IS NULL OR claimed_until < NOW())
               ORDER BY attempted_at
               LIMIT ?
@@ -57,8 +54,8 @@ public class WebhookDeliveryRetentionPurger {
     @DataSource("admin")
     AgroalDataSource adminDs;
 
-    @ConfigProperty(name = "lumnik.webhooks.delivery-retention-days", defaultValue = "90")
-    int retentionDays;
+    @Inject
+    WebhookDeliveryRepository deliveries;
 
     @Scheduled(cron = "0 0 5 * * ?", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void tick() {
@@ -66,7 +63,7 @@ public class WebhookDeliveryRetentionPurger {
     }
 
     public void purge() {
-        purgeWithRetention(retentionDays);
+        purgeWithRetention(deliveries.keptDays());
     }
 
     void purgeWithRetention(int days) {

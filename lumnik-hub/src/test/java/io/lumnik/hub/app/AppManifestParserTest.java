@@ -1,6 +1,8 @@
 package io.lumnik.hub.app;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.TreeSet;
@@ -235,5 +237,22 @@ class AppManifestParserTest {
         assertThatThrownBy(() -> parser.parse("---\n"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("kind must be 'App'");
+    }
+
+    /** #2744: {@code yes} was read as false, and the app silently stopped being the default one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"yes", "\"true\"", "1", "[true]", "{a: true}", "\"\""})
+    void theApplyDoorRefusesADefaultThatIsNoBoolean(String written) {
+        String yaml = FULL.replace("default: false", "default: " + written);
+        assertThatThrownBy(() -> parser.parseStrictly(parser.readTree(yaml)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage("spec.default must be true or false, without quotes");
+        assertThat(parser.parse(yaml)).as("a stored manifest is read as it was applied").isNotNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false", "null"})
+    void aBooleanOrNothingPassesTheApplyDoor(String written) {
+        String yaml = FULL.replace("default: false", "default: " + written);
+        assertThat(parser.parseStrictly(parser.readTree(yaml))).isEqualTo(parser.parse(yaml));
     }
 }

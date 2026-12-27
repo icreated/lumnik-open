@@ -1,5 +1,7 @@
 package io.lumnik.hub.manifest;
 
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLParser;
 import io.lumnik.common.json.Mappers;
@@ -10,6 +12,7 @@ import org.yaml.snakeyaml.events.CollectionEndEvent;
 import org.yaml.snakeyaml.events.DocumentEndEvent;
 import org.yaml.snakeyaml.events.Event;
 import org.yaml.snakeyaml.events.MappingStartEvent;
+import org.yaml.snakeyaml.events.NodeEvent;
 import org.yaml.snakeyaml.events.ScalarEvent;
 import org.yaml.snakeyaml.events.SequenceStartEvent;
 import org.yaml.snakeyaml.nodes.Tag;
@@ -63,9 +66,18 @@ public final class HubYaml {
         return Mappers.tolerant(yaml()).build();
     }
 
+    /**
+     * How deep a text may nest, here and in every mapper built here (#2739). What SnakeYAML's scanner does for each token
+     * grows with the levels open around it: 3 MB of brackets 900 deep, closed and opened again, take it 20 s, and under
+     * 2 s at this depth. Jackson's own limit is 1000. No manifest comes near either.
+     */
+    static final int MAX_DEPTH = 100;
+
     /** YAML's builder, reading YAML 1.2's booleans: the start of every mapper built here. */
     private static YAMLMapper.Builder yaml() {
-        return YAMLMapper.builder().enable(YAMLParser.Feature.PARSE_BOOLEAN_LIKE_WORDS_AS_STRINGS);
+        YAMLFactory yaml = new YAMLFactory();   // its builder forgets that an empty value is null
+        yaml.setStreamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_DEPTH).build());
+        return YAMLMapper.builder(yaml).enable(YAMLParser.Feature.PARSE_BOOLEAN_LIKE_WORDS_AS_STRINGS);
     }
 
     /** A number in JSON's form: the only form Jackson 3's YAML reads as a number, and all three read it the same. */
@@ -126,7 +138,7 @@ public final class HubYaml {
     /** How many values a refusal names; the rest are counted, so no text makes it grow without bound. */
     private static final int NAMED = 20;
 
-    /** What reads apart: a value (#2594, #2615), an alias or a merge key (#2618). Each says what to write instead. */
+    /** What a door refuses: a value (#2594, #2615), an alias or a merge key (#2618), a second manifest (#2706). */
     public enum Form {
         VALUE("this value is not read the same by every YAML reader lumnik uses",
             "write a typed value as 31, 7, 0.5, 1, true or null; to keep the spelling, quote it with no tag, for"
@@ -136,7 +148,13 @@ public final class HubYaml {
             "write the value out in full where it is used"),
         /** The hub keeps a {@code <<} key as a key, {@code lm} merges the mapping it names ({@link #mergedByLm}). */
         MERGE_KEY("this merge key is not read the same by every YAML reader lumnik uses",
-            "write the merged keys out in the mapping");
+            "write the merged keys out in the mapping"),
+        /** A manifest after a {@code ---}: the mapper would leave it out in silence (#2706). */
+        ANOTHER_MANIFEST("another manifest starts here after a ---, and only the first one would be read",
+            "write one manifest per file"),
+        /** Text after the first document that is no YAML: left out in silence too. */
+        BROKEN_REST("the text from here on is not well-formed, and would not be read",
+            "correct it, or write one manifest per file");
 
         private final String problem;
         private final String remedy;
@@ -154,7 +172,7 @@ public final class HubYaml {
     public record VersionDependentValue(int line, String path, Form form) {
 
         public String problem() {
-            return "line " + line + ", " + path + ": " + form.problem;
+            return "line " + line + (path.isEmpty() ? "" : ", " + path) + ": " + form.problem;
         }
 
         public String remedy() {
@@ -165,26 +183,35 @@ public final class HubYaml {
     /** The first {@link #NAMED} values found, and how many more. */
     public record VersionDependentValues(List<VersionDependentValue> named, int more) {}
 
+    private static final VersionDependentValues NOTHING_FOUND = new VersionDependentValues(List.of(), 0);
+
     /**
-     * What, in {@code yaml}'s first document (the one the mapper reads), reads one way here and another on Jackson 3 or
-     * to {@code lm}: a plain value ({@link #readsApart(String)}), an explicitly tagged one ({@link
+     * What an apply refuses in a text its mapper would read: whatever follows the first document, which the mapper
+     * leaves out in silence (#2706), and what, in that first one, reads one way here and another on Jackson 3 or to
+     * {@code lm}: a plain value ({@link #readsApart(String)}), an explicitly tagged one ({@link
      * #readsApart(String, String)}), an alias, as a value or a key, and a merge key {@code <<} (#2618).
      * Quoted, a value is text everywhere: that is the remedy. Any other key is text to the parser and is not judged; a
-     * text that is no YAML has none, its parser refuses it.
+     * text that is no YAML has none, its parser refuses it; nor has one nested past {@link #MAX_DEPTH}, where
+     * the walk stops as the mapper does.
      * SnakeYAML is the hub's own dependency (#2615): on Jackson 3, whose YAML reads through snakeyaml-engine, this walk
      * still compiles and parses the same structure.
      */
     public static VersionDependentValues versionDependent(String yaml) {
         Found found = new Found();
         Deque<Level> levels = new ArrayDeque<>();
+        int rest = 0;   // the line the first document ends before, once it is read
         try {
             events:
             for (Event e : new Yaml().parse(new StringReader(yaml))) {
+                if (levels.size() > MAX_DEPTH) return NOTHING_FOUND;
+                if (rest > 0) {
+                    // what a later document holds is not judged, only that it is there; an empty one is a trailing ---
+                    if (!starts(e)) continue;
+                    found.add(e, levels, Form.ANOTHER_MANIFEST);
+                    break events;
+                }
                 switch (e) {
-                    // The mapper reads the first document and no further: neither may a later one judge it
-                    case DocumentEndEvent ignored -> {
-                        break events;
-                    }
+                    case DocumentEndEvent end -> rest = end.getStartMark().getLine() + 1;
                     case MappingStartEvent ignored -> push(levels, true);
                     case SequenceStartEvent ignored -> push(levels, false);
                     case CollectionEndEvent ignored -> levels.pop();
@@ -205,11 +232,21 @@ public final class HubYaml {
                 }
             }
         } catch (YAMLException | IllegalArgumentException notYaml) {
+            if (rest > 0) {   // the first manifest is whole, what follows it is not
+                found.addAt(rest, levels, Form.BROKEN_REST);
+                return new VersionDependentValues(found.named, found.more);
+            }
             // not YAML: the parser says so, with its line. SnakeYAML reads a \U escape with Integer.parseInt, whose
             // NumberFormatException quotes the text and is no YAMLException (#2670)
-            return new VersionDependentValues(List.of(), 0);
+            return NOTHING_FOUND;
         }
         return new VersionDependentValues(found.named, found.more);
+    }
+
+    /** Whether a later document holds something: any node but the empty value a bare {@code ---} stands for. */
+    private static boolean starts(Event e) {
+        return e instanceof NodeEvent && !(e instanceof ScalarEvent v && v.isPlain() && v.getValue().isEmpty()
+            && v.getTag() == null && v.getAnchor() == null);
     }
 
     /**
@@ -230,10 +267,14 @@ public final class HubYaml {
         int more;
 
         void add(Event at, Deque<Level> levels, Form form) {
+            addAt(at.getStartMark().getLine() + 1, levels, form);
+        }
+
+        void addAt(int line, Deque<Level> levels, Form form) {
             if (named.size() == NAMED) {
                 more++;
             } else {
-                named.add(new VersionDependentValue(at.getStartMark().getLine() + 1, path(levels), form));
+                named.add(new VersionDependentValue(line, path(levels), form));
             }
         }
     }

@@ -101,13 +101,29 @@ func TestConflictsDescendingSortKeepsTiesStable(t *testing.T) {
 func TestConflictsRefreshKeepsTheSortAndTheSelectedRecord(t *testing.T) {
 	c := &Conflicts{table: tview.NewTable(), sortCol: style.NewColumnSort([]string{"ENTITY", "KEY"})}
 	c.sortCol.Next() // ENTITY ascending
-	c.renderList(sampleConflicts(), nil)
+	c.renderList(sampleConflicts(), nil, nil)
 	c.table.Select(2, 0) // FusedCustomer C-200, below Article A-1
-	c.renderList(append(sampleConflicts(), client.Conflict{Entity: "Bin", Key: "B-1"}), nil)
+	c.renderList(append(sampleConflicts(), client.Conflict{Entity: "Bin", Key: "B-1"}), nil, nil)
 	if got := c.table.GetCell(1, 0).Text; got != "Article" {
 		t.Errorf("first row = %q, want the ENTITY sort kept", got)
 	}
 	if it, ok := c.selected(); !ok || it.Key != "C-200" {
 		t.Errorf("cursor on %+v, want it kept on C-200", it)
+	}
+}
+
+// #2745: an entity the hub could not read is said beside the rows, which are drawn all the same, until it is read.
+func TestConflicts_saysWhichEntitiesWereNotReadUntilTheyAre(t *testing.T) {
+	c := NewConflicts(tview.NewApplication(), nil, func(m string) { t.Errorf("no error expected, got %q", m) })
+	c.renderList(sampleConflicts(), []string{"BigDisputed", "Other"}, nil)
+	if want := " :conflicts — unknown, not read: BigDisputed, Other "; c.table.GetTitle() != want {
+		t.Errorf("title %q, want %q", c.table.GetTitle(), want)
+	}
+	if len(c.items) != len(sampleConflicts()) {
+		t.Errorf("rows = %d, want the ones that were read", len(c.items))
+	}
+	c.renderList(sampleConflicts(), nil, nil)
+	if want := " :conflicts "; c.table.GetTitle() != want {
+		t.Errorf("title %q once all are read, want %q", c.table.GetTitle(), want)
 	}
 }

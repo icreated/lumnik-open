@@ -140,7 +140,7 @@ public final class MetricJoinSql {
      * An Entity built on another's view maps none of that Entity's metric values: read through it, they would follow no
      * generation the reader can name (#2288, until a reader records it). Nor any of its formulas (#2300).
      */
-    private static void refuseMetricValuesReadThrough(Connection c, EntityManifest m, long tenant) {
+    static void refuseMetricValuesReadThrough(Connection c, EntityManifest m, long tenant) {
         for (int i = 0; i < m.sources().size(); i++) {
             EntityManifest.Source s = m.sources().get(i);
             refuseMetricColumns(c, tenant, s.table(), s.map().keySet(), "sources[" + i + "]");

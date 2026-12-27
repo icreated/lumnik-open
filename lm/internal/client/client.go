@@ -261,6 +261,14 @@ func (c *Client) POSTSlow(path string, body, out any) error {
 	return c.doOn(c.stream, modelCallTimeout, "POST", path, body, out)
 }
 
+// deliveryTimeout: the hub waits up to 30 s for the turn of a test or a replay, then its POST takes up to 25 (#2742).
+// Giving up sooner would call failed one that is still being sent.
+const deliveryTimeout = 90 * time.Second
+
+func (c *Client) postDelivery(path string, body, out any) error {
+	return c.doOn(c.stream, deliveryTimeout, "POST", path, body, out)
+}
+
 // PUT issues an authenticated PUT to path, marshalling body as the JSON request
 // payload and decoding the JSON response into out.
 func (c *Client) PUT(path string, body, out any) error {
@@ -286,11 +294,17 @@ func (c *Client) doOn(hc *http.Client, timeout time.Duration, method, path strin
 // doOnCtx is doOn under a caller's context: cancelling it (an interrupted command that waits)
 // aborts the round trip instead of leaving it to run out its own timeout.
 func (c *Client) doOnCtx(ctx context.Context, hc *http.Client, timeout time.Duration, method, path string, body, out any) error {
+	_, err := c.exchange(ctx, hc, timeout, method, path, body, out)
+	return err
+}
+
+// exchange is doOnCtx, and the headers of the answer: what the hub says beside its body.
+func (c *Client) exchange(ctx context.Context, hc *http.Client, timeout time.Duration, method, path string, body, out any) (http.Header, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		reader = bytes.NewReader(buf)
 	}
@@ -302,18 +316,18 @@ func (c *Client) doOnCtx(ctx context.Context, hc *http.Client, timeout time.Dura
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if err := c.authorize(req); err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(resp.Body) // a refusal reads what arrived; only an answer to decode needs it whole
@@ -345,17 +359,17 @@ func (c *Client) doOnCtx(ctx context.Context, hc *http.Client, timeout time.Dura
 		withheld := c.withheld
 		c.mu.Unlock()
 		if resp.StatusCode == 401 && withheld {
-			return fmt.Errorf("%w (%s)", apiErr, withheldMessage(c.name, c.ctx))
+			return nil, fmt.Errorf("%w (%s)", apiErr, withheldMessage(c.name, c.ctx))
 		}
-		return apiErr
+		return nil, apiErr
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
-		return nil // no answer is read, or the hub says itself there is none
+		return resp.Header, nil // no answer is read, or the hub says itself there is none
 	}
 	if readErr != nil {
-		return readErr // a body cut short (a timeout, a reset) fails as itself, never as an unreadable answer (#2663)
+		return nil, readErr // a body cut short (a timeout, a reset) fails as itself, never as an unreadable answer (#2663)
 	}
-	return ReadAnswer(method+" "+path, data, out) // an empty 200 where an answer is expected is not a zero answer
+	return resp.Header, ReadAnswer(method+" "+path, data, out) // an empty 200 where an answer is expected is not a zero answer
 }
 
 // Token is the access token a request would send now: the `lm login` session's, renewed (and the renewal kept) when

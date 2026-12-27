@@ -14,6 +14,11 @@ public record RunAdminDto(
     UUID endpointId,
     String endpointName,
     String status,
+    /**
+     * Since when the run, {@code Running}, waits its turn to read a large answer (#2740): other runs' large answers fill
+     * the memory. Null when it does not wait: it reads its source, or writes.
+     */
+    Instant waitsTurnSince,
     Instant startedAt,
     Instant endedAt,
     long recordsIn,
@@ -64,11 +69,11 @@ public record RunAdminDto(
    * Both endpoint fields are null together for a run that has no endpoint at all — a row predating
    * endpoints, or one whose endpoint was hard-deleted ({@code ON DELETE SET NULL}, V13).
    */
-  public static RunAdminDto from(ConnectorRun r, long deadLetterCount,
+  public static RunAdminDto from(ConnectorRun r, Instant waitsTurnSince, long deadLetterCount,
                                  String connectorName, String endpointName, RunEvaluation.Snapshot evaluation) {
     return new RunAdminDto(
         r.getId(), r.getConnectorId(), connectorName,
-        r.getEndpointId(), endpointName, r.getStatus(),
+        r.getEndpointId(), endpointName, r.getStatus(), waitsTurnSince,
         r.getStartedAt(), r.getEndedAt(),
         r.getRecordsIn(), r.getRecordsOut(), r.getRecordsSkipped(), r.getCellErrors(),
         r.getLossAcceptedAt(), r.getLossAcceptedBy(),

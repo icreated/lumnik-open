@@ -15,6 +15,7 @@ import io.lumnik.hub.api.sources.CsvIngestResult.PromoteColumn;
 import io.lumnik.hub.connector.api.types.MalformedRecord;
 import io.lumnik.hub.connector.csv.CsvFileReader;
 import io.lumnik.hub.connector.csv.CsvHeaderRefusedException;
+import io.lumnik.hub.connector.csv.CsvRowTooLongException;
 import io.lumnik.hub.connector.csv.EncodingDetector;
 import io.lumnik.hub.connector.csv.CsvFileReader.Config;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
@@ -632,6 +633,8 @@ public class CsvIngestService {
             throw refused;
         } catch (CsvHeaderRefusedException header) {
             throw new RefusedRow("the file cannot be loaded: " + header.why());
+        } catch (CsvRowTooLongException row) {
+            throw new RefusedRow("the file cannot be loaded: " + row.why());
         } catch (Exception e) {
             throw new ConnectorException("Failed to read CSV file", e);   // the file is the hub's upload temp path (#2656)
         }

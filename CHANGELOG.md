@@ -7,6 +7,46 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.24.1 — 2026-12-27
+
+Fixes only. What lumnik dropped or passed over in silence, it now refuses or says. A file, an answer or a webhook target
+that goes wrong no longer costs the others. One database migration. `lm` 1.20.1.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Look at the hub's memory.** In the image and the Helm chart, the hub now uses up to 60 % of its container's memory for
+  data, where it used 25 %. If you set `JAVA_TOOL_OPTIONS` yourself, read the guide.
+- **One manifest per file.** A file that holds several, separated by `---`, is refused. Only the first one was applied.
+- **Write `true` and `false`** in a `kind: Workflow` and a `kind: App`, and lists as lists. `yes` is refused; it was left
+  out, and nothing said so.
+- **Webhooks still waiting after 90 days are dropped,** unsent. `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` changes it.
+- **A script on `lm conflicts list`** may now exit 1: an entity could not be read, and is named.
+- **Install the new `lm` with the hub.** The runs that wait and the webhooks that wait need it.
+
+### Changed
+- **A hub out of memory stops and is started again,** instead of going on with errors.
+- **Large REST answers take turns.** A run that waits is shown as `Running (waits its turn)`.
+- **A CSV row longer than 16 million characters fails the run,** which names its line. Most often a quote is opened there
+  and never closed. The rows before it are loaded, and the file stays where it is.
+- **A webhook target that does not answer rests:** 60 seconds, then up to 10 minutes. Its events wait, in order.
+- **`lm integration list` shows what waits:** how many events, since when, and when the oldest is dropped.
+- **An integration switched off keeps the events already waiting,** and sends them when it is switched on again.
+- **`lm` refuses a blank selector,** such as `--endpoint ""` from a shell variable that is not set. It took more than you
+  asked.
+
+### Fixed
+- **A CSV separated by `;` whose values hold commas** is read with the right separator.
+- **A PostgreSQL table with an array or an `xml` column** is read.
+- **An entity that another one reads** can be applied again and deleted. When that would break the other one, the message
+  says so and nothing changes.
+- **One webhook target that hangs** no longer delays the others.
+- **In the app, an open decision never leaves the Décisions tab** before it is treated.
+- **In the app, long codes keep all their digits.**
+- **`lm conflicts list` no longer says there is none** when an entity could not be read.
+
+### Security
+- **A manifest made of thousands of nested brackets** is refused at once. It kept the hub busy for 20 seconds.
+
 ## v1.24.0 — 2026-12-26
 
 A value that reads wrong is refused or said, never stored as another one. A figure counts an unknown as unknown, and

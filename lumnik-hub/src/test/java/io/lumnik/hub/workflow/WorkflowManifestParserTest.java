@@ -791,4 +791,56 @@ class WorkflowManifestParserTest {
         assertThat(parser.unknownKeys(yaml)).hasSize(1).first().asString().contains("entries").endsWith("when");
         assertThat(WorkflowManifestParser.honoredSurface()).contains("entries[] {name, states}");
     }
+
+    private WorkflowManifest strictly(String yaml) {
+        return parser.parseStrictly(parser.readTree(yaml));
+    }
+
+    /**
+     * #2744: at the apply door, a flag that is no boolean and a list that is no list are refused by their path. Read
+     * leniently they were left out: a finished document raised dormancy decisions, with « Applied » as the answer.
+     */
+    static Stream<Arguments> writtenOtherwise() {
+        Stream<Arguments> flags = Stream.of("yes", "\"true\"", "'false'", "1", "[true]", "{a: true}").flatMap(v -> Stream.of(
+            Arguments.of(VALID.replace("initial: true", "initial: " + v), "spec.states[0].initial must be true or false, without quotes"),
+            Arguments.of(VALID.replace("terminal: true", "terminal: " + v), "spec.states[2].terminal must be true or false, without quotes")));
+        Stream<Arguments> lists = Stream.of("en cours", "{a: en cours}", "1", "true", "\"\"").map(v ->
+            Arguments.of(VALID.replace("[en cours, encours, ip]", v), "spec.states[1].aliases must be a list of aliases"));
+        Stream<Arguments> items = Stream.of("[a]", "{a: b}", "null", "\"\"", "\"  \"").map(v ->
+            Arguments.of(VALID.replace("[en cours, encours, ip]", "[ok1, " + v + "]"), "spec.states[1].aliases[1] must be one of the aliases"));
+        String edges = VALID.substring(VALID.indexOf("  transitions:"));
+        return Stream.of(flags, lists, items, Stream.of(
+            Arguments.of(VALID.replace(edges, "  transitions: BROUILLON -> EN_COURS\n"), "spec.transitions must be a list of transitions"),
+            Arguments.of(VALID.replace(edges, "  transitions: { from: [BROUILLON], to: EN_COURS }\n"), "spec.transitions must be a list of transitions"),
+            Arguments.of(VALID.replace("from: [EN_COURS]", "from: EN_COURS"), "spec.transitions[1].from must be a list of state codes"),
+            Arguments.of(VALID.replace(VALID.substring(VALID.indexOf("  states:"), VALID.indexOf("  transitions:")),
+                "  states: { a: { code: BROUILLON, initial: true } }\n"), "spec.states must be a list of states")
+        )).flatMap(s -> s);
+    }
+
+    @ParameterizedTest
+    @MethodSource("writtenOtherwise")
+    void theApplyDoorRefusesAFlagOrAListWrittenOtherwise(String yaml, String refusal) {
+        assertThat(yaml).isNotEqualTo(VALID);
+        assertThatThrownBy(() -> strictly(yaml)).isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith(refusal);
+    }
+
+    /** Absent, null, an empty list, a code written as a number: read as before. */
+    @Test
+    void whatIsLeftOutOrEmptyPassesTheApplyDoor() {
+        assertThat(strictly(VALID)).isEqualTo(parser.parse(VALID));
+        String loose = VALID.replace("terminal: true", "terminal: null").replace("[fini, ok, co]", "[]")
+            .replace("[en cours, encours, ip]", "[10, true]");
+        assertThat(strictly(loose)).isEqualTo(parser.parse(loose));
+        String noEdges = VALID.substring(0, VALID.indexOf("  transitions:")) + "  transitions:\n";
+        assertThat(strictly(noEdges).transitions()).isEmpty();
+    }
+
+    /** A manifest applied before #2744 is still read, as it was. */
+    @Test
+    void aStoredManifestIsReadAsItWasApplied() {
+        WorkflowManifest stored = parser.parse(VALID.replace("terminal: true", "terminal: yes").replace("[fini, ok, co]", "fini"));
+        assertThat(stored.states().get(2).terminal()).isFalse();
+        assertThat(stored.states().get(2).aliases()).isEmpty();
+    }
 }

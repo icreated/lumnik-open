@@ -29,17 +29,14 @@ Kafka and SCIM are in the Pro build only: see [The two editions](editions.md).
 
 ## What is not finished
 
-Known defects of v1.24.0. Each stays here until it is fixed.
+Known defects of v1.24.1. Each stays here until it is fixed.
 
 **A source**
 
 | What happens | Until then |
 |---|---|
-| A CSV separated by `;` whose values hold commas can be read with the wrong separator: every row in the dead letters, or one column | declare [`parser.delimiter`](connectors/csv.md#parser) in a connector; `lm csv ingest` has no option for it |
-| A PostgreSQL table with an array or an `xml` column cannot be read: the run fails | read a view that leaves the column out, or casts it to `text` |
 | A JDBC view whose key holds an empty value is read once, then never again: the runs say `Completed`, 0 rows | leave those rows out of the view |
 | `infinity` in a PostgreSQL `timestamp` column fails every run | replace it in a view |
-| A very large answer (52 MB seen), or a quote never closed in a CSV of hundreds of MB, can take all the hub's memory | keep files and pages small; give the hub more memory ([Sizing](operations/sizing.md)) |
 | `enrich-context` with `${now}` makes every row a new one when a file is read again | use `_ingested_at`, which every table has |
 | `lm csv ingest` gives up at 30 seconds on a large file; the hub goes on loading it | look at the table before you load the file again |
 | Two tenants loading the same new name with `lm csv ingest` at the same moment may write in different types | give each its own `--name` |
@@ -48,9 +45,6 @@ Known defects of v1.24.0. Each stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|
-| A file with several manifests separated by `---` applies the first only, and says nothing | one manifest per file |
-| `yes`, or a list written as a text, in a `kind: Workflow` or a `kind: App` is taken for « no » or left out, and says nothing | write `true` and `false`, and lists in brackets |
-| An entity that another entity reads cannot be applied again nor deleted: `500` | delete the reader, apply, then apply the reader again |
 | A workflow applied under the same name on another table keeps what it saw of the first one | give the new one another name |
 | A process on an entity since deleted still reads `observing`, and decides nothing | `lm process disable NAME`, or `lm process rm NAME` |
 
@@ -58,10 +52,8 @@ Known defects of v1.24.0. Each stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|
-| In the app, a number of more than 16 digits is shown rounded | type long codes as text; `lm` shows them whole |
-| In the app, an open decision older than the 50 newest leaves the Décisions tab | `lm inbox` lists them all |
+| In the app, a number with decimals and more than 17 digits is rounded at the last one | `lm` shows it whole |
 | In the app, a second question sent before the first answer can lose one of the two | wait for the answer |
-| `lm conflicts list` can say there is none when the read of an entity ran out of time | ask for one entity, `--entity NAME`, and look at the hub's log |
 | Lux does not count what an entity leaves out | [What Lux does not see](apps/lux.md#what-lux-does-not-see) |
 | Applying a changed `expects` while a file is missing makes Lux confirm until the next deadline | wait for the file before you change it |
 
@@ -69,8 +61,6 @@ Known defects of v1.24.0. Each stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|
-| A webhook target that does not answer delays the others, those of other tenants too | take the target that hangs out, `lm integration rm ID`, until it answers |
-| `lm dlq discard` with an empty selector, a shell variable that is not set, takes more than you asked | check your variables: a discard has no way back |
 | On an entity of hundreds of thousands of rows, a process that reads the clock slows the others down | keep `now`, `hold` and `held_by` for smaller entities |
 
 ## When `beta` goes away

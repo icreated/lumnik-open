@@ -108,10 +108,11 @@ class ConnectorEngineCancelRegistryIT {
         UUID connectorId = createSlowJdbcConnector("src_cancel_live", "src_id", 20_000, 20);
 
         AtomicBoolean cancelReturnedTrue = new AtomicBoolean(false);
+        AtomicBoolean ended = new AtomicBoolean(false);
         AtomicReference<UUID> cancelledRunId = new AtomicReference<>();
 
         Thread watchdog = new Thread(() -> {
-            while (!Thread.currentThread().isInterrupted() && !cancelReturnedTrue.get()) {
+            while (!ended.get() && !cancelReturnedTrue.get()) {
                 for (UUID rid : runningRunIds(connectorId)) {
                     if (engine.cancel(rid)) {
                         cancelledRunId.set(rid);
@@ -127,7 +128,9 @@ class ConnectorEngineCancelRegistryIT {
 
         Future<RunStatus> future = engine.submitAsync(connectorId, new RunTrigger.Manual(1L));
         future.get(90, TimeUnit.SECONDS);
-        watchdog.interrupt();
+        // The run can end before the watchdog has noted the cancel that ended it: wait for it.
+        ended.set(true);
+        watchdog.join(TimeUnit.SECONDS.toMillis(20));
 
         assertThat(cancelReturnedTrue.get())
             .as("cancel() must have returned true at least once while the run was in flight")

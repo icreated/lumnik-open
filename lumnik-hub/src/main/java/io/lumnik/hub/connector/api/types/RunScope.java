@@ -45,6 +45,12 @@ public interface RunScope {
   }
 
   /**
+   * Whether the run waits, from now on, for its turn to read a large answer (#2740), rather than for its source: what
+   * {@code lm run list} says beside {@code Running}. Nothing for a scope with no run around it.
+   */
+  default void waitsItsTurn(boolean waits) {}
+
+  /**
    * {@code call}, a wait on the source that {@code lm run cancel} may interrupt (#2741): the run's own calls to a reader
    * go through here, so a reader needs nothing of its own but to let an interrupt end its wait. A scope with no run
    * around it only calls.

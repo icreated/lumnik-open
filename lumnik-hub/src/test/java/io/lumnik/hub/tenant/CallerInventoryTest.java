@@ -53,6 +53,7 @@ class CallerInventoryTest {
 
   /** The classes that bind a context, each with what it binds: a {@code ScopedValue} anywhere else is a new one. */
   private static final Map<String, String> BINDERS = Map.of(
+      "io.lumnik.hub.connector.rest.AnswerMemory", "what a run holds of the hub's memory: read by the REST client beneath it (#2740)",
       "io.lumnik.common.tenant.CurrentTenantHolder", "the tenant's key and its reader",
       "io.lumnik.common.security.CurrentRolesHolder", "the roles' key and its reader",
       "io.lumnik.common.tenant.Caller", "the user's, the roles' and the via's keys; binds a request's caller",

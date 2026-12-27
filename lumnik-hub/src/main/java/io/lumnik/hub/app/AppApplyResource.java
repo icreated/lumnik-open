@@ -68,7 +68,7 @@ public class AppApplyResource {
     public Response apply(String body) {
         long tenant = RequireTenant.current();
         JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
-        AppManifest manifest = ApiErrors.orBadRequest(() -> parser.parse(root));
+        AppManifest manifest = ApiErrors.orBadRequest(() -> parser.parseStrictly(root));
 
         // A key the parser does not honour would otherwise be accepted and stored, so a misspelled
         // `titel:` costs the integrator their title with no word said. Refused at the curated door

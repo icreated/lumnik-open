@@ -3,9 +3,16 @@ package io.lumnik.hub.webhook;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import io.quarkus.panache.common.Sort;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.Query;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @ApplicationScoped
 public class WebhookDeliveryRepository implements PanacheRepository<WebhookDelivery> {
@@ -53,65 +60,110 @@ public class WebhookDeliveryRepository implements PanacheRepository<WebhookDeliv
             .page(0, Math.min(Math.max(limit, 1), 500)).list();
     }
 
+    /** A delivery is sent at most this many times. */
+    static final int MOST_ATTEMPTS = 3;
+    /** Timeouts in a row after which a target rests. */
+    static final int TIMEOUTS_BEFORE_REST = 3;
+
+    /** An integration to send to, and its tenant. */
+    public record Target(long tenant, long endpoint) {}
+
+    private static final String UNSENT = "succeeded = FALSE AND attempts < " + MOST_ATTEMPTS;
+    private static final String FREE = "(claimed_until IS NULL OR claimed_until < now())";
+
     /**
-     * Claims the next retryable delivery with an id above {@code afterId}, leasing it for
-     * {@code leaseSeconds}; returns it, or {@code null} when nothing is eligible.
-     *
-     * <p>Eligibility is the retry predicate ({@code succeeded = FALSE AND attempts < 3}) plus
-     * "not currently claimed" ({@code claimed_until IS NULL OR claimed_until < now()}). An
-     * EXPIRED claim is deliberately reclaimable: a sweep that dies mid-delivery must not strand
-     * its row forever.
-     *
-     * <p>Cross-instance protection: the UPDATE's subselect takes the row under FOR UPDATE SKIP
-     * LOCKED, so two sweeps racing in the same instant never claim the same row; and because the
-     * claim is a COLUMN rather than a lock, it keeps holding after this transaction commits —
-     * which is what lets {@code WebhookConsumer.retryBatch} deliver with no transaction and no
-     * pooled connection held. {@code @Scheduled(SKIP)} is per-JVM, so this is the only thing
-     * stopping a customer endpoint receiving the same POST twice on a multi-replica deployment.
-     *
-     * <p>{@code afterId} is the caller's per-batch cursor: the outcome write releases the claim,
-     * so without it a row that failed again would be immediately re-claimable and one sweep could
-     * burn all three of its attempts. One attempt per row per sweep, as before.
+     * How many days a delivery is kept, sent or waiting ({@link WebhookDeliveryRetentionPurger}); 0 or less, for ever. The
+     * purge passes once a night: what is past its age is not sent before it.
      */
-    public WebhookDelivery claimNext(long afterId, int leaseSeconds) {
-        List<?> claimed = getEntityManager().createNativeQuery("""
-            UPDATE core.webhook_delivery
-               SET claimed_until = now() + (:lease * INTERVAL '1 second')
-             WHERE id = (
-                 SELECT id FROM core.webhook_delivery
-                 WHERE id > :after
-                   AND succeeded = FALSE AND attempts < 3
-                   AND (claimed_until IS NULL OR claimed_until < now())
-                 ORDER BY id
-                 LIMIT 1
-                 FOR UPDATE SKIP LOCKED
-             )
-            RETURNING id
-            """)
-            .setParameter("lease", leaseSeconds)
-            .setParameter("after", afterId)
-            .getResultList();
-        return claimed.isEmpty() ? null : findById(((Number) claimed.get(0)).longValue());
+    @ConfigProperty(name = "lumnik.webhooks.delivery-retention-days", defaultValue = "90")
+    int keptDays;
+
+    /** A century: past it, for ever is what is meant, and PostgreSQL has no date that far back. */
+    private static final int MOST_DAYS = 36_500;
+
+    int keptDays() {   // a method: a field read on the injected proxy is the proxy's own, 0
+        return keptDays > MOST_DAYS ? 0 : keptDays;
+    }
+
+    private static final String KEPT = "(:kept <= 0 OR attempted_at >= now() - (:kept * INTERVAL '1 day'))";
+
+    /** What waits for an integration: how many deliveries, since when the oldest, and when that one is dropped, null for never. */
+    record Queue(long waiting, OffsetDateTime since, OffsetDateTime droppedAt) {
+        static final Queue EMPTY = new Queue(0, null, null);
+    }
+
+    /** The queues of {@code endpoints}, those that have one. */
+    Map<Long, Queue> queues(Collection<Long> endpoints) {
+        if (endpoints.isEmpty()) return Map.of();
+        Map<Long, Queue> queues = new HashMap<>();
+        for (Object row : getEntityManager().createNativeQuery("SELECT endpoint_id, count(*), min(attempted_at) FROM core.webhook_delivery "
+                + "WHERE endpoint_id IN (:endpoints) AND " + UNSENT + " AND " + KEPT + " GROUP BY endpoint_id", Object[].class)
+                .setParameter("endpoints", endpoints).setParameter("kept", keptDays()).getResultList()) {
+            Object[] r = (Object[]) row;
+            OffsetDateTime since = ((Instant) r[2]).atOffset(ZoneOffset.UTC);
+            queues.put(((Number) r[0]).longValue(),
+                new Queue(((Number) r[1]).longValue(), since, keptDays() <= 0 ? null : since.plusDays(keptDays())));
+        }
+        return queues;
+    }
+
+    /** Every target with a delivery to send, first or again, resting ones included: their lane judges. */
+    List<Target> waiting() {
+        // one step of the index for each target, not each of the thousands of rows one may have waiting
+        String first = "SELECT tenant_id, endpoint_id FROM core.webhook_delivery WHERE " + UNSENT;
+        List<?> rows = getEntityManager().createNativeQuery("WITH RECURSIVE target AS ((" + first + " ORDER BY endpoint_id, id LIMIT 1) "
+            + "UNION ALL SELECT later.* FROM target, LATERAL (" + first + " AND endpoint_id > target.endpoint_id "
+            + "ORDER BY endpoint_id, id LIMIT 1) later) SELECT tenant_id, endpoint_id FROM target").getResultList();
+        return rows.stream().map(Object[].class::cast)
+            .map(r -> new Target(((Number) r[0]).longValue(), ((Number) r[1]).longValue())).toList();
+    }
+
+    /** @param probe its target rested, and this delivery alone tries it */
+    record Claimed(WebhookDelivery delivery, boolean probe) {
+        /** None yet: a person's test or replay has the target, for a moment. */
+        static final Claimed A_PERSON_FIRST = new Claimed(null, false);
+    }
+
+    private static final String IN_FLIGHT = "SELECT 1 FROM core.webhook_delivery other WHERE other.endpoint_id = :endpoint "
+        + "AND other.succeeded = FALSE AND other.attempts < " + MOST_ATTEMPTS + " AND other.claimed_until IS NOT NULL AND other.claimed_until >= now()";
+
+    /** Whether a delivery of the target's queue is being sent, by any instance. */
+    boolean inFlight(long endpointId) {
+        return !getEntityManager().createNativeQuery(IN_FLIGHT + " LIMIT 1").setParameter("endpoint", endpointId).getResultList().isEmpty();
     }
 
     /**
-     * Renews the lease of a first delivery just before it is POSTed, if the row is still exactly
-     * as the batch left it: never attempted and leased until {@code leasedUntil}. The batch
-     * leases every pending row when it commits, but delivers them one after another, so a row
-     * late in the pass would otherwise be POSTed after its lease ran out and the retry sweep
-     * could take it meanwhile. A different {@code claimed_until} means that happened (or the row
-     * is gone, its event having rolled back): the caller skips it. Returns whether it still owns it.
+     * Claims the target's next delivery for {@code leaseSeconds}, by id above {@code afterId}: one never sent, or with
+     * {@code retries} a failed one too. Null when there is none, when the target rests, or while another of its
+     * deliveries is claimed: one at a time, on every instance. Of a target whose rest is over, the oldest whatever it is.
+     * An integration switched off keeps what waits: sent when it is switched on again, unless past its age by then.
+     *
+     * <p>The endpoint's row is locked first, so two claims for one target take turns, and the second statement sees what
+     * the first claim wrote. {@code NO KEY}: an event being recorded for the target does not wait for it. An EXPIRED claim
+     * is claimed again: a hub that dies mid-delivery must not strand its row.
      */
-    public boolean extendClaim(long id, OffsetDateTime leasedUntil, int leaseSeconds) {
-        return !getEntityManager().createNativeQuery("""
-            UPDATE core.webhook_delivery
-               SET claimed_until = now() + (:lease * INTERVAL '1 second')
-             WHERE id = :id AND attempts = 0 AND claimed_until = :expected
-            RETURNING id
-            """)
+    Claimed claimNext(long endpointId, long afterId, boolean retries, int leaseSeconds) {
+        List<?> target = getEntityManager().createNativeQuery("SELECT timeouts_in_a_row >= " + TIMEOUTS_BEFORE_REST
+                + ", COALESCE(resting_until > now(), FALSE) OR (NOT enabled AND deleted_at IS NULL), COALESCE(asked_until > now(), FALSE) FROM core.webhook_endpoint WHERE id = :endpoint FOR NO KEY UPDATE")
+            .setParameter("endpoint", endpointId).getResultList();
+        boolean probe = false;
+        if (!target.isEmpty()) {   // gone: its deliveries are given up by the caller
+            Object[] state = (Object[]) target.getFirst();
+            if ((Boolean) state[1]) return null;
+            if ((Boolean) state[2]) return Claimed.A_PERSON_FIRST;
+            probe = (Boolean) state[0];
+        }
+        Query next = getEntityManager().createNativeQuery("UPDATE core.webhook_delivery "
+                + "SET claimed_until = now() + (:lease * INTERVAL '1 second') WHERE id = ("
+                + "SELECT id FROM core.webhook_delivery WHERE endpoint_id = :endpoint AND " + UNSENT + " AND " + FREE + " AND " + KEPT
+                + (probe ? "" : " AND id > :after" + (retries ? "" : " AND attempts = 0"))
+                + " AND NOT EXISTS (" + IN_FLIGHT + ") "
+                + "ORDER BY id LIMIT 1) RETURNING id")
             .setParameter("lease", leaseSeconds)
-            .setParameter("id", id)
-            .setParameter("expected", leasedUntil)
-            .getResultList().isEmpty();
+            .setParameter("kept", keptDays())
+            .setParameter("endpoint", endpointId);
+        if (!probe) next.setParameter("after", afterId);
+        List<?> claimed = next.getResultList();
+        return claimed.isEmpty() ? null : new Claimed(findById(((Number) claimed.getFirst()).longValue()), probe);
     }
 }

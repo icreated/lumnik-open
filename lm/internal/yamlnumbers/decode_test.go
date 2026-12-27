@@ -38,7 +38,6 @@ func TestDecodeKeepsTheWrittenText(t *testing.T) {
 		"k: {1: x, 08: y, ~: z}":          `{"k":{"08":"y","1":"x","~":"z"}}`,
 		"l: [2026-12-21, 1, [a]]":         `{"l":["2026-12-21",1,["a"]]}`,
 		"a: &x foo":                       `{"a":"foo"}`,
-		"first: 1\n---\nsecond: 2":        `{"first":1}`,
 	} {
 		payload, err := Decode([]byte(doc))
 		if err != nil {

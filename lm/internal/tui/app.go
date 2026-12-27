@@ -1056,6 +1056,7 @@ func (a *App) liveTicker(ctx context.Context) {
 			a.refreshIfActive("migrations")
 		case <-connTick.C:
 			a.refreshIfActive("sources")
+			a.refreshIfActive("runs") // a run that starts or stops waiting its turn sends no event (#2740)
 			a.refreshIfActive("inbox")
 			a.refreshIfActive("dlq")
 			a.refreshIfActive("endpoints")

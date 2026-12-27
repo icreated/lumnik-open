@@ -29,6 +29,18 @@ class OwnedRunScopeTest {
 
     private Tracked tracked(String name) { return new Tracked(name, false); }
 
+    /** #2740: what the engine answers beside Running. */
+    @Test
+    void a_run_that_waits_its_turn_is_known_to_wait_until_it_no_longer_does() {
+        RunCancel live = new RunCancel();
+        OwnedRunScope scope = new OwnedRunScope("run-1", live);
+        assertThat(live.waitsTurnSince()).isNull();
+        scope.waitsItsTurn(true);
+        assertThat(live.waitsTurnSince()).isNotNull();
+        scope.waitsItsTurn(false);
+        assertThat(live.waitsTurnSince()).isNull();
+    }
+
     @Test
     void the_same_key_gets_the_same_instance_and_the_factory_runs_once() {
         OwnedRunScope scope = new OwnedRunScope("run-1");

@@ -248,7 +248,7 @@ func (r *Runs) renderList(list []types.Run, err error) {
 	prev := selectedKey(r.table, r.items, runKey)
 	r.all = list
 	r.items = filterRows(list, r.q, func(run types.Run) []string {
-		return []string{run.ID, run.ConnectorLabel(), run.EndpointLabel(), run.Status, run.TriggeredBy}
+		return []string{run.ID, run.ConnectorLabel(), run.EndpointLabel(), run.StatusLabel(), run.TriggeredBy}
 	})
 	r.applySort()
 	r.render()
@@ -321,7 +321,7 @@ func (r *Runs) render() {
 		}
 		r.table.SetCell(row, colConnector, dataCell(run.ConnectorLabel()).SetExpansion(1))
 		r.table.SetCell(row, colEndpoint, dataCell(run.EndpointLabel()).SetExpansion(1))
-		r.table.SetCell(row, colStatus, statusCell(run.Status, statusFor(run.Status)))
+		r.table.SetCell(row, colStatus, statusCell(run.StatusLabel(), statusFor(run.Status)))
 		r.table.SetCell(row, colStarted, tview.NewTableCell(startedCellLabel(run, now)).SetExpansion(1))
 		r.table.SetCell(row, colDuration, tview.NewTableCell(duration).SetExpansion(1))
 		r.table.SetCell(row, colRecords, tview.NewTableCell(fmt.Sprintf("%d/%d/%d", run.RecordsIn, run.RecordsOut, run.RecordsSkipped)).SetExpansion(1))
@@ -439,6 +439,9 @@ func (r *Runs) SelectedDescribe() (string, string, bool) {
 		fmt.Fprintf(&b, "endpoint:        %s\n", esc(label))
 	}
 	fmt.Fprintf(&b, "status:          %s %s\n", statusFor(run.Status).glyph(), esc(run.Status))
+	if run.WaitsTurnSince != nil {
+		fmt.Fprintf(&b, "waits its turn:  since %s, while the hub reads other large answers\n", output.HumanTimeSeconds(run.WaitsTurnSince))
+	}
 	if run.ErrorMessage != "" {
 		// Why, right under the status and above the fold, as `lm run get` says it (#1173); a block
 		// of its own, so a multi-line error cannot run into the lines below.

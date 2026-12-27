@@ -136,6 +136,7 @@ class WebhookConsumerIT {
         seedEvent("whc.test.one");
 
         TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, consumer::batchProcessor));
+        consumer.awaitDeliveries();
 
         // both endpoints got attempt #1
         wm.verify(1, postRequestedFor(urlEqualTo("/ok")));
@@ -158,6 +159,7 @@ class WebhookConsumerIT {
         long eventId = seedEvent("whc.test.eventid");
 
         TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, consumer::batchProcessor));
+        consumer.awaitDeliveries();
 
         // The header must carry the SAME id core.event_outbox assigned this event — the id the
         // inbox later echoes back as `decision_id` in the annotation.decision.acked event, so a
@@ -184,7 +186,8 @@ class WebhookConsumerIT {
         seedEndpoint("whc-dead", "/dead");
         seedEvent("whc.test.dead");
 
-        TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, consumer::batchProcessor)); // attempt 1
+        TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, consumer::batchProcessor));
+        consumer.awaitDeliveries(); // attempt 1
         TenantContext.runAsSystem(consumer::retryBatch);                                   // attempt 2
         TenantContext.runAsSystem(consumer::retryBatch);                                   // attempt 3
         TenantContext.runAsSystem(consumer::retryBatch);                                   // no-op
@@ -210,6 +213,7 @@ class WebhookConsumerIT {
 
         for (int sweep = 0; sweep < 3; sweep++) {
             TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, consumer::batchProcessor));
+            consumer.awaitDeliveries();
         }
 
         assertEquals(last, webhookCursor(), "the cursor must advance past the whole batch");

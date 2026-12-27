@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.runtime;
 
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 
+import java.time.Instant;
 import java.util.function.Supplier;
 
 /**
@@ -9,16 +10,28 @@ import java.util.function.Supplier;
  * nothing more would hold the run, its lock and its permit for ever. Asked at any other time (a chunk being written),
  * it only records the ask, which the engine reads between two chunks: a chunk's write is never cut. The wait covers what
  * a type does at the run's start and in a read, its few queries to the hub included: both must bear being done again.
+ *
+ * <p>The engine's one handle on a live run, so it also holds since when the run waits its turn (#2740).
  */
 final class RunCancel {
 
     /** Guarded by this, as {@link #waiting} is: an interrupt never lands after the wait it was meant for. */
     private boolean requested;
     private Thread waiting;
+    private volatile Instant turnSince;
 
     synchronized void request() {
         requested = true;
         if (waiting != null) waiting.interrupt();
+    }
+
+    void waitsItsTurn(boolean waits) {
+        turnSince = waits ? Instant.now() : null;
+    }
+
+    /** Since when the run waits its turn to read a large answer, null when it does not. */
+    Instant waitsTurnSince() {
+        return turnSince;
     }
 
     synchronized boolean requested() {

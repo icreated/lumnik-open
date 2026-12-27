@@ -14,6 +14,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HexFormat;
@@ -84,6 +85,8 @@ public class WebhookDeliveryService {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             return DeliveryResult.failure("interrupted", 0, durationMs(start));
+        } catch (HttpTimeoutException silent) {
+            return DeliveryResult.timeout(OutboundFailure.describe(silent), durationMs(start));
         } catch (Exception e) {
             // The kind in words, never the message (#1162): see OutboundFailure.
             return DeliveryResult.failure(OutboundFailure.describe(e), 0, durationMs(start));
@@ -132,19 +135,23 @@ public class WebhookDeliveryService {
     }
 
     public record DeliveryResult(boolean ok, Integer httpStatus,
-                                 String responseBody, String error, int durationMs) {
+                                 String responseBody, String error, int durationMs, boolean timedOut) {
         public static DeliveryResult success(int code, String body, int dur) {
-            return new DeliveryResult(true, code, body, null, dur);
+            return new DeliveryResult(true, code, body, null, dur, false);
         }
         /**
          * The status alone in the error (#2002): the error is what the doors hand back — the test, the replay, the
          * delivery list — and a receiver's body there was a read of whatever the URL reached. The body is stored.
          */
         public static DeliveryResult httpFailure(int code, String body, int dur) {
-            return new DeliveryResult(false, code, body, "HTTP " + code, dur);
+            return new DeliveryResult(false, code, body, "HTTP " + code, dur, false);
         }
         public static DeliveryResult failure(String err, int code, int dur) {
-            return new DeliveryResult(false, code == 0 ? null : code, null, err, dur);
+            return new DeliveryResult(false, code == 0 ? null : code, null, err, dur, false);
+        }
+        /** Nothing answered in time: what several in a row of rest the target (#2742). */
+        public static DeliveryResult timeout(String err, int dur) {
+            return new DeliveryResult(false, null, null, err, dur, true);
         }
     }
 }

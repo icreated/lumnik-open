@@ -24,6 +24,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
@@ -38,13 +41,12 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * The aggregated conflict ledger: every fused-entity row with a source conflict or a lookup ambiguity, across
  * all entities the caller may read. Read-only on the default (RLS-enforced) datasource; scope
  * rule identical to the unit read, but the aggregate SKIPS a non-granted entity silently —
- * it shows what you are allowed to see, it never refuses. A MISSING compiled view (e.g. a
- * connector-delete cascade that outlived the manifest) is probed for BEFORE it is queried
- * and, if absent, logged and skipped. The probe answers existence only: a view that exists but
- * is unreadable (rights revoked, dependency broken) still fails at query time; {@link #list(int)}
- * catches that and skips the entity. Each entity is read in its OWN short transaction, because a
+ * it shows what you are allowed to see, it never refuses. An entity that could not be read — its compiled view is
+ * missing (probed for BEFORE it is queried), broken, or took longer than the statement timeout — is never passed
+ * off as one with no conflict (#2745): the aggregate goes on with the others and names it in {@link #NOT_READ}, and a
+ * read of that entity alone is a 503. Each entity is read in its OWN short transaction, because a
  * failed statement on Postgres aborts the transaction it runs in (#929). Only that read and its
- * commit are skipped: any other failure, the probe's included, surfaces, so a database that cannot
+ * commit are set aside so: any other failure, the probe's included, surfaces, so a database that cannot
  * answer is a 500 and never an empty "no conflicts".
  *
  * <p>Performance posture (spec 2026-08-13, amended): the compiled view's heavy jsonb_agg is
@@ -62,6 +64,14 @@ public class EntityConflictsResource {
 
   static final int STATEMENT_TIMEOUT_MS = 5000;
 
+  /**
+   * The response header that names the entities whose conflicts are unknown, percent-encoded and separated by commas;
+   * absent when all were read. A header, because the body is a list of rows and stays one.
+   */
+  static final String NOT_READ = "X-Lumnik-Not-Read";
+
+  private static final String STATEMENT_CANCELLED = "57014";
+
   @Inject EntityRegistry registry;
   @Inject EntityManager em;
 
@@ -74,17 +84,34 @@ public class EntityConflictsResource {
    */
   @GET
   public Response list(@QueryParam("limit") @DefaultValue("100") int limit, @QueryParam("entity") String entity) {
-    if (entity == null) return Response.ok(conflicts(registry.all(RequireTenant.current()), limit)).build();
+    if (entity == null) return answer(conflicts(registry.all(RequireTenant.current()), limit));
     if (Text.blank(entity)) return ApiErrors.badRequest("entity must not be blank");
     EntityManifest m = registry.find(RequireTenant.current(), entity);
     if (m == null) return ApiErrors.notFound("entity " + entity + " not found");
     if (!ScopeGrants.allowsAny(m.scopes())) return ApiErrors.scopeNotGranted();
-    return Response.ok(conflicts(List.of(m), limit)).build();
+    Conflicts read = conflicts(List.of(m), limit);
+    if (!read.unread().isEmpty()) {
+      return ApiErrors.status(503, "the conflicts of " + m.name() + " are unknown: " + read.unread().get(m.name())).build();
+    }
+    return answer(read);
   }
 
-  private List<Map<String, Object>> conflicts(List<EntityManifest> entities, int limit) {
+  /** @param unread why each entity of the caller that could not be read was not, by its name */
+  private record Conflicts(List<Map<String, Object>> rows, Map<String, String> unread) {}
+
+  private static Response answer(Conflicts read) {
+    Response.ResponseBuilder answer = Response.ok(read.rows());
+    if (!read.unread().isEmpty()) {
+      answer.header(NOT_READ, read.unread().keySet().stream()
+          .map(name -> URLEncoder.encode(name, StandardCharsets.UTF_8)).collect(Collectors.joining(",")));
+    }
+    return answer.build();
+  }
+
+  private Conflicts conflicts(List<EntityManifest> entities, int limit) {
     int budget = Math.min(Math.max(limit, 1), 1000);
     List<Map<String, Object>> out = new ArrayList<>();
+    Map<String, String> unread = new LinkedHashMap<>();
     for (EntityManifest m : entities) {
       if (out.size() >= budget) break;
       if (!ScopeGrants.allowsAny(m.scopes())) continue; // silent skip BEFORE any DB touch
@@ -97,40 +124,42 @@ public class EntityConflictsResource {
           return rows;
         }));
       } catch (UnreadableView e) {
-        LOG.warnf(e.getCause(), "entity conflicts: skipping '%s' — compiled view unreadable", m.name());
+        LOG.warnf(e.getCause(), "entity conflicts: '%s' not read — %s", m.name(), e.getMessage());
+        unread.put(m.name(), e.getMessage());
       } catch (QuarkusTransactionException e) {
         // QuarkusTransaction rethrows the read's own exceptions as-is but wraps what commit()
         // throws, and also a failed begin or rollback: only a failure after the read completed is
         // this entity's commit.
         if (!readDone.get()) throw e;
-        LOG.warnf(e, "entity conflicts: skipping '%s' — compiled view unreadable", m.name());
+        LOG.warnf(e, "entity conflicts: '%s' not read — its commit failed", m.name());
+        unread.put(m.name(), UNREADABLE);
       }
     }
-    return out;
+    return new Conflicts(out, unread);
   }
 
   /** One entity's disputed rows, inside the transaction {@link #list(int)} opened for it. */
   private List<Map<String, Object>> read(EntityManifest m, int remaining) {
-    if (!viewExists(m.name())) {
-      LOG.warnf("entity conflicts: skipping '%s' — compiled view missing", m.name());
-      return List.of();
-    }
+    if (!viewExists(m.name())) throw new UnreadableView("its view is missing, apply the entity again", null);
     setStatementTimeout();
     try {
       return collect(m, remaining);
     } catch (PersistenceException e) {
-      throw new UnreadableView(e);
+      throw new UnreadableView(STATEMENT_CANCELLED.equals(Jdbc.sqlStateOf(e))
+          ? "the read took longer than " + STATEMENT_TIMEOUT_MS / 1000 + " s" : UNREADABLE, e);
     }
   }
 
+  private static final String UNREADABLE = "its view cannot be read, the hub's log says why";
+
   /**
-   * This entity's view failed to read (rights revoked, dependency broken, the statement timeout): the
-   * one database failure, with its commit, that the aggregate skips (#929). A programming error is
-   * not a {@link PersistenceException} and surfaces (#890).
+   * This entity's view failed to read (missing, rights revoked, dependency broken, the statement timeout): the
+   * one database failure, with its commit, that the aggregate sets aside (#929). Its message is served: it says why in
+   * the hub's words. A programming error is not a {@link PersistenceException} and surfaces (#890).
    */
   private static final class UnreadableView extends RuntimeException {
-    UnreadableView(PersistenceException cause) {
-      super(cause);
+    UnreadableView(String why, PersistenceException cause) {
+      super(why, cause);
     }
   }
 
@@ -139,7 +168,7 @@ public class EntityConflictsResource {
     return "v_" + entityName.toLowerCase(Locale.ROOT);
   }
 
-  /** True when the compiled view exists right now, so a missing view is logged as missing, not as unreadable. */
+  /** True when the compiled view exists right now, so a missing view is said missing, not unreadable. */
   private boolean viewExists(String entityName) {
     return !em.createNativeQuery(
             "SELECT 1 FROM information_schema.views WHERE table_schema = 'connector' AND table_name = ?1")

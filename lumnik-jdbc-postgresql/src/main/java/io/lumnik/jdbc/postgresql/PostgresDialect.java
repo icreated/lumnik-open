@@ -299,10 +299,14 @@ public class PostgresDialect implements JdbcDialect {
    * {@code getObject} reads both as a {@code java.sql.Time}, to the millisecond, a timetz moved into the JVM's zone
    * (#2601). pgJDBC reads 24:00 as {@code LocalTime.MAX}. The type is looked up only for a value the driver read as a
    * {@code java.sql.Time}: every other cell is read once.
+   *
+   * <p>An array and an {@code xml} as PostgreSQL writes them ({@code {a,b}}): the driver hands an object of its own,
+   * which no row can hold, and one such column made its whole table unreadable (#2723).
    */
   @Override
   public Object readColumn(ResultSet rs, int index) throws SQLException {
     Object value = rs.getObject(index);
+    if (value instanceof Array || value instanceof SQLXML) return rs.getString(index);
     if (!(value instanceof Time)) return value;
     return switch (rs.getMetaData().getColumnTypeName(index)) {
       case "time" -> rs.getObject(index, LocalTime.class);
@@ -323,9 +327,14 @@ public class PostgresDialect implements JdbcDialect {
     return OffsetTime.of(LocalTime.MAX, ZoneOffset.of(rs.getString(index).substring("24:00:00".length())));
   }
 
-  /** A timetz is read in pgJDBC's text format, which keeps a 24:00's offset: see {@link #offsetTime}. */
+  /**
+   * The types read in pgJDBC's text format only. Its binary one, which it turns to once a pooled connection has run a
+   * query a few times, loses a 24:00's offset (see {@link #offsetTime}), and has the driver write an array's text itself
+   * ({@code {"a","b"}} for {@code {a,b}}): the same row would land otherwise (#2723). Every array it knows in binary.
+   */
   @Override
   public Map<String, String> readProperties() {
-    return Map.of(PGProperty.BINARY_TRANSFER_DISABLE.getName(), "TIMETZ");
+    return Map.of(PGProperty.BINARY_TRANSFER_DISABLE.getName(), "TIMETZ,INT2_ARRAY,INT4_ARRAY,INT8_ARRAY,OID_ARRAY,"
+        + "FLOAT4_ARRAY,FLOAT8_ARRAY,TEXT_ARRAY,VARCHAR_ARRAY,BYTEA_ARRAY");
   }
 }

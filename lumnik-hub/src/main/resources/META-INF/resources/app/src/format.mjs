@@ -2,6 +2,7 @@
 // (m/index.html, ~L474), with `now` injected so tests can pin it instead of racing Date.now().
 
 import { DOOR_CONFLICTS } from './door-tokens.mjs';
+import { exactFigure, isExact } from './exact.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 
 export function since(iso, now = Date.now()) {
@@ -42,7 +43,7 @@ export function cell(v) {
 
 /** A figure the hub converted, in the tenant's locale: the hub rounded it, nothing is cut here. */
 export function figure(n) {
-  return numberFormat({ maximumFractionDigits: 20 }).format(n);
+  return isExact(n) ? exactFigure(n, numberFormat()) : numberFormat({ maximumFractionDigits: 20 }).format(n);
 }
 
 /** What `display` moves of `name`: `{value, unit}`, the figure converted and the unit shown; null when it moves none. */
@@ -50,7 +51,7 @@ export function moved(display, name) {
   if (!display || !display.values || !display.units) return null;
   const value = display.values[name];
   const unit = display.units[name];
-  return typeof value === 'number' && Number.isFinite(value) && typeof unit === 'string' && unit !== ''
+  return (Number.isFinite(value) || isExact(value)) && typeof unit === 'string' && unit !== ''
     ? { value, unit } : null;
 }
 

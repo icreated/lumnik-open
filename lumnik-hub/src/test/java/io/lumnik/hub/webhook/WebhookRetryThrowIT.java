@@ -120,7 +120,7 @@ class WebhookRetryThrowIT {
         assertNull(row[1], "http_status must be cleared — no HTTP response happened this attempt");
         assertNull(row[2], "response_body must be cleared");
         assertNull(row[3], "duration_ms must be cleared");
-        assertTrue(((String) row[4]).startsWith("retry threw"), "error reflects the throw: " + row[4]);
+        assertTrue(((String) row[4]).startsWith("delivery threw"), "error reflects the throw: " + row[4]);
     }
 
     @Transactional

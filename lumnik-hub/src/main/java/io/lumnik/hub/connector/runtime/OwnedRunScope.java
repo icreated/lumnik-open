@@ -53,6 +53,11 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
   }
 
   @Override
+  public void waitsItsTurn(boolean waits) {
+    cancel.waitsItsTurn(waits);
+  }
+
+  @Override
   public <T> T interruptibly(Supplier<T> call) {
     return cancel.interruptibly(call);
   }

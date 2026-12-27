@@ -11,12 +11,21 @@ import (
 
 // resolveDlqFilters reads --connector/--endpoint/--run and turns a name or abbreviated id into the full id the
 // hub's UUID-typed filters require, so `dlq list --run <8 chars>` and `--connector NAME` work like
-// their run/connector siblings instead of failing "invalid UUID". Empty flags stay empty (no filter).
+// their run/connector siblings instead of failing "invalid UUID". A flag left out stays empty (no filter), a blank one is refused.
 // --endpoint names an endpoint of --connector: the stream Lux names (#2441).
 func resolveDlqFilters(c *client.Client, cmd *cobra.Command) (sel client.DlqSelection, err error) {
-	connectorID, _ := cmd.Flags().GetString("connector")
-	endpoint, _ := cmd.Flags().GetString("endpoint")
-	runID, _ := cmd.Flags().GetString("run")
+	connectorID, err := selectorFlag(cmd, "connector")
+	if err != nil {
+		return sel, err
+	}
+	endpoint, err := selectorFlag(cmd, "endpoint")
+	if err != nil {
+		return sel, err
+	}
+	runID, err := selectorFlag(cmd, "run")
+	if err != nil {
+		return sel, err
+	}
 	if endpoint != "" && connectorID == "" {
 		return sel, fmt.Errorf("--endpoint names an endpoint of --connector: name the connector too")
 	}

@@ -111,7 +111,7 @@ public class WorkflowApplyResource {
         long tenant = RequireTenant.current();
 
         JsonNode root = ApiErrors.orBadRequest(() -> parser.readTree(HubYaml.unambiguous(body)));
-        WorkflowManifest m = ApiErrors.orBadRequest(() -> parser.parse(root));
+        WorkflowManifest m = ApiErrors.orBadRequest(() -> parser.parseStrictly(root));
         List<String> unknown = parser.unknownKeys(root);
         Optional<Response> unknownRefusal =
             ApplyDoorSupport.refuseUnknownKeys("Workflow", unknown, WorkflowManifestParser.honoredSurface());

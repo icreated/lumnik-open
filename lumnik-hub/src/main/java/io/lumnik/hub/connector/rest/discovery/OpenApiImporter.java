@@ -5,6 +5,7 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.naming.Identifiers;
 import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.connector.rest.ResponseTooLargeException;
+import io.lumnik.hub.connector.rest.AnswerMemory;
 import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -55,13 +56,23 @@ public class OpenApiImporter {
      * client's {@code ConfigValidationException}; every other failure names the URL, never why the JDK says so.
      */
     public String importFromUrl(String url, String name, List<String> tags) {
+        try {
+            return AnswerMemory.HUB.once(() -> draftFrom(url, name, tags));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception never) {
+            throw new IllegalStateException(never);   // draftFrom throws none checked
+        }
+    }
+
+    private String draftFrom(String url, String name, List<String> tags) {
         RestResponse fetched;
         try {
             // The Accept the parser's own fetch sent: a docs server may answer HTML to anything else.
             fetched = http.execute(RestRequest.get(url).withHeader("Accept", "application/json, application/yaml, */*"));
         } catch (ConfigValidationException refused) {
             throw refused;
-        } catch (ResponseTooLargeException tooLarge) {
+        } catch (ResponseTooLargeException | AnswerMemory.HubBusyException tooLarge) {
             throw new ConnectorException(unreadableSpec(url) + ": " + tooLarge.getMessage());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

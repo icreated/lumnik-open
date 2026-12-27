@@ -111,6 +111,7 @@ class OrgMasterRegistryE2EIT {
             await().atMost(ofSeconds(20)).pollInterval(ofSeconds(1)).until(() -> {
                 try {
                     TenantContext.runAsSystem(() -> sweeper.drain("webhook", 100, webhookConsumer::batchProcessor));
+                    webhookConsumer.awaitDeliveries();
                 } catch (Exception e) {
                     // Log but continue polling — the outbox table may not be ready yet
                     System.err.println("drainBatch error (will retry): " + e.getMessage());

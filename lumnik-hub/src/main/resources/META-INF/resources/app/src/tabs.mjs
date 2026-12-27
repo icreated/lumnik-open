@@ -15,7 +15,7 @@
 import { html } from './html.mjs';
 import { Fiches } from './components/fiches.mjs';
 import { Inbox } from './components/inbox.mjs';
-import { listInbox, openCount } from './inbox.mjs';
+import { listOpen, openCount } from './inbox.mjs';
 import { Chat } from './components/chat.mjs';
 import { Search } from './components/search.mjs';
 import { probeSearch } from './search.mjs';
@@ -43,7 +43,7 @@ export const TABS = [
       explains=${ctx.explains} />`,
     // C3: the badge shows what waits from the first frame, without visiting the tab. Quiet: a
     // failure leaves the badge as it was.
-    boot: (ctx) => listInbox(ctx.api, ctx.scope)
+    boot: (ctx) => listOpen(ctx.api, ctx.scope)
       .then((entries) => ctx.setBadge('inbox', openCount(entries)))
       .catch(() => {}),
   },

@@ -5,7 +5,7 @@
 // shell-file change. The browser only re-installs when sw.js itself changes bytes —
 // an unchanged sw.js means returning visitors keep the OLD cached shell forever
 // (cache-first). The version bump IS the deploy signal; activate() purges old caches.
-const CACHE = 'lumnik-shell-v74';
+const CACHE = 'lumnik-shell-v76';
 
 const SHELL = [
   './',
@@ -33,6 +33,7 @@ const SHELL = [
   './src/auth.mjs',
   './src/config.mjs',
   './src/door-tokens.mjs',
+  './src/exact.mjs',
   './src/format.mjs',
   './src/inbox.mjs',
   './src/pager.mjs',

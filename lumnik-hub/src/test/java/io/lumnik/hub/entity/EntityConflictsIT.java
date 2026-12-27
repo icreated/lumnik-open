@@ -24,6 +24,7 @@ import java.util.UUID;
 import static io.lumnik.hub.connector.rls.RlsEnforcedPgResource.asSuperuser;
 import static io.lumnik.hub.search.mark.SearchProjectionMarkItSupport.insertIdentity;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -167,13 +168,15 @@ class EntityConflictsIT {
   }
 
   @Test
-  void a_missing_compiled_view_is_skipped_not_500() throws Exception {
+  void a_missing_compiled_view_is_named_not_500() throws Exception {
     try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
       st.execute("DROP VIEW IF EXISTS connector.\"v_conflictprobe\"");
     }
+    unknownAlone("ConflictProbe", "its view is missing, apply the entity again");
     given().headers(TestIdentity.tenantAndUser(1))
         .when().get("/api/entities/conflicts")
         .then().statusCode(200)
+        .header(EntityConflictsResource.NOT_READ, containsString("ConflictProbe"))
         .body("findAll { it.entity == 'ConflictProbe' }", hasSize(0));
   }
 
@@ -191,8 +194,8 @@ class EntityConflictsIT {
   /**
    * "BrokenFirst" sorts before "ConflictProbe" (EntityRegistry.all() is case-insensitive-by-name),
    * so it is iterated FIRST. Its compiled view is dropped after apply, simulating the same
-   * missing-view case as {@link #a_missing_compiled_view_is_skipped_not_500}, but this time with a
-   * second, healthy entity iterated AFTER it: the probe skips BrokenFirst as missing, and
+   * missing-view case as {@link #a_missing_compiled_view_is_named_not_500}, but this time with a
+   * second, healthy entity iterated AFTER it: the probe finds BrokenFirst missing, and
    * ConflictProbe's C-200 row still answers.
    */
   @Test
@@ -248,8 +251,53 @@ class EntityConflictsIT {
     given().headers(TestIdentity.tenantAndUser(1))
         .when().get("/api/entities/conflicts?limit=1000")
         .then().statusCode(200)
+        .header(EntityConflictsResource.NOT_READ, containsString("BrokenFirst"))
         .body("findAll { it.entity == 'BrokenFirst' }", hasSize(0))
         .body("find { it.entity == 'ConflictProbe' }.key", equalTo("C-200"));
+  }
+
+  /** #2745: asked alone, an entity that was not read is a 503 saying why, never an empty « no conflict ». */
+  private static void unknownAlone(String entity, String why) {
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().get("/api/entities/conflicts?entity=" + entity)
+        .then().statusCode(503)
+        .body("error", equalTo("the conflicts of " + entity + " are unknown: " + why));
+  }
+
+  /**
+   * #2745: a read that runs out of time, here waiting for a lock, says so, alone and in the aggregate, where the
+   * other entities are still read. Once the lock is gone the same request lists the conflict.
+   */
+  @Test
+  void a_read_that_runs_out_of_time_is_said_not_passed_off_as_no_conflict() throws Exception {
+    EntitySourceTableFixture.create(adminDs, "t_confl_broken", "v_brokenfirst", "code", "val");
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("INSERT INTO connector.t_confl_broken VALUES (1,'K-1','a'), (1,'K-1','b')");
+    }
+    given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
+        .contentType("application/yaml").body(BROKEN_FIRST_MANIFEST)
+        .post("/api/entities/apply").then().statusCode(200);
+    SharedEntities.share("BrokenFirst");
+
+    try (Connection held = adminDs.getConnection(); Statement st = held.createStatement()) {
+      held.setAutoCommit(false);
+      st.execute("LOCK TABLE connector.t_confl_broken IN ACCESS EXCLUSIVE MODE");
+      try {
+        unknownAlone("BrokenFirst", "the read took longer than 5 s");
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/entities/conflicts?limit=1000")
+            .then().statusCode(200)
+            .header(EntityConflictsResource.NOT_READ, containsString("BrokenFirst"))
+            .body("find { it.entity == 'ConflictProbe' }.key", equalTo("C-200"));
+      } finally {
+        held.rollback();
+        held.setAutoCommit(true);
+      }
+    }
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().get("/api/entities/conflicts?entity=BrokenFirst")
+        .then().statusCode(200).header(EntityConflictsResource.NOT_READ, nullValue())
+        .body("[0].key", equalTo("K-1"));
   }
 
   /**
@@ -295,6 +343,7 @@ class EntityConflictsIT {
     given().headers(TestIdentity.tenantAndUser(1))
         .when().get("/api/entities/conflicts?limit=1000")
         .then().statusCode(200)
+        .header(EntityConflictsResource.NOT_READ, containsString("CommitBomb"))
         .body("findAll { it.entity == 'CommitBomb' }", hasSize(0))
         .body("find { it.entity == 'ConflictProbe' }.key", equalTo("C-200"));
   }

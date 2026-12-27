@@ -21,7 +21,7 @@ func cellErrorsWarning(n int64) string {
 
 func runRow(r types.Run) []string {
 	return []string{
-		output.ShortID(r.ID), r.ConnectorLabel(), r.EndpointLabel(), r.Status,
+		output.ShortID(r.ID), r.ConnectorLabel(), r.EndpointLabel(), r.StatusLabel(),
 		fmt.Sprintf("%d", r.RecordsIn), fmt.Sprintf("%d", r.RecordsOut),
 		fmt.Sprintf("%d", r.RecordsSkipped), fmt.Sprintf("%d", r.DeadLetterCount),
 		output.HumanTime(r.StartedAt), output.HumanTime(r.EndedAt), output.HumanTime(r.SourceCoverageAt),
@@ -56,7 +56,10 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			conn, _ := cmd.Flags().GetString("connector")
+			conn, err := selectorFlag(cmd, "connector")
+			if err != nil {
+				return err
+			}
 			connectorID, err := resolveConnectorFilter(c, conn)
 			if err != nil {
 				return err
@@ -149,6 +152,13 @@ func newRunCmd() *cobra.Command {
 				if _, err := fmt.Fprintf(cmd.ErrOrStderr(),
 					"• %d row(s) removed — the source no longer holds them\n",
 					run.RecordsRemoved); err != nil {
+					return err
+				}
+			}
+			if run.WaitsTurnSince != nil {
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(),
+					"• waits its turn since %s — the hub is reading other large answers; lm run cancel ends the wait\n",
+					output.HumanTimeSeconds(run.WaitsTurnSince)); err != nil {
 					return err
 				}
 			}
@@ -275,7 +285,6 @@ func waitForEvaluated(ctx context.Context, c *client.Client, run types.Run, w wa
 // newRunAcceptLossCmd is `lm run accept-loss` (#2470): a person accepts that values a run emptied are missing, so Lux
 // stops counting the run against its source. The debt was born in the run; --connector and --endpoint only select runs.
 func newRunAcceptLossCmd() *cobra.Command {
-	var connector, endpoint string
 	cmd := &cobra.Command{
 		Use:   "accept-loss [ID]",
 		Short: "Accept as missing the values a run emptied; without ID, those of every run of --connector (--endpoint)",
@@ -292,11 +301,16 @@ read again whole since, is left as it is.`,
   lm run accept-loss --connector accounting --endpoint invoices`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			connector, err := selectorFlag(cmd, "connector")
+			if err != nil {
+				return err
+			}
+			endpoint, err := selectorFlag(cmd, "endpoint")
+			if err != nil {
+				return err
+			}
 			if endpoint != "" && connector == "" {
 				return fmt.Errorf("--endpoint names an endpoint of --connector: name the connector too")
-			}
-			if len(args) == 1 && strings.TrimSpace(args[0]) == "" {
-				return fmt.Errorf("the run ID is blank: name a run, or --connector NAME")
 			}
 			if len(args) == 1 && connector != "" {
 				return fmt.Errorf("name the run or --connector, not both: an acceptance never guesses which you meant")
@@ -336,7 +350,7 @@ read again whole since, is left as it is.`,
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&connector, "connector", "", "the connector (name or id) whose runs to accept")
-	cmd.Flags().StringVar(&endpoint, "endpoint", "", "only the runs of this endpoint of --connector (name or id)")
+	cmd.Flags().String("connector", "", "the connector (name or id) whose runs to accept")
+	cmd.Flags().String("endpoint", "", "only the runs of this endpoint of --connector (name or id)")
 	return cmd
 }

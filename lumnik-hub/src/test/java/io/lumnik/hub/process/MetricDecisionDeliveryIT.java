@@ -110,6 +110,7 @@ class MetricDecisionDeliveryIT {
         wm.stubFor(post("/t1").willReturn(aResponse().withStatus(500)));   // the first attempt fails
         await().atMost(30, SECONDS).until(() -> {
             TenantContext.runAsSystem(() -> sweeper.drain("webhook", 500, consumer::batchProcessor));
+            consumer.awaitDeliveries();
             return !received("/t1").isEmpty();
         });
         wm.stubFor(post("/t1").willReturn(aResponse().withStatus(200)));
@@ -139,6 +140,7 @@ class MetricDecisionDeliveryIT {
 
         await().atMost(30, SECONDS).until(() -> {
             TenantContext.runAsSystem(() -> sweeper.drain("webhook", 500, consumer::batchProcessor));
+            consumer.awaitDeliveries();
             return !received("/t1").isEmpty();
         });
         assertThat(received("/t1")).singleElement()

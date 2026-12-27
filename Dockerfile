@@ -23,4 +23,8 @@ COPY --from=build --chown=1001:0 /src/lumnik-hub/target/quarkus-app/ ./
 USER lumnik
 EXPOSE 8080
 ENV QUARKUS_PROFILE=prod
+# The heap: 60 % of the memory the container may use, the rest for what the JVM holds outside it. The JVM's own default is
+# a quarter, 512 MiB in the chart's 2 GiB. A hub out of heap exits, to be started again by what runs it: one that goes on
+# answers other tenants' requests with errors. Override both together: docs/operations/sizing.md.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError"
 ENTRYPOINT ["java", "-jar", "quarkus-run.jar"]

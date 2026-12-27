@@ -1,17 +1,46 @@
 // The Décisions tab's reads: the open app's decisions (#2220), for its list and its badge alike, and one decision's
 // detail (#2222). The hub narrows to the scope; this client never widens.
+import { isExact } from './exact.mjs';
 import { amount, measure } from './metrics.mjs';
 import { cell, when, withHeldBy } from './format.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 import { WORDS } from './filters.mjs';
 
-export function listInbox(api, scope) {
-  return api.json(`/api/inbox?limit=50&all=true&scope=${encodeURIComponent(scope)}`, { method: 'GET' });
+/** The most the door gives at once. */
+const DOOR_LIMIT = 200;
+const TREATED_SHOWN = 50;
+
+const listUrl = (scope, all) => `/api/inbox?limit=${DOOR_LIMIT}${all}&scope=${encodeURIComponent(scope)}`;
+
+/**
+ * The decisions that wait, newest first, and whether more may wait than the door gives at once: read on their own, so
+ * no number of treated ones hides an older one (#2703).
+ */
+export async function listOpen(api, scope) {
+  const entries = await api.json(listUrl(scope, ''), { method: 'GET' });
+  return { entries, more: entries.length >= DOOR_LIMIT };
 }
 
-/** What the badge counts: the decisions not yet treated. */
-export function openCount(list) {
-  return list.filter((e) => !e.acked).length;
+/** What the tab shows, as listOpen gives it: every decision that waits, then the last treated ones. */
+export async function listInbox(api, scope) {
+  const [open, recent] = await Promise.all([listOpen(api, scope), api.json(listUrl(scope, '&all=true'), { method: 'GET' })]);
+  const treated = recent.filter((e) => e.acked).slice(0, TREATED_SHOWN);
+  const ids = new Set(treated.map((e) => e.id)); // treated between the two reads: in both, and treated it is
+  return { entries: [...open.entries.filter((e) => !ids.has(e.id)), ...treated], more: open.more };
+}
+
+/**
+ * The list once decision `id` is treated: its card stays where it is. Moved, the next card's button would come under the
+ * finger that just pressed, and a second press would treat a decision nobody read.
+ */
+export function treat(list, id) {
+  return { ...list, entries: list.entries.map((e) => (e.id === id ? { ...e, acked: true } : e)) };
+}
+
+/** What the badge says: the decisions not yet treated, « 200+ » when more may wait — never a number too small. */
+export function openCount({ entries, more }) {
+  const n = entries.filter((e) => !e.acked).length;
+  return more ? `${n}+` : n;
 }
 
 /** One decision, its evidence and the hub's reading of it, asked within the app's scope. */
@@ -159,7 +188,7 @@ function because(reading, margin) {
 function why(conditions, margin, said) {
   return conditions.flatMap((c) => {
     let line = `${c.column} ${WORDS[c.operator] ?? c.operator} ${operand(c.operand)} : ${observed(c.value, c.unit)}`;
-    if (isObject(margin) && margin.column === c.column && Number.isFinite(margin.distance_inside)) {
+    if (isObject(margin) && margin.column === c.column && (Number.isFinite(margin.distance_inside) || isExact(margin.distance_inside))) {
       const side = String(margin.operator).startsWith('<') ? 'en dessous du seuil' : 'au-dessus du seuil';
       line += `, ${amount(margin.distance_inside, c.unit)} ${side}`;
     }
@@ -231,7 +260,7 @@ function heldByANumber(literal) {
 
 // A value that is not a number keeps its unit too, as lm writes it (#2411: a column landed as text, "0.3" mg/L).
 function observed(value, unit) {
-  if (typeof value === 'number') return measure(value, unit);
+  if (typeof value === 'number' || isExact(value)) return measure(value, unit);
   return typeof unit === 'string' && unit.trim() !== '' ? `${cell(value)} ${unit}` : cell(value);
 }
 

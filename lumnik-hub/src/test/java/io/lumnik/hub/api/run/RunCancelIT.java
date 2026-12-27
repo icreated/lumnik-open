@@ -22,6 +22,7 @@ import org.mockito.Mockito;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,7 @@ import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.eq;
 
 /**
@@ -73,11 +75,12 @@ class RunCancelIT {
         UUID connectorId = createSlowJdbcConnector("src_run_cancel_door", "src_id", 20_000, 20);
 
         AtomicBoolean accepted = new AtomicBoolean(false);
+        AtomicBoolean ended = new AtomicBoolean(false);
         AtomicReference<UUID> acceptedRunId = new AtomicReference<>();
         AtomicReference<Throwable> watchdogFailure = new AtomicReference<>();
 
         Thread watchdog = new Thread(() -> {
-            while (!Thread.currentThread().isInterrupted() && !accepted.get()) {
+            while (!ended.get() && !accepted.get()) {
                 try {
                     for (UUID rid : runningRunIds(connectorId)) {
                         var response = given()
@@ -108,7 +111,9 @@ class RunCancelIT {
 
         Future<RunStatus> future = engine.submitAsync(connectorId, new RunTrigger.Manual(TENANT));
         future.get(90, TimeUnit.SECONDS);
-        watchdog.interrupt();
+        // The run can end before the watchdog has read the 202 that ended it (59 ms on the runner): wait for it.
+        ended.set(true);
+        watchdog.join(TimeUnit.SECONDS.toMillis(20));
 
         if (watchdogFailure.get() != null) {
             throw new AssertionError("watchdog thread failed", watchdogFailure.get());
@@ -133,6 +138,21 @@ class RunCancelIT {
                 .body("error", equalTo("run " + runId + " already ended (Completed)"));
 
         assertThat(readStatus(runId)).isEqualTo("Completed");
+    }
+
+    /** #2740: a run that waits its turn says since when, by its id and in the list; one that does not says nothing. */
+    @Test
+    void aRunThatWaitsItsTurnSaysSinceWhen() throws Exception {
+        UUID waits = seedRun(TENANT, "Running");
+        UUID reads = seedRun(TENANT, "Running");
+        Mockito.doReturn(Instant.parse("2026-12-27T10:00:00Z")).when(engine).waitsTurnSince(waits);
+
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/platform/runs/" + waits)
+            .then().statusCode(200).body("status", equalTo("Running")).body("waitsTurnSince", equalTo("2026-12-27T10:00:00Z"));
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/platform/runs/" + reads)
+            .then().statusCode(200).body("waitsTurnSince", nullValue());
+        given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/platform/runs")
+            .then().statusCode(200).body("find { it.id == '" + waits + "' }.waitsTurnSince", equalTo("2026-12-27T10:00:00Z"));
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

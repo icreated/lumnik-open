@@ -111,6 +111,16 @@ class WorkflowApplyIT {
     }
 
     @Test
+    @Order(2)
+    void a_flag_that_is_no_boolean_is_refused_by_its_path() {
+        asIntegrator()
+            .contentType("application/yaml").body(YAML.replace("terminal: true", "terminal: yes"))
+            .when().post("/api/workflows/apply")
+            .then().statusCode(400)
+            .body("error", containsString(".terminal must be true or false, without quotes"));
+    }
+
+    @Test
     @Order(3)
     void list_and_manifest_roundtrip() {
         asIntegrator()

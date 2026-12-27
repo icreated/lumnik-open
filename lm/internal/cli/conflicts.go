@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
@@ -24,11 +25,18 @@ func newConflictsCmd() *cobra.Command {
 				return err
 			}
 			entity, _ := cmd.Flags().GetString("entity")
-			items, err := c.ConflictList(pageLimit(cmd), entity)
+			items, unread, err := c.ConflictList(pageLimit(cmd), entity)
 			if err != nil {
 				return err
 			}
-			return printPage(cmd, conflictHeaders, items, conflictRow)
+			if err := printPage(cmd, conflictHeaders, items, conflictRow); err != nil {
+				return err
+			}
+			if len(unread) > 0 { // after the rows, and an exit that is not 0: an empty list here is not « no conflict » (#2745)
+				return fmt.Errorf("the hub could not read %s: the conflicts there are unknown, not none — "+
+					"lm conflicts list --entity %s says why", strings.Join(unread, ", "), unread[0])
+			}
+			return nil
 		},
 	}
 	addPageLimitFlag(list, 200, client.ConflictsPageCap, "max conflicts to list")

@@ -9,6 +9,7 @@ import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import static lombok.AccessLevel.NONE;
@@ -60,6 +61,10 @@ public class WebhookEndpoint extends TenantedEntity {
 
     @Column(name = "entity_filter", length = 120)
     private String entityFilter;
+
+    /** No delivery leaves before this instant (#2742): written by {@link WebhookEndpointRepository#timedOut} alone. */
+    @Column(name = "resting_until", insertable = false, updatable = false)
+    private OffsetDateTime restingUntil;
 
     public boolean matches(String eventType) {
         return enabled && eventTypes != null && eventTypes.stream()

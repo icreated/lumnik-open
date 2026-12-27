@@ -1,7 +1,9 @@
 package io.lumnik.hub.manifest;
 
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.hub.json.JsonFailures;
 import io.lumnik.testkit.sources.SourceTree;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -32,6 +34,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
@@ -115,6 +118,8 @@ class HubYamlTest {
   static final String READ_APART = words("refusal");
   static final String ALIAS = words("refusal-alias");
   static final String MERGE_KEY = words("refusal-merge");
+  static final String ANOTHER = words("refusal-another");
+  static final String REST = words("refusal-rest");
 
   private static String words(String refusal) {
     try {
@@ -239,17 +244,47 @@ class HubYamlTest {
   }
 
   /**
-   * The mapper reads the first document and no further, a malformed later one included: the check judges that one
-   * document, so a later one neither hides its numbers nor refuses it for its own.
+   * #2706: the mapper reads the first document and no further, a malformed later one included, so a text that holds more
+   * is refused: applied, it would leave the rest out in silence. What the later one holds is not judged.
    */
+  @ParameterizedTest
+  @MethodSource("twoManifests")
+  void a_second_manifest_is_refused_by_its_line(int line, String yaml) {
+    assertThatThrownBy(() -> HubYaml.unambiguous(yaml)).hasMessage("line " + line + ANOTHER);
+  }
+
+  static Stream<Arguments> twoManifests() {
+    return Stream.of(
+        Arguments.of(3, "code: ok\n---\ncode: ok\n"),
+        Arguments.of(3, "code: ok\n---\ncode: 010\n"),
+        Arguments.of(5, "code: ok\n...\n---\n# note\n- a\n"),
+        Arguments.of(4, "---\ncode: ok\n---\n\"\"\n"),
+        Arguments.of(4, "code: ok\n---\n---\ncode: b\n"),
+        Arguments.of(3, "code: ok\n---\nkind: [broken\n"),
+        Arguments.of(3, "code: ok\n---\n: bad: [\n"));
+  }
+
+  /** By the line the first one ends before, whatever broke after it: SnakeYAML gives a bad escape no line. */
+  @ParameterizedTest
+  @ValueSource(strings = {"code: ok\n---\n\tcode: b\n", "code: ok\n---\n]\n", "code: ok\n...\n]\n", "{code: ok}\n{code: b}\n",
+      "code: ok\n---\n\"\\U99999999\"\n"})
+  void what_follows_the_first_manifest_and_is_no_yaml_is_refused(String yaml) throws IOException {
+    assertThat(HubYaml.mapper().readTree(yaml).get("code").asText()).as("what the mapper reads").isEqualTo("ok");
+    assertThatThrownBy(() -> HubYaml.unambiguous(yaml)).hasMessage("line 2" + REST);
+  }
+
+  /** The first manifest's own faults are named beside it. */
   @Test
-  void only_the_document_the_mapper_reads_is_judged() throws IOException {
-    String malformedLater = "code: 010\n---\n: bad: [\n";
-    assertThat(HubYaml.mapper().readTree(malformedLater).get("code").asInt()).as("what the mapper reads").isEqualTo(8);
-    assertThatThrownBy(() -> HubYaml.unambiguous(malformedLater))
-        .hasMessageContaining("line 1, code" + READ_APART);
-    String later = "code: ok\n---\ncode: 010\n";
-    assertThat(HubYaml.unambiguous(later)).isSameAs(later);
+  void a_second_manifest_does_not_hide_the_faults_of_the_first() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("code: 010\n---\ncode: b\n"))
+        .hasMessageContaining("line 1, code" + READ_APART).hasMessageEndingWith("; line 3" + ANOTHER);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"---\ncode: ok\n", "code: ok\n---\n", "code: ok\n...\n", "code: ok\n---\n\n# the end\n",
+      "# head\n---\ncode: ok\n...\n# the end\n", "code: |\n  a\n  ---\n  b\n", "%YAML 1.2\n---\ncode: ok\n---\n---\n"})
+  void one_manifest_passes_whatever_marks_its_ends(String yaml) {
+    assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
   }
 
   /** Every such value is named, not the first only: an integrator fixes the manifest in one pass. */
@@ -284,9 +319,48 @@ class HubYamlTest {
    */
   @Test
   void a_body_full_of_deep_aliases_is_judged_in_one_pass() {
-    String yaml = "a: &a x\nl: " + "[".repeat(1_000) + "*a, ".repeat(200_000) + "*a" + "]".repeat(1_000) + "\n";
+    String yaml = "a: &a x\nl: " + "[".repeat(90) + "*a, ".repeat(200_000) + "*a" + "]".repeat(90) + "\n";
     assertTimeoutPreemptively(Duration.ofSeconds(1), () -> assertThatThrownBy(() -> HubYaml.unambiguous(yaml))
         .hasMessageEndingWith("; and 199981 more"));
+  }
+
+  /**
+   * #2739: a text nested deeper than the parser reads is left to the parser, which refuses it: this walk stops at the
+   * same depth, since what SnakeYAML's scanner does for a token costs more at each level open (20 s for 200 000).
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"[", "{", "{a: ", "- ", "? "})
+  void a_text_nested_past_what_the_parser_reads_is_left_to_it_at_once(String unit) {
+    String yaml = "a: 010\nb:\n  " + unit.repeat(200_000);
+    assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+      assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
+      Throwable refusal = catchThrowable(() -> HubYaml.mapper().readTree(yaml));
+      assertThat(JsonFailures.words(refusal)).isIn("it is too long or too deep to read", "it is not well-formed");
+    });
+  }
+
+  /** Nor does a text that closes its brackets and opens them again, never past Jackson's own 1000 levels. */
+  @Test
+  void brackets_opened_again_and_again_are_refused_at_once() {
+    String yaml = "a: [" + ("[".repeat(900) + "]".repeat(900) + ",").repeat(1_600) + "]\n";
+    assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+      assertThat(HubYaml.unambiguous(yaml)).isSameAs(yaml);
+      assertThat(JsonFailures.words(catchThrowable(() -> HubYaml.mapper().readTree(yaml))))
+          .isEqualTo("it is too long or too deep to read");
+    });
+  }
+
+  /** The two stop at one depth: what the parser still reads is still judged. */
+  @Test
+  void the_deepest_text_the_parser_reads_is_still_judged() throws IOException {
+    int most = HubYaml.MAX_DEPTH;
+    String deepest = "[".repeat(most) + "010" + "]".repeat(most);
+    HubYaml.mapper().readTree(deepest);
+    assertThatThrownBy(() -> HubYaml.unambiguous(deepest)).hasMessageContaining(READ_APART);
+
+    String deeper = "[" + deepest + "]";
+    assertThatThrownBy(() -> HubYaml.mapper().readTree(deeper)).isInstanceOf(StreamConstraintsException.class);
+    assertThat(HubYaml.unambiguous(deeper)).isSameAs(deeper);
   }
 
   /** A text that is no YAML is the parser's to refuse, in its own words. */

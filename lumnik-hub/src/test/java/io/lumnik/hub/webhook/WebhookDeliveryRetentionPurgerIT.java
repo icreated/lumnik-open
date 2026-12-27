@@ -24,8 +24,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * #940: {@code core.webhook_delivery} kept every delivery forever, payload and response body
- * included. The purger bounds it: finished deliveries past the window die, recent ones stay, a row the
- * retry sweep still owns is never touched, and a retention of {@code <= 0} keeps everything (the
+ * included. The purger bounds it: deliveries past the window die, sent or still waiting (#2742), recent ones stay, a
+ * claimed one is never touched, and a retention of {@code <= 0} keeps everything (the
  * explicit opt-out, like the audit purge).
  */
 @QuarkusTest
@@ -89,12 +89,12 @@ class WebhookDeliveryRetentionPurgerIT {
     }
 
     @Test
-    void finished_deliveries_past_the_window_go_and_the_rest_stay() throws Exception {
+    void deliveries_past_the_window_go_and_the_rest_stay() throws Exception {
         purger.purge();   // the default window is 90 days
 
         assertThat(surviving())
-            .as("old_ok and old_capped are finished and old; the retry sweep's rows and the recent ones stay")
-            .containsExactlyInAnyOrder("old_retryable", "old_pending", "old_leased", "recent_ok", "recent_capped");
+            .as("what is old goes, sent or waiting; one in flight and the recent ones stay")
+            .containsExactlyInAnyOrder("old_leased", "recent_ok", "recent_capped");
     }
 
     @Test
@@ -111,7 +111,7 @@ class WebhookDeliveryRetentionPurgerIT {
 
         int purged = purger.purgeWithRetention(90, 2);
 
-        assertThat(purged).as("7 finished rows over 90 days = 2 + 5, in batches of 2").isEqualTo(7);
+        assertThat(purged).as("7 finished rows over 90 days = 2 + 5, in batches of 2").isEqualTo(9);
         assertThat(surviving()).doesNotContain("old_ok", "old_capped", "bulk0", "bulk4");
     }
 

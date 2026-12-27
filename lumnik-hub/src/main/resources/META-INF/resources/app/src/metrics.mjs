@@ -2,6 +2,7 @@
 // partition, and every word and bar of a distribution. Pure, so the decisions are tested here and the
 // component only lays them out. The hub serves every figure: nothing here sums or rebuilds a distribution.
 
+import { exactFigure, isExact } from './exact.mjs';
 import { cell, figure, moved, storedTitle } from './format.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 
@@ -21,16 +22,17 @@ const CURRENCIES = new Set(typeof Intl.supportedValuesOf === 'function' ? Intl.s
  * never fewer digits than any other number: an average price of 1,859 EUR stays 1,859.
  */
 export function amount(n, unit) {
-  if (!CURRENCIES.has(unit)) return COUNT().format(n);
+  if (!CURRENCIES.has(unit)) return isExact(n) ? exactFigure(n, COUNT()) : COUNT().format(n);
   const digits = numberFormat({ style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits;
+  if (isExact(n)) return exactFigure(n, COUNT(), digits);
   const most = COUNT().resolvedOptions().maximumFractionDigits;
   return numberFormat({ minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, most) }).format(n);
 }
 
 /** A measure as the app writes it: its number and its unit, "—" when it has none (the Métriques card, a decision's detail). */
 export function measure(n, unit) {
-  if (!Number.isFinite(n)) return '—';
-  return unit ? `${amount(n, unit)} ${unit}` : COUNT().format(n);
+  if (!Number.isFinite(n) && !isExact(n)) return '—';
+  return unit ? `${amount(n, unit)} ${unit}` : amount(n);
 }
 
 /** The app scope's metrics that have a cut, in the hub's order; an invalid one is kept, the screen greys it. */
@@ -59,8 +61,10 @@ export function classQuery({ entry, label, selector }) {
   return parts.join('&');
 }
 
+/** `v` as a number, NaN for none; one past what JavaScript holds stays its text, for measure. */
 function number(v) {
   if (v === null || v === undefined || v === '') return NaN;
+  if (isExact(v)) return v;
   return typeof v === 'number' ? v : Number(v);
 }
 

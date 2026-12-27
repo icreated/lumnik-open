@@ -21,7 +21,7 @@ func TestConflictList_decodesLedgerAndHitsTheScopedPath(t *testing.T) {
 	defer srv.Close()
 
 	c := New(config.Context{Server: srv.URL, Token: "static"})
-	got, err := c.ConflictList(50, "")
+	got, _, err := c.ConflictList(50, "")
 	require.NoError(t, err)
 	assert.Equal(t, "/api/entities/conflicts?limit=50", gotPath)
 	require.Len(t, got, 1)
@@ -43,7 +43,7 @@ func TestConflictList_entityNarrowsTheQuery(t *testing.T) {
 	defer srv.Close()
 
 	c := New(config.Context{Server: srv.URL, Token: "static"})
-	_, err := c.ConflictList(50, "member a")
+	_, _, err := c.ConflictList(50, "member a")
 	require.NoError(t, err)
 	assert.Equal(t, "/api/entities/conflicts?entity=member+a&limit=50", gotPath)
 }

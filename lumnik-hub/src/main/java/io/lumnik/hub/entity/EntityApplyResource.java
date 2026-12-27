@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 import io.quarkus.agroal.DataSource;
 
 @DeploymentWide
@@ -149,7 +150,8 @@ public class EntityApplyResource {
       LOG.infof("entity %s not applied: %s", m.name(), e.getMessage());   // the door answers the uniform 403 only
       throw new WebApplicationException(ApiErrors.scopeNotGranted());
     } catch (MissingSourceTableException | SourceEntityNotAppliedException | ProcessRollUnfitException
-             | ProcessColumnGoneException | ProcessUnitChangedException | WorkflowWatchUnfitException e) {
+             | ProcessColumnGoneException | ProcessUnitChangedException | WorkflowWatchUnfitException
+             | EntityReadException e) {
       // Predictable state (a fresh install, a Process to apply again first) — an honest refusal, not an anonymous 500.
       throw new WebApplicationException(ApiErrors.conflict(e.getMessage()));
     } catch (MissingSourceColumnException | MissingLookupColumnException | PointNotANumberException | UnitNotANumberException
@@ -180,13 +182,18 @@ public class EntityApplyResource {
     // #669: a column this re-apply dropped turns every tenant's SearchIndex that used it invalid.
     // Best-effort by contract — Search is optional and never refuses an Entity apply.
     searchIndexes.afterEntityApplied(m, body);
+    for (EntityViewCompiler.StoredEntity reader : report.readers())   // #2728: their rows moved with this one's
+      searchIndexes.afterEntityApplied(reader.manifest(), reader.yaml());
     // Make the entity askable in its scopes immediately, for the tenant of this request — resolved by
     // TenantContextFilter (header in dev, JWT in prod), NOT a raw header — and refresh every card, in
     // any tenant, that lists its view or describes one of its scopes: a scope it left, a column it
     // dropped, must not stay on a card Ask reads (#1538). Best-effort: the view + manifest are already
     // committed, so a discovery failure must NOT fail the apply. The metrics over the entity it recompiled or invalidated
     // follow in the same pass (#2150), their cards with the entity's: one listing, one rebuild per card.
-    cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), report.metrics());
+    List<EntityManifest> changed = Stream.concat(Stream.of(m),
+        report.readers().stream().map(EntityViewCompiler.StoredEntity::manifest)).toList();
+    cardRefresher.afterEntitiesChanged(changed.stream().map(EntityManifest::name).toList(), tenant,
+        changed.stream().flatMap(e -> e.scopes().stream()).distinct().toList(), report.metrics());
     // #2474: a unit the catalogue reads as a near miss or two ways is said, never refused; it is stored as written.
     Vocabulary vocabulary = units.vocabulary(ManifestOwner.of(tenant));   // its own: it is applied by its owner
     List<String> warnings = new ArrayList<>(UnitWarnings.of(m, vocabulary));

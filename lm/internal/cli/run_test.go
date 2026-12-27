@@ -257,6 +257,38 @@ func TestRunGet_cellErrorsAlertOnStderr(t *testing.T) {
 	}
 }
 
+// #2740: « waits its turn » is not « reads a slow source »: the table and stderr say it, the JSON carries since when.
+func TestRun_waitingItsTurnIsSaid(t *testing.T) {
+	const run = `{"id":"13131313-0000-4000-8000-000000000013","connectorId":"c1","status":"Running","waitsTurnSince":"2026-12-27T10:00:00Z"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/runs") {
+			_, _ = w.Write([]byte("[" + run + "]"))
+			return
+		}
+		_, _ = w.Write([]byte(run))
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	for _, c := range []struct {
+		args        []string
+		out, errOut string
+	}{
+		{[]string{"run", "list"}, "Running (waits its turn)", ""},
+		{[]string{"run", "get", "13131313-0000-4000-8000-000000000013"}, "Running (waits its turn)", "the hub is reading other large answers"},
+		{[]string{"run", "get", "13131313-0000-4000-8000-000000000013", "-o", "json"}, `"waitsTurnSince": "2026-12-27T10:00:00Z"`, "lm run cancel ends the wait"},
+	} {
+		cmd := NewRootCmd()
+		var out, errOut bytes.Buffer
+		cmd.SetArgs(c.args)
+		if code := Run(cmd, &out, &errOut); code != 0 {
+			t.Fatalf("%v: exit %d, %s", c.args, code, errOut.String())
+		}
+		if !strings.Contains(out.String(), c.out) || !strings.Contains(errOut.String(), c.errOut) {
+			t.Errorf("%v: stdout %q, stderr %q", c.args, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestRunGet_noCellErrorsAlertWhenZero(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

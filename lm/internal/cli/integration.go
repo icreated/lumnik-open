@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var integrationHeaders = []string{"ID", "NAME", "URL", "EVENTS", "ENABLED"}
+var integrationHeaders = []string{"ID", "NAME", "URL", "EVENTS", "ENABLED", "WAITING"}
 
 // integrationTargetNote is list's and describe's help: what the table shows of a target, and why
 // -o json|yaml shows more.
@@ -50,7 +50,8 @@ func confirmTyped(cmd *cobra.Command, word, what string) error {
 // integrationRow shows the target's host only; integrationTargetNote says why (#1158).
 func integrationRow(i client.Integration) []string {
 	return []string{strconv.FormatInt(i.ID, 10), i.Name, output.TargetHost(i.TargetURL),
-		strings.Join(i.EventTypes, ","), strconv.FormatBool(i.Enabled)}
+		strings.Join(i.EventTypes, ","), strconv.FormatBool(i.Enabled) + output.Resting(i.RestingUntil),
+		output.Waiting(i.Waiting, i.WaitingSince, i.WaitingDroppedAt)}
 }
 
 // deliveryFailed is a failed test's error. The hub's text can quote the target URL, credential

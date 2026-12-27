@@ -187,12 +187,17 @@ public final class RowWatchStore {
     }
 
     /**
-     * Has {@code tenant}'s enabled Processes on {@code view} read every row again and decide, nothing forgotten: the
+     * Has {@code tenant}'s (null: every tenant's) enabled Processes on {@code view} read every row again and decide, nothing forgotten: the
      * rows read otherwise with no write to say so (#2719), each under {@code event}'s key. Held as {@link #resetAllOn}
      * holds them.
      */
-    public static void replayAllOn(Connection c, long tenant, String view, String cause, long event) {
-        for (Watching w : held(c, tenant, view)) replayOrOwe(c, tenant, w.process(), w.phase(), w.fingerprint(), cause, event);
+    public static void replayAllOn(Connection c, Long tenant, String view, String cause, long event) {
+        for (Watching w : held(c, tenant, view)) replayOrOwe(c, w.tenant(), w.process(), w.phase(), w.fingerprint(), cause, event);
+    }
+
+    /** Holds the watches on {@code view} of every tenant's enabled Processes until the transaction ends (#2728). */
+    public static void holdAllOn(Connection c, String view) {
+        held(c, null, view);
     }
 
     private record Watching(long tenant, UUID process, String fingerprint, List<RowAnchor> anchors, String name,

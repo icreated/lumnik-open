@@ -109,6 +109,7 @@ writing rows finishes that batch first. A `Queued` run ends at once.
 |---|---|---|
 | `Queued` | waiting for a free slot (only with the [run queue](../operations/upgrade.md#turning-on-the-run-queue) on) | nothing: it starts on its own |
 | `Running` | still going | `d` |
+| `Running (waits its turn)` | the hub is reading other large answers; this run reads its own next | `d`, or `c` to cancel |
 | `Completed` | done. Rows in `:dlq` were set aside; other `skip` rows were filtered on purpose | `:dlq`, `RECORDS` |
 | `Partial` | read less than the source held, or read it all and could not be sure of the encoding; `error:` says which | `d`: the `error:` section |
 | `Failed` | the run failed: source unreachable, bad credentials, refused config | `d`: the `error:` section |

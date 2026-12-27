@@ -30,6 +30,7 @@ import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
+import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.view.ColumnKind;
@@ -43,6 +44,7 @@ import org.jboss.logging.Logger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
@@ -140,12 +142,14 @@ public class EntityViewCompiler {
    * What {@link #applyReporting} did: its outcome, and what became of each metric over the entity, in name order (none
    * when nothing was applied) — for the door's one card refresh ({@code SchemaCardRefresher#afterEntitiesChanged}) —
    * and the Workflows of other tenants it disabled, whose chunks the door clears (#2316), and the Processes, each recorded
-   * in its tenant's trail (#2412).
+   * in its tenant's trail (#2412). {@code readers}: the Entities reading this one at any depth whose rows it moved, whose
+   * cards and Search indexes follow (#2728); the metrics over them are in {@code metrics}.
    */
   public record ApplyReport(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics,
                             List<WorkflowColumnFit.Elsewhere> workflowsDisabled,
                             List<RowRollFit.Elsewhere> processesDisabled,
-                            List<ExportUnitFit.Suspended> exportsSuspended) {
+                            List<ExportUnitFit.Suspended> exportsSuspended,
+                            List<StoredEntity> readers) {
 
     /** The metrics it turned invalid: valid before it, invalid after; one already invalid that stays so is not here. */
     public List<MetricOutcome.Invalidated> metricsInvalidated() {
@@ -163,17 +167,18 @@ public class EntityViewCompiler {
     Long owner = ManifestOwner.of(tenant);
     // what the transaction did, and to the metrics over the entity: returned with its commit, never collected aside
     record Done(ScopeGuardedUpsert outcome, List<MetricOutcome> metrics, List<WorkflowColumnFit.Elsewhere> disabled,
-                List<RowRollFit.Elsewhere> processesDisabled, List<ExportUnitFit.Suspended> exportsSuspended) {}
+                List<RowRollFit.Elsewhere> processesDisabled, List<ExportUnitFit.Suspended> exportsSuspended,
+                List<StoredEntity> readers) {}
     Done done;
     try {
-      done = Jdbc.transaction(adminDs, "EntityViewCompiler.apply", c -> {
+      done = withReadersHeld("EntityViewCompiler.apply", m.name(), (c, held) -> {
         // #2545 review: first, the owner's units turn — an in-flight kind: Units apply commits before this compiles
         UnitsStore.readTurn(c, owner);
         // #669: a SearchIndex write validated against this definition holds the shared side until its
         // commit; rewriting the definition waits for it, so the re-check after this apply sees it.
         // #2288: an apply that draws an edge of the metric-join graph walks it under the graph's lock, taken first
         if (!m.metricJoins().isEmpty() || readsAnEntityView(m)) MetricJoiners.lockGraph(c);
-        lockDefinitions(c, m);
+        TreeMap<String, Integer> readers = lockWithReaders(c, m, held);   // #2728: whoever reads it, by depth
         String stored = storedYaml(c, List.of(m.name())).values().stream().findFirst().orElse(null);
         EntityManifest before = readable(stored);   // the definition this apply rewrites, read once before it does
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
@@ -200,7 +205,7 @@ public class EntityViewCompiler {
                 ps.setString(1, m.name().toLowerCase(Locale.ROOT));
                 ManifestOwner.bind(ps, 2, owner);
               }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of(), List.of(),
-              List.of(), List.of());
+              List.of(), List.of(), List.of());
         }
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
@@ -265,15 +270,13 @@ public class EntityViewCompiler {
             changes.stored() ? "the Entity's metric join changed" : "the Entity was applied again");
         else changes.restart().ifPresent(cause ->
             RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT), cause));
-        List<StoredMetric> over = metrics.dropOver(c, m.name());
-        for (String sql : buildStatements(m, sources)) {
-          try (Statement st = c.createStatement()) {
-            st.execute(sql);
-          }
-        }
-        requirePointsAreNumbers(c, m);
-        return new Done(new ScopeGuardedUpsert.Applied(), metrics.recompileOver(c, m, over,
-            MetricViewCompiler.Recompilation.SEMANTIC), disabled, processesDisabled, exportsSuspended);
+        Compiled compiled = readers.isEmpty() ? new Compiled(compileAlone(c, m, sources), List.of(), List.of())
+            : compileUnderReaders(c, m, sources, readers, caller);
+        List<MetricOutcome> outcomes = new ArrayList<>(metrics.recompileOver(c, m, compiled.over(),
+            MetricViewCompiler.Recompilation.SEMANTIC));
+        outcomes.addAll(compiled.readersMetrics());
+        return new Done(new ScopeGuardedUpsert.Applied(), List.copyOf(outcomes), disabled, processesDisabled,
+            exportsSuspended, compiled.readers());
       });
     } catch (RuntimeException e) {
       // 42P01 (undefined_table) naming one of the manifest's OWN source tables is the
@@ -292,10 +295,329 @@ public class EntityViewCompiler {
     // The metrics compiled again need none: only readonly and ask read their views, and they keep no plan (#1594).
     if (done.outcome() instanceof ScopeGuardedUpsert.Applied) {
       planCaches.afterEntityApplied(m.name());
+      if (!done.readers().isEmpty()) planCaches.afterEntitiesRebuilt(done.readers().stream().map(e -> e.manifest().name()).toList());
       logMetrics(done.metrics(), "entity " + m.name() + " applied");
     }
     return new ApplyReport(done.outcome(), done.metrics(), done.disabled(), done.processesDisabled(),
-        done.exportsSuspended());
+        done.exportsSuspended(), done.readers());
+  }
+
+  // ── #2728: an Entity read by others ────────────────────────────────────────────────────────────────────────────
+
+  /** A stored Entity and its definition as written. */
+  public record StoredEntity(EntityManifest manifest, String yaml) {}
+
+  /**
+   * What the compilation of an Entity under its readers did: the metrics over it, dropped; the readers whose rows it
+   * moved; and what became of the metrics over those.
+   */
+  private record Compiled(List<StoredMetric> over, List<StoredEntity> readers, List<MetricOutcome> readersMetrics) {}
+
+  /** A reader applied between the walk that names the locks and the locks: the transaction starts over. */
+  private static final class ReadersMoved extends RuntimeException {}
+
+  private static final int READER_ATTEMPTS = 3;
+
+  /** Work in a transaction that is to hold, exclusive, the definition of each of {@code readers} too. */
+  @FunctionalInterface
+  private interface UnderReaders<T> {
+    T run(Connection c, Set<String> readers) throws SQLException;
+  }
+
+  /**
+   * {@code work} in one transaction, given the Entities reading {@code entity}'s view as the catalogue names them before
+   * any lock: the definitions are locked in name order, so all of them are to be known first. Once {@code entity} is
+   * held none can be added (a reader's apply holds it shared), so {@code work} walks again and starts over when one was
+   * added in between ({@link #lockWithReaders}).
+   */
+  private <T> T withReadersHeld(String context, String entity, UnderReaders<T> work) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return Jdbc.transaction(adminDs, context, (Jdbc.TxFunction<T>) c -> work.run(c, readersOf(c, entity).keySet()));
+      } catch (ReadersMoved moved) {
+        if (attempt == READER_ATTEMPTS)
+          throw new EntityReadException("other Entities reading " + entity + " are being applied: apply it again");
+      }
+    }
+  }
+
+  /**
+   * {@link #lockDefinitions}, and exclusive the definitions of {@code readers}, shared those they read; then every
+   * reader, by name, with its depth. Their manifests' rows are held too, before any view is: an evaluation of a row
+   * Process holds the row of the Entity it reads, then reads its view on another connection, where no deadlock would
+   * be seen.
+   */
+  private TreeMap<String, Integer> lockWithReaders(Connection c, EntityManifest m, Set<String> readers) {
+    TreeMap<String, Boolean> locks = locksUnder(c, m, readers);
+    takeDefinitions(c, locks);
+    TreeMap<String, Integer> now = readersHeld(c, m.name(), readers);
+    // one applied again in between may read another Entity: its lock was not taken in its turn
+    if (!locks.keySet().containsAll(locksUnder(c, m, now.keySet()).keySet())) throw new ReadersMoved();
+    if (!now.isEmpty()) {
+      Set<String> rows = new TreeSet<>(now.keySet());
+      rows.add(m.name().toLowerCase(Locale.ROOT));
+      for (String name : rows)
+        Jdbc.exists(c, "EntityViewCompiler.holdReader", "SELECT 1 FROM connector.entity_manifest WHERE name = ? FOR UPDATE",
+            ps -> ps.setString(1, name));
+    }
+    return now;
+  }
+
+  private TreeMap<String, Boolean> locksUnder(Connection c, EntityManifest m, Set<String> readers) {
+    TreeMap<String, Boolean> locks = definitionLocks(m);
+    storedYaml(c, readers).forEach((name, yaml) -> {
+      EntityManifest reader = readable(yaml);
+      if (reader != null) definitionLocks(reader).forEach((read, exclusive) -> locks.merge(read, exclusive, Boolean::logicalOr));
+      locks.put(name, true);
+    });
+    return locks;
+  }
+
+  private static TreeMap<String, Integer> readersHeld(Connection c, String entity, Set<String> held) {
+    TreeMap<String, Integer> now = readersOf(c, entity);
+    if (!held.containsAll(now.keySet())) throw new ReadersMoved();
+    return now;
+  }
+
+  /** The stored Entities whose views read {@code entity}'s, at any depth (1: directly), by lower-case name. */
+  private static TreeMap<String, Integer> readersOf(Connection c, String entity) {
+    TreeMap<String, Integer> depths = new TreeMap<>();
+    for (Dependent d : viewsOver(c, entity)) {
+      String name = entityNameFromView(d.view());
+      if (name != null) depths.merge(name, d.depth(), Math::max);
+    }
+    depths.keySet().retainAll(storedYaml(c, depths.keySet()).keySet());
+    return depths;
+  }
+
+  private static List<Dependent> viewsOver(Connection c, String entity) {
+    return dependents(c, SCHEMA, "v_" + entity.toLowerCase(Locale.ROOT), columnTypesOf(c, viewName(entity)).keySet());
+  }
+
+  /** The view dropped and created, nothing reading it but the metrics over it, dropped first; those are returned. */
+  private List<StoredMetric> compileAlone(Connection c, EntityManifest m, Sources sources) throws SQLException {
+    List<StoredMetric> over = metrics.dropOver(c, m.name());
+    execute(c, buildStatements(m, sources));
+    requirePointsAreNumbers(c, m);
+    return over;
+  }
+
+  /**
+   * The view of {@code m} under the Entities reading it (#2728), which PostgreSQL does not let go. Of the same columns
+   * and types, it is replaced in place, and every view built on it stays. Else, as {@link #reshape} does, the readers'
+   * views are dropped, this one made, and theirs compiled again over it, in this transaction; one that no longer compiles
+   * refuses the apply ({@link EntityReadException}).
+   *
+   * <p>A definition that selects what it did leaves the readers alone. Any other may move their rows with no run to say
+   * so: the metrics over them take a new version, as those over {@code m} do, and the row Processes on them read the
+   * rows again, nothing forgotten.
+   */
+  private Compiled compileUnderReaders(Connection c, EntityManifest m, Sources sources, TreeMap<String, Integer> readers,
+                                       Caller caller) throws SQLException {
+    Map<String, String> yaml = storedYaml(c, readers.keySet());
+    Map<String, EntityManifest> parsed = new HashMap<>();
+    for (String name : readers.keySet()) {
+      EntityManifest reader = readable(yaml.get(name));
+      if (reader == null) throw brokenReader(c, m, name, List.of(), "this hub cannot read its definition", caller);
+      parsed.put(name, reader);
+    }
+    requireReadersWithinScopes(c, m, readers, parsed, caller);
+    // before any view: a sweep of a Process's subjects holds its watch, then reads the view on another connection
+    for (String name : readers.keySet()) RowWatchStore.holdAllOn(c, VIEW_PREFIX + name);
+    Joined joined = Joined.of(c, parsed);   // before any metric's view goes
+    String was = definitionOf(c, m.name());
+    Map<String, Map<String, String>> keys = new HashMap<>();   // the type of each reader's match columns
+    parsed.forEach((name, reader) -> keys.put(name, matchTypes(c, reader)));
+    List<StoredMetric> over;
+    List<MetricOutcome> readersMetrics = new ArrayList<>();
+    if (replaceInPlace(c, m, sources)) {
+      requirePointsAreNumbers(c, m);
+      over = metrics.dropOver(c, m.name());
+      if (was.equals(definitionOf(c, m.name()))) return new Compiled(over, List.of(), List.of());
+      for (String name : byDepth(readers)) {
+        try {
+          requireStillCompilable(c, parsed.get(name), joined);
+        } catch (RuntimeException e) {
+          RuntimeException refused = refusal(c, m, parsed.get(name), e, caller);
+          throw refused == null ? e : refused;
+        }
+      }
+      for (String name : readers.keySet())
+        readersMetrics.addAll(metrics.recompileOver(c, parsed.get(name), metrics.dropOver(c, name),
+            MetricViewCompiler.Recompilation.SEMANTIC));
+    } else {
+      List<String> foreign = viewsOver(c, m.name()).stream().filter(d -> !madeByTheHub(c, d)).map(Dependent::named).toList();
+      if (!foreign.isEmpty())
+        throw new EntityReadException(String.join(", ", foreign) + " read" + (foreign.size() == 1 ? "s" : "") + " entity "
+            + m.name() + " and the hub did not make " + (foreign.size() == 1 ? "it" : "them") + ": drop "
+            + (foreign.size() == 1 ? "it" : "them") + ", then apply the entity again");
+      List<List<StoredMetric>> dropped = new ArrayList<>();
+      readersMetrics.addAll(rebuild(c, readers, parsed, tx -> dropped.add(compileAlone(tx, m, sources)),
+          MetricViewCompiler.Recompilation.SEMANTIC, (reader, failure) -> refusal(c, m, reader, failure, caller)).metrics());
+      over = dropped.getFirst();
+    }
+    long event = ProcessClockSweep.tick(Instant.now());
+    for (String name : readers.keySet()) {
+      // a subject is the text of its match columns: of another type, every row would be a new one, and decided again
+      if (keys.get(name).equals(matchTypes(c, parsed.get(name))))
+        RowWatchStore.replayAllOn(c, null, VIEW_PREFIX + name, "an Entity it reads was applied again", event);
+      else RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + name, "the type of the Entity's match key changed");
+    }
+    return new Compiled(over, readers.keySet().stream().map(n -> new StoredEntity(parsed.get(n), yaml.get(n))).toList(),
+        List.copyOf(readersMetrics));
+  }
+
+  /**
+   * {@link #requireWithinScopes}' rule from the other side: an Entity reading this one carries only scopes this one does,
+   * or its readers would go on seeing rows this definition takes out of their scope. A dropped view that would not go
+   * was all that held it before #2728.
+   */
+  private static void requireReadersWithinScopes(Connection c, EntityManifest m, Map<String, Integer> readers,
+                                                 Map<String, EntityManifest> parsed, Caller caller) {
+    readers.forEach((name, depth) -> {
+      List<String> left = parsed.get(name).scopes().stream().filter(s -> !m.scopes().contains(s)).toList();
+      if (depth != 1 || left.isEmpty()) return;
+      if (caller.anotherTenants(c, name)) throw readElsewhere(c, m.name(), name, "this definition leaves a scope it is read in");
+      throw new EntityReadException(caller.sees(c, name, parsed.get(name).scopes())
+          ? "entity " + m.name() + " is read by " + parsed.get(name).name() + " in scope " + String.join(", ", left)
+              + ", which this definition leaves. Apply " + parsed.get(name).name() + " without it first"
+          : "an Entity you do not see reads " + m.name() + " in a scope this definition leaves: an integrator holding"
+              + " every scope must apply it");
+    });
+  }
+
+  private static Map<String, String> matchTypes(Connection c, EntityManifest m) {
+    if (m.match() == null) return Map.of();   // resolved: a subject is its identity
+    Map<String, String> types = columnTypesOf(c, viewName(m.name()));
+    types.keySet().retainAll(m.match());
+    return types;
+  }
+
+  private static List<String> byDepth(Map<String, Integer> readers) {
+    return readers.keySet().stream().sorted(Comparator.comparing((String n) -> readers.get(n))).toList();
+  }
+
+  /**
+   * What an Entity's own apply asks of what it reads, asked again of one read anew over another definition (#2728): its
+   * columns there, none a metric's or a formula's, and of a type its conversions, windows and formulas read — a view may
+   * compile over a text and fail at each read.
+   */
+  private void requireStillCompilable(Connection c, EntityManifest m, Joined joined) {
+    requireColumnsThere(c, m);
+    Long owner = owner(c, m.name());
+    long tenant = owner == null ? DeploymentTenancy.HUBADMIN_TENANT : owner;
+    MetricJoinSql.refuseMetricValuesReadThrough(c, m, tenant);
+    Sources sources = joined.sources(c, m);
+    for (EntityManifest.MetricJoin j : m.metricJoins()) {
+      Map<String, String> types = joined.metrics().getOrDefault(j.metric(), Map.of());
+      if (types.isEmpty()) continue;   // an invalid metric: nothing to compare, its join reads absent already
+      j.on().forEach((key, column) -> MetricJoiners.kindsDiffer(key, types.get(key), column, fusedType(m, sources, column))
+          .ifPresent(why -> {
+            throw new MetricJoinRefusedException("joins: metric '" + j.metric() + "': " + why);
+          }));
+    }
+    SourceUnits.requireConvertible(m, sources.vocabulary());
+    requireLatestByOrders(m, sources);
+    requireConvertedAreNumbers(m, sources);
+    EntityPreviousSql.preflight(m, sources);
+    EntitySpanSql.preflight(m, sources);
+    if (!m.formulas().isEmpty() || !m.durations().isEmpty()) EntityFormulaSql.preflight(c, tenant, m, sources);
+  }
+
+  /**
+   * #2288: what each view joining a metric read, and the types of the metrics joined, before their views go: a metric over
+   * an Entity of the walk is compiled again only after every view, so those built on it read its types as they were.
+   */
+  private record Joined(Map<String, Map<String, String>> views, Map<String, Map<String, String>> metrics) {
+
+    static Joined of(Connection c, Map<String, EntityManifest> entities) {
+      Joined joined = new Joined(new HashMap<>(), new HashMap<>());
+      entities.forEach((name, m) -> {
+        if (m.metricJoins().isEmpty()) return;
+        joined.views.put(name, columnTypesOf(c, viewName(name)));
+        for (EntityManifest.MetricJoin j : m.metricJoins())
+          joined.metrics.put(j.metric(), columnTypesOf(c, MetricCompiler.computeViewName(j.metric())));
+      });
+      return joined;
+    }
+
+    Sources sources(Connection c, EntityManifest m) {
+      return compileSources(c, m, views.getOrDefault(m.name().toLowerCase(Locale.ROOT), Map.of()), metrics);
+    }
+  }
+
+  /** What {@code entity}'s view selects, as PostgreSQL writes it. */
+  private static String definitionOf(Connection c, String entity) {
+    return Jdbc.query(c, "EntityViewCompiler.definitionOf", "SELECT pg_catalog.pg_get_viewdef(pg_catalog.to_regclass(?))",
+        ps -> ps.setString(1, viewName(entity)), rs -> String.valueOf(rs.getString(1))).getFirst();
+  }
+
+  /** {@code invalid_table_definition}: a replaced view must keep its columns, their order and their types. */
+  private static final String NOT_THE_SAME_COLUMNS = "42P16";
+
+  /** Replaces the view of {@code m} when it keeps its columns and their types: whether it did. */
+  private boolean replaceInPlace(Connection c, EntityManifest m, Sources sources) throws SQLException {
+    requireCompilable(m);
+    Set<String> had = columnTypesOf(c, viewName(m.name())).keySet();
+    Savepoint before = c.setSavepoint();
+    try (Statement st = c.createStatement()) {
+      st.execute("CREATE OR REPLACE VIEW " + viewName(m.name()) + " WITH (security_invoker = true) AS " + viewBody(m, sources));
+    } catch (SQLException e) {
+      if (!NOT_THE_SAME_COLUMNS.equals(e.getSQLState())) throw e;
+      c.rollback(before);
+      return false;
+    }
+    c.releaseSavepoint(before);
+    execute(c, grantStatements(viewName(m.name()), GRANT_TAG));
+    return !had.isEmpty();
+  }
+
+  private static void execute(Connection c, List<String> statements) throws SQLException {
+    try (Statement st = c.createStatement()) {
+      for (String sql : statements) st.execute(sql);
+    }
+  }
+
+  /** A stored Entity's view, or a stored metric's: what an apply compiles again. */
+  private static boolean madeByTheHub(Connection c, Dependent d) {
+    if (d.materialized()) return false;
+    String entity = entityNameFromView(d.view());
+    if (entity != null) return !storedYaml(c, List.of(entity)).isEmpty();
+    String metric = MetricCompiler.metricOfView(d.view());
+    return metric != null && !storedMetricEntities(c, List.of(metric)).isEmpty();
+  }
+
+  /** What a reader that failed to compile over {@code m} is answered as, or null for a failure that is no refusal. */
+  private static RuntimeException refusal(Connection c, EntityManifest m, EntityManifest reader, Exception failure, Caller caller) {
+    String state = Jdbc.sqlStateOf(failure);
+    boolean databases = state != null && (state.startsWith("42") || state.startsWith("22"));
+    if (state != null && !databases) return null;   // a lock, a lost connection: no word on the definition
+    boolean said = state == null && failure.getCause() == null && Text.present(failure.getMessage());
+    if (!databases && !said) return null;           // a defect surfaces
+    return brokenReader(c, m, reader.name(), reader.scopes(), said ? failure.getMessage() : "its view does not compile over it", caller);
+  }
+
+  /**
+   * A shared Entity read by a tenant's: the operator, who holds every scope, is told so and not the name, which is that
+   * tenant's; the hub's log has it.
+   */
+  private static EntityReadException readElsewhere(Connection c, String entity, String reader, String why) {
+    LOG.infof("entity %s not changed: tenant %d's entity %s reads it, and %s", entity, owner(c, reader), reader, why);
+    return new EntityReadException("an Entity of a tenant reads " + entity + ", and "
+        + why + ". That tenant is to apply or delete it first; the hub's log names both");
+  }
+
+  private static EntityReadException brokenReader(Connection c, EntityManifest m, String reader, List<String> scopes,
+                                                  String why, Caller caller) {
+    if (caller.anotherTenants(c, reader)) {
+      LOG.infof("entity %s not changed, its reader %s: %s", m.name(), reader, why);   // may name that tenant's columns and formulas
+      return readElsewhere(c, m.name(), reader, "this definition would break it");
+    }
+    return new EntityReadException(caller.sees(c, reader, scopes)
+        ? "entity " + m.name() + " is read by " + reader + ", which this definition would break: " + why + ". Apply "
+            + reader + " without it first"
+        : "an Entity you do not see reads " + m.name() + ", and this definition would break it: an integrator holding"
+            + " every scope must apply it");
   }
 
   /**
@@ -486,6 +808,14 @@ public class EntityViewCompiler {
    * empty when nothing was deleted. {@link #delete} alone refreshes no card.
    */
   public Optional<List<MetricOutcome>> deleteReporting(long tenant, String name, ConnectionWork extra) {
+    return deleteReporting(tenant, name, null, extra);
+  }
+
+  /**
+   * {@link #deleteReporting(long, String, ConnectionWork)} for a caller of {@code callerScopes} (null: every scope): an
+   * Entity others read is not deleted ({@link EntityReadException}, #2728), naming those the caller sees.
+   */
+  public Optional<List<MetricOutcome>> deleteReporting(long tenant, String name, Set<String> callerScopes, ConnectionWork extra) {
     // the metrics it left invalid, returned with the commit; empty when nothing was deleted
     Optional<List<MetricOutcome>> deleted = Jdbc.transaction(adminDs, "EntityViewCompiler.delete", c -> {
       EntityDefinitionLock.exclusive(c, name);
@@ -495,6 +825,7 @@ public class EntityViewCompiler {
             ManifestOwner.bind(ps, 2, ManifestOwner.of(tenant));
           });
       if (removed == 0) return Optional.empty();
+      requireUnread(c, name, new Caller(callerScopes, tenant));
       List<MetricOutcome> invalidated = metrics.invalidateOver(c, metrics.dropOver(c, name), "entity deleted");
       MetricJoinWatch.forget(c, name);
       Jdbc.update(c, "EntityViewCompiler.delete drop view", "DROP VIEW IF EXISTS " + viewName(name), ps -> {});
@@ -503,6 +834,23 @@ public class EntityViewCompiler {
     });
     deleted.ifPresent(invalidated -> logMetrics(invalidated, "entity " + name + " deleted"));
     return deleted;
+  }
+
+  /** #2728: no other Entity reads {@code name}'s view directly; under its definition lock, which a reader's apply shares. */
+  private void requireUnread(Connection c, String name, Caller caller) {
+    List<String> direct = readersOf(c, name).entrySet().stream().filter(e -> e.getValue() == 1).map(Map.Entry::getKey).toList();
+    if (direct.isEmpty()) return;
+    for (String reader : direct)
+      if (caller.anotherTenants(c, reader)) throw readElsewhere(c, name, reader, "a delete would leave it nothing to read");
+    Map<String, EntityManifest> readers = new HashMap<>();
+    storedYaml(c, direct).forEach((reader, yaml) -> readers.put(reader, readable(yaml)));
+    // one this hub cannot read is named as stored, to a caller of every scope: its scopes are not known
+    List<String> seen = direct.stream().filter(r -> readers.get(r) == null ? caller.grants() == null
+        : caller.sees(c, r, readers.get(r).scopes())).map(r -> readers.get(r) == null ? r : readers.get(r).name()).toList();
+    throw new EntityReadException("entity " + name + " is read by " + (seen.isEmpty() ? "an Entity you do not see"
+        : String.join(", ", seen) + (seen.size() < direct.size() ? " and an Entity you do not see" : ""))
+        + (seen.size() < direct.size() ? ": an integrator holding every scope must delete it"
+        : ": delete " + (seen.size() == 1 ? "it" : "them") + " first, or apply " + (seen.size() == 1 ? "it" : "them") + " without it"));
   }
 
   /** A view the walk found: schema-qualified as the catalog names it, and its depth (1 = it reads the columns). */
@@ -575,20 +923,28 @@ public class EntityViewCompiler {
       Map<String, String> locked = storedYaml(tx, depthByEntity.keySet());
       Map<String, EntityManifest> parsed = new HashMap<>();
       locked.forEach((name, yaml) -> parsed.put(name, parser.parse(yaml)));
-      // #2288: what each view joining a metric read, before its metrics' views go — a metric over an entity of this walk
-      // is compiled again only after every view, so the views built on it read its types as they were
-      Map<String, Map<String, String>> previousViews = new HashMap<>();
-      Map<String, Map<String, String>> joinedMetricTypes = new HashMap<>();
-      parsed.forEach((name, m) -> {
-        if (m.metricJoins().isEmpty()) return;
-        previousViews.put(name, columnTypesOf(tx, viewName(name)));
-        for (EntityManifest.MetricJoin j : m.metricJoins())
-          joinedMetricTypes.put(j.metric(), columnTypesOf(tx, MetricCompiler.computeViewName(j.metric())));
-      });
+      return rebuild(tx, depthByEntity, parsed, ddl, MetricViewCompiler.Recompilation.REPRESENTATIONAL, (m, e) -> null);
+    });
+  }
+
+  /** What a failure to compile an Entity's view again is thrown as; null for the failure itself. */
+  @FunctionalInterface
+  private interface Refusal {
+    RuntimeException of(EntityManifest m, Exception failure);
+  }
+
+  /**
+   * The views of {@code parsed}, by name, dropped deepest first with those of the metrics over them, {@code ddl}, and the
+   * views compiled again shallowest first, then the metrics: {@link #reshape}'s third step, in its transaction, which
+   * holds their definitions. A name of {@code depthByEntity} that {@code parsed} lacks was deleted meanwhile.
+   */
+  private Rebuilt rebuild(Connection tx, Map<String, Integer> depthByEntity, Map<String, EntityManifest> parsed,
+                          ConnectionWork ddl, MetricViewCompiler.Recompilation kind, Refusal refusal) throws SQLException {
+      Joined joined = Joined.of(tx, parsed);
       Map<String, List<StoredMetric>> over = new HashMap<>();
       // the entities in name order (depthByEntity is sorted), so their metrics' locks follow it too
       for (String name : depthByEntity.keySet())
-        if (locked.containsKey(name)) over.put(name, metrics.dropOver(tx, name));
+        if (parsed.containsKey(name)) over.put(name, metrics.dropOver(tx, name));
       List<String> deepestFirst = depthByEntity.keySet().stream()
           .sorted(Comparator.comparing((String n) -> depthByEntity.get(n)).reversed()).toList();
       for (String name : deepestFirst) {
@@ -601,20 +957,43 @@ public class EntityViewCompiler {
         EntityManifest m = parsed.get(name);
         if (m == null) continue;   // deleted meanwhile: its view went with it
         requireIngested(tx, m);   // a manifest stored before #2003 is not rebuilt over a hub table
-        for (String sql : buildStatements(m,
-            compileSources(tx, m, previousViews.getOrDefault(name, Map.of()), joinedMetricTypes))) {
-          try (Statement st = tx.createStatement()) {
-            st.execute(sql);
+        Savepoint before = tx.setSavepoint();   // a refusal asks the database who may be named
+        try {
+          // a widening keeps a number one, and a column where it was
+          if (kind == MetricViewCompiler.Recompilation.SEMANTIC) requireStillCompilable(tx, m, joined);
+          execute(tx, buildStatements(m, joined.sources(tx, m)));
+          if (kind == MetricViewCompiler.Recompilation.SEMANTIC) requirePointsAreNumbers(tx, m);
+        } catch (RuntimeException | SQLException e) {
+          try {
+            tx.rollback(before);
+          } catch (SQLException gone) {
+            e.addSuppressed(gone);
+            throw e;
           }
+          RuntimeException refused = refusal.of(m, e);
+          if (refused != null) throw refused;
+          throw e;
         }
+        tx.releaseSavepoint(before);
         rebuilt.add(m);
       }
       // after every entity view: a metric over an entity built on another's reads the rebuilt one
       List<MetricOutcome> recompiled = new ArrayList<>();
       for (EntityManifest m : rebuilt)
-        recompiled.addAll(metrics.recompileOver(tx, m, over.get(m.name().toLowerCase(Locale.ROOT)),
-            MetricViewCompiler.Recompilation.REPRESENTATIONAL));
+        recompiled.addAll(metrics.recompileOver(tx, m, over.get(m.name().toLowerCase(Locale.ROOT)), kind));
       return new Rebuilt(List.copyOf(rebuilt), List.copyOf(recompiled));
+  }
+
+  /** Every column {@code m} reads of another Entity's view is there still, by name (#2728): the database names one only. */
+  private static void requireColumnsThere(Connection c, EntityManifest m) {
+    Map<String, Set<String>> read = new TreeMap<>();
+    for (EntityManifest.Source s : m.sources()) read.computeIfAbsent(s.table(), t -> new TreeSet<>()).addAll(s.map().keySet());
+    for (EntityManifest.Join j : m.joins()) read.computeIfAbsent(j.table(), t -> new TreeSet<>()).addAll(j.columnsRead());
+    for (EntityManifest.Span s : m.spans().values()) read.computeIfAbsent(s.readings(), t -> new TreeSet<>()).addAll(s.columnsRead());
+    read.forEach((table, columns) -> {
+      if (entityNameFromView(SCHEMA + "." + table) == null) return;
+      columns.removeAll(columnTypesOf(c, SCHEMA + "." + quoteIdent(table)).keySet());
+      if (!columns.isEmpty()) throw new EntityReadException("it reads " + String.join(", ", columns) + " there");
     });
   }
 
@@ -845,6 +1224,17 @@ public class EntityViewCompiler {
    */
   private record Caller(Set<String> grants, Long tenant) {
     static final Caller OPERATOR = new Caller(null, null);
+
+    /** Whether a refusal may name the Entity {@code entity} of {@code scopes}: shared or its tenant's, in a scope it holds. */
+    boolean sees(Connection c, String entity, List<String> scopes) {
+      return !anotherTenants(c, entity) && (grants == null || !Collections.disjoint(grants, scopes));
+    }
+
+    /** Whether it is the Entity of a tenant that reads a shared one: its name is that tenant's. */
+    boolean anotherTenants(Connection c, String entity) {
+      Long owner = tenant == null ? null : owner(c, entity);
+      return owner != null && !owner.equals(ManifestOwner.of(tenant));
+    }
   }
 
   /**

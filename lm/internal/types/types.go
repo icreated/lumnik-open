@@ -84,6 +84,9 @@ type Run struct {
 	EndpointID       string     `json:"endpointId"`    // empty for a run with no endpoint, and on older hubs
 	EndpointName     string     `json:"endpointName"`
 	Status           string     `json:"status"`
+	// WaitsTurnSince: Running, and waiting until other runs' large answers leave it the memory to read its own (#2740).
+	// Nil when it does not wait, or on an older hub.
+	WaitsTurnSince *time.Time `json:"waitsTurnSince,omitempty"`
 	StartedAt        *time.Time `json:"startedAt,omitempty"` // nil while the run is still queued
 	EndedAt          *time.Time `json:"endedAt,omitempty"`
 	RecordsIn        int64      `json:"recordsIn"`
@@ -118,6 +121,14 @@ type Run struct {
 type RunScript struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
+}
+
+// StatusLabel is what a human should read in a STATUS column: a run that waits its turn is no run whose source is slow.
+func (r Run) StatusLabel() string {
+	if r.WaitsTurnSince == nil {
+		return r.Status
+	}
+	return r.Status + " (waits its turn)"
 }
 
 // EvaluatedLabel is what a human should read in an EVALUATED column (#1351): "—" whenever

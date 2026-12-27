@@ -99,6 +99,25 @@ class CsvIngestResourceIT {
         csv.delete();
     }
 
+    /** #2699: the commas inside the values of a ; file are not its delimiter. */
+    @Test
+    void a_semicolon_file_whose_values_hold_commas_is_read_by_its_header() throws Exception {
+        File csv = Files.createTempFile("it_fr_", ".csv").toFile();
+        Files.writeString(csv.toPath(), "ref;libelle;prix\nA1;Vis inox, tete fraisee, M3;0,50\nA2;Ecrou, zingue, M4;1,20\n");
+
+        RestAssured.given()
+            .header("X-Tenant-Id", "1")
+            .multiPart("file", csv)
+            .multiPart("name", "it_fr_" + System.nanoTime())
+            .multiPart("scope", "system")
+            .post("/api/platform/sources/csv/ingest")
+            .then()
+            .statusCode(200)
+            .body("rowsWritten", equalTo(2));
+
+        csv.delete();
+    }
+
     /** #2713: a header that cannot be read as it is, a name given twice or none, is a 400 in the same way. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

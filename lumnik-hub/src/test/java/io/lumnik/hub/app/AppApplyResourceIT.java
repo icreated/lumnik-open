@@ -77,6 +77,17 @@ class AppApplyResourceIT {
     }
 
     @Test
+    void a_default_that_is_no_boolean_is_refused() {
+        post().body("""
+            kind: App
+            metadata: { name: app2744 }
+            spec: { title: T, scope: demo, icon: generic, default: yes }
+            """)
+            .when().post("/api/apps/apply")
+            .then().statusCode(400).body("error", equalTo("spec.default must be true or false, without quotes"));
+    }
+
+    @Test
     void appliesAManifestAndStoresItsResolvedIdentity() {
         post().body(manifest("salon-printemps", "salon", "  theme:\n    accentColor: \"#4fd1a5\"\n"))
             .when().post("/api/apps/apply")

@@ -68,12 +68,14 @@ public class RestHttpClient {
 
     /**
      * {@code maxResponseMb}: the most body a response may carry (#2002, {@code lumnik.outbound.max-response-mb}); past
-     * it the exchange fails rather than hold the rest in memory.
+     * it the exchange fails rather than hold the rest in memory. Never more than the heap can carry
+     * ({@link AnswerMemory#most}).
      */
     @Inject
     public RestHttpClient(OutboundAddress addresses,
                           @ConfigProperty(name = "lumnik.outbound.max-response-mb", defaultValue = "64") int maxResponseMb) {
-        this(builder().build(), null, addresses, maxResponseMb * 1024L * 1024L, BODY_IDLE, ANSWER_AT_MOST);
+        this(builder().build(), null, addresses, Math.min(maxResponseMb * 1024L * 1024L, AnswerMemory.HUB.most()), BODY_IDLE,
+            ANSWER_AT_MOST);
     }
 
     /** With a cap in bytes, for a test. */
@@ -178,7 +180,13 @@ public class RestHttpClient {
         addresses.require(target);
         HttpRequest.Builder b = HttpRequest.newBuilder().uri(target)
             .timeout(Duration.ofSeconds(60));
+        AnswerMemory.Held held = AnswerMemory.HELD.isBound() ? AnswerMemory.HELD.get() : null;
+        // read twice, a GET says the same: it is given up while it waits, for a source that would not wait. Any other
+        // is asked once, for a source that hands its rows out once: its reading pauses instead.
+        boolean repeatable = "GET".equals(req.method());
         if (version != null) b.version(version);
+        // paused, HTTP/1.1 stops the source; HTTP/2 goes on filling a window of 16 MiB, and the connection's others with it
+        else if (held != null && !repeatable) b.version(HttpClient.Version.HTTP_1_1);
         req.headers().forEach(b::header);
         HttpRequest.BodyPublisher body = req.body() != null
             ? HttpRequest.BodyPublishers.ofString(req.body())
@@ -190,12 +198,27 @@ public class RestHttpClient {
             case "DELETE" -> b.DELETE();
             default       -> b.method(req.method(), body);
         }
-        HttpResponse<String> r;
+        long reserved = 0;
+        while (true) {
+            try {
+                return sent(b.build(), held, reserved, repeatable);
+            } catch (OutOfTurn large) {
+                // larger than the answer its turn was for: the next is given the most one may weigh, and is the last
+                reserved = reserved == 0 ? large.size : maxResponseBytes;
+                held.take(reserved);
+            }
+        }
+    }
+
+    /** {@code reserved}: what {@code held} counts already for this answer. */
+    private RestResponse sent(HttpRequest request, AnswerMemory.Held held, long reserved, boolean repeatable)
+        throws IOException, InterruptedException {
+        HttpResponse<String> r = null;
         AtomicReference<Capped> reading = new AtomicReference<>();
         try {
-            r = await(EXCHANGES.submit(() -> client.send(b.build(), info -> {
+            r = await(EXCHANGES.submit(() -> client.send(request, info -> {
                 Capped capped = new Capped(HttpResponse.BodyHandlers.ofString().apply(info), maxResponseBytes,
-                    declaredLength(info.headers()));
+                    declaredLength(info.headers()), held, reserved, repeatable);
                 reading.set(capped);
                 return capped;
             })), reading);
@@ -203,12 +226,28 @@ public class RestHttpClient {
             // Asked of the reader too, not only of the error (#2033): over HTTP/2 the stream's own "cancelled" can end
             // the exchange before the refusal reaches it.
             Capped capped = reading.get();
+            if (capped != null && repeatable && capped.waits > 0) throw new OutOfTurn(capped.waits);
             boolean refused = capped != null && capped.over
                 || Throwables.causeChain(e).stream().anyMatch(TooLarge.class::isInstance);
             if (refused) throw new ResponseTooLargeException(tooLarge());
             throw e;
+        } finally {
+            Capped capped = reading.get();
+            // the answer counts for what it weighed, or for nothing when none came
+            if (capped != null) capped.end(r);
+            else if (held != null) held.settle(reserved, 0, false);
         }
         return RestResponse.of(r.statusCode(), r.headers().map(), r.body());
+    }
+
+    /** A large answer met while other runs hold the memory one takes: {@code size} is what it is to be counted for. */
+    private static final class OutOfTurn extends IOException {
+        final long size;
+
+        OutOfTurn(long size) {
+            super("a large answer waits for its turn");
+            this.size = size;
+        }
     }
 
     /**
@@ -228,6 +267,11 @@ public class RestHttpClient {
                 } catch (TimeoutException _) {
                     long now = System.nanoTime();
                     Capped body = reading.get();
+                    if (body != null && body.paused()) {
+                        body.resume();   // waits for its turn here, where a cancel reaches
+                        started += System.nanoTime() - now;
+                        continue;
+                    }
                     if (body != null && now - body.lastBytes > bodyIdle.toNanos()) {
                         throw new HttpTimeoutException("the answer stopped half-way");
                     }
@@ -251,7 +295,8 @@ public class RestHttpClient {
 
     private String tooLarge() {
         return "the response is larger than " + maxResponseBytes / (1024 * 1024)
-            + " MiB, the most the hub reads; page the endpoint, or raise lumnik.outbound.max-response-mb";
+            + " MiB, the most the hub reads; page the endpoint, or "
+            + (maxResponseBytes == AnswerMemory.HUB.most() ? "give the hub more memory" : "raise lumnik.outbound.max-response-mb");
     }
 
     /** The Content-Length a response declares, or 0: a malformed one is left to the byte count. */
@@ -267,33 +312,55 @@ public class RestHttpClient {
         TooLarge() { super("response body over the cap"); }
     }
 
-    /** A body subscriber that fails once more than {@code max} bytes arrived or were declared, and stops reading. */
+    /**
+     * A body subscriber that fails once more than {@code max} bytes arrived or were declared, and stops reading. It asks
+     * for one piece at a time, so that an answer whose turn has not come ({@link AnswerMemory}) is read no further: given
+     * up, or paused until {@link #resume}.
+     */
     private static final class Capped implements HttpResponse.BodySubscriber<String> {
         private final HttpResponse.BodySubscriber<String> body;
         private final long max;
         private final long declared;
+        /** The memory the run holds, null outside one, and what of it is counted for this answer. */
+        private final AnswerMemory.Held held;
+        private long reserved;
+        private final boolean givesUp;
         private long seen;
         /** Whether the body was refused: written on the client's thread, read by the caller once the exchange ends. */
         private volatile boolean over;
         private Flow.Subscription upstream;
         /** When the last bytes came, or the headers before any: written on the client's thread, read by the waiting one. */
         private volatile long lastBytes = System.nanoTime();
+        /** What this answer is to wait for, when its turn was not free. */
+        private volatile long waits;
+        /** The piece that met it, kept while the reading is paused; and whether it was the last one. */
+        private List<ByteBuffer> kept;
+        private boolean completed;
+        private boolean ended;
 
-        Capped(HttpResponse.BodySubscriber<String> body, long max, long declared) {
+        Capped(HttpResponse.BodySubscriber<String> body, long max, long declared, AnswerMemory.Held held, long reserved,
+               boolean givesUp) {
             this.body = body;
             this.max = max;
             this.declared = declared;
+            this.held = held;
+            this.reserved = reserved;
+            this.givesUp = givesUp;
         }
 
         @Override public CompletionStage<String> getBody() { return body.getBody(); }
 
         @Override public void onSubscribe(Flow.Subscription subscription) {
             upstream = subscription;
-            body.onSubscribe(subscription);
+            body.onSubscribe(new Flow.Subscription() {   // what it asks for is asked here, piece by piece
+                @Override public void request(long n) { }
+                @Override public void cancel() { subscription.cancel(); }
+            });
+            upstream.request(1);
         }
 
-        @Override public void onNext(List<ByteBuffer> items) {
-            if (over) return;
+        @Override public synchronized void onNext(List<ByteBuffer> items) {
+            if (over || ended) return;
             lastBytes = System.nanoTime();
             for (ByteBuffer item : items) seen += item.remaining();
             // A Content-Length past the cap is refused at its first buffer: a cancel from onSubscribe loses to the
@@ -302,7 +369,48 @@ public class RestHttpClient {
                 refuse();
                 return;
             }
+            if (held != null && seen > reserved && held.needsATurnFor(seen - reserved)) {
+                long size = declared > 0 ? Math.max(declared, seen) : max;   // no length declared: as large as it may be
+                if (!held.tryTake(size - reserved)) {
+                    waits = size;
+                    if (givesUp) refuse();
+                    else kept = items;
+                    return;
+                }
+                reserved = size;
+            }
             body.onNext(items);
+            upstream.request(1);
+        }
+
+        synchronized boolean paused() {
+            return kept != null;
+        }
+
+        /** Waits for the turn, on the caller's thread, then reads on. */
+        void resume() throws InterruptedException {
+            held.take(waits - reserved);
+            synchronized (this) {
+                reserved = waits;
+                lastBytes = System.nanoTime();
+                List<ByteBuffer> items = kept;
+                if (items == null) return;   // the exchange failed meanwhile: its own failure is told
+                kept = null;
+                body.onNext(items);
+                if (completed) body.onComplete();
+                else upstream.request(1);
+            }
+        }
+
+        /**
+         * The exchange is over: the answer counts for what it weighed, or for nothing when {@code r} is null. No later
+         * piece counts. A 401 keeps its turn: the credential renewed is sent at once, not after another wait.
+         */
+        synchronized void end(HttpResponse<String> r) {
+            ended = true;
+            if (held == null) return;
+            boolean refused = r != null && r.statusCode() == 401;   // its body is kept by nobody
+            if (reserved > 0 || r != null) held.settle(reserved, r != null && !refused ? seen : 0, refused);
         }
 
         private void refuse() {
@@ -311,9 +419,15 @@ public class RestHttpClient {
             upstream.cancel();
         }
 
-        @Override public void onError(Throwable failure) { if (!over) body.onError(failure); }
+        @Override public synchronized void onError(Throwable failure) {
+            kept = null;
+            if (!over) body.onError(failure);
+        }
 
-        @Override public void onComplete() { if (!over) body.onComplete(); }
+        @Override public synchronized void onComplete() {
+            if (kept != null) completed = true;   // the end came with the piece that waits
+            else if (!over) body.onComplete();
+        }
     }
 
     /**

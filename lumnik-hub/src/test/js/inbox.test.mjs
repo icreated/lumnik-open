@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
+import { listInbox, listOpen, treat, openCount, decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
   from '../../main/resources/META-INF/resources/app/src/inbox.mjs';
 import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
 
@@ -787,4 +787,65 @@ test('a group decision names its members, each on its line', () => {
     'FireDetector : 2 sur 4 lus, 1 inconnu');
   assert.deepEqual(sections(rowDecision({ members: { entity: 'FireDetector', unread: 'the view could not be read' } }))['Membres'],
     ['FireDetector : non lus — the view could not be read']);
+});
+
+// #2702: a value past what JavaScript holds comes as its text, and reads as the figure it is, its margin beside it.
+test('an amount past 2^53 keeps its digits and its formatting', () => {
+  const s = sections({ ...withReading({}, cond('total', '>', '12345678901234567.8', { kind: 'numeric', value: '10' }, '<=', 'EUR')),
+    evidence: { subject: {}, margin: { column: 'total', operator: '>', distance_inside: '12345678901234557.8' } } });
+  const whole = (last) => `12${NNBSP}345${NNBSP}678${NNBSP}901${NNBSP}234${NNBSP}${last}`;
+  assert.deepEqual(s['Pourquoi'], [`total > 10 : ${whole('567,80')} EUR, ${whole('557,80')} au-dessus du seuil`]);
+});
+
+// #2703: the hub as its door answers (GET /api/inbox): newest first, the open ones alone unless all=true, limit capped.
+const hubOf = (decisions) => ({ json: async (url) => {
+  const q = new URL(url, 'http://hub').searchParams;
+  return decisions.filter((d) => q.get('all') === 'true' || !d.acked).sort((a, b) => b.id - a.id)
+    .slice(0, Math.min(Number(q.get('limit')), 200));
+} });
+const decisions = (from, to, acked) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: from + i, acked }));
+
+test('an open decision older than 60 treated ones is listed first, and counted', async () => {
+  const list = await listInbox(hubOf([...decisions(1, 2, false), ...decisions(3, 62, true)]), 'desk');
+  assert.deepEqual(list.entries.slice(0, 2).map((d) => d.id), [2, 1]);
+  assert.equal(openCount(list), 2);
+  assert.equal(list.entries.length, 52, 'the 50 last treated ones follow');
+});
+
+test('51 open decisions are all listed and counted, and a treated one older than them is still shown', async () => {
+  const list = await listInbox(hubOf([...decisions(1, 1, true), ...decisions(2, 52, false)]), 'desk');
+  assert.equal(list.entries.length, 52);
+  assert.equal(openCount(list), 51);
+  assert.equal(list.more, false);
+});
+
+test('more open decisions than the door gives at once: the badge never says a smaller number', async () => {
+  const hub = hubOf(decisions(1, 250, false));
+  const list = await listInbox(hub, 'desk');
+  assert.equal(openCount(list), '200+');
+  assert.equal(openCount(await listOpen(hub, 'desk')), '200+', 'the boot says the same');
+  assert.equal(openCount(treat(list, 250)), '199+', 'one treated: more still wait');
+});
+
+test('a decision treated between the two reads is listed once, treated, and hides no other', async () => {
+  const open = decisions(1, 200, false);
+  const api = { json: async (url) => (url.includes('all=true') ? [{ id: 200, acked: true }] : open) };
+  const list = await listInbox(api, 'desk');
+  assert.equal(list.entries.filter((d) => d.id === 200).length, 1);
+  assert.equal(list.entries.at(-1).acked, true);
+  assert.equal(openCount(list), '199+');
+});
+
+test('a treated decision keeps its place: the next one never comes under the same finger', () => {
+  const list = { entries: decisions(1, 3, false), more: false };
+  const after = treat(list, 1);
+  assert.deepEqual(after.entries, [{ id: 1, acked: true }, { id: 2, acked: false }, { id: 3, acked: false }]);
+  assert.equal(openCount(after), 2);
+  assert.equal(list.entries[0].acked, false, 'the list before is left as it was');
+});
+
+test('the scope is the app\'s in both reads', async () => {
+  const urls = [];
+  await listInbox({ json: async (url) => { urls.push(url); return []; } }, 'a b');
+  assert.deepEqual(urls, ['/api/inbox?limit=200&scope=a%20b', '/api/inbox?limit=200&all=true&scope=a%20b']);
 });

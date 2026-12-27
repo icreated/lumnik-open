@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A8 (tribunal 2026-07-25): archiving must happen only for files whose chunk cursor was
@@ -51,6 +52,7 @@ class FileSourceCursorReaderArchiveTest {
     static final class FakeSource implements FileSource {
         final List<FileDescriptor> files = new ArrayList<>();
         final List<String> marked = new ArrayList<>();
+        String content = "id,name\n1,a\n";
 
         @Override public Stream<FileDescriptor> listSince(Instant cursor) {
             return files.stream().filter(f -> !f.lastModified().isBefore(cursor));
@@ -59,7 +61,7 @@ class FileSourceCursorReaderArchiveTest {
             return files.stream().filter(f -> f.path().equals(path)).findFirst();
         }
         @Override public InputStream open(FileDescriptor file) {
-            return new ByteArrayInputStream("id,name\n1,a\n".getBytes(StandardCharsets.UTF_8));
+            return new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8));
         }
         /** The move fails; with {@code vanish}, the file is gone from the source anyway (moved by someone else). */
         boolean fail, vanish;
@@ -111,6 +113,22 @@ class FileSourceCursorReaderArchiveTest {
         ReadResult<Map<String, Object>> r3 = newReader().read(500, c2, ctx());
         assertThat(source.marked).containsExactly("/in/a.csv", "/in/b.csv");
         assertThat(r3).isInstanceOf(ReadResult.EndOfStream.class);
+    }
+
+    /** #2740: a well-formed row longer than the hub reads, with a valid one after it: the file was not read, so it stays. */
+    @Test
+    void a_file_not_read_to_its_end_is_never_deleted() {
+        source.content = "id,name\n1,a\n2,\"" + "x".repeat(17 * 1024 * 1024) + "\"\n3,after\n";
+        source.files.add(new FileDescriptor("/in/a.csv", source.content.length(), T1, null));
+
+        var before = (ReadResult.HasMore<Map<String, Object>>) newReader().read(500, ConnectorCursor.empty(), ctx());
+        assertThat(before.records()).extracting(r -> r.get("id")).containsExactly("1");
+        for (int run = 0; run < 2; run++) {   // the run fails there, and so does the next: the cursor has not moved
+            assertThatThrownBy(() -> newReader().read(500, before.nextCursor(), ctx()))
+                .isInstanceOf(CsvRowTooLongException.class).hasMessageContaining("/in/a.csv: the row that starts at line 3 ");
+        }
+        assertThat(source.marked).isEmpty();
+        assertThat(source.files).hasSize(1);
     }
 
     @Test

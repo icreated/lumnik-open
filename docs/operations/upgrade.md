@@ -71,6 +71,61 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
 
+### Coming to v1.24.1 { #coming-to-v1-24-1 }
+
+#### The hub's memory { #the-hubs-memory }
+
+**Who is concerned:** a hub in Kubernetes or run from the image alone, and anyone who sets
+`JAVA_TOOL_OPTIONS` on it.
+
+**What you see:** the hub uses more of the memory you gave it: up to 60 % for data, where it was 25 %. Out of memory, it
+stops and is started again. With `up.sh` the share stays at 25 % of the machine.
+
+**The gesture:**
+
+- You set `JAVA_TOOL_OPTIONS`: yours replaces the image's. Add `-XX:+ExitOnOutOfMemoryError` to it.
+- You run the image with `docker run`: add `--restart unless-stopped`, or a hub that stops stays stopped. Give the
+  container a limit (`-m 2g`): without one, 60 % is of the whole machine.
+
+More: [the hub's heap](sizing.md#memory-the-hubs-heap).
+
+#### Manifests that are now refused { #manifests-that-are-now-refused }
+
+**Who is concerned:** a script or a CI that applies files.
+
+**What you see:**
+
+- `another manifest starts here after a ---`: the file holds several manifests. Before, only the first one was applied.
+- `must be true or false, without quotes`: a `yes` or a quoted value in a `kind: Workflow` or a `kind: App`. Before, it
+  was left out.
+
+**The gesture:** split the file, one manifest each, and apply them all: **the later ones were never applied**. Correct the
+flags, then apply again. To find these files before the upgrade:
+
+```bash
+grep -c '^kind:' *.yaml      # 2 or more: several manifests in one file
+grep -nE '(terminal|initial|default): *(yes|no|on|off|"|'"'"')' *.yaml
+```
+
+#### Webhooks that wait { #webhooks-that-wait }
+
+**Who is concerned:** a hub with [webhook integrations](../outputs.md), one switched off or not answering above all.
+
+**What you see:** `lm integration list` shows how many events wait, since when, and when the oldest is dropped. An event
+still waiting after 90 days is dropped, unsent.
+
+**The gesture:** read the `WAITING` column after the upgrade. To keep events longer, set
+`LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` before it.
+
+#### A CSV read with the wrong separator { #a-csv-read-with-the-wrong-separator }
+
+**Who is concerned:** a CSV with no `parser.delimiter`, separated by `;`, whose values hold commas.
+
+**What you see:** before this release, every row in the dead letters, or a table with one column named like `a;b`.
+
+**The gesture**, only for such a table: delete the connector or the load (`lm connector delete NAME`), then load the
+file again.
+
 ### Coming to v1.24.0 { #coming-to-v1-24-0 }
 
 Before the upgrade: [check the backups you already have](#check-the-backups-you-already-have). After it, apply your metrics

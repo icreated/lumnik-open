@@ -31,5 +31,5 @@ func (c *Client) OutputList(limit int) ([]Output, error) {
 
 // OutputReplay re-sends one delivery. The hub records a new attempt; the original stays.
 func (c *Client) OutputReplay(id int64) error {
-	return c.POST(fmt.Sprintf("/api/platform/deliveries/%d/replay", id), map[string]any{}, nil)
+	return c.postDelivery(fmt.Sprintf("/api/platform/deliveries/%d/replay", id), map[string]any{}, nil)
 }

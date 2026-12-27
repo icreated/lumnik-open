@@ -75,7 +75,7 @@ public class RunAdminResource {
     var deadLetters = dlq.countByRuns(page.stream().map(ConnectorRun::getId).toList());
     var evaluated = evaluation.snapshot(TenantContextFilter.current());
     return page.stream()
-        .map(r -> RunAdminDto.from(r, deadLetters.get(r.getId()), names.get(r.getConnectorId()),
+        .map(r -> RunAdminDto.from(r, engine.waitsTurnSince(r.getId()), deadLetters.get(r.getId()), names.get(r.getConnectorId()),
             r.getEndpointId() == null ? null : endpointNames.get(r.getEndpointId()), evaluated))
         .toList();
   }
@@ -91,7 +91,7 @@ public class RunAdminResource {
     // hard-deleted (ON DELETE SET NULL, V13). List.of(null) would throw either way.
     var endpointName = r.getEndpointId() == null ? null
         : endpoints.namesById(List.of(r.getEndpointId())).get(r.getEndpointId());
-    return Response.ok(RunAdminDto.from(r, dlq.countByRun(r.getId()),
+    return Response.ok(RunAdminDto.from(r, engine.waitsTurnSince(r.getId()), dlq.countByRun(r.getId()),
         names.get(r.getConnectorId()), endpointName, evaluation.snapshot(TenantContextFilter.current()))).build();
   }
 

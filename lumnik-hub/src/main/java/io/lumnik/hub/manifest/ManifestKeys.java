@@ -133,6 +133,39 @@ public final class ManifestKeys {
         return requiredText(node, field, path);
     }
 
+    /**
+     * Refuses {@code field} when it is there and no boolean (#2744): {@code yes} and {@code "true"} are texts, which a
+     * lenient read takes for false. For an apply door: a stored manifest is read again as it was applied.
+     */
+    public static void requireBoolean(JsonNode node, String field, String path) {
+        JsonNode v = node.path(field);
+        if (!v.isMissingNode() && !v.isNull() && !v.isBoolean())
+            throw new IllegalArgumentException(path + " must be true or false, without quotes");
+    }
+
+    /**
+     * Refuses {@code field} when it is there and no list of {@code items} (#2744): a lenient read finds nothing in a
+     * text, and leaves the declaration out.
+     *
+     * @param items what the list holds, in the plural
+     */
+    public static void requireList(JsonNode node, String field, String path, String items) {
+        JsonNode v = node.path(field);
+        if (!v.isMissingNode() && !v.isNull() && !v.isArray())
+            throw new IllegalArgumentException(path + " must be a list of " + items + ", in brackets or one per line");
+    }
+
+    /** {@link #requireList}, each of its items one value, not a list or a mapping and not left empty. */
+    public static void requireValues(JsonNode node, String field, String path, String items) {
+        requireList(node, field, path, items);
+        int i = 0;
+        for (JsonNode item : node.path(field)) {
+            if (!item.isValueNode() || item.isNull() || Text.blank(item.asText()))
+                throw new IllegalArgumentException(path + "[" + i + "] must be one of the " + items + ", as a text");
+            i++;
+        }
+    }
+
     /** {@link #strictRequiredText}, but {@code null} when the field is genuinely absent. */
     public static String strictText(JsonNode node, String field, String path) {
         JsonNode v = node.path(field);

@@ -23,6 +23,9 @@ func Decode(data []byte) (map[string]any, error) {
 		}
 		return nil, err
 	}
+	if err := RefuseMore(data); err != nil {
+		return nil, err
+	}
 	return DecodeNode(&doc)
 }
 

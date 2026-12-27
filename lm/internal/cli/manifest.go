@@ -121,6 +121,9 @@ func decodeManifest(data []byte, path string) (map[string]any, error) {
 	if err := refuseManifestEnvelope(path, root); err != nil {
 		return nil, err
 	}
+	if err := yamlnumbers.RefuseMore(data); err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestLabel(path), err)
+	}
 	// #2594, #2618: yaml.v3 would read 05432 as 2842, resolve an alias and merge a <<, and the hub, reading the same
 	// text at its own doors, refuses each. #2616: what is sent is the text as the hub reads it, a date as written.
 	sent, err := yamlnumbers.DecodeNode(&doc)

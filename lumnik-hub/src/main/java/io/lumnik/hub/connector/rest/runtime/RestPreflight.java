@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.rest.runtime;
 
+import io.lumnik.hub.connector.rest.AnswerMemory;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
@@ -74,7 +75,15 @@ public class RestPreflight {
 
     public Verdict check(Connector c, ConnectorEndpoint ep) {
         // The connector's tags are the scopes its secrets must serve (#2015).
-        return SecretAudience.get(c.getTags(), () -> verdict(c, ep));
+        return SecretAudience.get(c.getTags(), () -> {
+            try {
+                return AnswerMemory.HUB.once(() -> verdict(c, ep));
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception never) {
+                throw new IllegalStateException(never);   // verdict throws none checked
+            }
+        });
     }
 
     private Verdict verdict(Connector c, ConnectorEndpoint ep) {
@@ -111,7 +120,8 @@ public class RestPreflight {
             resp = conn.send(req, signed -> conn.client().exchange(signed, validator));
         } catch (InterruptedException cancelled) {
             throw interrupted(cancelled);
-        } catch (AuthConfigException | ConfigValidationException | ResponseTooLargeException refused) {
+        } catch (AuthConfigException | ConfigValidationException | ResponseTooLargeException
+                 | AnswerMemory.HubBusyException refused) {
             // A credential renewed after the source's 401 and refused in turn (#1393), an address the hub refuses or
             // a body past its cap (#2002): each sentence is ours.
             return refused(ep, req, refused);

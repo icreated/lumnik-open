@@ -36,6 +36,9 @@ public class CsvFileReader {
    */
   private long rowsTokenized;
 
+  /** Characters of the rows delivered by this instance, across all calls: what the windows of one chunk weigh together. */
+  private long charsDelivered;
+
   private final Supplier<RequiredColumns> required;
 
   public CsvFileReader() {
@@ -45,6 +48,15 @@ public class CsvFileReader {
   /** @param required what each file's header must hold, asked only when a header is read: most windows resume past it */
   CsvFileReader(Supplier<RequiredColumns> required) {
     this.required = required;
+  }
+
+  /** Whether the rows delivered since {@code from}, an earlier {@link #charsDelivered}, make a full chunk by their weight. */
+  boolean heavySince(long from) {
+    return charsDelivered - from > WINDOW_CHARS;
+  }
+
+  long charsDelivered() {
+    return charsDelivered;
   }
 
   /** Records tokenized by this instance so far (delivered + skipped + peeked). */
@@ -119,7 +131,8 @@ public class CsvFileReader {
    * parsing continues. A tokenizer desync (unterminated quote → {@code UncheckedIOException} at
    * iterator advance) is sent to {@code malformed} with {@code rawValues == null} and stops this
    * file — the rest of the stream is suspect. A remote transport that dropped is not a desync: it is
-   * thrown, the read fails ({@code TransportReadFailure}, #2682).
+   * thrown, the read fails ({@code TransportReadFailure}, #2682). Nor is a row longer than the hub holds
+   * ({@link CsvRowTooLongException}, #2740).
    */
   public void readAll(Path file, Config cfg,
                       Consumer<Map<String, Object>> rows,
@@ -203,6 +216,12 @@ public class CsvFileReader {
     }
   }
 
+  /** The most characters one window delivers (#2740): 500 rows of a few million each would empty the heap as one does. */
+  private static final long WINDOW_CHARS = 2L * RecordBound.MOST;
+
+  static final String TOO_LONG = "is longer than " + RecordBound.MOST / (1024 * 1024)
+      + " million characters, the most the hub reads: most often a quote is opened there and never closed";
+
   private record Scan(long consumed, boolean exhausted,
                       CheckpointingReader.Checkpoint next, long nextLineBase,
                       List<String> headers) {}
@@ -220,13 +239,15 @@ public class CsvFileReader {
     long seen = 0;       // events read from the stream start (good + malformed)
     long consumed = 0;   // events delivered or isolated past `skip` (this window)
     int good = 0;        // good rows delivered this window
+    long delivered = 0;  // characters of the rows past `skip`
     // #1863: false while the table has not begun, and only a read from the top can be in that state — a resumed
     // window's config does not ask (skipLeadingShortRows is off), so it starts mid-table.
     boolean preamble = effective.skipLeadingShortRows();
     CSVFormat format = buildFormat(effective);   // a format the parser refuses is the configuration's, never the header's
     CSVParser opened;
+    RecordBound bound = new RecordBound(rdr);
     try {
-      opened = format.parse(rdr);
+      opened = format.parse(bound);
     } catch (CheckpointingReader.UndecodableByteException headerBytes) {
       // The first record, header included, holds a byte the encoding does not map: nothing was read.
       if (seen >= skip) {
@@ -236,6 +257,8 @@ public class CsvFileReader {
       return new Scan(consumed, true, null, 0L, List.of());
     } catch (TransportReadFailure dropped) {
       throw dropped;   // the transport's, never the header's (#2682)
+    } catch (RecordBound.TooLong headerRow) {
+      throw new CsvHeaderRefusedException(fileLabel, "its header row " + TOO_LONG, headerRow);
     } catch (IOException unread) {
       if (!quoteLeftOpen(unread)) throw unread;   // a disk, a mount, a copy: the reader's to say, never the header's
       throw new CsvHeaderRefusedException(fileLabel, headerRefusal(unread, effective), unread);
@@ -253,6 +276,16 @@ public class CsvFileReader {
       Iterator<CSVRecord> it = parser.iterator();
       while (good < maxGood) {
         CSVRecord rec;
+        long startsAt = lineBase + parser.getCurrentLineNumber() + 1;
+        long weighed = bound.nextRecord();
+        if (seen > skip) {
+          delivered += weighed;
+          charsDelivered += weighed;
+        }
+        // rows this long make a full window by their weight; a whole read hands its rows on one by one
+        boolean heavy = delivered > WINDOW_CHARS;
+        // never without a row: a reader that gives none has read its source to the end
+        if (heavy && good > 0 && maxGood != Integer.MAX_VALUE) break;
         try {
           if (!it.hasNext()) return new Scan(consumed, true, null, 0L, headers);   // EOF
           rec = it.next();
@@ -265,6 +298,12 @@ public class CsvFileReader {
           // A remote transport that dropped is not the file's (#2682): where a desync's "read to its
           // end" would archive the file with the rest of it unread, the read fails and the cursor stays.
           TransportReadFailure.rethrowIfDropped(tokenizerDesync);
+          if (tokenizerDesync.getCause() instanceof RecordBound.TooLong tooLong) {
+            // Not a desync either: rows may follow, and the file is not read to its end. Those before it are handed
+            // over first; the next window meets it again and fails. The line is the one it starts on.
+            if (good > 0 && maxGood != Integer.MAX_VALUE) return new Scan(consumed, false, null, 0L, headers);
+            throw new CsvRowTooLongException(fileLabel, startsAt, tooLong);
+          }
           if (seen >= skip) {
             long line = lineBase + parser.getCurrentLineNumber();
             // A byte the encoding cannot decode sits in the record after the last one read (#1887): the parser's
@@ -284,7 +323,7 @@ public class CsvFileReader {
         if (leadingShort) {
           // The block before the table (#1863): read, counted, not an anomaly. The line it stood on is kept for the log.
           malformed.accept(new MalformedRecord(fileLabel, lineBase + parser.getCurrentLineNumber(),
-              rec.toList(), "Leading short row skipped: " + rec.size() + " of " + declaredColumns + " values", true));
+              heavy ? null : rec.toList(), "Leading short row skipped: " + rec.size() + " of " + declaredColumns + " values", true));
           consumed++;
           continue;
         }
@@ -296,7 +335,7 @@ public class CsvFileReader {
         } catch (IllegalArgumentException badColumns) {
           // Column-count mismatch: isolate this row, keep going.
           malformed.accept(new MalformedRecord(
-              fileLabel, lineBase + parser.getCurrentLineNumber(), rec.toList(), badColumns.getMessage()));
+              fileLabel, lineBase + parser.getCurrentLineNumber(), heavy ? null : rec.toList(), badColumns.getMessage()));   // too many to hold: said by their lines
           consumed++;
           continue;
         }
@@ -305,6 +344,7 @@ public class CsvFileReader {
         good++;
       }
       // The window is full; what the boundary means is its own question.
+      bound.nextRecord();
       return boundary(it, parser, ckpt, charBase, lineBase, consumed, headers);
     }
   }
@@ -504,6 +544,11 @@ public class CsvFileReader {
   /** Whether Commons CSV failed on a quote that does not close: its own text, read to sort the failure, never shown. */
   static boolean quoteLeftOpen(Throwable failure) {
     return Throwables.causeChain(failure).stream().anyMatch(t -> String.valueOf(t.getMessage()).contains("encapsulated token"));
+  }
+
+  /** {@link #quoteLeftOpen}, because the text ended before the quote closed. */
+  static boolean endedInAQuote(Throwable failure) {
+    return Throwables.causeChain(failure).stream().anyMatch(t -> String.valueOf(t.getMessage()).contains("EOF reached before encapsulated token"));
   }
 
   /** Whether Commons CSV refused a header with an empty name: its own text, read to sort the failure, never shown. */

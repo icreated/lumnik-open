@@ -99,7 +99,7 @@ test("the inbox boot counts what has not been acked in the app's scope, and only
   const inbox = TABS.find((t) => t.id === 'inbox');
   const badges = [];
   const api = { json: async (url) => {
-    assert.equal(url, '/api/inbox?limit=50&all=true&scope=veille-a'); // #2220: the app's decisions, not every scope held
+    assert.equal(url, '/api/inbox?limit=200&scope=veille-a'); // #2220: the app's decisions; #2703: the open ones alone
     return [{ acked: false }, { acked: true }, { acked: false }];
   } };
   await inbox.boot({ api, scope: 'veille-a', setBadge: (id, n) => badges.push([id, n]) });

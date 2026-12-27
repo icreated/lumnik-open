@@ -15,6 +15,7 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.rest.CaTrust;
+import io.lumnik.hub.connector.rest.AnswerMemory;
 import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -198,6 +199,10 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
      */
     @Override
     public ReadResult<Map<String, Object>> read(int chunkSize, ConnectorCursor cursor, ConnectorContext ctx) {
+        return AnswerMemory.HUB.reading(ctx.scope(), () -> readChunk(chunkSize, cursor, ctx));
+    }
+
+    private ReadResult<Map<String, Object>> readChunk(int chunkSize, ConnectorCursor cursor, ConnectorContext ctx) {
         Parsed parsed = parse(cursor);
         String runId = ctx.runId().toString();
 
@@ -449,6 +454,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
                                                     RetryExecutor retry, PaginationStrategy pag, RestRequest first,
                                                     BodyParser bodyParser, RunScope scope,
                                                     String responsePath) {
+        AnswerMemory.readWhole();
         List<Map<String, Object>> all = new ArrayList<>();
         RestRequest req = first;
         int pages = 0;
@@ -466,6 +472,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
                 RestRequest next = advancing(ep, req, pag.next(resp, req), pages == 0);
                 lastPage = notRepeated(ep, lastPage, page);
                 all.addAll(page);
+                AnswerMemory.requireWithinHeap();   // one chunk whatever it weighs: it cannot be cut
                 req = next;   // unsigned, as in fetchPageWindow: next never inherits auth
                 pages++;
             }
@@ -577,7 +584,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     /**
      * The shared full/watermark chunk loop: follow the pagination chain (signing + rate-limiting +
      * retrying each request) until the accumulated items reach {@code chunkSize} — the page that
-     * crosses the boundary is finished, never split — or pagination ends. The run-wide
+     * crosses the boundary is finished, never split — or its pages weigh enough ({@link AnswerMemory#chunkFull}), or
+     * pagination ends. The run-wide
      * {@link #MAX_PAGES} cap reached with pages still to read fails the read (#1753). The request threaded to {@link PaginationStrategy#next} is the UNSIGNED
      * one: it is what the resume cursor persists, and a persisted request must never carry
      * credentials — auth is re-applied per page anyway, so nothing is lost.
@@ -593,7 +601,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         String lastPage = carriedLastPage;
         DeclaredTotal total = carriedTotal;
         try {
-            while (req != null && items.size() < chunkSize) {
+            while (req != null && items.size() < chunkSize && !(AnswerMemory.chunkFull() && !items.isEmpty())) {
                 if (pages >= MAX_PAGES) throw pageCapReached(ep);
                 RestResponse resp = send(conn, rl, retry, req);
                 ResponseStatusGuard.refuseNonSuccess(resp);   // a non-2xx must never read as an empty page

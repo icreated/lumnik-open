@@ -5,6 +5,8 @@
 // token/onAuthLost/fetchFn are all injected so plain `node --test` can drive every branch
 // with fakes — nothing here touches sessionStorage or fetch directly.
 
+import { parseJson } from './exact.mjs';
+
 export const NETWORK_DOWN = 'réseau indisponible — vérifie ta connexion';
 
 export function createApi({ token, onAuthLost, fetchFn }) {
@@ -54,7 +56,7 @@ export function createApi({ token, onAuthLost, fetchFn }) {
     if (jsonBody !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(jsonBody); }
     const r = await doFetch(path, { method, headers, body });
     await handleResponse(r);
-    return r.json();
+    return parseJson(await r.text());
   }
 
   async function text(path, accept) {

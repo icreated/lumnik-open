@@ -75,7 +75,7 @@ func waitOnLoop(t *testing.T, a *App, what string, cond func() bool) {
 // The pages liveTicker refreshes while they are in front. Its tick used to queue switchTo on the
 // loop, which ran each page's list call right there: against a slow hub every key waited on it,
 // and against one that never answers, `q` with them (#891).
-var liveTickerPages = []string{"sources", "inbox", "hooks", "processes", "modules", "migrations", "dlq", "endpoints"}
+var liveTickerPages = []string{"sources", "runs", "inbox", "hooks", "processes", "modules", "migrations", "dlq", "endpoints"}
 
 func TestLiveTick_neverHoldsTheEventLoopOnTheHub(t *testing.T) {
 	for _, page := range liveTickerPages {

@@ -108,7 +108,7 @@ func integrationKey(i client.Integration) string { return strconv.FormatInt(i.ID
 // columns is what a row shows — and so all the / filter searches: never the full URL.
 func (p *Integrations) columns(i client.Integration) []string {
 	return []string{i.Name, output.TargetHost(i.TargetURL), strings.Join(i.EventTypes, ","), i.AuthMode,
-		yesNo(i.Enabled, "yes", "no"), health(p.recent[i.ID])}
+		yesNo(i.Enabled, "yes", "no") + output.Resting(i.RestingUntil), health(p.recent[i.ID])}
 }
 
 func (p *Integrations) render() {
@@ -281,6 +281,11 @@ func (p *Integrations) SelectedDescribe() (string, string, bool) {
 	fmt.Fprintf(&b, "auth:           %s\n", esc(it.AuthMode))
 	fmt.Fprintf(&b, "events:         %s\n", esc(strings.Join(it.EventTypes, ", ")))
 	fmt.Fprintf(&b, "enabled:        %t\n", it.Enabled)
+	if it.RestingUntil != nil {
+		fmt.Fprintf(&b, "resting:        the target did not answer, its deliveries wait until %s\n",
+			it.RestingUntil.Local().Format("15:04:05"))
+	}
+	fmt.Fprintf(&b, "waiting:        %s\n", output.Waiting(it.Waiting, it.WaitingSince, it.WaitingDroppedAt))
 	secret := "none"
 	if it.HasSecret {
 		secret = "set"

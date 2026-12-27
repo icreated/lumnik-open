@@ -721,6 +721,9 @@ func newExportResumeCmd() *cobra.Command {
 // resolveExportRunID turns an abbreviated run id (what `lm export runs` shows) back into the full
 // one, against that export's own runs.
 func resolveExportRunID(ctx context.Context, c *client.Client, name, arg string) (string, error) {
+	if err := refuseBlankID("export run", arg); err != nil {
+		return "", err
+	}
 	if len(arg) == uuidLen {
 		return arg, nil
 	}
@@ -734,6 +737,9 @@ func resolveExportRunID(ctx context.Context, c *client.Client, name, arg string)
 // findExportRun reads one run by full or abbreviated id. A prefix resolves against the listed
 // page, which already holds the whole row — no second read for it.
 func findExportRun(ctx context.Context, c *client.Client, name, arg string) (*client.ExportRun, error) {
+	if err := refuseBlankID("export run", arg); err != nil {
+		return nil, err
+	}
 	if len(arg) == uuidLen {
 		return c.ExportRunGet(ctx, name, arg)
 	}

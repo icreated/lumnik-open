@@ -70,8 +70,13 @@ public class EntityWriteResource {
     if (m == null) return ApiErrors.notFound("entity " + name + " not found");
     if (!ScopeGrants.allowsAll(m.scopes())) return ApiErrors.scopeNotGranted();
     Long actor = TenantContextFilter.currentUser();
-    Optional<List<MetricOutcome>> metrics =
-        compiler.deleteReporting(tenant, m.name(), c -> searchIndexStore.purgeAllForEntity(c, m.name(), actor));
+    Optional<List<MetricOutcome>> metrics;
+    try {
+      metrics = compiler.deleteReporting(tenant, m.name(), ScopeGrants.granted().orElse(null),
+          c -> searchIndexStore.purgeAllForEntity(c, m.name(), actor));
+    } catch (EntityReadException e) {
+      return ApiErrors.conflict(e.getMessage());
+    }
     if (metrics.isEmpty()) {
       return ApiErrors.notFound("entity " + name + " not found");
     }

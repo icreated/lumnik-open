@@ -52,7 +52,7 @@ class EntityApplyMetricListUnitTest {
         when(door.compiler.applyReporting(any(), anyString(), any(), anyLong())).thenReturn(
             new EntityViewCompiler.ApplyReport(new ScopeGuardedUpsert.Applied(),
                 List.of(new MetricOutcome.Invalidated("late", "clients", 1L, "column gone", true)), List.of(), List.of(),
-                List.of()));
+                List.of(), List.of()));
         door.matchIndexes = mock(MatchIndexes.class);
         when(door.matchIndexes.refusalBeforeApply(any())).thenReturn(Optional.empty());
         door.searchIndexes = mock(SearchIndexRevalidator.class);

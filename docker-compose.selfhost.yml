@@ -117,6 +117,9 @@ services:
         condition: service_started
     environment:
       QUARKUS_PROFILE: prod
+      # The heap: a quarter of this machine, which PostgreSQL and Keycloak share. A hub out of heap exits, and `restart`
+      # below starts it again. On a machine of its own, raise the percentage (docs/operations/sizing.md).
+      JAVA_TOOL_OPTIONS: ${LUMNIK_JAVA_OPTIONS:--XX:MaxRAMPercentage=25 -XX:+ExitOnOutOfMemoryError}
       # This self-host stack ships no OTLP collector — the exporter stays off so the logs aren't
       # spammed with "Connection refused localhost:4317". To wire tracing, set both in the root .env:
       # QUARKUS_OTEL_SDK_DISABLED=false and OTEL_EXPORTER_ENDPOINT=http://your-collector:4317 (its gRPC port).

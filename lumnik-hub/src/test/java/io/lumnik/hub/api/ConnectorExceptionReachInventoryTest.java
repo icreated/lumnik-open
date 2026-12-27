@@ -91,6 +91,11 @@ class ConnectorExceptionReachInventoryTest {
       // failure text, and the doors that call the client name it themselves — the preflight's
       // verdict, the probe's and from-openapi's 502 (their ConnectorException catch)
       Map.entry("ResponseTooLargeException", Verdict.NO_GLOBAL_MAPPER),
+      // #2740: thrown by the csv reader inside a run; the one-shot door catches it by type and answers its own refusal
+      Map.entry("CsvRowTooLongException", Verdict.NO_GLOBAL_MAPPER),
+      // #2740: only what a person asks waits a moment for the hub's memory: the pre-flight says it as its verdict, the
+      // OpenAPI import in its own refusal
+      Map.entry("HubBusyException", Verdict.NO_GLOBAL_MAPPER),
       // a complete-looking vestige: declared, never raised. Not dead weight this guard may remove on
       // its own, but weight a reader should be told about
       Map.entry("MappingException", Verdict.NEVER_THROWN),

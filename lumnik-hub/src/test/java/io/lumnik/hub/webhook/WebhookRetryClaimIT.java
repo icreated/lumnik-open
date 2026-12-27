@@ -1,7 +1,10 @@
 package io.lumnik.hub.webhook;
 
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.EventItSupport;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,15 +14,13 @@ import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.Collections;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -42,6 +43,7 @@ class WebhookRetryClaimIT {
 
     @Inject WebhookDeliveryRepository deliveryRepo;
     @Inject EntityManager em;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     @BeforeEach
     @Transactional
@@ -75,10 +77,16 @@ class WebhookRetryClaimIT {
     /** Claims in its OWN committed transaction — the claim must outlive it. */
     private Long claimInCommittedTx() {
         return TenantContext.callAsSystem(() -> QuarkusTransaction.requiringNew().call(() -> {
-            em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-            WebhookDelivery d = deliveryRepo.claimNext(0, LEASE_S);
-            return d == null ? null : d.getId();
+            em.createNativeQuery("SET LOCAL app.current_tenant = '1'").executeUpdate();
+            return claim();
         }));
+    }
+
+    private Long claim() {
+        long endpoint = ((Number) em.createNativeQuery("SELECT id FROM core.webhook_endpoint WHERE name = 'clm-ep'")
+            .getSingleResult()).longValue();
+        WebhookDeliveryRepository.Claimed d = deliveryRepo.claimNext(endpoint, 0, true, LEASE_S);
+        return d == null ? null : d.delivery().getId();
     }
 
     @Transactional
@@ -114,51 +122,37 @@ class WebhookRetryClaimIT {
             + "strands that delivery forever");
     }
 
+    /** #2742: one delivery in flight for a target, on every instance: the second claim waits for the first, and takes none. */
     @Test
-    void concurrentClaimsTakeDisjointRows() throws Exception {
+    void twoClaimsForOneTargetTakeOneDelivery() throws Exception {
         seedRetryable("clm.test.a", "clm.test.b");
 
-        Set<Long> claimedByA = ConcurrentHashMap.newKeySet();
-        Set<Long> claimedByB = ConcurrentHashMap.newKeySet();
         CountDownLatch aClaimed = new CountDownLatch(1);
-        CountDownLatch bDone = new CountDownLatch(1);
-
+        CountDownLatch commit = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "retry-claim-it");
             t.setDaemon(true); // never hang the build if a transaction wedges
             return t;
         });
         try {
-            // A claims under FOR UPDATE SKIP LOCKED and holds its transaction open while B runs.
-            Future<?> fa = pool.submit(() -> TenantContext.runAsSystem(() ->
-                QuarkusTransaction.requiringNew().run(() -> {
-                    em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-                    claimedByA.add(deliveryRepo.claimNext(0, LEASE_S).getId());
-                    aClaimed.countDown();
-                    awaitOrFail(bDone, "B to finish");
-                })));
-            // B runs only after A holds its lock; with SKIP LOCKED it must skip A's row.
-            Future<?> fb = pool.submit(() -> TenantContext.runAsSystem(() -> {
-                awaitOrFail(aClaimed, "A to claim");
-                QuarkusTransaction.requiringNew().run(() -> {
-                    em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-                    claimedByB.add(deliveryRepo.claimNext(0, LEASE_S).getId());
-                });
-                bDone.countDown();
-            }));
+            Future<Long> a = pool.submit(() -> TenantContext.callAsSystem(() -> QuarkusTransaction.requiringNew().call(() -> {
+                em.createNativeQuery("SET LOCAL app.current_tenant = '1'").executeUpdate();
+                Long claimed = claim();
+                aClaimed.countDown();
+                awaitOrFail(commit, "B to wait");
+                return claimed;
+            })));
+            awaitOrFail(aClaimed, "A to claim");
+            Future<Long> b = pool.submit(this::claimInCommittedTx);
+            await().atMost(TIMEOUT_S, TimeUnit.SECONDS).until(() -> EventItSupport.scalar(adminDs, "SELECT count(*) FROM pg_stat_activity "
+                + "WHERE wait_event_type = 'Lock' AND query LIKE '%webhook_endpoint%FOR NO KEY UPDATE%'") > 0);
+            commit.countDown();
 
-            // get() asserts each task actually finished and surfaces any in-thread failure;
-            // a deadlock fails the test via TimeoutException instead of hanging the build.
-            fb.get(TIMEOUT_S, TimeUnit.SECONDS);
-            fa.get(TIMEOUT_S, TimeUnit.SECONDS);
+            assertNotNull(a.get(TIMEOUT_S, TimeUnit.SECONDS));
+            assertNull(b.get(TIMEOUT_S, TimeUnit.SECONDS), "a second delivery would be in flight for the same target");
         } finally {
             pool.shutdownNow();
         }
-
-        assertTrue(Collections.disjoint(claimedByA, claimedByB),
-            "two concurrent retry sweeps claimed the same row: a=" + claimedByA + " b=" + claimedByB);
-        assertEquals(2, claimedByA.size() + claimedByB.size(),
-            "each retryable row must be claimed by exactly one sweep");
     }
 
     private static void awaitOrFail(CountDownLatch latch, String what) {

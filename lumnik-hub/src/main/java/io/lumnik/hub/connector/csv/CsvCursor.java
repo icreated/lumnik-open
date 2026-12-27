@@ -25,7 +25,8 @@ import java.util.function.Supplier;
  * so DLQ line numbers stay file-absolute in resumed windows), {@code headers} (the stripped
  * column names, so a resumed window can parse mid-file without the header line) and
  * {@code version} (the bytes the checkpoint was taken against) and {@code encoding} (the charset its characters were
- * counted in: a build that guesses the file otherwise must not resume on that count, #2712).
+ * counted in: a build that guesses the file otherwise must not resume on that count, #2712) and {@code delimiter} (the one
+ * that split {@code headers}, for the same reason, #2699).
  *
  * <p>Every position mid-file names the {@code run} that wrote it (#2716): the run that meets another's position is on
  * its first read, and asks whether the file may be resumed at all. It also keeps a file read again from its first row
@@ -39,7 +40,7 @@ import java.util.function.Supplier;
 public record CsvCursor(String file, long rowsProcessed,
                         Long anchorByte, Long charDelta, Long lineBase,
                         List<String> headers, Version version, Boolean complete, String encoding,
-                        String run) {
+                        String delimiter, String run) {
 
   /**
    * The version token: identifies the bytes the checkpoint describes. {@code lastModified} is
@@ -94,7 +95,7 @@ public record CsvCursor(String file, long rowsProcessed,
   /** The shape every cursor had before {@code complete} existed: a position inside a file. */
   public CsvCursor(String file, long rowsProcessed, Long anchorByte, Long charDelta, Long lineBase,
                    List<String> headers, Version version) {
-    this(file, rowsProcessed, anchorByte, charDelta, lineBase, headers, version, null, null, null);
+    this(file, rowsProcessed, anchorByte, charDelta, lineBase, headers, version, null, null, null, null);
   }
 
   /**
@@ -106,7 +107,7 @@ public record CsvCursor(String file, long rowsProcessed,
    * because the file is known to have been read in full.
    */
   public static CsvCursor finished(String file, long rowsProcessed, Version version) {
-    return new CsvCursor(file, rowsProcessed, null, null, null, null, version, true, null, null);
+    return new CsvCursor(file, rowsProcessed, null, null, null, null, version, true, null, null, null);
   }
 
   /** True for a cursor written by {@link #finished}: its file was read to the end. */
@@ -132,6 +133,15 @@ public record CsvCursor(String file, long rowsProcessed,
   /** Whether the checkpoint's characters were counted in {@code charset}; a cursor that does not say cannot tell. */
   public boolean countedIn(Charset charset) {
     return charset.name().equals(encoding);
+  }
+
+  /**
+   * Whether the stored column names were split on {@code delimiter}. A cursor that does not say was written before
+   * #2699: a name that holds the delimiter was split on another.
+   */
+  public boolean splitOn(char delimiter) {
+    return this.delimiter != null ? this.delimiter.equals(String.valueOf(delimiter))
+        : headers == null || headers.stream().noneMatch(name -> name.indexOf(delimiter) >= 0);
   }
 
   // Tolerant reads: the persisted node also carries "type":"CsvFile", and a build must never

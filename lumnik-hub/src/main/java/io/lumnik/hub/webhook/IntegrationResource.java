@@ -13,6 +13,8 @@ import io.lumnik.hub.event.EventPatterns;
 import io.lumnik.hub.event.EventRegistry;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.hub.tenant.TenantContextFilter;
+import io.lumnik.hub.webhook.WebhookDeliveryRepository.Queue;
+import io.lumnik.hub.webhook.WebhookDeliveryRepository.Target;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.resteasy.reactive.jackson.CustomDeserialization;
 import jakarta.inject.Inject;
@@ -42,6 +44,7 @@ public class IntegrationResource {
     @Inject WebhookDeliveryRepository deliveryRepo;
     @Inject WebhookDeliveryService deliveryService;
     @Inject WebhookReplayService replayService;
+    @Inject WebhookDispatcher dispatcher;
     @Inject EventRegistry events;
     @Inject ObjectMapper mapper;
 
@@ -51,14 +54,16 @@ public class IntegrationResource {
     @Transactional
     public List<IntegrationDto> list(@PathParam("tid") Long tid) {
         requireTenant(tid);
-        return repo.listLiveForTenant(tid).stream().map(IntegrationDto::from).toList();
+        List<WebhookEndpoint> live = repo.listLiveForTenant(tid);
+        Map<Long, Queue> queues = deliveryRepo.queues(live.stream().map(WebhookEndpoint::getId).toList());
+        return live.stream().map(e -> IntegrationDto.from(e, queues.getOrDefault(e.getId(), Queue.EMPTY))).toList();
     }
 
     @GET @Path("/{id}")
     @Transactional
     public IntegrationDto one(@PathParam("tid") Long tid, @PathParam("id") Long id) {
         requireTenant(tid);
-        return IntegrationDto.from(Require.owned(repo, id, tid, "Integration"));
+        return withQueue(Require.owned(repo, id, tid, "Integration"));
     }
 
     @POST
@@ -81,7 +86,7 @@ public class IntegrationResource {
         e.setEventTypes(in.eventTypes());
         e.setEnabled(in.enabled() == null || in.enabled());
         repo.persist(e);
-        return Response.status(201).entity(IntegrationDto.from(e)).build();
+        return Response.status(201).entity(IntegrationDto.from(e, Queue.EMPTY)).build();
     }
 
     @PUT @Path("/{id}")
@@ -107,7 +112,11 @@ public class IntegrationResource {
         if (Text.present(in.secret()))
             e.setSecretEncrypted(cipher.encrypt(in.secret()));
         requireSecretForSigning(e);
-        return IntegrationDto.from(e);
+        if (in.targetUrl() != null || Boolean.TRUE.equals(in.enabled())) {   // another target, or one put back: tried at once (#2742)
+            dispatcher.reachable(new Target(tid, id));
+            e.setRestingUntil(null);
+        }
+        return withQueue(e);
     }
 
     @DELETE @Path("/{id}")
@@ -213,7 +222,9 @@ public class IntegrationResource {
         catch (Exception ex) { throw new InternalServerErrorException(ex); }
 
         // No outbox row backs a synthetic test event, so no X-Lumnik-Event-Id header is sent.
-        return TestResponse.of(deliveryService.deliver(e, body.eventType(), null, payload));
+        WebhookDeliveryService.DeliveryResult result = dispatcher.sendAsked(new Target(tid, id),
+            now -> deliveryService.deliver(now, body.eventType(), null, payload));
+        return TestResponse.of(result);
     }
 
     private static Object sampleValueFor(String type) {
@@ -267,6 +278,10 @@ public class IntegrationResource {
     }
 
     // ── Private helpers ─────────────────────────────────────────────────────
+
+    private IntegrationDto withQueue(WebhookEndpoint e) {
+        return IntegrationDto.from(e, deliveryRepo.queues(List.of(e.getId())).getOrDefault(e.getId(), Queue.EMPTY));
+    }
 
     private void requireTenant(Long tid) {
         Long cur = TenantContextFilter.current();

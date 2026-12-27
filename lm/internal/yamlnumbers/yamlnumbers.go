@@ -6,8 +6,10 @@
 package yamlnumbers
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -84,6 +86,39 @@ func Refuse(data []byte) error {
 		return nil
 	}
 	return refuse(&doc)
+}
+
+// What a refusal says of the text after the first document, as the hub's HubYaml.Form says it (#2706).
+const (
+	anotherWords = "another manifest starts here after a ---, and only the first one would be read: write one " +
+		"manifest per file"
+	restWords = "the text from here on is not well-formed, and would not be read: correct it, or write one manifest " +
+		"per file"
+)
+
+// RefuseMore refuses what follows data's first document: yaml.Unmarshal reads that one and says nothing of the rest
+// (#2706). An empty document, which a trailing --- opens, is nothing.
+func RefuseMore(data []byte) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for first := true; ; first = false {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		switch {
+		case errors.Is(err, io.EOF), err != nil && first: // the first one's fault is the caller's to say
+			return nil
+		case err != nil:
+			// no line: yaml.v3's own is one short on some errors, and would name the first manifest
+			return errors.New("after the first manifest: " + restWords)
+		case first || len(doc.Content) == 0 || emptyValue(doc.Content[0]):
+			continue
+		}
+		return fmt.Errorf("line %d: %s", doc.Content[0].Line, anotherWords)
+	}
+}
+
+// emptyValue is a value nobody wrote: no tag, no quote, no text.
+func emptyValue(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Value == "" && n.Style == 0 && n.Anchor == ""
 }
 
 func refuse(doc *yaml.Node) error {

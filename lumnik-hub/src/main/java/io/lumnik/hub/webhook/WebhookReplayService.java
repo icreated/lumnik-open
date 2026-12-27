@@ -1,5 +1,6 @@
 package io.lumnik.hub.webhook;
 
+import io.lumnik.hub.webhook.WebhookDeliveryRepository.Target;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,12 +22,14 @@ public class WebhookReplayService {
 
     @Inject WebhookDeliveryService deliveryService;
     @Inject WebhookDeliveryRepository deliveryRepo;
+    @Inject WebhookDispatcher dispatcher;
 
     @Transactional(Transactional.TxType.NEVER)
     public WebhookDeliveryService.DeliveryResult replay(WebhookEndpoint ep, WebhookDelivery original) {
         String payloadBody = original.getPayload();   // the stored text, sent as it is (#2213)
 
-        var r = deliveryService.deliver(ep, original.getEventType(), original.getEventId(), payloadBody);
+        var r = dispatcher.sendAsked(new Target(original.getTenantId(), ep.getId()),
+            now -> deliveryService.deliver(now, original.getEventType(), original.getEventId(), payloadBody));
 
         WebhookDelivery rec = new WebhookDelivery();
         rec.setTenantId(original.getTenantId());

@@ -93,6 +93,28 @@ public class WorkflowManifestParser {
         return parse(readTree(yaml));
     }
 
+    /**
+     * {@link #parse(JsonNode)} for the apply door: a flag or a list written otherwise is refused, where a stored manifest
+     * reads it as absent (#2744). A finished document whose {@code terminal: yes} is left out raises dormancy decisions.
+     */
+    public WorkflowManifest parseStrictly(JsonNode root) {
+        JsonNode spec = root.path("spec");
+        ManifestKeys.requireList(spec, "states", "spec.states", "states");
+        int i = 0;
+        for (JsonNode s : spec.path("states")) {
+            String at = "spec.states[" + i++ + "]";
+            ManifestKeys.requireBoolean(s, "initial", at + ".initial");
+            ManifestKeys.requireBoolean(s, "terminal", at + ".terminal");
+            ManifestKeys.requireValues(s, "aliases", at + ".aliases", "aliases");
+        }
+        ManifestKeys.requireList(spec, "transitions", "spec.transitions", "transitions {from, to}");
+        i = 0;
+        for (JsonNode t : spec.path("transitions")) {
+            ManifestKeys.requireValues(t, "from", "spec.transitions[" + i++ + "].from", "state codes");
+        }
+        return parse(root);
+    }
+
     public WorkflowManifest parse(JsonNode root) {
         requireWorkflowKind(root);
         JsonNode meta = root.path(METADATA);

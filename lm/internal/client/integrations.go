@@ -16,6 +16,13 @@ type Integration struct {
 	EventTypes []string `json:"eventTypes"`
 	Enabled    bool     `json:"enabled"`
 	HasSecret  bool     `json:"hasSecret"`
+	// RestingUntil: the target did not answer several times in a row, and its deliveries wait until then (#2742).
+	RestingUntil *time.Time `json:"restingUntil,omitempty"`
+	// Waiting: the deliveries not sent yet, the oldest since WaitingSince; it is dropped unsent at WaitingDroppedAt, nil
+	// when the hub keeps them for ever. Waiting is nil on an older hub (#2742).
+	Waiting          *int64     `json:"waiting,omitempty"`
+	WaitingSince     *time.Time `json:"waitingSince,omitempty"`
+	WaitingDroppedAt *time.Time `json:"waitingDroppedAt,omitempty"`
 }
 
 type IntegrationCreate struct {
@@ -90,7 +97,7 @@ func (c *Client) IntegrationDeliveries(id int64, limit int) ([]IntegrationDelive
 func (c *Client) IntegrationTest(id int64, eventType string) (*IntegrationTestResult, error) {
 	var out IntegrationTestResult
 	body := map[string]string{"eventType": eventType}
-	if err := c.POST(fmt.Sprintf("/api/platform/integrations/%d/test", id), body, &out); err != nil {
+	if err := c.postDelivery(fmt.Sprintf("/api/platform/integrations/%d/test", id), body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -234,10 +234,10 @@ public class CsvFileConnectorType implements ConnectorType {
   private record GuessKey(ContentKey file) {}
 
   private static CsvFileReader.Config merge(Path file, ParserOverrides o, Charset encoding) {
-    CsvFileReader.Config base = CsvFileReader.autoDetect(file, encoding);
     return new CsvFileReader.Config(
-        base.encoding(),
-        o.delimiter() != null ? o.delimiter() : base.delimiter(),
+        encoding,
+        o.delimiter() != null ? o.delimiter()
+            : DelimiterDetector.detect(file, encoding, o.hasHeader() ? null : o.columns(), o.escape()),
         o.hasHeader(), o.bomStrip(), o.nullValues(), o.columns(), o.skipLeadingShortRows(), o.escape());
   }
 
@@ -704,7 +704,8 @@ public class CsvFileConnectorType implements ConnectorType {
 
     /**
      * Whether a file another run left half-read is read again from its first row (#2716): always when the file is the
-     * table; in a drop folder, when it is no longer the file that run read, whose row count says nothing of this one. A
+     * table; in a drop folder, when it is no longer the file that run read, whose row count says nothing of this one, or when
+     * that run split it on another delimiter, whose records are not cut at the same lines (#2699). A
      * position stored before positions named a version cannot tell, and resumes. A carrying mapping refuses changed
      * bytes itself (#1452). A run goes on from its own positions whatever the file does: a file that keeps growing
      * would never end.
@@ -712,7 +713,10 @@ public class CsvFileConnectorType implements ConnectorType {
     private boolean startsOver(CsvCursor start, int fileIndex) {
       if (start.rowsProcessed() == 0 || run.equals(start.run())) return false;
       if (holdsTheSourceState) return true;
-      return !oneFilePerChunk && start.version() != null && !start.version().matches(describe(listed(fileIndex)));
+      if (oneFilePerChunk) return false;
+      Path file = listed(fileIndex);
+      return start.version() != null && !start.version().matches(describe(file))
+          || !start.splitOn(effectiveConfig(file, overrides, scope, root.named(file)).delimiter());
     }
 
     /** Where the walk stopped: the file it is on, how much of it is consumed, and its last window. */
@@ -727,6 +731,7 @@ public class CsvFileConnectorType implements ConnectorType {
       String currentFile = start.file();
       long recordsConsumed = start.rowsProcessed();   // events consumed (good + malformed)
       WindowOutcome last = null;
+      long weighed = reader.charsDelivered();
       FileDescriptor lastStat = null;   // taken BEFORE the file is read: a change during the read shows next run
 
       while (chunk.size() < chunkSize && fileIndex < resolvedFiles.size()) {
@@ -739,8 +744,19 @@ public class CsvFileConnectorType implements ConnectorType {
         // The cursor's checkpoint belongs to the cursor's own file: a later file of the walk starts
         // from byte 0 even when its size and modification time happen to equal the cursor file's.
         boolean startsFromCursor = file.toString().equals(start.file());
-        last = readOneWindow(file, skip, chunkSize - chunk.size(), chunk,
-            startsFromCursor ? start : null);
+        int malformed = malformedBuffer.size();
+        try {
+          last = readOneWindow(file, skip, chunkSize - chunk.size(), chunk,
+              startsFromCursor ? start : null);
+        } catch (CsvRowTooLongException atItsFirstRow) {
+          if (chunk.isEmpty()) throw atItsFirstRow;
+          // the rows of the files before it are written first: failing with it, they would never land (#2740)
+          malformedBuffer.subList(malformed, malformedBuffer.size()).clear();
+          currentFile = file.toString();
+          recordsConsumed = skip;
+          last = new WindowOutcome(0, false);
+          break;
+        }
 
         if (last.exhausted()) {
           FilesRead.of(scope).readToItsEnd(lastStat);
@@ -754,6 +770,7 @@ public class CsvFileConnectorType implements ConnectorType {
               if (!chunk.isEmpty()) break;
               startsAFile = true;
             }
+            if (!chunk.isEmpty() && reader.heavySince(weighed)) break;   // #2740: few rows, but long ones
           } else {
             // the list is done: the walk reports the last file and its row count
             currentFile = file.toString();
@@ -775,7 +792,13 @@ public class CsvFileConnectorType implements ConnectorType {
      */
     record WindowOutcome(long consumed, boolean exhausted,
                                  Long anchorByte, Long charDelta, Long lineBase,
-                                 List<String> headers, CsvCursor.Version version, String encoding) {}
+                                 List<String> headers, CsvCursor.Version version, String encoding,
+                                 String delimiter) {
+      /** No checkpoint. */
+      WindowOutcome(long consumed, boolean exhausted) {
+        this(consumed, exhausted, null, null, null, null, null, null, null);
+      }
+    }
 
     /**
      * THE FORK — guarded fast path vs. the present (lot-5b design (A), ratified doctrine):
@@ -794,6 +817,7 @@ public class CsvFileConnectorType implements ConnectorType {
         if (now != null) {
           WindowOutcome fast = null;
           if (incoming != null && incoming.hasCheckpoint() && incoming.countedIn(cfg.encoding())
+              && incoming.splitOn(cfg.delimiter())
               && incoming.version().matches(now)) {
             fast = tryResumedWindow(seekable, now, incoming, cfg, limit, chunk);
           } else if (skip == 0) {
@@ -808,7 +832,7 @@ public class CsvFileConnectorType implements ConnectorType {
       }
       // FALLBACK — today's skip-parse path, byte for byte.
       CsvFileReader.Window w = readWindowPlain(file, cfg, skip, limit, chunk);
-      return new WindowOutcome(w.consumed(), w.fileExhausted(), null, null, null, null, null, null);
+      return new WindowOutcome(w.consumed(), w.fileExhausted());
     }
 
     /** Resume at the cursor's checkpoint. Returns null (→ fallback) if seek/resume fails. */
@@ -826,7 +850,7 @@ public class CsvFileConnectorType implements ConnectorType {
           readWindowCheckpointed(rdr, now, headerless, limit, incoming.lineBase(), chunk);
       // Rows are flowing again, so parse failures past this point propagate exactly as on the
       // plain path — falling back NOW would deliver the same rows twice.
-      return outcome(w, incoming.anchorByte(), now, cfg.encoding());
+      return outcome(w, incoming.anchorByte(), now, cfg);
     }
 
     /** First window of a file through the checkpointing reader. Null (→ fallback) if open fails. */
@@ -844,7 +868,7 @@ public class CsvFileConnectorType implements ConnectorType {
         return null;
       }
       CsvFileReader.CheckpointedWindow w = readWindowCheckpointed(rdr, now, cfg, limit, 0L, chunk);
-      return outcome(w, 0L, now, cfg.encoding());
+      return outcome(w, 0L, now, cfg);
     }
 
     /** openAt + resume; any failure here is pre-parse (no rows delivered) → safe to fall back. */
@@ -876,7 +900,7 @@ public class CsvFileConnectorType implements ConnectorType {
     }
 
     private WindowOutcome outcome(CsvFileReader.CheckpointedWindow w, long baseAnchor, FileDescriptor now,
-                                  Charset encoding) {
+                                  CsvFileReader.Config cfg) {
       // The window's checkpoint is relative to the stream it ran on; the cursor stores the
       // absolute byte position, so the next resume seeks the file directly.
       boolean checkpointed = w.nextCheckpoint() != null && !w.headers().isEmpty();
@@ -886,7 +910,8 @@ public class CsvFileConnectorType implements ConnectorType {
           checkpointed ? w.nextLineBase() : null,
           checkpointed ? w.headers() : null,
           checkpointed ? CsvCursor.Version.of(now) : null,
-          checkpointed ? encoding.name() : null);
+          checkpointed ? cfg.encoding().name() : null,
+          checkpointed ? String.valueOf(cfg.delimiter()) : null);
     }
 
     /** Read up to {@code limit} rows from {@code file} starting at {@code skip}, translating the
@@ -1040,8 +1065,8 @@ public class CsvFileConnectorType implements ConnectorType {
       }
       return wrap(seek
           ? new CsvCursor(file, rowsProcessed, last.anchorByte(), last.charDelta(), last.lineBase(), last.headers(), v,
-              null, last.encoding(), run)
-          : new CsvCursor(file, rowsProcessed, null, null, null, null, v, null, null, run));
+              null, last.encoding(), last.delimiter(), run)
+          : new CsvCursor(file, rowsProcessed, null, null, null, null, v, null, null, null, run));
     }
 
     /**

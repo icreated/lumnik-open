@@ -7,6 +7,8 @@ import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -111,6 +113,40 @@ class CsvCheckpointFallbackMatrixTest {
   private static ConnectorCursor mid(CsvFileConnectorType.CsvGlobCursorReader reader, Path file) {
     var r = reader.read(2, ConnectorCursor.empty(), ReaderTestContexts.newRun());
     return ((ReadResult.HasMore<?>) r).nextCursor();
+  }
+
+  /**
+   * #2699: names an earlier build split on another delimiter are read again from the header; kept, each row left would be
+   * refused for its width. That build did not say its delimiter; one that says another is the same case.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"", ","})
+  void names_split_on_another_delimiter_fall_back_and_lose_no_rows(String said, @TempDir Path tmp) throws Exception {
+    Path file = tmp.resolve("data.csv");
+    Files.writeString(file, "id;name\n1;a\n2;b\n3;c\n4;d\n5;e\n6;f\n");
+    var reader = GlobReaders.of(file.toString(), CsvFileConnectorType.buildParserOverrides(Map.of()));
+    List<Map<String, Object>> all = runWithCursorMutation(reader, 2, c -> editNode(c, n -> {
+      n.putArray("headers").add("id;name");
+      if (said.isEmpty()) n.remove("delimiter");
+      else n.put("delimiter", said);
+    }));
+    assertThat(ids(all)).containsExactly("1", "2", "3", "4", "5", "6");
+  }
+
+  /** The next run counts nothing on them: the records were not cut at the same lines, so it reads the file from its start. */
+  @Test
+  void names_split_on_another_delimiter_are_not_resumed_by_the_next_run(@TempDir Path tmp) throws Exception {
+    Path file = tmp.resolve("data.csv");
+    Files.writeString(file, "id;name\n1;\"a\nb\"\n2;b\n3;c\n4;d\n");
+    var reader = GlobReaders.of(file.toString(), CsvFileConnectorType.buildParserOverrides(Map.of()));
+    ConnectorCursor before = editNode(mid(reader, file), n -> {
+      n.putArray("headers").add("id;name");
+      n.remove("delimiter");
+    });
+
+    var next = (ReadResult.EndOfStream<Map<String, Object>>) reader.read(10, before, ReaderTestContexts.newRun());
+
+    assertThat(ids(next.records())).containsExactly("1", "2", "3", "4");
   }
 
   @Test

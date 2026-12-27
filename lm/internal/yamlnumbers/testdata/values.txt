@@ -10,6 +10,10 @@
 refusal : this value is not read the same by every YAML reader lumnik uses: write a typed value as 31, 7, 0.5, 1, true or null; to keep the spelling, quote it with no tag, for example "007"
 refusal-alias : this alias is not read the same by every YAML reader lumnik uses: write the value out in full where it is used
 refusal-merge : this merge key is not read the same by every YAML reader lumnik uses: write the merged keys out in the mapping
+#
+# What follows the first document of a text is read by neither door, so both refuse it (#2706), in these words after its line:
+refusal-another : another manifest starts here after a ---, and only the first one would be read: write one manifest per file
+refusal-rest : the text from here on is not well-formed, and would not be read: correct it, or write one manifest per file
 
 # A leading zero: octal to the hub today and to lm, text to the hub on Jackson 3; 08 and 09 are 8 and 9 to lm only.
 refuse 010

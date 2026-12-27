@@ -111,6 +111,7 @@ class WebhookFirstDeliveryNoTxIT {
         seedEvent("ntx1.test.first");
 
         TenantContext.runAsSystem(() -> sweeper.drain(CONSUMER, 100, consumer::batchProcessor));
+        consumer.awaitDeliveries();
 
         assertEquals(List.of(Boolean.FALSE), txActiveAtDelivery,
             "deliver() was never called, or ran inside a transaction");
@@ -121,12 +122,12 @@ class WebhookFirstDeliveryNoTxIT {
     }
 
     /**
-     * The chosen crash semantics (at-least-once): the batch commits the cursor TOGETHER with a
-     * pending row per delivery. A crash before the POST loses nothing — the row is there, leased,
-     * and the retry sweep delivers it once the lease expires, never before.
+     * The chosen crash semantics (at-least-once): the batch commits the cursor TOGETHER with a pending row per delivery.
+     * A crash before the POST loses nothing: the row is there, and the next tick sends it. One cut during its POST is
+     * claimed, and sent again when the claim ends, never before.
      */
     @Test
-    void aCrashAfterTheBatchCommitLosesNothingTheRetrySweepDeliversItWhenTheLeaseExpires() {
+    void aCrashAfterTheBatchCommitLosesNothing() {
         stubDelivery();
         seedEvent("ntx1.test.crash");
 
@@ -137,9 +138,10 @@ class WebhookFirstDeliveryNoTxIT {
         Object[] pending = deliveryOf("ntx1.test.crash");
         assertEquals(0, ((Number) pending[0]).intValue(), "pending: never attempted");
         assertEquals(Boolean.FALSE, pending[1]);
-        assertEquals(Boolean.FALSE, pending[2], "leased");
+        assertEquals(Boolean.TRUE, pending[2], "claimed by nobody yet");
         assertTrue(cursor() > 0, "the cursor moved past the event in the same commit");
 
+        claimElsewhere("ntx1.test.crash");
         TenantContext.runAsSystem(consumer::retryBatch);
         assertTrue(txActiveAtDelivery.isEmpty(), "the lease still holds: the retry sweep must not take it yet");
 
@@ -153,29 +155,27 @@ class WebhookFirstDeliveryNoTxIT {
         assertEquals(Boolean.TRUE, done[2]);
     }
 
-    /**
-     * A lease the retry sweep took over while the batch was still delivering must not be POSTed
-     * twice: the row is still unattempted (the other owner is mid-flight), only its lease differs.
-     */
+    /** Another instance claimed it before this one's lane did: it is mid-flight there, and not sent twice. */
     @Test
-    void afterCommitSkipsADeliveryWhoseLeaseWasTakenOver() {
+    void aDeliveryAnotherInstanceClaimedIsNotSentHere() {
         stubDelivery();
         seedEvent("ntx1.test.taken");
         BatchProcessor batch = consumer.batchProcessor();
         TenantContext.runAsSystem(() -> sweeper.sweep(CONSUMER, 100, batch));
 
-        takeOverLease(); // another sweep claimed it: a different lease, still no outcome
+        claimElsewhere("ntx1.test.taken");
 
         TenantContext.runAsSystem(batch::afterCommit);
+        consumer.awaitDeliveries();
 
         verify(deliveryService, never()).deliver(any(), any(), any(), any());
     }
 
     @Transactional
-    void takeOverLease() {
+    void claimElsewhere(String type) {
         em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
-        em.createNativeQuery("UPDATE core.webhook_delivery SET claimed_until = now() + INTERVAL '30 seconds' WHERE event_type = 'ntx1.test.taken'")
-          .executeUpdate();
+        em.createNativeQuery("UPDATE core.webhook_delivery SET claimed_until = now() + INTERVAL '30 seconds' WHERE event_type = :t")
+          .setParameter("t", type).executeUpdate();
     }
 
     /** A pending row is not an output yet: the admin views list attempts, not intentions. */
