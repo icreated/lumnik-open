@@ -213,8 +213,9 @@ class WorkflowDormancyViewIT {
         }
     }
 
+    /** #2743: the view is another table, whose keys may be other documents. Its order still decides from the first sweep. */
     @Test
-    void moving_from_the_table_to_the_view_keeps_the_observation() throws Exception {
+    void moving_from_the_table_to_the_view_starts_the_observation_again() throws Exception {
         event(1, "E1", "D5", "OPEN", "2026-10-26T10:00:00Z");
         // A table is read on the admin datasource, which is BYPASSRLS in production. This profile's admin owns the
         // table but does not bypass, and FORCE would hide every row from it: lift FORCE for the table phase.
@@ -224,7 +225,7 @@ class WorkflowDormancyViewIT {
         var before = observations.loadAll(1L, WF).get("D5");
         declare(1L, YAML);
         sweep.sweepNow();
-        assertThat(observations.loadAll(1L, WF).get("D5").since()).isEqualTo(before.since());
+        assertThat(observations.loadAll(1L, WF).get("D5").firstObservedAt()).isAfter(before.firstObservedAt());
     }
 
     /** #1588: the joined registry reaches the decision: where the door is, and who must act. */

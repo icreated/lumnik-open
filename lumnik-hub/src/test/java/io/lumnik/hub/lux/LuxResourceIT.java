@@ -31,6 +31,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -93,8 +94,8 @@ class LuxResourceIT {
         Chain c = chains.csv(1L, name(), dir, by, "Europe/Paris", AS);
         vital(c, "overdue-share");
 
-        // day 1: Monday's export, before its deadline, nothing overdue
-        chains.deliver(c, "code,status\nA1,open\nA2,open\n", deadline(MONDAY, by).minusSeconds(3600));
+        // day 1: the export came before its deadline, nothing overdue
+        chains.deliver(c, "code,status\nA1,open\nA2,open\n", Instant.now().minusSeconds(600));
         assertThat(chains.run(c)).isInstanceOf(RunStatus.Completed.class);
         chains.publish(c);
 
@@ -463,6 +464,144 @@ class LuxResourceIT {
             "metric:" + c.metric(), "entity:" + c.entity(), "table:connector." + c.table(), endpoint(c));
         // a bound caller holding every tag of the connector is told as much: nothing over-hidden
         assertThat(rule(bound(c.scope(), c.scope() + "x"), c.name())).isEqualTo(unbound);
+    }
+
+    /** #2720: how many rows the Entity left out, for every reader of the metric; of which table, for who may know it. */
+    @Test
+    void whatTheEntityLeftOutNamesItsTableToWhoMayKnowIt() {
+        Chain c = chains.csv(1L, name(), dir, null, null, AS);
+        chains.deliver(c, "code,status\nA1,open\n,overdue\n", Instant.now().minusSeconds(60));
+        assertThat(chains.run(c)).isInstanceOf(RunStatus.Completed.class);
+        chains.publish(c);
+        vital(c, c.name());
+        AS.apply(given()).contentType("application/json").body("[\"" + c.scope() + "\", \"" + c.scope() + "x\"]")
+            .when().put("/api/platform/connectors/" + c.connector() + "/tags").then().statusCode(200);
+
+        String named = "[{\"table\":\"connector." + c.table() + "\",\"rows\":1,\"accepted\":false}]";
+        String unnamed = "[{\"rows\":1,\"accepted\":false}]";
+        assertThat(leftOut(reader(), c)).isEqualTo(named);
+        assertThat(leftOut(reader(c.scope(), c.scope() + "x"), c)).isEqualTo(named);
+        assertThat(leftOut(reader(c.scope()), c)).as("not every tag of its writer").isEqualTo(unnamed);
+        assertThat(leftOut(boundUser(c.scope(), c.scope() + "x"), c)).as("no integrator").isEqualTo(unnamed);
+        assertThat(rule(bound(c.scope()), c.name()).toString()).contains("content.rows-without-key")
+            .doesNotContain("table:");
+        assertThat(rule(bound(c.scope()), c.name()).at("/trust/reasons/0/count").asInt()).as("as the metric says it").isEqualTo(1);
+    }
+
+    /**
+     * #2720: rows a source accepts lower nothing and stay told, beside the reasons and never among them: the figure is
+     * confirmed, the count is there, and the table is named to who may know it.
+     */
+    @Test
+    void acceptedRowsStayToldAndTheFigureIsConfirmed() {
+        Chain c = chains.csv(1L, name(), dir, LuxChain.inTwelveHours(), null, AS);
+        chains.deliver(c, "code,status\nA1,open\n,open\n", Instant.now().minusSeconds(60));
+        assertThat(chains.run(c)).isInstanceOf(RunStatus.Completed.class);
+        AS.apply(given().config(YamlBody.CONFIG)).contentType("application/yaml").body("""
+            kind: Entity
+            name: %s
+            scopes: [%s]
+            match: [code]
+            sources:
+              - table: %s
+                map: { code: code, status: status }
+                rows_without_key: accepted
+            """.formatted(c.entity(), c.scope(), c.table())).post("/api/entities/apply").then().statusCode(200);
+        chains.publish(c);
+        vital(c, c.name());
+        AS.apply(given()).contentType("application/json").body("[\"" + c.scope() + "\", \"" + c.scope() + "x\"]")
+            .when().put("/api/platform/connectors/" + c.connector() + "/tags").then().statusCode(200);
+
+        JsonNode r = rule(integrator(1L), c.name());
+        assertThat(r.path("confirmed").asBoolean()).isTrue();
+        assertThat(r.at("/trust/state").asText()).isEqualTo("attested");
+        assertThat(r.at("/trust/reasons")).isEmpty();
+        assertThat(r.at("/trust/accepted")).hasSize(1);
+        JsonNode accepted = r.at("/trust/accepted/0");
+        assertThat(accepted.path("code").asText()).isEqualTo("content.rows-without-key");
+        assertThat(accepted.path("count").asInt()).isEqualTo(1);
+        assertThat(accepted.path("component").asText()).isEqualTo("table:connector." + c.table());
+        assertThat(texts(accepted.path("path"))).containsExactly("vital:" + c.name(), "metric:" + c.metric(),
+            "entity:" + c.entity(), "table:connector." + c.table());
+
+        assertThat(rule(bound(c.scope(), c.scope() + "x"), c.name()).at("/trust/accepted")).isEqualTo(r.at("/trust/accepted"));
+        JsonNode hidden = rule(bound(c.scope()), c.name());
+        assertThat(hidden.path("confirmed").asBoolean()).isTrue();
+        assertThat(hidden.at("/trust/accepted/0/count").asInt()).isEqualTo(1);
+        assertThat(hidden.toString()).as("not every tag of its writer").doesNotContain("table:");
+
+        // the app's card: how many, of no named source, on a figure still confirmed
+        Response app = boundUser(c.scope()).get("/api/lux?scope=" + c.scope());
+        JsonNode card = app.then().statusCode(200).extract().as(JsonNode.class).at("/vitals/0");
+        assertThat(card.path("confirmed").asBoolean()).isTrue();
+        assertThat(card.path("doubts")).isEmpty();
+        assertThat(card.path("accepted").toString()).isEqualTo("[{\"code\":\"content.rows-without-key\",\"count\":1}]");
+        assertThat(app.asString()).doesNotContain("table:", "entity:", "path", c.table());
+    }
+
+    /** #2720: a source that is another Entity's view is known by that Entity's scopes, by Lux and by the metric alike. */
+    @Test
+    void aViewLeftOutOfIsNamedAlikeByBothDoors() {
+        Chain c = chains.csv(1L, name(), dir, null, null, AS);
+        chains.deliver(c, "code,status\nA1,open\nA2,\n", Instant.now().minusSeconds(60));
+        assertThat(chains.run(c)).isInstanceOf(RunStatus.Completed.class);
+        String over = c.name() + "_over";
+        undo.add("DELETE FROM connector.entity_manifest WHERE name = '" + over + "'");
+        undo.add("DROP VIEW IF EXISTS connector.v_" + over);
+        undo.add("DROP VIEW IF EXISTS connector.metric_" + over + ", core.metric_compute_" + over);
+        undo.add("DELETE FROM core.metric_manifest WHERE name = '" + over + "'");
+        Collections.reverse(undo);
+        yaml("/api/entities/apply", """
+            kind: Entity
+            name: %s
+            scopes: [%s]
+            match: [status]
+            sources:
+              - table: v_%s
+                map: { status: status, code: code }
+            """.formatted(over, c.scope(), c.entity()));
+        yaml("/api/metrics/apply", """
+            apiVersion: apps.lumnik.io/v1
+            kind: Metric
+            metadata: { name: %s }
+            spec:
+              scope: %s
+              title: Over
+              source: { entity: %s }
+              materialize: true
+              measures:
+                lines: { count: rows }
+            """.formatted(over, c.scope(), over));
+        chains.publish(new Chain(1L, c.name(), null, null, null, false, c.table(), over, over, c.scope()));
+        vitals.add(c.name());
+        yaml("/api/vitals/apply", """
+            apiVersion: apps.lumnik.io/v1
+            kind: Vital
+            metadata: { name: %s }
+            spec: { metric: %s, measure: lines, above: { watch: 10, critical: 20 } }
+            """.formatted(c.name(), over));
+
+        assertThat(rule(bound(c.scope()), c.name()).toString()).contains("\"component\":\"entity:" + c.entity() + "\"");
+        assertThat(reader(c.scope()).get("/api/metrics/" + over).then().statusCode(200).extract().as(JsonNode.class)
+            .at("/materialization/leftOut").toString())
+            .isEqualTo("[{\"table\":\"connector.v_" + c.entity() + "\",\"rows\":1,\"accepted\":false}]");
+    }
+
+    private static void yaml(String door, String body) {
+        AS.apply(given().config(YamlBody.CONFIG)).contentType("application/yaml").body(body).post(door).then()
+            .log().ifValidationFails().statusCode(200);
+    }
+
+    /** An integrator who reads the business doors too. */
+    private static RequestSpecification reader(String... scopes) {
+        Set<String> roles = new HashSet<>(Set.of("lm_integrator", "lm_user"));
+        for (String s : scopes) roles.add("scope:" + s);
+        return given().auth().oauth2(NoBypassOidcProfile.token(roles, null, 1L));
+    }
+
+    private static String leftOut(RequestSpecification as, Chain c) {
+        return as.get("/api/metrics/" + c.metric()).then().statusCode(200).extract().as(JsonNode.class)
+            .at("/materialization/leftOut").toString();
     }
 
     /**

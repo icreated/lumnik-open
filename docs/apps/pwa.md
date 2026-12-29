@@ -103,7 +103,7 @@ The screens below are the desk app on a phone, against the demo desk.
 - It shows the open app's scope only, even to a user who holds more. `lm inbox` lists every scope
   the user holds ([who sees which decision](inbox.md#who-sees-which-decision)).
 - **Tap a decision:** its detail opens. A decision of a process on a metric says why, from which
-  result, since when, and what would end it ([The detail of one decision](processes.md#the-detail-of-one-decision)).
+  result, since when, and what would end it ([The detail of one decision](processes-metrics.md#the-detail-of-one-decision)).
   A decision on a row says each value it read, with its unit and when it was measured (« Valeurs
   lues »), then how recent its data was (« Données »):
   [What a decision on a row cites](processes.md#what-a-decision-on-a-row-cites).
@@ -111,7 +111,7 @@ The screens below are the desk app on a phone, against the demo desk.
 - **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
   detail and marked as the model's. Shown when the hub has a model and says the decision is explainable: a
   decision of a process on a metric, a descent of a table of bands included ([what it may
-  say](processes.md#the-models-explanation)).
+  say](processes-metrics.md#the-models-explanation)).
 
 ![A decision's detail: why, the result, the group, since when, what would end it](img/pwa-08-decision.png){ width="260" }
 
@@ -193,13 +193,16 @@ The example is [the one of Lux](lux.md#the-example), its deadline moved to the e
 
 - The date of the data is always there. When there is a doubt, a sentence says which one. When there
   are too many to list, the card says that others remain.
+- When a source [accepts rows without a key](lux-repairs.md#what-lux-does-not-see), a grey sentence gives their number:
+  « 3 lignes sans identifiant, acceptées. Le chiffre est calculé sans elles. » It is not a doubt: the card
+  stays green.
 - A screen left open reads the state again every 5 minutes.
 - « Dans le vert » is green only when the data is up to date. Otherwise it stays grey.
-- A source without an [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)
+- A source without an [expected delivery](../connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery)
   is grey: nobody declared when its data must come.
 - The card names no source, no file and no run. The integrator reads them in
   [`lm status`](lux.md#read-lm-status), which gives the same two answers.
-- The card shows no figure. A card is called by its metric's `title`: write one that people know.
+- The card does not show the figure itself. A card is called by its metric's `title`: write one that people know.
 
 ## Choosing the tabs
 

@@ -295,3 +295,64 @@ func TestCsvIngestSummary_namesEachTableOfAMultiFileBatch(t *testing.T) {
 		t.Errorf("batch summary still reads as one load into the last table:\n%s", got)
 	}
 }
+
+// #2755: --key travels to the hub under its own field, on an upload as on a remote source; without it, no field.
+func TestCsvIngestCmd_keyNamesTheColumnThatIdentifiesARow(t *testing.T) {
+	csv := filepath.Join(t.TempDir(), "test.csv")
+	if err := os.WriteFile(csv, []byte("code,email\n1,a@x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"upload":     {[]string{csv, "--key", "code"}, "code"},
+		"remote":     {[]string{"s3://bucket/x/", "--region", "eu-west-3", "--key", "code"}, "code"},
+		"none named": {[]string{csv}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Error(err)
+				}
+				got = r.FormValue("key")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"tableName":"ext.test","rowsRead":1,"rowsWritten":1,"key":"`+got+`"}`)
+			}))
+			defer srv.Close()
+			setupCfg(t, srv.URL)
+			root := NewRootCmd()
+			root.SetArgs(append([]string{"csv", "ingest"}, tc.args...))
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("key = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A hub older than --key loads the rows by their content and says nothing: the command must not read as a success.
+func TestCsvIngestCmd_failsWhenTheHubDidNotTakeTheKey(t *testing.T) {
+	csv := filepath.Join(t.TempDir(), "test.csv")
+	if err := os.WriteFile(csv, []byte("code,email\n1,a@x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"tableName":"ext.test","rowsRead":1,"rowsWritten":1}`)
+	}))
+	defer srv.Close()
+	setupCfg(t, srv.URL)
+	root := NewRootCmd()
+	root.SetArgs([]string{"csv", "ingest", csv, "--key", "code"})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "does not know --key") {
+		t.Fatalf("err = %v", err)
+	}
+}

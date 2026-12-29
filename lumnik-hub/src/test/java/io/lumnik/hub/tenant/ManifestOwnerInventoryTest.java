@@ -13,14 +13,15 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * #2135: {@code connector.entity_manifest}, {@code saved_view} and {@code app_registration} hold every tenant's
- * manifests, read on the admin datasource, which RLS does not bind. What keeps a tenant to its own rows is the
- * {@link ManifestOwner} condition each query carries. Every statement of main code that reads or writes one of the
- * three tables carries it, or is listed below as hub-wide with its reason: a new query with neither fails here.
+ * #2135: the tables with an {@code owner_tenant_id} hold every tenant's manifests, read on the admin datasource, which
+ * RLS does not bind. What keeps a tenant to its own rows is the {@link ManifestOwner} condition each query carries. Every
+ * statement of main code that reads or writes one of them carries it, or is listed below as hub-wide with its reason: a
+ * new query with neither fails here. The tables are read from the migrations (#2730): a new one is covered by being one.
  */
 class ManifestOwnerInventoryTest {
 
@@ -39,6 +40,12 @@ class ManifestOwnerInventoryTest {
           + "the catalogue gave, whoever owns them (#2728)"),
       Map.entry("EntityViewCompiler.owner", "the hub's own work: an entity event, under its exclusive lock, reads the owner "
           + "to judge each metric over it; a compile and Ask's probe read it for the owner's units (#2540)"),
+      Map.entry("EntityViewCompiler.ofAnEarlierForm", "the hub's own work after an upgrade: the views to compile again, "
+          + "whoever owns them (#2789)"),
+      Map.entry("EntityViewCompiler.earlierForm", "the same: one of them by name, its owner read with it"),
+      Map.entry("EntityViewCompiler.viewForm", "the same: its form written, under its locks"),
+      Map.entry("EntityViewCompiler.movedWith", "an owned Entity's readers are bound to its owner; of a shared one, every "
+          + "owner's, each kept for its own tenant by readAgain (#2789)"),
       Map.entry("SearchIndexRevalidator#UPDATE core.search_index SET status",
           "the entity of a SearchIndex row its own tenant holds; names are unique on the hub"),
       Map.entry("SearchIndexStore.storedEntityScopes",
@@ -46,12 +53,39 @@ class ManifestOwnerInventoryTest {
       Map.entry("SearchIndexStore.list", "the entity of a SearchIndex row its own tenant holds; names are unique on the hub"),
       Map.entry("SearchIndexStore.get", "the entity of a SearchIndex row its own tenant holds; names are unique on the hub"),
       Map.entry("SearchIndexStore#GUARD",
-          "the scope guard over the entity of a SearchIndex row its own tenant holds; names are unique on the hub"));
+          "the scope guard over the entity of a SearchIndex row its own tenant holds; names are unique on the hub"),
+      Map.entry("AskToSqlAgent.sharedViews", "the shared ones alone, owner_tenant_id IS NULL, every tenant's to read"),
+      Map.entry("EntityViewCompiler.storedMetricEntities", "the entity of each metric whose view the catalogue shows over "
+          + "one compiled: which locks to take, whoever owns it"),
+      Map.entry("MetricJoinSql.read", "a metric an entity's stored manifest joins, for its view's SQL: its apply checked "
+          + "that the owner reads it"),
+      Map.entry("MetricViewCompiler.apply upsert", "the conflict clause compares the row's owner with EXCLUDED's"),
+      Map.entry("MetricViewCompiler.compileOn definition", "writes the owner of the metric's own row beside its definition"),
+      Map.entry("MetricViewCompiler.storedEntity", "the entity whose lock an apply takes, before the upsert judges the owner"),
+      Map.entry("MetricViewCompiler.storedScope", "the scope the row holds before the upsert, under the metric's lock: used once the upsert has judged the owner"),
+      Map.entry("MetricStore.overEntity", "every metric over an entity an apply or a delete compiles again, whoever owns it"),
+      Map.entry("MetricStore.markInvalid", "the same: its state written, under its lock"),
+      Map.entry("MetricStore.markValid", "the same"),
+      Map.entry("MetricStore.held", "whether a row holds the name at all: names are unique on the hub; nothing of it is read"),
+      Map.entry("MetricMaterializer.build manifest", "the worker builds a due result: its owner is read with it"),
+      Map.entry("MetricMaterializer.publish manifest", "the same: whether the definition it built still stands"),
+      Map.entry("MetricMaterializeScheduler.materialised", "the scheduler's list of what may be due, each with its owner"),
+      Map.entry("MetricRefreshStore.materialisedOver", "READS_UNIVERSE is this table's own condition: one tenant's metrics, "
+          + "the shared ones, none of an archived tenant's"),
+      Map.entry("MetricRefreshStore.materialisedFor", "the same condition"),
+      Map.entry("UnitsStore.upsert", "one row per owner: the conflict is on owner_tenant_id itself"),
+      Map.entry("VitalStore.upsert", "the conflict clause compares the row's owner with EXCLUDED's"),
+      Map.entry("VitalStore.unrecorded", "the hub's own work at its start: the unit each vital was written in (#2510)"),
+      Map.entry("VitalStore.recordMeasureUnit", "the same: written once, where none is recorded"));
 
   private static final Path MAIN = Path.of("src/main/java");
-  private static final Pattern TABLE =
-      Pattern.compile("(?:FROM|INTO|UPDATE|JOIN)\\s+connector\\.(?:entity_manifest|saved_view|app_registration)\\b",
-          Pattern.CASE_INSENSITIVE);
+  private static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
+  private static final Pattern CREATED = Pattern.compile("CREATE TABLE (?:IF NOT EXISTS )?([\\w.]+)\\s*\\((.*?)\\n\\)",
+      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  private static final Pattern GIVEN_AN_OWNER = Pattern.compile(
+      "ALTER TABLE (?:IF EXISTS )?([\\w.]+)\\s+ADD COLUMN[^;]*\\bowner_tenant_id\\b", Pattern.CASE_INSENSITIVE);
+  private static final Pattern TABLE = Pattern.compile("(?:FROM|INTO|UPDATE|JOIN)\\s+(?:"
+      + owned().stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")\\b", Pattern.CASE_INSENSITIVE);
   private static final Pattern CONDITION = Pattern.compile("ManifestOwner\\.(?:READS|OWNED_BY|OWNED_ELSEWHERE)\\b");
   private static final Pattern LABEL = Pattern.compile("\"([A-Z]\\w*\\.[^\"]*)\"");
   private static final Pattern CONSTANT = Pattern.compile("String\\s+(\\w+)\\s*=");
@@ -82,6 +116,28 @@ class ManifestOwnerInventoryTest {
           .filter(p -> inline.matcher(read(p)).find()).map(Path::toString))
           .as("use ManifestOwner.READS / OWNED_BY / OWNED_ELSEWHERE").isEmpty();
     }
+  }
+
+  /** The migrations' reader finds the seven tables there are: a scanner that finds none would guard none. */
+  @Test
+  void the_tables_with_an_owner_are_read_from_the_migrations() {
+    assertThat(owned()).contains("connector.app_registration", "connector.entity_manifest", "connector.saved_view",
+        "core.metric_definition", "core.metric_manifest", "core.units_manifest", "core.vital_manifest");
+  }
+
+  /** Every table a migration creates with an {@code owner_tenant_id}, or gives one. */
+  private static Set<String> owned() {
+    Set<String> tables = new TreeSet<>();
+    try (Stream<Path> files = Files.walk(MIGRATIONS)) {
+      for (Path f : files.filter(p -> p.toString().endsWith(".sql")).toList()) {
+        String sql = read(f).replaceAll("--.*", "");
+        CREATED.matcher(sql).results().filter(m -> m.group(2).contains("owner_tenant_id")).forEach(m -> tables.add(m.group(1)));
+        GIVEN_AN_OWNER.matcher(sql).results().forEach(m -> tables.add(m.group(1)));
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return tables;
   }
 
   private static String read(Path p) {
@@ -129,7 +185,7 @@ class ManifestOwnerInventoryTest {
   /** The statements of one source file. */
   static List<Statement> statements(String cls, String source) {
     List<Statement> out = new ArrayList<>();
-    String src = withoutComments(source);
+    String src = withoutComments(source).replaceAll("\"\\s*\\+\\s*\"", "");   // one literal, wherever the line is cut
     Matcher m = TABLE.matcher(src);
     int lastEnd = -1;
     while (m.find()) {

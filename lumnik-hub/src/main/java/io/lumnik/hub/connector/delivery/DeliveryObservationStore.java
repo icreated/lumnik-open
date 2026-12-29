@@ -122,6 +122,17 @@ final class DeliveryObservationStore {
         + "FROM connector.connector_run r WHERE r.endpoint_id = o.endpoint_id AND r.status = '" + status + "' "
         + "AND r.source_coverage_at IS NOT NULL)");
 
+    /** {@link #LAST_FILE_OF_ENDPOINT} of one observed endpoint; null when no run read one. */
+    static Instant lastFile(Connection c, UUID connectorId, UUID endpointId) {
+        return Jdbc.queryOne(c, LABEL, "SELECT " + LAST_FILE_OF_ENDPOINT + " FROM connector.delivery_observation o "
+                + "WHERE o.connector_id = ? AND o.endpoint_id = ?",
+            ps -> {
+                ps.setObject(1, connectorId);
+                ps.setObject(2, endpointId);
+            },
+            rs -> Jdbc.instant(rs, 1)).orElse(null);
+    }
+
     static final String LAST_FILE_SQL = "SELECT " + newestOverStatuses(status -> "(SELECT "
         + "max(source_coverage_at) FROM connector.connector_run WHERE endpoint_id = ? AND status = '" + status + "' "
         + "AND source_coverage_at IS NOT NULL AND (started_at, id) <= (?, ?) AND source_coverage_at <= ?)");

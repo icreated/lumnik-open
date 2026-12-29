@@ -232,10 +232,10 @@ Here `ERP_PASSWORD` serves `ventes,achats`, for a connector carrying both; the c
 $ lm apply -f my-orders.yaml
 Applied connector "my-orders" — 1 endpoint
 $ lm connector run my-orders
-run scheduled: 37fa8e79-13d4-4dc9-8578-aaefa930317b
-$ lm run get 37fa8e79-13d4-4dc9-8578-aaefa930317b
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-37fa8e79  my-orders  orders    Failed  0   0    0        0             2026-11-15 13:12  2026-11-15 13:12
+run scheduled: c69b1c71-16d1-41a0-a702-993e1b28632e
+$ lm run get c69b1c71-16d1-41a0-a702-993e1b28632e
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+c69b1c71  my-orders  orders    Failed  0   0    0        0             2026-12-28 21:34  2026-12-28 21:34
 ✖ run failed: secret ERP_PASSWORD does not serve scope ventes: lm secret scope ERP_PASSWORD SCOPES replaces the scopes it serves
 ```
 

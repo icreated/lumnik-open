@@ -5,7 +5,8 @@ import java.util.List;
 
 /**
  * A path lists at most {@link #MAX_REASONS} reasons, the worst first; the healthy are neither shown nor counted. The
- * order reads only what a reason says: its state, its component (none last), its path, its code, its {@code since}.
+ * order reads only what a reason says: its state, its component (none last), its path, its code, its column,
+ * its {@code since}.
  * Given reasons already narrowed to what the caller may know ({@link LuxVisibility#bound}), neither the order nor the
  * cut can move with a name the caller is not told.
  */
@@ -30,6 +31,7 @@ public final class AttestationPaths {
             .thenComparing(TrustReason::component, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(TrustReason::path, PATH)
             .thenComparing(TrustReason::code)
+            .thenComparing(TrustReason::column, Comparator.nullsFirst(Comparator.naturalOrder()))
             .thenComparing(TrustReason::since, Comparator.nullsLast(Comparator.naturalOrder()));
 
     private AttestationPaths() {

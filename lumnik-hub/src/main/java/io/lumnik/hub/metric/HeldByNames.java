@@ -4,9 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.DataAsOfHeldBy;
 import io.lumnik.hub.api.connector.ConnectorScope;
+import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.HeldBy.Metric;
 import io.lumnik.hub.metric.HeldBy.Seen;
 import io.lumnik.hub.metric.HeldBy.Stream;
@@ -22,9 +26,12 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -50,6 +57,7 @@ public class HeldByNames {
     @ConfigProperty(name = "lumnik.security.dev-bypass", defaultValue = "false") boolean devBypass;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject MetricStore metrics;
+    @Inject EntityRegistry entities;
 
     /**
      * {@code heldBy}'s identity, in a fixed order: {@code {"connector": "<id>", "endpoint": "<id>"}} (no endpoint for a
@@ -142,6 +150,35 @@ public class HeldByNames {
             LOG.debugf(e, "data as of: its source left unnamed");
             return null;
         }
+    }
+
+    /** The live writers of tables, with their tags. Bound: the tables ({@code schema.name}), the tenant. */
+    private static final String WRITERS = "SELECT q.t, c.tags FROM unnest(?::text[]) q(t) JOIN connector.dynamic_table dt "
+        + "ON dt.table_schema = split_part(q.t, '.', 1) AND dt.table_name = split_part(q.t, '.', 2) AND dt.tenant_id = ? "
+        + "JOIN connector.connector c ON c.id = dt.connector_id AND c.tenant_id = dt.tenant_id AND c.deleted_at IS NULL";
+
+    /**
+     * #2720: {@code leftOut} as the caller may be told it: how many, always; of which table, to an integrator who may know
+     * it, by Lux's rule ({@code LuxVisibility}): one holding a live writer of it, or a scope of the Entity whose view it
+     * is; any table when it is bound to no scope.
+     */
+    public List<LeftOut> shown(long tenant, List<LeftOut> leftOut) {
+        boolean integrator = integrator();
+        if (integrator && ScopeGrants.granted().isEmpty()) return leftOut;
+        List<String> tables = !integrator ? List.of() : leftOut.stream().map(LeftOut::table).filter(Objects::nonNull).toList();
+        Set<String> known = new HashSet<>();
+        for (String table : tables) {
+            String view = EntityViewCompiler.entityNameFromView(table);
+            EntityManifest entity = view == null ? null : entities.find(tenant, view);
+            if (entity != null && ScopeGrants.allowsAny(entity.scopes())) known.add(table);
+        }
+        record Writer(String table, boolean held) {}
+        if (!tables.isEmpty()) Jdbc.query(adminDs, "HeldByNames.writers", WRITERS, ps -> {
+            Jdbc.textArray(ps, 1, tables);
+            ps.setLong(2, tenant);
+        }, rs -> new Writer(rs.getString(1), ConnectorScope.holds(tags(rs.getArray(2))))).stream().filter(Writer::held)
+            .forEach(w -> known.add(w.table()));
+        return leftOut.stream().map(l -> l.table() == null || known.contains(l.table()) ? l : l.unnamed()).toList();
     }
 
     private boolean readsToJudge(HeldBy heldBy) {

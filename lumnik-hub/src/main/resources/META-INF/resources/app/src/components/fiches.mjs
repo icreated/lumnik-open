@@ -8,7 +8,7 @@ import { FilterBar } from './filterbar.mjs';
 import { Detail } from './detail.mjs';
 import { PageNav } from './pagenav.mjs';
 import { dataAsOfLine } from '../format.mjs';
-import { shownDetail } from '../views.mjs';
+import { createDetailOpener } from '../views.mjs';
 import { createPager, truncationLabel, PAGE_SIZE } from '../pager.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { resolveLink, followView, settleProbe } from '../links.mjs';
@@ -49,7 +49,7 @@ export function Fiches({ views, onCount, mapBackground }) {
   const [mode, setMode] = useState('list'); // 'list' | 'map'
   const [mapRead, setMapRead] = useState(null); // null | {status:'loading'|'ready'|'error', filters, result?, message?}
   const [showUnplaced, setShowUnplaced] = useState(false);
-  const mapView = useRef(null); // the view the map reads: the reader outlives a render, so it reads this, not a closure
+  const mapView = useRef(null); // the view on screen, for the readers that outlive a render: the map's, a record's
   const mapReader = useRef(null);
   if (!mapReader.current) {
     mapReader.current = createMapReader({
@@ -58,6 +58,14 @@ export function Fiches({ views, onCount, mapBackground }) {
       onCount,
     });
   }
+  const detailOpener = useRef(null);
+  if (!detailOpener.current) {
+    detailOpener.current = createDetailOpener({
+      read: async (key) => views.detail(await loadYaml(mapView.current.name), key),
+      onState: setDetail,
+    });
+  }
+  const { open: openDetail, close: closeDetail } = detailOpener.current;
   const listStale = useRef(false); // filters changed while the map was on screen: the list reloads when shown
 
   const wide = useMatchMedia(WIDE_QUERY); // decides sheet vs panel (F)
@@ -107,7 +115,7 @@ export function Fiches({ views, onCount, mapBackground }) {
     setFilters(box.current);
     setError(null);
     setLinkRefusal(null);
-    setDetail(null);
+    closeDetail(); // one still on its way is of the view left
     setMode('list');
     setMapRead(null);
     setShowUnplaced(false);
@@ -175,18 +183,6 @@ export function Fiches({ views, onCount, mapBackground }) {
 
   function onAddFilter(f) { applyFilters([...filters, f]); }
   function onRemoveFilter(i) { applyFilters(filters.filter((_, idx) => idx !== i)); }
-
-  async function openDetail(key) {
-    setDetail({ status: 'loading' });
-    try {
-      const yaml = await loadYaml(currentView.name);
-      const payload = await views.detail(yaml, key);
-      setDetail({ status: 'ready', payload: shownDetail(payload) });   // #2524
-    } catch (e) {
-      setDetail({ status: 'error', kind: e.kind || 'error', message: e.message || String(e) });
-    }
-  }
-  function closeDetail() { setDetail(null); }
 
   const pagerError = ps && ps.error;
   const blocking = pagerError && !ps.result ? pagerError : error;

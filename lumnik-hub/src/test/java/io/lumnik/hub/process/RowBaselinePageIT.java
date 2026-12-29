@@ -29,6 +29,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -139,10 +140,10 @@ class RowBaselinePageIT {
 
     @AfterEach
     void clean() {
-        execSql(adminDs, "DROP VIEW IF EXISTS " + ORDERS + ", " + LINES + ", connector.v_pgtwice");
-        execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name IN ('pgorder', 'pgline', 'pgtwice')");
+        execSql(adminDs, "DROP VIEW IF EXISTS " + ORDERS + ", " + LINES + ", connector.v_pgtwice, connector.v_pghistory");
+        execSql(adminDs, "DELETE FROM connector.entity_manifest WHERE name IN ('pgorder', 'pgline', 'pgtwice', 'pghistory')");
         execSql(adminDs, "DROP TABLE IF EXISTS connector.t_pg_a, connector.t_pg_b, connector.t_pg_clients, "
-            + "connector.t_pg_l1, connector.t_pg_l2, connector.t_pg_twice");
+            + "connector.t_pg_l1, connector.t_pg_l2, connector.t_pg_twice, connector.t_pg_h1, connector.t_pg_h2");
         execSql(adminDs, "DELETE FROM connector.dynamic_table WHERE table_name LIKE 't_pg_%'");
         fixture.clean();
     }
@@ -256,6 +257,60 @@ class RowBaselinePageIT {
             assertThat(scans).as("the scans of %s: an index each, never the whole table", table)
                 .isNotEmpty().allMatch(t -> t.startsWith("Index"));
         }
+    }
+
+    /** Two sources that keep their history, three versions of each key by three runs; the second read by event time. */
+    private static final String HISTORY_YAML = """
+        kind: Entity
+        name: PgHistory
+        scopes: [credit]
+        match: [commande]
+        sources:
+          - table: t_pg_h1
+            map: { commande: commande, montant: montant }
+          - table: t_pg_h2
+            map: { commande: commande, canal: canal, vu_le: vu_le }
+            latest_by: vu_le
+        """;
+
+    /**
+     * #2748: over sources that keep every version of their rows, a page reads its own keys' rows and no others, first,
+     * in the middle or last: it does not work out the current row of every key after it. The page is the view's own.
+     */
+    @Test
+    void aPageOverAHistoryReadsItsOwnKeysAlone() throws Exception {
+        int keys = 20_000;
+        int size = 50;
+        EntitySourceTableFixture.create(adminDs, T, "t_pg_h1", "v_pghistory", "id bigserial", "_run_id uuid", "commande", "montant numeric");
+        EntitySourceTableFixture.create(adminDs, T, "t_pg_h2", "v_pghistory", "id bigserial", "_run_id uuid", "commande", "canal", "vu_le timestamptz");
+        for (int version = 1; version <= 3; version++) {
+            String run = "'" + new UUID(0, version) + "'::uuid, 'H-' || lpad(g::text, 6, '0'), ";
+            EntitySourceTableFixture.insertSeries(adminDs, T, "t_pg_h1", "_run_id, commande, montant", run + "g * " + version, 1, keys);
+            EntitySourceTableFixture.insertSeries(adminDs, T, "t_pg_h2", "_run_id, commande, canal, vu_le",
+                run + "'c" + version + "', now() - " + version + " * interval '1 day'", 1, keys);
+        }
+        EntitySourceTableFixture.insertSeries(adminDs, OTHER, "t_pg_h1", "_run_id, commande, montant",
+            "'" + new UUID(0, 9) + "'::uuid, 'H-' || lpad(g::text, 6, '0') || 'x', 1", 1, 100);
+        fixture.applyEntity(HISTORY_YAML);
+        matchIndexes.ensureAll(matchIndexes.storedEntity(T, "connector.v_pghistory").orElseThrow());
+        execSql(adminDs, "ANALYZE connector.t_pg_h1");
+        execSql(adminDs, "ANALYZE connector.t_pg_h2");
+        FusedView view = view("connector.v_pghistory");
+        EntityViewCompiler.KeysPage page = keys("connector.v_pghistory");
+
+        FusedKey[] places = {null, new FusedKey(List.of("H-010000")), new FusedKey(List.of("H-019940"))};
+        for (FusedKey after : places) {
+            assertThat(reader.page(view, page, after, size, T)).as("the page after %s", after)
+                .hasSize(size).isEqualTo(viewPage(view, after, size, T));
+            JsonNode plan = explain(page.sql(after != null), page, after, size, T);
+            List<JsonNode> nodes = new ArrayList<>();
+            flatten(plan.get(0).get("Plan"), nodes);
+            long read = nodes.stream().filter(n -> n.has("Relation Name"))
+                .mapToLong(n -> (n.path("Actual Rows").asLong() + n.path("Rows Removed by Filter").asLong()) * n.path("Actual Loops").asLong()).sum();
+            assertThat(read).as("rows of the two sources read for %d keys after %s: %s", size, after, plan)
+                .isLessThanOrEqualTo(2L * 3 * (size + 1));
+        }
+        assertThat(reader.page(view, page, new FusedKey(List.of("H-019990")), size, T)).as("the last page, short").hasSize(10);
     }
 
     private static void flatten(JsonNode node, List<JsonNode> out) {

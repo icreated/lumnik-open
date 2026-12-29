@@ -181,10 +181,18 @@ public class MetricsResource {
     return Response.ok(new MetricResponse(name, (String) cited.get("title"), shown,
         read.columns(), TemporalText.wired(read.rows()), read.truncated(), dated == null ? null : dated.at().toString(),
         dated == null ? null : dated.heldBy(), version,
-        materialized.map(Availability::said).orElse(null),
+        materialized.map(state -> said(tenant, state)).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::partitions).orElse(null),
         read.distributions().map(MetricDistributions.Distributions::truncated).orElse(null),
         displayed(name, definition.get(), read, display, m.owner(), written))).build();
+  }
+
+  /** {@code state} as the door says it, with what the Entity left out of the result (#2720) when it left something. */
+  private Map<String, Object> said(long tenant, Availability state) {
+    Map<String, Object> said = state.said();
+    if (state.leftOut() != null && !state.leftOut().isEmpty())
+      said.put("leftOut", heldByNames.shown(tenant, state.leftOut()));
+    return said;
   }
 
   /**

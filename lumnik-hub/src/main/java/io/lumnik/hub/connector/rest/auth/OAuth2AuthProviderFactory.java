@@ -73,7 +73,7 @@ public class OAuth2AuthProviderFactory implements AuthProviderFactory {
         }
 
         private static RestRequest sign(RestRequest r, OAuth2Token token) {
-            return r.withHeader("Authorization", "Bearer " + token.value());
+            return r.withCredentialHeader("Authorization", "Bearer " + token.value());
         }
 
         @Override public String toString() {

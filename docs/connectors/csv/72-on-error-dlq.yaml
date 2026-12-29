@@ -4,7 +4,7 @@
 apiVersion: connectors.lumnik.io/v1
 kind: Connector
 metadata:
-  name: invoices
+  name: invoices-dlq
   connector_type: csv-file
   scopes: [finance]
 

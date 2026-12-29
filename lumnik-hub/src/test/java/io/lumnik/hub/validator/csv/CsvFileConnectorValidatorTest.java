@@ -69,6 +69,39 @@ class CsvFileConnectorValidatorTest {
         assertTrue(rel.isValid(), () -> "a relative path must validate, got: " + rel.errors());
     }
 
+    /** #2726: a value made anew at each read makes an unchanged row a changed one: said by its path, never refused. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "dataset | enrich-context | {\"source\": \"erp\", \"at\": \"${now}\"} | .at | _ingested_at",
+        "cell    | to-uuid | {\"column\": \"uid\", \"generate\": true} | '' | generate-from",
+        "cell    | to-uuid | {\"column\": \"uid\", \"on-invalid\": \"generate\"} | '' | generate-from"})
+    void aValueNewAtEachRead_isWarnedAbout(String tier, String hook, String params, String key, String instead) throws Exception {
+        ValidationResult r = service.validate(mappedWith(tier, hook, params));
+        assertTrue(r.isValid(), () -> "a warning, not a refusal: " + r.errors());
+        assertEquals(List.of("spec.mapping." + tier + "[0]." + hook + key), newAtEachRead(r), () -> "got: " + r.warnings());
+        assertTrue(r.warnings().toString().contains(instead), () -> "names the gesture: " + r.warnings());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "dataset | enrich-context | {\"source\": \"erp\"}",
+        "cell    | to-uuid | {\"column\": \"uid\"}",
+        "cell    | to-uuid | {\"column\": \"uid\", \"generate\": true, \"generate-from\": \"code\"}"})
+    void aValueTheSameAtEachRead_isNot(String tier, String hook, String params) throws Exception {
+        assertEquals(List.of(), newAtEachRead(service.validate(mappedWith(tier, hook, params))));
+    }
+
+    private JsonNode mappedWith(String tier, String hook, String params) throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ObjectNode mapping = ((ObjectNode) doc.path("spec")).putObject("mapping");
+        mapping.putArray(tier).addObject().set(hook, mapper.readTree(params));
+        return doc;
+    }
+
+    private static List<String> newAtEachRead(ValidationResult r) {
+        return r.warnings().stream().filter(w -> w.message().contains("takes a new value at each read")).map(ValidationError::path).toList();
+    }
+
     /** #2001 is about the hub's disk: a remote path is the remote server's, absolute as documented. */
     @Test void anAbsoluteSftpPath_isStillAccepted() throws Exception {
         ValidationResult r = service.validate(load("csv-sftp-valid.yaml"));

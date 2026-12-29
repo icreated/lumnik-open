@@ -132,6 +132,14 @@ N legacy sources become one canonical, queryable thing. Disagreements stay visib
 [Open entities](entities.md){ .lm-link }
 </article>
 <article class="lm-card" markdown>
+<div class="lm-kicker">Measure</div>
+<h3>Figures you can trust</h3>
+
+Declare a figure once: everyone reads the same number. Each morning, `lm status` says if it is good, and if its data came.
+
+[Metrics](apps/metrics.md){ .lm-link } · [Vitals and Lux](apps/lux.md){ .lm-link }
+</article>
+<article class="lm-card" markdown>
 <div class="lm-kicker">Ask</div>
 <h3>Answers that cite — or refuse</h3>
 

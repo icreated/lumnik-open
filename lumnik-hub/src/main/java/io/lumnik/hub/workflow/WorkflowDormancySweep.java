@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -55,11 +56,12 @@ public class WorkflowDormancySweep {
 
     /** Rows the sweep holds at a time: the hub's heap does not depend on how many documents a workflow has. */
     private static final int PAGE = 1_000;
-    /** Rows fetched per page on a fused view (a key is never cut, so a page may hold one more key's rows);
-     *  changed only by {@link #pageRows}, for the IT that proves a key is never cut. */
+    /** Rows fetched per page (on a fused view a key is never cut, so a page may hold one more key's rows); changed only
+     *  by {@link #pageRows}, for the ITs that need a page's end within a few documents. */
     private volatile int pageRows = PAGE;
     private volatile Runnable beforeRead = () -> {};
     private volatile Runnable afterRead = () -> {};
+    private volatile Runnable afterPage = () -> {};
 
     private static final String TENANTS_SQL =
         "SELECT DISTINCT tenant_id FROM core.workflow_manifest WHERE enabled";
@@ -103,15 +105,16 @@ public class WorkflowDormancySweep {
     public void sweepNow() {
         Set<String> swept = new HashSet<>();
         for (long tenant : tenants()) {
-            for (WorkflowGraph g : registry.allParsable(tenant)) {
+            for (WorkflowRegistry.Watched w : registry.allParsable(tenant)) {
+                WorkflowGraph g = w.graph();
                 if (g.dormancy() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
                     if (conditions.leftItsScope(adminDs, tenant, g)) {
-                        observations.suspendAll(tenant, g.name(), Instant.now());   // no threshold counts this time
+                        suspendAll(tenant, w);
                         continue;
                     }
-                    if (CitedColumns.rebuiltOnce(() -> sweepOne(tenant, g))) noteSweepSucceeded(tenant, g);
+                    if (CitedColumns.rebuiltOnce(() -> sweepOne(tenant, w))) noteSweepSucceeded(tenant, g);
                 } catch (RuntimeException e) {
                     // fail-closed per workflow: never let one broken declaration stop the rest
                     noteSweepFailed(tenant, g, e);
@@ -119,6 +122,14 @@ public class WorkflowDormancySweep {
             }
         }
         conditions.forgetUnswept(swept);
+    }
+
+    /** The table is out of the scope: no threshold counts this time, on the memory of the Workflow read only. */
+    private void suspendAll(long tenant, WorkflowRegistry.Watched w) {
+        Jdbc.transaction(adminDs, "WorkflowDormancySweep.suspendAll", c -> {
+            if (WorkflowMemory.watched(c, tenant, w.graph().name(), w.guard()))
+                observations.suspendAll(c, tenant, w.graph().name(), Instant.now());
+        });
     }
 
     /**
@@ -186,11 +197,29 @@ public class WorkflowDormancySweep {
         afterRead = r;
     }
 
+    /** Runs after each page, whether it had anything to write: an IT removes or re-applies the Workflow there. */
+    void afterPage(Runnable r) {
+        afterPage = r;
+    }
+
+    /**
+     * One document of a page: its current state, the columns its decision cites, and the ledger's entry for it, null
+     * when it was never seen. {@code readable}: false when its current version cannot be told, so it is only suspended.
+     */
+    private record Seen(String key, String raw, Map<String, Object> context, WorkflowObservationStore.Observation obs,
+                        boolean readable) {
+
+        static Seen unreadable(String key, WorkflowObservationStore.Observation obs) {
+            return new Seen(key, null, Map.of(), obs, false);
+        }
+    }
+
     /**
      * One workflow's tick. False when its relation is not there, so the stand-down this says is not cleared at once
      * by {@link #noteSweepSucceeded}.
      */
-    private boolean sweepOne(long tenant, WorkflowGraph g) {
+    private boolean sweepOne(long tenant, WorkflowRegistry.Watched w) {
+        WorkflowGraph g = w.graph();
         Instant now = Instant.now();
         OrderColumn order = null;
         if (g.order() == null) {
@@ -207,15 +236,11 @@ public class WorkflowDormancySweep {
                 }
             }
         }
-        Map<String, String> terminalByNorm = new LinkedHashMap<>();
-        for (WorkflowGraph.StateDto s : g.states()) {
-            if (s.terminal()) terminalByNorm.put(norm(s.code()), s.code());
-        }
         CitedColumns context = CitedColumns.of(readonlyDs, conditions, tenant, g, g.dormancy().columns());
         Supplier<Map<String, Object>> health = sourceHealth.once(tenant, g, now, conditions);
         beforeRead.run();
         if (g.onFusedView()) {
-            sweepView(tenant, g, order, context, terminalByNorm, now, health);
+            sweepView(tenant, w, order, context, now, health);
             return true;
         }
 
@@ -233,20 +258,16 @@ public class WorkflowDormancySweep {
                     // the ledger is read in the scope too: no page is reconciled once the table has left it (#2761)
                     if (conditions.leftItsScope(adminDs, tenant, g)) return true;
                     rows = 0;
-                    List<String> suspend = new ArrayList<>();
-                    try (ResultSet rs = st.executeQuery("FETCH FORWARD " + PAGE + " FROM " + cursor)) {
+                    List<Seen> page = new ArrayList<>();
+                    try (ResultSet rs = st.executeQuery("FETCH FORWARD " + pageRows + " FROM " + cursor)) {
                         while (rs.next()) {
                             rows++;
-                            if (!rs.getBoolean(3)) {
-                                reconcileDocument(tenant, g, context, terminalByNorm, rs, ledger, now, health);
-                                continue;
-                            }
-                            unreadable.add(rs.getString(1));
-                            if (rs.getString(ledger) != null) suspend.add(rs.getString(1));   // only what is observed
+                            if (rs.getBoolean(3)) unreadable.add(rs.getString(1));
+                            read(tenant, g, context, rs, ledger).ifPresent(page::add);
                         }
                     }
-                    observations.suspend(tenant, g.name(), suspend, now);
-                } while (rows == PAGE);
+                    if (!write(tenant, w, page, now, health)) return true;
+                } while (rows == pageRows);
             } finally {
                 closeStream(c, cursor);
             }
@@ -266,8 +287,9 @@ public class WorkflowDormancySweep {
      * readonly datasource under the tenant: the view carries no {@code tenant_id}, and no cursor stays open on it.
      * The page's share of the ledger is read and written on the admin datasource.
      */
-    private void sweepView(long tenant, WorkflowGraph g, OrderColumn order, CitedColumns context,
-                           Map<String, String> terminalByNorm, Instant now, Supplier<Map<String, Object>> health) {
+    private void sweepView(long tenant, WorkflowRegistry.Watched w, OrderColumn order, CitedColumns context,
+                           Instant now, Supplier<Map<String, Object>> health) {
+        WorkflowGraph g = w.graph();
         KeySample unreadable = new KeySample();
         KeySample ambiguous = new KeySample();
         ViewDocuments.forEachPage(readonlyDs, tenant, g, order, false, context.expressions(), pageRows, page -> {
@@ -275,69 +297,66 @@ public class WorkflowDormancySweep {
             if (conditions.leftItsScope(adminDs, tenant, g)) return;   // as below, page by page
             Map<String, WorkflowObservationStore.Observation> ledger =
                 observations.load(tenant, g.name(), page.stream().map(ViewDocuments.Document::key).toList());
-            List<String> suspend = new ArrayList<>();
+            List<Seen> seen = new ArrayList<>();
             for (ViewDocuments.Document d : page) {
-                ViewDocuments.Verdict verdict = ViewDocuments.decide(d, r -> norm(resolve(g, r.raw())));
-                switch (verdict) {
-                    case ViewDocuments.Current cur -> reconcileView(tenant, g, context, terminalByNorm,
-                        ledger.get(d.key()), d.key(), cur.row(), now, health);
-                    case ViewDocuments.Unreadable u -> unreadable.add(d.key());
-                    case ViewDocuments.Ambiguous a -> ambiguous.add(d.key());
+                WorkflowObservationStore.Observation obs = ledger.get(d.key());
+                switch (ViewDocuments.decide(d, r -> norm(resolve(g, r.raw())))) {
+                    case ViewDocuments.Current cur ->
+                        seen.add(new Seen(d.key(), cur.row().raw(), context.read(cur.row().extra(), 0), obs, true));
+                    case ViewDocuments.Unreadable u -> {
+                        unreadable.add(d.key());
+                        seen.add(Seen.unreadable(d.key(), obs));
+                    }
+                    case ViewDocuments.Ambiguous a -> {
+                        ambiguous.add(d.key());
+                        seen.add(Seen.unreadable(d.key(), obs));
+                    }
                 }
-                if (!(verdict instanceof ViewDocuments.Current) && ledger.containsKey(d.key()))
-                    suspend.add(d.key());   // only what is observed
             }
-            observations.suspend(tenant, g.name(), suspend, now);
+            write(tenant, w, seen, now, health);
         });
         conditions.noteKeys(tenant, g.name(), WorkflowConditions.UNREADABLE, unreadable,
             WorkflowConditions.UNREADABLE_WHY);
         conditions.noteKeys(tenant, g.name(), WorkflowConditions.AMBIGUOUS, ambiguous, WorkflowConditions.AMBIGUOUS_WHY);
     }
 
-    /** One view document, isolated like a stream row: a poison key is logged and skipped, never the page. */
-    private void reconcileView(long tenant, WorkflowGraph g, CitedColumns context, Map<String, String> terminalByNorm,
-                               WorkflowObservationStore.Observation obs, String key, ViewDocuments.Row row,
-                               Instant now, Supplier<Map<String, Object>> health) {
-        try {
-            reconcileOne(tenant, g, context.read(row.extra(), 0), terminalByNorm, obs, key, row.raw(), now, health);
-        } catch (RuntimeException ex) {
-            LOG.warnf(ex, "dormancy: document skipped (tenant %d, workflow %s, key %s)", tenant, g.name(), key);
-        }
-    }
-
-    /** Rows per page on a fused view; package-private so an IT can prove a key is never cut across pages. */
+    /** Rows per page; package-private for the ITs that need a page's end within a few documents. */
     void pageRows(int rows) {
         pageRows = rows;
     }
 
-    /** One row of the stream: the document, its latest raw state, and the ledger's entry for it (or none). */
-    private void reconcileDocument(long tenant, WorkflowGraph g, CitedColumns context, Map<String, String> terminalByNorm,
-                                   ResultSet rs, int ledger, Instant now, Supplier<Map<String, Object>> health)
+    /** One row of the stream, with the ledger's entry for it. One that cannot be read is said and left out, never the page. */
+    private static Optional<Seen> read(long tenant, WorkflowGraph g, CitedColumns context, ResultSet rs, int ledger)
         throws SQLException {
         String key = rs.getString(1);
-        String raw = rs.getString(2);
-        // Per-DOCUMENT isolation, the project's per-row DLQ posture: a single poison key escaping to
-        // the per-workflow net would abandon every document after it — the same ones, on every
-        // tick, forever. Reading its ledger entry is part of its work.
         try {
             // doc_key is NULL when the LEFT JOIN found no ledger entry: a document seen for the first time
             WorkflowObservationStore.Observation obs = rs.getString(ledger) == null ? null
                 : WorkflowObservationStore.Observation.fromRow(rs, ledger);
-            reconcileOne(tenant, g, context.read(rs, 4), terminalByNorm, obs, key, raw, now, health);
-        } catch (RuntimeException ex) {
-            LOG.warnf(ex, "dormancy: document skipped (tenant %d, workflow %s, key %s)",
-                tenant, g.name(), key);
+            return Optional.of(rs.getBoolean(3) ? Seen.unreadable(key, obs)
+                : new Seen(key, rs.getString(2), context.read(rs, 4), obs, true));
+        } catch (RuntimeException e) {
+            skipped(tenant, g, key, e);
+            return Optional.empty();
         }
     }
 
-    private void reconcileOne(long tenant, WorkflowGraph g, Map<String, Object> context,
-                              Map<String, String> terminalByNorm, WorkflowObservationStore.Observation obs,
-                              String key, String raw, Instant now, Supplier<Map<String, Object>> health) {
-        String state = resolve(g, raw);
-        if (obs == null) {
-            observations.insertNew(tenant, g.name(), key, state, now);
-            return;
-        }
+    private static void skipped(long tenant, WorkflowGraph g, String key, RuntimeException e) {
+        LOG.warnf(e, "dormancy: document skipped (tenant %d, workflow %s, key %s)", tenant, g.name(), key);
+    }
+
+    /** What a page must write of a document; most documents of most ticks need nothing. */
+    private enum Step { FIRST_SEEN, MOVED, RELABELLED, DORMANT, SUSPENDED }
+
+    /** A document to write: the declared code of its state now, and what the ledger's entry means, null when it has none. */
+    private record Todo(Seen seen, Step step, String state, String held) {}
+
+    /** What {@code d} needs, empty when the ledger already says it. */
+    private static Optional<Todo> todo(WorkflowGraph g, Seen d, Instant now) {
+        WorkflowObservationStore.Observation obs = d.obs();
+        if (!d.readable()) return obs == null ? Optional.empty() : Optional.of(new Todo(d, Step.SUSPENDED, null, null));
+        String state = resolve(g, d.raw());
+        if (obs == null) return Optional.of(new Todo(d, Step.FIRST_SEEN, state, null));
         // Compare normalized, not raw: an undeclared value (resolve() left it raw) can
         // reappear with different casing/whitespace on a later ingest ("EN LITIGE" vs
         // "en litige ") — that is dirty data, not movement, and must not reset `since`
@@ -345,18 +364,71 @@ public class WorkflowDormancySweep {
         // And compare under the CURRENT declaration (#1367): a raw value the integrator has
         // since declared as an alias is a new meaning, not a movement — relabel, keep the clock.
         String held = resolve(g, obs.state());
-        if (!norm(held).equals(norm(state))) {
-            observations.recordTransition(tenant, g.name(), key, held, state, now);
-            return;
-        }
-        if (!held.equals(obs.state())) {
-            observations.relabel(tenant, g.name(), key, held);
-            obs = obs.withState(held);
-        }
-        boolean terminal = terminalByNorm.containsKey(norm(state));
-        boolean overdue = now.isAfter(obs.since().plus(g.dormancy().duration()));
-        if (!terminal && overdue && obs.alertedAt() == null) {
-            if (emit(tenant, g, obs, context, health)) observations.markAlerted(tenant, g.name(), key, now);
+        if (!norm(held).equals(norm(state))) return Optional.of(new Todo(d, Step.MOVED, state, held));
+        if (obs.alertedAt() == null && now.isAfter(obs.since().plus(g.dormancy().duration())) && !terminal(g, state))
+            return Optional.of(new Todo(d, Step.DORMANT, state, held));
+        return held.equals(obs.state()) ? Optional.empty() : Optional.of(new Todo(d, Step.RELABELLED, state, held));
+    }
+
+    private static boolean terminal(WorkflowGraph g, String state) {
+        return g.states().stream().anyMatch(s -> s.terminal() && norm(s.code()).equals(norm(state)));
+    }
+
+    /** Writes what the page needs, false when nothing more is to be written: see {@link #writeAll}. */
+    private boolean write(long tenant, WorkflowRegistry.Watched w, List<Seen> page, Instant now,
+                          Supplier<Map<String, Object>> health) {
+        List<Todo> todo = page.stream().map(d -> todo(w.graph(), d, now)).flatMap(Optional::stream).toList();
+        if (!todo.isEmpty() && !writeAll(tenant, w, todo, now, health)) return false;
+        afterPage.run();
+        return true;
+    }
+
+    /**
+     * Writes these documents in one transaction, which holds the Workflow (#2743): a removal or an apply waits for it, and
+     * none is written after it, whatever took the name since. False when the Workflow this sweep read is gone, off or
+     * changed, or its table out of its scope: nothing was written, and nothing more is to be.
+     *
+     * <p>When it fails, the documents are written again one at a time, the project's per-row DLQ posture: a poison key is
+     * said and skipped. Escaping, it would abandon every document after it — the same ones, on every tick.
+     */
+    private boolean writeAll(long tenant, WorkflowRegistry.Watched w, List<Todo> todo, Instant now,
+                             Supplier<Map<String, Object>> health) {
+        WorkflowGraph g = w.graph();
+        try {
+            // the sources' health judges, locks and commits of its own: asked before the transaction
+            if (todo.stream().anyMatch(t -> t.step() == Step.DORMANT)) health.get();
+            return Jdbc.transaction(adminDs, "WorkflowDormancySweep.write", (Jdbc.TxFunction<Boolean>) c -> {
+                // asked first, before the Workflow's row: an Entity's apply takes its own, then the Workflows' (#2761)
+                if (!TableScope.held(c, tenant, g.scope(), g.table())) return false;
+                if (!WorkflowMemory.watched(c, tenant, g.name(), w.guard())) return false;
+                Map<String, String> firstSeen = new LinkedHashMap<>();
+                List<String> suspended = new ArrayList<>();
+                for (Todo t : todo) {
+                    String key = t.seen().key();
+                    switch (t.step()) {
+                        case FIRST_SEEN -> firstSeen.put(key, t.state());
+                        case SUSPENDED -> suspended.add(key);
+                        case MOVED -> observations.recordTransition(c, tenant, g.name(), key, t.held(), t.state(), now);
+                        case RELABELLED -> observations.relabel(c, tenant, g.name(), key, t.held());
+                        case DORMANT -> {
+                            WorkflowObservationStore.Observation obs = t.seen().obs();
+                            if (!t.held().equals(obs.state())) observations.relabel(c, tenant, g.name(), key, t.held());
+                            emit(c, tenant, g, obs.withState(t.held()), t.seen().context(), health);
+                            observations.markAlerted(c, tenant, g.name(), key, now);
+                        }
+                    }
+                }
+                observations.insertNew(c, tenant, g.name(), firstSeen, now);
+                observations.suspend(c, tenant, g.name(), suspended, now);
+                return true;
+            });
+        } catch (RuntimeException e) {
+            if (todo.size() == 1) {
+                skipped(tenant, g, todo.getFirst().seen().key(), e);
+                return true;
+            }
+            for (Todo t : todo) if (!writeAll(tenant, w, List.of(t), now, health)) return false;
+            return true;
         }
     }
 
@@ -369,7 +441,7 @@ public class WorkflowDormancySweep {
 
     /**
      * Opens the sweep's stream: every document of the workflow with its latest raw state, joined to
-     * its ledger entry, as a cursor the DATABASE holds. The hub reads it {@value #PAGE} rows at a
+     * its ledger entry, as a cursor the DATABASE holds. The hub reads it {@link #pageRows} rows at a
      * time, so its heap does not grow with the number of documents (#905).
      *
      * <p>{@code WITH HOLD} is the point, not decoration; {@code setFetchSize}, which the other
@@ -422,10 +494,8 @@ public class WorkflowDormancySweep {
     }
 
     /** The decision, with the columns of the version it is about: in the sentence when cited, in {@code fields}
-     *  when cited or declared — absent when neither, so a workflow that cites nothing sends the payload of before.
-     *  Whether it was written: not when the table has left the scope since the sweep began (#2761), a move it holds back
-     *  until the decision is in. */
-    private boolean emit(long tenant, WorkflowGraph g, WorkflowObservationStore.Observation obs,
+     *  when cited or declared — absent when neither, so a workflow that cites nothing sends the payload of before. */
+    private void emit(Connection c, long tenant, WorkflowGraph g, WorkflowObservationStore.Observation obs,
                       Map<String, Object> context, Supplier<Map<String, Object>> health) {
         String message = DormancyMessage.render(g, obs, context);
         String payload;
@@ -451,11 +521,7 @@ public class WorkflowDormancySweep {
             OutboxKey.bounded(obs.docKey()), payload,
             OutboxKey.bounded("dormant:" + g.name() + ":" + obs.docKey() + ":" + obs.since().toEpochMilli()),
             List.of(g.scope()));   // born in its scope (#2294)
-        return Jdbc.transaction(adminDs, "WorkflowDormancySweep.emit", (Jdbc.TxFunction<Boolean>) c -> {
-            if (!TableScope.held(c, tenant, g.scope(), g.table())) return false;
-            DecisionOutbox.emit(c, "WorkflowDormancySweep.emit", decision);
-            return true;
-        });
+        DecisionOutbox.emit(c, "WorkflowDormancySweep.emit", decision);
     }
 
     private List<Long> tenants() {

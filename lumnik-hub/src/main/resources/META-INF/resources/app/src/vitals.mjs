@@ -2,7 +2,7 @@
 // says and whether its data can be trusted, as codes and instants; this file holds the words, their order and their
 // colour. Two answers, never merged into one. Pure, so every sentence is tested here and the component only lays it out.
 
-import { since, when } from './format.mjs';
+import { figure, since, when } from './format.mjs';
 
 /** The rules of the app's scope, with their two verdicts. */
 export function listVitals(api, scope) {
@@ -50,6 +50,8 @@ const DOUBTS = {
   'content.rows-lost': () => 'Des lignes n’ont pas été prises en compte. Le chiffre est calculé sans elles.',
   'content.encoding-unproven': () => 'Des lettres ont pu être mal lues dans une source.',
   'content.cells-lost': () => 'Des valeurs n’ont pas pu être lues. Le chiffre est calculé sans elles.',
+  'content.rows-without-key': () => 'Des lignes sans identifiant n’ont pas été prises en compte.',
+  'content.units-unknown': () => 'Des valeurs sont dans une unité inconnue. Le chiffre est calculé sans elles.',
   // a source never read to its end, a figure with no result, a metric that is gone: one sentence true of the three
   'attestation.none': () => 'On ne sait pas encore de quand datent les données.',
   'attestation.depth': () => 'Le chiffre passe par trop d’étapes pour être vérifié.',
@@ -58,6 +60,13 @@ const DOUBTS = {
   'metric.computation-failed': () => 'Le dernier calcul a échoué.',
   'evaluation.error': () => 'L’état des données n’a pas pu être lu.',
 };
+// what a source accepts leaving out of the figure (#2720): said with its number, and no doubt
+const ACCEPTED = {
+  'content.rows-without-key': (n) => (n === 1
+    ? '1 ligne sans identifiant, acceptée. Le chiffre est calculé sans elle.'
+    : `${figure(n)} lignes sans identifiant, acceptées. Le chiffre est calculé sans elles.`),
+};
+const UNKNOWN_ACCEPTED = 'Un écart a été accepté dans une source.';   // a newer hub's code: said, never hidden
 const MORE_DOUBTS = 'D’autres points restent à vérifier.';   // the hub cut its list, and says so
 const UNKNOWN_DOUBT = 'Un point reste à vérifier.';   // a newer hub's code: said, never hidden
 
@@ -80,7 +89,7 @@ function titleOf(v) {
 }
 
 /**
- * One rule's card: `{id, title, business: {text, tone}, trust: {text, tone}, asOf, why, doubts, owner}`. « Dans le vert »
+ * One rule's card: `{id, title, business: {text, tone}, trust: {text, tone}, asOf, why, doubts, accepted, owner}`. « Dans le vert »
  * is green only when the trust confirms it: on data nobody vouches for, it stays grey.
  */
 function vitalCard(v, now) {
@@ -99,6 +108,10 @@ function vitalCard(v, now) {
       const says = known(DOUBTS, d.code);
       return says ? says(when(d.since, d.zone)) : UNKNOWN_DOUBT;
     }), ...(v.omitted > 0 ? [MORE_DOUBTS] : [])])],
+    accepted: (v.accepted || []).map((a) => {
+      const says = known(ACCEPTED, a.code);
+      return says ? says(a.count) : UNKNOWN_ACCEPTED;
+    }),
     owner: v.owner ? `Seuils : ${v.owner}` : null,
   };
 }

@@ -8,6 +8,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.types.*;
 import io.lumnik.hub.connector.domain.Connector;
+import io.lumnik.hub.connector.exceptions.KeyValueException;
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
@@ -66,7 +67,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -116,7 +116,7 @@ public class ConnectorEngine {
      * everything that borrows a slot for a moment; raise it with
      * {@code quarkus.datasource."admin".jdbc.max-size}, two slots per run.
      *
-     * <p>With the run queue off the manual door ({@link #submitRun}) takes no permit and cannot wait: it
+     * <p>With the run queue off the manual door ({@link #submitRun}) takes no place and cannot wait: it
      * answers with one {@code Running} row per endpoint, and a row is committed {@code Running} only by a run that
      * already holds its lock ({@link RunReaper} fails a free one). With {@code lumnik.run-queue.enabled} it queues a
      * row instead and the {@link ConnectorRunDispatcher} draws on THIS SAME budget (#952, D11). Per instance, like
@@ -125,12 +125,12 @@ public class ConnectorEngine {
     @ConfigProperty(name = "lumnik.connector.max-concurrent-scheduled-runs", defaultValue = "4")
     int maxConcurrentScheduledRuns;
 
-    /** Fair, so one connector's long fan-out does not starve another's waiting turn. */
-    private Semaphore scheduledRunPermits;
+    /** First come, first served, so one connector's long fan-out does not starve another's; and a tenant's share (#2762). */
+    private RunPlaces scheduledRunPlaces;
 
     /**
      * Connectors whose scheduled fan-out is still starting its endpoints in THIS JVM, with how many
-     * such fan-outs each has. An endpoint waiting for a permit has no run row yet, so the connector
+     * such fan-outs each has. An endpoint waiting for a place has no run row yet, so the connector
      * still reads as due to {@link ConnectorScheduler}'s cron check, which asks
      * {@link #hasPendingFanOut} rather than stack another fan-out on it every tick.
      */
@@ -154,12 +154,12 @@ public class ConnectorEngine {
 
     void onStart(@Observes StartupEvent ev) {
         if (maxConcurrentScheduledRuns < 1) {
-            // Zero permits would park every scheduled fan-out for ever, without a word.
+            // Zero places would park every scheduled fan-out for ever, without a word.
             throw new IllegalStateException("lumnik.connector.max-concurrent-scheduled-runs must be at least 1, was "
                     + maxConcurrentScheduledRuns);
         }
         vt = Executors.newVirtualThreadPerTaskExecutor();
-        scheduledRunPermits = new Semaphore(maxConcurrentScheduledRuns, true);
+        scheduledRunPlaces = new RunPlaces(maxConcurrentScheduledRuns);
     }
 
     void onStop(@Observes ShutdownEvent ev) {
@@ -191,7 +191,7 @@ public class ConnectorEngine {
 
     /**
      * The manual door with {@code lumnik.run-queue.enabled} (#952, D13): one durable {@code Queued} row per enabled
-     * endpoint and nothing else — no lock, no permit, no worker. The dispatcher starts the rows, on this replica
+     * endpoint and nothing else — no lock, no place, no worker. The dispatcher starts the rows, on this replica
      * (the door wakes it) or another.
      */
     private List<UUID> queueRuns(UUID connectorId, RunTrigger trigger) {
@@ -257,7 +257,7 @@ public class ConnectorEngine {
      * loop for each on the vthread executor. Returns one handle per endpoint, in resolution order.
      *
      * <p>{@code scheduledAt} is set for the scheduler's fan-out (#897), when it was submitted, and
-     * null for the manual door, which is unbounded. Each scheduled endpoint first waits for a permit,
+     * null for the manual door, which is unbounded. Each scheduled endpoint first waits for a place,
      * holding nothing, and only then takes its lock and writes its row — a waiting endpoint has no
      * row rather than a {@code Running} one with a free lock, which the reaper would fail. An
      * interrupt while waiting stops the fan-out; the endpoints still waiting get no row, and the
@@ -273,10 +273,11 @@ public class ConnectorEngine {
         }
         List<RunHandle> handles = new ArrayList<>(endpointIds.size());
         boolean bounded = scheduledAt != null;
+        long tenant = bounded ? tenantOf(connectorId) : 0;
         for (UUID endpointId : endpointIds) {
-            if (bounded && !awaitScheduledRunPermit()) break;
+            if (bounded && !awaitScheduledRunPlace(tenant)) break;
             RunHandle h = startEndpointRun(endpointId, trigger, scheduledAt,
-                    bounded ? scheduledRunPermits::release : () -> {});
+                    bounded ? () -> scheduledRunPlaces.giveBack(tenant) : () -> {});
             if (h != null) handles.add(h);  // null: vanished since the resolve, or no longer due
         }
         return handles;
@@ -285,7 +286,7 @@ public class ConnectorEngine {
     /**
      * The worker of a queued run the dispatcher has just moved {@code Queued → Running} (#952): it owns
      * {@code lock} from here and runs {@code onEnd} once it has closed it, so the slot is back before the
-     * permit is. A throw from the submit leaves the lock to the caller, which still holds it.
+     * place is. A throw from the submit leaves the lock to the caller, which still holds it.
      */
     Future<RunStatus> startClaimedRun(Connector c, ConnectorEndpoint endpoint, UUID runId, RunLock lock,
                                       Runnable onEnd) {
@@ -301,7 +302,7 @@ public class ConnectorEngine {
     /**
      * Takes one endpoint's lock, writes its row and submits its worker. {@code onEnd} runs exactly
      * once: at once when no worker took the run over, otherwise from the worker once it has closed the
-     * lock, so the slot is back before {@code onEnd} hands its permit on.
+     * lock, so the slot is back before {@code onEnd} hands its place on.
      */
     private RunHandle startEndpointRun(UUID endpointId, RunTrigger trigger, Instant scheduledAt, Runnable onEnd) {
         boolean handedOver = false;
@@ -333,10 +334,15 @@ public class ConnectorEngine {
         }
     }
 
-    /** Waits for a scheduled-run permit; {@code false}, with the flag restored, when interrupted. */
-    private boolean awaitScheduledRunPermit() {
+    private long tenantOf(UUID connectorId) {
+        return Jdbc.queryOne(adminDs, "ConnectorEngine tenant of a connector", "SELECT tenant_id FROM connector.connector WHERE id = ?",
+            ps -> ps.setObject(1, connectorId), rs -> rs.getLong(1)).orElse(0L);   // gone since the resolve: nothing will start
+    }
+
+    /** Waits for a scheduled run's place; {@code false}, with the flag restored, when interrupted. */
+    private boolean awaitScheduledRunPlace(long tenant) {
         try {
-            scheduledRunPermits.acquire();
+            scheduledRunPlaces.take(tenant);
             return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -352,9 +358,19 @@ public class ConnectorEngine {
         return pendingFanOuts.containsKey(connectorId);
     }
 
-    /** Package-private: {@code EndpointRunConcurrencyBoundIT} holds the permits to see a fan-out wait. */
-    Semaphore scheduledRunPermits() {
-        return scheduledRunPermits;
+    /** Package-private: the {@link ConnectorRunDispatcher} draws on them, and the tests hold them to see a fan-out wait. */
+    RunPlaces scheduledRunPlaces() {
+        return scheduledRunPlaces;
+    }
+
+    /** The tenants that may ask for a place: a connector on schedule, or any while manual runs queue for one too. */
+    private static final String SEVERAL_TENANTS = "SELECT count(DISTINCT tenant_id) > 1 FROM connector.connector "
+        + "WHERE enabled AND deleted_at IS NULL AND (schedule IS NOT NULL OR ?)";
+
+    /** Asked before places are given out: whether one is kept for the tenants that hold none (#2762). */
+    void sharePlaces() {
+        scheduledRunPlaces.shared(Jdbc.queryOne(adminDs, "ConnectorEngine tenants with runs", SEVERAL_TENANTS,
+            ps -> ps.setBoolean(1, runQueue.enabled()), rs -> rs.getBoolean(1)).orElse(false));
     }
 
     /**
@@ -381,7 +397,7 @@ public class ConnectorEngine {
                 pendingFanOuts.computeIfPresent(connectorId, (k, n) -> n == 1 ? null : n - 1);
             }
             if (Thread.currentThread().isInterrupted()) {
-                // Interrupted while an endpoint waited for its permit: the rest never started, and
+                // Interrupted while an endpoint waited for its place: the rest never started, and
                 // the ones that did are cancelled exactly as an interrupted wait below cancels them.
                 cancelOutstanding(handles, 0);
                 return new RunStatus.Failed(Instant.now(), "interrupted", false);
@@ -717,7 +733,7 @@ public class ConnectorEngine {
 
     /**
      * Why a scheduled endpoint must not start after all, or {@code null} (#897). It was resolved when
-     * its fan-out was submitted, and waiting for a permit can take hours: meanwhile the connector may
+     * its fan-out was submitted, and waiting for a place can take hours: meanwhile the connector may
      * have been paused or deleted, the endpoint disabled, the run window closed, or the endpoint run
      * for this slot already — by a manual run, or by another replica's fan-out that saw no row yet.
      * Read under the endpoint's lock when it is held, so a run that ended just before still counts.
@@ -862,14 +878,16 @@ public class ConnectorEngine {
      * 60 s to say "reading unbounded" and 60 s more to fail, with 198 client WARN lines between
      * them (#486). It travels up to {@code runChunks}, which fails the run at once. So does
      * {@link SecretNotServedException} (#2015) — a jdbc or kafka target reads the connector's secrets —
-     * and {@link OutboundRefusedException}, an address the hub refuses (#2002). A refusal is the run's
-     * answer, not a measure that could not be taken.
+     * {@link OutboundRefusedException}, an address the hub refuses (#2002), and {@link KeyValueException}, a source
+     * row whose key no run can go on from (#2722): the read may not meet that row at all. A refusal is the run's answer, not a
+     * measure that could not be taken.
      */
     private RunStart runStartOf(ConnectorRun run, Connector c, ConnectorType type,
                                 ConnectorEndpoint endpoint, ConnectorCursor cursor, RunScope scope) {
         try {
             return chunkExecutor.runStart(run, c, type, endpoint, cursor, scope);
-        } catch (SourceUnreachableException | SecretNotServedException | OutboundRefusedException answered) {
+        } catch (SourceUnreachableException | SecretNotServedException | OutboundRefusedException
+                 | KeyValueException answered) {
             throw answered;
         } catch (Exception e) {
             LOG.warnf(e, "run %s: could not measure the run's target, reading unbounded — %s: %s",
@@ -984,35 +1002,7 @@ public class ConnectorEngine {
                 runId, status.sqlValue(), endpointLabel, r.getRecordsIn(), r.getRecordsOut(),
                 r.getRecordsSkipped(), r.getCellErrors(), r.getChunkCount(),
                 Duration.between(r.getStartedAt(), endedAt).toMillis(), reason);
-        Map<String, RunTableStats.HashTransition> transition = stats.takeHashTransition(runId);
-        if (!transition.isEmpty()) {
-            Connector connector = connectors.findById(r.getConnectorId());
-            Object connectorLabel = connector != null ? connector.getName() : r.getConnectorId();
-            transition.forEach((table, t) -> logHashTransition(runId, connectorLabel, endpointLabel, table, t));
-        }
         return true;
-    }
-
-    /**
-     * #2552's line, at a run's end, for a table whose rows met the transition, so the operator sees what the events
-     * do not say. INFO for rows whose hash changed while no business column did, which sends no event: a keyed
-     * rewrite, a full refresh's replacement, a hybrid upsert (#2603). WARN for
-     * keyless rows the run stored under their corrected hash while their form-1 hash is still there: shown by the
-     * write's probe, so the line is a fact, said once. It does not know the endpoint's transport, so it names both
-     * cases: a full refresh for a single-file endpoint, the operator's reconciliation for the others.
-     */
-    static void logHashTransition(UUID runId, Object connector, Object endpoint, String table,
-                                  RunTableStats.HashTransition t) {
-        if (t.keylessMovements() > 0) {
-            LOG.warnf("run %s: connector %s, endpoint %s, table %s: hash_only_migrations=%d keyless_hash_movements=%d "
-                + "— %d row(s) of %s are stored under both their legacy and corrected row hashes. A full refresh replaces "
-                + "them for a single-file endpoint. Other transports require operator reconciliation.",
-                runId, connector, endpoint, table, t.hashOnlyMigrations(), t.keylessMovements(), t.keylessMovements(), table);
-        } else {
-            LOG.infof("run %s: connector %s, endpoint %s, table %s: hash_only_migrations=%d keyless_hash_movements=%d "
-                + "— their row hash changed, their content did not: no data.row.changed",
-                runId, connector, endpoint, table, t.hashOnlyMigrations(), t.keylessMovements());
-        }
     }
 
     /**
@@ -1172,8 +1162,9 @@ public class ConnectorEngine {
                 // TransientFailureException, and ChunkExecutor reads the same property the same way.
                 return failRun(runId, new ChunkResult.Failure(
                         unreachable.getMessage(), unreachable.getCause(), unreachable.isRetryable()));
-            } catch (SecretNotServedException | OutboundRefusedException refused) {
-                // A secret it does not serve (#2015), an address the hub refuses (#2002): final, said once.
+            } catch (SecretNotServedException | OutboundRefusedException | KeyValueException refused) {
+                // A secret it does not serve (#2015), an address the hub refuses (#2002), a key it cannot page on (#2722):
+                // final, said once.
                 return failRun(runId, new ChunkResult.Failure(refused.getMessage(), refused, false));
             }
             final RunBound bound = start.bound();

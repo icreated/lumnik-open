@@ -37,7 +37,7 @@ $ lm validate -f docs/connectors/kafka/demo/10-quickstart.yaml
 $ lm apply -f docs/connectors/kafka/demo/10-quickstart.yaml
 Applied connector "acme-kafka-partners" — 1 endpoint
 $ lm connector run acme-kafka-partners
-run scheduled: c5fc42d2-87f9-4328-acd2-b29213562a54
+run scheduled: 4a85c81a-207e-4fbb-be52-df9384d19f10
 ```
 
 "Scheduled" is not "done": the run shows in `lm run list` a second or two later. Run it a
@@ -45,15 +45,15 @@ second time, then look:
 
 ```
 $ lm connector run acme-kafka-partners
-run scheduled: 39ae9f8f-65f8-405a-a6cf-42afb1b4e7e1
+run scheduled: 4328d99d-bad7-4478-b2a0-645dfc645438
 $ lm run list --connector acme-kafka-partners
-ID        CONNECTOR            ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-39ae9f8f  acme-kafka-partners  default   Completed  0     0     0        0             2026-09-13 02:21  2026-09-13 02:21
-c5fc42d2  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-09-13 02:21  2026-09-13 02:21
+ID        CONNECTOR            ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+4328d99d  acme-kafka-partners  default   Completed  0     0     0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
+4a85c81a  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 ```
 
 The first run read the whole topic. The second found nothing new. `STARTED` / `ENDED` print in
-your terminal's time zone (these screens: Paris, UTC+2). `schedule` is evaluated in UTC.
+your terminal's time zone (these screens: Paris, UTC+1). `schedule` is evaluated in UTC.
 
 What landed in `connector.t_acme_partners` — each top-level JSON field became a column:
 
@@ -186,8 +186,8 @@ per partition. `acme.orders` is keyed by partner over six partitions:
 
 ```
 $ lm run list --connector acme-kafka-orders
-ID        CONNECTOR          ENDPOINT  STATUS     IN     OUT    SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3463bf93  acme-kafka-orders  default   Completed  24000  24000  0        0             2026-09-13 02:21  2026-09-13 02:21
+ID        CONNECTOR          ENDPOINT  STATUS     IN     OUT    SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+8ec1e27e  acme-kafka-orders  default   Completed  24000  24000  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 ```
 
 - Each partition keeps its own position. The next run starts where each one stopped.
@@ -209,18 +209,18 @@ The feeder wrote 200 messages a second for 30 seconds; the run was started 10 se
 ```
 $ python3 docs/connectors/kafka/demo/acme-topics.py feed --rate 200 --seconds 30 &
 $ sleep 10; lm connector run acme-kafka-live
-run scheduled: 644240c1-6741-407a-ae57-43aecdb19f1f
-  ▪ fed 3986 messages at 200.0/s into acme.live
+run scheduled: d65e5304-0507-4102-b527-f29c3b612263
+  ▪ fed 3922 messages at 200.0/s into acme.live
 $ lm connector run acme-kafka-live
-run scheduled: f5046f38-66ed-4598-8a18-2106c09d7072
+run scheduled: 70a37705-5fd3-4ad1-9e6f-12471f62b899
 $ lm run list --connector acme-kafka-live
-ID        CONNECTOR        ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-f5046f38  acme-kafka-live  default   Completed  2673  2673  0        0             2026-09-13 02:23  2026-09-13 02:23
-644240c1  acme-kafka-live  default   Completed  1313  1313  0        0             2026-09-13 02:23  2026-09-13 02:23
+ID        CONNECTOR        ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+70a37705  acme-kafka-live  default   Completed  2602  2602  0        0             2026-12-28 21:36  2026-12-28 21:36  2026-12-28 21:36
+d65e5304  acme-kafka-live  default   Completed  1320  1320  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 ```
 
-The first run read the 1 313 messages present at its start, and completed while the feeder was
-still writing. The second read the 2 673 that arrived since. Together 3 986, the feeder's count.
+The first run read the 1 320 messages present at its start, and completed while the feeder was
+still writing. The second read the 2 602 that arrived since. Together 3 922, the feeder's count.
 
 A run is reported **`Partial`** in two cases only:
 
@@ -282,9 +282,10 @@ compare with the table's row count:
 $ lm endpoint reset-cursor acme-kafka-partners/default
 $ lm connector run acme-kafka-partners
 $ lm run list --connector acme-kafka-partners
-ID        CONNECTOR            ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-39b5d5bd  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-10-24 22:36  2026-10-24 22:36
-b80f7cda  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-10-24 22:35  2026-10-24 22:35
+ID        CONNECTOR            ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f4b8f09f  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
+4328d99d  acme-kafka-partners  default   Completed  0     0     0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
+4a85c81a  acme-kafka-partners  default   Completed  2400  2400  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 $ lm data tables
 MAPPING                               SCHEMA     TABLE                      ROWS
 kafka:acme_partners                   connector  t_acme_partners            2400
@@ -313,8 +314,8 @@ The producer changed its mind at message 1 201 and added two fields. `acme.partn
 
 ```
 $ lm run list --connector acme-kafka-drift
-ID        CONNECTOR         ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-18c2f825  acme-kafka-drift  default   Completed  2400  2400  0        0             2026-09-13 02:21  2026-09-13 02:21
+ID        CONNECTOR         ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+863292dd  acme-kafka-drift  default   Completed  2400  2400  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 ```
 
 ```
@@ -340,7 +341,8 @@ ID        CONNECTOR         ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTE
   `null`, it lands as text.
 - **A column keeps its type**, with one exception: [a whole number that receives a
   decimal](#a-whole-number-column-that-receives-a-decimal). To change it otherwise once the producer
-  has settled: delete the connector, apply it again, run. The table is created again.
+  has settled, delete the connector, apply it again, run. The table is created again, with the messages the topic still
+  holds: those past its retention are lost.
 - The chat knows the new column after the run (Pro).
 
 ### A whole-number column that receives a decimal
@@ -498,17 +500,16 @@ Error: validation failed: 2 error(s)
 ### Seven column names are reserved
 
 `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`, `_mapping_version`, `tenant_id` are the
-hub's. A top-level JSON field with one of these names fails the run. So does a field named
-[`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one). `id` is the usual one:
+hub's. A top-level JSON field with one of these names fails the run. `id` is the usual one:
 
 ```yaml
 --8<-- "docs/connectors/kafka/demo/58-reserved.yaml"
 ```
 
 ```
-$ lm run get 7ebc090f
-ID        CONNECTOR            ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-7ebc090f  acme-kafka-reserved  default   Failed  0   0    0        0             2026-09-13 02:21  2026-09-13 02:21
+$ lm run get 06a8692d
+ID        CONNECTOR            ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+06a8692d  acme-kafka-reserved  default   Failed  0   0    0        0             2026-12-28 21:35  2026-12-28 21:35
 ✖ run failed: source column 'id' collides with a hub system column (_ingested_at, _mapping_version, _row_hash, _run_id, _source, id, tenant_id); it must reach the hub under another name — jdbc: source.tables[].rename; csv: a map-columns row hook under spec.mapping; kafka: no rename exists, the field must be renamed in the topic payload
 ```
 
@@ -537,9 +538,9 @@ each case, as `lm` shows it, in [When the topic misbehaves](kafka/when-the-topic
 Run before the name resolves, the refusal names where it looked:
 
 ```
-$ lm run get 3e808fcf
-ID        CONNECTOR               ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3e808fcf  acme-kafka-brokers-env  default   Failed  0   0    0        0             2026-09-13 02:21  2026-09-13 02:21
+$ lm run get 9d94ad4f
+ID        CONNECTOR               ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+9d94ad4f  acme-kafka-brokers-env  default   Failed  0   0    0        0             2026-12-28 21:35  2026-12-28 21:35
 ✖ run failed: 'ACME_KAFKA_BROKERS' (brokers_env) resolves to nothing — no 'lm secret' entry of that name for this tenant
 $ lm secret set ACME_KAFKA_BROKERS          # prompts at the keyboard; what you type is not shown
 Created secret "ACME_KAFKA_BROKERS"
@@ -547,9 +548,9 @@ $ lm secret scope ACME_KAFKA_BROKERS billing   # the connector's scope
 scopes: billing
 $ lm connector run acme-kafka-brokers-env
 $ lm run list --connector acme-kafka-brokers-env
-ID        CONNECTOR               ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-d071091c  acme-kafka-brokers-env  default   Completed  2400  2400  0        0             2026-09-13 02:22  2026-09-13 02:22
-3e808fcf  acme-kafka-brokers-env  default   Failed     0     0     0        0             2026-09-13 02:21  2026-09-13 02:21
+ID        CONNECTOR               ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+a28b14c6  acme-kafka-brokers-env  default   Completed  2400  2400  0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
+9d94ad4f  acme-kafka-brokers-env  default   Failed     0     0     0        0             2026-12-28 21:35  2026-12-28 21:35
 ```
 
 `sasl-plain` refuses, before connecting, a credential name that resolves to nothing or to a blank:
@@ -559,9 +560,9 @@ d071091c  acme-kafka-brokers-env  default   Completed  2400  2400  0        0   
 ```
 
 ```
-$ lm run get 28d58a30
-ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-28d58a30  acme-kafka-sasl  default   Failed  0   0    0        0             2026-10-19 01:39  2026-10-19 01:39
+$ lm run get 323b5d34
+ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+323b5d34  acme-kafka-sasl  default   Failed  0   0    0        0             2026-12-28 21:35  2026-12-28 21:35
 ✖ run failed: 'ACME_KAFKA_USER' (username_env) resolves to nothing — no 'lm secret' entry of that name for this tenant
 ```
 
@@ -584,11 +585,7 @@ connection, the cluster names its other brokers itself, and the hub connects to 
 Before you apply the connector, ask the Kafka administrator to make sure every broker's
 `advertised.listeners` names an address the hub is allowed to reach.
 
-On a shared hub, do not connect to a Kafka cluster a tenant controls, unless network rules also
-keep the hub away from its own private infrastructure. Such a rule limits the private
-destinations the hub may reach, on every port, and allows by name what the hub needs: its
-PostgreSQL, its Keycloak, its model server. A broker can name any port, so a rule on Kafka
-ports alone is not enough.
+On a hub several tenants share: [Kafka on a shared hub](../security/outbound-addresses.md#kafka-on-a-shared-hub).
 
 ## Azure Event Hubs — the `event-hubs` preset
 
@@ -720,7 +717,6 @@ and set the two secrets. **Result:** the same run ledger, the same table; see
 | run fails at once: `host not resolved: the hub checks where a source leads before it connects, and this one leads nowhere yet` | the hub cannot resolve the broker host name (e.g. `host.docker.internal` on a hub not running in Docker) | use a host name the hub resolves |
 | run fails: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes `connector.t_<name>` | give this endpoint another `name` — see [JDBC](jdbc.md#two-connectors-reading-a-table-of-the-same-name) |
 | run fails: `source column 'id' collides with a hub system column` | a top-level field shares a reserved name (`id`, `tenant_id`…) | the producer must emit it under another name — no rename exists on kafka |
-| run fails: `source column '_row_hash_form_one' is a name the hub keeps for a full refresh's own use` | a top-level field has that name | the producer must emit it under another name |
 | messages missing from the table, `DEAD-LETTERS` > 0 | not a JSON object — dead-lettered per message, offsets advance | `lm dlq list --run <id>`; fix the producer and re-send, then `lm dlq replayed ID --new-run-id RUN` (the run that read it again) or `discard` |
 | rows missing, `lm dlq get` says `a Kafka tombstone (key '…')` | the producer deleted that key; ingestion is append-only | nothing to repair — if deletions must reach the table, send them as data |
 | a scheduled slot shows `Cancelled: skipped: another run is already active` | the previous catch-up was still running | nothing — the next slot catches up; widen the cadence if it repeats |

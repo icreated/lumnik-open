@@ -5,7 +5,7 @@
 apiVersion: connectors.lumnik.io/v1
 kind: Connector
 metadata:
-  name: order-lines
+  name: order-lines-reset
   connector_type: csv-file
   scopes: [sales]
 

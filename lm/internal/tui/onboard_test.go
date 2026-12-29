@@ -102,16 +102,27 @@ func TestOnboardCsv(t *testing.T) {
 	if err := os.WriteFile(file, []byte("code,name\n1,a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var said []string
+	var said, shown []string
+	here := true
 	o := onboarding{
 		client: client.New(config.Context{Server: srv.URL}),
 		ask:    (&answers{replies: []string{file, "", "clients"}}).ask,
 		say:    func(m string) { said = append(said, m) },
 		fail:   func(m string) { t.Errorf("failed: %s", m) },
 		read:   func(_, body string) { read = body },
-		done:   func(string) {},
+		done:   func(page string) { shown = append(shown, page) },
+		stays:  func() func() bool { return func() bool { return here } },
 	}
 	o.csv()
+	if len(shown) != 1 || shown[0] != "tables" {
+		t.Errorf("the load ends on its table, got %v", shown)
+	}
+	here = false // the user went on to another page while it loaded
+	o.ask = (&answers{replies: []string{file, "", "clients"}}).ask
+	o.csv()
+	if len(shown) != 1 {
+		t.Errorf("a load that ends elsewhere must not change the page, got %v", shown)
+	}
 	if read != "2 rows of the file replaced another" {
 		t.Errorf("the warnings are read in a view that stays, got %q", read)
 	}

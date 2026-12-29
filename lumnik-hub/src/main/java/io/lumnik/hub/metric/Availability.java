@@ -2,6 +2,7 @@ package io.lumnik.hub.metric;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -18,11 +19,24 @@ import java.util.Map;
  * them ({@link StoredCitation#cited}). Null for any other generation, and for one built before they were kept.
  * {@code heldBy} (#2400) is the source holding {@code asOf}, as the generation stored it; null with it, and for a
  * generation from before. {@code generation} (#2336) is the id of the {@code core.metric_generation} row the rows were
- * read from, null when none: internal, never said by a door ({@link #said}).
+ * read from, null when none: internal, never said by a door ({@link #said}). {@code leftOut} (#2720) is what the Entity
+ * left out of the result, null for one computed before that was counted; its tables are named by the door
+ * ({@link HeldByNames#shown(long, List)}).
  */
 public record Availability(State state, Instant asOf, Instant computedAt, Instant since, String lastError,
                            Instant coverageAsOf, String windows, HeldBy heldBy,
-                           Long generation) {
+                           Long generation, List<LeftOut> leftOut) {
+
+    /** A state that says nothing of what the result leaves out (#2720). */
+    public Availability(State state, Instant asOf, Instant computedAt, Instant since, String lastError,
+                        Instant coverageAsOf, String windows, HeldBy heldBy, Long generation) {
+        this(state, asOf, computedAt, since, lastError, coverageAsOf, windows, heldBy, generation, null);
+    }
+
+    /** This one, with what its result leaves out: null when it was computed before that was counted. */
+    Availability leavingOut(List<LeftOut> leftOut) {
+        return new Availability(state, asOf, computedAt, since, lastError, coverageAsOf, windows, heldBy, generation, leftOut);
+    }
 
     public enum State { CURRENT, REFRESHING, COMPUTING }
 

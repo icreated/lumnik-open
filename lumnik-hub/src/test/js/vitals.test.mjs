@@ -54,6 +54,32 @@ test('a list the hub cut says there is more', () => {
   assert.equal(card({ trust: 'failed', confirmed: false, doubts: [failed], omitted: 0 }).doubts.length, 1);
 });
 
+test('rows a source accepts are said with their number, and the card stays confirmed', () => {
+  const rows = (count) => [{ code: 'content.rows-without-key', count }];
+  const c = card({ accepted: rows(3) });
+  assert.deepEqual(c.accepted, ['3 lignes sans identifiant, acceptées. Le chiffre est calculé sans elles.']);
+  assert.deepEqual(c.business, { text: 'Dans le vert', tone: 'ok' });
+  assert.deepEqual(c.trust, { text: 'Données à jour', tone: 'ok' });
+  assert.deepEqual(c.doubts, [], 'never among the doubts');
+  assert.deepEqual(card({ accepted: rows(1) }).accepted, ['1 ligne sans identifiant, acceptée. Le chiffre est calculé sans elle.']);
+  assert.match(card({ accepted: rows(12345) }).accepted[0], /^12\s345 lignes /u);
+});
+
+test('no accepted row is no line; an older hub sends none, a newer one may send a code unknown here', () => {
+  assert.deepEqual(card().accepted, []);
+  assert.deepEqual(card({ accepted: [] }).accepted, []);
+  for (const code of ['new.code', 'toString']) {
+    assert.deepEqual(card({ accepted: [{ code, count: 2 }] }).accepted, ['Un écart a été accepté dans une source.']);
+  }
+});
+
+test('beside a doubt, what is accepted keeps its own line', () => {
+  const c = card({ trust: 'failed', confirmed: false, doubts: [{ code: 'run.failed' }],
+    accepted: [{ code: 'content.rows-without-key', count: 2 }] });
+  assert.equal(c.doubts.length, 1);
+  assert.equal(c.accepted.length, 1);
+});
+
 test('no answer says why, and an answer never does', () => {
   assert.equal(card({ business: 'unknown', reason: 'result.none', confirmed: false }).why, 'Le chiffre n’est pas encore calculé.');
   assert.equal(card({ business: 'critical', reason: 'result.none' }).why, null);

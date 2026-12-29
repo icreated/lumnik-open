@@ -288,6 +288,17 @@ class HubYamlTest {
   }
 
   /** Every such value is named, not the first only: an integrator fixes the manifest in one pass. */
+  /** #2747: a NUL, in a value or in a key, by its place and never by its text. */
+  @Test
+  void a_nul_is_refused_where_it_sits() {
+    assertThatThrownBy(() -> HubYaml.unambiguous("spec:\n  title: \"a\\0b\"\n  list: [x, \"\\x00\"]\n  \"odd\\u0000key\": 1\n"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("line 2, spec.title: this text holds a NUL character, which the hub cannot store: remove it; "
+            + "line 3, spec.list[1]: this text holds a NUL character, which the hub cannot store: remove it; "
+            + "line 4, spec.?: this text holds a NUL character, which the hub cannot store: remove it");
+    assertThat(HubYaml.unambiguous("title: \"a 0 and a \\\\0\"")).isNotEmpty();
+  }
+
   @Test
   void every_such_value_is_named() {
     assertThatThrownBy(() -> HubYaml.unambiguous("a: 010\nb: ok\nc: True\n"))

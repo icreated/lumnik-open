@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | **What it closes** | every subject of one source: the rows of an [Entity](../entities-metric-joins.md)'s view, or the groups of a [materialised metric](metrics.md) |
-| **Tiers** | named, in priority order, each one a [Process](processes.md)'s condition; a default tier for a subject in none. Or the bands of one [table of bands](processes.md#a-table-of-bands) |
+| **Tiers** | named, in priority order, each one a [Process](processes.md)'s condition; a default tier for a subject in none. Or the bands of one [table of bands](processes-bands.md#a-table-of-bands) |
 | **Commands** | `lm period close` (`lm_integrator`) · `lm period get` · `lm period list` (`lm_user`, scope-bound) |
 | **HTTP** | `POST /api/periods` · `GET /api/periods` · `GET /api/periods/{name}` |
 | **Edition** | Open |
@@ -35,13 +35,62 @@ as the calendar moves.
 
 The desk demo watches what each customer still has on order: `CustomerExposure`, the ERP's customer joined to the
 metric `open_by_customer` (see [Entities joined to a metric](../entities-metric-joins.md)). One Process already says
-when a customer passes 1 500 €. Add a second one, at 500 €:
+when a customer passes 1 500 €. Add a second one, at 500 €.
+
+From the [demo desk](demo-desk.md#landing-the-sources), land the typed orders:
+
+```console
+$ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
+Applied connector "acme-desk-orders-typed" — 1 endpoint
+$ lm connector run acme-desk-orders-typed
+run scheduled: dc8d08b2-537b-4701-85bc-3064d7cfbbdb
+```
+
+`lm connector run` does not wait for the run to end. **Wait until it reads `Completed`:** the next command needs its table.
+
+```console
+$ lm run list --connector acme-desk-orders-typed
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+dc8d08b2  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 20:54  2026-12-28 20:54  2026-12-28 20:54
+```
+
+Then apply the metric and the entity:
+
+```console
+$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
+Applied entity "DeskOrder" → connector."v_deskorder"
+$ lm metric apply -f docs/apps/demo/metrics/15-open-by-customer.yaml
+Applied metric "open_by_customer" (definition version 1)
+$ lm entity apply -f docs/apps/demo/entities/15-customer-exposure.yaml
+Applied entity "CustomerExposure" → connector."v_customerexposure"
+```
+
+Then the two Processes:
 
 ```console
 $ lm process apply -f docs/apps/demo/processes/15-exposure-over-1500.yaml
 Applied process "encours-au-dela-de-1500" → table connector.v_customerexposure, emits decision.encours-au-dela-de-1500
 $ lm process apply -f docs/apps/demo/periods/10-exposure-over-500.yaml
 Applied process "encours-au-dela-de-500" → table connector.v_customerexposure, emits decision.encours-au-dela-de-500
+```
+
+**Before you close, wait until the metric has a result.** The hub computes it within seconds. Until then, this command says
+`not computed yet`, and the close is refused:
+
+```console
+$ lm metric get open_by_customer
+En cours par client
+
+CODE    OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
+P-1000  1890         2            0
+P-1005  15.75        1            0
+P-1011  55           1            0
+
+  open_amount: EUR
+  open_amount = sum(amount) where status~cours, by code
+  open_orders = count(rows) where status~cours, by code
+  data as of: 2026-12-28T19:54:23.667335Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-28T19:54:33.022934Z
 ```
 
 Close the month. The first tier whose condition holds wins:
@@ -101,7 +150,7 @@ holds, whose figure is now empty, closes `?` in that tier, not `in`.
 
 ## Close by a table of bands
 
-A Process that declares a [table of bands](processes.md#a-table-of-bands) already holds the tiers:
+A Process that declares a [table of bands](processes-bands.md#a-table-of-bands) already holds the tiers:
 its bands, highest first, and its default. Name it with `--process`, in place of `--tier` and
 `--default`:
 
@@ -117,7 +166,7 @@ lm period close bonus-t4-2026 --process bonus-commercial
 - A table on a metric closes the same way: each group is read in its band at the cut. The close
   cites every column the bands, their messages and the default read.
 
-The salespeople of [A table of bands](processes.md#a-table-of-bands), closed after their fourth
+The salespeople of [A table of bands](processes-bands.md#a-table-of-bands), closed after their fourth
 evening. V-04's turnover is empty: `?` in `palier-1`, so `unresolved`. It is `out` of `palier-2`,
 whose margin line fails:
 
@@ -277,7 +326,7 @@ lm period list
 |---|---|
 | `--tier NAME=PROCESS` | a tier and the Process whose condition defines it; repeated, in priority order; at least one |
 | `--default NAME` | the tier of a subject that is `out` of every tier |
-| `--process NAME` | a [table of bands](processes.md#a-table-of-bands): its bands are the tiers, its default the default tier. Exclusive with `--tier` and `--default` |
+| `--process NAME` | a [table of bands](processes-bands.md#a-table-of-bands): its bands are the tiers, its default the default tier. Exclusive with `--tier` and `--default` |
 | `--replaces NAME` | the close this one corrects; it stays readable |
 | `-o json\|yaml` | the hub's body, as written |
 

@@ -1,11 +1,15 @@
 package io.lumnik.hub.workflow;
 
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -24,20 +28,23 @@ class WorkflowObservationsStatsIT {
     private static final long OTHER_TENANT = 5002L;
 
     @Inject WorkflowObservationStore store;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     private void seed() {
         Instant now = Instant.now();
         // wf-a: 3 watched, 2 dormant with detection delays of 1 day and 3 days → median 2 days.
-        store.insertNew(TENANT, "wf-stats-a", "DOC-1", "EN LITIGE", now.minus(9, ChronoUnit.DAYS));
-        store.markAlerted(TENANT, "wf-stats-a", "DOC-1", now.minus(8, ChronoUnit.DAYS));
-        store.insertNew(TENANT, "wf-stats-a", "DOC-2", "EN LITIGE", now.minus(5, ChronoUnit.DAYS));
-        store.markAlerted(TENANT, "wf-stats-a", "DOC-2", now.minus(2, ChronoUnit.DAYS));
-        store.insertNew(TENANT, "wf-stats-a", "DOC-3", "EN_COURS", now.minus(1, ChronoUnit.DAYS));
-        // wf-b: watched but nothing dormant — the median must be ABSENT, never a confident zero.
-        store.insertNew(TENANT, "wf-stats-b", "DOC-9", "EN_COURS", now.minus(1, ChronoUnit.DAYS));
-        // Another tenant's dormant row must not leak into the aggregate.
-        store.insertNew(OTHER_TENANT, "wf-stats-x", "DOC-X", "EN LITIGE", now.minus(30, ChronoUnit.DAYS));
-        store.markAlerted(OTHER_TENANT, "wf-stats-x", "DOC-X", now.minus(1, ChronoUnit.DAYS));
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.insertNew(c, TENANT, "wf-stats-a", Map.of("DOC-1", "EN LITIGE"), now.minus(9, ChronoUnit.DAYS));
+            store.markAlerted(c, TENANT, "wf-stats-a", "DOC-1", now.minus(8, ChronoUnit.DAYS));
+            store.insertNew(c, TENANT, "wf-stats-a", Map.of("DOC-2", "EN LITIGE"), now.minus(5, ChronoUnit.DAYS));
+            store.markAlerted(c, TENANT, "wf-stats-a", "DOC-2", now.minus(2, ChronoUnit.DAYS));
+            store.insertNew(c, TENANT, "wf-stats-a", Map.of("DOC-3", "EN_COURS"), now.minus(1, ChronoUnit.DAYS));
+            // wf-b: watched but nothing dormant — the median must be ABSENT, never a confident zero.
+            store.insertNew(c, TENANT, "wf-stats-b", Map.of("DOC-9", "EN_COURS"), now.minus(1, ChronoUnit.DAYS));
+            // Another tenant's dormant row must not leak into the aggregate.
+            store.insertNew(c, OTHER_TENANT, "wf-stats-x", Map.of("DOC-X", "EN LITIGE"), now.minus(30, ChronoUnit.DAYS));
+            store.markAlerted(c, OTHER_TENANT, "wf-stats-x", "DOC-X", now.minus(1, ChronoUnit.DAYS));
+        });
     }
 
     @Test

@@ -411,11 +411,13 @@ public class MetricMaterializer {
         });
         if (points > maxPoints) throw new TooManyPoints(maxPoints);
         ObjectNode windows = windows(c, v, coverage);
+        String leftOut = LeftOut.stored(LeftOut.count(c, due.tenant(), v));   // #2720: in the points' own snapshot
         Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ?, joinable = true, "
-            + "windows = ?::jsonb WHERE id = ?", ps -> {
+            + "windows = ?::jsonb, left_out = ?::jsonb WHERE id = ?", ps -> {
                 ps.setInt(1, points);
                 ps.setString(2, windows == null ? null : windows.toString());
-                ps.setLong(3, generation);
+                ps.setString(3, leftOut);
+                ps.setLong(4, generation);
             });
         return generation;
     }

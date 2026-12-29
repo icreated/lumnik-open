@@ -116,7 +116,7 @@ Clients ACME / P-1005
 | `spec.title` | no | the display title — falls back to the entity's `label:`, then the table's name |
 | `spec.columns[]` | yes (≥ 1) | the columns to show, in order. **Every one must exist in the scope's card.** The first is the sort order and the detail key |
 | `spec.links[]` | no | cells that lead somewhere: another view, or an external page — see [Linking views](#linking-views) |
-| `spec.map.point` | no | draws the view on a map in the PWA, at one of the entity's [points](../entities.md#ask-by-distance-points) — see [On a map](#on-a-map) |
+| `spec.map.point` | no | draws the view on a map in the PWA, at one of the entity's [points](../entities-distance.md#ask-by-distance-points) — see [On a map](#on-a-map) |
 
 `apply` refuses a key it does not know:
 
@@ -178,7 +178,7 @@ The same rules apply to a [search result's link to your ERP](../search/search-in
 
 ### On a map
 
-A view can be shown on a map in the PWA. Name one of the entity's [points](../entities.md#ask-by-distance-points):
+A view can be shown on a map in the PWA. Name one of the entity's [points](../entities-distance.md#ask-by-distance-points):
 
 ```yaml
 apiVersion: apps.lumnik.io/v1

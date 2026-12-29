@@ -110,6 +110,8 @@ public class ConnectorAdminResource {
   @POST
   @Transactional
   public Response create(ConnectorCreateRequest req) {
+    ApiErrors.requireBody(req);
+    if (Text.blank(req.name())) return ApiErrors.badRequest("name is required");
     ConnectorScope.refuseUnlessHolds(req.tags());   // a bound caller creates inside their scopes only
     long tenant = RequireTenant.current();
     Response bad = refuseOtherTenant(req.tenantId(), tenant);
@@ -198,6 +200,7 @@ public class ConnectorAdminResource {
   public Response update(@PathParam("id") UUID id, ConnectorCreateRequest req) {
     var c = ConnectorScope.heldForUpdate(repo, id);
     if (c == null) return ApiErrors.notFound("connector " + id + " not found");
+    ApiErrors.requireBody(req);
     if (req.tags() != null) ConnectorScope.refuseUnlessHolds(req.tags());
     Response bad = refuseOtherTenant(req.tenantId(), c.getTenantId());
     if (bad == null) bad = refuseTypeChange(req.typeId(), c.getTypeId());

@@ -24,6 +24,7 @@ func newCsvIngestCmd() *cobra.Command {
 	var name string
 	var scopes []string
 	var limit int
+	var key string
 
 	// Remote transport flags
 	var sftpKey, sftpPwd string
@@ -59,13 +60,13 @@ func newCsvIngestCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				result, err := cli.CsvIngestRemote(transport, name, scopeVal, tags, limit)
+				result, err := cli.CsvIngestRemote(transport, name, scopeVal, key, tags, limit)
 				if err != nil {
 					return err
 				}
 				result.SourceFile = arg
 				printCsvIngestSummary(c.OutOrStdout(), result)
-				return nil
+				return keyIgnored(key, result)
 			}
 
 			// Local file path (existing behavior)
@@ -79,18 +80,20 @@ func newCsvIngestCmd() *cobra.Command {
 				Scope: scopeVal,
 				Tags:  tags,
 				Limit: limit,
+				Key:   key,
 			})
 			if err != nil {
 				return err
 			}
 			printCsvIngestSummary(c.OutOrStdout(), result)
-			return nil
+			return keyIgnored(key, result)
 		},
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "connector name; a globbed sftp/s3 source must match a single file (default = filename basename)")
 	cmd.Flags().StringSliceVar(&scopes, "scope", nil, "scope(s) the ingested table is askable in (repeatable; the first is the one the rows carry; default: system)")
 	cmd.Flags().IntVar(&limit, "limit", -1, "max rows (default: all)")
+	cmd.Flags().StringVar(&key, "key", "", "column that identifies a row: loading the name again then updates the row (default: a row is its whole content)")
 
 	// SFTP flags
 	cmd.Flags().StringVar(&sftpKey, "key-secret", "", "SFTP: secret name for private SSH key")
@@ -138,6 +141,15 @@ func fileRows(f client.CsvIngestFile) string {
 	return fmt.Sprintf("%s read, %d written, %d in table", output.RowCount(f.RowsRead), f.RowsWritten, *f.TableRows)
 }
 
+// keyIgnored fails a load whose --key the hub did not take: one older than the flag loads the rows by their content.
+func keyIgnored(key string, r *client.CsvIngestResult) error {
+	if strings.TrimSpace(key) == "" || r.Key != "" {
+		return nil
+	}
+	return fmt.Errorf("this hub does not know --key: the rows were loaded, each known by its whole content — upgrade the hub, "+
+		"then delete the load and run it again")
+}
+
 func printCsvIngestSummary(w io.Writer, r *client.CsvIngestResult) {
 	if len(r.Files) > 1 {
 		// Several files: each landed in its own table, with its own rows and columns (#1920).
@@ -160,6 +172,9 @@ func printCsvIngestSummary(w io.Writer, r *client.CsvIngestResult) {
 			fmt.Fprintf(w, "Ingested %s into %s\n", r.SourceFile, r.TableName)
 		}
 		printLoadCounts(w, r, "")
+		if r.Key != "" {
+			fmt.Fprintf(w, "  • key:             %s\n", r.Key)
+		}
 		fmt.Fprintf(w, "  • promoted cols:   %d\n", len(r.PromoteColumns))
 		for _, pc := range r.PromoteColumns {
 			fmt.Fprintf(w, "      - %s (%s)\n", pc.Name, pc.Type)

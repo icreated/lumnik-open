@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /** Persists kind:Workflow manifests (per-tenant; RLS on the app DS, tenant bound here on admin). */
 @ApplicationScoped
@@ -26,12 +27,13 @@ public class WorkflowManifestStore {
     @DataSource("admin")
     AgroalDataSource adminDs;
 
-    /** {@code disabledReason}: why the hub disabled it (#2316), null when it did not. */
+    /** {@code disabledReason}: why the hub disabled it (#2316), null when it did not. {@code guard}: which
+     *  manifest this is ({@link WorkflowMemory}). */
     public record StoredWorkflow(String name, String scope, String table, String column,
-                                 boolean enabled, String yaml, String disabledReason) {
+                                 boolean enabled, String yaml, String disabledReason, UUID guard) {
 
         public StoredWorkflow(String name, String scope, String table, String column, boolean enabled, String yaml) {
-            this(name, scope, table, column, enabled, yaml, null);
+            this(name, scope, table, column, enabled, yaml, null, null);
         }
     }
 
@@ -53,13 +55,24 @@ public class WorkflowManifestStore {
     public ScopeGuardedUpsert upsert(long tenantId, WorkflowManifest m, String yamlText,
                                      Set<String> callerScopes) {
         return Jdbc.transaction(adminDs, "WorkflowManifestStore.upsert", c -> {
-            return upsert(c, tenantId, m, yamlText, callerScopes);
+            return upsert(c, tenantId, m, yamlText, callerScopes).outcome();
         });
     }
 
-    /** The same, on the caller's transaction: an apply writes the manifest and its entries' epochs together (#2232). */
-    public ScopeGuardedUpsert upsert(Connection c, long tenantId, WorkflowManifest m, String yamlText,
-                                     Set<String> callerScopes) {
+    /** What the write was allowed to do; the guard of the manifest as written, null when refused; and what
+     *  to say of a memory it cleared, empty when it cleared none. */
+    public record Upserted(ScopeGuardedUpsert outcome, UUID guard, Optional<String> cleared) {}
+
+    /**
+     * The same, on the caller's transaction: an apply writes the manifest and its entries' epochs together (#2232).
+     * In that same transaction (#2743), another address clears what was remembered of the other documents, and any other
+     * text renews the guard: a sweep still reading the old manifest writes nothing. The same text applied again renews
+     * nothing, so it stops no sweep.
+     */
+    public Upserted upsert(Connection c, long tenantId, WorkflowManifest m, String yamlText,
+                           Set<String> callerScopes) {
+        WorkflowMemory.takeTurn(c, tenantId, m.name());
+        WorkflowMemory.Reset reset = WorkflowMemory.resetBy(c, tenantId, m);
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
         // table name, `excluded` being the row we proposed.
         String sql = "INSERT INTO core.workflow_manifest "
@@ -67,9 +80,11 @@ public class WorkflowManifestStore {
             + "ON CONFLICT (tenant_id, name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
             + "scope = EXCLUDED.scope, on_table = EXCLUDED.on_table, on_column = EXCLUDED.on_column, "
             // #2316: applied again, it no longer carries what the hub said when it disabled it; it stays off
-            + "entries_key = EXCLUDED.entries_key, disabled_reason = NULL, updated_at = NOW() "
-            + "WHERE (?::text[] IS NULL OR core.workflow_manifest.scope = ANY (?::text[]))";
-        return ScopeGuardedUpsert.of(Jdbc.update(c, "WorkflowManifestStore.upsert", sql, ps -> {
+            + "entries_key = EXCLUDED.entries_key, disabled_reason = NULL, updated_at = NOW(), "
+            + "guard_id = CASE WHEN core.workflow_manifest.yaml_text = EXCLUDED.yaml_text "
+            + "THEN core.workflow_manifest.guard_id ELSE EXCLUDED.guard_id END "
+            + "WHERE (?::text[] IS NULL OR core.workflow_manifest.scope = ANY (?::text[])) RETURNING guard_id";
+        Optional<UUID> guard = Jdbc.queryOne(c, "WorkflowManifestStore.upsert", sql, ps -> {
             ps.setLong(1, tenantId);
             ps.setString(2, m.name());
             ps.setString(3, yamlText);
@@ -79,7 +94,10 @@ public class WorkflowManifestStore {
             // what the row-event gate reads to carry the key and status of a Workflow with entries (#2232)
             ps.setString(7, m.entries().isEmpty() ? null : m.key());
             ScopeGuardedUpsert.bindGrants(ps, 8, callerScopes);
-        }));
+        }, rs -> rs.getObject(1, UUID.class));
+        if (guard.isEmpty()) return new Upserted(new ScopeGuardedUpsert.NameHeldOutOfScope(), null, Optional.empty());
+        int cleared = WorkflowMemory.clear(c, tenantId, m.name(), reset);
+        return new Upserted(new ScopeGuardedUpsert.Applied(), guard.get(), WorkflowMemory.said(reset, cleared));
     }
 
     /** Another workflow already declaring a (table, column), and the scope it was declared in. */
@@ -164,21 +182,14 @@ public class WorkflowManifestStore {
      *         would otherwise both be audited (#1237)
      */
     public boolean delete(long tenantId, String name) {
-        Jdbc.Binder tenantAndName = ps -> {
-            ps.setLong(1, tenantId);
-            ps.setString(2, name);
-        };
         return Jdbc.transaction(adminDs, "WorkflowManifestStore.delete", c -> {
+            WorkflowMemory.takeTurn(c, tenantId, name);   // a first apply under way is waited for, then removed whole
             boolean removed = Jdbc.update(c, "WorkflowManifestStore.delete(manifest)",
-                "DELETE FROM core.workflow_manifest WHERE tenant_id = ? AND name = ?", tenantAndName) > 0;
-            Jdbc.update(c, "WorkflowManifestStore.delete(observations)",
-                "DELETE FROM core.workflow_observation WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
-            Jdbc.update(c, "WorkflowManifestStore.delete(transitions)",
-                "DELETE FROM core.workflow_transition WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
-            Jdbc.update(c, "WorkflowManifestStore.delete(due alerts)",
-                "DELETE FROM core.workflow_due_alert WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
-            Jdbc.update(c, "WorkflowManifestStore.delete(undeclared values)",
-                "DELETE FROM core.workflow_undeclared_value WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
+                "DELETE FROM core.workflow_manifest WHERE tenant_id = ? AND name = ?", ps -> {
+                    ps.setLong(1, tenantId);
+                    ps.setString(2, name);
+                }) > 0;
+            WorkflowMemory.clear(c, tenantId, name, WorkflowMemory.Reset.ALL);
             // its entries' watches and documents; never their counters: an entry_seq names a delivered file (#2232)
             EntryStore.deleteWorkflow(c, tenantId, name);
             return removed;
@@ -189,21 +200,19 @@ public class WorkflowManifestStore {
      * The undeclared values an apply has just reported become what the ingestion check knows (#1589,
      * V86): the integrator has read them, so the next run says only what is new. A value the new
      * declaration now covers leaves the memory, and is news again if a later declaration drops it.
-     * One transaction, so a concurrent check finds the old memory or the new one, never half of each.
+     * One transaction, so a concurrent check finds the old memory or the new one, never half of each — and only while
+     * the manifest is still the applied one, {@code guard} (#2743).
      */
-    public void rememberReported(long tenantId, String name, List<String> undeclared) {
-        Jdbc.Binder tenantAndName = ps -> {
-            ps.setLong(1, tenantId);
-            ps.setString(2, name);
-        };
+    public void rememberReported(long tenantId, String name, UUID guard, List<String> undeclared) {
         Jdbc.transaction(adminDs, "WorkflowManifestStore.rememberReported", c -> {
-            Jdbc.update(c, "WorkflowManifestStore.rememberReported(forget)",
-                "DELETE FROM core.workflow_undeclared_value WHERE tenant_id = ? AND workflow_name = ?", tenantAndName);
+            if (!WorkflowMemory.declared(c, tenantId, name, guard)) return;
+            WorkflowMemory.clear(c, tenantId, name, WorkflowMemory.UNDECLARED);
             if (undeclared.isEmpty()) return;
             Jdbc.update(c, "WorkflowManifestStore.rememberReported(remember)",
                 "INSERT INTO core.workflow_undeclared_value (tenant_id, workflow_name, value) "
                     + "SELECT ?, ?, unnest(?::text[])", ps -> {
-                    tenantAndName.bind(ps);
+                    ps.setLong(1, tenantId);
+                    ps.setString(2, name);
                     ps.setArray(3, c.createArrayOf("text", undeclared.toArray()));
                 });
         });
@@ -228,16 +237,8 @@ public class WorkflowManifestStore {
         });
     }
 
-    /**
-     * The same, on the caller's transaction, answering what the switch was before (empty: no such workflow): enabling
-     * a disabled Workflow restarts its entries' epochs with it, enabling an enabled one changes nothing (#2232).
-     */
-    public Optional<Boolean> setEnabled(Connection c, long tenantId, String name, boolean enabled) {
-        Optional<Boolean> before = Jdbc.queryOne(c, "WorkflowManifestStore.wasEnabled", "SELECT enabled FROM "
-                + "core.workflow_manifest WHERE tenant_id = ? AND name = ? FOR UPDATE", ps -> {
-                ps.setLong(1, tenantId);
-                ps.setString(2, name);
-            }, rs -> rs.getBoolean(1));
+    /** The same, on the caller's transaction. */
+    public void setEnabled(Connection c, long tenantId, String name, boolean enabled) {
         // a switch by hand replaces whatever the hub said when it disabled it (#2316)
         String sql = "UPDATE core.workflow_manifest SET enabled = ?, disabled_reason = NULL, updated_at = NOW() "
             + "WHERE tenant_id = ? AND name = ?";
@@ -246,7 +247,18 @@ public class WorkflowManifestStore {
             ps.setLong(2, tenantId);
             ps.setString(3, name);
         });
-        return before;
+    }
+
+    /** A Workflow as its columns say it, its manifest unread. */
+    record Row(String table, String scope, String yaml, boolean enabled) {}
+
+    /** The stored row, held until the transaction ends: no apply, removal or switch changes it meanwhile. */
+    static Optional<Row> held(Connection c, long tenantId, String name) {
+        return Jdbc.queryOne(c, "WorkflowManifestStore.held", "SELECT on_table, scope, yaml_text, enabled "
+            + "FROM core.workflow_manifest WHERE tenant_id = ? AND name = ? FOR UPDATE", ps -> {
+                ps.setLong(1, tenantId);
+                ps.setString(2, name);
+            }, rs -> new Row(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4)));
     }
 
     /** Where every entry of the tenant's workflows stands (#2232): what the doors answer beside the manifests. */
@@ -256,13 +268,37 @@ public class WorkflowManifestStore {
 
     public List<StoredWorkflow> listByTenant(long tenantId) {
         String sql = "SELECT name, scope, on_table, on_column, enabled, yaml_text, disabled_reason, enabled AND NOT ("
-                   + TableScope.carries("w.scope", "w.on_table", "w.tenant_id") + ") "
+                   + TableScope.carries("w.scope", "w.on_table", "w.tenant_id") + "), guard_id "
                    + "FROM core.workflow_manifest w WHERE tenant_id = ? ORDER BY name";
         return Jdbc.query(adminDs, "WorkflowManifestStore.listByTenant", sql,
             ps -> ps.setLong(1, tenantId),
             rs -> new StoredWorkflow(rs.getString(1), rs.getString(2), rs.getString(3),
                     rs.getString(4), rs.getBoolean(5), rs.getString(6),
-                    rs.getBoolean(8) ? TableScope.left(rs.getString(2), rs.getString(3)) : rs.getString(7)));   // #2729
+                    rs.getBoolean(8) ? TableScope.left(rs.getString(2), rs.getString(3)) : rs.getString(7),   // #2729
+                    rs.getObject(9, UUID.class)));
+    }
+
+    /** The table a Workflow watches, as its column names it, its manifest unread; empty when there is none of that name. */
+    static Optional<String> tableOf(Connection c, long tenant, String name) {
+        return Jdbc.queryOne(c, "WorkflowManifestStore.tableOf", "SELECT on_table FROM core.workflow_manifest "
+            + "WHERE tenant_id = ? AND name = ?", ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, name);
+            }, rs -> rs.getString(1));
+    }
+
+    /** An enabled Workflow as its columns name it, its manifest unread. */
+    record Enabled(long tenant, String name, String scope, String yaml) {}
+
+    /** #2746: {@link #enabledOn} from the columns alone: one this hub cannot read loses its view like the others. */
+    static List<Enabled> namedOn(Connection c, String view, Long owner) {
+        return Jdbc.query(c, "WorkflowManifestStore.namedOn", "SELECT tenant_id, name, scope, yaml_text "
+            + "FROM core.workflow_manifest WHERE enabled AND on_table = ? AND (?::bigint IS NULL OR tenant_id = ?) "
+            + "ORDER BY tenant_id, name", ps -> {
+                ps.setString(1, view);
+                ManifestOwner.bind(ps, 2, owner);
+                ManifestOwner.bind(ps, 3, owner);
+            }, rs -> new Enabled(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)));
     }
 
     /**

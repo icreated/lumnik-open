@@ -68,7 +68,7 @@
 | `skip-empty-rows` | — | drops blank rows; counted in `SKIPPED` |
 | `filter-where` | `column`; `equals`; `in` (list); `regex` (whole value) | keeps the rows matching every criterion; the others count in `SKIPPED` |
 | `sort-by` | `columns` (list) | sorts each block of 500 rows, never the whole file |
-| `enrich-context` | a map `column: value`; `${now}` = the moment of ingestion | adds a constant column; never overwrites |
+| `enrich-context` | a map `column: value`; `${now}` = the moment of ingestion, a new value at each read: prefer the table's own `_ingested_at`, or `indexed_at` for a REST endpoint | adds a constant column; never overwrites |
 
 ## When a hook cannot deliver: `cell_errors` and `on-error`
 
@@ -105,7 +105,7 @@ A blank cell — empty, or only spaces and tabs — stays empty. A `parse-*` hoo
 
 A cell `cell_errors` counts is a value the source carried and the hub does not hold as declared. Lux
 does not confirm the metrics over the source until it is read again whole, or `lm run accept-loss`
-accepts the value as lost: [Values a run emptied](../apps/lux.md#values-a-run-emptied).
+accepts the value as lost: [Values a run emptied](../apps/lux-repairs.md#values-a-run-emptied).
 
 - `fields` names the `column:` of a single-column hook. Every other hook follows `default`:
   `parse-coordinates` reads a pair, so `default` decides its row. `parse-quantity` is decided by

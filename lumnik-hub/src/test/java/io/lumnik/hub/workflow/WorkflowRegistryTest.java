@@ -69,7 +69,7 @@ class WorkflowRegistryTest {
             row("good", true, GOOD),
             row("z-off", false, GARBLED));
 
-        assertThat(registry.allParsable(1L)).extracting(WorkflowGraph::name).containsExactly("good");
+        assertThat(registry.allParsable(1L)).extracting(w -> w.graph().name()).containsExactly("good");
     }
 
     @Test

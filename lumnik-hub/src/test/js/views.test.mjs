@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createViews } from '../../main/resources/META-INF/resources/app/src/views.mjs';
+import { createViews, createDetailOpener } from '../../main/resources/META-INF/resources/app/src/views.mjs';
 
 function fakeApi(jsonResult, textResult) {
   const jsonCalls = [];
@@ -114,4 +114,49 @@ test('render(): a null cursor is not sent (first page)', async () => {
   const api = fakeApi({ rows: [] });
   await createViews(api, 'stock').render('title: Stock\n', [], { pageSize: 50, cursor: null });
   assert.equal(api.jsonCalls[0].path, '/api/views/render?pageSize=50');
+});
+
+// #2708: a record sheet shows the last record tapped. Each read is answered by hand, in the order the test wants.
+function sheet() {
+  const states = [];
+  const reads = {};
+  const opener = createDetailOpener({
+    read: (key) => new Promise((resolve, reject) => { reads[key] = { resolve, reject }; }),
+    onState: (s) => states.push(s),
+  });
+  return { opener, reads, last: () => states[states.length - 1] };
+}
+const record = (key) => ({ key, fields: [] });
+const landed = () => new Promise((r) => setImmediate(r));
+
+test('A then B tapped, B answers first: the sheet stays on B', async () => {
+  const s = sheet();
+  s.opener.open('A'); s.opener.open('B');
+  s.reads.B.resolve(record('B')); await landed();
+  s.reads.A.resolve(record('A')); await landed();
+  assert.equal(s.last().status, 'ready');
+  assert.equal(s.last().payload.key, 'B');
+});
+
+test('a late failure of A does not replace B either', async () => {
+  const s = sheet();
+  s.opener.open('A'); s.opener.open('B');
+  s.reads.B.resolve(record('B')); await landed();
+  s.reads.A.reject(new Error('trop tard')); await landed();
+  assert.equal(s.last().payload.key, 'B');
+});
+
+test('an answer landing once the sheet is closed does not reopen it', async () => {
+  const s = sheet();
+  s.opener.open('A');
+  s.opener.close();
+  s.reads.A.resolve(record('A')); await landed();
+  assert.equal(s.last(), null);
+});
+
+test('a read that fails says so, with its kind', async () => {
+  const s = sheet();
+  s.opener.open('A');
+  s.reads.A.reject(Object.assign(new Error('scope not granted'), { kind: 'scope' })); await landed();
+  assert.deepEqual(s.last(), { status: 'error', kind: 'scope', message: 'scope not granted' });
 });

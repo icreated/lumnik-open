@@ -130,7 +130,7 @@ class WorkflowDormancySweepStreamIT {
         doAnswer(inv -> {
             if (outcome.get() == null) outcome.set(alterWithTimeout());
             return inv.callRealMethod();
-        }).when(observations).insertNew(eq(TENANT), eq(WF), anyString(), anyString(), any());
+        }).when(observations).insertNew(any(), eq(TENANT), eq(WF), any(), any());
 
         sweep.sweepNow();
 

@@ -26,9 +26,9 @@ lm run get <RUN_ID>               # IN, OUT, SKIPPED, DEAD-LETTERS
 The 8-character id from the table is enough. A run that failed outright:
 
 ```
-$ lm run get 0c5618e6
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-0c5618e6  products   default   Failed  0   0    0        0             2026-10-19 01:39  2026-10-19 01:39
+$ lm run get 260c1e76
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+260c1e76  products   default   Failed  0   0    0        0             2026-12-28 21:28  2026-12-28 21:28
 ✖ run failed: SFTP connect failed: host not resolved
 ```
 
@@ -59,9 +59,9 @@ What `lm run get` tells you, and where to go next:
 A cell warning, as it appears:
 
 ```
-$ lm run get 4aaff94f
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-4aaff94f  invoices   default   Completed  4   4    0        0             2026-10-19 01:39  2026-10-19 01:39
+$ lm run get d72c0320
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+d72c0320  invoices   default   Completed  4   4    0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ⚠ 1 cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written
 ```
 

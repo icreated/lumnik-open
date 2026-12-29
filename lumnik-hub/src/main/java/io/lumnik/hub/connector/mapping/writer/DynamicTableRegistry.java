@@ -20,6 +20,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -138,14 +139,6 @@ public class DynamicTableRegistry {
   public String rowHashColumn(Long tenantId, String fqn) {
     return registered("DynamicTableRegistry.rowHashColumn", tenantId, fqn, true)
         ? HYBRID_HASH_COLUMN : DYNAMIC_HASH_COLUMN;
-  }
-
-  /**
-   * The same answer from a registry row's {@code mapping_id} alone, for a caller that already holds it (a citation's
-   * metadata): no query. The marker is what {@link #rowHashColumn} tests with {@code LIKE}.
-   */
-  public static String rowHashColumnOf(String mappingId) {
-    return mappingId != null && mappingId.startsWith(HYBRID_MAPPING_PREFIX) ? HYBRID_HASH_COLUMN : DYNAMIC_HASH_COLUMN;
   }
 
   /**
@@ -443,11 +436,11 @@ public class DynamicTableRegistry {
   /**
    * A table's name carries neither its tenant nor its connector ({@code t_<name>}), so two
    * connectors — of one tenant or of two — can write into the same table (#1186). The table goes
-   * only with its last writer: while another registration names it, or it holds a row this
-   * connector did not write, only this connector's rows are deleted. A row is this connector's by
+   * only with its last writer: while another registration names it, or it holds a row that is not
+   * this connector's, only this connector's rows are deleted. A row is this connector's by
    * its lineage column: {@code _run_id} (a run of the connector) on a {@code t_*} table,
-   * {@code connector_id} on a hybrid one. A table with neither is dropped once no registration
-   * names it, as before.
+   * {@code connector_id} on a hybrid one, the last connector that changed it (#2812). A table with
+   * neither is dropped once no registration names it, as before.
    *
    * <p>Runs under {@link DynamicTableWriter}'s first-write lock on {@code schema.table}, taken
    * exclusively, the blocking way: a {@code t_*} table's first write holds it too, and a hybrid write holds it shared
@@ -492,8 +485,8 @@ public class DynamicTableRegistry {
   /**
    * What a delete of {@code connectorId} does to one of its tables — the rule {@link #dropIfLastWriter}
    * applies and {@link #rowsGoingWith} counts: drop it, or keep it and delete the rows {@code mine}
-   * picks (null: none). Kept while another connector's registration names it, or it holds a row this
-   * connector did not write.
+   * picks (null: none). Kept while another connector's registration names it, or it holds a row
+   * that is not this connector's.
    */
   private record Plan(boolean drop, String mine) {}
 
@@ -552,10 +545,28 @@ public class DynamicTableRegistry {
   /**
    * The advisory lock on who writes a table for a tenant (#2761): a registration takes it exclusive, whoever acts on the
    * table's writers in a transaction ({@code TableScope.held}) shared — a writer not registered yet has no row to lock.
-   * Its own key, not {@code TableLock}'s table key: a hybrid write holds that one shared while it registers.
+   * Its own key, not {@code TableLock}'s table key: a hybrid write holds that one shared while it registers. The table
+   * under the name PostgreSQL keeps: two longer names that begin the same are one table.
    */
   public static String writersKey(long tenantId, String fqn) {
-    return "table-writers:" + tenantId + ":" + fqn;
+    int dot = fqn.indexOf('.') + 1;
+    return "table-writers:" + tenantId + ":" + fqn.substring(0, dot) + SqlIdentifiers.keptName(fqn.substring(dot));
+  }
+
+  /**
+   * Whether a connector other than {@code own} is recorded as writing the table for the tenant. Under a shared
+   * {@link #writersKey} in {@code c}'s transaction, the answer holds until its end: a writer is recorded before its first
+   * row, and waits for that lock.
+   */
+  public static boolean writtenByAnother(Connection c, long tenantId, String tableSchema, String tableName, UUID own) {
+    return Jdbc.exists(c, "DynamicTableRegistry.writtenByAnother", "SELECT 1 FROM connector.dynamic_table WHERE tenant_id = ? "
+        + "AND table_schema = ? AND table_name::name = ?::name "   // the name cast keeps what PostgreSQL keeps of a table's
+        + "AND connector_id IS NOT NULL AND connector_id IS DISTINCT FROM ?", ps -> {
+      ps.setLong(1, tenantId);
+      ps.setString(2, tableSchema);
+      ps.setString(3, tableName);
+      ps.setObject(4, own, Types.OTHER);
+    });
   }
 
   /** Upsert the schema registry entry, linking it to its owning connector (for scope discovery). */
@@ -578,6 +589,23 @@ public class DynamicTableRegistry {
     Jdbc.advisoryXactLock(c, "DynamicTableRegistry.register writers", writersKey(tenantId, tableSchema + "." + tableName));
     Jdbc.update(c, "DynamicTableRegistry.register", REGISTER_SQL,
         registerBinder(tenantId, mappingId, tableSchema, tableName, schema, connectorId));
+  }
+
+  /**
+   * The columns {@code connectorId} is recorded with, none when it is not: read under the {@link #writersKey} a
+   * registration in the same transaction takes, so no other changes them in between.
+   */
+  Map<String, String> recordedColumns(Connection c, long tenantId, String mappingId, String tableSchema, String tableName,
+                                      UUID connectorId) {
+    Jdbc.advisoryXactLock(c, "DynamicTableRegistry.recordedColumns writers", writersKey(tenantId, tableSchema + "." + tableName));
+    Map<String, String> columns = new LinkedHashMap<>();
+    Jdbc.query(c, "DynamicTableRegistry.recordedColumns", "SELECT col.key, col.value FROM connector.dynamic_table dt, "
+        + "jsonb_each_text(dt.schema_inferred) col WHERE dt.tenant_id = ? AND dt.mapping_id = ? AND dt.connector_id = ?", ps -> {
+      ps.setLong(1, tenantId);
+      ps.setString(2, mappingId);
+      ps.setObject(3, connectorId);
+    }, rs -> columns.put(rs.getString(1), rs.getString(2)));
+    return columns;
   }
 
   private static final String REGISTER_SQL = "INSERT INTO connector.dynamic_table " +

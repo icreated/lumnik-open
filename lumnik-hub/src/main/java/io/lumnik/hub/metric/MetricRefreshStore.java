@@ -222,10 +222,10 @@ public class MetricRefreshStore {
     }
 
     /**
-     * A materialised metric a tenant reads, with the definition version an obligation for it carries and its entity,
-     * lower-case.
+     * A materialised metric a tenant reads, with the definition version an obligation for it carries, its entity,
+     * lower-case, and its owner, null when it is shared.
      */
-    public record Materialised(String metric, int definitionVersion, String entity) {}
+    public record Materialised(String metric, int definitionVersion, String entity, Long owner) {}
 
     /**
      * The {@code materialize}d, {@code valid} metrics of {@code tenant}'s universe (its own, or shared) whose entity reads
@@ -263,15 +263,15 @@ public class MetricRefreshStore {
      */
     private List<Materialised> over(Connection c, long tenant,
                                     BiPredicate<String, Supplier<Optional<Reads>>> test) {
-        record Over(String metric, String entity, int version) {}
+        record Over(String metric, String entity, int version, Long owner) {}
         Map<String, Optional<Reads>> reads = new HashMap<>();
-        return Jdbc.query(c, "MetricRefreshStore.materialisedOver", "SELECT name, lower(entity), definition_version "
+        return Jdbc.query(c, "MetricRefreshStore.materialisedOver", "SELECT name, lower(entity), definition_version, owner_tenant_id "
             + "FROM core.metric_manifest WHERE materialize AND status = 'valid' AND " + READS_UNIVERSE
             + " ORDER BY name COLLATE \"C\"", ps -> bindUniverse(ps, tenant),
-            rs -> new Over(rs.getString(1), rs.getString(2), rs.getInt(3))).stream()
+            rs -> new Over(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getObject(4, Long.class))).stream()
             .filter(o -> test.test(o.entity(),
                 () -> reads.computeIfAbsent(o.entity(), e -> MetricWatermark.reads(c, tenant, e))))
-            .map(o -> new Materialised(o.metric(), o.version(), o.entity())).toList();
+            .map(o -> new Materialised(o.metric(), o.version(), o.entity(), o.owner())).toList();
     }
 
     /**
@@ -289,7 +289,7 @@ public class MetricRefreshStore {
             }, rs -> new Pending(Jdbc.instant(rs, 1), rs.getString(2)))
             .map(p -> new Availability(decided.computing() ? Availability.State.COMPUTING : Availability.State.REFRESHING,
                 decided.asOf(), decided.computedAt(), p.since(), p.lastError(), decided.coverageAsOf(), decided.windows(),
-                decided.heldBy(), decided.generation()))
+                decided.heldBy(), decided.generation(), decided.leftOut()))
             .orElse(decided);
     }
 

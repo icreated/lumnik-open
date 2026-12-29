@@ -49,7 +49,7 @@ public class EntityManifestParser {
   private static final Set<String> ROOT_KEYS = Set.of(
       "apiVersion", "kind", "name", "label", "match", "sources", "scopes", "description", "columns",
       "resolution", "joins", "zone", "points", "formulas", "durations", "spans");
-  private static final Set<String> SOURCE_KEYS = Set.of("table", "map", "latest_by", "previous", "units");
+  private static final Set<String> SOURCE_KEYS = Set.of("table", "map", "latest_by", "previous", "units", "rows_without_key");
   private static final Set<String> POINT_KEYS = Set.of("name", "lat", "lon");
   /** The author's call (#1974): a card line per point, so a bound on what the model reads. */
   private static final int MAX_POINTS = 8;
@@ -846,6 +846,9 @@ public class EntityManifestParser {
       throw new IllegalArgumentException("source table is required");
     if (s.map() == null || s.map().isEmpty())
       throw new IllegalArgumentException("source '" + s.table() + "' map must have at least one column");
+    if (s.rowsWithoutKey() != null && !s.acceptsRowsWithoutKey())   // #2720: never a value guessed as a yes or a no
+      throw new IllegalArgumentException("source '" + s.table() + "': rows_without_key must be "
+          + EntityManifest.Source.ACCEPTED + ", or left out");
   }
 
   private static void requireMappedColumns(EntityManifest.Source s, Map<String, String> canonAcrossSources) {

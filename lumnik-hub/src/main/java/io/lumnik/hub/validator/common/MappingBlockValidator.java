@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.mapping.hooks.ColumnEffect;
 import io.lumnik.hub.connector.mapping.hooks.HookCatalog;
 import io.lumnik.hub.connector.mapping.hooks.HookDescriptor.Tier;
 import io.lumnik.hub.connector.mapping.hooks.UnknownHookParameterException;
+import io.lumnik.hub.connector.mapping.hooks.dataset.EnrichContextHook;
 import io.lumnik.hub.connector.mapping.spec.ErrorPolicy;
 import io.lumnik.hub.connector.mapping.spec.HookInvocation;
 import io.lumnik.hub.validator.ValidationError;
@@ -49,6 +50,7 @@ public class MappingBlockValidator {
         errs.addAll(onErrorThatCannotBeRead(mapping, at));
         errs.addAll(fillDownRefusals(mapping, at));
         errs.addAll(regexExtractOverwrites(mapping, at));
+        errs.addAll(valuesNewAtEachRead(mapping, at));
         return errs;
     }
 
@@ -67,6 +69,40 @@ public class MappingBlockValidator {
             }
         }
         return errs;
+    }
+
+    /**
+     * #2726: a value the hook makes anew at each read — the moment, a random id — is part of what a row is compared by. A
+     * file read again, unchanged, then brings new rows: twice the rows from a drop folder, every row replaced elsewhere.
+     * A warning: right for a source each row of which is read once.
+     */
+    private static List<ValidationError> valuesNewAtEachRead(JsonNode mapping, String at) {
+        List<ValidationError> errs = new ArrayList<>();
+        JsonNode dataset = hooksOf(mapping, "dataset");
+        for (int i = 0; i < dataset.size(); i++) {
+            for (Iterator<Map.Entry<String, JsonNode>> it = dataset.get(i).path("enrich-context").fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> column = it.next();
+                if (!EnrichContextHook.NOW.equals(column.getValue().asText())) continue;
+                errs.add(newAtEachRead(at + ".dataset[" + i + "].enrich-context." + column.getKey(), column.getKey(),
+                    "Drop it: the table already says when each row was written, in _ingested_at — indexed_at for a REST endpoint"));
+            }
+        }
+        JsonNode cell = hooksOf(mapping, "cell");
+        for (int i = 0; i < cell.size(); i++) {
+            JsonNode uuid = cell.get(i).path("to-uuid");
+            boolean random = uuid.path("generate").asBoolean(false) || "generate".equals(uuid.path("on-invalid").asText());
+            if (!random || uuid.hasNonNull("generate-from")) continue;
+            errs.add(newAtEachRead(at + ".cell[" + i + "].to-uuid", uuid.path("column").asText(),
+                "Add generate-from: <column that identifies the row> — the same value then gives the same id; an empty "
+                    + "cell gets one too"));
+        }
+        return errs;
+    }
+
+    private static ValidationError newAtEachRead(String at, String column, String instead) {
+        return new ValidationError(at, Severity.WARNING, "column '" + column + "' takes a new value at each read: a row "
+            + "read again, unchanged at the source, is then a changed row — added beside its old version, or rewritten",
+            List.of(instead));
     }
 
     /** The keys the run reads under a {@code mapping}, in the order a mapping runs them. */

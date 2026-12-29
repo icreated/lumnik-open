@@ -8,6 +8,7 @@ import io.lumnik.common.unit.UnitRef;
 import io.lumnik.hub.metric.MetricValidator;
 import io.lumnik.hub.metric.MetricExpr;
 import io.lumnik.hub.metric.MetricExprParser;
+import io.lumnik.hub.view.ClockOperand;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -254,7 +255,8 @@ public record EntityManifest(String kind, String name, String label,
       @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> map,
       @JsonProperty("latest_by") String latestBy,
       String previous,
-      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> units) {
+      @JsonDeserialize(as = LinkedHashMap.class) Map<String, String> units,
+      @JsonProperty("rows_without_key") String rowsWithoutKey) {
 
     /** The suffix of a column's reading a window before its latest (#2436). */
     public static final String BEFORE = "_before";
@@ -267,9 +269,17 @@ public record EntityManifest(String kind, String name, String label,
       units = units == null ? new LinkedHashMap<>() : units;
     }
 
+    /** The one value of {@code rows_without_key} (#2720): the rows the view leaves out are ordinary in this source. */
+    public static final String ACCEPTED = "accepted";
+
+    /** Whether a row without its key, still counted and shown, lowers no figure's trust (#2720). */
+    public boolean acceptsRowsWithoutKey() {
+      return ACCEPTED.equals(rowsWithoutKey);
+    }
+
     /** A source writing every column in the column's own unit. */
     public Source(String table, Map<String, String> map, String latestBy, String previous) {
-      this(table, map, latestBy, previous, null);
+      this(table, map, latestBy, previous, null, null);
     }
 
     /** A source whose every row takes part in the fusion. */
@@ -543,6 +553,36 @@ public record EntityManifest(String kind, String name, String label,
       if (f == null) continue;
       for (String operand : f.operands())
         if (all.add(operand)) pending.add(operand);
+    }
+    return all;
+  }
+
+  /**
+   * {@code read} and every column of the row they come from, transitively: a formula's operands, as
+   * {@link #withFormulaOperands}, and a lookup's {@code from}, a metric join's keys, a duration's dates, what a span
+   * reads of the row, a previous reading's window (#2720: which figures a missing value reaches).
+   */
+  public Set<String> dependencies(Collection<String> read) {
+    LinkedHashSet<String> all = new LinkedHashSet<>();
+    ArrayDeque<String> pending = new ArrayDeque<>(read);
+    Set<String> fused = new HashSet<>(fusedColumns());
+    while (!pending.isEmpty()) {
+      String column = pending.poll();
+      if (!all.add(column) || fused.contains(column)) continue;
+      for (Join j : joins) if (j.map().containsValue(column)) pending.add(j.from());
+      for (Source s : sources)   // a reading before is found by its window, which may be a column of the row
+        if (s.previous() != null && s.previousColumns(match).containsValue(column)
+            && ClockOperand.ago(s.previous()).column() != null) pending.add(ClockOperand.ago(s.previous()).column());
+      metricJoinOf(column).ifPresent(j -> pending.addAll(j.on().values()));
+      formulaOf(column).ifPresent(f -> pending.addAll(f.operands()));
+      Duration d = durations.get(column);
+      if (d != null) pending.addAll(List.of(d.from(), d.to()));
+      spans.forEach((name, span) -> {
+        if (Span.SUFFIXES.stream().noneMatch(suffix -> column.equals(name + suffix))) return;
+        pending.addAll(List.of(span.rowColumn(), span.from()));
+        if (span.to() != null) pending.add(span.to());
+        if (span.condition().rowColumn() != null) pending.add(span.condition().rowColumn());
+      });
     }
     return all;
   }

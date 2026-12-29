@@ -3,6 +3,9 @@
 > A customer has a credit limit. Beside it, you want what the customer still has on order, as the
 > hub computes it from the orders. A metric join brings a stored metric's values onto each row.
 
+One metric beside each row: start here. A formula over two metrics:
+[Compose a figure from several metrics](#compose-a-figure-from-several-metrics).
+
 ## Join a table or a metric
 
 | | **Join a table** (`table:`) | **Join a metric** (`metric:`) |
@@ -211,7 +214,7 @@ JOINED     En cours par client · result 3 · as of 2026-12-10 23:58
 - **What the decision keeps:** the result it read (its number, its date), each joined value its
   condition, its message or its `emit.fields` read, with its unit and its definition. A formula's
   definition names every measure it reads, as a decision on a metric cites it, with its `parts`
-  ([What a decision cites](apps/processes.md#what-a-decision-cites)). `lm inbox get` prints them under
+  ([What a decision cites](apps/processes-metrics.md#what-a-decision-cites)). `lm inbox get` prints them under
   `JOINED`, the app under *Métriques jointes*, each part once per metric. A row that read no result
   says `no result read`.
 

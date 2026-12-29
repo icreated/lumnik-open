@@ -56,7 +56,7 @@ the one of 1 July, and give it the time the ERP wrote it, 18:00 UTC:
 ```bash
 docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-invoice-lines-jul01.csv \
   hub:/tmp/drop/1/acme-desk/acme-invoice-lines.csv
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-07-01 18:00 UTC' /tmp/drop/1/acme-desk/acme-invoice-lines.csv
 ```
 
@@ -64,16 +64,18 @@ Each export on this page is dated this way, to replay the ERP's calendar. So in 
 `STARTED` and `computed` show when the runs actually ran, and `COVERAGE` and `data as of` show the
 export they read.
 
-Then run the connector and apply the entity and the metric:
+`-u root` is needed: a file you copied into the container does not belong to the hub's user.
+
+Then apply the connector, run it, and apply the entity and the metric:
 
 ```
 $ lm apply -f docs/apps/demo/sources/97-invoice-lines.yaml
 Applied connector "acme-desk-invoice-lines" — 1 endpoint
 $ lm connector run acme-desk-invoice-lines
-run scheduled: 7d8c7a08-477a-4dda-878b-3aeba1e55d67
-$ lm run get 7d8c7a08
+run scheduled: c8f98d7e-69d9-4e46-8394-0f4b27e362db
+$ lm run get c8f98d7e
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-7d8c7a08  acme-desk-invoice-lines  default   Completed  8   8    0        0             2026-12-11 18:56  2026-12-11 18:56  2026-07-01 20:00
+c8f98d7e  acme-desk-invoice-lines  default   Completed  8   8    0        0             2026-12-28 15:39  2026-12-28 15:39  2026-07-01 20:00
 $ lm entity apply -f docs/apps/demo/entities/91-invoice-line.yaml
 Applied entity "DeskInvoiceLine" → connector."v_deskinvoiceline"
 $ lm metric apply -f docs/apps/demo/metrics/80-family-quarter.yaml
@@ -113,7 +115,7 @@ Roulements   2700  770                                                          
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-07-01), previous [2026-04-01, 2026-04-01), 0 complete days
   data as of: 2026-07-01T18:00:00Z (held by acme-desk-invoice-lines/default)
-  computed 2026-12-11T17:56:40.060902Z
+  computed 2026-12-28T14:39:53.039632Z
   coverage 2026-07-01T18:00:00Z
 ```
 
@@ -127,16 +129,16 @@ The ERP exports again on 10 August, at 18:00 UTC, with the invoices of July and 
 ```bash
 docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-invoice-lines.csv \
   hub:/tmp/drop/1/acme-desk/acme-invoice-lines.csv
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-08-10 18:00 UTC' /tmp/drop/1/acme-desk/acme-invoice-lines.csv
 ```
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: e9a26307-51d6-43e9-bc32-21f1fee1ae95
-$ lm run get e9a26307
+run scheduled: 5810541d-dad4-47e0-a975-e0cacc5a441b
+$ lm run get 5810541d
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-e9a26307  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-11 18:56  2026-12-11 18:56  2026-08-10 20:00
+5810541d  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-08-10 20:00
 $ lm metric get family_quarter
 Trimestre à date par famille
 
@@ -159,7 +161,7 @@ Roulements   4670   1320   1970                  2100                   550     
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-08-10), previous [2026-04-01, 2026-05-11), 40 complete days
   data as of: 2026-08-10T18:00:00Z (held by acme-desk-invoice-lines/default)
-  computed 2026-12-11T17:56:52.001061Z
+  computed 2026-12-28T14:39:58.034076Z
   coverage 2026-08-10T18:00:00Z
 ```
 
@@ -175,9 +177,8 @@ Roulements   4670   1320   1970                  2100                   550     
   to 10 May.
 - **The ends are exclusive.** `[start, end)` stops the day before `end`. 10 August is in neither
   window.
-- **A shorter period before.** A rule this capture does not reach: when the period before has fewer
-  days, both sides stop there. On 31 March, a `month` entry with `to_date` counts 30 days of March;
-  February has 28: both windows hold 28 days.
+- **A shorter period before.** Both sides stop where the shorter one ends. On 31 March, this month has 30 complete days
+  and February has 28: 28 days are compared on both sides.
 
 The figures, family by family:
 
@@ -252,7 +253,7 @@ Roulements   4670   1150             0                 2026-07-01          2026-
   trois_mois = over date_piece, the last 3 complete months against the 3 complete months before (Europe/Paris)
   trois_mois: current [2026-05-01, 2026-08-01), previous [2026-02-01, 2026-05-01), 92 complete days
   data as of: 2026-08-10T18:00:00Z (held by acme-desk-invoice-lines/default)
-  computed 2026-12-11T17:57:01.006277Z
+  computed 2026-12-28T14:40:03.007500Z
   coverage 2026-08-10T18:00:00Z
 ```
 
@@ -272,7 +273,7 @@ Roulements   4670   1150             0                 2026-07-01          2026-
 ## Watch it with a Process
 
 **Be told when a family's quarter falls 10 % behind.** A Process on the metric reads the entry's
-columns like any other ([Watch a metric](processes.md#watch-a-metric)):
+columns like any other ([Watch a metric](processes-metrics.md#watch-a-metric)):
 
 ```yaml
 --8<-- "docs/apps/demo/processes/70-quarter-decline.yaml"
@@ -306,16 +307,16 @@ starting point, not news.
 The ERP exports again on 11 August, at 18:00 UTC. No invoice was added:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-08-11 18:00 UTC' /tmp/drop/1/acme-desk/acme-invoice-lines.csv
 ```
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: 5c829c11-007f-487b-9c19-c99782e0d6e5
-$ lm run get 5c829c11
+run scheduled: b2de88e6-20db-41c9-b295-0b3791c57fe7
+$ lm run get b2de88e6
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-5c829c11  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-11 18:57  2026-12-11 18:57  2026-08-11 20:00
+b2de88e6  acme-desk-invoice-lines  default   Completed  16  16   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-08-11 20:00
 $ lm metric get family_quarter
 Trimestre à date par famille
 
@@ -338,11 +339,11 @@ Roulements   4670   1320   1970                  2700                   550     
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-07-01, 2026-08-11), previous [2026-04-01, 2026-05-12), 41 complete days
   data as of: 2026-08-11T18:00:00Z (held by acme-desk-invoice-lines/default)
-  computed 2026-12-11T17:57:17.003260Z
+  computed 2026-12-28T14:40:08.023460Z
   coverage 2026-08-11T18:00:00Z
 $ lm inbox
-ID   WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
-199  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
+ID  WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
+11  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
 ```
 
 - The file's time changed: the run reads it again and attests 11 August.
@@ -358,28 +359,28 @@ The ERP exports on 25 October, at 18:00 UTC, with the invoices since August:
 ```bash
 docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-invoice-lines-oct25.csv \
   hub:/tmp/drop/1/acme-desk/acme-invoice-lines.csv
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-10-25 18:00 UTC' /tmp/drop/1/acme-desk/acme-invoice-lines.csv
 ```
 
 ```
 $ lm connector run acme-desk-invoice-lines
-run scheduled: a4f01a9c-23b7-4f01-a7c4-bd185d509912
-$ lm run get a4f01a9c
+run scheduled: 8adb9bbc-ff66-4d1d-960a-886a29221d2a
+$ lm run get 8adb9bbc
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-a4f01a9c  acme-desk-invoice-lines  default   Completed  24  24   0        0             2026-12-11 18:57  2026-12-11 18:57  2026-10-25 19:00
+8adb9bbc  acme-desk-invoice-lines  default   Completed  24  24   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-10-25 19:00
 $ lm inbox
-ID   WHEN      PROCESS          MESSAGE                                                      ENTITY_KEY
-205  just now  quarter-decline  Roulements : trimestre à date -39.1 % — 700 € contre 1150 €  {"famille":"Roulements"}
-204  just now  quarter-decline  Filtration : trimestre à date -13.8 % — 690 € contre 800 €   {"famille":"Filtration"}
-199  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €   {"famille":"Roulements"}
+ID  WHEN      PROCESS          MESSAGE                                                      ENTITY_KEY
+17  just now  quarter-decline  Roulements : trimestre à date -39.1 % — 700 € contre 1150 €  {"famille":"Roulements"}
+16  just now  quarter-decline  Filtration : trimestre à date -13.8 % — 690 € contre 800 €   {"famille":"Filtration"}
+11  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €   {"famille":"Roulements"}
 ```
 
 The current window now starts on 1 October: a new quarter. With `roll: rearm`, every family starts
 again outside the rule, without a decision. This result is the quarter's first:
 
 - **Roulements** is 39.1 % behind the same 24 days of the third quarter. It decides again, for this
-  quarter. Decision 199, taken in August, stays open: a roll closes and acks nothing. The inbox is
+  quarter. Decision 11, taken in August, stays open: a roll closes and acks nothing. The inbox is
   human work.
 - **Filtration** has been behind since the process was applied, and never decided: that was its
   starting point. In the new quarter it is news: it decides.
@@ -388,10 +389,10 @@ again outside the rule, without a decision. This result is the quarter's first:
 The detail says when the period started:
 
 ```
-$ lm inbox get 205
-DECISION   205 · quarter-decline · 2026-12-11 18:57 · open
+$ lm inbox get 17
+DECISION   17 · quarter-decline · 2026-12-28 15:40 · open
 MESSAGE    Roulements : trimestre à date -39.1 % — 700 € contre 1150 €
-METRIC     Trimestre à date par famille · result 36 · as of 2026-10-25 19:00 (held by acme-desk-invoice-lines/default)
+METRIC     Trimestre à date par famille · result 6 · as of 2026-10-25 19:00 (held by acme-desk-invoice-lines/default)
 SUBJECT    famille Roulements
 WHY        trimestre_croissance_ca < -10: -39.1 %  (formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z)
            trimestre_days >= 20: 24 days  (over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris): the complete days in the current window; current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z)
@@ -403,9 +404,9 @@ DISPUTED   0
 ```
 
 - `WHY` and `CITED`: each value with its definition, then its windows, its complete days and the
-  coverage they were cut at. Decision 199 cites `[2026-07-01, 2026-08-11)`; this one
+  coverage they were cut at. Decision 11 cites `[2026-07-01, 2026-08-11)`; this one
   `[2026-10-01, 2026-10-25)`. The two quarters never merge.
-- `SINCE`: the decision was taken at the new period's first result. Decision 204 reads the same.
+- `SINCE`: the decision was taken at the new period's first result. Decision 16 reads the same.
 
 In the app, a decision's sheet says when its period started:
 `nouvelle période : trimestre depuis le 2026-10-01`.
@@ -417,9 +418,18 @@ declares `periods` shows its windows beside its classes, as
 
 ### The quarter's first days
 
-This capture comes from another run of the same steps, with one more export on 5 October
-(`acme-invoice-lines-oct05.csv`, at 18:00 UTC). Its decision ids and result numbers differ from
-the ones above.
+What if the ERP also exports on 5 October? lumnik never goes back in time: to see it, do this export **before** the one of
+25 October, on a new hub.
+
+```bash
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-invoice-lines-oct05.csv \
+  hub:/tmp/drop/1/acme-desk/acme-invoice-lines.csv
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
+  touch -d '2026-10-05 18:00 UTC' /tmp/drop/1/acme-desk/acme-invoice-lines.csv
+lm connector run acme-desk-invoice-lines
+```
+
+This capture comes from such a hub. Its decision ids and result numbers differ from the ones above.
 
 ```
 $ lm metric get family_quarter
@@ -444,11 +454,11 @@ Roulements   5570   1580   0                     0                      0       
   trimestre = over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris)
   trimestre: current [2026-10-01, 2026-10-05), previous [2026-07-01, 2026-07-05), 4 complete days
   data as of: 2026-10-05T18:00:00Z (held by acme-desk-invoice-lines/default)
-  computed 2026-12-11T17:59:07.057665Z
+  computed 2026-12-28T14:43:37.013433Z
   coverage 2026-10-05T18:00:00Z
 $ lm inbox
-ID   WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
-217  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
+ID  WHEN      PROCESS          MESSAGE                                                     ENTITY_KEY
+12  just now  quarter-decline  Roulements : trimestre à date -27 % — 1970 € contre 2700 €  {"famille":"Roulements"}
 ```
 
 - The quarter rolls here, on 5 October: every family starts again outside.
@@ -457,7 +467,7 @@ ID   WHEN      PROCESS          MESSAGE                                         
   A figure divided by 0 has no value.
 
 On 25 October, Roulements and Filtration decide as above. Their `SINCE` reads
-`not met at result 40`, the result of 5 October: the rule was false there.
+`not met at result 4`, the result of 5 October: the rule was false there.
 
 ### `rearm` or `continue`
 
@@ -469,8 +479,6 @@ over one. It has no default: each choice is a business intention.
 |---|---|
 | `rearm` | every group starts again outside, without a decision. The first result of the period where the rule holds decides, once |
 | `continue` | the state crosses the period. A group inside at the end of the third quarter, and still inside at the first result of the fourth, decides nothing |
-
-The captures above play `rearm` only. What follows is stated, not captured:
 
 - `rearm` suits periodic steering: growth, margin, a bonus, a target.
 - `continue` suits a state the calendar does not change: an excess exposure, a critical stock.
@@ -498,7 +506,7 @@ a period back.
 then `entered_since`:
 
 ```
-$ lm inbox get 205 -o json | jq '.evidence.values[0] | del(.parts)'
+$ lm inbox get 17 -o json | jq '.evidence.values[0] | del(.parts)'
 {
   "unit": "%",
   "value": -39.1,
@@ -514,7 +522,7 @@ $ lm inbox get 205 -o json | jq '.evidence.values[0] | del(.parts)'
   },
   "definition": "formula(round(((trimestre_ca_current - trimestre_ca_previous) / trimestre_ca_previous) * 100, 1)); trimestre_ca_current = ca over the current window; trimestre_ca_previous = ca over the previous window; ca = sum(greatest(montant_ht, 0)); over: by famille; over date_piece, the quarter to date against the previous quarter to the same day (Europe/Paris); current [2026-10-01, 2026-10-25), previous [2026-07-01, 2026-07-25), 24 complete days, coverage 2026-10-25T18:00:00Z"
 }
-$ lm inbox get 205 -o json | jq '.evidence.entered_since'
+$ lm inbox get 17 -o json | jq '.evidence.entered_since'
 {
   "period_started": [
     {
@@ -529,12 +537,12 @@ $ lm inbox get 205 -o json | jq '.evidence.entered_since'
 |---|---|
 | `window` | the entry, its four bounds (ends exclusive), its complete days and the coverage, as the result held them |
 | `definition` | the rule first, the same in every result; then the window this value was read over |
-| `parts` | a formula's definition as a list of [its parts](processes.md#what-a-decision-cites) (left out by `del(.parts)` above). Its last part is the entry's rule, followed by the window |
+| `parts` | a formula's definition as a list of [its parts](processes-metrics.md#what-a-decision-cites) (left out by `del(.parts)` above). Its last part is the entry's rule, followed by the window |
 | `entered_since.period_started` | under `rearm`, when no result of the new period found the group outside: an ordered list of the entries that rolled, each with its new first day. Every entry that rolled is cited, even one the Process no longer reads. Otherwise, and always under `continue`: `last_outside_generation`, the number of the last result where the group was outside the rule |
 
 The rule never holds a date: a new period is not a change of definition. The `reading` beside the
 evidence carries the same `window` on each condition and each cited value. The rest of the evidence
-reads as for any [process on a metric](processes.md#what-a-decision-cites).
+reads as for any [process on a metric](processes-metrics.md#what-a-decision-cites).
 
 ## Empty values
 
@@ -547,7 +555,7 @@ reads as for any [process on a metric](processes.md#what-a-decision-cites).
 | A formula divided by 0 | empty |
 
 The captures above show the first day (1 July), a window with no row (June, and 1 to 4 July) and a
-division by 0 (5 October). No coverage and a sum over empty values are rules, not captured.
+division by 0 (5 October).
 
 A condition on an empty value is neither true nor false. When another condition is false, the rule
 is false and the group is outside: on 5 October, `croissance_ca` is empty and `trimestre_days>=20`
@@ -640,7 +648,7 @@ Each names its path, as other metric refusals do:
 
 - [kind: Metric — count](metrics.md) — measures, `by`, and [Heavy metrics](metrics.md#heavy-metrics).
 - [kind: Metric — a measure over time](metrics-over-time.md) — a series of periods, and the coverage.
-- [kind: Process — react](processes.md#watch-a-metric) — a process on a metric.
+- [kind: Process — react](processes-metrics.md#watch-a-metric) — a process on a metric.
 - [Entities — join a metric](../entities-metric-joins.md#join-a-periods-window) — a period's window on
   each row of an entity, and a process on those rows.
 - [Periods — close](periods.md) — where each subject stood on the day a period was closed.

@@ -46,8 +46,8 @@ lm connector run res-crm
 
 ```
 $ lm run list --connector res-crm
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3139233c  res-crm    default   Completed  5   5    0        0             2026-10-19 01:47  2026-10-19 01:47
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+e77a88cc  res-crm    default   Completed  5   5    0        0             2026-12-28 19:52  2026-12-28 19:52  2026-12-28 19:52
 ```
 
 The entity declares one rule: same email address, compared in lower case.

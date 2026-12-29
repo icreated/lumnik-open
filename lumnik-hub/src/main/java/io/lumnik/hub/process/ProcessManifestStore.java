@@ -181,11 +181,24 @@ public class ProcessManifestStore {
 
     /** One Process by id, enabled or not; a manifest that cannot be read throws, it is never left out in silence. */
     public Optional<Watching> findWatching(Connection c, long tenantId, UUID id) {
-        return Jdbc.queryOne(c, "ProcessManifestStore.findWatching",
-            "SELECT id, yaml_text, enabled, revision FROM core.process_manifest WHERE tenant_id = ? AND id = ?", ps -> {
-                ps.setLong(1, tenantId);
-                ps.setObject(2, id);
-            }, rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3), rs.getLong(4))));
+        return watching(c, "id = ?", ps -> {
+            ps.setLong(1, tenantId);
+            ps.setObject(2, id);
+        });
+    }
+
+    /** {@link #findWatching(Connection, long, UUID)} by name; empty when it was removed. */
+    Optional<Watching> findWatching(Connection c, long tenantId, String name) {
+        return watching(c, "name = ?", ps -> {
+            ps.setLong(1, tenantId);
+            ps.setString(2, name);
+        });
+    }
+
+    private static Optional<Watching> watching(Connection c, String which, Jdbc.Binder binder) {
+        return Jdbc.queryOne(c, "ProcessManifestStore.findWatching", "SELECT id, yaml_text, enabled, revision "
+            + "FROM core.process_manifest WHERE tenant_id = ? AND " + which, binder,
+            rs -> new Watching(rs.getObject(1, UUID.class), stored(rs.getString(2), rs.getBoolean(3), rs.getLong(4))));
     }
 
     /**
@@ -244,9 +257,15 @@ public class ProcessManifestStore {
         Jdbc.update(adminDs, "ProcessManifestStore.setEnabled", SET_ENABLED_SQL, setEnabledBinder(tenantId, name, enabled));
     }
 
-    /** {@link #setEnabled} on the caller's connection: enabling a metric Process re-baselines it in the same transaction. */
-    public void setEnabled(Connection c, long tenantId, String name, boolean enabled) {
-        Jdbc.update(c, "ProcessManifestStore.setEnabled", SET_ENABLED_SQL, setEnabledBinder(tenantId, name, enabled));
+    /**
+     * Enables a Process on the caller's connection, only as it was judged, at {@code revision} ({@link #disableAsJudged}):
+     * false when it changed since, and nothing is written. Its row is then held until the transaction ends.
+     */
+    static boolean enableAsJudged(Connection c, long tenantId, String name, long revision) {
+        return Jdbc.update(c, "ProcessManifestStore.enableAsJudged", SET_ENABLED_SQL + " AND revision = ?", ps -> {
+            setEnabledBinder(tenantId, name, true).bind(ps);
+            ps.setLong(4, revision);
+        }) == 1;
     }
 
     /**
@@ -263,6 +282,14 @@ public class ProcessManifestStore {
                 ps.setString(2, name);
                 ps.setLong(3, revision);
             }, rs -> rs.getObject(1, UUID.class));
+    }
+
+    /** Disables a Process still in {@code scope}, the one its caller was let in by; false when it moved or went meanwhile. */
+    boolean disable(long tenantId, String name, String scope) {
+        return Jdbc.update(adminDs, "ProcessManifestStore.disable", SET_ENABLED_SQL + " AND scope = ?", ps -> {
+            setEnabledBinder(tenantId, name, false).bind(ps);
+            ps.setString(4, scope);
+        }) == 1;
     }
 
     private static final String SET_ENABLED_SQL = "UPDATE core.process_manifest SET enabled = ?, updated_at = NOW(), "
@@ -421,6 +448,20 @@ public class ProcessManifestStore {
                 ManifestOwner.bind(ps, 3, owner);
             }, leniently(rs -> new OfTenant(rs.getLong(1), stored(rs.getString(2), true, rs.getLong(3)))))
             .stream().flatMap(Optional::stream).toList();
+    }
+
+    /** An enabled Process as its columns name it, its manifest unread. */
+    record Enabled(long tenant, String name, String scope, long revision) {}
+
+    /** #2746: {@link #enabledOn} from the columns alone: one this hub cannot read loses its view like the others. */
+    static List<Enabled> namedOn(Connection c, String view, Long owner) {
+        return Jdbc.query(c, "ProcessManifestStore.namedOn", "SELECT tenant_id, name, scope, revision FROM "
+            + "core.process_manifest WHERE enabled AND on_table = ? AND (?::bigint IS NULL OR tenant_id = ?) "
+            + "ORDER BY tenant_id, name COLLATE \"C\"", ps -> {
+                ps.setString(1, view);
+                ManifestOwner.bind(ps, 2, owner);
+                ManifestOwner.bind(ps, 3, owner);
+            }, rs -> new Enabled(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getLong(4)));
     }
 
     private List<StoredProcess> query(String sql, Jdbc.Binder binder) {

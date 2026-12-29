@@ -15,6 +15,7 @@ import io.lumnik.hub.process.ProcessConsumer;
 import io.lumnik.hub.process.ProcessManifestParser;
 import io.lumnik.hub.process.ProcessManifestStore;
 import io.lumnik.hub.process.RunEvaluation;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.lumnik.hub.run.RunLock;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -35,7 +36,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.restassured.RestAssured.given;
@@ -59,19 +62,19 @@ class ConnectorRunDispatcherIT {
     @Inject RunEvaluation evaluation;
     @Inject OutboxSweeper sweeper;
 
-    private int permitsAtRest;
+    private int placesAtRest;
 
     @BeforeEach
     void clean() {
         QueuedRunFixtures.clearQueue(adminDs);
-        permitsAtRest = engine.scheduledRunPermits().availablePermits();
+        placesAtRest = engine.scheduledRunPlaces().freePlaces();
     }
 
     @AfterEach
     void restore() {
         QueuedRunFixtures.clearQueue(adminDs);
         dispatcher.afterCommit(() -> {});
-        await().atMost(Duration.ofSeconds(30)).until(() -> engine.scheduledRunPermits().availablePermits() == permitsAtRest);
+        await().atMost(Duration.ofSeconds(30)).until(() -> engine.scheduledRunPlaces().freePlaces() == placesAtRest);
     }
 
     private UUID queueFor(Seeded s, int i, Instant queuedAt) throws Exception {
@@ -95,7 +98,7 @@ class ConnectorRunDispatcherIT {
     }
 
     @Test
-    void a_queued_run_is_started_and_completes_and_gives_back_its_lock_and_permit() throws Exception {
+    void a_queued_run_is_started_and_completes_and_gives_back_its_lock_and_place() throws Exception {
         Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
         Instant accepted = Instant.now().minusSeconds(5);
         UUID run = queueFor(s, 0, accepted);
@@ -250,38 +253,115 @@ class ConnectorRunDispatcherIT {
         Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 2);
         UUID newer = queueFor(s, 0, Instant.now().minusSeconds(10));
         UUID older = queueFor(s, 1, Instant.now().minusSeconds(60));
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
-        permits.release(1);                       // exactly one start is possible
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
+        held.giveBack(1);                       // exactly one start is possible
         try {
             assertThat(dispatcher.dispatch()).isEqualTo(1);
             assertThat(settled(older).status()).isEqualTo("Completed");
             assertThat(QueuedRunFixtures.row(adminDs, newer).status()).isEqualTo("Queued");
         } finally {
-            await().atMost(Duration.ofSeconds(30)).until(() -> permits.availablePermits() == 1);
-            permits.drainPermits();
-            permits.release(held);
+            await().atMost(Duration.ofSeconds(30)).until(() -> places.freePlaces() == 1);
+            held.giveBack();
         }
     }
 
     @Test
-    void a_poll_starts_no_more_than_the_permits_allow_and_leaves_the_rest_queued() throws Exception {
+    void a_poll_starts_no_more_than_the_places_allow_and_leaves_the_rest_queued() throws Exception {
         Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 3);
         List<UUID> runs = new ArrayList<>();
         for (int i = 0; i < 3; i++) runs.add(queueFor(s, i, Instant.now().minusSeconds(30 - i)));
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
-        permits.release(2);
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
+        held.giveBack(2);
         try {
             assertThat(dispatcher.dispatch()).isEqualTo(2);
             assertThat(settled(runs.get(0)).status()).isEqualTo("Completed");
             assertThat(settled(runs.get(1)).status()).isEqualTo("Completed");
-            assertThat(QueuedRunFixtures.row(adminDs, runs.get(2)).status()).as("no permit left for it").isEqualTo("Queued");
+            assertThat(QueuedRunFixtures.row(adminDs, runs.get(2)).status()).as("no place left for it").isEqualTo("Queued");
         } finally {
-            await().atMost(Duration.ofSeconds(30)).until(() -> permits.availablePermits() == 2);
-            permits.drainPermits();
-            permits.release(held);
+            await().atMost(Duration.ofSeconds(30)).until(() -> places.freePlaces() == 2);
+            held.giveBack();
         }
+    }
+
+    /**
+     * Several dispatchers for the last place (review of #2820): one claim at a time, so a burst never fills the admin pool
+     * with rows it cannot start while the one that has the place still needs a connection for its endpoint's lock.
+     */
+    @Test
+    void several_dispatchers_for_the_last_place_open_one_claim_at_a_time() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 6);
+        List<UUID> runs = new ArrayList<>();
+        for (int i = 0; i < 6; i++) runs.add(queueFor(s, i, Instant.now().minusSeconds(30 - i)));
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
+        held.giveBack(1);
+        CountDownLatch oneStarted = new CountDownLatch(1);
+        CountDownLatch othersAsked = new CountDownLatch(1);
+        dispatcher.afterCommit(() -> {   // the place stays taken until every dispatcher has asked for it
+            oneStarted.countDown();
+            awaitQuietly(othersAsked);
+        });
+        List<CompletableFuture<Integer>> passes = new ArrayList<>();
+        try {
+            int claims = QueuedRunFixtures.claimsAtOnce(adminDs, () -> {
+                for (int i = 0; i < 6; i++) passes.add(CompletableFuture.supplyAsync(dispatcher::dispatch, TestThreads.OWN));
+            });
+            assertThat(claims).isEqualTo(1);
+            assertThat(oneStarted.await(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(places.freePlaces()).as("the last place is taken").isZero();
+            othersAsked.countDown();
+            for (CompletableFuture<Integer> pass : passes) pass.get(60, TimeUnit.SECONDS);
+            assertThat(settled(runs.getFirst()).status()).as("the oldest had the place").isEqualTo("Completed");
+        } finally {
+            othersAsked.countDown();
+            held.giveBack();
+        }
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** #2762: the oldest row's tenant holds its share, so the place kept goes to the other tenant's, and the row waits. */
+    @Test
+    void a_tenant_at_its_share_is_passed_over_and_its_run_starts_once_one_of_its_own_ends() throws Exception {
+        Seeded one = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        Seeded two = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        Jdbc.update(adminDs, "endpoint to tenant 2", "UPDATE connector.connector_endpoint SET tenant_id = 2 WHERE connector_id = ?",
+            ps -> ps.setObject(1, two.connectorId()));
+        Jdbc.update(adminDs, "connector to tenant 2", "UPDATE connector.connector SET tenant_id = 2 WHERE id = ?",
+            ps -> ps.setObject(1, two.connectorId()));
+        // the queue is off here: what makes several tenants is a schedule each, once a year
+        Jdbc.update(adminDs, "schedules", "UPDATE connector.connector SET schedule = '0 0 1 1 *' WHERE id IN (?, ?)", ps -> {
+            ps.setObject(1, one.connectorId());
+            ps.setObject(2, two.connectorId());
+        });
+        UUID older = queueFor(one, 0, Instant.now().minusSeconds(60));
+        UUID newer = queueFor(two, 0, Instant.now().minusSeconds(10));
+        Jdbc.update(adminDs, "run to tenant 2", "UPDATE connector.connector_run SET tenant_id = 2 WHERE id = ?",
+            ps -> ps.setObject(1, newer));
+        RunPlaces places = engine.scheduledRunPlaces();
+        for (int i = 0; i < places.share(); i++) assertThat(places.tryTake(1)).isEqualTo(RunPlaces.Answer.TAKEN);
+        try {
+            assertThat(dispatcher.dispatch()).isEqualTo(1);
+            assertThat(settled(newer).status()).isEqualTo("Completed");
+            assertThat(QueuedRunFixtures.row(adminDs, older).status()).isEqualTo("Queued");
+        } finally {
+            for (int i = 0; i < places.share(); i++) places.giveBack(1);
+        }
+
+        dispatcher.dispatch();
+        assertThat(settled(older).status()).isEqualTo("Completed");
+        Jdbc.update(adminDs, "off schedule", "UPDATE connector.connector SET enabled = false WHERE id IN (?, ?)", ps -> {
+            ps.setObject(1, one.connectorId());
+            ps.setObject(2, two.connectorId());
+        });
     }
 
     @Test
@@ -340,7 +420,7 @@ class ConnectorRunDispatcherIT {
         assertThat(stamp.status()).as("finalizeRun's invariant: the endpoint shows the ending with its run").isEqualTo("Cancelled");
         assertThat(stamp.at()).isEqualTo(row.endedAt());
         assertThat(lockIsFree(s.endpointIds().get(0))).as("the lock it took to check was given back").isTrue();
-        assertThat(engine.scheduledRunPermits().availablePermits()).isEqualTo(permitsAtRest);
+        assertThat(engine.scheduledRunPlaces().freePlaces()).isEqualTo(placesAtRest);
     }
 
     @Test

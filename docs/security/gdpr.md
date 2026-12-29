@@ -103,6 +103,9 @@ flowchart LR
     by default.
 
 !!! danger "What these steps leave behind"
+    - **A table another connector writes too** keeps the rows that one changed last
+      ([who a shared row belongs to](../connectors/rest.md#who-a-shared-row-belongs-to)). In step 2, delete that
+      connector as well.
     - **Closed periods and resolved identities** still hold the person. No `lm` command removes them: ask
       the operator of the database.
     - **A workflow's journal** keeps the document's key, which may name the person. `lm workflow rm NAME`

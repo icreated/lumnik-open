@@ -21,6 +21,7 @@ import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.entity.UnreadableEntityException;
 import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
+import io.lumnik.hub.process.RowColumnFit;
 import io.lumnik.hub.rag.chunk.WorkflowChunkBuilder;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.workflow.entry.EntryEpochs;
@@ -48,7 +49,9 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -214,7 +217,7 @@ public class WorkflowApplyResource {
             WorkflowGraph g = WorkflowGraph.from(m);
             // The manifest and its entries' epochs in one transaction (#2232): a consumer never reads the new manifest
             // beside an old watch, and a hub that stops between the two leaves neither.
-            List<String> warnings = new ArrayList<>(Jdbc.transaction(adminDs, "WorkflowApplyResource.apply", c -> {
+            Applied applied = Jdbc.transaction(adminDs, "WorkflowApplyResource.apply", c -> {
                 // #2288, #2300: a lifecycle over a metric's value would move with a generation no document of it can
                 // name. #2316: judged under the Entity's definition lock, so an Entity apply in flight is read as it
                 // commits, and one after waits for this commit and judges this Workflow
@@ -229,12 +232,15 @@ public class WorkflowApplyResource {
                         + "of an Entity whose stored definition cannot be read — its owner applies it again first, the "
                         + "hub's administrator for a shared Entity"));
                 }
-                ApplyScopeBoundary.refuseUnlessApplied(
-                    store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
+                WorkflowManifestStore.Upserted upserted =
+                    store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null));
+                ApplyScopeBoundary.refuseUnlessApplied(upserted.outcome());
                 List<String> said = new ArrayList<>(entryEpochs.reconcile(c, tenant, g));
+                upserted.cleared().ifPresent(said::add);
                 if (!TableScope.carried(c, tenant, g.scope(), g.table())) said.add(TableScope.left(g.scope(), g.table()));
-                return said;
-            }));
+                return new Applied(said, upserted.guard());
+            });
+            List<String> warnings = applied.warnings();
             // truth.check issues SET LOCAL, which needs an ambient transaction (see
             // TenantRlsScope); index() must NOT have one. Scoping the transaction to the check
             // alone is what separates them — see the javadoc on index().
@@ -243,7 +249,7 @@ public class WorkflowApplyResource {
             // What this answer reports is what the next ingestion check already knows (#1589). A probe
             // that could not run reported nothing, so it leaves the memory as it was.
             if (!report.checkUnavailable()) {
-                store.rememberReported(tenant, m.name(),
+                store.rememberReported(tenant, m.name(), applied.guard(),
                     report.undeclared().stream().map(WorkflowDataTruth.ValueCount::value).toList());
             }
             index(tenant, g);
@@ -291,6 +297,9 @@ public class WorkflowApplyResource {
         }
     }
 
+    /** What the apply's transaction leaves: what it has to say, and the guard of the memory the Workflow now holds. */
+    private record Applied(List<String> warnings, UUID guard) {}
+
     /** Why a lifecycle cannot watch its Entity's rows, in structure; {@code gone}: a column its view does not return. */
     private record Unwatchable(String sentence, boolean gone) {}
 
@@ -315,14 +324,23 @@ public class WorkflowApplyResource {
     /**
      * #2316: a Workflow is enabled only on columns its Entity's rows hold, as stored now: a 409 with the apply door's
      * sentence, applying it again fits it; a column its view no longer returns (#2412), also the Entity applied with it
-     * again. A disabled Workflow is not judged by an Entity's apply: its enable is. A
-     * stored manifest that no longer parses ({@code m} empty) is not judged; a stored Entity that cannot be read refuses.
+     * again. A disabled Workflow is not judged by an Entity's apply: its enable is. No Entity under its view refuses too
+     * (#2746), though its apply asks for none: a lifecycle may be declared first. Of a stored manifest that no longer parses
+     * ({@code m} empty) that alone is judged, by the table stored beside it; a stored Entity that cannot be read refuses.
+     * {@code row} is held, and its Entity's definition shared, by the caller.
      */
-    private static void requireEnableable(Connection c, long tenant, String name, Optional<WorkflowManifest> m) {
-        if (m.isEmpty()) return;
+    private static void requireEnableable(Connection c, long tenant, String name, WorkflowManifestStore.Row row,
+                                          Optional<WorkflowManifest> m) {
+        String entity = EntityViewCompiler.entityNameFromView(row.table());
+        if (entity == null) return;
         Optional<Unwatchable> why;
         try {
-            why = unwatchable(c, tenant, m.get());
+            // one enabled already, declared before its Entity, is left as it is
+            if (MetricJoiners.readableEntity(c, tenant, entity).isEmpty() && !row.enabled())
+                RowColumnFit.noEntity(c, tenant, entity, row.table()).ifPresent(absent -> {
+                    throw new WebApplicationException(ApiErrors.conflict("workflow " + name + " cannot be enabled: " + absent));
+                });
+            why = m.flatMap(manifest -> unwatchable(c, tenant, manifest));
         } catch (UnreadableEntityException unreadable) {
             throw new WebApplicationException(ApiErrors.conflict("workflow " + name + " cannot be enabled: the stored "
                 + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator "
@@ -478,30 +496,55 @@ public class WorkflowApplyResource {
         Optional<String> scope = store.findScope(tenant, name);
         Response refusal = refuseUnlessHeld(name, scope);
         if (refusal != null) return refusal;
-        // a stored manifest that no longer parses can still be switched: only its entries and its index need the graph
-        Optional<WorkflowManifest> stored =
-            body.enabled() ? store.findYaml(tenant, name).flatMap(this::manifestOf) : Optional.empty();
-        Optional<WorkflowGraph> g = stored.flatMap(WorkflowApplyResource::graphOf);
-        Jdbc.transaction(adminDs, "WorkflowApplyResource.setEnabled", c -> {
-            // #2316: an Entity applied while it was off may have made a column it watches a figure computed elsewhere
-            if (body.enabled()) requireEnableable(c, tenant, name, stored);
-            Optional<Boolean> was = store.setEnabled(c, tenant, name, body.enabled());
-            // Disabling closes its entries with the switch (#2232): an evaluation holding the graph publishes nothing
-            // after this commit. Enabling a disabled Workflow starts each entry's epoch again: what happened while it
-            // was off was not observed. Enabling an enabled one changes nothing.
-            if (!body.enabled()) EntryStore.suspendWorkflow(c, tenant, name, "the workflow is disabled");
-            else if (was.isPresent() && !was.get())
-                g.ifPresent(graph -> entryEpochs.restart(c, tenant, graph, "the workflow was enabled"));
-        });
+        Optional<Switched> done;
+        do {
+            done = Jdbc.transaction(adminDs, "WorkflowApplyResource.setEnabled", c -> {
+                return switchOver(c, tenant, name, body.enabled());
+            });
+        } while (done.isEmpty());
+        Switched now = done.get();
         // Turning a lifecycle off silences its dormancy alerts: who did it is recorded (#1232).
         audit.record("WorkflowManifest", name, "UPDATE",
-            Map.of("scope", scope.get(), "enabled", body.enabled()));
+            Map.of("scope", now.scope(), "enabled", body.enabled()));
         if (body.enabled()) {
-            g.ifPresent(graph -> index(tenant, graph));
+            now.graph().ifPresent(graph -> index(tenant, graph));
         } else {
             chunks.clear(tenant, name);
         }
         return Response.ok(new EnabledResult(name, body.enabled())).build();
+    }
+
+    /** The Workflow as it was switched: its scope, and its graph when it was enabled and its stored manifest still parses. */
+    private record Switched(String scope, Optional<WorkflowGraph> graph) {}
+
+    /**
+     * The switch, on the row as it is once held: an apply may have moved the Workflow to another table or scope since the
+     * door read it, a removal taken it. Empty when it moved to another Entity's view (#2746): that Entity's lock comes
+     * before the row's, as in an Entity's own apply and delete, so the caller ends this transaction and asks again.
+     */
+    private Optional<Switched> switchOver(Connection c, long tenant, String name, boolean enable) {
+        String entity = enable ? WorkflowManifestStore.tableOf(c, tenant, name).map(EntityViewCompiler::entityNameFromView)
+            .orElse(null) : null;
+        if (entity != null) EntityDefinitionLock.shared(c, entity);
+        WorkflowManifestStore.Row row = WorkflowManifestStore.held(c, tenant, name)
+            .orElseThrow(() -> new WebApplicationException(refuseUnlessHeld(name, Optional.empty())));
+        Response refusal = refuseUnlessHeld(name, Optional.of(row.scope()));
+        if (refusal != null) throw new WebApplicationException(refusal);
+        // a stored manifest that no longer parses can still be switched: only its entries and its index need the graph
+        Optional<WorkflowManifest> stored = enable ? manifestOf(row.yaml()) : Optional.empty();
+        Optional<WorkflowGraph> graph = stored.flatMap(WorkflowApplyResource::graphOf);
+        if (enable) {
+            if (!Objects.equals(entity, EntityViewCompiler.entityNameFromView(row.table()))) return Optional.empty();
+            // #2316: an Entity applied while it was off may have made a column it watches a figure computed elsewhere
+            requireEnableable(c, tenant, name, row, stored);
+        }
+        store.setEnabled(c, tenant, name, enable);
+        // Disabling closes its entries with the switch (#2232): an evaluation holding the graph publishes nothing
+        // after this commit. Enabling a disabled Workflow starts each entry's epoch again: what happened while it
+        // was off was not observed. Enabling an enabled one changes nothing.
+        if (!enable) EntryStore.suspendWorkflow(c, tenant, name, "the workflow is disabled");
+        else if (!row.enabled()) graph.ifPresent(g -> entryEpochs.restart(c, tenant, g, "the workflow was enabled"));
+        return Optional.of(new Switched(row.scope(), graph));
     }
 
     /** 404 when this tenant has no such workflow ({@code scope} empty), 403 when the caller's scopes

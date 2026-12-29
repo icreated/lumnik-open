@@ -57,6 +57,7 @@ class EntityApplyMetricListUnitTest {
         when(door.matchIndexes.refusalBeforeApply(any())).thenReturn(Optional.empty());
         door.searchIndexes = mock(SearchIndexRevalidator.class);
         door.audit = mock(AuditRecorder.class);
+        door.watchers = mock(DisabledWatchers.class);
         door.cardRefresher = mock(SchemaCardRefresher.class);
         door.metrics = metrics;
         door.units = mock(UnitsStore.class);   // #2542: its warnings read its owner's units

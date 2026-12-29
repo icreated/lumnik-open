@@ -184,9 +184,9 @@ public class EntityViewCompiler {
         // The predicate reads the EXISTING row — which in a DO UPDATE is the one spelled with the
         // table name, `excluded` being the row we proposed.
         int upserted = Jdbc.update(c, "EntityViewCompiler.apply upsert",
-            "INSERT INTO connector.entity_manifest (name, yaml_text, scopes, owner_tenant_id) VALUES (?, ?, ?, ?) "
+            "INSERT INTO connector.entity_manifest (name, yaml_text, scopes, owner_tenant_id, view_form, view_form_at) VALUES (?, ?, ?, ?, " + VIEW_FORM + ", now()) "
             + "ON CONFLICT (name) DO UPDATE SET yaml_text = EXCLUDED.yaml_text, "
-            + "scopes = EXCLUDED.scopes, updated_at = now() "
+            + "scopes = EXCLUDED.scopes, view_form = EXCLUDED.view_form, view_form_at = now(), updated_at = now() "
             + "WHERE connector.entity_manifest.owner_tenant_id IS NOT DISTINCT FROM EXCLUDED.owner_tenant_id "
             + "AND (?::text[] IS NULL OR (connector.entity_manifest.scopes <@ ?::text[] "
             + "AND cardinality(connector.entity_manifest.scopes) > 0))",
@@ -207,6 +207,7 @@ public class EntityViewCompiler {
               }) ? new ScopeGuardedUpsert.NameTaken() : new ScopeGuardedUpsert.NameHeldOutOfScope(), List.of(), List.of(),
               List.of(), List.of(), List.of());
         }
+        if (m.resolution() != null) forgetBlankIdentities(c, owner, m.name().toLowerCase(Locale.ROOT));   // #2789
         for (EntityManifest.Source src : m.sources()) preflight(c, m.scopes(), caller, src);
         for (EntityManifest.Join j : m.joins()) preflight(c, m.scopes(), caller, j);
         for (var span : m.spans().entrySet()) preflight(c, m.scopes(), caller, span.getKey(), span.getValue());
@@ -271,7 +272,7 @@ public class EntityViewCompiler {
         else changes.restart().ifPresent(cause ->
             RowWatchStore.resetAllOn(c, null, VIEW_PREFIX + m.name().toLowerCase(Locale.ROOT), cause));
         Compiled compiled = readers.isEmpty() ? new Compiled(compileAlone(c, m, sources), List.of(), List.of())
-            : compileUnderReaders(c, m, sources, readers, caller);
+            : compileUnderReaders(c, m, sources, readers, caller, before == null || !accepted(before).equals(accepted(m)));
         List<MetricOutcome> outcomes = new ArrayList<>(metrics.recompileOver(c, m, compiled.over(),
             MetricViewCompiler.Recompilation.SEMANTIC));
         outcomes.addAll(compiled.readersMetrics());
@@ -410,10 +411,11 @@ public class EntityViewCompiler {
    *
    * <p>A definition that selects what it did leaves the readers alone. Any other may move their rows with no run to say
    * so: the metrics over them take a new version, as those over {@code m} do, and the row Processes on them read the
-   * rows again, nothing forgotten.
+   * rows again, nothing forgotten. #2720: one that only accepts, or no longer accepts, rows without a key moves no row, but
+   * what every figure over it may say of its trust: the metrics are computed again.
    */
   private Compiled compileUnderReaders(Connection c, EntityManifest m, Sources sources, TreeMap<String, Integer> readers,
-                                       Caller caller) throws SQLException {
+                                       Caller caller, boolean acceptanceMoved) throws SQLException {
     Map<String, String> yaml = storedYaml(c, readers.keySet());
     Map<String, EntityManifest> parsed = new HashMap<>();
     for (String name : readers.keySet()) {
@@ -433,7 +435,8 @@ public class EntityViewCompiler {
     if (replaceInPlace(c, m, sources)) {
       requirePointsAreNumbers(c, m);
       over = metrics.dropOver(c, m.name());
-      if (was.equals(definitionOf(c, m.name()))) return new Compiled(over, List.of(), List.of());
+      boolean same = was.equals(definitionOf(c, m.name()));
+      if (same && !acceptanceMoved) return new Compiled(over, List.of(), List.of());
       for (String name : byDepth(readers)) {
         try {
           requireStillCompilable(c, parsed.get(name), joined);
@@ -445,6 +448,7 @@ public class EntityViewCompiler {
       for (String name : readers.keySet())
         readersMetrics.addAll(metrics.recompileOver(c, parsed.get(name), metrics.dropOver(c, name),
             MetricViewCompiler.Recompilation.SEMANTIC));
+      if (same) return new Compiled(over, List.of(), List.copyOf(readersMetrics));   // no row moved: no Process reads again
     } else {
       List<String> foreign = viewsOver(c, m.name()).stream().filter(d -> !madeByTheHub(c, d)).map(Dependent::named).toList();
       if (!foreign.isEmpty())
@@ -465,6 +469,11 @@ public class EntityViewCompiler {
     }
     return new Compiled(over, readers.keySet().stream().map(n -> new StoredEntity(parsed.get(n), yaml.get(n))).toList(),
         List.copyOf(readersMetrics));
+  }
+
+  /** Which sources of {@code m} accept rows without a key (#2720), in their order. */
+  private static List<Boolean> accepted(EntityManifest m) {
+    return m.sources().stream().map(EntityManifest.Source::acceptsRowsWithoutKey).toList();
   }
 
   /**
@@ -804,10 +813,14 @@ public class EntityViewCompiler {
   }
 
   /**
-   * {@link #delete}, saying what became of the metrics over the entity (all invalid), for the door's one card refresh;
-   * empty when nothing was deleted. {@link #delete} alone refreshes no card.
+   * What a delete left behind it: the metrics over the entity, all invalid, for the door's one card refresh; and the row
+   * Processes and the Workflows on its view, of any tenant, that it disabled (#2746), for each one's tenant's trail.
    */
-  public Optional<List<MetricOutcome>> deleteReporting(long tenant, String name, ConnectionWork extra) {
+  public record Deleted(List<MetricOutcome> metrics, List<RowRollFit.Elsewhere> processesDisabled,
+                        List<WorkflowColumnFit.Elsewhere> workflowsDisabled) {}
+
+  /** {@link #delete}, saying what became of what read the entity; empty when nothing was deleted. {@link #delete} alone refreshes no card. */
+  public Optional<Deleted> deleteReporting(long tenant, String name, ConnectionWork extra) {
     return deleteReporting(tenant, name, null, extra);
   }
 
@@ -815,9 +828,9 @@ public class EntityViewCompiler {
    * {@link #deleteReporting(long, String, ConnectionWork)} for a caller of {@code callerScopes} (null: every scope): an
    * Entity others read is not deleted ({@link EntityReadException}, #2728), naming those the caller sees.
    */
-  public Optional<List<MetricOutcome>> deleteReporting(long tenant, String name, Set<String> callerScopes, ConnectionWork extra) {
-    // the metrics it left invalid, returned with the commit; empty when nothing was deleted
-    Optional<List<MetricOutcome>> deleted = Jdbc.transaction(adminDs, "EntityViewCompiler.delete", c -> {
+  public Optional<Deleted> deleteReporting(long tenant, String name, Set<String> callerScopes, ConnectionWork extra) {
+    // returned with the commit; empty when nothing was deleted
+    Optional<Deleted> deleted = Jdbc.transaction(adminDs, "EntityViewCompiler.delete", c -> {
       EntityDefinitionLock.exclusive(c, name);
       int removed = Jdbc.update(c, "EntityViewCompiler.delete manifest row",
           "DELETE FROM connector.entity_manifest WHERE name = ? AND " + ManifestOwner.OWNED_BY, ps -> {
@@ -826,13 +839,16 @@ public class EntityViewCompiler {
           });
       if (removed == 0) return Optional.empty();
       requireUnread(c, name, new Caller(callerScopes, tenant));
+      // before the view goes, in the order an apply takes them: each Process's row, then its watch (#2746)
+      List<RowRollFit.Elsewhere> processes = RowColumnFit.viewGone(c, name, tenant);
+      List<WorkflowColumnFit.Elsewhere> workflows = WorkflowColumnFit.viewGone(c, name, tenant);
       List<MetricOutcome> invalidated = metrics.invalidateOver(c, metrics.dropOver(c, name), "entity deleted");
       MetricJoinWatch.forget(c, name);
       Jdbc.update(c, "EntityViewCompiler.delete drop view", "DROP VIEW IF EXISTS " + viewName(name), ps -> {});
       if (extra != null) extra.run(c);
-      return Optional.of(invalidated);
+      return Optional.of(new Deleted(invalidated, processes, workflows));
     });
-    deleted.ifPresent(invalidated -> logMetrics(invalidated, "entity " + name + " deleted"));
+    deleted.ifPresent(d -> logMetrics(d.metrics(), "entity " + name + " deleted"));
     return deleted;
   }
 
@@ -1369,7 +1385,7 @@ public class EntityViewCompiler {
   }
 
   /** The units the Entity {@code name} reads: its owner's ({@link UnitsStore#vocabulary(Connection, Long)}), on {@code c}. */
-  private static Vocabulary ownerUnits(Connection c, String name) {
+  static Vocabulary ownerUnits(Connection c, String name) {
     return UnitsStore.vocabulary(c, owner(c, name));
   }
 
@@ -1463,6 +1479,17 @@ public class EntityViewCompiler {
       String phys = canonToSrc.get(mc);
       return aligned(quoteIdent(phys), sources.typeOf(s.table(), phys), fusedType(m, sources, mc), m.sqlZone());
     }).toList();
+  }
+
+  /**
+   * {@link #matchKeyExpressions} of {@code s}, each as the view's own column compares with it: text when the sources
+   * type the column each their own way.
+   */
+  static List<String> groupedKey(EntityManifest m, Sources sources, EntityManifest.Source s) {
+    List<String> expressions = matchKeyExpressions(m, sources, s);
+    List<String> types = matchColumnTypes(m, sources);
+    return IntStream.range(0, expressions.size()).mapToObj(i -> types.get(i).equals("text")
+        ? "(" + expressions.get(i) + ")::text" : expressions.get(i)).toList();
   }
 
   /**
@@ -1791,46 +1818,267 @@ public class EntityViewCompiler {
     TreeMap<String, Boolean> locks = new TreeMap<>();
     for (EntityManifest m : perRow) definitionLocks(m).forEach((name, exclusive) -> locks.merge(name, exclusive, Boolean::logicalOr));
     takeDefinitions(c, locks);
-    List<String> replaced = new ArrayList<>();
     Map<String, String> locked = storedYaml(c, perRow.stream().map(EntityManifest::name).toList());
-    for (EntityManifest selected : perRow) {
-      EntityManifest m = readable(locked.get(selected.name().toLowerCase(Locale.ROOT)));
-      if (m == null || SourceUnits.perRow(m).isEmpty()) continue;   // deleted, or no longer per-row, meanwhile
+    // but one deleted, or no longer per-row, meanwhile
+    List<EntityManifest> again = perRow.stream().map(m -> readable(locked.get(m.name().toLowerCase(Locale.ROOT))))
+        .filter(m -> m != null && !SourceUnits.perRow(m).isEmpty()).toList();
+    List<String> replaced = again.stream().map(EntityManifest::name).toList();
+    if (!replaced.isEmpty()) readAgain(c, owner, movedWith(c, owner, replaced), "the tenant named a unit", "units-apply");
+    for (EntityManifest m : again)
       Jdbc.update(c, "EntityViewCompiler.replace per-row view", "CREATE OR REPLACE VIEW " + viewName(m.name())
           + " WITH (security_invoker = true) AS " + viewBody(m, compileSources(c, m, Map.of(), Map.of())), ps -> {});
-      replaced.add(m.name());
-    }
-    if (!replaced.isEmpty()) readAgain(c, owner, replaced);
     return replaced;
   }
 
   /**
-   * #2719: the rows of {@code replaced}, and of the owner's Entities reading them at any depth, read otherwise with no run
-   * to say so: what follows runs is told here, in the views' own transaction. The stored results over them stop serving
+   * The form {@link #viewBody} compiles, stored beside each manifest (V158) and raised when a rule of the view changes for
+   * the Entities already stored: {@link StoredViewUpgrade} compiles the earlier ones again. Whoever raises it says in
+   * {@link #recompileEarlierForm} which tenants' rows its rule moves. 2: a key of spaces is none (#2789).
+   */
+  static final int VIEW_FORM = 2;
+
+  /** The upgrade replaced the view, and has not finished: {@link #recompileEarlierForm}'s second step is left. */
+  private static final int VIEW_REPLACED = 0;
+
+  /**
+   * A stored Entity whose view is not known to be of this hub's form: of an earlier one, or written since by a hub that
+   * names no form ({@code view_form_at}), one still serving while this one started.
+   */
+  private static final String EARLIER = "(view_form < " + VIEW_FORM + " OR view_form_at IS DISTINCT FROM updated_at)";
+
+  /** The stored Entities, by name, whose view was compiled in an earlier form. */
+  List<String> ofAnEarlierForm() {
+    return Jdbc.query(adminDs, "EntityViewCompiler.ofAnEarlierForm", "SELECT name FROM connector.entity_manifest "
+        + "WHERE " + EARLIER + " ORDER BY name", ps -> {}, rs -> rs.getString(1));
+  }
+
+  /** How long the upgrade waits for a lock, short: a view waiting to be replaced holds its readers, and the next turn tries again. */
+  private volatile String upgradeLockWait = "2s";
+  /** Test seam: runs once the upgrade has looked for blank keys, no lock held. */
+  private volatile Runnable afterUpgradeScan = () -> {};
+
+  void upgradeLockWait(String wait) {
+    upgradeLockWait = wait;
+  }
+
+  void afterUpgradeScan(Runnable hook) {
+    afterUpgradeScan = hook;
+  }
+
+  /**
+   * #2789: {@code name}'s view compiled again in this hub's form, in place: the same columns, so every view and metric
+   * built on it stays. A tenant whose rows it moves is told, and what is built on the view for it ({@link #readAgain}). In
+   * two steps, as a row with a blank key may land while the first waits for its locks: the view replaced, then the tenants
+   * looked for again and the form written. What the old view read was committed before the second looks, so no figure of it
+   * is left untold; one stopped in between goes on from there. False when an apply, or another node, did it meanwhile.
+   */
+  boolean recompileEarlierForm(String name) {
+    Optional<EarlierForm> before = Jdbc.transaction(adminDs, "EntityViewCompiler.earlierForm", c -> {
+      return earlierForm(c, name, "");
+    });
+    if (before.isEmpty()) return false;
+    EarlierForm e = before.get();
+    EntityManifest m = parser.parse(e.yaml());
+    Set<Long> told = new TreeSet<>();
+    if (!e.replaced()) {
+      // the sources are read before any lock is held: a big table would keep the view's readers waiting
+      told.addAll(tenantsMoved(m, e.owner(), true));
+      afterUpgradeScan.run();
+      if (!underItsLocks(e, m, told, c -> {
+        // a joined metric that is invalid has no types of its own: those the view has
+        if (!replaceInPlace(c, m, compileSources(c, m, columnTypesOf(c, viewName(name)), Map.of())))
+          throw new IllegalStateException("its view has other columns");
+        writeForm(c, name, VIEW_REPLACED);
+      })) return false;
+    }
+    Set<Long> since = tenantsMoved(m, e.owner(), false);
+    since.removeAll(told);
+    return underItsLocks(new EarlierForm(name, e.yaml(), e.owner(), true), m, since, c -> {
+      if (m.resolution() != null) forgetBlankIdentities(c, e.owner(), name);
+      writeForm(c, name, VIEW_FORM);
+    });
+  }
+
+  /**
+   * A stored Entity whose view is of an earlier form: its name, its definition, its owner, null for a shared one, and
+   * whether its view is this hub's already ({@link #VIEW_REPLACED}).
+   */
+  private record EarlierForm(String name, String yaml, Long owner, boolean replaced) {}
+
+  private static Optional<EarlierForm> earlierForm(Connection c, String name, String lock) {
+    return Jdbc.queryOne(c, "EntityViewCompiler.earlierForm", "SELECT yaml_text, owner_tenant_id, view_form = "
+        + VIEW_REPLACED + " AND view_form_at IS NOT DISTINCT FROM updated_at FROM connector.entity_manifest WHERE name = ? AND "
+        + EARLIER + lock, ps -> ps.setString(1, name),
+        rs -> new EarlierForm(name, rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3)));
+  }
+
+  private static void writeForm(Connection c, String name, int form) {
+    Jdbc.update(c, "EntityViewCompiler.viewForm", "UPDATE connector.entity_manifest SET view_form = ?, view_form_at = "
+        + "updated_at WHERE name = ?", ps -> {
+          ps.setInt(1, form);
+          ps.setString(2, name);
+        });
+  }
+
+  /**
+   * {@code tenants} told, then {@code step}, in one transaction under the locks of an apply, the Entity's row before any
+   * watch as every writer takes them; false when {@code e} moved.
+   */
+  private boolean underItsLocks(EarlierForm e, EntityManifest m, Set<Long> tenants, ConnectionWork step) {
+    return Jdbc.transaction(adminDs, "EntityViewCompiler.recompileEarlierForm", c -> {
+      Jdbc.update(c, "EntityViewCompiler.upgradeLockWait", "SET LOCAL lock_timeout = '" + upgradeLockWait + "'", ps -> {});
+      MetricJoiners.lockGraph(c);
+      lockDefinitions(c, m);
+      // applied, deleted or compiled again meanwhile
+      if (!earlierForm(c, e.name(), " FOR UPDATE").equals(Optional.of(e))) return false;
+      Map<String, Long> moved = tenants.isEmpty() ? Map.of() : movedWith(c, e.owner(), List.of(e.name()));
+      for (long tenant : tenants) readAgain(c, tenant, moved, "the Entity's view changed with the hub", "view-upgrade");
+      step.run(c);
+      return true;
+    });
+  }
+
+  /**
+   * The tenants whose rows the view compiled again moves: those with a blank key; every tenant, {@code asStored}, when the
+   * stored view differs by more than the key's rule — it is of any earlier hub, and a unit's name learnt since, say, is
+   * written in it.
+   */
+  private Set<Long> tenantsMoved(EntityManifest m, Long owner, boolean asStored) {
+    return Jdbc.transaction(adminDs, "EntityViewCompiler.tenantsMoved", c -> {
+      Map<String, String> types = columnTypesOf(c, viewName(m.name()));
+      if (types.isEmpty()) throw new IllegalStateException("it has no view");
+      if (asStored && !withoutTheKeyRule(definitionOf(c, m.name())).equals(withoutTheKeyRule(
+          definitionNow(c, m, compileSources(c, m, types, Map.of()))))) return new TreeSet<>(refreshes.universe(c, owner));
+      return tenantsWithABlankKey(c, m, owner);
+    });
+  }
+
+  /** What the database would say of {@code m}'s view compiled now, as {@link #definitionOf} says of the stored one: a view of the session's own, dropped. */
+  private String definitionNow(Connection c, EntityManifest m, Sources sources) {
+    String probe = "pg_temp." + quoteIdent("_lumnik_view_now");
+    Jdbc.update(c, "EntityViewCompiler.definitionNow", "CREATE TEMP VIEW " + quoteIdent("_lumnik_view_now") + " AS "
+        + viewBody(m, sources), ps -> {});
+    String now = Jdbc.queryOne(c, "EntityViewCompiler.definitionNow", "SELECT pg_get_viewdef(?::regclass)",
+        ps -> ps.setString(1, probe), rs -> rs.getString(1)).orElseThrow();
+    Jdbc.update(c, "EntityViewCompiler.definitionNow drop", "DROP VIEW " + probe, ps -> {});
+    return now;
+  }
+
+  /** A view's definition without what {@link #keyed(String)} adds, as the database prints it; its parentheses fall with it. */
+  private static String withoutTheKeyRule(String definition) {
+    return definition.replaceAll("[()]", "").replaceAll("\\s+", " ").replaceAll(" AND btrim\\S+ <> ''::text", "");
+  }
+
+  /**
+   * V158's own rule, for what a hub from before wrote since: no person is asked about an identity of spaces. Of
+   * {@code owner}'s Entity, in its tenant; of a shared one (null), in each.
+   */
+  private static void forgetBlankIdentities(Connection c, Long owner, String entity) {
+    Jdbc.update(c, "EntityViewCompiler.forgetBlankIdentities", "DELETE FROM core.entity_identity i WHERE i.entity_type = ? "
+        + "AND (?::bigint IS NULL OR i.tenant_id = ?::bigint) AND btrim(i.source_id) = '' AND NOT EXISTS (SELECT 1 FROM core.entity_assertion a WHERE a.left_identity_ref = "
+        + "i.identity_ref OR a.right_identity_ref = i.identity_ref)", ps -> {
+          ps.setString(1, entity);
+          ps.setObject(2, owner);
+          ps.setObject(3, owner);
+        });
+  }
+
+  /** The tenants reading {@code m} that hold a row whose key is there and blank in one of its sources. */
+  private Set<Long> tenantsWithABlankKey(Connection c, EntityManifest m, Long owner) {
+    Set<Long> tenants = new TreeSet<>();
+    for (EntityManifest.Source s : m.sources())
+      tenants.addAll(tenantsWithABlank(c, m, s, m.resolution() == null ? matchKey(s, validatedCanonToSrc(m, s), m.match())
+          : List.of(m.resolution().physicalIdentityColumn(s)), owner));
+    if (owner != null) tenants.retainAll(Set.of(owner));   // a table is shared by name, an Entity read by its owner
+    return tenants;
+  }
+
+  /**
+   * The tenants that hold a blank value in one of {@code columns} of {@code m}'s source {@code s}. Another Entity's view
+   * does not say whose its rows are: a value of its row comes from a row of its sources, where it is looked for, more
+   * tenants than need be at worst. Its own key is never blank once that Entity is compiled again, which told the views over
+   * it; of a column it computes or looks up, nothing is known: every tenant.
+   */
+  private Set<Long> tenantsWithABlank(Connection c, EntityManifest m, EntityManifest.Source s, List<String> columns, Long owner) {
+    Sources sources = sources(c, m);
+    List<String> texts = columns.stream().filter(k -> sources.typeOf(s.table(), k) == null).toList();
+    if (texts.isEmpty()) return Set.of();
+    String inner = entityNameFromView(SCHEMA + "." + s.table());
+    if (inner == null)
+      return new TreeSet<>(Jdbc.query(c, "EntityViewCompiler.tenantsWithABlank", "SELECT DISTINCT tenant_id FROM " + SCHEMA
+          + "." + quoteIdent(s.table()) + " WHERE " + texts.stream().map(k -> "(" + quoteIdent(k) + " IS NOT NULL AND "
+              + missingKey(s, sources, k, true) + ")").collect(Collectors.joining(" OR ")), ps -> {}, rs -> rs.getLong(1)));
+    EntityManifest beneath = readable(storedYaml(c, List.of(inner)).values().stream().findFirst().orElse(null));
+    if (beneath == null) return new TreeSet<>(refreshes.universe(c, owner));
+    Set<Long> tenants = new TreeSet<>();
+    boolean keyed = beneath.resolution() == null && earlierForm(c, inner.toLowerCase(Locale.ROOT), "").isEmpty();
+    for (String column : texts) {
+      if (keyed && beneath.match().contains(column)) continue;
+      if (!beneath.fusedColumns().contains(column)) return new TreeSet<>(refreshes.universe(c, owner));
+      for (EntityManifest.Source under : beneath.sources()) {
+        String physical = sourceColumn(beneath, under, column);
+        if (physical != null) tenants.addAll(tenantsWithABlank(c, beneath, under, List.of(physical), owner));
+      }
+    }
+    return tenants;
+  }
+
+  /**
+   * The Entities whose rows move with those of {@code replaced}, themselves and each that reads one at any depth, by name
+   * with its owner (null: shared): {@code owner}'s, as no other reads an Entity a tenant holds; of a shared one, all.
+   */
+  private static Map<String, Long> movedWith(Connection c, Long owner, List<String> replaced) {
+    Set<String> names = replaced.stream().map(n -> n.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+    record Held(String name, Long owner) {}
+    Map<String, Long> moved = new TreeMap<>();
+    Jdbc.query(c, "EntityViewCompiler.movedWith", "SELECT name, owner_tenant_id FROM connector.entity_manifest WHERE "
+        + "?::bigint IS NULL OR owner_tenant_id = ?::bigint", ps -> {
+          ps.setObject(1, owner);
+          ps.setObject(2, owner);
+        }, rs -> new Held(rs.getString(1).toLowerCase(Locale.ROOT), rs.getObject(2, Long.class))).stream()
+        .filter(h -> names.contains(h.name())
+            || readsOneOf(c, h.owner() == null ? DeploymentTenancy.HUBADMIN_TENANT : h.owner(), h.name(), names))
+        .forEach(h -> moved.put(h.name(), h.owner()));
+    return moved;
+  }
+
+  /**
+   * #2719: the rows of {@code tenant}'s and the shared Entities among {@code rows} ({@link #movedWith}) read otherwise
+   * with no run to say so: what follows runs is told here, in the views' own transaction. The stored results over them stop serving
    * until they are computed again, a build already on its way included; the row Processes read the rows again and
    * decide, nothing forgotten, and once more those a withdrawn result reaches when it is published; the Search indexes
    * are owed a projection. In the hub's lock order: each join's memory, the Processes' rows and watches, and last the
-   * publish locks, by metric ({@link MetricRefreshStore#withdraw}).
+   * publish locks, by metric ({@link MetricRefreshStore#withdraw}). Called before the view is replaced: a sweep of a
+   * Process's subjects holds its watch, then reads the view on another connection, a wait PostgreSQL does not see.
+   *
+   * @param cause what a Process is told
+   * @param mark  the reason of a Search mark
    */
-  private void readAgain(Connection c, long owner, List<String> replaced) {
-    Set<String> names = replaced.stream().map(n -> n.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
-    Set<String> moved = new TreeSet<>(Jdbc.query(c, "EntityViewCompiler.readAgain", "SELECT name FROM "
-        + "connector.entity_manifest WHERE " + ManifestOwner.OWNED_BY, ps -> ManifestOwner.bind(ps, 1, owner),
-        rs -> rs.getString(1).toLowerCase(Locale.ROOT)).stream()
-        .filter(n -> names.contains(n) || MetricWatermark.reads(c, owner, n)
-            .filter(r -> !Collections.disjoint(r.entities(), names)).isPresent()).toList());
-    List<MetricRefreshStore.Materialised> over = refreshes.materialisedOn(c, owner, moved);
+  private void readAgain(Connection c, long tenant, Map<String, Long> rows, String cause, String mark) {
+    Set<String> moved = rows.entrySet().stream().filter(e -> e.getValue() == null || e.getValue() == tenant)
+        .map(Map.Entry::getKey).collect(Collectors.toCollection(TreeSet::new));
+    List<MetricRefreshStore.Materialised> over = refreshes.materialisedOn(c, tenant, moved);
     record Join(String entity, String metric) {}
-    over.stream().flatMap(m -> MetricJoiners.of(c, m.metric(), owner).stream().map(e -> new Join(e.entity(), m.metric())))
+    over.stream().flatMap(m -> MetricJoiners.of(c, m.metric(), m.owner()).stream().map(e -> new Join(e.entity(), m.metric())))
         .sorted(Comparator.comparing(Join::entity).thenComparing(Join::metric))
-        .forEach(join -> MetricJoinWatch.reachAllAtNextResult(c, owner, join.entity(), join.metric()));
+        .forEach(join -> MetricJoinWatch.reachAllAtNextResult(c, tenant, join.entity(), join.metric()));
     long event = ProcessClockSweep.tick(Instant.now());
     for (String entity : moved) {
-      RowWatchStore.replayAllOn(c, owner, VIEW_PREFIX + entity, "the tenant named a unit", event);
-      for (String index : searchMarks.validIndexNamesForEntity(c, owner, entity))
-        searchMarks.markAll(c, owner, index, entity, "units-apply");
+      RowWatchStore.replayAllOn(c, tenant, VIEW_PREFIX + entity, cause, event);
+      for (String index : searchMarks.validIndexNamesForEntity(c, tenant, entity))
+        searchMarks.markAll(c, tenant, index, entity, mark);
     }
-    over.forEach(m -> refreshes.withdraw(c, owner, m.metric(), m.definitionVersion(), "apply"));
+    over.forEach(m -> refreshes.withdraw(c, tenant, m.metric(), m.definitionVersion(), "apply"));
+  }
+
+  /** Whether {@code entity} reads one of {@code names}; yes when a definition on the way is not one this hub reads: its view answers still. */
+  private static boolean readsOneOf(Connection c, long tenant, String entity, Set<String> names) {
+    try {
+      return MetricWatermark.reads(c, tenant, entity).filter(r -> !Collections.disjoint(r.entities(), names)).isPresent();
+    } catch (IllegalArgumentException unreadable) {
+      LOG.debugf("entity %s: what it reads is not known, its definition or one beneath is unreadable: told", entity);
+      return true;
+    }
   }
 
   /**
@@ -1846,8 +2094,13 @@ public class EntityViewCompiler {
   }
 
   /** #846: wrap the untouched fused view in one LEFT JOIN per lookup. See the design doc §5. */
-  private String joinedBody(EntityManifest m, String fusedSql, Sources sources) {
-    List<EntityManifest.Join> joins = m.joins();
+  private static String joinedBody(EntityManifest m, String fusedSql, Sources sources) {
+    return joinedBody(m, m.joins(), fusedSql, sources, List.of());
+  }
+
+  /** The same with {@code joins} only, {@code carried} columns of the fused rows kept beside the view's own (#2720). */
+  static String joinedBody(EntityManifest m, List<EntityManifest.Join> joins, String fusedSql, Sources sources,
+                           List<String> carried) {
     String n = quoteIdent(LOOKUP_COUNT);
     StringBuilder sb = new StringBuilder("WITH fused AS (").append(fusedSql).append(")");
     for (int k = 0; k < joins.size(); k++) sb.append(",\n").append(lookupCte(m, joins.get(k), k, sources));
@@ -1868,11 +2121,11 @@ public class EntityViewCompiler {
     }
     sb.append(" AS ").append(quoteIdent("_conflicts"));
     if (!SourceUnits.perRow(m).isEmpty()) sb.append(", f.").append(quoteIdent(SourceUnits.UNITS));
+    for (String c : carried) sb.append(", f.").append(quoteIdent(c));
     sb.append("\nFROM fused f");
     for (int k = 0; k < joins.size(); k++) {
       sb.append("\nLEFT JOIN lk").append(k).append(" ON ")
-        .append(JoinKeys.compared("f." + quoteIdent(joins.get(k).from()), fusedType(m, sources, joins.get(k).from()),
-            sources.typeOf(joins.get(k).table(), joins.get(k).to()), m.sqlZone()))
+        .append(lookupFrom(m, sources, joins.get(k), "f"))
         .append(" = lk").append(k).append('.').append(quoteIdent(LOOKUP_KEY));
     }
     return sb.toString();
@@ -1898,7 +2151,7 @@ public class EntityViewCompiler {
    * {@code CTE Scan}, reading the already-computed tuplestore. See
    * {@code EntityJoinLookupMaterializedIT}.
    */
-  private String lookupCte(EntityManifest m, EntityManifest.Join j, int k, Sources sources) {
+  private static String lookupCte(EntityManifest m, EntityManifest.Join j, int k, Sources sources) {
     String key = lookupToKey(m, sources, j);
     String ord = j.map().keySet().stream()
         .map(phys -> quoteIdent(phys) + "::text COLLATE \"C\" NULLS LAST")
@@ -1918,6 +2171,12 @@ public class EntityViewCompiler {
         .append(quoteIdent(LOOKUP_AMBIGUITY)).append(" FROM ")
         .append(current(j.table(), List.of(key), sources.history(), null, null)).append(" WHERE ").append(quoteIdent(j.to()))
         .append(" IS NOT NULL GROUP BY 1)").toString();
+  }
+
+  /** The fused {@code from} of row {@code alias}, compared as the lookup's key it meets ({@link #lookupToKey}). */
+  static String lookupFrom(EntityManifest m, Sources sources, EntityManifest.Join j, String alias) {
+    return JoinKeys.compared(alias + "." + quoteIdent(j.from()), fusedType(m, sources, j.from()),
+        sources.typeOf(j.table(), j.to()), m.sqlZone());
   }
 
   /** A lookup's key, compared as the fused {@code from} it meets ({@link JoinKeys#compared}, #1329). */
@@ -2057,27 +2316,21 @@ public class EntityViewCompiler {
    * formula. {@code SELECT <keys> ... ORDER BY <keys> LIMIT ?}, the first page and the page after a key.
    *
    * <p>The view's key set is its sources' rows that carry a whole match key, grouped by it; its joins are all
-   * {@code LEFT JOIN}s of one row per key, so they add and drop none. Each branch below is that source's own: the rows
-   * of {@link #sourceRows}, the key as {@link #matchKeyExpressions} writes it (the expression {@code MatchIndexes}
+   * {@code LEFT JOIN}s of one row per key, so they add and drop none. Each branch below is that source's own: the keys of
+   * all its rows, current or not ({@link #keyRows}) — every key has a current row, the newest it has, so they are the
+   * view's own keys, and none waits for a window over the rows after it (#2748). The key as {@link #matchKeyExpressions} writes it (the expression {@code MatchIndexes}
    * indexes, so a branch's {@code GROUP BY}/{@code ORDER BY}/{@code LIMIT} walks that index), as text when the view's
    * column is. Each also keeps only its own first {@code size} distinct keys after the one given — the page's keys are
    * among them — so a page reads a number of source rows that follows its size, not what is left of the table.
    *
-   * <p>The page runs on {@code readonly}, where the sources' row-level security keeps the tenant's rows. Each branch
-   * names the tenant too, but that predicate sits outside {@link #current}'s window, which partitions by the key alone:
-   * without row-level security it would not isolate a history source (a {@code t_*} table is shared by tenants). On
-   * {@code readonly} the policy filters before the window, so the page is right.
+   * <p>The page runs on {@code readonly}, where the sources' row-level security keeps the tenant's rows; each branch
+   * names the tenant too, which leads the managed index.
    *
    * <p>Known limit: when the sources fuse a key to text across mixed types (a whole number beside text), a branch orders
    * by {@code col::text}, which the managed index on the bare column cannot serve; that branch groups and sorts its whole
    * source on every page. Measured at 20,000 whole numbers beside 10,000 texts (pages of 500): 120 to 210 ms a page, first and
    * last alike, against 8 ms when the key is typed alike. Linear in the source per page, so quadratic over a pass; not
    * fixed here.
-   *
-   * <p>A history source ({@link #current}) is a window over its table partitioned by the key, which the managed index
-   * serves in key order, so the {@code LIMIT} stops it: measured at 20,000 rows (10,000 keys, pages of 500), a page
-   * reads 14 buffers first and 3 last (17 ms against 3 ms read), not the table. A key the window cannot walk through an
-   * index would scan the table per page.
    *
    * <p>A key of several columns is read downstream as one {@code = ANY} per column, trimmed to the exact tuples: a
    * superset only on a page that crosses from one value of a column to the next. Measured at 20,000 rows of a
@@ -2105,7 +2358,8 @@ public class EntityViewCompiler {
       for (int i = 0; i < match.size(); i++) {
         branch.append(i == 0 ? "" : ", ").append(typed.get(i)).append(" AS ").append(quoteIdent(match.get(i)));
       }
-      branch.append(sourceRows(s, matchKey(s, validatedCanonToSrc(m, s), match), sources)).append(" AND tenant_id = ?");
+      branch.append(keyRows(SCHEMA + "." + quoteIdent(s.table()), s, matchKey(s, validatedCanonToSrc(m, s), match), sources))
+          .append(" AND tenant_id = ?");
       if (after) branch.append(" AND (").append(String.join(", ", typed)).append(") > (").append(String.join(", ", casts)).append(")");
       branches.add(branch.append(" GROUP BY ").append(names).append(" ORDER BY ").append(names).append(" LIMIT ?)").toString());
     }
@@ -2170,13 +2424,69 @@ public class EntityViewCompiler {
     cte.append(sourceRows(s, matchKey(s, canonToSrc, m.match()), sources));
   }
 
-  /**
-   * What a source branch reads, whole: the source's current rows ({@link #current}) that carry a whole match key. The
-   * view's branches and {@link #keysPage}'s are this one string, so a change to the key filter reaches both.
-   */
+  /** What a source branch reads, whole: the source's current rows ({@link #current}) that carry a whole match key. */
   private static String sourceRows(EntityManifest.Source s, List<String> key, Sources sources) {
-    return " FROM " + current(s.table(), key, sources.history(), s.latestBy(), null)
-        + key.stream().map(k -> k + " IS NOT NULL").collect(Collectors.joining(" AND ", " WHERE ", ""));
+    return keyRows(current(s.table(), key.stream().map(k -> quoteIdent(k)).toList(), sources.history(), s.latestBy(), null),
+        s, key, sources);
+  }
+
+  /**
+   * The rows of {@code relation} that carry a whole match key of {@code s}. The view's branches and {@link #keysPage}'s
+   * are this one string, so a change to the key filter reaches both.
+   */
+  private static String keyRows(String relation, EntityManifest.Source s, List<String> key, Sources sources) {
+    return " FROM " + relation + key.stream().map(k -> keyed(quoteIdent(k), sources.typeOf(s.table(), k)))
+        .collect(Collectors.joining(" AND ", " WHERE ", ""));
+  }
+
+  /**
+   * #2789, the one rule of what a key is: a value, and not only spaces — an empty text is no key either, as a Workflow
+   * reads its documents'. Without it every row of spaces was one row of the Entity. Asked of {@code expression}, one
+   * column of a match key or an identity, by every reader that takes keys from the sources rather than from the view; a
+   * composite key is one when each of its columns is.
+   */
+  public static String keyed(String expression) {
+    return expression + " IS NOT NULL AND btrim((" + expression + ")::text) <> ''";
+  }
+
+  /** Whether each of {@code expressions}, a whole match key, is there ({@link #keyed(String)}). */
+  public static String keyed(List<String> expressions) {
+    return expressions.stream().map(e -> keyed("(" + e + ")")).collect(Collectors.joining(" AND "));
+  }
+
+  /** {@link #keyed(String)}, of a source column of {@code sourceType} ({@link Sources#typeOf}): a date or a number is never blank. */
+  private static String keyed(String column, String sourceType) {
+    return sourceType == null ? keyed(column) : column + " IS NOT NULL";
+  }
+
+  /** {@link #keyed(String)} of a value already read, as text. */
+  public static boolean isKey(String value) {
+    return value != null && !value.chars().allMatch(c -> c == ' ');
+  }
+
+  /** {@link #keyed(String)}'s own condition, as the database prints it in a view's definition. */
+  private static final String BLANK_KEY_LEFT_OUT = " AND \\(btrim\\([^<]*\\) <> ''::text\\)";
+
+  /**
+   * Whether {@code entity}'s view as it stands leaves out a key of spaces: not one an earlier hub compiled, until
+   * {@link StoredViewUpgrade} replaces it. Read off the view, so it is the rule of the very rows a transaction reads that
+   * holds the view's lock. Says nothing of a key of dates and numbers alone, which is never blank.
+   */
+  static boolean blankIsNoKey(Connection c, String entity) {
+    return Jdbc.exists(c, "EntityViewCompiler.blankIsNoKey", "SELECT 1 WHERE pg_get_viewdef(to_regclass(?)) ~ ?", ps -> {
+      ps.setString(1, viewName(entity));
+      ps.setString(2, BLANK_KEY_LEFT_OUT);
+    });
+  }
+
+  /**
+   * The rows of {@code s} the view leaves out for want of the key column {@code column}, for who counts them (#2720), by the
+   * rule the view applies ({@link #blankIsNoKey}): a row it reads is not one it leaves out.
+   */
+  static String missingKey(EntityManifest.Source s, Sources sources, String column, boolean blankIsNoKey) {
+    // of a date or a number, its plain form: an index on the key serves it
+    return blankIsNoKey && sources.typeOf(s.table(), column) == null ? "(" + keyed(quoteIdent(column)) + ") IS NOT TRUE"
+        : quoteIdent(column) + " IS NULL";
   }
 
   /** The physical column of {@code s} mapped to the canonical column {@code canonical}; null when the source maps none. */
@@ -2198,7 +2508,7 @@ public class EntityViewCompiler {
   }
 
   /** Shared null/blank guards, same defensive posture for both the match and the resolved branch. */
-  private static Map<String, String> validatedCanonToSrc(EntityManifest m, EntityManifest.Source s) {
+  static Map<String, String> validatedCanonToSrc(EntityManifest m, EntityManifest.Source s) {
     if (s == null)
       throw new IllegalStateException("manifest '" + m.name() + "' has a null source entry — validate before compilation");
     if (Text.blank(s.table()))
@@ -2220,13 +2530,7 @@ public class EntityViewCompiler {
                                           Map<String, String> canonToSrc, List<String> canon, String qualifier,
                                           Sources sources) {
     for (String c : canon) {
-      cte.append(", ");
-      String fused = fusedType(m, sources, c);
-      String srcCol = canonToSrc.get(c);
-      if (srcCol != null) cte.append(SourceUnits.converted(sources.vocabulary(), m, s, c,
-          typed(qualifier + quoteIdent(srcCol), sources.typeOf(s.table(), srcCol), fused, m.sqlZone()), qualifier));
-      else cte.append("NULL::").append(fused == null ? "text" : fused);
-      cte.append(" AS ").append(quoteIdent(c));
+      cte.append(", ").append(projected(m, s, canonToSrc, c, qualifier, sources)).append(" AS ").append(quoteIdent(c));
     }
     // #2480: per column whose unit some source reads per row, this row's unit when it converts into none
     List<String> perRow = SourceUnits.perRow(m);
@@ -2234,6 +2538,16 @@ public class EntityViewCompiler {
     for (int i = 0; i < perRow.size(); i++)
       cte.append(", ").append(SourceUnits.unconvertible(sources.vocabulary(), m, s, perRow.get(i), qualifier)).append(" AS ")
           .append(quoteIdent(slots.get(i)));
+  }
+
+  /** One canonical column on one source, as the fusion reads it: aligned, in the column's unit; NULL when unmapped. */
+  static String projected(EntityManifest m, EntityManifest.Source s, Map<String, String> canonToSrc, String c,
+                          String qualifier, Sources sources) {
+    String fused = fusedType(m, sources, c);
+    String srcCol = canonToSrc.get(c);
+    if (srcCol == null) return "NULL::" + (fused == null ? "text" : fused);
+    return SourceUnits.converted(sources.vocabulary(), m, s, c,
+        typed(qualifier + quoteIdent(srcCol), sources.typeOf(s.table(), srcCol), fused, m.sqlZone()), qualifier);
   }
 
   /**
@@ -2270,8 +2584,8 @@ public class EntityViewCompiler {
   }
 
   /**
-   * The source's physical match columns, quoted, in match order — each branch keeps only rows where
-   * they are all NOT NULL: a NULL match key would fold every source into one NULL-key group. The
+   * The source's physical match columns, in match order — each branch keeps only rows where they are all there
+   * ({@link #keyed}): a NULL match key would fold every source into one NULL-key group, a blank one into one of spaces. The
    * parser guarantees each source maps every match column; failing fast here says so if it did not.
    */
   private static List<String> matchKey(EntityManifest.Source s, Map<String, String> canonToSrc, List<String> match) {
@@ -2281,7 +2595,7 @@ public class EntityViewCompiler {
       if (srcMatchCol == null)
         throw new IllegalStateException("source '" + s.table() + "' does not map the match column '"
             + mc + "' — manifest must be validated before compilation");
-      key.add(quoteIdent(srcMatchCol));
+      key.add(srcMatchCol);
     }
     return key;
   }
@@ -2292,11 +2606,10 @@ public class EntityViewCompiler {
 
   /** One UNION ALL branch per source, each LEFT JOINing the crosswalk on its own identity column. */
   private String unifiedCteResolved(EntityManifest m, List<String> canon, Sources sources) {
-    String entityType = m.name().toLowerCase(Locale.ROOT);
     StringBuilder cte = new StringBuilder();
     for (int i = 0; i < m.sources().size(); i++) {
       if (i > 0) cte.append("\nUNION ALL\n");
-      appendResolvedSourceBranch(cte, m, m.sources().get(i), i, canon, entityType, sources);
+      appendResolvedSourceBranch(cte, m, m.sources().get(i), i, canon, sources);
     }
     return cte.toString();
   }
@@ -2313,10 +2626,10 @@ public class EntityViewCompiler {
    * {@code source_id}, {@code created_at}…) is ambiguous and the CREATE VIEW fails.
    */
   private void appendResolvedSourceBranch(StringBuilder cte, EntityManifest m, EntityManifest.Source s,
-                                          int ordinal, List<String> canon, String entityType,
-                                          Sources sources) {
+                                          int ordinal, List<String> canon, Sources sources) {
     Map<String, String> canonToSrc = validatedCanonToSrc(m, s);
-    String key = quoteIdent(m.resolution().physicalIdentityColumn(s));
+    String column = m.resolution().physicalIdentityColumn(s);
+    String key = quoteIdent(column);
     String identity = "s." + key;
 
     cte.append("SELECT ").append(ordinal).append("::int AS _ord, ")
@@ -2326,10 +2639,22 @@ public class EntityViewCompiler {
     cte.append(", ei.entity_id AS ").append(quoteIdent("_entity_id"))
        .append(", ei.state AS ").append(quoteIdent("_resolution"));
     cte.append(" FROM ").append(current(s.table(), List.of(key), sources.history(), null, "s"))
-       .append(" LEFT JOIN core.entity_identity ei ON ei.entity_type = ").append(quoteLiteral(entityType))
-       .append(" AND ei.source = ").append(quoteLiteral(s.table()))
-       .append(" AND ei.source_id = ").append(identity).append("::text");
-    cte.append(" WHERE ").append(identity).append(" IS NOT NULL");
+       .append(identityJoin(m, s, identity));
+    cte.append(" WHERE ").append(keyed(identity, sources.typeOf(s.table(), column)));
+  }
+
+  /** The crosswalk of a source row, {@code ei}, by its {@code identity}: absent while nothing resolved it. */
+  static String identityJoin(EntityManifest m, EntityManifest.Source s, String identity) {
+    return " LEFT JOIN core.entity_identity ei ON ei.entity_type = " + quoteLiteral(m.name().toLowerCase(Locale.ROOT))
+        + " AND ei.source = " + quoteLiteral(s.table()) + " AND ei.source_id = " + identity + "::text";
+  }
+
+  /**
+   * The resolved view's group of a source row joined to its crosswalk ({@link #identityJoin}): its canonical id, or its own
+   * address ({@link #SOURCE_HANDLE}) while nothing resolved it. The view's side is {@code coalesce(_entity_id::text, _handle)}.
+   */
+  static String resolvedGroup(EntityManifest.Source s, String identity) {
+    return "coalesce(ei.entity_id::text, " + quoteLiteral(s.table() + ":") + " || " + identity + "::text)";
   }
 
   /** A source row's address, {@code <table>:<identity>} — the group key of an unresolved row and its {@code _handle}. */

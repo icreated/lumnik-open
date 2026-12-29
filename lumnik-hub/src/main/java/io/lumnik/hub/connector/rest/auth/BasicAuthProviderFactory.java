@@ -26,7 +26,7 @@ public class BasicAuthProviderFactory implements AuthProviderFactory {
             (user + ":" + (pwd == null ? "" : pwd)).getBytes(StandardCharsets.UTF_8));
         return new AuthProvider() {
             @Override public RestRequest apply(RestRequest r) {
-                return r.withHeader("Authorization", "Basic " + encoded);
+                return r.withCredentialHeader("Authorization", "Basic " + encoded);
             }
             @Override public void probe() {
                 if (Text.blank(pwd))

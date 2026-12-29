@@ -1,13 +1,18 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.entity.MetricJoiners;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
 import io.lumnik.hub.process.RowRollFit.Elsewhere;
 import io.lumnik.hub.process.RowRollFit.Judged;
+import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SequencedMap;
@@ -75,6 +80,37 @@ public final class RowColumnFit {
     public static List<Elsewhere> disable(Connection c, List<Elsewhere> elsewhere) {
         return RowRollFit.disable(c, elsewhere, DISABLED);
     }
+
+    /**
+     * #2746: the enabled row Processes on the view of {@code entity}, which its delete drops, on the delete's transaction:
+     * each is disabled, whatever its tenant or its scope — it can decide nothing any more, and would say it observes. The
+     * ones it disabled. An Entity applied again under that name enables none: what it returns is not known here.
+     */
+    public static List<Elsewhere> viewGone(Connection c, String entity, long tenant) {
+        String view = EntityViewCompiler.VIEW_PREFIX + entity.toLowerCase(Locale.ROOT);
+        return RowRollFit.disable(c, ProcessManifestStore.namedOn(c, view, ManifestOwner.of(tenant)).stream()
+            .map(p -> new Elsewhere(p.tenant(), p.name(), p.scope(), p.revision(),
+                "entity " + entity + " was deleted" + VIEW_GONE_GESTURE)).toList(), VIEW_GONE);
+    }
+
+    /**
+     * #2746: why a Process or a Workflow on {@code table}, the view of {@code entity}, is not enabled, no Entity being there
+     * for this tenant: it would say it observes, and read nothing. Another tenant's is said in structure only. Empty for a
+     * table the hybrid writer made under such a name before the prefix was reserved: no Entity is awaited there.
+     */
+    public static Optional<String> noEntity(Connection c, long tenant, String entity, String table) {
+        String[] relation = table.split("\\.", 2);
+        if (DynamicTableRegistry.ownsHybridTable(c, relation[0], relation[1])) return Optional.empty();
+        return Optional.of(MetricJoiners.storedForAnotherTenant(c, tenant, entity)
+            ? "the Entity under its view is not one this tenant reads"
+            : "no Entity is stored under " + table + " — apply the entity, then enable it");
+    }
+
+    /** What brings a Process or a Workflow back once its Entity is gone. */
+    public static final String VIEW_GONE_GESTURE = " — apply the entity again, then enable it";
+
+    /** What the reset of a Process an Entity's delete disables says caused it. */
+    private static final String VIEW_GONE = "an Entity's delete dropped the view it reads";
 
     /** What the reset of a Process an Entity's apply disables says caused it. */
     private static final String DISABLED = "an Entity's apply left it reading a column its view does not return";

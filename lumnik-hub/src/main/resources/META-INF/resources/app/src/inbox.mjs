@@ -29,12 +29,22 @@ export async function listInbox(api, scope) {
   return { entries: [...open.entries.filter((e) => !ids.has(e.id)), ...treated], more: open.more };
 }
 
+const withoutRefusal = ({ refusal, ...e }) => e;
+
+/**
+ * The list with why decision `id` could not be treated, on its own card (#2708); `said` null clears it: a new try. One
+ * treated already stays so: of two tries, one may fail after the other passed.
+ */
+export function refuseTreat(list, id, said) {
+  return { ...list, entries: list.entries.map((e) => (e.id === id && !e.acked ? { ...e, refusal: said } : e)) };
+}
+
 /**
  * The list once decision `id` is treated: its card stays where it is. Moved, the next card's button would come under the
  * finger that just pressed, and a second press would treat a decision nobody read.
  */
 export function treat(list, id) {
-  return { ...list, entries: list.entries.map((e) => (e.id === id ? { ...e, acked: true } : e)) };
+  return { ...list, entries: list.entries.map((e) => (e.id === id ? { ...withoutRefusal(e), acked: true } : e)) };
 }
 
 /** What the badge says: the decisions not yet treated, « 200+ » when more may wait — never a number too small. */
@@ -42,6 +52,72 @@ export function openCount({ entries, more }) {
   const n = entries.filter((e) => !e.acked).length;
   return more ? `${n}+` : n;
 }
+
+/**
+ * The Décisions tab's list, apart from its screen (#2708): a tab switch unmounts the screen while a « Traiter » is on its
+ * way, and its answer is for the screen come back to, and for the badge, whichever tab is shown.
+ *   onList({entries, more})   onError(e): the list did not come   onBadge(count)
+ */
+export function createDesk() {
+  let known = null; // the last list read, as the hub gave it: the badge counts it still once the screen is left
+  let knownScope = null;
+  let screen = null; // the one mounted; `read` once its own list has landed
+  let onBadge = null;
+  const treated = new Set(); // their 200 is final: a list read before it and landing after does not reopen them
+  const refused = new Map(); // id -> why its last « Traiter » failed, until a screen has said it and is left
+  const said = new Set(); // the ids of those a screen has said
+
+  function marked(list) {
+    const withWhy = [...refused].reduce((l, [id, why]) => refuseTreat(l, id, why), list);
+    return [...treated].reduce((l, id) => treat(l, id), withWhy);
+  }
+
+  function tell() {
+    if (!known) return;
+    const list = marked(known);
+    if (screen && screen.read) {
+      screen.onList(list);
+      for (const id of refused.keys()) said.add(id);
+    }
+    onBadge(openCount(list));
+  }
+
+  /** Reads the list for a screen just mounted; returns what it calls when it leaves. */
+  function open(next) {
+    const mine = { onList: next.onList, read: false };
+    screen = mine;
+    onBadge = next.onBadge;
+    for (const id of said) refused.delete(id);
+    said.clear();
+    if (next.scope !== knownScope) { known = null; knownScope = next.scope; }
+    listInbox(next.api, next.scope).then((list) => {
+      if (screen !== mine) return;
+      known = list;
+      mine.read = true;
+      tell();
+    }, (e) => { if (screen === mine) next.onError(e); });
+    return () => { if (screen === mine) screen = null; };
+  }
+
+  async function treatIt(api, id) {
+    refused.delete(id);
+    said.delete(id);
+    tell();
+    try {
+      await api.json(`/api/inbox/${id}/ack`, { json: {} }); // the ack IS an event (C2)
+      treated.add(id);
+    } catch (e) {
+      if (e && e.kind === 'auth') return; // the shell shows the login
+      refused.set(id, { kind: (e && e.kind) || 'error', message: (e && e.message) || String(e) });
+    }
+    tell();
+  }
+
+  return { open, treat: treatIt, marked };
+}
+
+/** The page's one desk: the tab's screen and its start-up count share it. */
+export const desk = createDesk();
 
 /** One decision, its evidence and the hub's reading of it, asked within the app's scope. */
 export function getDecision(api, id, scope) {

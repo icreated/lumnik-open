@@ -138,7 +138,7 @@ public final class HubYaml {
     /** How many values a refusal names; the rest are counted, so no text makes it grow without bound. */
     private static final int NAMED = 20;
 
-    /** What a door refuses: a value (#2594, #2615), an alias or a merge key (#2618), a second manifest (#2706). */
+    /** What a door refuses: a value (#2594, #2615), an alias or a merge key (#2618), a second manifest (#2706), a NUL (#2747). */
     public enum Form {
         VALUE("this value is not read the same by every YAML reader lumnik uses",
             "write a typed value as 31, 7, 0.5, 1, true or null; to keep the spelling, quote it with no tag, for"
@@ -149,6 +149,8 @@ public final class HubYaml {
         /** The hub keeps a {@code <<} key as a key, {@code lm} merges the mapping it names ({@link #mergedByLm}). */
         MERGE_KEY("this merge key is not read the same by every YAML reader lumnik uses",
             "write the merged keys out in the mapping"),
+        /** A NUL, escaped in a quoted text (#2747): YAML refuses one written as it is, PostgreSQL either. */
+        NUL("this text holds a NUL character, which the hub cannot store", "remove it"),
         /** A manifest after a {@code ---}: the mapper would leave it out in silence (#2706). */
         ANOTHER_MANIFEST("another manifest starts here after a ---, and only the first one would be read",
             "write one manifest per file"),
@@ -190,7 +192,8 @@ public final class HubYaml {
      * leaves out in silence (#2706), and what, in that first one, reads one way here and another on Jackson 3 or to
      * {@code lm}: a plain value ({@link #readsApart(String)}), an explicitly tagged one ({@link
      * #readsApart(String, String)}), an alias, as a value or a key, and a merge key {@code <<} (#2618).
-     * Quoted, a value is text everywhere: that is the remedy. Any other key is text to the parser and is not judged; a
+     * Also a NUL in a value or a key, quoted as it must be, which no column holds (#2747).
+     * Quoted, any other value is text everywhere: that is the remedy. Any other key is text to the parser and is not judged; a
      * text that is no YAML has none, its parser refuses it; nor has one nested past {@link #MAX_DEPTH}, where
      * the walk stops as the mapper does.
      * SnakeYAML is the hub's own dependency (#2615): on Jackson 3, whose YAML reads through snakeyaml-engine, this walk
@@ -221,7 +224,11 @@ public final class HubYaml {
                     }
                     case ScalarEvent v -> {
                         boolean plain = v.getImplicit().canOmitTagInPlainScalar();
-                        if (startsAKey(levels)) {
+                        boolean key = startsAKey(levels);
+                        if (v.getValue().indexOf('\0') >= 0) {
+                            if (key) levels.peek().key = "?";
+                            found.add(v, levels, Form.NUL);
+                        } else if (key) {
                             levels.peek().key = v.getValue();
                             if (v.getValue().equals("<<") && mergedByLm(v)) found.add(v, levels, Form.MERGE_KEY);
                         } else if (plain ? readsApart(v.getValue()) : readsApart(v.getTag(), v.getValue())) {

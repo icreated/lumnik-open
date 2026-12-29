@@ -1,7 +1,9 @@
 package io.lumnik.hub.workflow;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -11,6 +13,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -30,6 +33,7 @@ class WorkflowObservationRlsIT {
 
     @Inject WorkflowObservationStore store;
 
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject AgroalDataSource appDs;   // default DS = lumnik_app, RLS enforced
 
     /** Count inside a tenant GUC transaction — the same idiom as WorkflowRlsIT.manifestsVisibleTo —
@@ -56,8 +60,10 @@ class WorkflowObservationRlsIT {
     @Test
     void the_rls_policy_hides_observations_and_transitions_from_the_other_tenant() {
         Instant now = Instant.now();
-        store.insertNew(TENANT_A, WF, "CMD-RLS-1", "EN_COURS", now);
-        store.recordTransition(TENANT_A, WF, "CMD-RLS-1", "EN_COURS", "TERMINE", now.plusSeconds(60));
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.insertNew(c, TENANT_A, WF, Map.of("CMD-RLS-1", "EN_COURS"), now);
+            store.recordTransition(c, TENANT_A, WF, "CMD-RLS-1", "EN_COURS", "TERMINE", now.plusSeconds(60));
+        });
 
         assertThat(countVisibleTo(TENANT_B, "core.workflow_observation"))
             .as("tenant B must see no observations").isZero();

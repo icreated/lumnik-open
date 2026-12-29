@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.event.RunTableStats;
-import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.event.RowEventGate;
@@ -40,9 +39,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
  * nor removed.
  *
  * <p>The stage is a logged table: crash recovery empties an unlogged one, and a run that outlives a database restart
- * between two of its chunks would publish the rest of the file as the whole of it. It has the live table's columns and types, and one of its own, {@link
- * #FORM_ONE} (#2603), with a partial index for the rows that fill it; no default, no constraint, one unique index
- * on {@code (tenant_id, _source, _row_hash, _run_id)}, which collapses a run's duplicate rows as the live table's
+ * between two of its chunks would publish the rest of the file as the whole of it. It has the live table's columns and types; no
+ * default, no constraint, one unique index on {@code (tenant_id, _source, _row_hash, _run_id)}, which collapses a run's duplicate rows as the live table's
  * {@code (tenant_id, _row_hash)} does, and keeps a failed run's leftovers from shadowing the next run's rows.
  */
 @ApplicationScoped
@@ -55,15 +53,6 @@ public class RefreshStage {
 
   /** The live table's own columns, never copied from the stage: its id, its ingestion time, the run that met it. */
   private static final Set<String> NOT_COPIED = Set.of("id", "_ingested_at", DynamicTableWriter.SEEN_RUN);
-
-  /**
-   * The stage's own column, never in the live table (#2603): a staged row's form-1 hash ({@link RowHasher#hashFormOne})
-   * when its hash form moved (#2552), null otherwise. The publication pairs it with the live row it replaces.
-   */
-  static final String FORM_ONE = "_row_hash_form_one";
-
-  /** The corrected hashes of the rows a publication replaces by themselves (#2603): a table of its transaction. */
-  private static final String HASH_ONLY = "pg_temp.refresh_hash_only";
 
   @Inject
   @DataSource("admin")
@@ -101,13 +90,8 @@ public class RefreshStage {
   /** What a publication did: rows inserted, rows removed. */
   public record Published(long inserted, long removed) {}
 
-  /**
-   * What the publication's transaction hands back: what it did, the rows it met but did not insert, and its rows that
-   * met the transition (#2603), replaced by themselves under their corrected hash.
-   */
-  private record Done(Published published, long skipped, RunTableStats.HashTransition transition) {}
-
-  private static final RunTableStats.HashTransition NONE = RunTableStats.HashTransition.NONE;
+  /** What the publication's transaction hands back: what it did, and the rows it met but did not insert. */
+  private record Done(Published published, long skipped) {}
 
   /** The stage of a live table: same name, in {@link #SCHEMA}. */
   static MappingTarget.Table of(MappingTarget.Table live) {
@@ -129,15 +113,10 @@ public class RefreshStage {
       Jdbc.transaction(adminDs, "RefreshStage.ensure", c -> {
         Jdbc.advisoryXactLock(c, "RefreshStage.ensure", "connector_refresh.stage:" + stage);
         Map<String, String> liveColumns = types(c, live);
-        refuseFormOneColumn(liveColumns, live);
         DynamicTableWriter.exec(c, "CREATE TABLE IF NOT EXISTS " + stage + " AS SELECT * FROM "
             + DynamicTableWriter.fqn(live) + " WITH NO DATA");
         DynamicTableWriter.exec(c, "CREATE UNIQUE INDEX IF NOT EXISTS " + index + " ON " + stage
             + " (tenant_id, _source, _row_hash, _run_id)");
-        DynamicTableWriter.exec(c, "ALTER TABLE " + stage + " ADD COLUMN IF NOT EXISTS " + FORM_ONE + " text");
-        String moved = quoteIdent(SourceKeyIndex.fitted(live.name() + "_moved", ""));
-        DynamicTableWriter.exec(c, "CREATE INDEX IF NOT EXISTS " + moved + " ON " + stage
-            + " (tenant_id, _source, _run_id) WHERE " + FORM_ONE + " IS NOT NULL");
         // The admin role's default privileges hand a new table to lumnik_app; the stage is the admin writer's alone.
         DynamicTableWriter.exec(c, "REVOKE ALL ON " + stage + " FROM PUBLIC");
         for (String role : List.of("lumnik_app", "lumnik_readonly")) {
@@ -157,25 +136,10 @@ public class RefreshStage {
         }
         return null;
       });
-    } catch (ConfigValidationException e) {
-      throw e;
     } catch (RuntimeException e) {
       throw new ConnectorException(Jdbc.failureText("RefreshStage.ensure", e), e);
     }
     synced.put(key, Map.copyOf(registered));
-  }
-
-  /**
-   * Refuses a live table holding a column of the stage's own name (#2603). No writer can give it one since the name is
-   * reserved ({@link DynamicTableWriter#refuseSystemColumnCollisions}): it comes from before. The stage would take it
-   * over, and a publication write form-1 hashes into it.
-   */
-  private static void refuseFormOneColumn(Map<String, String> liveColumns, MappingTarget.Table live) {
-    if (liveColumns.containsKey(FORM_ONE)) {
-      throw new ConfigValidationException("table " + live.schema() + "." + live.name() + " has a column named '"
-          + FORM_ONE + "', a name a full refresh keeps for its own use: publishing would write into it. Write this "
-          + "source to another table, or rename that column in the table");
-    }
   }
 
   /** Forgets that a stage matches its live table: the next chunk checks it again (a staged insert failed). */
@@ -235,73 +199,37 @@ public class RefreshStage {
       done = Jdbc.transaction(adminDs, "RefreshStage.publish", c -> {
         String table = DynamicTableWriter.fqn(live);
         String stage = DynamicTableWriter.fqn(of(live));
-        if (!DynamicTableWriter.tableExists(c, stage)) return new Done(new Published(0, 0), 0, NONE);
+        if (!DynamicTableWriter.tableExists(c, stage)) return new Done(new Published(0, 0), 0);
         Map<String, String> columns = types(c, live);
-        refuseFormOneColumn(columns, live);   // given to the live table since the stage last matched it
         Map<String, String> staged = types(c, of(live));
-        List<String> business = columns.keySet().stream().filter(col -> staged.containsKey(col)
-            && !DynamicTableWriter.SYSTEM_COLUMNS.contains(col) && !NOT_COPIED.contains(col)).toList();
-        // A stage made before #2603 has no form-1 column until a chunk is staged into it: none of its rows carries a
-        // form-1 hash.
-        boolean moved = sweep && staged.containsKey(FORM_ONE) && stagedMoved(c, stage, tenantId, source, runId);
-        if (moved) hashOnly(c, business, table, stage, tenantId, source, runId);
         // The old versions go first: a declared unique index over a changed row would refuse the new one beside them.
         long removed = !sweep ? 0 : Jdbc.update(c, "RefreshStage.publish", "DELETE FROM " + table + " l WHERE "
             + mine("l") + " AND " + notStaged(stage), ps -> bind(ps, bind(ps, 1, tenantId, source, null), tenantId,
                 source, runId));
         Done published = insert(c, columns, staged, table, stage, tableName, emission, tenantId, source, runId,
-            connectorId, moved, removed);
+            connectorId, removed);
         RunMutations.record(c, tenantId, runId, live.schema(), live.name(), published.published().inserted(), removed);
         empty(c, stage, tenantId, source);
         return published;
       });
-    } catch (ConfigValidationException e) {
-      forget(live);
-      throw e;
     } catch (RuntimeException e) {
       forget(live);   // the next chunk checks the stage against the live table again
       throw new ConnectorException(Jdbc.failureText("RefreshStage.publish", e), e);
     }
     // After the commit, never inside it: the run's counts are memory, which a failed commit would not take back.
     stats.recordCounts(runId, tableName, Math.toIntExact(done.published().inserted()), Math.toIntExact(done.skipped()));
-    stats.recordHashTransition(runId, tableName, done.transition());
     if (done.published().removed() > 0) searchMarks.tableLostRows(tenantId, live.name());
     return done.published();
-  }
-
-  /** Whether these staged rows hold one whose hash form moved (#2552): the stage's partial index answers. */
-  private static boolean stagedMoved(Connection c, String stage, long tenantId, String source, UUID runId)
-      throws SQLException {
-    return Jdbc.queryOne(c, "RefreshStage.stagedMoved", "SELECT EXISTS (SELECT 1 FROM " + stage + " s WHERE "
-        + staged() + " AND s." + FORM_ONE + " IS NOT NULL)", ps -> bind(ps, 1, tenantId, source, runId),
-        rs -> rs.getBoolean(1)).orElse(false);
-  }
-
-  /**
-   * The staged rows a sweep replaces by themselves (#2603): a live row this publication removes holds a staged row's
-   * form-1 hash, and every {@code business} column of the two is the same. Collected before the old versions go, in
-   * {@link #HASH_ONLY}, which the insert reads: their insert is no business event, a hash-only migration.
-   */
-  private static void hashOnly(Connection c, List<String> business, String table, String stage, long tenantId,
-                               String source, UUID runId) throws SQLException {
-    DynamicTableWriter.exec(c, "CREATE TEMP TABLE " + HASH_ONLY + " (_row_hash text PRIMARY KEY) ON COMMIT DROP");
-    Jdbc.update(c, "RefreshStage.hashOnly", "INSERT INTO " + HASH_ONLY + " SELECT DISTINCT s._row_hash FROM " + stage
-        + " s JOIN " + table + " l ON l.tenant_id = s.tenant_id AND l._row_hash = s." + FORM_ONE + " WHERE "
-        + staged() + " AND " + mine("l") + " AND " + notStaged(stage) + " AND "
-        + DynamicTableWriter.sameContent("s", "l", business),
-        ps -> bind(ps, bind(ps, bind(ps, 1, tenantId, source, runId), tenantId, source, null), tenantId, source,
-            runId));
   }
 
   /**
    * The staged rows into the live table, landed under this run, one event per new row when the table emits. The
    * columns are the ones both tables have — a column another writer gave the shared live table is null for this
-   * source. The rows come back and their events are flushed {@link #FLUSH_EVERY} at a time; a row {@link #hashOnly}
-   * collected raises none.
+   * source. The rows come back and their events are flushed {@link #FLUSH_EVERY} at a time.
    */
   private Done insert(Connection c, Map<String, String> liveColumns, Map<String, String> staged, String table,
                       String stage, String tableName, RowEventGate.Emission emission, long tenantId, String source,
-                      UUID runId, UUID connectorId, boolean hashOnly, long removed) throws SQLException {
+                      UUID runId, UUID connectorId, long removed) throws SQLException {
     List<String> columns = liveColumns.keySet().stream()
         .filter(col -> !NOT_COPIED.contains(col) && staged.containsKey(col)).toList();
     List<String> present = emission.carried().stream().filter(columns::contains).toList();
@@ -311,11 +239,9 @@ public class RefreshStage {
         + String.join(", ", columns.stream().map(col -> quoteIdent(col)).toList())
         + ") SELECT " + String.join(", ", select) + " FROM " + stage
         + " s WHERE " + staged()
-        + " ON CONFLICT (tenant_id, _row_hash) DO NOTHING RETURNING _row_hash, "
-        + (hashOnly ? "EXISTS (SELECT 1 FROM " + HASH_ONLY + " h WHERE h._row_hash = live._row_hash)" : "false")
+        + " ON CONFLICT (tenant_id, _row_hash) DO NOTHING RETURNING _row_hash"
         + DynamicTableWriter.returningCarried(null, present);
     long inserted = 0;
-    long replaced = 0;
     long events = 0;
     try (PreparedStatement ps = c.prepareStatement(sql);
          PreparedStatement outbox = c.prepareStatement(DynamicTableWriter.OUTBOX_SQL)) {
@@ -325,14 +251,10 @@ public class RefreshStage {
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           inserted++;
-          if (rs.getBoolean(2)) {
-            replaced++;
-            continue;
-          }
           if (!emission.emits()) continue;
           DynamicTableWriter.stageEvent(outbox, mapper, tenantId, connectorId != null ? connectorId.toString()
               : "ingest", tableName, rs.getString(1), runId, "insert", null,
-              DynamicTableWriter.carriedOf(rs, 3, emission.carried(), present));
+              DynamicTableWriter.carriedOf(rs, 2, emission.carried(), present));
           if (++events % FLUSH_EVERY == 0) outbox.executeBatch();
         }
       }
@@ -343,8 +265,7 @@ public class RefreshStage {
     long met = Jdbc.queryOne(c, "RefreshStage.publish", "SELECT count(*) FROM " + stage + " s WHERE "
         + staged(), ps -> bind(ps, 1, tenantId, source, runId), rs -> rs.getLong(1))
         .orElse(0L);
-    return new Done(new Published(inserted, removed), Math.max(0, met - inserted),
-        new RunTableStats.HashTransition(replaced, 0));
+    return new Done(new Published(inserted, removed), Math.max(0, met - inserted));
   }
 
   /** How many returned rows, and staged events, a publication holds before it reads or flushes more. */

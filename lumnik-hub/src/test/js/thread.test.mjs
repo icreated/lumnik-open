@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_PREVIOUS, previousOf, detach, understoodLine, continuesLabel } from '../../main/resources/META-INF/resources/app/src/thread.mjs';
+import { MAX_PREVIOUS, WAITING, previousOf, detach, understoodLine, continuesLabel, ask, settle } from '../../main/resources/META-INF/resources/app/src/thread.mjs';
 
 // #1097: the chat's one sentence of memory — what the next question continues, and what the user sees of it.
 const asked = 'Donne-moi les références dont la description contient Badu.';
@@ -101,4 +101,32 @@ test('a sentence without spaces is still cut in its middle', () => {
   const label = continuesLabel('x'.repeat(150));
   assert.ok(label.includes(' … '), label);
   assert.ok(label.length <= 'suite de : '.length + 100, label);
+});
+
+// #2708: two questions on their way at once — each answer takes the place of its own waiting line, whatever the order.
+const A = 'combien de clients ?', B = 'et en Bretagne ?';
+const answer = (text) => ({ role: 'bot', text, asked: text });
+
+test('two answers landing in the reverse order each stay under their question', () => {
+  const both = ask(ask([], 1, A), 2, B);
+  const second = settle(both, 2, answer('B'));
+  assert.deepEqual(second.map((m) => m.text), [A, WAITING, B, 'B']);
+  const done = settle(second, 1, answer('A'));
+  assert.deepEqual(done.map((m) => m.text), [A, 'A', B, 'B']);
+});
+
+test('two answers landing in order lose neither question nor answer', () => {
+  const first = settle(ask(ask([], 1, A), 2, B), 1, answer('A'));
+  assert.deepEqual(first.map((m) => m.text), [A, 'A', B, WAITING]);
+  assert.deepEqual(settle(first, 2, answer('B')).map((m) => m.text), [A, 'A', B, 'B']);
+});
+
+test('an answer to a conversation left meanwhile says nothing in the new one', () => {
+  const fresh = ask([], 2, B);
+  assert.deepEqual(settle(fresh, 1, answer('A')), fresh);
+  assert.deepEqual(settle([], 1, answer('A')), []);
+});
+
+test('a session lost while a question waits takes only its waiting line away', () => {
+  assert.deepEqual(settle(ask(ask([], 1, A), 2, B), 1, null).map((m) => m.text), [A, B, WAITING]);
 });

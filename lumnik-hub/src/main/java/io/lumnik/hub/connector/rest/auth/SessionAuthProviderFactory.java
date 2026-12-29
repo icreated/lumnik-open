@@ -104,7 +104,7 @@ public class SessionAuthProviderFactory implements AuthProviderFactory {
             if (Text.present(csrfField)) fields.put(csrfField, csrf(primed.body()));
             RestRequest login = RestRequest.post(loginUrl, RestHttpClient.formEncode(fields))
                 .withHeader("Content-Type", "application/x-www-form-urlencoded");
-            if (!jar.isEmpty()) login = login.withHeader("Cookie", SessionCookies.header(jar));
+            if (!jar.isEmpty()) login = login.withCredentialHeader("Cookie", SessionCookies.header(jar));
             RestResponse answer = sender.send(login);
             if (answer.status() >= 400) throw new AuthConfigException("session login answered HTTP " + answer.status());
             Map<String, String> set = cookies(answer);
@@ -179,11 +179,11 @@ public class SessionAuthProviderFactory implements AuthProviderFactory {
                     + "): a request to another origin is refused");
             }
             SessionCookies.Session used = current(sender);
-            RestResponse resp = sender.send(unsigned.withHeader("Cookie", used.cookie()));
+            RestResponse resp = sender.send(unsigned.withCredentialHeader("Cookie", used.cookie()));
             if (!refused(resp, used)) return resp;
             sessions.invalidate(owner, used);
             used = current(sender);
-            resp = sender.send(unsigned.withHeader("Cookie", used.cookie()));
+            resp = sender.send(unsigned.withCredentialHeader("Cookie", used.cookie()));
             if (!refused(resp, used)) return resp;
             throw new AuthConfigException("session refused: the source still answers HTTP " + resp.status()
                 + " after a fresh login");

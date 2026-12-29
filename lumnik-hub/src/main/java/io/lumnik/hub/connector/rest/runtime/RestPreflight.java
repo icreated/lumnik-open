@@ -132,7 +132,7 @@ public class RestPreflight {
                 OutboundFailure.describe(unreachable), "");
         }
 
-        String sample = Snippets.bound(resp.body(), SAMPLE_MAX);
+        String sample = Snippets.bound(resp.received().sample(), SAMPLE_MAX);
         boolean http2xx = resp.status() / 100 == 2;
         if (!http2xx) {
             return new Verdict(ep.getName(), req.method(), req.url(), resp.status(),

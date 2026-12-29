@@ -62,31 +62,43 @@ final class EntityPreviousSql {
     Map<String, String> before = s.previousColumns(m.match());
     StringBuilder sql = new StringBuilder("SELECT f.*");
     before.values().forEach(b -> sql.append(", ").append(alias).append('.').append(quoteIdent(b)));
+    String columns = before.entrySet().stream().map(e -> {
+      EntityViewCompiler.Aligned a = EntityViewCompiler.aligned(m, sources, s, e.getKey());
+      return (a.type() == null ? a.expression() + "::text" : a.expression()) + " AS " + quoteIdent(e.getValue());
+    }).collect(Collectors.joining(", "));
+    return sql.append("\nFROM (").append(body).append(") f").append(reading(m, sources, s, columns, "", alias)).toString();
+  }
+
+  /**
+   * #2720: beside each row {@code f} of the view, whether source {@code s}'s reading before has a value in a unit that
+   * converts into none, per column of {@code before} (a column to its {@code _before}), under that name; read only where
+   * the view has no value for one of them.
+   */
+  static String unread(EntityManifest m, EntityViewCompiler.Sources sources, EntityManifest.Source s,
+                       Map<String, String> before, String alias) {
+    return reading(m, sources, s, before.entrySet().stream().map(e -> SourceUnits.unconvertible(sources.vocabulary(), m, s,
+        e.getKey(), "") + " IS NOT NULL AS " + quoteIdent(e.getValue())).collect(Collectors.joining(", ")), before.values().stream()
+        .map(b -> "f." + quoteIdent(b) + " IS NULL").collect(Collectors.joining(" OR ", " AND (", ")")), alias);
+  }
+
+  /** {@code columns} of the row of {@code s} that is row {@code f}'s reading before, {@code only} there, joined as {@code alias}. */
+  private static String reading(EntityManifest m, EntityViewCompiler.Sources sources, EntityManifest.Source s,
+                                String columns, String only, String alias) {
     String rel = EntityViewCompiler.SCHEMA + "." + quoteIdent(s.table());
     String by = quoteIdent(s.latestBy());
     String key = sameKey(m, sources, s);
     String window = window(ClockOperand.ago(s.previous()));
     String span = span(ClockOperand.ago(s.previous()), window);
-    sql.append("\nFROM (").append(body).append(") f\nLEFT JOIN LATERAL (SELECT ");
-    sql.append(before.entrySet().stream().map(e -> {
-      EntityViewCompiler.Aligned a = EntityViewCompiler.aligned(m, sources, s, e.getKey());
-      return (a.type() == null ? a.expression() + "::text" : a.expression()) + " AS " + quoteIdent(e.getValue());
-    }).collect(Collectors.joining(", ")));
     // unqualified, a physical column is the innermost relation's: the row read, then the latest of its key
-    sql.append(" FROM ").append(rel).append(" WHERE ").append(key).append(" AND ").append(by)
-        .append(" <= (SELECT max(").append(by).append(") FROM ").append(rel).append(" WHERE ").append(key)
-        .append(") - ").append(span).append(" ORDER BY ").append(by).append(" DESC NULLS LAST, id DESC LIMIT 1) ")
-        .append(alias).append(" ON true");
-    return sql.toString();
+    return "\nLEFT JOIN LATERAL (SELECT " + columns + " FROM " + rel + " WHERE " + key + " AND " + by + " <= (SELECT max("
+        + by + ") FROM " + rel + " WHERE " + key + ") - " + span + only + " ORDER BY " + by + " DESC NULLS LAST, id DESC LIMIT 1) "
+        + alias + " ON true";
   }
 
   /** The source's match key, as the view groups it — text when the sources type it each their own way — equal to the row's. */
   private static String sameKey(EntityManifest m, EntityViewCompiler.Sources sources, EntityManifest.Source s) {
-    List<String> expressions = EntityViewCompiler.matchKeyExpressions(m, sources, s);
-    List<String> types = EntityViewCompiler.matchColumnTypes(m, sources);
-    return IntStream.range(0, expressions.size())
-        .mapToObj(i -> (types.get(i).equals("text") ? "(" + expressions.get(i) + ")::text" : expressions.get(i))
-            + " = f." + quoteIdent(m.match().get(i)))
+    List<String> key = EntityViewCompiler.groupedKey(m, sources, s);
+    return IntStream.range(0, key.size()).mapToObj(i -> key.get(i) + " = f." + quoteIdent(m.match().get(i)))
         .collect(Collectors.joining(" AND "));
   }
 

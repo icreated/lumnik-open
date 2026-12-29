@@ -1,6 +1,7 @@
 package io.lumnik.hub.workflow;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.auth.NoBypassOidcProfile;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -51,10 +53,12 @@ class WorkflowReadsScopeIT {
         declare(SALES, "sales");
         declare(STOCK, "stock");
         Instant now = Instant.now();
-        tape.insertNew(TENANT, SALES, "WFSCOPE-S1", "A", now.minusSeconds(60));
-        tape.insertNew(TENANT, STOCK, "WFSCOPE-K1", "A", now.minusSeconds(3600));
-        tape.recordTransition(TENANT, SALES, "WFSCOPE-S1", "A", "B", now.minusSeconds(30));
-        tape.recordTransition(TENANT, STOCK, "WFSCOPE-K1", "A", "B", now.minusSeconds(30));
+        Jdbc.transaction(adminDs, "tape", c -> {
+            tape.insertNew(c, TENANT, SALES, Map.of("WFSCOPE-S1", "A"), now.minusSeconds(60));
+            tape.insertNew(c, TENANT, STOCK, Map.of("WFSCOPE-K1", "A"), now.minusSeconds(3600));
+            tape.recordTransition(c, TENANT, SALES, "WFSCOPE-S1", "A", "B", now.minusSeconds(30));
+            tape.recordTransition(c, TENANT, STOCK, "WFSCOPE-K1", "A", "B", now.minusSeconds(30));
+        });
     }
 
     private void declare(String name, String scope) {

@@ -127,8 +127,7 @@ record LookupReach(String target, String lookupTable, String sourceTable, List<S
     public String fromWhere() {
         StringBuilder sql = new StringBuilder(" FROM ").append(EntityViewCompiler.SCHEMA).append('.').append(quoteIdent(sourceTable))
             .append(" WHERE tenant_id = ? AND ").append(fromKey).append(" = ?::").append(keyType);
-        for (String k : matchKeys) sql.append(" AND (").append(k).append(") IS NOT NULL");
-        return sql.toString();
+        return sql.append(" AND ").append(EntityViewCompiler.keyed(matchKeys)).toString();
     }
 
     @Override

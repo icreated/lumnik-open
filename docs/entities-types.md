@@ -31,8 +31,8 @@ $ lm entity get orderdue -o json
   {
     "order_no": "SO-1",
     "due": "2026-07-01 14:30:00+00",
-    "amount": "1500.0000",
-    "_conflicts": "{\"due\": [{\"src\": \"t_due_erp\", \"value\": \"2026-07-01 14:30:00+00\"}, {\"src\": \"t_due_partner\", \"value\": \"01/07/2026\"}], \"amount\": [{\"src\": \"t_due_erp\", \"value\": \"1500.0000\"}, {\"src\": \"t_due_partner\", \"value\": \"1500.00\"}]}"
+    "amount": "1500",
+    "_conflicts": "{\"due\": [{\"src\": \"t_due_erp\", \"value\": \"2026-07-01 14:30:00+00\"}, {\"src\": \"t_due_partner\", \"value\": \"01/07/2026\"}], \"amount\": [{\"src\": \"t_due_erp\", \"value\": \"1500\"}, {\"src\": \"t_due_partner\", \"value\": \"1500.00\"}]}"
   },
   …
 ]

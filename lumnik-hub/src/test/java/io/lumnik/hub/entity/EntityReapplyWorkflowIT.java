@@ -140,8 +140,16 @@ class EntityReapplyWorkflowIT {
 
     /** {@link #applyWorkflow(long, String, String, String)} ordered by {@code order}. */
     private ValidatableResponse applyWorkflow(long tenant, String status, String order, String scope, String more) {
+        return applyWorkflow(tenant, workflow(status, order, scope, more));
+    }
+
+    private ValidatableResponse applyWorkflow(long tenant, String yaml) {
         return given().config(YamlBody.CONFIG).header("X-Tenant-Id", String.valueOf(tenant))
-            .contentType("application/yaml").body("""
+            .contentType("application/yaml").body(yaml).post("/api/workflows/apply").then();
+    }
+
+    private static String workflow(String status, String order, String scope, String more) {
+        return """
                 apiVersion: apps.lumnik.io/v1
                 kind: Workflow
                 metadata: { name: %s }
@@ -155,7 +163,7 @@ class EntityReapplyWorkflowIT {
                     - { code: "B", terminal: true }
                   transitions:
                     - { from: ["A"], to: "B" }
-                """.formatted(WORKFLOW, scope, status, order) + more).post("/api/workflows/apply").then();
+                """.formatted(WORKFLOW, scope, status, order) + more;
     }
 
     private ValidatableResponse setEnabled(long tenant, boolean enabled) {
@@ -239,6 +247,125 @@ class EntityReapplyWorkflowIT {
         setEnabled(T2, true).statusCode(409);
         applyEntity(entity(Map.of(), "")).statusCode(200);
         setEnabled(T2, true).statusCode(200);
+    }
+
+    /**
+     * #2746: the Entity deleted, its view goes: every enabled Workflow on it, of any tenant for a shared one, is disabled
+     * with the delete and says why. Its enable waits for the Entity, which enables none when it is applied again.
+     */
+    @Test
+    void anEntitysDeleteDisablesTheWorkflowsOnItsView() {
+        applyWorkflow(HUB);
+        applyWorkflow(T2);
+        given().header("X-Tenant-Id", String.valueOf(HUB)).delete("/api/entities/EfCommercial").then().statusCode(204);
+        for (long tenant : new long[] {HUB, T2}) {
+            listed(tenant).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(false))
+                .body("find { it.name == '" + WORKFLOW + "' }.reason", Matchers.equalTo(
+                    "entity EfCommercial was deleted — apply the entity again, then enable it"));
+        }
+        for (long tenant : new long[] {HUB, T2}) {
+            setEnabled(tenant, true).statusCode(409).body("error", Matchers.equalTo(NO_ENTITY));
+            listed(tenant).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(false))
+                .body("find { it.name == '" + WORKFLOW + "' }.reason", Matchers.startsWith("entity EfCommercial was deleted"));
+        }
+        applyEntity(entity(Map.of(), "")).statusCode(200);
+        for (long tenant : new long[] {HUB, T2}) {
+            listed(tenant).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(false));
+            setEnabled(tenant, true).statusCode(200);
+            listed(tenant).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(true))
+                .body("find { it.name == '" + WORKFLOW + "' }.reason", Matchers.nullValue());
+        }
+    }
+
+    private static final String NO_ENTITY = "workflow " + WORKFLOW + " cannot be enabled: no Entity is stored under "
+        + "connector.v_efcommercial — apply the entity, then enable it";
+
+    /** A lifecycle may be declared before its Entity: its apply asks for none. Turned off, it waits for it. */
+    @Test
+    void aWorkflowIsDeclaredBeforeItsEntityAndEnabledOnceItIsThere() {
+        given().header("X-Tenant-Id", String.valueOf(HUB)).delete("/api/entities/EfCommercial").then().statusCode(204);
+        applyWorkflow(HUB);
+        listed(HUB).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(true));
+
+        setEnabled(HUB, true).statusCode(200);   // on already: nothing changes, nothing is refused
+        listed(HUB).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(true));
+
+        setEnabled(HUB, false).statusCode(200);
+        setEnabled(HUB, true).statusCode(409).body("error", Matchers.equalTo(NO_ENTITY));
+
+        applyEntity(entity(Map.of(), "")).statusCode(200);
+        setEnabled(HUB, true).statusCode(200);
+    }
+
+    /** A table an endpoint wrote under a {@code v_} name before the prefix was reserved is no Entity's view: it is there. */
+    @Test
+    void aWorkflowOnAnOldTableNamedLikeAViewIsEnabledWithNoEntity() {
+        given().header("X-Tenant-Id", String.valueOf(HUB)).delete("/api/entities/EfCommercial").then().statusCode(204);
+        applyWorkflow(HUB);
+        setEnabled(HUB, false).statusCode(200);
+        execSql(adminDs, "CREATE TABLE connector.v_efcommercial (statut text, dossier text, rang int, echeance date)");
+        execSql(adminDs, "INSERT INTO connector.hybrid_table (table_schema, table_name) VALUES ('connector', 'v_efcommercial')");
+        try {
+            setEnabled(HUB, true).statusCode(200);
+        } finally {
+            execSql(adminDs, "DELETE FROM connector.hybrid_table WHERE table_name = 'v_efcommercial'");
+            execSql(adminDs, "DROP TABLE connector.v_efcommercial");
+        }
+    }
+
+    /**
+     * Applied on another view while its enable waits for the Entity it read first: the enable judges the Workflow as it is
+     * then, and that view has no Entity. The one it read first is there, and would have let it through.
+     */
+    @Test
+    void aWorkflowMovedWhileItsEnableWaitsIsJudgedOnItsNewView() throws Exception {
+        applyWorkflow(HUB);
+        setEnabled(HUB, false).statusCode(200);
+        CompletableFuture<ValidatableResponse> enable;
+        try (Connection entity = adminDs.getConnection()) {
+            entity.setAutoCommit(false);
+            EntityDefinitionLock.exclusive(entity, "EfCommercial");
+            enable = CompletableFuture.supplyAsync(() -> setEnabled(HUB, true), TestThreads.OWN);
+            LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("efcommercial"), 1);
+
+            applyWorkflow(HUB, workflow("statut", "rang", "ventes", "").replace("v_efcommercial", "v_efabsent")).statusCode(200);
+            entity.rollback();
+        }
+
+        enable.get(30, TimeUnit.SECONDS).statusCode(409)
+            .body("error", Matchers.equalTo(NO_ENTITY.replace("v_efcommercial", "v_efabsent")));
+        listed(HUB).body("find { it.name == '" + WORKFLOW + "' }.enabled", Matchers.is(false));
+    }
+
+    /** Removed meanwhile: the enable says so, and brings nothing back. */
+    @Test
+    void aWorkflowRemovedWhileItsEnableWaitsIsUnknown() throws Exception {
+        applyWorkflow(HUB);
+        setEnabled(HUB, false).statusCode(200);
+        CompletableFuture<ValidatableResponse> enable;
+        try (Connection entity = adminDs.getConnection()) {
+            entity.setAutoCommit(false);
+            EntityDefinitionLock.exclusive(entity, "EfCommercial");
+            enable = CompletableFuture.supplyAsync(() -> setEnabled(HUB, true), TestThreads.OWN);
+            LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("efcommercial"), 1);
+
+            given().header("X-Tenant-Id", String.valueOf(HUB)).delete("/api/workflows/" + WORKFLOW).then().statusCode(204);
+            entity.rollback();
+        }
+
+        enable.get(30, TimeUnit.SECONDS).statusCode(404);
+    }
+
+    /** #2746: a Workflow this hub cannot read loses its view like the others, and waits for the Entity like them. */
+    @Test
+    void anEntitysDeleteDisablesAWorkflowThisHubCannotRead() {
+        applyWorkflow(HUB);
+        execSql(adminDs, "UPDATE core.workflow_manifest SET yaml_text = 'kind: [' WHERE name = '" + WORKFLOW + "'");
+        given().header("X-Tenant-Id", String.valueOf(HUB)).delete("/api/entities/EfCommercial").then().statusCode(204);
+        assertThat(Jdbc.queryOne(adminDs, "it", "SELECT enabled || ' ' || disabled_reason FROM core.workflow_manifest "
+            + "WHERE tenant_id = " + HUB + " AND name = '" + WORKFLOW + "'", ps -> {}, rs -> rs.getString(1)))
+            .contains("false entity EfCommercial was deleted — apply the entity again, then enable it");
+        setEnabled(HUB, true).statusCode(409).body("error", Matchers.equalTo(NO_ENTITY));
     }
 
     /** #2412: the Workflow's own apply refuses a column the Entity does not hold, as its enable does. */

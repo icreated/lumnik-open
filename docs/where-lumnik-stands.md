@@ -18,10 +18,10 @@ Each line is a decision, declared on the page of its surface and gathered here.
 | **Events** | a Process does not evaluate rows that existed before it was applied: only later inserts and source changes fire it | [How lumnik breathes](respiration.md) |
 | **Chat** | declared status aliases feed the dormancy watch and the chat's background knowledge, **not** the chat's SQL or a view's filters — the chat matches the literal values in the column | [How lumnik breathes](respiration.md) |
 | **Workflows** | the transition journal is kept until `lm workflow rm`. Each dormancy check (every 15 minutes by default) reads the whole watched table | [Workflows](apps/workflows.md) |
-| **Exports** | CSV only, one entity per export, `mode: snapshot` only (no delta, no resume); SFTP and S3 only; four formatters, a row filter with `equals`/`in` only; no back-fill of missed slots, no automatic retry | [Exports — Not in this version](apps/exports.md#not-in-this-version) |
+| **Exports** | CSV only, one source per export, `mode: snapshot` only (no delta); SFTP and S3 only; four formatters, a row filter with `equals`/`in` only; no back-fill of missed slots, no automatic retry of a run by hand or on a cron | [Exports — Not in this version](apps/exports.md#not-in-this-version) |
 | **Search** | a row deleted outside ingestion (a `DELETE` in the database, `lm endpoint purge`) stays searchable until the index is rebuilt | [SearchIndex — Rows deleted directly in the database](search/search-indexes.md#rows-deleted-directly-in-the-database) |
 | **SCIM** (Pro) | no `/Groups`; no bulk, sorting, etags or `changePassword`; no pagination beyond the two `eq` filters; not the full PATCH path grammar; no `/Schemas` or `/ResourceTypes` | [SCIM — Not supported](security/scim.md#not-supported) |
-| **Geography** | a map of a view's points only — no background unless the operator names a tile server; no geocoding (a place name has no coordinates), no route, no zone or polygon, no Lambert 93. A distance is measured on a sphere, between two declared points or from coordinates typed in the question | [Ask by distance](entities.md#ask-by-distance-points) |
+| **Geography** | a map of a view's points only — no background unless the operator names a tile server; no geocoding (a place name has no coordinates), no route, no zone or polygon, no Lambert 93. A distance is measured on a sphere, between two declared points or from coordinates typed in the question | [Ask by distance](entities-distance.md#ask-by-distance-points) |
 | **Identity** | SAML-only IdPs are not supported by direct trust — front them with a broker and point lumnik at the broker | [Bring your own IdP](security/byo-idp.md) |
 | **Encryption** | rotating the **master** key. Rotating one secret's value is supported: `lm secret list` shows it under `ROTATED_AT` | [RLS and encryption](security/rls.md) |
 
@@ -29,39 +29,11 @@ Kafka and SCIM are in the Pro build only: see [The two editions](editions.md).
 
 ## What is not finished
 
-Known defects of v1.24.1. Each stays here until it is fixed.
-
-**A source**
-
-| What happens | Until then |
-|---|---|
-| A JDBC view whose key holds an empty value is read once, then never again: the runs say `Completed`, 0 rows | leave those rows out of the view |
-| `infinity` in a PostgreSQL `timestamp` column fails every run | replace it in a view |
-| `enrich-context` with `${now}` makes every row a new one when a file is read again | use `_ingested_at`, which every table has |
-| `lm csv ingest` gives up at 30 seconds on a large file; the hub goes on loading it | look at the table before you load the file again |
-| Two tenants loading the same new name with `lm csv ingest` at the same moment may write in different types | give each its own `--name` |
-
-**A manifest**
-
-| What happens | Until then |
-|---|---|
-| A workflow applied under the same name on another table keeps what it saw of the first one | give the new one another name |
-| A process on an entity since deleted still reads `observing`, and decides nothing | `lm process disable NAME`, or `lm process rm NAME` |
-
-**What you read**
+Known defect of v1.25.0. It stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|
 | In the app, a number with decimals and more than 17 digits is rounded at the last one | `lm` shows it whole |
-| In the app, a second question sent before the first answer can lose one of the two | wait for the answer |
-| Lux does not count what an entity leaves out | [What Lux does not see](apps/lux.md#what-lux-does-not-see) |
-| Applying a changed `expects` while a file is missing makes Lux confirm until the next deadline | wait for the file before you change it |
-
-**Every day**
-
-| What happens | Until then |
-|---|---|
-| On an entity of hundreds of thousands of rows, a process that reads the clock slows the others down | keep `now`, `hold` and `held_by` for smaller entities |
 
 ## When `beta` goes away
 

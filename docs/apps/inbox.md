@@ -14,7 +14,7 @@ lm inbox get 42 --explain --lang fr   # and the model's sentence about it (Pro, 
 lm inbox ack 42          # dispose of decision 42
 ```
 
-A scope's open decisions can also leave as a CSV file: see [Exports](exports.md#the-open-decisions-of-a-scope).
+A scope's open decisions can also leave as a CSV file: see [Exports](exports-decisions.md#the-open-decisions-of-a-scope).
 
 On the [demo desk](demo-desk.md) after **day 3** (see [Processes](processes.md#watch-a-second-condition-on-the-same-orders)),
 two processes fired on the same order; a human disposes of one:
@@ -47,23 +47,12 @@ Narrow the list: `lm inbox --limit 5 --process litige-ouvert` gives that process
 decisions. A workflow alert's process is `workflow:<name>`; `--type decision.overdue.<name>` keeps
 one kind of alert.
 
-A decision opened by a [process on a metric](processes.md#watch-a-metric) cites what made it true.
-`lm inbox -o json` shows it under `evidence`: the result read, the group, the condition, and the
-values with their units — [What a decision cites](processes.md#what-a-decision-cites).
-`lm inbox get <id>` reads it for you: why, since when, and what would end it —
-[The detail of one decision](processes.md#the-detail-of-one-decision). `--explain` adds the
-model's sentence, checked against the evidence — [The model's explanation](processes.md#the-models-explanation).
-A decision of a [table of bands](processes.md#a-table-of-bands) carries its band. `lm inbox get <id>`
-shows it first, under the message: `BAND`, the band reached and where it came from, with each line
-and its values. A descent adds `LEFT`, the band left with its lines read again. A descent into no
-band adds `BANDS`: each band, in the table's order, with the subject out of it. The business app shows the same first in
-the decision's detail, under « Palier » — [The decision](processes.md#the-decision). A table on a
-metric: a rise is explained as an entry, and so is a descent, which `--explain` states by what it
-left and reached: [A descent's explanation](processes.md#a-descents-explanation). A table on rows has no
-model explanation, as any decision of a process on rows. The detail says whether a decision can be
-explained: `explainable`, which `lm` and the app read.
-For a workflow alert, `lm inbox get <id>` shows the state, the deadline that passed or since when the
-document has not moved, and the columns it carries — [Reading one decision](workflows.md#reading-one-decision).
+`lm inbox get <id>` says why a decision was raised, since when, and what would end it. More:
+
+- [the detail of one decision](processes-metrics.md#the-detail-of-one-decision), and
+  [the model's explanation](processes-metrics.md#the-models-explanation) with `--explain`;
+- a [table of bands](processes-bands.md#the-decision): the band reached, and the one left;
+- a [workflow alert](workflows.md#reading-one-decision): the state, and the deadline that passed.
 
 Over REST, `GET /api/inbox` and `GET /api/inbox/{id}` take an optional `scope=`: that scope's decisions
 only, as an app's Décisions tab asks. A scope you do not hold answers `403 {"error":"scope not
@@ -97,7 +86,7 @@ A decision takes the scope of what raised it: a [`kind: Process`](processes.md),
 
 - **`decision.<process-name>`** — a [`kind: Process`](processes.md) reacting to a row landing
   (the end-to-end story: [How lumnik breathes](../respiration.md)), or to a group of a metric
-  entering its condition ([Watch a metric](processes.md#watch-a-metric)).
+  entering its condition ([Watch a metric](processes-metrics.md#watch-a-metric)).
 - **`decision.dormant.<workflow-name>`** — a [`kind: Workflow`](workflows.md)'s dormancy sweep:
   a non-terminal document observed unchanged past its declared threshold. See
   [Dormancy](workflows.md#dormancy-the-memory-of-the-breathing) for its wording.

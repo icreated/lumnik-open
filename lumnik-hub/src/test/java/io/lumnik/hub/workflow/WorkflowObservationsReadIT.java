@@ -2,6 +2,7 @@ package io.lumnik.hub.workflow;
 
 import io.lumnik.testkit.auth.TestIdentity;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -11,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,14 +36,16 @@ class WorkflowObservationsReadIT {
             st.execute("DELETE FROM core.workflow_transition WHERE doc_key LIKE 'OBSREAD-%'");
         }
         Instant now = Instant.now();
-        store.insertNew(1L, "wf-read", "OBSREAD-OLD", "draft", now.minusSeconds(3600));
-        store.insertNew(1L, "wf-read", "OBSREAD-NEW", "sent",  now.minusSeconds(60));
-        store.insertNew(2L, "wf-read", "OBSREAD-T2",  "draft", now.minusSeconds(7200));
-        store.insertNew(1L, "wf-other", "OBSREAD-OTHER", "draft", now.minusSeconds(9000));
-        store.insertNew(1L, "wf-read", "OBSREAD-MOVED", "draft", now.minusSeconds(3000));
-        store.recordTransition(1L, "wf-read", "OBSREAD-MOVED", "draft", "sent", now.minusSeconds(1800));
-        store.recordTransition(1L, "wf-read", "OBSREAD-MOVED", "sent", "done", now.minusSeconds(600));
-        store.recordTransition(2L, "wf-read", "OBSREAD-T2", "draft", "sent", now.minusSeconds(300));
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.insertNew(c, 1L, "wf-read", Map.of("OBSREAD-OLD", "draft"), now.minusSeconds(3600));
+            store.insertNew(c, 1L, "wf-read", Map.of("OBSREAD-NEW", "sent"), now.minusSeconds(60));
+            store.insertNew(c, 2L, "wf-read", Map.of("OBSREAD-T2", "draft"), now.minusSeconds(7200));
+            store.insertNew(c, 1L, "wf-other", Map.of("OBSREAD-OTHER", "draft"), now.minusSeconds(9000));
+            store.insertNew(c, 1L, "wf-read", Map.of("OBSREAD-MOVED", "draft"), now.minusSeconds(3000));
+            store.recordTransition(c, 1L, "wf-read", "OBSREAD-MOVED", "draft", "sent", now.minusSeconds(1800));
+            store.recordTransition(c, 1L, "wf-read", "OBSREAD-MOVED", "sent", "done", now.minusSeconds(600));
+            store.recordTransition(c, 2L, "wf-read", "OBSREAD-T2", "draft", "sent", now.minusSeconds(300));
+        });
     }
 
     /** #1368: the journal, newest first; each move says when its document entered the state it left. */

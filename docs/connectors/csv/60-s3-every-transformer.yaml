@@ -42,7 +42,6 @@ spec:
       - sort-by: { columns: [c_bpartner_id] }
       - enrich-context:
           ingested_from: erp-export-s3
-          loaded_at: "${now}"
           contact_email: "  Contact@Example.COM "
           phone_raw: "06 12 34 56 78"
           balance_raw: "1 234,56 €"
@@ -90,7 +89,7 @@ spec:
       - parse-phone: { column: phone_raw, default-region: FR }
       - parse-number: { column: balance_raw, decimal-separator: ",", negatives-in-parens: true }
       - split: { column: tags_raw, by: ";", into: [tag1, tag2, tag3] }
-      - to-uuid: { column: row_uuid, generate: true }                 # column absent → empty → minted
+      - to-uuid: { column: row_uuid, generate: true }                 # column absent → empty → minted, a new one at each read
       - kotlin:
           script: classpath:hooks/samples/normalize-date.kts          # "31/12/2019" → "2019-12-31"
           context: { defaultCountry: FR }

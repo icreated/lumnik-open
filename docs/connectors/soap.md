@@ -57,10 +57,10 @@ page. Nothing is written.
 
 ```
 $ lm connector run acme-soap
-run scheduled: 45b9d0b8-ffb9-4bbf-ab2a-95fe42e03d70
+run scheduled: edd2d37c-7774-43ec-99d5-a4a43837e21d
 $ lm run list --connector acme-soap
-ID        CONNECTOR  ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-45b9d0b8  acme-soap  partners  Completed  2400  2400  0        0             2026-10-19 01:46  2026-10-19 01:46
+ID        CONNECTOR  ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+edd2d37c  acme-soap  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 What landed in `ext.acme_soap_partners` — the promoted columns, beside the whole payload:
@@ -178,10 +178,10 @@ The quickstart uses `last_page_path`; here are the other two, plus a single-elem
 
 ```
 $ lm run list --connector acme-soap-stops
-ID        CONNECTOR        ENDPOINT             STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-4ad8f592  acme-soap-stops  single-element-tail  Completed  201   201   0        0             2026-10-19 01:46  2026-10-19 01:46
-9ace6ce2  acme-soap-stops  short-page           Completed  2400  2400  0        0             2026-10-19 01:46  2026-10-19 01:46
-993bbd1a  acme-soap-stops  more-records         Completed  2400  2400  0        0             2026-10-19 01:46  2026-10-19 01:46
+ID        CONNECTOR        ENDPOINT             STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+c32b9ba4  acme-soap-stops  single-element-tail  Completed  201   201   0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+674b96b3  acme-soap-stops  short-page           Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+da3dbdde  acme-soap-stops  more-records         Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 **201, not 200**: `/tail` holds 201 rows at a page size of 100, so its last page carries one
@@ -230,8 +230,8 @@ The `/flaky` service answers 500 **without** a Fault twice per page before servi
 
 ```
 $ lm run list --connector acme-soap-retry
-ID        CONNECTOR        ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-520b32f6  acme-soap-retry  flaky     Completed  2400  2400  0        0             2026-10-19 01:46  2026-10-19 01:46
+ID        CONNECTOR        ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+b9befffb  acme-soap-retry  flaky     Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 The demo API's log shows three requests per page, with a growing pause between them:

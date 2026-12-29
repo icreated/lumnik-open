@@ -33,7 +33,7 @@ before the upgrade.
     | Path | Boot budget | On timeout |
     |---|---|---|
     | selfhost compose | ~210 s (90 s grace + 12 × 10 s) | the container shows `unhealthy`; it is not restarted |
-    | Helm (cloud edition) | ~150 s (startup probe) | Kubernetes restarts the pod |
+    | Helm (cloud edition) | ~150 s (startup probe, `hub.startupProbe.failureThreshold` × 5 s) | Kubernetes restarts the pod |
 
     Follow the boot with `./deploy/selfhost/logs.sh hub`.
 5. Run `lm migration status` again: a higher `VERSION` and `PENDING 0` on every schema means the
@@ -52,7 +52,7 @@ on-demand export runs wait in status `Queued` ([connectors](../connectors/index.
 | `LUMNIK_RUN_QUEUE_ENABLED` | `false` | queue manual and on-demand runs |
 | `LUMNIK_RUN_QUEUE_MAX_AGE` | `1h` | a run still queued after this ends: `Cancelled` (connector), `Failed` (export) |
 | `LUMNIK_RUN_QUEUE_POLL_INTERVAL` | `5s` | how often a waiting run is picked up |
-| `LUMNIK_CONNECTOR_MAX_CONCURRENT_SCHEDULED_RUNS` | `4` | how many endpoint runs one hub drives at once. Each takes up to two connections of the `admin` pool: raise `quarkus.datasource."admin".jdbc.max-size` with it |
+| `LUMNIK_CONNECTOR_MAX_CONCURRENT_SCHEDULED_RUNS` | `4` | how many endpoint runs one hub drives at once. With several tenants, the last one is never given to a tenant that holds all the others. Each takes up to two connections of the `admin` pool: raise `quarkus.datasource."admin".jdbc.max-size` with it |
 
 Set them in `.env`, then run `./deploy/selfhost/up.sh` (Helm: `runQueue.*`, and `hub.extraEnv`
 for the last one). The pool size is not a `.env` setting: it
@@ -70,6 +70,201 @@ then turn it on. Turning it off again:
 
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
+
+### Coming to v1.25.0 { #coming-to-v1-25-0 }
+
+**Install `lm` 1.21.0 with the hub.** `lm csv ingest --key` needs both.
+
+#### A figure that was confirmed may no longer be { #a-figure-that-was-confirmed-may-no-longer-be }
+
+**Who is concerned:** an entity whose rows can come without a key, or with a unit the hub does not know, and every metric with
+`materialize: true` over one.
+
+**What you see:**
+
+- After the upgrade, the hub computes each stored metric once more. Until then the figure stays, and `lm status` says
+  `computed by an older hub — wait for the next computation`.
+- `lm status` counts what the entity left out: `connector.t_open_items: 1 row without a key, left out`. The trust is `unknown`,
+  and `lm status --check` no longer exits `0`.
+- **A figure can go down.** A key made only of spaces is a missing key. Before, forty invoices without a number were one row, and
+  one of their amounts was in the figure. The hub brings the entities up to date by itself.
+
+**The gesture:** correct the source. If rows without a key are ordinary there, say so on that source of the entity:
+`rows_without_key: accepted`. For a unit, name it in your `kind: Units`. Each message has its gesture in
+[What the entity leaves out](../apps/lux-repairs.md#what-lux-does-not-see).
+
+Apply no entity while the old hub still runs beside the new one.
+
+#### A changed `expects` no longer confirms a missing file { #a-changed-expects-no-longer-confirms-a-missing-file }
+
+**Who is concerned:** a CSV connector with `expects`, applied with a change, or resumed after a pause, since its last deadline.
+
+**What you see:** `UNCHECKED` in `lm connector get`, and a figure not confirmed, when the file of the last deadline did not come.
+Before, the change alone made the figure confirmed.
+
+**The gesture:** none. It ends when a new file comes, or at the next deadline.
+
+#### A workflow moved to another table starts again { #a-workflow-moved-to-another-table-starts-again }
+
+**Who is concerned:** a workflow you apply under the same name with another table, status column or key. Moving it from a table to
+the view of its entity is such a change.
+
+**What you see:** it forgets the documents of the old table: every dormancy clock starts from zero. A document still late can be
+told late a second time. The apply says it with a warning.
+
+**The gesture:** none. To correct a status value, add an alias: the clocks go on
+([What a re-apply keeps](../apps/workflows.md#what-a-re-apply-keeps)).
+
+#### Deleting an entity stops what watched it { #deleting-an-entity-stops-what-watched-it }
+
+**Who is concerned:** a process or a workflow on an entity you delete.
+
+**What you see:** it is disabled, and its list says why: `entity acmecustomer was deleted — apply the entity again, then enable
+it`. Before, it still read `observing`, and decided nothing.
+
+**The gesture:** apply the entity again, then `lm process enable NAME` or `lm workflow enable NAME`. Applying the entity alone does
+not enable them.
+
+#### A CSV load that shares its table is refused { #a-csv-load-that-shares-its-table-is-refused }
+
+**Who is concerned:** a `lm csv ingest` first made by v1.23 or older, on a table that a connector writes too. Those versions took the
+first column as the key.
+
+**What you see:** `409` when you load it again. Before, the load replaced the rows of the connector.
+
+**The gesture:** load the file under another `--name`.
+
+#### `lm data row` is gone { #lm-data-row-is-gone }
+
+**Who is concerned:** a script that calls `lm data row HASH`, or `GET /api/platform/data/row/{hash}`.
+
+**What you see:** an unknown command, or `404`. It already answered `404` for every row a connector wrote.
+
+**The gesture:** read the rows with `lm entity get` or a view.
+
+#### Rows stored by v1.22 or older { #rows-stored-by-v1-22-or-older }
+
+**Who is concerned:** a CSV connector whose hook writes a `java.sql` timestamp, date or time itself, with rows stored by
+v1.22 or older. Every other source needs nothing.
+
+What happens depends on how the connector writes its table, not on how many files it has:
+
+| The connector | Its table | When such a row is read again |
+|---|---|---|
+| does a [full refresh](../connectors/csv.md#one-file-is-the-table-full-refresh): one local file, or one sftp file declared `refresh.snapshot: true` | replaced by each new version of the file | never stored twice. On v1.25 it is announced as new: webhooks and processes see it |
+| only adds rows: everything else, **one remote file without `refresh.snapshot` included** | grows | stored a second time. v1.23 and v1.24 warn about it in the hub's log, v1.25 says nothing |
+
+A file is read again, whole, when it is rewritten. A file that did not change is not.
+
+**The gesture, for a full refresh:** upgrade to v1.24 first, and have the file read again there:
+`lm endpoint reset-cursor NAME/default`, then `lm connector run NAME`. Without the reset, a file that did not change is not
+read. Then upgrade to v1.25.
+
+**The gesture, for a connector that only adds rows:** nothing, as long as no file with these rows is read again. If one must
+be, rebuild the table:
+
+1. **Check that you still have every file**, the archived ones too. The table will hold only what you give it again.
+2. `lm connector delete NAME`. It removes the rows, and the connector's run history.
+3. Put all the files back in the source folder, apply the manifest, and run the connector.
+
+#### An API key left in a REST read's saved position { #an-api-key-left-in-a-rest-reads-saved-position }
+
+**Who is concerned:** a REST connector that sends its key in the URL (`auth: { kind: api-key, in: query }`), and whose
+source repeats that key in its answers.
+
+**What you see:**
+
+- Nothing about the past. Before this release, the hub could save the key in clear in its database: with the position of a
+  read of several pages, in the history of the runs, in the dead letters, and in the rows. The backups hold it too. The
+  upgrade cleans none of it: a saved position is read as it is.
+- The rows could hold it in three cases: the source writes it escaped (`apikey\u003d…`), or in another case (`ApiKey=…`),
+  or your parameter has a name such as `appid`.
+- With `kind: cursor` or `relay`, a run can fail with `pagination.cursor_path reads a cursor that repeats the request's
+  credential`. The source puts the key in its cursor, and the hub no longer sends it back.
+- With `kind: body-link` or `link-header`, a run can fail with `it repeats the credential where the hub cannot take it out`.
+  The source writes the key beside a `;` (`?page=2;apikey=…`), in the path, or inside another parameter.
+- Rows that held the key are written again once, without it. A Process, a Workflow or an Export that watches the table sees
+  them change.
+
+**The gesture:**
+
+1. If someone who must not know the key can read the database or its backups, change the key at the source, then
+   `lm secret set NAME`. It is the only gesture that covers the history of the runs, the dead letters and the backups.
+2. Remove the saved position, then run the connector: `lm endpoint reset-cursor CONNECTOR/ENDPOINT`, then
+   `lm connector run CONNECTOR`. In this order, or the history keeps one more copy. The run reads everything again and
+   writes the rows without the key. A row the source no longer returns keeps it: `lm endpoint purge` before the run
+   removes them all.
+3. A run refused for its cursor: if the cursor is the next page's address, use `kind: body-link`.
+4. A run refused for its link: ask the source to leave the key out of it, or use `page`, `offset` or `cursor`.
+
+More: [credentials a source writes back](../security/echoed-credentials.md).
+
+#### Two connectors that write the same table { #two-connectors-that-write-the-same-table }
+
+**Who is concerned:** a table that two connectors write, or two endpoints of one connector: REST endpoints with the same
+`target.table`, or one of them and a `lm csv ingest`.
+
+**What you see:**
+
+- `lm connector delete` and `lm endpoint purge` can announce another number of rows. A row belongs to the last one that
+  changed it, no longer to the one that created it.
+- The first start can be longer. The hub reads those tables once, and gives each row to whoever last changed it. A row whose
+  last run it does not know keeps its owner: a run before v1.15.0, or a `lm csv ingest`.
+
+**The gesture:**
+
+1. Stop the old hub, then start the new one. With Helm, scale the hub to zero, upgrade, then scale back. A row an old hub
+   changes during the upgrade would keep its former owner. A CSV full refresh under way there can fail: run it again.
+2. On Helm, with a shared table of a million rows or more, give the first start more time:
+   `--set hub.startupProbe.failureThreshold=360` allows 30 minutes. Without it, Kubernetes stops the hub after 150 s, and the
+   work starts over.
+3. Before you delete one of the two, read the count: `lm connector delete NAME --dry-run`.
+
+More: [who a shared row belongs to](../connectors/rest.md#who-a-shared-row-belongs-to).
+
+#### Four messages of `lm status` say what to do { #four-messages-of-lm-status-say-what-to-do }
+
+**Who is concerned:** a script that reads the words of `lm status`.
+
+| It said | It says |
+|---|---|
+| `rows in the dead letters, not replayed or discarded` | `rows in the dead letters — recover them before marking them replayed, or accept the loss and discard them` |
+| `encoding guessed, not read again under a declared one` | `encoding guessed — declare it, then read the file again` |
+| `cells not delivered as declared, not read again whole or accepted lost` | `values lost in a run — read the source again whole, or accept the loss` |
+| `computed by an older hub: what it holds cannot be proven yet — …` | `computed by an older hub — wait for the next computation` |
+
+**The gesture:** read the reason's code instead, in `lm status -o json`: the codes did not change
+([every code](../apps/lux-repairs.md#every-reason-and-what-to-do)). `lm status --check` did not change either.
+
+#### One scheduled run's place is kept for the other tenants { #one-place-is-kept-for-the-other-tenants }
+
+**Who is concerned:** a hub where two tenants or more have scheduled connectors.
+
+**What you see:**
+
+- A tenant runs at most 3 scheduled endpoints at once, not 4. The last place is kept for the other tenants. Before, four
+  sources of one tenant that never answered stopped every schedule of the hub.
+- When a tenant's scheduled endpoints have waited 5 minutes for its own runs, the hub's log says so once:
+  `tenant 7 has waited 5 minutes …`. A manual run that waits in the queue is not in this line: `lm run list` shows it
+  `Queued`.
+
+**The gesture:** none. If a tenant needs its 4 places, raise `LUMNIK_CONNECTOR_MAX_CONCURRENT_SCHEDULED_RUNS` to 5, and the
+`admin` pool with it ([the settings](#turning-on-the-run-queue)). With `1`, no place can be kept.
+
+#### A JDBC key that is empty or infinite { #a-jdbc-key-that-is-empty-or-infinite }
+
+**Who is concerned:** a JDBC connector that reads a view whose key column can be empty, or a PostgreSQL table with
+`infinity` in its key or its watermark.
+
+**What you see:**
+
+- A run can fail with `pk_columns (…) is NULL in at least one row of …` or `watermark_column … is infinity in at least one
+  row of …`. Before, the run said `Completed`, and the next ones read nothing.
+- A table whose last position was `infinity`, in a `date` column, is read again from the start, once. Nothing is skipped, and
+  a row that did not change raises no event.
+
+**The gesture:** for a failed run, the one its message says ([the messages](../connectors/jdbc.md#troubleshooting)). For a table
+read again, nothing.
 
 ### Coming to v1.24.1 { #coming-to-v1-24-1 }
 
@@ -214,8 +409,8 @@ again.
     lm connector run <connector>
     ```
 
-- **A folder of files:** delete the connector, apply it again and run it
-  ([what goes with it](../connectors/csv.md#parser)). Keep the files in the folder: only those still there are loaded.
+- **A folder of files:** first check that you have every file, the archived ones too: only those in the folder are loaded.
+  Then delete the connector, apply it again and run it ([the steps](../connectors/csv.md#wrong-accents)).
 - **`lm csv ingest`:** delete the load (`lm connector delete NAME`), then run the same command again.
 
 #### A long remote file cut during the read { #a-long-remote-file-cut-during-the-read }
@@ -604,8 +799,8 @@ that lost the digits below the millisecond skipped a row, or read it again on ev
   published image runs in UTC: only a hub started by hand on a machine in another time zone, or with `TZ` set;
 - a hook that writes a `java.sql` timestamp itself: on a CSV connector, a REST endpoint or a one-shot CSV ingest.
 
-**Before v1.25:** v1.25 drops this transition and its warning. To go to v1.25 or later, upgrade to v1.23 or v1.24
-first, and let every connector run once.
+**The warning below is in v1.23 and v1.24 only.** v1.25 removed it: see
+[rows stored by v1.22 or older](#rows-stored-by-v1-22-or-older).
 
 A row's `_row_hash` now reads every digit of a timestamp. Two rows a microsecond apart are now two rows, not one. A
 date, and a timestamp without a zone, hash the same whatever the hub's time zone. A timestamp without microseconds
@@ -653,7 +848,7 @@ REST endpoint's run counts it on its line, as for a table with a key. A one-shot
 **The gesture:**
 
 - **A table with a key, a REST endpoint, a one-shot ingest:** nothing to do.
-- **A table the warning names, whose endpoint reads one file:** run a
+- **A table the warning names, whose connector does a full refresh:** run that
   [full refresh](../connectors/csv.md#one-file-is-the-table-full-refresh). It replaces the whole set. A row whose hash
   alone changed raises no `insert`: the run counts it as `hash_only_migrations`.
 - **Any other table the warning names:** both rows stay, and the operator reconciles them in the table. The warning
@@ -674,13 +869,14 @@ release version 25 not supported
 
 #### A column named `_row_hash_form_one` { #a-column-named-row-hash-form-one }
 
-**Who is concerned:** a source whose rows carry a column named `_row_hash_form_one`, or a table that already holds
-one.
+**Who is concerned:** a hub that goes to **v1.23 or v1.24**, with a source whose rows carry a column named
+`_row_hash_form_one`, or a table that already holds one. From v1.25 on, it is an ordinary name: nothing is refused, and
+there is nothing to rename.
 
-The hub reserves this name on every table, like a system column. A run whose rows carry it is refused. So is a full
+v1.23 and v1.24 reserve this name on every table, like a system column. They refuse a run whose rows carry it, and a full
 refresh of a table that already holds it.
 
-**The gesture:** before you upgrade, bring the column to the hub under another name:
+**The gesture:** before you upgrade to v1.23 or v1.24, bring the column to the hub under another name:
 
 - **JDBC:** `source.tables[].rename`;
 - **CSV:** a `map-columns` row hook under `spec.mapping`;
@@ -725,7 +921,7 @@ the chart, and a value left behind is ignored.
 #### Values a run emptied keep a vital unconfirmed { #values-a-run-emptied-keep-a-vital-unconfirmed }
 
 **Who is concerned:** a hub that declares vitals, over a source whose runs counted `cell_errors`
-([Values a run emptied](../apps/lux.md#values-a-run-emptied)).
+([Values a run emptied](../apps/lux-repairs.md#values-a-run-emptied)).
 
 The upgrade marks every run that counted a cell it did not deliver as declared. Lux reads such a source as
 `unknown` until it is read again whole, or until someone accepts the values as lost:
@@ -773,7 +969,7 @@ baseline. A vital over it compares its thresholds with the converted figure: che
 #### Apply each Process again to record its units { #apply-each-process-again-to-record-its-units }
 
 **Who is concerned:** every Process applied before the upgrade, on rows or watching a metric
-([Change a column's unit](../units.md#change-a-columns-unit)).
+([Change a column's unit](../units-changes.md#change-a-columns-unit)).
 
 A Process now records, at its apply, the unit of each column or measure its conditions compare: its thresholds are
 written in it. When that unit changes later, the hub refuses the change, disables the Process or suspends it, and says
@@ -891,7 +1087,7 @@ a longer first start.
 gesture per run or per endpoint: `lm dlq replayed --run <run> --new-run-id <run>` if a later run carried the rows
 again, else `lm dlq discard --connector <name> --endpoint <endpoint>`. For a guessed encoding, declare
 `parser.encoding`, run `lm endpoint reset-cursor <connector>/<endpoint>`, then run the connector
-([Rows read under a guessed encoding](../apps/lux.md#rows-read-under-a-guessed-encoding)).
+([Rows read under a guessed encoding](../apps/lux-repairs.md#rows-read-under-a-guessed-encoding)).
 
 **How you know:** `lm status` names each doubt and its source.
 
@@ -982,7 +1178,7 @@ Declare `parser.encoding` on a csv source whose encoding is guessed.
 #### An expected delivery with an empty `zone:` or `on:` is judged { #an-expected-delivery-with-an-empty-zone-or-on-is-judged }
 
 **Who is concerned:** a csv-file connector with `expects:`
-([A file that did not come](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)).
+([A file that did not come](../connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery)).
 
 A `zone:` or an `on:` written with no value used to pass the apply, and the connector's deliveries were then never
 judged, with nothing said. They now mean UTC and every day: from the first check after the upgrade, a missed deadline

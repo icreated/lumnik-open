@@ -39,17 +39,21 @@ public record LuxAnswer(String lux, Instant observedAt, List<RuleVerdict> rules,
     /**
      * How far the result can be trusted: the worst reason's state, what its sources attest (null when nothing does), the
      * reasons that are not « attested », at most {@link AttestationPaths#MAX_REASONS}, and how many more were left out.
+     * {@code accepted} (#2720) is what the Entity left out of the result and its source accepts, absent when nothing: it
+     * lowers nothing, so it is never among the reasons.
      */
-    public record Trust(String state, Instant attestedUntil, List<Reason> reasons, int omitted) {}
+    public record Trust(String state, Instant attestedUntil, List<Reason> reasons, int omitted,
+                        @JsonInclude(Include.NON_EMPTY) List<Reason> accepted) {}
 
     /** One trust reason as the caller may be told it: {@code component} absent when it may not know that node. */
     public record Reason(String code, @JsonInclude(Include.NON_NULL) String component,
                          @JsonInclude(Include.NON_NULL) Instant since, @JsonInclude(Include.NON_NULL) String zone,
-                         @JsonInclude(Include.NON_NULL) Instant judgedAt, List<String> path) {
+                         @JsonInclude(Include.NON_NULL) Instant judgedAt, List<String> path,
+                         @JsonInclude(Include.NON_NULL) String column, @JsonInclude(Include.NON_NULL) Long count) {
 
         /** {@code r} on the wire, already narrowed to what the caller may know ({@link LuxVisibility}). */
         static Reason of(TrustReason r) {
-            return new Reason(r.code(), r.component(), r.since(), r.zone(), r.judgedAt(), r.path());
+            return new Reason(r.code(), r.component(), r.since(), r.zone(), r.judgedAt(), r.path(), r.column(), r.count());
         }
     }
 

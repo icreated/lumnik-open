@@ -15,8 +15,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 @QuarkusTest
@@ -58,5 +60,22 @@ class ConnectorRunDispatcherEnabledIT {
         dispatcher.wake();
 
         await().atMost(Duration.ofSeconds(60)).until(() -> QueuedRunFixtures.row(adminDs, run).status().equals("Completed"));
+    }
+
+    /** A burst of doors (review of #2820): their wake-ups join one pass and the one after it, and no queued run is forgotten. */
+    @Test
+    void a_burst_of_wake_ups_opens_one_claim_at_a_time_and_starts_what_was_queued() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 2);
+        UUID first = queueFor(s, 0, Instant.now().minusSeconds(5));
+        UUID second = queueFor(s, 1, Instant.now().minusSeconds(4));
+
+        int claims = QueuedRunFixtures.claimsAtOnce(adminDs, () -> {
+            for (int i = 0; i < 8; i++) dispatcher.wake();
+        });
+
+        assertThat(claims).isEqualTo(1);
+        for (UUID run : List.of(first, second)) {
+            await().atMost(Duration.ofSeconds(60)).until(() -> QueuedRunFixtures.row(adminDs, run).status().equals("Completed"));
+        }
     }
 }

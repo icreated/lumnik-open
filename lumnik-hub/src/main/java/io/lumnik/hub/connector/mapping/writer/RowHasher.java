@@ -17,14 +17,11 @@ import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Arrays;
 import java.util.Calendar;
-import java.util.Collection;
 import java.util.GregorianCalendar;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TimeZone;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -32,16 +29,8 @@ import java.util.function.Function;
 @ApplicationScoped
 public class RowHasher {
 
-  /**
-   * A jdbc time whose hash form #2552, #2553 and #2601 corrected: its current form and its form 1. The one table the hash,
-   * form 1 and {@link #moved} read, so they cannot disagree. A subclass comes before its class.
-   */
-  private record Form<T>(Class<T> type, Function<T, Object> current, Function<T, Object> formOne) {
-    boolean moved(Object value) {
-      T t = type.cast(value);
-      return !Objects.equals(current.apply(t), formOne.apply(t));
-    }
-  }
+  /** How a jdbc time is written in the text a row hashes from. A subclass comes before its class. */
+  private record Form<T>(Class<T> type, Function<T, Object> written) {}
 
   // Before 1582-10-15, java.util's calendar, the one pgJDBC builds a java.sql time with, is Julian, and java.time's is
   // Gregorian: an ERP's placeholder date, 0001-01-01, is two days apart in the two. There a time's fields are read back
@@ -53,16 +42,14 @@ public class RowHasher {
   private static final TimeZone UTC = TimeZone.getTimeZone(ZoneOffset.UTC);
 
   private static final List<Form<?>> FORMS = List.of(
-      // read in UTC, the wall-clock time read as UTC; read in a declared zone, the instant, in both forms (#1328)
-      new Form<>(WallClockTimestamp.class,
-          t -> t.inUtc() ? millis(wallClockInUtc(t)) : t.instant().toString(),
-          t -> t.inUtc() ? t.getTime() : t.instant().toString()),
-      new Form<>(Timestamp.class, t -> millis(t.toInstant()), Timestamp::getTime),
+      // read in UTC, the wall-clock time read as UTC; read in a declared zone, the instant (#1328)
+      new Form<>(WallClockTimestamp.class, t -> t.inUtc() ? millis(wallClockInUtc(t)) : t.instant().toString()),
+      new Form<>(Timestamp.class, t -> millis(t.toInstant())),
       // its calendar day, as pgJDBC built it in this JVM's zone, at midnight UTC
       new Form<>(Date.class, d -> d.getTime() < JULIAN_UNTIL ? readInUtc(d.getTime(), DAY)
-          : d.toLocalDate().toEpochDay() * 86_400_000L, Date::getTime),
-      // its time of day in UTC, every digit; form 1 is the driver's java.sql.Time's text, to the second (#2601)
-      new Form<>(TimeOfDay.class, TimeOfDay::text, TimeOfDay::toString));
+          : d.toLocalDate().toEpochDay() * 86_400_000L),
+      // its time of day in UTC, every digit (#2601)
+      new Form<>(TimeOfDay.class, TimeOfDay::text));
 
   // parse-date is the one hook that puts a java.time value in the row — LocalDate or LocalDateTime
   // depending on the declared format (ParseDateHook#apply); its siblings produce types Jackson
@@ -85,30 +72,20 @@ public class RowHasher {
   // driver's java.sql.Time had lost it, so the reader reads a TimeOfDay). A time without those digits, and every date
   // and time of day on a UTC hub, keep the hash they had.
   //
-  // Declared after FORMS, which the two mappers read when the class initialises.
-  private static final ObjectMapper M = mapper(false);
+  // Declared after FORMS, which it reads when the class initialises.
+  private static final ObjectMapper M = mapper();
 
-  /**
-   * Form 1 of the row hash, the one before #2552, #2553 and #2601: a jdbc time in epoch milliseconds from its getTime(),
-   * a time of day as the driver's java.sql.Time's text, written out in {@link #FORMS} rather than left to Jackson's
-   * defaults, so a Jackson upgrade cannot move it. Bounded migration compatibility, for two readers only: the keyless
-   * probe of {@link DynamicTableWriter} looks a row up under it, and a full refresh's stage carries it
-   * ({@link RefreshStage#FORM_ONE}, #2603). Never a second identity, never a comparison of contents.
-   */
-  private static final ObjectMapper FORM_ONE = mapper(true);
-
-  private static ObjectMapper mapper(boolean formOne) {
+  private static ObjectMapper mapper() {
     SimpleModule times = new SimpleModule();
-    FORMS.forEach(form -> register(times, form, formOne));
+    FORMS.forEach(form -> register(times, form));
     return Mappers.canonical().addModule(new JavaTimeModule()).addModule(times).build();
   }
 
-  private static <T> void register(SimpleModule times, Form<T> form, boolean formOne) {
-    Function<T, Object> written = formOne ? form.formOne() : form.current();
+  private static <T> void register(SimpleModule times, Form<T> form) {
     times.addSerializer(form.type(), new StdSerializer<>(form.type()) {
       @Override
       public void serialize(T value, JsonGenerator gen, SerializerProvider provider) throws IOException {
-        provider.defaultSerializeValue(written.apply(value), gen);
+        provider.defaultSerializeValue(form.written().apply(value), gen);
       }
     });
   }
@@ -119,18 +96,9 @@ public class RowHasher {
    * Keys are sorted to ensure order-independence.
    */
   public String hash(Map<String, Object> row) {
-    return digest(M, row);
-  }
-
-  /** {@code row}'s hash in form 1, as a hub stored it before #2552 and #2553: see {@link #FORM_ONE}. */
-  static String hashFormOne(Map<String, Object> row) {
-    return digest(FORM_ONE, row);
-  }
-
-  private static String digest(ObjectMapper mapper, Map<String, Object> row) {
     try {
       TreeMap<String, Object> sorted = new TreeMap<>(row);
-      String canonical = mapper.writeValueAsString(sorted);
+      String canonical = M.writeValueAsString(sorted);
       MessageDigest md = MessageDigest.getInstance("SHA-256");
       // Lower-case, no delimiter: the exact text the per-byte String.format("%02x") loop built,
       // without its 32 format-string parses per row — most of the hash's cost (#910).
@@ -138,30 +106,6 @@ public class RowHasher {
     } catch (Exception e) {
       throw new RuntimeException("RowHasher: " + e.getMessage(), e);
     }
-  }
-
-  /**
-   * Whether {@code row} holds a value whose hash form #2552, #2553 and #2601 corrected, at any depth: a time with
-   * sub-millisecond digits, a time of day with a fraction of a second or at 24:00, or a date, a time without a zone
-   * or a timetz that this JVM's zone used to move. Such a row stored before them may carry another hash. Says nothing
-   * of whether one is stored.
-   */
-  public static boolean moved(Map<String, Object> row) {
-    return row.values().stream().anyMatch(RowHasher::moved);
-  }
-
-  private static boolean moved(Object value) {
-    // Read in a declared zone, a time hashes alike in both forms: not computed twice to say so.
-    if (value instanceof WallClockTimestamp t && !t.inUtc()) return false;
-    for (Form<?> form : FORMS) {
-      if (form.type().isInstance(value)) return form.moved(value);
-    }
-    return switch (value) {
-      case Map<?, ?> m -> m.values().stream().anyMatch(RowHasher::moved);
-      case Collection<?> c -> c.stream().anyMatch(RowHasher::moved);
-      case Object[] a -> Arrays.stream(a).anyMatch(RowHasher::moved);
-      case null, default -> false;
-    };
   }
 
   /** A wall-clock time read as UTC, as a UTC hub's pgJDBC built it, its sub-millisecond digits kept. */

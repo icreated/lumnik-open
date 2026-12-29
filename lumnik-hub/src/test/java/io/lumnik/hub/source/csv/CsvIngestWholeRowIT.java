@@ -204,7 +204,7 @@ class CsvIngestWholeRowIT {
 
         assertThatThrownBy(() -> ingest("before_empty", "client,montant", "C1,99", ",20"))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("row 2").hasMessageContaining("'client'");
+            .hasMessageContaining("record 2 of the file").hasMessageContaining("'client'");
 
         assertThat(rows("before_empty", "client || '=' || montant")).containsExactly("C1=10");
     }
@@ -226,7 +226,7 @@ class CsvIngestWholeRowIT {
         String before = Jdbc.queryOne(adminDs, "tags", tags, _ -> {}, rs -> rs.getString(1)).orElseThrow();
 
         assertThatThrownBy(() -> ingestIn("finance", "before_scope", "client,montant,extra", ",20,x"))
-            .hasMessageContaining("row 1");
+            .hasMessageContaining("record 1 of the file");
 
         assertThat(Jdbc.queryOne(adminDs, "tags", tags, _ -> {}, rs -> rs.getString(1))).contains(before);
     }

@@ -13,6 +13,15 @@ times the mean: this product is ordered in bursts.
 An empty week is a 0 only when the hub knows the week is over and its sources were read. Until then,
 it is not in the series.
 
+By hand, for P-1000, over 18 weeks: 1 250, 640, then sixteen 0:
+
+- **mean:** (1 250 + 640) / 18 = 105 EUR a week.
+- **spread** (standard deviation): √((1 250² + 640²) / 18 − 105²) = 313.90 EUR. This is how far a week usually is from
+  the mean.
+- **cv:** 313.90 / 105 = 2.99. Under 0.5 is X, regular. Under 1 is Y. From 1 is Z, irregular. Here: Z.
+- **adi:** 18 weeks / 2 weeks with a sale = 9. One sale every 9 weeks.
+- **cv2,** over the two weeks with a sale only: mean 945, spread 305, (305 / 945)² = 0.1042. About the same size each time.
+
 ## The manifest
 
 ```yaml
@@ -34,28 +43,43 @@ it is not in the series.
 Land the typed orders and apply the entity, as in
 [kind: Metric — count](metrics.md#land-the-typed-orders). Start from the demo file's twelve orders.
 
-A file attests the time it was written (see [The coverage](#the-coverage)). `docker compose cp`
+**Start from a clean table.** lumnik never goes back in time: a table that has already seen December keeps December.
+If you played another page, remove its entity and its connector. A metric already applied comes back by itself, once the
+entity is applied again:
+
+```bash
+lm entity delete DeskOrder --force
+lm connector delete acme-desk-orders-typed --force
+```
+
+**Start from the original file.** The other pages add orders to it. Copy it again.
+
+**Give it a date.** A file attests the time it was written (see [The coverage](#the-coverage)). `docker compose cp`
 keeps the date the file has on your disk. Give it the time of its export instead, here 23:00 UTC on
 1 December:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders.csv \
+  hub:/tmp/drop/1/acme-desk/acme-orders.csv
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-12-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
 ```
 
 The file then carries the ERP's date; the run itself may come later. So in the captures, `STARTED`
 and `computed` show when the hub ran, and `COVERAGE` and `data as of` show the export it read.
 
-Then run the connector and apply the metric:
+`-u root` is needed: a file you copied into the container does not belong to the hub's user.
+
+Then apply the connector, run it, and apply the entity and the metric:
 
 ```
 $ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
 Applied connector "acme-desk-orders-typed" — 1 endpoint
 $ lm connector run acme-desk-orders-typed
-run scheduled: 8ebdfba3-6840-4a93-bda0-09440007f464
-$ lm run get 8ebdfba3
+run scheduled: 8b88df48-54d0-4caa-8969-cbdf6f332e47
+$ lm run get 8b88df48
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-8ebdfba3  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:53  2026-12-11 18:53  2026-12-02 00:00
+8b88df48  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-02 00:00
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
 Applied entity "DeskOrder" → connector."v_deskorder"
 $ lm metric apply -f docs/apps/demo/metrics/70-orders-over-time.yaml
@@ -93,7 +117,7 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:53:59.004146Z
+  computed 2026-12-28T14:39:53.052257Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -171,14 +195,14 @@ coverage stays at 23:00 on 1 December, `data as of` too, and the result is kept:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 889aa228-1088-4462-860d-37672a33935c
-$ lm run get 889aa228
+run scheduled: 7660c01e-f049-4729-8e83-be32e43416b6
+$ lm run get 7660c01e
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-889aa228  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:54  2026-12-11 18:54  
+7660c01e  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-28 15:39  2026-12-28 15:39  
 • 1 file(s) unchanged since they were last read — not read again
 $ lm metric get demand_over_time | tail -3
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:53:59.004146Z
+  computed 2026-12-28T14:39:53.052257Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -187,7 +211,7 @@ $ lm metric get demand_over_time | tail -3
 Take the file out of the drop folder:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub sh -c \
+docker compose -f docker-compose.selfhost.yml exec -u root hub sh -c \
   "mv /tmp/drop/1/acme-desk/acme-orders.csv /tmp/acme-orders.csv"
 ```
 
@@ -195,13 +219,13 @@ The run ends `Completed` with nothing read:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: f9e69e47-2930-4394-9555-358a3528f0c0
-$ lm run get f9e69e47
+run scheduled: 9f689a16-ad29-42ee-8d61-f649e1a3c9f9
+$ lm run get 9f689a16
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-f9e69e47  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:54  2026-12-11 18:54  
+9f689a16  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-28 15:39  2026-12-28 15:39  
 $ lm metric get demand_over_time | tail -3
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:53:59.004146Z
+  computed 2026-12-28T14:39:53.052257Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -215,7 +239,7 @@ The ERP exports again on 2 December, at 05:16 UTC, with one more order, dated th
 file comes back with that order appended:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub sh -c \
+docker compose -f docker-compose.selfhost.yml exec -u root hub sh -c \
   "printf 'SO-000013,P-1000,En cours,10.00,2026-12-02\n' >> /tmp/acme-orders.csv \
    && mv /tmp/acme-orders.csv /tmp/drop/1/acme-desk/acme-orders.csv \
    && touch -d '2026-12-02 05:16:23.883777 UTC' /tmp/drop/1/acme-desk/acme-orders.csv"
@@ -226,10 +250,10 @@ The run reads the new file to its end. It attests when the file was written, to 
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 05deb9c1-c191-4b20-8174-f61d9411c628
-$ lm run get 05deb9c1
+run scheduled: 4782f940-a755-47d6-8d7c-64a41a357c89
+$ lm run get 4782f940
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-05deb9c1  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-11 18:54  2026-12-11 18:54  2026-12-02 06:16
+4782f940  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-02 06:16
 $ lm metric get demand_over_time
 Demande par produit dans le temps
 
@@ -255,7 +279,7 @@ P-1011  55           3.4375000000000000      13.3133802525879955  2026-08-10    
   weekly = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0
   daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0
   data as of: 2026-12-02T05:16:23.883777Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:54:34.006568Z
+  computed 2026-12-28T14:39:58.005635Z
   coverage 2026-12-02T05:16:23.883777Z
 ```
 
@@ -294,8 +318,8 @@ variation) is the spread divided by the mean. It gives the class: X under 0.5, Y
 - `bounds: [0.4, 1.2]` on the entry moves X's and Y's bounds. The labels stay X, Y and Z.
 - `horizon` is at least 8: a class needs 8 periods.
 
-Start again from [Set it up yourself](#set-it-up-yourself): the twelve orders, exported at 23:00 UTC on
-1 December. Then apply the entity and the metric:
+Start again from a clean table and the original file, as in [Set it up yourself](#set-it-up-yourself), exported at 23:00 UTC on
+1 December. Apply the connector and run it. Then apply the entity and the metric:
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
@@ -327,7 +351,7 @@ P-1011  55           Z    3.8730  3.4375000000000000      13.3133802525879955  0
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   xyz_daily = series of order_value by day of ordered_on (UTC): the 104 complete days before the sources' coverage, from the group's first day, a day with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:09.121424Z
+  computed 2026-12-28T14:40:03.114725Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -409,8 +433,8 @@ The bounds 1.32 and 0.49 are the published cut-offs (Syntetos, Boylan and Crosto
 - `bounds: [1.25, 0.5]` on the entry moves the adi's bound, then the cv2's. The labels stay.
 - `horizon` is at least 8: a class needs 8 periods.
 
-Start again from [Set it up yourself](#set-it-up-yourself), with the file exported at 23:00 UTC on
-1 December, then apply the entity and the metric:
+Start again from a clean table and the original file, as in [Set it up yourself](#set-it-up-yourself), exported at 23:00 UTC on
+1 December. Apply the connector and run it. Then apply the entity and the metric:
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
@@ -441,7 +465,7 @@ P-1011  55                         16.0000  0.0000  3.4375000000000000      13.3
   order_value = sum(amount), by code
   sb = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class by its adi (periods / active periods) and the cv2 of its active periods ((stddev / mean)²), each to 4 decimals: smooth with an adi under 1.32 and a cv2 under 0.49, erratic with an adi under 1.32 and a cv2 from 0.49, intermittent with an adi from 1.32 and a cv2 under 0.49, lumpy with an adi from 1.32 and a cv2 from 0.49; no class under 8 periods, under 2 active periods, or with a negative period
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:09.174337Z
+  computed 2026-12-28T14:40:09.083257Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -476,7 +500,7 @@ matches the numbers it shows.
 The class reads wherever XYZ's does: `lm metric get` with its rule; over HTTP, `definition.overTime`
 with its four `labels`, and `distributions` with the count of each class, here 1 `intermittent` and 10
 unclassified. An unclassified product is shown with `sb_negative_periods`, `sb_active_periods` and
-`sb_period_count`. A [Process](processes.md#watch-a-metric) with `when: [sb=lumpy]` decides when a
+`sb_period_count`. A [Process](processes-metrics.md#watch-a-metric) with `when: [sb=lumpy]` decides when a
 product becomes lumpy.
 
 The class describes how the demand came over the window, not that it goes on. A product that sold the
@@ -504,15 +528,15 @@ product changes class with no new order. `season` keeps the months of each year 
   in the middle of a season, the series holds the season's first weeks, then the last weeks of the
   season before, as far back as the group's first week: never before it.
 
-Start again from [Set it up yourself](#set-it-up-yourself), with the file exported at 23:00 UTC on
+Start again from a clean table and the original file, as in [Set it up yourself](#set-it-up-yourself), exported at 23:00 UTC on
 1 October instead of 1 December:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-10-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
 ```
 
-Run the connector, then apply the entity and the metric:
+Apply the connector and run it. Then apply the entity and the metric:
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
@@ -541,7 +565,7 @@ P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0  
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   data as of: 2026-10-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:29.233324Z
+  computed 2026-12-28T14:40:14.113307Z
   coverage 2026-10-01T23:00:00Z
 ```
 
@@ -557,7 +581,7 @@ P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0  
 Export the same file again on 1 December and run the connector:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub \
+docker compose -f docker-compose.selfhost.yml exec -u root hub \
   touch -d '2026-12-01 23:00 UTC' /tmp/drop/1/acme-desk/acme-orders.csv
 lm connector run acme-desk-orders-typed
 ```
@@ -585,7 +609,7 @@ P-1011  55                2.4495  7.8571428571428571    19.2459908361535422  0  
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 9 complete weeks of July to September before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:44.106885Z
+  computed 2026-12-28T14:40:18.103381Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -594,7 +618,7 @@ Every column reads the same, except `xyz_coverage_as_of`. Below the table, `data
 
 Off-season, each new complete week can still give a new result. Its classes, figures and bounds are
 the same; only `xyz_coverage_as_of` and the lines below the table move. A
-[Process](processes.md#watch-a-metric) watching the class decides nothing: the class it reads did not
+[Process](processes-metrics.md#watch-a-metric) watching the class decides nothing: the class it reads did not
 change.
 
 A season can cross the new year. `season: { from: 11, to: 2 }` reads November to February, here over
@@ -627,7 +651,7 @@ P-1011  55                        0         0           0                     20
   order_value = sum(amount), by code
   xyz = series of order_value by week of ordered_on (UTC): the 12 complete weeks of November to February before the sources' coverage (a week in the month of its Thursday), from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:54.004023Z
+  computed 2026-12-28T14:40:23.006903Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -647,8 +671,8 @@ same row, computed in the same result:
 The demo orders carry no quantity: here XYZ follows the ordered value. A file of sales lines with a
 quantity column would follow `sum: qty` instead.
 
-Start again from [Set it up yourself](#set-it-up-yourself): the twelve orders, exported at 23:00 UTC on
-1 December. Then apply the metric:
+Start again from a clean table and the original file, as in [Set it up yourself](#set-it-up-yourself), exported at 23:00 UTC on
+1 December. Apply the connector, run it, and apply the entity. Then apply the metric:
 
 ```
 $ lm metric apply -f docs/apps/demo/metrics/72-orders-abc-xyz.yaml
@@ -679,7 +703,7 @@ P-1011  55           C          99.4527484019479836  5                45.4545454
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
   xyz = series of order_value by week of ordered_on (UTC): the 20 complete weeks before the sources' coverage, from the group's first week, a week with no row counting 0; class X when its cv (stddev / mean, to 4 decimals) is under 0.5, Y under 1, Z from 1; no class under 8 periods, with a mean of 0 or less, or a negative period
   data as of: 2026-12-01T23:00:00Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:55:09.208683Z
+  computed 2026-12-28T14:40:28.139702Z
   coverage 2026-12-01T23:00:00Z
 ```
 
@@ -708,9 +732,9 @@ stock.
 
 The two letters go where they are used like any other column of the result:
 
-- an [Export on each publication](exports.md#on-each-publication) of `[code, abc_class, xyz]` sends
+- an [Export on each publication](exports-metric.md#on-each-publication) of `[code, abc_class, xyz]` sends
   them to an ERP's import folder only when the exported classification changes;
-- a [Process](processes.md#watch-a-metric) with `when: [xyz=Z]` decides when a product enters Z,
+- a [Process](processes-metrics.md#watch-a-metric) with `when: [xyz=Z]` decides when a product enters Z,
   never while it stays there.
 
 The scenario [ABC × XYZ back to the legacy ERP](https://lumnik.io/scenarios/abc-xyz-back-to-the-erp/)

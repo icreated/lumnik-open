@@ -79,11 +79,6 @@ public class WorkflowDueSweep {
         "SELECT EXISTS (SELECT 1 FROM unnest(?::text[], ?::timestamptz[]) AS u(k, d) WHERE NOT EXISTS ("
         + "SELECT 1 FROM core.workflow_due_alert a WHERE a.tenant_id = ? AND a.workflow_name = ? "
         + "AND a.doc_key = u.k AND a.due_at = u.d))";
-    /** Held for the page's transaction: a delete or a disable of the workflow waits for it, and then finds
-     *  the rows it wrote — no alert lands for a declaration already gone, no ledger row outlives it. */
-    static final String STILL_DECLARED_SQL =
-        "SELECT 1 FROM core.workflow_manifest WHERE tenant_id = ? AND name = ? AND enabled FOR SHARE";
-
     /** One overdue document: its key, its state, the instant its deadline passed, the date as the data says it, and
      *  the cited and declared columns of the version it is about (#1588). */
     record Overdue(String key, String state, Instant dueAt, String due, Map<String, Object> context) {
@@ -131,13 +126,14 @@ public class WorkflowDueSweep {
     void sweepAt(Instant now) {
         Set<String> swept = new HashSet<>();
         for (long tenant : tenants()) {
-            for (WorkflowGraph g : registry.allParsable(tenant)) {
+            for (WorkflowRegistry.Watched w : registry.allParsable(tenant)) {
+                WorkflowGraph g = w.graph();
                 if (g.due() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
                     if (conditions.leftItsScope(adminDs, tenant, g)) continue;
                     CitedColumns.rebuiltOnce(() -> {
-                        sweepOne(tenant, g, now);
+                        sweepOne(tenant, w, now);
                         return null;
                     });
                 } catch (RuntimeException e) {
@@ -149,7 +145,8 @@ public class WorkflowDueSweep {
         conditions.forgetUnswept(swept);
     }
 
-    private void sweepOne(long tenant, WorkflowGraph g, Instant now) {
+    private void sweepOne(long tenant, WorkflowRegistry.Watched w, Instant now) {
+        WorkflowGraph g = w.graph();
         String dataType = columnType(g.table(), g.due().column());
         DueColumn kind = DueColumn.of(dataType);
         if (kind == null) {
@@ -173,7 +170,7 @@ public class WorkflowDueSweep {
         Supplier<Map<String, Object>> health = sourceHealth.once(tenant, g, now, conditions);
         beforeRead.run();
         if (order != null && g.onFusedView()) {
-            sweepView(tenant, g, kind, order, context, zone, now, health);
+            sweepView(tenant, w, kind, order, context, zone, now, health);
             return;
         }
         String[] values = dueValues(g);
@@ -187,7 +184,7 @@ public class WorkflowDueSweep {
             String from = after;
             page = QuarkusTransaction.requiringNew().call(
                 () -> readPage(tenant, g, kind, ordered, context, values, writtenAt, zone, now, from));
-            alert(tenant, g, page.overdue(), health);
+            alert(tenant, w, page.overdue(), health);
             page.unreadable().forEach(unreadable::add);
             after = page.lastKey();
         } while (page.rows() == PAGE);
@@ -205,8 +202,9 @@ public class WorkflowDueSweep {
      * with the current version, and the overdue filter applied to that version here. Without an order a view keeps
      * today's reading, row by row.
      */
-    private void sweepView(long tenant, WorkflowGraph g, DueColumn kind, OrderColumn order, CitedColumns context,
+    private void sweepView(long tenant, WorkflowRegistry.Watched w, DueColumn kind, OrderColumn order, CitedColumns context,
                            ZoneId zone, Instant now, Supplier<Map<String, Object>> health) {
+        WorkflowGraph g = w.graph();
         KeySample unreadable = new KeySample();
         KeySample ambiguous = new KeySample();
         List<String> extra = new ArrayList<>(List.of(quoteIdent(g.due().column())));
@@ -229,7 +227,7 @@ public class WorkflowDueSweep {
                     case ViewDocuments.Ambiguous a -> ambiguous.add(d.key());
                 }
             }
-            alert(tenant, g, late, health);
+            alert(tenant, w, late, health);
         });
         conditions.noteKeys(tenant, g.name(), WorkflowConditions.UNREADABLE, unreadable,
             WorkflowConditions.UNREADABLE_WHY);
@@ -334,8 +332,9 @@ public class WorkflowDueSweep {
      * state of an overdue backlog: one statement per page, not one transaction per document. A page
      * that fails is retried one document at a time, so one poison row is logged and skipped, never the page.
      */
-    private void alert(long tenant, WorkflowGraph g, List<Overdue> docs, Supplier<Map<String, Object>> health) {
+    private void alert(long tenant, WorkflowRegistry.Watched w, List<Overdue> docs, Supplier<Map<String, Object>> health) {
         if (docs.isEmpty()) return;
+        WorkflowGraph g = w.graph();
         try {
             // the sources' health judges, locks and commits of its own: asked here, before the page's transaction. Only a
             // deadline this read missed and the insert still finds fresh (a ledger row deleted between) asks it inside.
@@ -343,10 +342,8 @@ public class WorkflowDueSweep {
             Jdbc.transaction(adminDs, "WorkflowDueSweep.alert", c -> {
                 // the table may have left the scope since the sweep began: nothing said, nor remembered as said (#2761)
                 if (!TableScope.held(c, tenant, g.scope(), g.table())) return;
-                if (!Jdbc.exists(c, "WorkflowDueSweep.stillDeclared", STILL_DECLARED_SQL, ps -> {
-                    ps.setLong(1, tenant);
-                    ps.setString(2, g.name());
-                })) return;
+                // …or the Workflow be gone, disabled, or pointed at other documents under the same name (#2743)
+                if (!WorkflowMemory.watched(c, tenant, g.name(), w.guard())) return;
                 Set<String> fresh = new HashSet<>(Jdbc.query(c, "WorkflowDueSweep.remember", REMEMBER_SQL, ps -> {
                     ps.setLong(1, tenant);
                     ps.setString(2, g.name());
@@ -358,7 +355,7 @@ public class WorkflowDueSweep {
             });
         } catch (RuntimeException e) {
             if (docs.size() > 1) {
-                docs.forEach(o -> alert(tenant, g, List.of(o), health));
+                docs.forEach(o -> alert(tenant, w, List.of(o), health));
                 return;
             }
             LOG.warnf(e, "due: document skipped (tenant %d, workflow %s, key %s)", tenant, g.name(), docs.get(0).key());

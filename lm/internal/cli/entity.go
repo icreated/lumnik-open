@@ -232,9 +232,11 @@ func newEntityDeleteCmd() *cobra.Command {
 		Use:   "delete NAME",
 		Short: "Remove an entity (drops its view, frees the connectors that fed it)",
 		Long: "Remove an entity: its view is dropped and every search index over it goes\n" +
-			"with it, and the connectors that fed it are freed. An entity applied from\n" +
-			"hubadmin is shared: this removes it for every tenant.\n\n" +
-			"lm names the search index you can see over it and asks you to type 'delete' first;\n" +
+			"with it, and the connectors that fed it are freed. The processes and workflows\n" +
+			"on its view are disabled. An entity applied from hubadmin is shared: this\n" +
+			"removes it for every tenant.\n\n" +
+			"lm names the search index, the processes and the workflows you can see over it,\n" +
+			"and asks you to type 'delete' first;\n" +
 			"--force skips the question in a script.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -253,6 +255,13 @@ func newEntityDeleteCmd() *cobra.Command {
 						what += ", and search index " + ix.Name
 						break
 					}
+				}
+				watchers, err := c.EntityWatchers(args[0])
+				if err != nil {
+					return err
+				}
+				if len(watchers) > 0 {
+					what += "; it also disables " + strings.Join(watchers, ", ")
 				}
 				if err := confirmTyped(cmd, "delete", what); err != nil {
 					return err

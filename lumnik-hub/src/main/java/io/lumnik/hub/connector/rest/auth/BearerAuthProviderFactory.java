@@ -27,7 +27,7 @@ public class BearerAuthProviderFactory implements AuthProviderFactory {
         String scheme = spec.config().getOrDefault("scheme", "Bearer");
         return new AuthProvider() {
             @Override public RestRequest apply(RestRequest r) {
-                return token == null ? r : r.withHeader("Authorization", scheme + " " + token);
+                return token == null ? r : r.withCredentialHeader("Authorization", scheme + " " + token);
             }
             @Override public void probe() {
                 if (Text.blank(token))

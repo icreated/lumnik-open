@@ -1,5 +1,7 @@
 package io.lumnik.hub.connector.rest;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import io.lumnik.common.text.Text;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -123,5 +125,20 @@ public final class Urls {
         if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         int port = u.getPort() != -1 ? u.getPort() : scheme.equals("https") ? 443 : 80;
         return Optional.of(scheme + "://" + host + ":" + port);
+    }
+
+    /** The name of a query parameter, {@code name=value} or {@code name} alone, decoded. */
+    public static String paramName(String param) {
+        int eq = param.indexOf('=');
+        return decoded(eq < 0 ? param : param.substring(0, eq));
+    }
+
+    /** URL-decoded; as it is when it is not valid percent-encoding: its raw spelling is then what we can compare. */
+    public static String decoded(String text) {
+        try {
+            return URLDecoder.decode(text, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException malformed) {
+            return text;
+        }
     }
 }

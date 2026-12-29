@@ -6,10 +6,10 @@
 ## The counters
 
 ```
-$ lm run get 8ffcd5ae
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-8ffcd5ae  orders     default   Completed  10  8    2        2             2026-10-19 01:47  2026-10-19 01:47
-⚠ 2 rows quarantined — see: lm dlq list --run 8ffcd5ae-c387-45b9-8a57-091043af6c59
+$ lm run get 791a8309
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+791a8309  orders     default   Completed  10  8    2        2             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+⚠ 2 rows quarantined — see: lm dlq list --run 791a8309-4726-4b34-9f64-dd49f625ee2b
 ```
 
 `10 = 8 + 2`, and both skipped rows are dead letters.
@@ -19,7 +19,14 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
 | `IN` | the rows read from the source |
 | `OUT` | the source rows delivered to the table. A row already there, unchanged, counts too. A row `split-row` cut in three still counts one |
 | `SKIPPED` | the rows not written: filtered out on purpose, or set aside |
-| `DEAD-LETTERS` | the part of `SKIPPED` set aside with its reason, for you to look at |
+| `DEAD-LETTERS` | the part of `SKIPPED` set aside with its reason, for you to look at. `lm` also says « quarantined »: the same thing |
+
+Two more columns follow them:
+
+| Column | Says |
+|---|---|
+| `COVERAGE` | how fresh the data is: when the newest file read was written, or the start of the run for a database or an API. Empty when no new file was read |
+| `EVALUATED` | shown once a [Process](../apps/processes.md) listens to the table: `yes` when it has judged the rows of this run |
 
 | Not written | Reasons | A dead letter? |
 |---|---|---|
@@ -43,9 +50,9 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
 A full refresh that would remove too much fails, and removes nothing:
 
 ```
-$ lm run get a569be52
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-a569be52  orders     default   Failed  5   5    0        0             2026-10-19 01:47  2026-10-19 01:47
+$ lm run get 2d5d42be
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+2d5d42be  orders     default   Failed  5   5    0        0             2026-12-28 16:14  2026-12-28 16:14
 ✖ run failed: 3 of 8 rows would be removed: the file holds 5 where the table held 8, more than refresh.max_removed (30%) allows — nothing was removed. If the file really lost them, raise refresh.max_removed (or set it to off) and run again.
 ```
 

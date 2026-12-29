@@ -1,8 +1,13 @@
 package client
 
 import (
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,5 +72,103 @@ func TestEntityResolveSurvivesSlowServer(t *testing.T) {
 
 	if _, err := c.EntityResolve("Customer"); err != nil {
 		t.Errorf("EntityResolve must ride the slow client: %v", err)
+	}
+}
+
+// A CSV load is written while the caller waits: 140,000 rows, inside the documented 10 MB, outran the fast client's 30 s,
+// and lm said it had failed while the hub went on loading (#2705). Both calls, the upload and the remote one.
+func csvLoads(t *testing.T) map[string]func(*Client) error {
+	path := filepath.Join(t.TempDir(), "big.csv")
+	if err := os.WriteFile(path, []byte("a\n1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]func(*Client) error{
+		"upload": func(c *Client) error {
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = c.CsvIngest(f, path, CsvIngestOpts{Name: "big"})
+			return err
+		},
+		"remote": func(c *Client) error {
+			_, err := c.CsvIngestRemote(map[string]any{"kind": "sftp"}, "big", "bigs", "", nil, 0)
+			return err
+		},
+	}
+}
+
+func slowHub(t *testing.T, answersAfter time.Duration) *Client {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-time.After(answersAfter):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tableName":"ext.big","rowsRead":1,"rowsWritten":1}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(config.Context{Server: srv.URL, Token: "static-token"})
+	c.http.Timeout = 20 * time.Millisecond // the fast budget, shrunk for the test
+	return c
+}
+
+func TestCsvIngestSurvivesASlowLoad(t *testing.T) {
+	for name, load := range csvLoads(t) {
+		t.Run(name, func(t *testing.T) {
+			c := slowHub(t, 80*time.Millisecond)
+			if err := c.POST("/anything", map[string]any{}, nil); err == nil {
+				t.Fatal("control: the fast client should have timed out — the probe cannot fail")
+			}
+			if err := load(c); err != nil {
+				t.Errorf("a CSV load must not ride the fast client: %v", err)
+			}
+		})
+	}
+}
+
+// When its own deadline passes, the load may still be going on: said, with where to look and what to do.
+func TestCsvIngestPastItsDeadlineSaysTheHubMayStillBeLoading(t *testing.T) {
+	budget := csvLoadTimeout
+	csvLoadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { csvLoadTimeout = budget })
+	for name, load := range csvLoads(t) {
+		t.Run(name, func(t *testing.T) {
+			err := load(slowHub(t, 5*time.Second))
+			if err == nil {
+				t.Fatal("the deadline should have passed")
+			}
+			for _, said := range []string{"no answer within 50ms", "may still be loading", "lm data tables", "Running the same command again is safe"} {
+				if !strings.Contains(err.Error(), said) {
+					t.Errorf("%q does not say %q", err, said)
+				}
+			}
+			if strings.Contains(err.Error(), "context deadline exceeded") {
+				t.Errorf("%q speaks Go", err)
+			}
+		})
+	}
+}
+
+// A hub that never takes the request has nothing to load: not « may still be loading » (review of #2705).
+func TestCsvIngestNeverTakenSaysNothingWasLoaded(t *testing.T) {
+	budget := csvLoadTimeout
+	csvLoadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { csvLoadTimeout = budget })
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // takes the connection, never the TLS handshake
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	for name, load := range csvLoads(t) {
+		t.Run(name, func(t *testing.T) {
+			err := load(New(config.Context{Server: "https://" + silent.Addr().String(), Token: "static-token"}))
+			if err == nil || !strings.Contains(err.Error(), "nothing was loaded") || strings.Contains(err.Error(), "still be loading") {
+				t.Errorf("got %v", err)
+			}
+		})
 	}
 }

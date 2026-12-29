@@ -86,6 +86,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * One-shot CSV ingest: schema inference → dormant connector + endpoint → rows written to ext.* table.
@@ -142,7 +143,16 @@ public class CsvIngestService {
 
     /** An existing dormant one-shot under this (tenant, name): the body a breath reuses. */
     private record PriorOneShot(UUID connectorId, UUID endpointId, List<String> oldTags,
-                                String uniqueKey, List<PromotedColumn> storedPromote) {}
+                                String uniqueKey, String declaredKey, List<PromotedColumn> storedPromote) {
+
+        /** The key the hub took on its own before #2704, whose values are typed and may replace one another. */
+        boolean guessedKey() {
+            return uniqueKey != null && declaredKey == null;
+        }
+    }
+
+    /** Where an endpoint's config keeps the column {@code --key} named: beside its target, whose key may be a guessed one. */
+    private static final String DECLARED_KEY = "declared_key";
 
     private static final int BATCH_SIZE = 500;
     private static final ObjectMapper JSON = Mappers.writing().build();
@@ -180,6 +190,7 @@ public class CsvIngestService {
         // until executeLocalFile fell back to the name of the ephemeral TEMP DOWNLOAD, landing rows
         // in ext.csv_ingest_remote_<random> — a different table every run.
         if (Text.blank(form.name)) form.name = null;
+        form.key = Text.blank(form.key) ? null : form.key.strip();
 
         Map<String, Object> transportCfg = form.resolveTransport();
         String kind = (String) transportCfg.getOrDefault("kind", LOCAL);
@@ -222,25 +233,34 @@ public class CsvIngestService {
         // ingest before anything is written, its owner neither.
         Config cfg = buildConfig(path, form);
         int limit = (form.limit != null && form.limit > 0) ? form.limit : Integer.MAX_VALUE;
-        ColumnTypes types = new ColumnTypes(columnTypes(tableName));
-        readRows(path, cfg, limit, types::add);
-        List<PromotedColumn> inferred = types.columns();
+        ColumnTypes read = typesOf(path, cfg, limit, columnTypes(tableName));
+        List<PromotedColumn> inferred = read.columns();
 
         // Before its owner is written too: a refused load leaves the one-shot's scope and columns as they were.
         PriorOneShot before = QuarkusTransaction.requiringNew().call(() -> findPrior(tenantId, name));
-        List<String> warnings = new ArrayList<>(types.notHeld());
-        if (before != null && before.uniqueKey() != null) {
-            warnings.addAll(replacedByKey(name, before, inferred, path, cfg, limit));
-        }
+        String key = keyOf(form, before, name);
+        if (key != null) requireOneRowPerKey(key, path, cfg, limit);
+        List<String> replaced = before != null && before.guessedKey()
+            ? replacedByKey(name, before, inferred, path, cfg, limit) : List.of();
 
         // #2635: the owner first, then the rows. The batches are written on the admin datasource, outside any
         // transaction: the dormant connector and its endpoint commit before the first one, which the writer records its
         // table under before any row, so every row written has a living owner that a delete finds. A load that stops
         // halfway leaves its rows to a resend, which refreshes that connector, or to its delete.
-        Owner owner = QuarkusTransaction.requiringNew()
-            .call(() -> own(form, tenantId, name, tableName, callerFile, types));
+        Owner owned = QuarkusTransaction.requiringNew()
+            .call(() -> own(form, tenantId, name, tableName, callerFile, read, key));
+        // #2765: another tenant may have made the table, or a column, since the file was typed. The table is made ready
+        // now, before any row; from here no column of it changes its type. In others than those read: typed again.
+        ColumnTypes types = read.rows == 0 ? read : asMade(owned, read, tenantId, name, tableName, path, cfg, limit);
+        Owner owner = types == read ? owned : QuarkusTransaction.requiringNew()
+            .call(() -> retyped(owned, types, tenantId, name, tableName, callerFile));
+        List<String> warnings = new ArrayList<>(types.notHeld());
+        warnings.addAll(replaced);
         var target = new HybridJsonb(tableName, owner.uniqueKey(), owner.promoted(), owner.endpointId());
-        Loaded loaded = readAndWrite(path, cfg, target, owner.recorded(), limit, tenantId, name, owner.connectorId());
+        // Written as the file holds it, but for a key the hub guessed: its rows are stored under the typed value (#2704).
+        List<PromotedColumn> typedAs = owner.uniqueKey() == null || owner.declaredKey() != null ? null : owner.recorded();
+        Loaded loaded = readAndWrite(path, cfg, target, typedAs, limit, tenantId, name, owner.connectorId(),
+            !owner.breath());
         // Counted under the connector's hold, as a batch is written: a delete waits, or is found done and told (409).
         long tableRows = QuarkusTransaction.requiringNew().call(() -> {
             hold(owner.connectorId(), tenantId, name);
@@ -277,8 +297,51 @@ public class CsvIngestService {
             owner.connectorId(), owner.endpointId(), tableName,
             loaded.read(), loaded.written(), loaded.read() - loaded.written(), tableRows,
             resultCols, warnings,
-            tags, chatAvailable(), owner.breath(), List.of()
+            tags, chatAvailable(), owner.breath(), List.of(), owner.declaredKey()
         );
+    }
+
+    /** The types of the file's columns, on every row to load; a column the table has keeps its own. */
+    private static ColumnTypes typesOf(Path file, Config cfg, int limit, Map<String, SqlType> table) {
+        ColumnTypes types = new ColumnTypes(table);
+        readRows(file, cfg, limit, types::add);
+        return types;
+    }
+
+    /**
+     * The table made ready for {@code owned}'s columns, and the file's types against it: {@code read} itself when the table
+     * holds every column in the type {@code read} gave it — the file's own, not those a stored endpoint kept: a load that
+     * stopped before its table was made left one.
+     */
+    private ColumnTypes asMade(Owner owned, ColumnTypes read, long tenantId, String name, String tableName, Path file,
+                               Config cfg, int limit) {
+        Map<String, SqlType> made = QuarkusTransaction.requiringNew().call(() -> {
+            hold(owned.connectorId(), tenantId, name);
+            try {
+                return writer.prepareHybrid(new HybridJsonb(tableName, owned.uniqueKey(), owned.promoted(), owned.endpointId()),
+                    tenantId, owned.connectorId());
+            } catch (HybridJsonbWriter.AnotherWriterException arrived) {
+                throw anotherArrived(name, true, !owned.breath());
+            }
+        });
+        boolean same = Stream.concat(read.columns().stream(), owned.promoted().stream())
+            .allMatch(pc -> made.getOrDefault(pc.name(), pc.type()) == pc.type());
+        return same ? read : typesOf(file, cfg, limit, made);
+    }
+
+    /**
+     * {@code owned} in {@code types}, its endpoint recording them beside what another load of the name recorded meanwhile:
+     * read again, under the lock its owner is written under.
+     */
+    private Owner retyped(Owner owned, ColumnTypes types, long tenantId, String name, String tableName, String callerFile) {
+        PriorOneShot now = findPrior(tenantId, name);
+        if (now == null || !now.connectorId().equals(owned.connectorId())) throw deletedDuring(name);
+        List<PromotedColumn> recorded = mergePromote(mergePromote(owned.stored(), types.columns()), now.storedPromote());
+        List<PromotedColumn> promoted = types.asTheTable(recorded);
+        upsertDormantEndpoint(owned.endpointId(), owned.connectorId(), tenantId, name, callerFile, tableName,
+            owned.uniqueKey(), owned.declaredKey(), owned.keyGuessed() ? recorded : promoted);
+        return new Owner(owned.connectorId(), owned.endpointId(), owned.breath(), owned.tags(), owned.oldTags(),
+            owned.stored(), promoted, recorded, owned.uniqueKey(), owned.declaredKey());
     }
 
     /** What a load did: the file's rows it read, and those it inserted or changed (#2704). */
@@ -298,15 +361,8 @@ public class CsvIngestService {
      * name, and a column keeps its type. Empty when there is no table.
      */
     private Map<String, SqlType> columnTypes(String tableName) {
-        Map<String, SqlType> out = new HashMap<>();
-        Jdbc.query(adminDs, "CsvIngestService.columnTypes", "SELECT attname, upper(format_type(atttypid, NULL)) FROM "
-            + "pg_catalog.pg_attribute WHERE attrelid = to_regclass(?) AND attnum > 0 AND NOT attisdropped",
-            ps -> ps.setString(1, SqlIdentifiers.quoteTable(tableName)), rs -> {
-                String held = rs.getString(2).equals("TIMESTAMP WITH TIME ZONE") ? SqlType.TIMESTAMPTZ.ddl : rs.getString(2);
-                for (SqlType type : SqlType.values()) if (type.ddl.equals(held)) out.put(rs.getString(1), type);
-                return null;
-            });
-        return out;
+        return Jdbc.transaction(adminDs, "CsvIngestService.columnTypes",
+            (Jdbc.TxFunction<Map<String, SqlType>>) c -> HybridJsonbWriter.columnTypes(c, tableName));
     }
 
     /** What a load says of a column that keeps its type and does not hold every value of the file (#2715). */
@@ -348,7 +404,7 @@ public class CsvIngestService {
             n[0]++;
             String key = HybridJsonbWriter.keyOf(coerce(Collections.singletonMap(column, row.get(column)), promoted, before.uniqueKey()), spec);
             if (key == null) {
-                throw new RefusedRow("row " + n[0] + " of the file has no value in '" + column
+                throw new RefusedRow("record " + n[0] + " of the file has no value in '" + column
                     + "', the column this one-shot knows its rows by since its first load. Fill it, or load the file "
                     + "under another name: a new one-shot keeps every row");
             }
@@ -370,10 +426,17 @@ public class CsvIngestService {
 
     /**
      * The one-shot's owner, committed before its first batch (#2635): its connector, endpoint, tags and columns, typed as
-     * the table types them. {@code recorded} has the types a one-shot keyed before made its keys with.
+     * the table types them. {@code recorded} has the types a one-shot keyed before made its keys with; {@code stored},
+     * the columns its endpoint held before this load.
      */
     private record Owner(UUID connectorId, UUID endpointId, boolean breath, List<String> tags, List<String> oldTags,
-                         List<PromotedColumn> promoted, List<PromotedColumn> recorded, String uniqueKey) {}
+                         List<PromotedColumn> stored, List<PromotedColumn> promoted, List<PromotedColumn> recorded,
+                         String uniqueKey, String declaredKey) {
+
+        boolean keyGuessed() {
+            return uniqueKey != null && declaredKey == null;
+        }
+    }
 
     /**
      * Upserts the dormant connector and its endpoint, the file's {@code inferred} columns merged with a prior's, and
@@ -381,7 +444,7 @@ public class CsvIngestService {
      * no unaudited connector (#2635).
      */
     private Owner own(CsvIngestForm form, long tenantId, String name, String tableName, String callerFile,
-                      ColumnTypes types) {
+                      ColumnTypes types, String checkedKey) {
         // A taken name forks three ways at the threshold (never as the unique constraint's
         // anonymous 500): free → first breath; a dormant one-shot twin → ONE MORE BREATH
         // (reuse the connector, add the rows it does not hold, refresh card and descriptor); a configured
@@ -393,7 +456,8 @@ public class CsvIngestService {
         // Stored columns keep their names and order; genuinely new columns append — the writer's schema
         // evolution adds them. Their TYPES are the table's, which may not be those the endpoint holds:
         // another tenant that uses the name typed it (#2764 review).
-        List<PromotedColumn> recorded = breath ? mergePromote(prior.storedPromote(), types.columns()) : types.columns();
+        List<PromotedColumn> stored = breath ? prior.storedPromote() : List.of();
+        List<PromotedColumn> recorded = mergePromote(stored, types.columns());
         List<PromotedColumn> promoted = types.asTheTable(recorded);
 
         UUID connectorId = breath ? prior.connectorId() : UUID.randomUUID();
@@ -415,15 +479,97 @@ public class CsvIngestService {
 
         UUID endpointId = breath ? prior.endpointId() : UUID.randomUUID();
         // No key guessed (#2704): a column unique in this file may repeat in the next, and its rows would replace one
-        // another. A one-shot loaded before keeps the key its rows are stored under.
-        String uniqueKey = breath ? prior.uniqueKey() : null;
+        // another. A one-shot loaded before keeps the key its rows are stored under. One the caller names is said (#2755):
+        // asked again here, under the lock the owner is written under.
+        String declaredKey = keyOf(form, prior, name);
+        if (!Objects.equals(declaredKey, checkedKey)) {   // the file was checked for another key, or for none
+            throw new WebApplicationException(ApiErrors.conflict("another load of '" + name + "' has just named its key: run "
+                + "this one again"));
+        }
+        String uniqueKey = declaredKey != null ? JsonPaths.member(declaredKey) : breath ? prior.uniqueKey() : null;
+        if (uniqueKey != null) refuseBesideAnotherWriter(tenantId, name, breath ? prior.connectorId() : null);
         // A key is made of the typed value: a keyed one-shot's endpoint keeps the types that made them.
-        upsertDormantEndpoint(endpointId, connectorId, tenantId, name, callerFile, tableName, uniqueKey,
-            uniqueKey == null ? promoted : recorded);
+        upsertDormantEndpoint(endpointId, connectorId, tenantId, name, callerFile, tableName, uniqueKey, declaredKey,
+            uniqueKey == null || declaredKey != null ? promoted : recorded);
         audit.recordAfterCommit("Connector", connectorId.toString(), "APPLY", Map.of(
             "via", "csv-ingest", "table", tableName, "tags", connectorTags, "refreshed", breath));
-        return new Owner(connectorId, endpointId, breath, connectorTags, breath ? prior.oldTags() : List.of(), promoted,
-            recorded, uniqueKey);
+        return new Owner(connectorId, endpointId, breath, connectorTags, breath ? prior.oldTags() : List.of(), stored, promoted,
+            recorded, uniqueKey, declaredKey);
+    }
+
+    /**
+     * The column that identifies a row for this load: the caller's, or the one the one-shot was first loaded with; null
+     * when its rows are known by their content, or by a key guessed before #2704. A one-shot keeps how it knows its rows:
+     * under another key, those it holds would stay beside the new ones.
+     */
+    private static String keyOf(CsvIngestForm form, PriorOneShot prior, String name) {
+        if (prior == null) return form.key;
+        if (form.key == null || form.key.equals(prior.declaredKey())) return prior.declaredKey();
+        String knows = prior.declaredKey() != null ? "by '" + prior.declaredKey() + "'"
+            : prior.uniqueKey() != null ? "by a column taken at its first load" : "by their whole content: it was loaded without a key";
+        throw new WebApplicationException(ApiErrors.conflict("the one-shot '" + name + "' knows its rows " + knows
+            + ". Load the file under another name, or delete the one-shot first, with its rows"));
+    }
+
+    /**
+     * A load by a key, declared or guessed before #2704, replaces the rows of its keys, whoever wrote them: refused beside
+     * another connector, a REST endpoint's rows are keyed too. A load without a key only adds. Asked here before the owner
+     * is written; one that arrives later is refused by each batch ({@link #flushBatch}).
+     */
+    private void refuseBesideAnotherWriter(long tenantId, String name, UUID own) {
+        boolean another = Jdbc.transaction(adminDs, "CsvIngestService.refuseBesideAnotherWriter",
+            (Jdbc.TxFunction<Boolean>) c -> DynamicTableRegistry.writtenByAnother(c, tenantId, "ext", name, own));
+        if (another) throw new WebApplicationException(ApiErrors.conflict("another connector writes ext." + name + ": a load "
+            + "with a key would replace its rows. Load the file under another name"));
+    }
+
+    /**
+     * @param nothing whether no row of the file was written yet
+     * @param fresh whether the one-shot is this load's own, so left empty when nothing was
+     */
+    private static WebApplicationException anotherArrived(String name, boolean nothing, boolean fresh) {
+        String left = !nothing ? "what it had written stays, with the one-shot '" + name + "'. Load the file under another name"
+            : "nothing of the file was written. Load it under another name"
+                + (fresh ? ", and delete the one-shot '" + name + "', left empty" : "");
+        return new WebApplicationException(ApiErrors.conflict("another connector started to write ext." + name
+            + " during this load, which stopped: a load with a key would replace its rows; " + left));
+    }
+
+    /** The longest key, in bytes: past it, the table's unique index may refuse the row, half the file written. */
+    private static final int KEY_BYTES = 1000;
+
+    /**
+     * Refuses, before anything is written, a file where {@code key} does not identify one row: no such column, a row
+     * without a value in it, or two rows with the same one. Rows are said by their number among the file's records, its
+     * header not counted: one may span several lines. A value is never said.
+     */
+    private void requireOneRowPerKey(String key, Path file, Config cfg, int limit) {
+        Map<Long, Integer> seen = new HashMap<>();   // a digest of each: a key may be a long text
+        int[] n = {0};
+        readRows(file, cfg, limit, row -> {
+            n[0]++;
+            if (!row.containsKey(key)) throw new RefusedRow("the file has no column '" + key + "', named as its key");
+            Object value = row.get(key);
+            if (value == null || value.toString().isBlank()) {
+                throw new RefusedRow("record " + n[0] + " of the file has no value in '" + key + "', its key: fill it, or load "
+                    + "the file without a key");
+            }
+            byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > KEY_BYTES) {
+                throw new RefusedRow("record " + n[0] + " of the file has a value longer than " + KEY_BYTES + " bytes in '" + key
+                    + "': too long for a key. Name another column");
+            }
+            Integer first = seen.putIfAbsent(UUID.nameUUIDFromBytes(bytes).getMostSignificantBits(), n[0]);
+            if (first != null) {
+                throw new RefusedRow("records " + first + " and " + n[0] + " of the file hold the same '" + key + "': it does not "
+                    + "identify one row. Name another column, or load the file without a key");
+            }
+            if (seen.size() > keysHeld) {
+                throw new RefusedRow("the file has more than " + keysHeld + " records: too many to check that '" + key
+                    + "' identifies one row. Write a csv-file connector for it");
+            }
+        });
+        if (n[0] == 0) throw new RefusedRow("the file has no row: nothing says that '" + key + "' is its key");
     }
 
     /**
@@ -477,7 +623,7 @@ public class CsvIngestService {
         Map<String, Object> target = (Map<String, Object>) endpoint.getConfig().getOrDefault("target", Map.of());
         HybridJsonbSpec spec = HybridJsonbSpec.fromTargetConfig(target);
         return new PriorOneShot(c.getId(), endpoint.getId(), List.copyOf(c.getTags()),
-            spec.uniqueKeyPath(), spec.promote());
+            spec.uniqueKeyPath(), (String) endpoint.getConfig().get(DECLARED_KEY), spec.promote());
     }
 
     /** Stored columns first (names, order and types are the table's); new ones append. */
@@ -573,7 +719,7 @@ public class CsvIngestService {
     // S107: the parameters are the endpoint row's columns, passed straight to one statement.
     @SuppressWarnings("java:S107")
     private void upsertDormantEndpoint(UUID endpointId, UUID connectorId, long tenantId, String name,
-                                       String sourceFileName, String tableName, String uniqueKey,
+                                       String sourceFileName, String tableName, String uniqueKey, String declaredKey,
                                        List<PromotedColumn> promoted) {
         em.createNativeQuery(
             "INSERT INTO connector.connector_endpoint" +
@@ -592,13 +738,13 @@ public class CsvIngestService {
             .setParameter("tid", tenantId)
             .setParameter("name", name)
             .setParameter("path", sourceFileName)
-            .setParameter("cfg", buildEndpointConfig(tableName, uniqueKey, promoted))
+            .setParameter("cfg", buildEndpointConfig(tableName, uniqueKey, declaredKey, promoted))
             .executeUpdate();
     }
 
     /** Reads the file's first {@code limit} rows and writes them in batches. */
     private Loaded readAndWrite(Path file, Config cfg, HybridJsonb target, List<PromotedColumn> recorded, int limit,
-                                long tenantId, String name, UUID connectorId) {
+                                long tenantId, String name, UUID connectorId, boolean fresh) {
         List<Map<String, Object>> batch = new ArrayList<>(BATCH_SIZE);
         int[] read = {0};
         int[] written = {0};
@@ -607,13 +753,15 @@ public class CsvIngestService {
             read[0]++;
             if (batch.size() >= BATCH_SIZE) {
                 try {
-                    written[0] += flushBatch(target, recorded, batch, tenantId, name, connectorId);
+                    written[0] += flushBatch(target, recorded, batch, tenantId, name, connectorId, read[0] == batch.size(), fresh);
                 } catch (RuntimeException failure) {
                     throw new WriteFailed(failure);
                 }
             }
         });
-        if (!batch.isEmpty()) written[0] += flushBatch(target, recorded, batch, tenantId, name, connectorId);
+        if (!batch.isEmpty()) {
+            written[0] += flushBatch(target, recorded, batch, tenantId, name, connectorId, read[0] == batch.size(), fresh);
+        }
         return new Loaded(read[0], written[0]);
     }
 
@@ -661,21 +809,27 @@ public class CsvIngestService {
      * <p>A row known by its content (#2704) is written as the file holds it, its typed columns beside: typed, {@code 01000}
      * and {@code 1000} are one number, and two rows would be one. An empty cell is left out, so a column added with no
      * value changes no row. A one-shot keyed before keeps the typed row it always wrote, its key read from it,
-     * in the types its endpoint {@code recorded}. The columns are typed as the table's, both ways.
+     * in the types its endpoint {@code recorded} (null for any other). The columns are typed as the table's, both ways.
      *
+     * @param first whether it is the load's first batch
+     * @param fresh whether the one-shot is this load's own
      * @return the rows inserted or changed
      */
     private int flushBatch(HybridJsonb target, List<PromotedColumn> recorded, List<Map<String, Object>> batch,
-                           long tenantId, String name, UUID connectorId) {
-        boolean asWritten = target.uniqueKeyPath() == null;
+                           long tenantId, String name, UUID connectorId, boolean first, boolean fresh) {
+        boolean asWritten = recorded == null;
         List<Map<String, Object>> items = batch.stream()
             .map(row -> asWritten ? filled(row) : coerce(row, recorded, target.uniqueKeyPath())).toList();
         List<Map<String, Object>> cells = batch.stream().map(row -> typedCells(row, target.promote())).toList();
         int written = QuarkusTransaction.requiringNew().call(() -> {
             hold(connectorId, tenantId, name);
             // No run: a one-shot ingest is none, and its rows say so (#2164) — never a made-up run id.
-            return (int) writer.writeHybridCounted(target, items, cells, tenantId, "csv:" + name, "csv-ingest",
-                connectorId).changed();
+            try {
+                return (int) writer.writeHybridCounted(target, items, cells, tenantId, "csv:" + name, "csv-ingest",
+                    connectorId).changed();
+            } catch (HybridJsonbWriter.AnotherWriterException arrived) {
+                throw anotherArrived(name, first, fresh);
+            }
         });
         batch.clear();
         return written;
@@ -744,6 +898,7 @@ public class CsvIngestService {
                 System.currentTimeMillis() - listStart);
 
             refuseNamedBatch(form, files);
+            refuseKeyedFilesOfOneTable(form, tenantId, files);
 
             // Reads and writes only — the source is READ here (each file is downloaded), but never
             // MUTATED: no markProcessed until every file is written.
@@ -786,6 +941,27 @@ public class CsvIngestService {
             form.name, files.size()));
     }
 
+    /**
+     * Refuses a key when two of the files land in one table ({@code orders-1.csv}, {@code orders_1.csv}): each file is
+     * checked alone, and the second would replace the rows of the first (#2755). The key named, or the one the one-shot keeps.
+     */
+    private void refuseKeyedFilesOfOneTable(CsvIngestForm form, long tenantId, List<FileDescriptor> files) {
+        Map<String, String> byTable = new HashMap<>();
+        for (FileDescriptor file : files) {
+            String table = "ext." + slugify(stripExt(file.name()));
+            String first = byTable.putIfAbsent(table, file.name());
+            if (first != null && (form.key != null || keyed(tenantId, table))) {
+                throw new IllegalArgumentException("the files '" + first + "' and '" + file.name() + "' both land in " + table
+                    + ": by their key, the second would replace the rows of the first. Load them one at a time, each with its name");
+            }
+        }
+    }
+
+    private boolean keyed(long tenantId, String table) {
+        PriorOneShot prior = QuarkusTransaction.requiringNew().call(() -> findPrior(tenantId, table.substring("ext.".length())));
+        return prior != null && prior.declaredKey() != null;
+    }
+
     /** Writes every listed file through the local pipeline, collecting each one for post-commit archiving. */
     private CsvIngestResult ingestAll(List<FileDescriptor> files, FileSource source, CsvIngestForm form,
                                       long tenantId, RemotePlan plan, List<Ingested> ingested) {
@@ -799,6 +975,7 @@ public class CsvIngestService {
         List<PromoteColumn> promoteCols = new ArrayList<>();
         List<String> allScopes = new ArrayList<>();
         boolean anyRefreshed = false;
+        String key = form.key;   // of a folder with no file too: lm reads none as a hub that does not know the flag
         List<CsvIngestResult.FileResult> perFileSummaries = new ArrayList<>();
 
         for (FileDescriptor descriptor : files) {
@@ -826,12 +1003,13 @@ public class CsvIngestService {
             if (perFile.tableName()   != null) tableName        = perFile.tableName();
             for (String t : perFile.askableScopes()) if (!allScopes.contains(t)) allScopes.add(t);
             anyRefreshed |= perFile.refreshed();
+            key = perFile.key();
         }
 
         return new CsvIngestResult(lastConnectorId, lastEndpointId, tableName,
             totalRowsRead, totalRowsWritten, totalRowsRead - totalRowsWritten,
             tables.values().stream().mapToLong(Long::longValue).sum(), promoteCols, warnings,
-            allScopes, chatAvailable(), anyRefreshed, files.size() > 1 ? perFileSummaries : List.of());
+            allScopes, chatAvailable(), anyRefreshed, files.size() > 1 ? perFileSummaries : List.of(), key);
     }
 
     /**
@@ -922,6 +1100,7 @@ public class CsvIngestService {
         sub.delimiter  = form.delimiter;
         sub.encoding   = form.encoding;
         sub.limit      = form.limit;
+        sub.key        = form.key;
         return sub;
     }
 
@@ -1090,7 +1269,7 @@ public class CsvIngestService {
         }
     }
 
-    private String buildEndpointConfig(String tableName, String uniqueKey,
+    private String buildEndpointConfig(String tableName, String uniqueKey, String declaredKey,
                                        List<PromotedColumn> promoted) {
         try {
             Map<String, Object> target = new LinkedHashMap<>();
@@ -1102,7 +1281,8 @@ public class CsvIngestService {
                 "path", pc.jsonPath(),
                 "type", pc.type().name().toLowerCase(Locale.ROOT)
             )).toList());
-            return JSON.writeValueAsString(Map.of("target", target));
+            return JSON.writeValueAsString(declaredKey == null ? Map.of("target", target)
+                : Map.of("target", target, DECLARED_KEY, declaredKey));
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

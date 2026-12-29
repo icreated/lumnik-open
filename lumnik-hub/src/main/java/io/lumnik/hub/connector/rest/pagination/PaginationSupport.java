@@ -11,11 +11,14 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.Urls;
+import io.lumnik.hub.connector.rest.auth.Received;
+import io.lumnik.hub.connector.rest.auth.SecretRedactor;
 import io.lumnik.hub.json.JsonNodes;
 
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,8 +112,8 @@ public final class PaginationSupport {
     }
 
     /**
-     * The value that carries the read to the next page — a cursor, a next link — or {@code null} when there is none:
-     * absent, blank, or an empty slice ({@code $.data[-1:].id} on an empty page).
+     * The cursor that carries the read to the next page, or {@code null} when there is none: absent, blank, or an empty
+     * slice ({@code $.data[-1:].id} on an empty page).
      */
     static String next(JsonNode json, String path, String key) {
         Object v = one(JsonPathExtractor.read(json, path), key);
@@ -118,11 +121,35 @@ public final class PaginationSupport {
     }
 
     /**
+     * The cursor at {@code cursorPath}, as {@link #next}, as the source wrote it. One that repeats the credential is refused:
+     * sent back whole it would be kept in the run's position, and without it, it is another cursor (#2810).
+     */
+    static String cursor(RestResponse resp, String cursorPath) {
+        String cursor = asWritten(resp, json -> next(json, cursorPath, "cursor_path"));
+        if (cursor == null || !resp.received().credentialIn(cursor)) return cursor;
+        throw new ConnectorException("pagination.cursor_path reads a cursor that repeats the request's credential, which the hub"
+            + " hides: it cannot be sent back — if it is the next page's address, use body-link");
+    }
+
+    /**
+     * What {@code reading} finds in the answer as the source sent it. The page is read again only where something may be
+     * hidden in what it found: the marker is there, and the source may have written it itself.
+     */
+    private static String asWritten(RestResponse resp, Function<JsonNode, String> reading) {
+        String shown = reading.apply(resp.json());
+        return shown == null || !shown.contains(SecretRedactor.REDACTED) ? shown : reading.apply(resp.received().json());
+    }
+
+    /**
      * The next page's URL at {@code path} (body-link), or {@code null} on the last page. A link is a string, or a link
      * object carrying it as {@code href} — JSON:API allows both, Drupal writes the object, HAL always does (#1638).
      * Anything else is refused by its key and JSON type, never its value: turned into text, a map became {@code {href=…}}.
      */
-    static String nextLink(JsonNode json, String path) {
+    static String nextLink(RestResponse resp, String path) {
+        return asWritten(resp, json -> nextLink(json, path));
+    }
+
+    private static String nextLink(JsonNode json, String path) {
         Object v = one(JsonPathExtractor.read(json, path), "link_path");
         if (v instanceof Map<?, ?> link && link.containsKey("href")
                 && (link.get("href") == null || link.get("href") instanceof CharSequence)) {
@@ -131,6 +158,18 @@ public final class PaginationSupport {
         if (v == null || v instanceof CharSequence) return v == null || v.toString().isBlank() ? null : v.toString();
         throw new ConnectorException("pagination.link_path must read a URL or a link object with href, not "
             + JsonNodes.typeOf(v));
+    }
+
+    /**
+     * The request to the next page's address, read from the source's answer: untrusted, so vetted before it is followed
+     * (SSRF). The declared headers, set on the first request only, and a query parameter the address lacks go with it; one
+     * it carries is not sent twice (#1633). The credential's own parameter is taken out ({@link Received#withoutCredential}):
+     * the page is signed anew, and the resume cursor keeps the address without it (#2810). So is a {@code #fragment}, which
+     * would take the signed parameters with it.
+     */
+    static RestRequest follow(String link, RestResponse from, RestRequest current) {
+        String address = from.received().withoutCredential(link);
+        return current.following(PaginationUrlGuard.vet(address, current.url()));
     }
 
     /**
@@ -161,8 +200,8 @@ public final class PaginationSupport {
      * The cursor of a page whose flag said "more" (cursor and relay): one is owed, so none is refused — stopping
      * there would end the run complete with the rest of the source never read.
      */
-    static String cursorWhileMore(JsonNode json, String cursorPath) {
-        String cursor = next(json, cursorPath, "cursor_path");
+    static String cursorWhileMore(RestResponse resp, String cursorPath) {
+        String cursor = cursor(resp, cursorPath);
         if (cursor == null) throw new ConnectorException("pagination.has_more_path says more pages, but cursor_path reads no cursor");
         return cursor;
     }

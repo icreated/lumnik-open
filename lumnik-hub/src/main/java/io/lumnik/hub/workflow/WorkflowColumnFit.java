@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.WatcherRefusal;
+import io.lumnik.hub.process.RowColumnFit;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.workflow.WorkflowManifestStore.OfTenant;
 import io.lumnik.hub.workflow.entry.EntryStore;
@@ -156,6 +157,14 @@ public final class WorkflowColumnFit {
             disabled.add(e);
         }
         return disabled;
+    }
+
+    /** #2746: {@link RowColumnFit#viewGone}, for the enabled Workflows on the view of a deleted {@code entity}. */
+    public static List<Elsewhere> viewGone(Connection c, String entity, long tenant) {
+        String view = EntityViewCompiler.VIEW_PREFIX + entity.toLowerCase(Locale.ROOT);
+        return disable(c, WorkflowManifestStore.namedOn(c, view, ManifestOwner.of(tenant)).stream()
+            .map(w -> new Elsewhere(w.tenant(), w.name(), w.scope(), w.yaml(),
+                "entity " + entity + " was deleted" + RowColumnFit.VIEW_GONE_GESTURE)).toList());
     }
 
     /** One Workflow named, and the column, in structure: never a value. */

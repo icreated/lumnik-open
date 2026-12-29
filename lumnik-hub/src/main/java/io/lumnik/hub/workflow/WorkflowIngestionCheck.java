@@ -96,12 +96,13 @@ public class WorkflowIngestionCheck {
 
     /** {@code runId} is {@code null} for an import that is no run; {@code written} {@code null} when a run could not tell. */
     private void check(long tenantId, UUID runId, Set<String> written) {
-        for (WorkflowGraph g : registry.checkedOnIngestion(tenantId, t -> touched(tenantId, t, written))) {
+        for (WorkflowRegistry.Watched w : registry.checkedOnIngestion(tenantId, t -> touched(tenantId, t, written))) {
             try {
-                checkOne(tenantId, runId, g);
+                checkOne(tenantId, runId, w);
             } catch (RuntimeException e) {
                 // one broken declaration never stops the others
-                LOG.errorf(e, "workflow ingestion check failed for tenant %d workflow %s — skipped", tenantId, g.name());
+                LOG.errorf(e, "workflow ingestion check failed for tenant %d workflow %s — skipped", tenantId,
+                    w.graph().name());
             }
         }
     }
@@ -125,16 +126,14 @@ public class WorkflowIngestionCheck {
             .anyMatch(t -> written.contains("connector." + t));
     }
 
-    private void checkOne(long tenant, UUID runId, WorkflowGraph g) {
+    private void checkOne(long tenant, UUID runId, WorkflowRegistry.Watched w) {
+        WorkflowGraph g = w.graph();
         // The check issues SET LOCAL, so it needs a transaction of its own — as at the apply door.
         WorkflowDataTruth.Report report = QuarkusTransaction.requiringNew().call(() -> truth.checkValues(tenant, g));
         // An unavailable probe logged itself; a missing table has nothing to say yet.
         if (report.checkUnavailable() || report.undeclared().isEmpty()) return;
         Jdbc.transaction(adminDs, "WorkflowIngestionCheck.remember", c -> {
-            if (!Jdbc.exists(c, "WorkflowIngestionCheck.stillDeclared", WorkflowDueSweep.STILL_DECLARED_SQL, ps -> {
-                ps.setLong(1, tenant);
-                ps.setString(2, g.name());
-            })) return;
+            if (!WorkflowMemory.watched(c, tenant, g.name(), w.guard())) return;
             Set<String> fresh = new HashSet<>(Jdbc.query(c, "WorkflowIngestionCheck.remember", REMEMBER_SQL, ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, g.name());

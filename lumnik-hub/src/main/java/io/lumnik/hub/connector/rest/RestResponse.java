@@ -4,22 +4,43 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.rest.auth.Received;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json) {
+/**
+ * @param body     the body, without the credential the source repeated in it ({@code SecretRedactor})
+ * @param received the answer as the source sent it, which the pagination reads the next page's address from
+ */
+public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json, Received received) {
 
     private static final ObjectMapper M = Mappers.reading().build();
 
     public static RestResponse of(int status, Map<String,List<String>> headers, String body) {
-        JsonNode n;
-        try { n = Text.present(body) ? M.readTree(body) : M.createObjectNode(); }
-        catch (Exception e) { n = M.createObjectNode(); }
-        return new RestResponse(status, headers == null ? Map.of() : headers, body, n);
+        return new RestResponse(status, headers == null ? Map.of() : headers, body, asJson(body));
     }
 
-    public Optional<String> header(String name) {
+    /** A body that is not JSON is an empty object: {@code JsonBodyParser} refuses it. */
+    public static JsonNode asJson(String body) {
+        try { return Text.present(body) ? M.readTree(body) : M.createObjectNode(); }
+        catch (Exception e) { return M.createObjectNode(); }
+    }
+
+    /** One nothing was hidden in. */
+    public RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json) {
+        this(status, headers, body, json, new Received(headers, body, RestResponse::asJson, null));
+    }
+
+    /** This response, its body read by {@code reading}. */
+    public RestResponse withJson(Function<String, JsonNode> reading) {
+        return new RestResponse(status, headers, body, reading.apply(body), received.readBy(reading));
+    }
+
+    public Optional<String> header(String name) { return header(headers, name); }
+
+    public static Optional<String> header(Map<String,List<String>> headers, String name) {
         return headers.entrySet().stream()
             .filter(e -> e.getKey().equalsIgnoreCase(name))
             .findFirst()

@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Brings one connector's expected deliveries up to date (#2274, #2284): reconciles its observations, then judges each
@@ -145,14 +146,15 @@ public class DeliveryJudgment {
         }
         Observation before = stored.get().observation();
         Expects e = declared.get();
+        Supplier<Instant> newest = () -> DeliveryObservationStore.lastFile(c, connector, endpoint);
         if (before.state() == DeliveryState.SUSPENDED) {
-            return new Judgment(0, said(f.endpointName(), before, e, now), true, false);
+            return new Judgment(0, said(f.endpointName(), before, e, now, newest), true, false);
         }
         String connectorName = f.connectorName();
         String endpointName = f.endpointName();
         List<RunFact> runs = DeliveryObservationStore.after(c, endpoint, before.replayedTo());
         // nothing new since the last pass: nothing to judge, nothing to write — the observation as it stands
-        if (runs.isEmpty()) return new Judgment(0, said(endpointName, before, e, now), true, false);
+        if (runs.isEmpty()) return new Judgment(0, said(endpointName, before, e, now, newest), true, false);
         Result r = DeliveryReplay.replay(e, before, DeliveryObservationStore.earlier(c, endpoint, before), runs);
         Observation after = r.after();
         for (Opened opened : r.opened()) {
@@ -175,19 +177,19 @@ public class DeliveryJudgment {
         // the next page would be this very page again (#2284 review)
         boolean more = runs.size() == DeliveryObservationStore.PAGE
             && runs.get(runs.size() - 1).ref().equals(after.replayedTo());
-        return new Judgment(r.opened().size(), said(endpointName, after, e, now), true, more);
+        return new Judgment(r.opened().size(), said(endpointName, after, e, now, newest), true, more);
     }
 
     /**
-     * An observation as a decision cites it: the state, and for a missed one its streak and its zone; a healthy one
-     * with a deadline passed that no completed run has judged is {@code UNCHECKED} since that deadline
-     * ({@link DeliveryObservations#uncheckedSince}).
+     * An observation as a decision cites it: the state, and for a missed one its streak and its zone; {@code UNCHECKED}
+     * and its deadline by {@link Observation#uncheckedSince}.
      */
-    private static SourceDelivery said(String endpoint, Observation o, Expects e, Instant now) {
+    private static SourceDelivery said(String endpoint, Observation o, Expects e, Instant now,
+                                       Supplier<Instant> lastFile) {
         if (o.state() == DeliveryState.MISSED) {
             return new SourceDelivery(endpoint, o.state().name(), o.reason(), o.streakSince(), Zones.name(e.zone()));
         }
-        Instant unchecked = DeliveryObservations.uncheckedSince(o.state(), o.lastJudged(), o.baselineAt(), e, now);
+        Instant unchecked = o.uncheckedSince(e, now, lastFile);
         if (unchecked != null) {
             return new SourceDelivery(endpoint, SourceDelivery.UNCHECKED, null, unchecked, Zones.name(e.zone()));
         }

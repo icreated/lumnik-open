@@ -351,7 +351,7 @@ class SessionAuthProviderFactoryTest {
     void a_refusal_echoing_the_session_id_loses_it() {
         RestRequest signed = RestRequest.get(DATA).withHeader("Cookie", "JSESSIONID=s1-ab12cd34; theme=dark");
         RestResponse echoed = RestResponse.of(401, Map.of(), "{\"error\":\"unknown session s1-ab12cd34\"}");
-        assertThat(SecretRedactor.withoutEchoedCredentials(echoed, signed, false).body())
+        assertThat(SecretRedactor.withoutEchoedCredentials(echoed, signed, () -> false).body())
             .isEqualTo("{\"error\":\"unknown session <redacted>\"}");
     }
 }

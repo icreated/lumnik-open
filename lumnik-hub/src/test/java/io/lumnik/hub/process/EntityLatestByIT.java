@@ -166,6 +166,21 @@ class EntityLatestByIT {
         assertThat(decided()).hasSize(1);
     }
 
+    /** #2789: readings of no room are no room's: they were one room of spaces, and a decision on it. */
+    @Test
+    void aReadingWhoseKeyIsOnlySpacesDecidesNothing() throws Exception {
+        apply(ENTITY, 200);
+        exec("INSERT INTO core.process_manifest (tenant_id, name, yaml_text, scope, on_table, emit_type) VALUES (1, "
+            + "'lb-high', '" + PROCESS.replace("'", "''") + "', 'lb', 'connector.v_lbroom', 'decision.lb-high')");
+        RowWatchFixture.observing(adminDs, 1L, "lb-high");
+
+        event(co2("   ", 2000, "2026-12-09T09:10:00Z"));
+        event(co2("", 2000, "2026-12-09T09:10:00Z"));
+        assertThat(decided()).isEmpty();
+        event(co2(" R-9 ", 2000, "2026-12-09T09:10:00Z"));
+        assertThat(decided()).as("a room with spaces around it is one").hasSize(1);
+    }
+
     @Test
     void aTextColumnIsRefusedAsAnEventTime() {
         String text = ENTITY.replace("LbRoom", "LbRoomText").replace("t_lb_occupancy\n    latest_by: observed_at",

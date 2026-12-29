@@ -28,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
@@ -45,14 +44,14 @@ import static org.awaitility.Awaitility.await;
  * <p>The pool is shrunk to four slots and the connector given six endpoints — the shape of a
  * 25-table {@code jdbc-generic} manifest against the default pool of 20, at a size a test can
  * afford — and the bound to two runs, two slots each. The scheduler is off so nothing else borrows
- * from the pool, or takes a permit, while a fan-out runs.
+ * from the pool, or takes a place, while a fan-out runs.
  */
 @QuarkusTest
 @TestProfile(EndpointRunConcurrencyBoundIT.SmallAdminPool.class)
 class EndpointRunConcurrencyBoundIT {
 
     private static final int ENDPOINTS = 6;
-    private static final int PERMITS = 2;
+    private static final int PLACES = 2;
     private static final RunTrigger SCHEDULE = new RunTrigger.Schedule("* * * * *");
 
     public static class SmallAdminPool extends SchedulerPausedProfile {
@@ -60,7 +59,7 @@ class EndpointRunConcurrencyBoundIT {
         public Map<String, String> getConfigOverrides() {
             Map<String, String> overrides = new HashMap<>(super.getConfigOverrides());
             overrides.put("quarkus.datasource.\"admin\".jdbc.max-size", "4");
-            overrides.put("lumnik.connector.max-concurrent-scheduled-runs", Integer.toString(PERMITS));
+            overrides.put("lumnik.connector.max-concurrent-scheduled-runs", Integer.toString(PLACES));
             return overrides;
         }
     }
@@ -82,86 +81,86 @@ class EndpointRunConcurrencyBoundIT {
             .as("one run per endpoint, and none of them failed because the pool was full")
             .hasSize(ENDPOINTS)
             .containsOnly("Completed");
-        assertThat(engine.scheduledRunPermits().availablePermits()).as("every permit came back").isEqualTo(PERMITS);
+        assertThat(engine.scheduledRunPlaces().freePlaces()).as("every place came back").isEqualTo(PLACES);
     }
 
     @Test
-    void an_endpoint_waiting_for_a_permit_has_no_run_row_until_it_gets_one() throws Exception {
+    void an_endpoint_waiting_for_a_place_has_no_run_row_until_it_gets_one() throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(1);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
-        assertThat(held).isEqualTo(PERMITS);
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
+        assertThat(held.count()).isEqualTo(PLACES);
         Future<RunStatus> fanOut;
         try {
             fanOut = engine.submitAsync(connectorId, SCHEDULE);
-            await().atMost(Duration.ofSeconds(30)).until(permits::hasQueuedThreads);   // the fan-out waits
+            await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
 
             // Not a Running row with no lock behind it: RunReaper would fail that one on its next tick.
             assertThat(outcomes(connectorId)).as("no row while the endpoint waits").isEmpty();
             assertThat(engine.hasPendingFanOut(connectorId)).isTrue();
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
 
         assertThat(fanOut.get(1, TimeUnit.MINUTES)).isInstanceOf(RunStatus.Completed.class);
         assertThat(outcomes(connectorId)).containsExactly("Completed");
         assertThat(engine.hasPendingFanOut(connectorId)).isFalse();
-        assertThat(permits.availablePermits()).isEqualTo(PERMITS);
+        assertThat(places.freePlaces()).isEqualTo(PLACES);
     }
 
     @Test
-    void an_interrupted_wait_writes_no_row_and_keeps_no_permit() throws Exception {
+    void an_interrupted_wait_writes_no_row_and_keeps_no_place() throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(1);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
         try {
             Future<RunStatus> fanOut = engine.submitAsync(connectorId, SCHEDULE);
-            await().atMost(Duration.ofSeconds(30)).until(permits::hasQueuedThreads);   // the fan-out waits
+            await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
 
             fanOut.cancel(true);   // what onStop's shutdownNow does to it at hub shutdown
             await().atMost(Duration.ofSeconds(30)).until(() -> !engine.hasPendingFanOut(connectorId));
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
 
-        assertThat(outcomes(connectorId)).as("an endpoint that never got its permit never got a row").isEmpty();
-        assertThat(permits.availablePermits()).isEqualTo(PERMITS);
+        assertThat(outcomes(connectorId)).as("an endpoint that never got its place never got a row").isEmpty();
+        assertThat(places.freePlaces()).isEqualTo(PLACES);
     }
 
     @Test
     void a_connector_paused_while_its_endpoint_waited_starts_nothing() throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(1);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
         Future<RunStatus> fanOut;
         try {
             fanOut = engine.submitAsync(connectorId, SCHEDULE);
-            await().atMost(Duration.ofSeconds(30)).until(permits::hasQueuedThreads);   // the fan-out waits
+            await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
             Jdbc.update(adminDs, "pause connector", "UPDATE connector.connector SET enabled = false WHERE id = ?",
                 ps -> ps.setObject(1, connectorId));
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
 
         fanOut.get(1, TimeUnit.MINUTES);
         assertThat(outcomes(connectorId)).as("resolved before the pause, started after it: not at all").isEmpty();
-        assertThat(permits.availablePermits()).isEqualTo(PERMITS);
+        assertThat(places.freePlaces()).isEqualTo(PLACES);
     }
 
     @Test
     void an_endpoint_run_while_it_waited_is_not_run_again_for_the_same_slot() throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(1);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
         Future<RunStatus> fanOut;
         try {
             fanOut = engine.submitAsync(connectorId, SCHEDULE);
-            await().atMost(Duration.ofSeconds(30)).until(permits::hasQueuedThreads);   // the fan-out waits
-            // A manual run takes no permit: it runs the endpoint while the scheduled one waits — as
+            await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
+            // A manual run takes no place: it runs the endpoint while the scheduled one waits — as
             // another replica's fan-out for the same slot would, having seen no row yet.
             assertThat(engine.runSync(connectorId, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
 
         fanOut.get(1, TimeUnit.MINUTES);
@@ -178,18 +177,18 @@ class EndpointRunConcurrencyBoundIT {
         UUID connectorId = csvConnectorWithEndpoints(1);
         UUID endpointId = Jdbc.query(adminDs, "endpoint of", "SELECT id FROM connector.connector_endpoint WHERE connector_id = ?",
             ps -> ps.setObject(1, connectorId), rs -> rs.getObject(1, UUID.class)).get(0);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
         Future<RunStatus> fanOut;
         try {
             fanOut = engine.submitAsync(connectorId, SCHEDULE);
-            await().atMost(Duration.ofSeconds(30)).until(permits::hasQueuedThreads);   // the fan-out waits
+            await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
             try (RunLock busy = RunLock.tryAcquire(adminDs, endpointId)) {
                 assertThat(busy).as("the test holds the endpoint").isNotNull();
                 assertThat(engine.runSync(connectorId, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Cancelled.class);
             }
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
 
         assertThat(fanOut.get(1, TimeUnit.MINUTES)).isInstanceOf(RunStatus.Completed.class);
@@ -199,16 +198,16 @@ class EndpointRunConcurrencyBoundIT {
 
     @Test
     @Timeout(60)
-    void the_manual_door_takes_no_permit() throws Exception {
+    void the_manual_door_takes_no_place() throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(2);
-        Semaphore permits = engine.scheduledRunPermits();
-        int held = permits.drainPermits();
+        RunPlaces places = engine.scheduledRunPlaces();
+        HeldPlaces held = new HeldPlaces(places);
         try {
             // lm connector run's own call: it would hang here if it waited for the scheduler's bound.
             assertThat(engine.submitRun(connectorId, new RunTrigger.Manual(1L))).hasSize(2);
             await().atMost(Duration.ofSeconds(30)).until(() -> outcomes(connectorId).equals(List.of("Completed", "Completed")));
         } finally {
-            permits.release(held);
+            held.giveBack();
         }
     }
 

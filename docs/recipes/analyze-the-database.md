@@ -9,7 +9,7 @@ The install creates three database roles:
 
 | Role | Sees | Can write | Use it for |
 |---|---|---|---|
-| `lumnik_readonly` | your ingested data only: schema `connector`, and `ext` for REST connectors and one-shot `lm csv ingest` tables. One tenant at a time | no — refused by PostgreSQL itself | day-to-day analysis of ingested data |
+| `lumnik_readonly` | your ingested data: schema `connector`, and `ext` for REST connectors and one-shot `lm csv ingest` tables. Three tables of `core` too: `entity_identity` (resolved identities), `metric_generation` and `metric_point` (metric results). One tenant at a time | no — refused by PostgreSQL itself | day-to-day analysis of ingested data |
 | `lumnik_app` | one tenant at a time (RLS applies) | yes | reproducing the application's own posture |
 | `lumnik_admin` | **every schema, every tenant** (bypasses RLS) | yes, including DDL | cross-tenant checks, the `core` and `identity` schemas — read only, unless you know why |
 

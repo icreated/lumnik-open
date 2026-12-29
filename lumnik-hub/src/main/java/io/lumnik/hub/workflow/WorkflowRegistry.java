@@ -7,6 +7,7 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Predicate;
 
 /**
@@ -60,9 +61,12 @@ public class WorkflowRegistry {
      * around the parse: anything else — a defect in the parser or in {@code WorkflowGraph.from} —
      * still fails the pass instead of passing for a refused manifest.
      */
-    public List<WorkflowGraph> allParsable(long tenantId) {
-        return parsable(tenantId, table -> true).stream().map(WorkflowGraph::from).toList();
+    public List<Watched> allParsable(long tenantId) {
+        return parsable(tenantId, table -> true, m -> true);
     }
+
+    /** A Workflow as a background pass reads it, with the guard its writes ask for ({@link WorkflowMemory}). */
+    public record Watched(WorkflowGraph graph, UUID guard) {}
 
     /**
      * The enabled workflows declaring {@code spec.check.trigger: ingestion} (#1589), read the way
@@ -71,9 +75,8 @@ public class WorkflowRegistry {
      * tests the scope, so a run that wrote nothing watched parses nothing. The graph served is still the
      * parsed one.
      */
-    public List<WorkflowGraph> checkedOnIngestion(long tenantId, Predicate<String> table) {
-        return parsable(tenantId, table).stream().filter(WorkflowManifest::checkOnIngestion)
-            .map(WorkflowGraph::from).toList();
+    public List<Watched> checkedOnIngestion(long tenantId, Predicate<String> table) {
+        return parsable(tenantId, table, WorkflowManifest::checkOnIngestion);
     }
 
     /**
@@ -81,12 +84,11 @@ public class WorkflowRegistry {
      * a background pass, so a manifest that no longer parses is skipped, and only those whose watched table passes.
      */
     public List<WorkflowGraph> withEntries(long tenantId, Predicate<String> table) {
-        return parsable(tenantId, table).stream().filter(m -> !m.entries().isEmpty())
-            .map(WorkflowGraph::from).toList();
+        return parsable(tenantId, table, m -> !m.entries().isEmpty()).stream().map(Watched::graph).toList();
     }
 
-    private List<WorkflowManifest> parsable(long tenantId, Predicate<String> table) {
-        List<WorkflowManifest> out = new ArrayList<>();
+    private List<Watched> parsable(long tenantId, Predicate<String> table, Predicate<WorkflowManifest> wanted) {
+        List<Watched> out = new ArrayList<>();
         for (WorkflowManifestStore.StoredWorkflow w : store.listByTenant(tenantId)) {
             if (!w.enabled() || !table.test(w.table())) continue;
             WorkflowManifest manifest;
@@ -97,7 +99,7 @@ public class WorkflowRegistry {
                     + " parses (%s) — re-apply it", tenantId, w.name(), e.getClass().getSimpleName());
                 continue;
             }
-            out.add(manifest);
+            if (wanted.test(manifest)) out.add(new Watched(WorkflowGraph.from(manifest), w.guard()));
         }
         return out;
     }

@@ -7,6 +7,7 @@ import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -20,7 +21,8 @@ import java.util.Set;
 /**
  * The dormancy sweep's ledger (V33). since = when WE started observing the current state —
  * observation-relative by definition, never a claim about the source's own history.
- * Admin DS with explicit tenant binding (the cross-tenant scheduler pattern).
+ * Admin DS with explicit tenant binding (the cross-tenant scheduler pattern). Every write is on the caller's
+ * transaction, which holds the Workflow it writes for ({@link WorkflowMemory#watched}).
  */
 @ApplicationScoped
 public class WorkflowObservationStore {
@@ -174,9 +176,9 @@ public class WorkflowObservationStore {
      * could not read, and when it is readable again the clock runs from there. The row stays, so the tape keeps the
      * document's history and its first sighting.
      */
-    public void suspend(long tenantId, String workflow, Collection<String> keys, Instant now) {
+    public void suspend(Connection c, long tenantId, String workflow, Collection<String> keys, Instant now) {
         if (keys.isEmpty()) return;
-        Jdbc.update(adminDs, "WorkflowObservationStore.suspend",
+        Jdbc.update(c, "WorkflowObservationStore.suspend",
             "UPDATE core.workflow_observation SET since = ?, alerted_at = NULL, updated_at = NOW() "
                 + "WHERE tenant_id = ? AND workflow_name = ? AND doc_key = ANY (?)",
             ps -> {
@@ -188,8 +190,8 @@ public class WorkflowObservationStore {
     }
 
     /** {@link #suspend} for every document of the workflow: its table is out of its scope (#2729). */
-    public void suspendAll(long tenantId, String workflow, Instant now) {
-        Jdbc.update(adminDs, "WorkflowObservationStore.suspendAll",
+    public void suspendAll(Connection c, long tenantId, String workflow, Instant now) {
+        Jdbc.update(c, "WorkflowObservationStore.suspendAll",
             "UPDATE core.workflow_observation SET since = ?, alerted_at = NULL, updated_at = NOW() "
                 + "WHERE tenant_id = ? AND workflow_name = ?",
             ps -> {
@@ -199,57 +201,58 @@ public class WorkflowObservationStore {
             });
     }
 
-    public void insertNew(long tenantId, String workflow, String docKey, String state, Instant now) {
+    /** Documents seen for the first time, {@code states} by key: observed from {@code now}. */
+    public void insertNew(Connection c, long tenantId, String workflow, Map<String, String> states, Instant now) {
+        if (states.isEmpty()) return;
         String sql = "INSERT INTO core.workflow_observation "
             + "(tenant_id, workflow_name, doc_key, state, since, first_observed_at) "
-            + "VALUES (?, ?, ?, ?, ?, ?)";
-        Jdbc.update(adminDs, "WorkflowObservationStore.insertNew", sql, ps -> {
-            ps.setLong(1, tenantId); ps.setString(2, workflow); ps.setString(3, docKey);
-            ps.setString(4, state);
-            ps.setTimestamp(5, Timestamp.from(now)); ps.setTimestamp(6, Timestamp.from(now));
+            + "SELECT ?, ?, u.k, u.s, ?, ? FROM unnest(?::text[], ?::text[]) AS u(k, s)";
+        Jdbc.update(c, "WorkflowObservationStore.insertNew", sql, ps -> {
+            ps.setLong(1, tenantId); ps.setString(2, workflow);
+            ps.setTimestamp(3, Timestamp.from(now)); ps.setTimestamp(4, Timestamp.from(now));
+            ps.setArray(5, c.createArrayOf("text", states.keySet().toArray()));
+            ps.setArray(6, c.createArrayOf("text", states.values().toArray()));
         });
     }
 
     /** State change: update the observation (since resets, alert flag clears) and append
-     *  exactly one journal row — one connection, one local transaction, so the tape and the
-     *  ledger cannot drift apart. */
-    public void recordTransition(long tenantId, String workflow, String docKey,
+     *  exactly one journal row, both in the caller's transaction, so the tape and the ledger
+     *  cannot drift apart. */
+    public void recordTransition(Connection c, long tenantId, String workflow, String docKey,
                                  String fromState, String toState, Instant now) {
-        Jdbc.transaction(adminDs, "WorkflowObservationStore.recordTransition", c -> {
-            Jdbc.update(c, "WorkflowObservationStore.recordTransition.observation",
-                "UPDATE core.workflow_observation SET state = ?, since = ?, alerted_at = NULL, updated_at = NOW() "
-                    + "WHERE tenant_id = ? AND workflow_name = ? AND doc_key = ?",
-                ps -> {
-                    ps.setString(1, toState); ps.setTimestamp(2, Timestamp.from(now));
-                    ps.setLong(3, tenantId); ps.setString(4, workflow); ps.setString(5, docKey);
-                });
-            Jdbc.update(c, "WorkflowObservationStore.recordTransition.journal",
-                "INSERT INTO core.workflow_transition "
-                    + "(tenant_id, workflow_name, doc_key, from_state, to_state, observed_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?)",
-                ps -> {
-                    ps.setLong(1, tenantId); ps.setString(2, workflow); ps.setString(3, docKey);
-                    ps.setString(4, fromState); ps.setString(5, toState);
-                    ps.setTimestamp(6, Timestamp.from(now));
-                });
-        });
+        Jdbc.update(c, "WorkflowObservationStore.recordTransition.observation",
+            "UPDATE core.workflow_observation SET state = ?, since = ?, alerted_at = NULL, updated_at = NOW() "
+                + "WHERE tenant_id = ? AND workflow_name = ? AND doc_key = ?",
+            ps -> {
+                ps.setString(1, toState); ps.setTimestamp(2, Timestamp.from(now));
+                ps.setLong(3, tenantId); ps.setString(4, workflow); ps.setString(5, docKey);
+            });
+        Jdbc.update(c, "WorkflowObservationStore.recordTransition.journal",
+            "INSERT INTO core.workflow_transition "
+                + "(tenant_id, workflow_name, doc_key, from_state, to_state, observed_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?)",
+            ps -> {
+                ps.setLong(1, tenantId); ps.setString(2, workflow); ps.setString(3, docKey);
+                ps.setString(4, fromState); ps.setString(5, toState);
+                ps.setTimestamp(6, Timestamp.from(now));
+            });
     }
 
     /** A declaration now names what the ledger held raw (#1367): the label changes; since, the alert
      *  flag and the journal do not — nothing moved. */
-    public void relabel(long tenantId, String workflow, String docKey, String state) {
+    public void relabel(Connection c, long tenantId, String workflow, String docKey, String state) {
         String sql = "UPDATE core.workflow_observation SET state = ?, updated_at = NOW() "
             + "WHERE tenant_id = ? AND workflow_name = ? AND doc_key = ?";
-        Jdbc.update(adminDs, "WorkflowObservationStore.relabel", sql, ps -> {
+        Jdbc.update(c, "WorkflowObservationStore.relabel", sql, ps -> {
             ps.setString(1, state);
             ps.setLong(2, tenantId); ps.setString(3, workflow); ps.setString(4, docKey);
         });
     }
 
-    public void markAlerted(long tenantId, String workflow, String docKey, Instant now) {
+    public void markAlerted(Connection c, long tenantId, String workflow, String docKey, Instant now) {
         String sql = "UPDATE core.workflow_observation SET alerted_at = ?, updated_at = NOW() "
             + "WHERE tenant_id = ? AND workflow_name = ? AND doc_key = ?";
-        Jdbc.update(adminDs, "WorkflowObservationStore.markAlerted", sql, ps -> {
+        Jdbc.update(c, "WorkflowObservationStore.markAlerted", sql, ps -> {
             ps.setTimestamp(1, Timestamp.from(now));
             ps.setLong(2, tenantId); ps.setString(3, workflow); ps.setString(4, docKey);
         });

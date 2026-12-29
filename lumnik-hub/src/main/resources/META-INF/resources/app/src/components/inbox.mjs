@@ -4,7 +4,7 @@ import { Refusal } from './refusal.mjs';
 import { Detail } from './detail.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { WIDE_QUERY } from '../layout.mjs';
-import { listInbox, treat, openCount, getDecision, decisionSections, settle, explainDecision, explanationOf, offersExplanation,
+import { desk, getDecision, decisionSections, settle, explainDecision, explanationOf, offersExplanation,
   settleExplanation } from '../inbox.mjs';
 
 // C1-C4: the Décisions tab — ported from the spike's renderInbox (m/index.html ~L480-515).
@@ -16,28 +16,17 @@ import { listInbox, treat, openCount, getDecision, decisionSections, settle, exp
 // the hub (`explains`), the sheet offers the model's sentence beside the detail, never in place of it (#2223).
 export function Inbox({ api, scope, onBadge, explains }) {
   const [list, setList] = useState(null); // {entries, more}, null = loading
-  const shown = useRef(null); // the same, read after an await
   const [error, setError] = useState(null); // {kind, message} — blocks the tab
   const [acking, setAcking] = useState(null); // id currently in flight — guards double-submit
   const [opened, setOpened] = useState(null); // {id, token, status: 'loading'|'ready'|'error', payload | kind, message}
   const openings = useRef(0);
   const wide = useMatchMedia(WIDE_QUERY);
 
-  async function load() {
-    try {
-      show(await listInbox(api, scope));
-    } catch (e) {
-      setError({ kind: e.kind || 'error', message: e.message || String(e) });
-    }
-  }
-
-  function show(next) {
-    shown.current = next;
-    setList(next);
-    onBadge(openCount(next));
-  }
-
-  useEffect(() => { load(); setOpened(null); }, [scope]);
+  useEffect(() => {
+    setOpened(null);
+    return desk.open({ api, scope, onList: setList, onBadge,
+      onError: (e) => setError({ kind: e.kind || 'error', message: e.message || String(e) }) });
+  }, [scope]);
 
   async function open(id) {
     const token = ++openings.current; // one per opening: the same decision opened twice is two openings
@@ -65,24 +54,25 @@ export function Inbox({ api, scope, onBadge, explains }) {
 
   async function ack(id) {
     setAcking(id);
-    try {
-      await api.json(`/api/inbox/${id}/ack`, { json: {} }); // the ack IS an event (C2)
-      show(treat(shown.current, id)); // in place: see treat; the list as it is now, another one treated meanwhile
-      // the ack's 200 is final (idempotent): the open detail shows it treated without asking again
-      setOpened((o) => (o && o.id === id && o.status === 'ready' ? { ...o, payload: { ...o.payload, acked: true } } : o));
-    } catch (e) {
-      setError({ kind: e.kind || 'error', message: e.message || String(e) });
-    } finally {
-      setAcking(null);
-    }
+    await desk.treat(api, id);
+    setAcking(null);
   }
 
   if (error) return html`<${Refusal} kind=${error.kind} message=${error.message} />`;
   if (list === null) return html`<div class="center">…</div>`;
 
-  const ackButton = (d) => d.acked
+  const entryOf = (id) => list.entries.find((e) => e.id === id) || {};
+
+  // The list says it first: the sheet's detail was read before the ack.
+  const ackButton = (d) => d.acked || entryOf(d.id).acked
     ? html`<span class="treated">✓ traité</span>`
     : html`<button class="ack-btn" disabled=${acking === d.id} onClick=${() => ack(d.id)}>✓ Traiter</button>`;
+
+  // Why « Traiter » failed, beside the button pressed: on the card and in the sheet opened from it.
+  const refusalOf = (id) => {
+    const said = entryOf(id).refusal;
+    return said ? html`<${Refusal} kind=${said.kind} message=${said.message} />` : null;
+  };
 
   const decisionBody = (d) => html`
     <${Fragment}>
@@ -95,6 +85,7 @@ export function Inbox({ api, scope, onBadge, explains }) {
         </div>
       `)}
       ${offersExplanation(d, explains) ? explanation(d) : null}
+      ${refusalOf(d.id)}
       <div class="row">${ackButton(d)}</div>
     <//>
   `;
@@ -130,6 +121,7 @@ export function Inbox({ api, scope, onBadge, explains }) {
               <div class="msg">${d.message}</div>
               <div class="sub">${`${d.process} · ${since(d.occurredAt)}`}</div>
             </div>
+            ${refusalOf(d.id)}
             <div class="row">${ackButton(d)}</div>
           </div>
         `)}

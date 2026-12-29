@@ -17,15 +17,12 @@ import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
-import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.search.SearchIndexRevalidator;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
 import io.lumnik.hub.unit.UnitWarnings;
 import io.lumnik.hub.unit.UnitsStore;
-import io.lumnik.hub.workflow.WorkflowChunks;
-import io.lumnik.hub.workflow.WorkflowColumnFit;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -61,7 +58,7 @@ public class EntityApplyResource {
   @Inject AuditRecorder audit;
   @Inject MetricStore metrics;
   @Inject UnitsStore units;
-  @Inject WorkflowChunks workflowChunks;
+  @Inject DisabledWatchers watchers;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   /** {@code metricsInvalidated}: the metrics over the entity this apply left invalid that the caller reads (#2150). */
@@ -162,17 +159,7 @@ public class EntityApplyResource {
       throw new WebApplicationException(ApiErrors.badRequest(e.getMessage()));
     }
     registry.put(m, ManifestOwner.of(tenant));
-    // #2316: committed, and outside every transaction, as a workflow's own disable clears it: the chat no longer reads a
-    // lifecycle the hub stopped watching. Recorded in that workflow's tenant's trail as a disable by hand is, with why.
-    for (WorkflowColumnFit.Elsewhere w : report.workflowsDisabled()) {
-      workflowChunks.clear(w.tenant(), w.workflow());
-      audit.record(w.tenant(), TenantContextFilter.currentUser(), "WorkflowManifest", w.workflow(), "UPDATE",
-          Map.of("scope", w.scope(), "enabled", false, "reason", w.reason()));
-    }
-    // #2412: a Process it disabled, as the Process's own disable records it, with why
-    for (RowRollFit.Elsewhere p : report.processesDisabled())
-      audit.record(p.tenant(), TenantContextFilter.currentUser(), "Process", p.process(), "UPDATE",
-          Map.of("scope", p.scope(), "enabled", false, "reason", p.reason()));
+    watchers.recordDisabled(report.processesDisabled(), report.workflowsDisabled());
     // #2485: an Export it suspended, in its own tenant's trail, with why and what releases it
     for (ExportUnitFit.Suspended e : report.exportsSuspended())
       audit.record(e.tenant(), TenantContextFilter.currentUser(), "Export", e.export(), "UPDATE",

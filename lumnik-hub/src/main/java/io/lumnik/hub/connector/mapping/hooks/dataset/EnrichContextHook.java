@@ -19,6 +19,9 @@ import java.util.Set;
 @HookId("enrich-context")
 public class EnrichContextHook implements DatasetHook {
 
+  /** The value that stands for the moment of ingestion, a new one at each read. */
+  public static final String NOW = "${now}";
+
   @Override
   public void validateParams(JsonNode params) {
     params.fields().forEachRemaining(e -> ScalarParams.text("enrich-context hook", e.getKey(), e.getValue()));
@@ -35,7 +38,7 @@ public class EnrichContextHook implements DatasetHook {
   }
 
   private String resolve(String v) {
-    if ("${now}".equals(v)) return Instant.now().toString();
+    if (NOW.equals(v)) return Instant.now().toString();
     return v;
   }
 

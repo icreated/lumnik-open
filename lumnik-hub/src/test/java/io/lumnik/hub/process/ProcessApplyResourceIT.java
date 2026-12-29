@@ -7,6 +7,7 @@ import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
+import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.ProcessColumnGoneException;
 import io.lumnik.hub.entity.ProcessRollUnfitException;
@@ -28,6 +29,7 @@ import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.quarkus.agroal.DataSource;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -43,6 +45,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
@@ -752,23 +755,131 @@ class ProcessApplyResourceIT {
     }
 
     /**
-     * An Entity's delete leaves the Processes on its view: applied again, with no join nor formula, it judges them. The
-     * column the Process reads is gone with the join (#2412): that refuses first.
+     * #2746: an Entity's delete drops the view its Processes read: each is disabled with the delete, and says why. Its
+     * enable waits for the Entity; applied again it enables nothing, and without the column the Process reads, the enable
+     * says that (#2412).
      */
     @Test
-    void anEntityAppliedAgainAfterItsDeleteJudgesTheProcessesThatOutlivedIt() throws Exception {
+    void anEntitysDeleteDisablesTheProcessesOnItsView() throws Exception {
         aWindowedEntity();
         applyWindow(WINDOW_PROCESS.replace("echu > 100", "echu_trim > 100").replace("  when:", "  roll: rearm\n  when:"))
             .statusCode(200);
+        String orders = storedOrders();
+        Timestamp since = now();
         given().header("X-Tenant-Id", "1").when().delete("/api/entities/PraLecture").then().statusCode(204);
-        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
+        String gone = "entity PraLecture was deleted — apply the entity again, then enable it";
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is(gone));
+        Assertions.assertEquals(List.of("false credit " + gone), disablesAudited(since), "its tenant's trail");
+        enable("pra-window", true).statusCode(409).body("error", is("process pra-window cannot be enabled: no Entity is stored under "
+            + "connector.v_pralecture — apply the entity, then enable it"));
+
         applyEntity(1L, ORDERS_NO_WINDOW.replace("""
             joins:
               - metric: pra_echu
                 on: { client: client }
                 map: { echu: echu_trim }
-            """, "")).statusCode(409)
-            .body("error", is(columnGone("process pra-window reads 'echu_trim' in spec.when")));
+            """, "")).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false));
+        enable("pra-window", true).statusCode(409).body("error", containsString("spec.when reads 'echu_trim', not a column of"));
+        applyEntity(1L, orders).statusCode(200);
+        enable("pra-window", true).statusCode(200);
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true))
+            .body("find { it.name == 'pra-window' }.reason", nullValue());
+    }
+
+    /** #2746: a shared Entity deleted by the hub takes the view from every tenant: another tenant's Process says it too. */
+    @Test
+    void aSharedEntitysDeleteDisablesAnotherTenantsProcess() throws Exception {
+        long hub = aSharedEntityWatchedByTenant1();
+        Timestamp since = now();
+
+        given().header("X-Tenant-Id", String.valueOf(hub)).when().delete("/api/entities/PraLecture").then().statusCode(204);
+
+        String gone = "entity PraLecture was deleted — apply the entity again, then enable it";
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false))
+            .body("find { it.name == 'pra-window' }.reason", is(gone));
+        Assertions.assertEquals(List.of("false credit " + gone), disablesAudited(since), "in its own tenant's trail");
+    }
+
+    /** Removed once the door has let the caller in and before the enable reads it, on rows or on a metric: unknown, never a 500. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aProcessRemovedAsItsEnableBeginsIsUnknown(boolean onMetric) {
+        given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(MANIFEST)
+            .when().post("/api/processes/apply").then().statusCode(200);
+        enable("gold-arrive", false).statusCode(200);
+        ProcessManifestStore removing = new ProcessManifestStore() {
+            @Override
+            public boolean onMetric(long tenant, String name) {   // the door's last question before the enable
+                delete(tenant, name);
+                return onMetric;
+            }
+        };
+        removing.adminDs = adminDs;
+        QuarkusMock.installMockForType(removing, ProcessManifestStore.class);
+
+        enable("gold-arrive", true).statusCode(404).body("error", is("unknown process: gold-arrive"));
+    }
+
+    private static final String OTHER_ORDERS = """
+        kind: Entity
+        name: PraAutre
+        scopes: [credit]
+        match: [commande]
+        sources:
+          - table: t_pra_commandes
+            map: { commande: commande, client: client, montant: montant }
+        """;
+
+    /**
+     * #2746: applied on another view while its enable waits for the Entity it read first, and that view's Entity deleted:
+     * the enable judges the Process as it is then. The Entity it read first is there, and would have let it through.
+     */
+    @Test
+    void aProcessMovedWhileItsEnableWaitsIsJudgedOnItsNewView() throws Exception {
+        aWindowedEntity();
+        String onRows = WINDOW_PROCESS.replace("echu > 100", "montant > 100");
+        applyWindow(onRows).statusCode(200);
+        enable("pra-window", false).statusCode(200);
+        try {
+            entityViews.apply(new EntityManifestParser().parse(OTHER_ORDERS), OTHER_ORDERS, null, 1L);
+            List<SchemaCard.Column> columns = List.of(new SchemaCard.Column("commande", "text", "Order"),
+                new SchemaCard.Column("client", "text", "Customer"), new SchemaCard.Column("montant", "numeric", "montant"));
+            store.save(1L, "registry", new SchemaCard("credit", List.of(
+                new SchemaCard.Table("connector.v_pralecture", "PraLecture", columns),
+                new SchemaCard.Table("connector.v_praautre", "PraAutre", columns))));
+            CompletableFuture<ValidatableResponse> enable;
+            try (Connection entity = adminDs.getConnection()) {
+                entity.setAutoCommit(false);
+                EntityDefinitionLock.exclusive(entity, "PraLecture");
+                enable = CompletableFuture.supplyAsync(() -> enable("pra-window", true), TestThreads.OWN);
+                LockWaits.awaitAdvisoryWaiters(adminDs, EntityDefinitionLock.key("pralecture"), 1);
+
+                applyWindow(onRows.replace("v_pralecture", "v_praautre")).statusCode(200);
+                given().header("X-Tenant-Id", "1").when().delete("/api/entities/PraAutre").then().statusCode(204);
+                entity.rollback();
+            }
+
+            enable.get(30, TimeUnit.SECONDS).statusCode(409).body("error", is("process pra-window cannot be enabled: no Entity "
+                + "is stored under connector.v_praautre — apply the entity, then enable it"));
+            listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(false));
+        } finally {
+            exec("DROP VIEW IF EXISTS connector.v_praautre");
+            exec("DELETE FROM connector.entity_manifest WHERE name = 'praautre'");
+            entities.remove("praautre");
+        }
+    }
+
+    /** #2746: a delete refused or rolled back disables nothing. */
+    @Test
+    void aDeleteThatDoesNotCommitDisablesNothing() throws Exception {
+        aWindowedEntity();
+        applyWindow(WINDOW_PROCESS.replace("echu > 100", "montant > 100")).statusCode(200);
+        Assertions.assertThrows(RuntimeException.class, () -> entityViews.delete(1L, "PraLecture", c -> {
+            throw new SQLException("the door's own write failed");
+        }));
+        listedPraWindow().body("find { it.name == 'pra-window' }.enabled", is(true));
     }
 
     // ── #2412: an Entity's apply never leaves a row Process reading a column its view no longer holds ─

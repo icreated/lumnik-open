@@ -9,8 +9,10 @@ import io.lumnik.hub.connector.delivery.DeliveryObservations;
 import io.lumnik.hub.connector.delivery.Expects;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.domain.ConnectorRunStatus;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.lux.ContentDiff.Moved;
 import io.lumnik.hub.metric.Availability;
+import io.lumnik.hub.metric.LeftOut;
 import io.lumnik.hub.metric.MetricCoverage;
 import io.lumnik.hub.metric.MetricFreshness;
 import io.lumnik.hub.metric.MetricMutations.Digest;
@@ -76,8 +78,11 @@ public class LuxTrustReader {
         }
     }
 
-    /** How far G can be trusted: the worst reason's state, the date its sources attest, every reason, the healthy too. */
-    public record TrustRead(TrustState state, Instant attestedUntil, List<TrustReason> reasons) {}
+    /**
+     * How far G can be trusted: the worst reason's state, the date its sources attest, every reason, the healthy too.
+     * {@code accepted} (#2720) is what the Entity left out of G and its source accepts: told, never judged.
+     */
+    public record TrustRead(TrustState state, Instant attestedUntil, List<TrustReason> reasons, List<TrustReason> accepted) {}
 
     /** How many metrics a path names at most: a joined result beyond is {@code attestation.depth}. */
     static final int DEPTH = 3;
@@ -195,14 +200,15 @@ public class LuxTrustReader {
     /**
      * A result's own row, read by its id: its metric, the definition version it was computed from, its data's date, its
      * mutation digest, null from before V107, and the coverage it was cut at with the instant that coverage owes it a
-     * build from, both null when cut at none.
+     * build from, both null when cut at none; and what the Entity left out of it, null from before V157 (#2720).
      */
     private record Row(String metric, int definitionVersion, Instant asOf, String mutations, String fingerprint,
-                       Instant rebuildAt) {}
+                       Instant rebuildAt, List<LeftOut> leftOut) {}
 
     /** Results by id, the tenant's only. Bound: the ids (a bigint array), the tenant. */
     private static final String ROWS = "SELECT id, metric, definition_version, as_of, mutations::text, "
-        + "coverage_fingerprint, coverage_rebuild_at FROM core.metric_generation WHERE id = ANY (?) AND tenant_id = ?";
+        + "coverage_fingerprint, coverage_rebuild_at, left_out::text FROM core.metric_generation "
+        + "WHERE id = ANY (?) AND tenant_id = ?";
 
     @Inject DeliveryObservations deliveries;
     @Inject MetricStore metrics;
@@ -226,8 +232,9 @@ public class LuxTrustReader {
         for (MetricTarget target : targets) {
             List<TrustReason> reasons = new ArrayList<>();
             int streams = result(snapshot, target, List.of(), reasons);
+            List<TrustReason> accepted = leftOut(snapshot, target, reasons);
             trusts.put(target.metric(), new TrustRead(TrustRules.state(reasons, streams), target.asOf(),
-                List.copyOf(reasons)));
+                List.copyOf(reasons), accepted));
         }
         return trusts;
     }
@@ -301,6 +308,38 @@ public class LuxTrustReader {
             streams += joined(snapshot, j.getKey(), j.getValue(), entity, reasons);
         }
         return streams;
+    }
+
+    /**
+     * #2720: what the Entity left out of {@code target}'s own result: added to {@code reasons}, but for what its source
+     * accepts, returned. A result with no counts proves nothing of it: {@code result.unproven}, once. A joined result's is
+     * not told: a figure over the Entity reads no joined value, but for a {@code previous} window (a known gap).
+     */
+    private static List<TrustReason> leftOut(Snapshot snapshot, MetricTarget target, List<TrustReason> reasons) {
+        Optional<Row> row = snapshot.row(target.metric(), target.generation());
+        if (row.isEmpty()) return List.of();
+        List<String> metric = List.of("metric:" + target.metric());
+        if (row.get().leftOut() == null) {
+            TrustReason unproven = TrustReason.on(ReasonCodes.RESULT_UNPROVEN, TrustState.UNKNOWN, metric);
+            if (!reasons.contains(unproven)) reasons.add(unproven);
+            return List.of();
+        }
+        List<TrustReason> accepted = new ArrayList<>();
+        for (LeftOut l : row.get().leftOut())
+            (l.accepted() ? accepted : reasons).add(told(l, with(metric, "entity:" + target.entity())));
+        return List.copyOf(accepted);
+    }
+
+    /**
+     * {@code l} as Lux tells it: a source's rows without their key on its table (on the Entity, when the source is one's
+     * view), a column's values in an unknown unit on the Entity.
+     */
+    private static TrustReason told(LeftOut l, List<String> entity) {
+        TrustState state = l.accepted() ? TrustState.ATTESTED : TrustState.UNKNOWN;
+        if (l.table() == null) return TrustReason.leftOut(ReasonCodes.CONTENT_UNITS_UNKNOWN, state, entity, l.column(), l.rows());
+        String inner = EntityViewCompiler.entityNameFromView(l.table());
+        return TrustReason.leftOut(ReasonCodes.CONTENT_KEYS_MISSING, state,
+            with(entity, inner == null ? "table:" + l.table() : "entity:" + inner), null, l.rows());
     }
 
     /**
@@ -505,7 +544,7 @@ public class LuxTrustReader {
                 ps.setArray(1, ps.getConnection().createArrayOf("bigint", ids.toArray()));
                 ps.setLong(2, tenant);
             }, rs -> Map.entry(rs.getLong(1), new Row(rs.getString(2), rs.getInt(3), Jdbc.instant(rs, 4),
-                rs.getString(5), rs.getString(6), Jdbc.instant(rs, 7))))
+                rs.getString(5), rs.getString(6), Jdbc.instant(rs, 7), LeftOut.parse(rs.getString(8)))))
                 .forEach(e -> rows.put(e.getKey(), Optional.of(e.getValue())));
         }
 

@@ -19,6 +19,7 @@ import java.util.List;
  *   <li>Re-arming never looks back: only the coverage the replayed run brings, and only above the streak's floor — a
  *       file read again is no delivery.</li>
  *   <li>A coverage is credited once ({@code consumed}).</li>
+ *   <li>A baseline whose file is still missing (#2718) is met as a streak is ended ({@link Observation#credited}).</li>
  *   <li>The replay stops at the first run that has not ended: a long run is never overtaken by a later one.</li>
  * </ul>
  */
@@ -65,15 +66,16 @@ final class DeliveryReplay {
                 now = now.judged(d);
             }
             // a streak ends only once its deadlines before the run are judged: never one a later run would open again
-            if (judgedAll && now.state() == DeliveryState.MISSED && r.attests()
-                && r.coverage().isAfter(now.streakFloor())) {
-                now = now.healthy(r.coverage());
+            if (judgedAll && r.attests()) {
+                now = now.state() == DeliveryState.MISSED && r.coverage().isAfter(now.streakFloor())
+                    ? now.healthy(r.coverage()) : now.credited(e, r.coverage());
             }
         }
         return new Result(now, List.copyOf(opened));
     }
 
-    private static Instant latest(Instant a, Instant b) {
+    /** The later of the two; {@code a} when {@code b} is null. */
+    static Instant latest(Instant a, Instant b) {
         return b == null || a.isAfter(b) ? a : b;
     }
 

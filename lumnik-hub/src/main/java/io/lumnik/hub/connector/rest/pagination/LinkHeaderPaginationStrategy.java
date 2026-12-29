@@ -27,12 +27,11 @@ public class LinkHeaderPaginationStrategy implements PaginationStrategy {
 
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
-        Optional<String> link = resp.header("Link");
+        Optional<String> link = resp.received().header("Link");
         if (link.isEmpty()) return null;
         Matcher m = LINK.matcher(link.get());
         while (m.find()) {
-            // The Link header came from the upstream response — untrusted. Vet it before following (SSRF).
-            if (rel.equalsIgnoreCase(m.group(2))) return current.following(PaginationUrlGuard.vet(m.group(1), current.url()));
+            if (rel.equalsIgnoreCase(m.group(2))) return PaginationSupport.follow(m.group(1), resp, current);
         }
         return null;
     }

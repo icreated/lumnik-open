@@ -7,7 +7,9 @@ import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.exceptions.KeyValueException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
+import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.mapping.writer.SchemaInferrer;
@@ -122,8 +124,8 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
     // it binds NULL or resumes mid-table — silently. A cursor this reader would not itself write
     // (see buildNextCursor) is ignored: the table restarts. See JdbcChunkReaderModeSwitchIT.
     String mine = cursorColumn();
-    if (!jc.pk().isEmpty() && !(mine.equals(jc.col()) && List.copyOf(jc.pk().keySet()).equals(pkColumns))) {
-      LOG.warnf("%s.%s: ignoring cursor persisted by another configuration (col='%s', pk=%s; this reader writes col='%s', pk=%s) — restarting from the beginning",
+    if (!jc.pk().isEmpty() && !jc.resumableBy(mine, pkColumns)) {
+      LOG.warnf("%s.%s: ignoring cursor persisted by another configuration, or on a key that is empty or not known (col='%s', pk=%s; this reader writes col='%s', pk=%s) — restarting from the beginning",
           schema, table, jc.col(), jc.pk().keySet(), mine, pkColumns);
       jc = JdbcCursor.empty();
     }
@@ -180,12 +182,18 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
               // A source time with no zone, read in the JVM's zone: marked, so the writer stores the
               // wall-clock time in the connection's zone (#1093, #1328). Same time and nanos, so the
               // cursor is unmoved.
-              case Timestamp read when marked -> WallClockTimestamp.of(read, zone);
+              case Timestamp read when marked && !Infinity.is(read) -> WallClockTimestamp.of(read, zone);
               // A time of day with every digit (#2601), the driver's java.sql.Time still; a key from its exact value (#2607).
               case LocalTime time -> TimeOfDay.of(time);
               case OffsetTime time -> TimeOfDay.of(time);
               case null, default -> value;
             });
+          }
+          for (String key : pkColumns) {
+            if (row.get(key) == null) throw KeyValueException.missing(schema + "." + table, List.of(key));
+          }
+          if (!mine.isEmpty() && Infinity.after(row.get(mine))) {
+            throw KeyValueException.infiniteWatermark(schema + "." + table, mine);
           }
           rows.add(row);
         }
@@ -359,6 +367,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
 
   /** Whether {@code value}, read after {@code mark} was reached, is past it. Only a timestamp or a date is read before it. */
   private static boolean passes(Object value, Object mark) {
+    if (Infinity.is(mark)) return !Infinity.is(value);   // -infinity: the other is refused (#2722)
     return switch (value) {
       case Timestamp t when mark instanceof Timestamp m -> t.toLocalDateTime().isAfter(m.toLocalDateTime());
       case Date d when mark instanceof Date m -> d.toLocalDate().isAfter(m.toLocalDate());
@@ -368,6 +377,10 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
 
   /** The {@code col} this reader stamps on the cursors it writes: the watermark column, or {@code ""} for a full scan. */
   private String cursorColumn() {
+    return cursorColumn(mode, watermarkColumn);
+  }
+
+  static String cursorColumn(Mode mode, String watermarkColumn) {
     return (mode == Mode.WATERMARK && watermarkColumn != null) ? watermarkColumn : "";
   }
 }

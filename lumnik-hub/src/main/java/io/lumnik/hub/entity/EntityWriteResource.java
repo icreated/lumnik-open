@@ -7,7 +7,6 @@ import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.DeploymentWide;
 import io.lumnik.hub.ask.SchemaCardRefresher;
 import io.lumnik.hub.audit.AuditRecorder;
-import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.search.SearchIndexStore;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -42,6 +41,7 @@ public class EntityWriteResource {
   @Inject SchemaCardRefresher cardRefresher;
   @Inject SearchIndexStore searchIndexStore;
   @Inject AuditRecorder audit;
+  @Inject DisabledWatchers watchers;
 
   /**
    * Remove an entity: purge every tenant's SearchIndex over it, drop its view, delete its manifest
@@ -70,23 +70,24 @@ public class EntityWriteResource {
     if (m == null) return ApiErrors.notFound("entity " + name + " not found");
     if (!ScopeGrants.allowsAll(m.scopes())) return ApiErrors.scopeNotGranted();
     Long actor = TenantContextFilter.currentUser();
-    Optional<List<MetricOutcome>> metrics;
+    Optional<EntityViewCompiler.Deleted> deleted;
     try {
-      metrics = compiler.deleteReporting(tenant, m.name(), ScopeGrants.granted().orElse(null),
+      deleted = compiler.deleteReporting(tenant, m.name(), ScopeGrants.granted().orElse(null),
           c -> searchIndexStore.purgeAllForEntity(c, m.name(), actor));
     } catch (EntityReadException e) {
       return ApiErrors.conflict(e.getMessage());
     }
-    if (metrics.isEmpty()) {
+    if (deleted.isEmpty()) {
       return ApiErrors.notFound("entity " + name + " not found");
     }
     registry.remove(m.name());
+    watchers.recordDisabled(deleted.get().processesDisabled(), deleted.get().workflowsDisabled());
     // The SearchIndexes it took are audited by the purge itself, each in the tenant that owned it.
     audit.record("Entity", m.name(), "DELETE", Map.of("scopes", m.scopes()));
     // Best-effort, like apply: the view + manifest row are already gone, so a card-refresh failure
     // must not fail the delete. Every card, in any tenant, that still lists the view loses it (#1538), and the views of
     // the metrics over it, which the delete left invalid (#2150): one pass.
-    cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), metrics.get());
+    cardRefresher.afterEntitiesChanged(List.of(m.name()), tenant, m.scopes(), deleted.get().metrics());
     return Response.status(204).build();
   }
 }

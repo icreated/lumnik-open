@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * a migration, so they are absent from the tenanted set below; and a statement like
  * {@code "SELECT * FROM " + fqn + " WHERE ..."} names its table in a variable this text scan
  * cannot resolve. The rule for that population belongs in the builder that emits the SQL, not
- * here — {@code DataRowResource} carries the {@code tenant_id} predicate itself, for exactly the
+ * here — {@code DataTablesResource} carries the {@code tenant_id} predicate itself, for exactly the
  * reason this test would otherwise have to guess. This guard covers the STATIC-SQL population; it
  * says so rather than letting a reader assume the dynamic tables are covered too.
  *
@@ -105,6 +105,9 @@ class AdminDatasourceTenantGuardTest {
       e("WebhookDeliveryRetentionPurger:delete:core.webhook_delivery", "operator-wide retention purge, all tenants"),
       e("ConnectorScheduler:select:connector.connector,connector.connector_run",
           "cross-tenant due-run scan; the run it starts binds its own tenant"),
+      e("ConnectorEngine:select:connector.connector",
+          "whether SEVERAL tenants may ask for a scheduled run's place (#2762), so that one is kept for the others: a "
+          + "count of tenants compared with one, and no row nor tenant is read back"),
       e("ConnectorRunDispatcher:select:connector.connector_run",
           "the queue dispatcher (#952): the oldest queued run of ANY tenant, FOR UPDATE SKIP LOCKED; every write it "
           + "makes afterwards is scoped by that run's own tenant_id"),

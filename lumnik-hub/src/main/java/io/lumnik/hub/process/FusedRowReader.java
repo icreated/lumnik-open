@@ -57,7 +57,7 @@ class FusedRowReader {
 
     /**
      * The match tuple of the fused row the source row of {@code row} belongs to, as the view casts it to text; empty when the
-     * row belongs to none — a match column that is NULL puts it outside the view.
+     * row belongs to none — a match column that is no key ({@link EntityViewCompiler#keyed}) puts it outside the view.
      *
      * @param keyExprs {@link EntityViewCompiler#matchKeyExpressions} of the event's table
      * @param rowId the hybrid row's id, {@code null} for a dynamic table
@@ -76,7 +76,7 @@ class FusedRowReader {
                     return cells;
                 });
         });
-        return values.filter(v -> !v.contains(null)).map(FusedKey::new);
+        return values.filter(v -> v.stream().allMatch(EntityViewCompiler::isKey)).map(FusedKey::new);
     }
 
     /** A fused row's match tuple, as text; {@link #canonical} is the view's {@code _canonical_key}. */

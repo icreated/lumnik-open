@@ -1,5 +1,6 @@
 package io.lumnik.hub.lux;
 
+import io.lumnik.hub.lux.BusinessReading.Accepted;
 import io.lumnik.hub.lux.BusinessReading.Doubt;
 import io.lumnik.hub.lux.LuxAnswer.Business;
 import io.lumnik.hub.lux.LuxAnswer.Policy;
@@ -45,14 +46,31 @@ class BusinessReadingTest {
         assertThat(line(0).title()).isNull();
     }
 
+    /** #2720: one line for a figure, whatever the number of sources: how many rows in all, and of which source never. */
+    @Test
+    void whatSeveralSourcesAcceptIsOneCount() {
+        BusinessReading.Line line = line(0, List.of(accepted("table:connector.t_a", 3), accepted(null, 2)));
+
+        assertThat(line.accepted()).containsExactly(new Accepted("content.rows-without-key", 5));
+        assertThat(line(0).accepted()).isEmpty();
+    }
+
+    private static Reason accepted(String component, long rows) {
+        return new Reason("content.rows-without-key", component, null, null, null, List.of("vital:v"), null, rows);
+    }
+
     private static Reason missed(String component, Instant since, String zone) {
-        return new Reason("delivery.missed", component, since, zone, null, List.of("vital:v"));
+        return new Reason("delivery.missed", component, since, zone, null, List.of("vital:v"), null, null);
     }
 
     private static BusinessReading.Line line(int omitted, Reason... reasons) {
+        return line(omitted, List.of(), reasons);
+    }
+
+    private static BusinessReading.Line line(int omitted, List<Reason> accepted, Reason... reasons) {
         RuleVerdict verdict = new RuleVerdict("vital:v", "metric:m",
             new Business("healthy", "rule.healthy", new Policy("v", 1, SEVEN, null), null),
-            new Trust("late", SEVEN, List.of(reasons), omitted), false);
+            new Trust("late", SEVEN, List.of(reasons), omitted, accepted), false);
         return BusinessReading.of(new LuxAnswer(SEVEN, List.of(verdict)), Map.of()).vitals().getFirst();
     }
 }

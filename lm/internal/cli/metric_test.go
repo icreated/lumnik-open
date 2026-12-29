@@ -465,6 +465,10 @@ func TestMetricGet_saysAMaterialisedMetricsState(t *testing.T) {
 			[]string{"  computed c, refreshing\n"}, []string{"since"}},
 		{"padded dates and error", `{"state":"refreshing","computedAt":" c ","since":" s ","lastError":" e "}`,
 			[]string{"  computed c, refreshing since s\n", "  last error: e\n"}, nil},
+		{"what the entity left out", `{"state":"current","computedAt":"c","leftOut":[{"table":"connector.t_a","rows":3,"accepted":true},` +
+			`{"table":"connector.t_b","rows":1,"accepted":false},{"rows":2,"accepted":false},{"column":"weight","rows":1,"accepted":false}]}`,
+			[]string{"  left out: 3 rows of connector.t_a without a key (accepted)\n", "  left out: 1 row of connector.t_b without a key\n",
+				"  left out: 2 rows of a source without a key\n", "  left out: 1 row with a unit the hub does not know in weight\n"}, nil},
 		{"current with an empty error", `{"state":"current","computedAt":"c","lastError":""}`,
 			[]string{"  computed c\n"}, []string{"last error"}},
 		{"current with a blank error", `{"state":"current","computedAt":"c","lastError":"  "}`,

@@ -246,9 +246,28 @@ func printMaterialization(out io.Writer, m *client.MetricMaterialization) {
 	if m.CoverageAsOf != "" {
 		fmt.Fprintf(out, "  coverage %s\n", output.Cell(m.CoverageAsOf))
 	}
+	for _, l := range m.LeftOut {
+		fmt.Fprintf(out, "  left out: %s\n", leftOutWords(l))
+	}
 	if m.LastError != "" {
 		fmt.Fprintf(out, "  last error: %s\n", output.Cell(m.LastError))
 	}
+}
+
+// leftOutWords says one thing the entity left out of the figures (#2720).
+func leftOutWords(l client.MetricLeftOut) string {
+	if l.Column != "" {
+		return fmt.Sprintf("%s with a unit the hub does not know in %s", output.RowCount(l.Rows), output.Cell(l.Column))
+	}
+	table := "a source"
+	if l.Table != "" {
+		table = output.Cell(l.Table)
+	}
+	words := fmt.Sprintf("%s of %s without a key", output.RowCount(l.Rows), table)
+	if l.Accepted {
+		words += " (accepted)"
+	}
+	return words
 }
 
 func newMetricDeleteCmd() *cobra.Command {

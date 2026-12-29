@@ -56,9 +56,10 @@ class LuxTrustPlanIT {
      */
     @Test
     void eachStreamAsksTheHeadOfItsMarkedRuns() throws Exception {
-        List<String> heads = plan().stream().filter(n -> "Limit".equals(n.path("Node Type").asText()))
+        List<JsonNode> plan = plan();
+        List<String> heads = plan.stream().filter(n -> "Limit".equals(n.path("Node Type").asText()))
             .map(n -> n.path("Plans").path(0).path("Index Name").asText()).toList();
-        assertThat(heads).contains("idx_run_endpoint_encoding", "idx_run_writer_encoding");
+        assertThat(heads).as("%s", plan.get(0)).contains("idx_run_endpoint_encoding", "idx_run_writer_encoding");
     }
 
     private static boolean readsLetters(JsonNode node) {
@@ -80,7 +81,8 @@ class LuxTrustPlanIT {
                 letters(st, connector, broken, false);  // a broken mapping: every row of its runs waits
                 writer(st, bare);                       // its runs carry no endpoint
                 letters(st, bare, null, false);
-                st.execute("ANALYZE connector.connector_dead_letter");
+                marked(st, bare);
+                st.execute("ANALYZE connector.connector_dead_letter, connector.connector_run");
                 st.execute("SET LOCAL enable_seqscan = off");
                 // bound as LuxTrustReader binds it: the streams (V147), then the tenant of the connectors
                 ps.setLong(MetricCoverage.bindStreams(ps, 1, List.of("connector." + TABLE), 1L), 1L);
@@ -92,10 +94,10 @@ class LuxTrustPlanIT {
                 }
             } finally {
                 c.rollback();
-                // ANALYZE wrote the table's size in place, which no rollback undoes: read it again from what it holds
+                // ANALYZE wrote the tables' sizes in place, which no rollback undoes: read them again from what they hold
                 c.setAutoCommit(true);
                 try (Statement st = c.createStatement()) {
-                    st.execute("ANALYZE connector.connector_dead_letter");
+                    st.execute("ANALYZE connector.connector_dead_letter, connector.connector_run");
                 }
             }
         }
@@ -128,6 +130,17 @@ class LuxTrustPlanIT {
             + (endpoint == null ? "NULL" : "'" + endpoint + "'") + "::uuid, '{}'::jsonb, 'MappingFailed', "
             + (discarded ? "'DISCARDED', now()" : "NULL, NULL") + ", now() - g * interval '1 second' "
             + "FROM generate_series(1, 20000) g");
+    }
+
+    /**
+     * Five thousand marked runs that carry no endpoint: with none, the index by endpoint costs as little as the one by
+     * connector, and the plan followed the statistics the other tests left.
+     */
+    private static void marked(Statement st, UUID connector) throws SQLException {
+        st.execute("INSERT INTO connector.connector_run (id, tenant_id, connector_id, status, sync_mode, triggered_by, "
+            + "started_at, ended_at, content_encoding) SELECT gen_random_uuid(), 1, '" + connector + "', 'Completed', "
+            + "'Incremental', 'test', now() - g * interval '1 minute', now() - g * interval '1 minute', 'declared' "
+            + "FROM generate_series(1, 5000) g");
     }
 
     private static void collect(JsonNode node, List<JsonNode> out) {

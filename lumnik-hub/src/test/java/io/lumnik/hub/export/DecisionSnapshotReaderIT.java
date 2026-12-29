@@ -206,8 +206,26 @@ class DecisionSnapshotReaderIT {
     void theReadStopsOnceItsBudgetIsSpent() {
         decision("reorder", "A-1", "2026-12-01T08:00:00Z");
 
+        assertStopsInOurWords(Duration.ofNanos(1));
+    }
+
+    /** PostgreSQL may cut a fetch before the hub looks at the clock: the words are the same. */
+    @Test
+    void aFetchPostgresCutsStopsInTheSameWords() throws Exception {
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement st = holder.createStatement()) {
+                st.execute("LOCK TABLE core.event_outbox IN ACCESS EXCLUSIVE MODE");   // the read waits for it
+                assertStopsInOurWords(Duration.ofMillis(300));
+            } finally {
+                holder.rollback();
+            }
+        }
+    }
+
+    void assertStopsInOurWords(Duration budget) {
         assertThatThrownBy(() -> reader.read(TENANT, "purchasing", List.of("reorder"), DecisionColumns.ALL,
-                ExportManifest.Format.DEFAULT, Duration.ofNanos(1)))
+                ExportManifest.Format.DEFAULT, budget))
             .isInstanceOfSatisfying(ExportRunFailure.class,
                 f -> assertThat(f.code()).isEqualTo(ExportFailureCode.GENERATION))
             .hasMessage("reading the open decisions of scope purchasing took longer than "

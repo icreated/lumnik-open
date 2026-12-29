@@ -278,25 +278,48 @@ func statusRow(r client.LuxRule) []string {
 		reason = businessWords(r.Business.Reason)
 	case len(r.Trust.Reasons) > 0:
 		reason = reasonWords(r.Trust.Reasons[0])
+	case len(r.Trust.Accepted) > 0:
+		reason = acceptedWords(r.Trust.Accepted[0])
 	}
 	return []string{ruleName(r), r.Business.State, r.Trust.State, confirmed, asOf, reason}
 }
 
-// printPaths lists, for one rule, every shown trust reason and the path from the rule down to its source.
+// printPaths lists, for one rule, every shown trust reason and the path from the rule down to its source, then what its
+// sources accept.
 func printPaths(out io.Writer, r client.LuxRule) {
 	fmt.Fprintf(out, "\n%s\n", ruleName(r))
 	if len(r.Trust.Reasons) == 0 {
 		fmt.Fprintln(out, "  no trust reason: every source attests this result")
 	}
 	for _, reason := range r.Trust.Reasons {
-		fmt.Fprintf(out, "  %s\n", reasonWords(reason))
-		if len(reason.Path) > 0 {
-			fmt.Fprintf(out, "    path: %s\n", strings.Join(reason.Path, " > "))
-		}
+		printPath(out, reasonWords(reason), reason.Path)
 	}
 	if r.Trust.Omitted > 0 {
 		fmt.Fprintf(out, "  and %d more not shown\n", r.Trust.Omitted)
 	}
+	for _, accepted := range r.Trust.Accepted {
+		printPath(out, acceptedWords(accepted), accepted.Path)
+	}
+}
+
+func printPath(out io.Writer, words string, path []string) {
+	fmt.Fprintf(out, "  %s\n", words)
+	if len(path) > 0 {
+		fmt.Fprintf(out, "    path: %s\n", strings.Join(path, " > "))
+	}
+}
+
+// acceptedWords says the rows without a key a source accepts (#2720): left out of the figure, and no doubt on it.
+func acceptedWords(r client.LuxReason) string {
+	return reasonComponent(r) + ": " + output.RowCount(r.Count) + " without a key, accepted"
+}
+
+// reasonComponent names what a reason is about: "a source" when the caller may not know it.
+func reasonComponent(r client.LuxReason) string {
+	if r.Component == "" {
+		return "a source"
+	}
+	return shortComponent(r.Component)
 }
 
 // shortComponent is a component id without its prefix: endpoint:accounting/default is accounting/default.
@@ -322,12 +345,9 @@ func businessWords(code string) string {
 	return code
 }
 
-// reasonWords is a trust reason in words. A reason whose source the caller may not know has no component: "a source".
+// reasonWords is a trust reason in words: what happened, then the gesture where only a hand ends it. A reason whose source the caller may not know has no component: "a source".
 func reasonWords(r client.LuxReason) string {
-	c := "a source"
-	if r.Component != "" {
-		c = shortComponent(r.Component)
-	}
+	c := reasonComponent(r)
 	switch r.Code {
 	case "delivery.missed":
 		t, err := time.Parse(time.RFC3339, r.Since)
@@ -359,7 +379,7 @@ func reasonWords(r client.LuxReason) string {
 		// any change beneath the result (data, a coverage, a joined metric or its definition): the words name none
 		return c + ": result needs recomputing"
 	case "result.unproven":
-		return "computed by an older hub: what it holds cannot be proven yet — wait for the next computation"
+		return "computed by an older hub — wait for the next computation"
 	case "attestation.depth":
 		return c + ": joined too deep to follow"
 	case "run.failed":
@@ -369,11 +389,21 @@ func reasonWords(r client.LuxReason) string {
 	case "run.cancelled":
 		return c + ": last run cancelled"
 	case "content.rows-lost":
-		return c + ": rows in the dead letters, not replayed or discarded"
+		return c + ": rows in the dead letters — recover them before marking them replayed, or accept the loss and discard them"
 	case "content.encoding-unproven":
-		return c + ": encoding guessed, not read again under a declared one"
+		return c + ": encoding guessed — declare it, then read the file again"
 	case "content.cells-lost":
-		return c + ": cells not delivered as declared, not read again whole or accepted lost"
+		return c + ": values lost in a run — read the source again whole, or accept the loss"
+	case "content.rows-without-key":
+		if r.Count > 0 {
+			return c + ": " + output.RowCount(r.Count) + " without a key, left out"
+		}
+		return c + ": rows without a key, left out"
+	case "content.units-unknown":
+		if r.Column != "" && r.Count > 0 {
+			return c + ": " + output.RowCount(r.Count) + " with a unit the hub does not know in " + output.Cell(r.Column)
+		}
+		return c + ": values in a unit the hub does not know"
 	case "metric.computation-failed":
 		// raised whether or not an older result is served: the first computation may have failed too
 		return c + ": last computation failed"

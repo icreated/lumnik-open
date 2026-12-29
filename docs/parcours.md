@@ -158,9 +158,9 @@ Read [Seeing what was ingested, skipped, and quarantined](transparency/ingestion
 <p class="lm-check" markdown="span">**You know it worked when:** on the WOW's `cust-csv` run, you read IN = OUT + SKIPPED. Every skipped row is counted. `lm dlq list` shows the ones set aside.</p>
 
 ```
-$ lm run get 3e9f353a
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3e9f353a  cust-csv   default   Completed  8   8    0        0             2026-10-24 21:57  2026-10-24 21:57
+$ lm run get 746d962c
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+746d962c  cust-csv   default   Completed  8   8    0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 </div>
 </article>
@@ -340,6 +340,17 @@ Read [Inbox](apps/inbox.md): decisions and dormancy alerts wait there for a huma
 <article class="lm-step" markdown>
 <div class="lm-step__num">5</div>
 <div markdown>
+<div class="lm-kicker">40 min</div>
+<div class="lm-title">Metrics and Lux — trust a figure</div>
+
+Declare a figure once with [Metrics](apps/metrics.md). Then say when it becomes a problem, and ask each morning if you can believe it: [Vitals and Lux](apps/lux.md).
+
+<p class="lm-check" markdown="span">**You know it worked when:** `lm status` shows your rule, whether the figure is good, and whether its data came.</p>
+</div>
+</article>
+<article class="lm-step" markdown>
+<div class="lm-step__num">6</div>
+<div markdown>
 <div class="lm-kicker">30 min</div>
 <div class="lm-title">The PWA</div>
 
@@ -353,7 +364,7 @@ Read [The PWA](apps/pwa.md), then:
 </div>
 </article>
 <article class="lm-step" markdown>
-<div class="lm-step__num">6</div>
+<div class="lm-step__num">7</div>
 <div markdown>
 <div class="lm-kicker">40 min</div>
 <div class="lm-title">Run it for real</div>

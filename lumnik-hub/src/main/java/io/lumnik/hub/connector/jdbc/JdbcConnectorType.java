@@ -10,7 +10,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.connector.api.types.*;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.KeyValueException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
+import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
@@ -29,9 +31,12 @@ import io.lumnik.hub.sql.SqlIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import org.jboss.logging.Logger;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
@@ -43,6 +48,8 @@ import java.util.*;
 @ConnectorTypeId(JdbcConnectorType.TYPE_ID)
 @ApplicationScoped
 public class JdbcConnectorType implements ConnectorType {
+
+  private static final Logger LOG = Logger.getLogger(JdbcConnectorType.class);
 
   public static final String TYPE_ID = "jdbc-generic";
 
@@ -171,14 +178,15 @@ public class JdbcConnectorType implements ConnectorType {
              .getConnection();
          PreparedStatement ps = conn.prepareStatement(probe);
          ResultSet rs = ps.executeQuery()) {
-      // An empty table has no ceiling, and needs none: the first chunk reads nothing and the run
-      // completes. Returning a ceiling of NULLs would instead make every row unreadable.
-      if (!rs.next()) return RunStart.none();
       List<String> keys = w.keyColumns();
       List<Object> values = new ArrayList<>(keys.size());
       // Read as the rows are, every digit (#2607): a time key as the driver's java.sql.Time, to the millisecond,
       // was a ceiling below a row the table held.
-      for (int i = 1; i <= keys.size(); i++) values.add(w.dialect().readColumn(rs, i));
+      if (rs.next()) for (int i = 1; i <= keys.size(); i++) values.add(w.dialect().readColumn(rs, i));
+      refuseUnusableKeys(conn, rs.getMetaData(), w, values, cursorIn);
+      // An empty table has no ceiling, and needs none: the first chunk reads nothing and the run
+      // completes. Returning a ceiling of NULLs would instead make every row unreadable.
+      if (values.isEmpty()) return RunStart.none();
       return new RunStart(new JdbcRunBound(keys, values, began), List.of());
     } catch (SQLException | RuntimeException e) {
       // A connection-class failure (SQLSTATE 08…) is the one the READER cannot survive either: no
@@ -196,6 +204,44 @@ public class JdbcConnectorType implements ConnectorType {
             + refused.getMessage(), e);
       throw new RuntimeException(
           Jdbc.failureText("measuring the run's target on " + w.schema() + "." + w.table(), e), e);
+    }
+  }
+
+  /**
+   * Refuses a source no run can go on from (#2722). {@code greatest}, its greatest key (empty: no row), says it at no
+   * cost: a NULL sorts above every value there, and so does an infinite watermark. A read from the start reads the whole
+   * source anyway: there, each later key column that may be NULL is looked up too, because an empty one deep in a
+   * composite key is neither the greatest nor always read.
+   */
+  private static void refuseUnusableKeys(Connection conn, ResultSetMetaData columns, Wiring w, List<Object> greatest,
+                                         ConnectorCursor cursor) throws SQLException {
+    String table = w.schema() + "." + w.table();
+    String watermark = JdbcChunkReader.cursorColumn(w.mode(), w.watermark());
+    int first = watermark.isEmpty() ? 0 : 1;   // the watermark leads; a row without one is read, never resumed from (#1921)
+    if (first == 1 && !greatest.isEmpty() && Infinity.after(greatest.getFirst())) {
+      throw KeyValueException.infiniteWatermark(table, watermark);
+    }
+    for (int i = first; i < greatest.size(); i++) {
+      if (greatest.get(i) == null) throw KeyValueException.missing(table, List.of(w.pk().get(i - first)));
+    }
+    if (JdbcCursor.fromConnectorCursor(cursor).resumableBy(watermark, w.pk())) return;
+    // a full scan's first key column leads the order: the greatest has just answered for it
+    for (int i = first == 0 ? 1 : 0; i < w.pk().size(); i++) {
+      String column = w.pk().get(i);
+      if (columns.isNullable(first + i + 1) != ResultSetMetaData.columnNoNulls && holdsNull(conn, w, column)) {
+        throw KeyValueException.missing(table, List.of(column));
+      }
+    }
+  }
+
+  /** Whether some row has no value in {@code column}; false when the source would not say: the run keeps its target. */
+  private static boolean holdsNull(Connection conn, Wiring w, String column) {
+    try {
+      return Jdbc.exists(conn, "looking for an empty " + column,
+          new JdbcQueryBuilder(w.dialect()).buildNullKeyProbe(w.schema(), w.table(), column), _ -> { });
+    } catch (RuntimeException e) {
+      LOG.warnf("%s.%s: %s", w.schema(), w.table(), e.getMessage());
+      return false;
     }
   }
 

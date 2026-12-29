@@ -52,7 +52,7 @@ public class RelayPaginationStrategy implements PaginationStrategy {
     public RestRequest next(RestResponse resp, RestRequest current) {
         Boolean hm = PaginationSupport.flag(resp.json(), hasMorePath, "has_more_path");
         if (!Boolean.TRUE.equals(hm)) return null;
-        return binding.bind(current, PaginationSupport.cursorWhileMore(resp.json(), cursorPath));
+        return binding.bind(current, PaginationSupport.cursorWhileMore(resp, cursorPath));
     }
 
     @Override

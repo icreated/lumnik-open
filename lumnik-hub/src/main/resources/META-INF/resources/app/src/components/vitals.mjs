@@ -38,6 +38,7 @@ export function Vitals({ api, scope }) {
       </div>
       ${c.why ? html`<p>${c.why}</p>` : null}
       ${c.doubts.map((d) => html`<p>${d}</p>`)}
+      ${c.accepted.map((a) => html`<p class="accepted">${a}</p>`)}
       <div class="foot">${[c.asOf, c.owner, c.name].filter(Boolean).join(' · ')}</div>
     </div>`)}`;
 }

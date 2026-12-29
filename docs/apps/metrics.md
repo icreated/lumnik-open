@@ -1,9 +1,194 @@
-# kind: Metric — count
+# Metrics — declare a figure once
 
-> A metric declares once the number everyone must read the same way: what it counts or sums, over
-> which rows, in which unit.
+> A metric is a figure with a name: what it counts or adds, over which rows, in which unit. Everyone then reads the same
+> number: `lm`, the app, the chat, an export, an alert.
 
-## Before and after
+Six sales lines:
+
+| line | product | amount |
+|---|---|---|
+| 1 | A | 100 |
+| 2 | A | 70 |
+| 3 | A | *(empty)* |
+| 4 | B | 30 |
+| 5 | C | -20 |
+| 6 | D | *(empty)* |
+
+```yaml
+--8<-- "docs/apps/demo/metrics/05-by-hand.yaml"
+```
+
+| product | lines | priced | sales | average | big | big_rate |
+|---|---|---|---|---|---|---|
+| A | 3 | 2 | 170 | 85 | 2 | 100.0 |
+| B | 1 | 1 | 30 | 30 | 0 | 0.0 |
+| C | 1 | 1 | -20 | -20 | 0 | 0.0 |
+| D | 1 | 0 | *(empty)* | *(empty)* | 0 | *(empty)* |
+
+Do it again by hand, for A:
+
+- `lines`: 3 lines. `priced`: 2 lines have an amount.
+- `sales`: 100 + 70 = 170. The empty amount is skipped, not read as 0.
+- `average`: 170 / 2 = 85, not 170 / 3.
+- `big_rate`: 2 / 2 × 100 = 100.0.
+
+D has no known amount. Its sales are **empty, not 0**. A division by 0 is empty too.
+
+!!! note "A metric reads the entity's rows, not the file's lines"
+    Two lines with the same `match` key are one row. To add order lines, the entity's `match` must name the line, not only
+    the order.
+
+## Which page do I need?
+
+| I want… | Write | Page |
+|---|---|---|
+| a count, a sum, an average, a rate, per product or per month | `measures`, `by`, `where` | this page |
+| each product's share, rank, ABC class or quartile | `across` | [Position among the others](metrics-across.md) |
+| how regular it is over the weeks: mean, spread, XYZ, rare demand | `over_time` | [Regularity over time](metrics-over-time.md) |
+| this quarter against the last, this month against the one before | `periods` | [This period against the last](metrics-periods.md) |
+| a number of days: late, waiting, paid after | `durations` | [A delay in days](metrics-durations.md) |
+| the figure beside each customer, or two metrics in one formula | `joins: metric:`, `formulas` on the entity | [Join a metric](../entities-metric-joins.md) |
+| be told when it crosses a threshold | a Process | [Watch a metric](processes-metrics.md#watch-a-metric) |
+| know if you can believe it this morning | a Vital | [Vitals and Lux](lux.md) |
+| a slow metric, or « how old is this number? » | `materialize: true` | [Heavy metrics](#heavy-metrics) |
+
+`over_time`, `periods` and an open delay (`open: coverage`) need `materialize: true`.
+
+## Set it up yourself
+
+Copy the demo's files into your tenant's folder first, as the [demo desk](demo-desk.md#landing-the-sources) does.
+
+### Play the six sales lines
+
+The source reads `hand-lines.csv`. The entity makes one row per line of the file: `match: [line]`.
+
+```yaml
+--8<-- "docs/apps/demo/entities/57-hand-line.yaml"
+```
+
+```
+$ lm apply -f docs/apps/demo/sources/32-hand-lines.yaml
+Applied connector "hand-lines" — 1 endpoint
+$ lm connector run hand-lines
+run scheduled: d78f0fd4-2342-410a-aeb4-6404c26d6d95
+```
+
+Once the run is `Completed`:
+
+```
+$ lm entity apply -f docs/apps/demo/entities/57-hand-line.yaml
+Applied entity "HandLine" → connector."v_handline"
+$ lm metric apply -f docs/apps/demo/metrics/05-by-hand.yaml
+Applied metric "by_hand" (definition version 1)
+$ lm metric get by_hand
+Sales by product
+
+PRODUCT  LINES  PRICED  SALES  AVERAGE               BIG  BIG_RATE  _DISPUTED
+A        3      2       170    85.0000000000000000   2    100.0     0
+B        1      1       30     30.0000000000000000   0    0.0       0
+C        1      1       -20    -20.0000000000000000  0    0.0       0
+D        1      0                                    0              0
+
+  sales: EUR
+  average: EUR
+  big_rate: %
+  lines = count(rows), by product
+  priced = count(amount), by product
+  sales = sum(amount), by product
+  average = avg(amount), by product
+  big = count(rows) filter (amount>=50), by product
+  big_rate = formula(round((big / priced) * 100, 1)), by product
+  data as of: 2026-12-28T14:26:40Z (held by hand-lines/default)
+```
+
+These are the figures of the table above. `lm` prints an average with all its decimals.
+
+### Land the typed orders
+
+The orders come from `docs/apps/demo/data/acme-orders.csv`. This source reads it with `amount` typed as a
+number, because a metric sums numbers only:
+
+```yaml
+--8<-- "docs/apps/demo/sources/31-orders-typed.yaml"
+```
+
+```
+$ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
+Applied connector "acme-desk-orders-typed" — 1 endpoint
+$ lm connector run acme-desk-orders-typed
+run scheduled: 226782a9-f4ad-4cc6-8a0a-92873055cbbc
+```
+
+Wait until the run says `Completed`:
+
+```
+$ lm run list --connector acme-desk-orders-typed
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+226782a9  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-12-28 01:47
+```
+
+### Apply the entity
+
+```yaml
+--8<-- "docs/apps/demo/entities/56-order.yaml"
+```
+
+Look at the `STATUS` column. The four orders in progress are spelled three ways:
+
+```
+$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
+Applied entity "DeskOrder" → connector."v_deskorder"
+$ lm --context desk entity get deskorder
+ORDER_NO   CODE    STATUS     AMOUNT  ORDERED_ON  _CONFLICTS
+SO-000001  P-1000  En cours   1250    2026-08-02  {}
+SO-000002  P-1001  fini       380.5   2026-08-03  {}
+SO-000003  P-1002  TERMINE    2200    2026-08-03  {}
+SO-000004  P-1003  BROUILLON  90      2026-08-05  {}
+SO-000005  P-1000  encours    640     2026-08-06  {}
+SO-000006  P-1008  EN LITIGE  4100    2026-08-07  {}
+SO-000007  P-1005  En cours   15.75   2026-08-09  {}
+SO-000008  P-1009  Terminé    999.99  2026-08-10  {}
+SO-000009  P-1010             120     2026-08-11  {}
+SO-000010  P-1004  EN LITIGE  77      2026-08-12  {}
+SO-000011  P-1006  BROUILLON  3000    2026-08-12  {}
+SO-000012  P-1011  En cours   55      2026-08-13  {}
+```
+
+SO-000001, SO-000005, SO-000007 and SO-000012 come to 1960.75.
+
+### Apply the metric
+
+```
+$ lm metric apply -f docs/apps/demo/metrics/10-open-orders.yaml
+Applied metric "open_orders" (definition version 1)
+$ lm metric list
+NAME         TITLE               ENTITY     SCOPE  STATUS  MATERIALIZED  REASON
+by_hand      Sales by product    HandLine   desk   valid
+open_orders  Commandes en cours  DeskOrder  desk   valid
+```
+
+### Read it without the chat
+
+`lm metric get` prints the numbers, the unit, how each one is computed, and the date of the data:
+
+```
+$ lm --context desk metric get open_orders
+Commandes en cours
+
+OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
+1960.75      4            0
+
+  open_amount: EUR
+  open_amount = sum(amount) where status~cours
+  open_orders = count(rows) where status~cours
+  data as of: 2026-12-28T00:47:27Z (held by acme-desk-orders-typed/default)
+```
+
+- `_DISPUTED` counts the orders whose sources disagree on a column the metric reads.
+- `data as of` is how recent the data is: what the oldest source under the entity attests
+  ([Three dates](#three-dates-data-as-of-computed-coverage)).
+
+## What the chat answers, before and after
 
 The desk's orders come from an old ERP. Its users typed the status by hand: `En cours`, `encours`,
 `TERMINE `. Ask the chat how many orders are in progress. It cannot say:
@@ -65,93 +250,6 @@ LIMIT 500
 
 The `desk` context above is an integrator bound to `scope:desk`. `lm ask` needs `lm_integrator`.
 
-## Set it up yourself
-
-### Land the typed orders
-
-The orders come from `docs/apps/demo/data/acme-orders.csv`. Copy it as the
-[demo desk](demo-desk.md#landing-the-sources) does. This source reads it with `amount` typed as a
-number, because a metric sums numbers only:
-
-```yaml
---8<-- "docs/apps/demo/sources/31-orders-typed.yaml"
-```
-
-```
-$ lm apply -f docs/apps/demo/sources/31-orders-typed.yaml
-Applied connector "acme-desk-orders-typed" — 1 endpoint
-$ lm connector run acme-desk-orders-typed
-run scheduled: 15ac3d26-9c3f-4a7c-97f4-99af09113b67
-```
-
-Wait until the run says `Completed`:
-
-```
-$ lm run list
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-15ac3d26  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-23 16:58  2026-11-23 16:58
-```
-
-### Apply the entity
-
-```yaml
---8<-- "docs/apps/demo/entities/56-order.yaml"
-```
-
-Look at the `STATUS` column. The four orders in progress are spelled three ways:
-
-```
-$ lm entity apply -f docs/apps/demo/entities/56-order.yaml
-Applied entity "DeskOrder" → connector."v_deskorder"
-$ lm --context desk entity get deskorder
-ORDER_NO   CODE    STATUS     AMOUNT  ORDERED_ON  _CONFLICTS
-SO-000001  P-1000  En cours   1250    2026-08-02  {}
-SO-000002  P-1001  fini       380.5   2026-08-03  {}
-SO-000003  P-1002  TERMINE    2200    2026-08-03  {}
-SO-000004  P-1003  BROUILLON  90      2026-08-05  {}
-SO-000005  P-1000  encours    640     2026-08-06  {}
-SO-000006  P-1008  EN LITIGE  4100    2026-08-07  {}
-SO-000007  P-1005  En cours   15.75   2026-08-09  {}
-SO-000008  P-1009  Terminé    999.99  2026-08-10  {}
-SO-000009  P-1010             120     2026-08-11  {}
-SO-000010  P-1004  EN LITIGE  77      2026-08-12  {}
-SO-000011  P-1006  BROUILLON  3000    2026-08-12  {}
-SO-000012  P-1011  En cours   55      2026-08-13  {}
-```
-
-SO-000001, SO-000005, SO-000007 and SO-000012 come to 1960.75.
-
-### Apply the metric
-
-```
-$ lm metric apply -f docs/apps/demo/metrics/10-open-orders.yaml
-Applied metric "open_orders" (definition version 1)
-$ lm metric list
-NAME         TITLE               ENTITY     SCOPE  STATUS  REASON
-open_orders  Commandes en cours  DeskOrder  desk   valid
-```
-
-### Read it without the chat
-
-`lm metric get` prints the numbers, the unit, how each one is computed, and the date of the data:
-
-```
-$ lm --context desk metric get open_orders
-Commandes en cours
-
-OPEN_AMOUNT  OPEN_ORDERS  _DISPUTED
-1960.75      4            0
-
-  open_amount: EUR
-  open_amount = sum(amount) where status~cours
-  open_orders = count(rows) where status~cours
-  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
-```
-
-- `_DISPUTED` counts the orders whose sources disagree on a column the metric reads.
-- `data as of` is how recent the data is: what the oldest source under the entity attests
-  ([Three dates](#three-dates-data-as-of-computed-coverage)).
-
 ## A rate over the same rows
 
 A rate is honest when its two counts read the same rows. The share of invoices paid on time, of
@@ -182,7 +280,7 @@ COMMANDES  EN_LITIGE  MONTANT_EN_LITIGE  TAUX_LITIGE  _DISPUTED
   en_litige = count(rows) filter (status~litige)
   montant_en_litige = sum(amount) filter (status~litige)
   taux_litige = formula(round((en_litige / commandes) * 100, 1))
-  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
+  data as of: 2026-12-28T00:47:27Z (held by acme-desk-orders-typed/default)
 ```
 
 SO-000006 and SO-000010 are `EN LITIGE`: 2 orders out of 12, 4100 + 77 = 4177 EUR.
@@ -227,7 +325,7 @@ Error: API error 400: spec.measures.en_litige.where[0]: DeskOrder has no column 
 ### The line is there
 
 Each row of the answer is a row the metric holds, whole. The line gives its title, how it is computed and its unit,
-as in [Before and after](#before-and-after).
+as in [Before and after](#what-the-chat-answers-before-and-after).
 
 ### The line says `(disputed)`
 
@@ -245,9 +343,9 @@ Applied connector "due-erp" — 1 endpoint
 $ lm apply -f docs/apps/demo/sources/72-due-partner-typed.yaml
 Applied connector "due-partner" — 1 endpoint
 $ lm connector run due-erp
-run scheduled: 1b6f2148-bbfe-4781-a0d8-6b59c3336544
+run scheduled: 3a27ec02-0113-454b-8a92-4d57dd78437e
 $ lm connector run due-partner
-run scheduled: 7ee0077c-8e14-479f-b3f1-f21b012c5c89
+run scheduled: 0aecbf4d-07a5-4bf7-bc5f-aeb8828e6ada
 ```
 
 Wait until `lm run list` shows both runs `Completed`. Then apply the entity and the metric:
@@ -271,7 +369,7 @@ DUE_AMOUNT  DATED_ORDERS  _DISPUTED
   due_amount: EUR
   due_amount = sum(amount)
   dated_orders = count(due)
-  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
+  data as of: 2026-12-28T00:47:27Z (held by due-erp/default)
 ```
 
 The chat says it on the `metric:` line, and points to the conflicts:
@@ -370,10 +468,14 @@ The entity is applied. The metric it can no longer compute is named on the way:
 ```
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
 Applied entity "DeskOrder" → connector."v_deskorder"
+metric dispute_rate is now invalid: spec.measures.montant_en_litige.sum: DeskOrder has no column 'amount'
 metric open_orders is now invalid: spec.measures.open_amount.sum: DeskOrder has no column 'amount'
 $ lm metric list
-NAME         TITLE               ENTITY     SCOPE  STATUS   REASON
-open_orders  Commandes en cours  DeskOrder  desk   invalid  spec.measures.open_amount.sum: DeskOrder has no column 'amount'
+NAME          TITLE                 ENTITY     SCOPE  STATUS   MATERIALIZED  REASON
+by_hand       Sales by product      HandLine   desk   valid
+dispute_rate  Taux de litige        DeskOrder  desk   invalid                spec.measures.montant_en_litige.sum: DeskOrder has no column 'amount'
+due_orders    Commandes à échéance  OrderDue   desk   valid
+open_orders   Commandes en cours    DeskOrder  desk   invalid                spec.measures.open_amount.sum: DeskOrder has no column 'amount'
 $ lm --context desk metric get open_orders
 Error: API error 409: metric open_orders is invalid: spec.measures.open_amount.sum: DeskOrder has no column 'amount'
 ```
@@ -385,11 +487,31 @@ entity again. The metric is valid again, with no gesture of its own:
 $ lm entity apply -f docs/apps/demo/entities/56-order.yaml
 Applied entity "DeskOrder" → connector."v_deskorder"
 $ lm metric list
-NAME         TITLE               ENTITY     SCOPE  STATUS  REASON
-open_orders  Commandes en cours  DeskOrder  desk   valid
+NAME          TITLE                 ENTITY     SCOPE  STATUS  MATERIALIZED  REASON
+by_hand       Sales by product      HandLine   desk   valid
+dispute_rate  Taux de litige        DeskOrder  desk   valid
+due_orders    Commandes à échéance  OrderDue   desk   valid
+open_orders   Commandes en cours    DeskOrder  desk   valid
 ```
 
 A metric never blocks its entity.
+
+## What a figure can be made of
+
+| Write | Gives | Empty values |
+|---|---|---|
+| `count: rows` | the rows | counted |
+| `count: amount` | the rows with an amount | left out |
+| `count_distinct: client` | the different clients | left out |
+| `sum`, `avg`, `min`, `max` of a column | the figure | skipped; empty when all are |
+| `sum: "qty * price"` | the products, added | a row missing one of them is skipped |
+| `formula: "a / b"` | computed between measures | empty if one is empty, or if `b` is 0 |
+
+- **In an expression:** `+ - * / ( )`, `round(x, 1)`, `abs(x)`, `least`, `greatest`, `coalesce(x, 0)`.
+- **`by`** takes columns, and one period: `{ day: d }`, `{ week: d }`, `{ month: d }` or `{ year: d }`. There is no quarter.
+- **`where`:** `col=value` exact, `col~text` contains, `col>value`, `<`, `>=`, `<=`. All must hold.
+- **On a date with a time,** a bare date starts at midnight: `at<=2026-04-30` leaves out most of 30 April. Write
+  `at<2026-05-01`.
 
 ## Refusals
 
@@ -432,7 +554,7 @@ spec:
 $ lm apply -f docs/apps/demo/sources/30-orders.yaml
 Applied connector "acme-desk-orders" — 1 endpoint
 $ lm connector run acme-desk-orders
-run scheduled: 8d2fc6e8-5a52-4afd-88bb-4d3d34c0c4fb
+run scheduled: 0767d1ba-9343-457d-9062-6c57bd519cfb
 ```
 
 Once the run is `Completed`:
@@ -533,9 +655,13 @@ apply the metric. Right after the apply, it is not computed yet:
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 1)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-12-11T17:48:28.487442Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-28T14:40:17.281063Z) — retry in a moment
 $ lm metric list
 NAME            TITLE                  ENTITY     SCOPE  STATUS  MATERIALIZED  REASON
+by_hand         Sales by product       HandLine   desk   valid
+dispute_rate    Taux de litige         DeskOrder  desk   valid
+due_orders      Commandes à échéance   OrderDue   desk   valid
+open_orders     Commandes en cours     DeskOrder  desk   valid
 orders_by_week  Commandes par semaine  DeskOrder  desk   valid   yes
 ```
 
@@ -553,16 +679,15 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:48:31.022804Z
+  data as of: 2026-12-28T00:47:27Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-28T14:40:18.050584Z
 ```
 
 - `computed` is when the hub computed this result.
 - `data as of` is what its oldest source attests, as its line says. It is not the time of the
   computation. [Three dates](#three-dates-data-as-of-computed-coverage) sets them side by side.
 
-These captures were taken with a 1-minute computation interval, so that each state stays long
-enough to show. The default interval is 5 seconds.
+Each of these states lasts a few seconds: you may not see them.
 
 ### After a new run
 
@@ -585,11 +710,11 @@ so the run reads nothing: `IN 0`.
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 121c6d4f-73b5-433d-879e-f5d040e68ffc
-$ lm run list
+run scheduled: 1862c96b-a4f1-4e3d-9334-392a581dc8fa
+$ lm run list --connector acme-desk-orders-typed
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-121c6d4f  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:48  2026-12-11 18:48  
-7db8301f  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:47  2026-12-11 18:47  2026-12-11 18:47
+1862c96b  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-28 15:40  2026-12-28 15:40  
+226782a9  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-12-28 01:47
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -601,8 +726,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:48:31.022804Z
+  data as of: 2026-12-28T00:47:27Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-28T14:40:18.050584Z
 ```
 
 The numbers, `computed` and `data as of` are the same. The run attests nothing: the file it found is
@@ -617,9 +742,11 @@ The ERP exports again, with one more order. Add it to the file in your tenant's 
 ([demo desk](demo-desk.md#landing-the-sources)):
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub sh -c \
+docker compose -f docker-compose.selfhost.yml exec -u root hub sh -c \
   'echo "SO-000013,P-1012,En cours,410.00,2026-08-14" >> /tmp/drop/1/acme-desk/acme-orders.csv'
 ```
+
+`-u root` is needed: a file you copied into the container does not belong to the hub's user.
 
 Run the connector. The run writes the new order to a table the entity reads. The metric is
 refreshing at once.
@@ -629,12 +756,12 @@ the sources of those numbers attested, as its line says. It is older than the ne
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 20b40f14-759c-4b17-99c2-92b1fdf46659
-$ lm run list
+run scheduled: f4aaf1a6-9c3c-49cf-9353-fe20bc923717
+$ lm run list --connector acme-desk-orders-typed
 ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-20b40f14  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-11 18:48  2026-12-11 18:48  2026-12-11 18:48
-121c6d4f  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-11 18:48  2026-12-11 18:48  
-7db8301f  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-11 18:47  2026-12-11 18:47  2026-12-11 18:47
+f4aaf1a6  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-12-28 15:40
+1862c96b  acme-desk-orders-typed  default   Completed  0   0    0        0             2026-12-28 15:40  2026-12-28 15:40  
+226782a9  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-12-28 01:47
 $ lm metric get orders_by_week
 Commandes par semaine
 
@@ -646,8 +773,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-11T17:47:35.538031Z (held by acme-desk-orders-typed/default, as served)
-  computed 2026-12-11T17:48:31.022804Z, refreshing since 2026-12-11T17:48:48.365814Z
+  data as of: 2026-12-28T00:47:27Z (held by acme-desk-orders-typed/default, as served)
+  computed 2026-12-28T14:40:18.050584Z, refreshing since 2026-12-28T14:40:20.450415Z
 ```
 
 `refreshing since` is when the result became stale. Once the new result is computed, it replaces
@@ -665,9 +792,12 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-11T17:48:48.231393Z (held by acme-desk-orders-typed/default)
-  computed 2026-12-11T17:48:52.012822Z
+  data as of: 2026-12-28T14:40:20.364032Z (held by acme-desk-orders-typed/default)
+  computed 2026-12-28T14:40:23.004367Z
 ```
+
+A `left out:` line counts the rows the entity left out of the figures: without a key, or with a unit the hub does not know.
+See [What the entity leaves out](lux-repairs.md#what-lux-does-not-see).
 
 ### Three dates: `data as of`, `computed`, `coverage`
 
@@ -689,11 +819,11 @@ change the day, so the result is not computed again:
 ```
 $ lm run list --connector acme-buy-purchase-lines
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-c811028f  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:50  2026-12-11 18:50  2026-04-28 18:00
-d842eb07  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-11 18:49  2026-12-11 18:49  2026-04-28 09:00
+22d63357  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-28 15:41  2026-12-28 15:41  2026-04-28 18:00
+183005d5  acme-buy-purchase-lines  default   Completed  17  17   0        0             2026-12-28 15:41  2026-12-28 15:41  2026-04-28 09:00
 $ lm metric get supplier_promises | tail -3
   data as of: 2026-04-28T16:00:00Z (held by acme-buy-purchase-lines/default)
-  computed 2026-12-11T17:50:08.148488Z
+  computed 2026-12-28T14:41:12.026445Z
   coverage 2026-04-28T07:00:00Z
 ```
 
@@ -710,34 +840,36 @@ when you read it.
 
 ### What `data as of` tells you
 
-`data as of` says how recent the data is, not when a run ended. The same rule dates a metric, the
-chat's answers, a view, and a decision on a metric:
+`data as of` is the date of your oldest source. If one feed stops, the date stops. `lm run list` shows which one. The same
+rule dates a metric, the chat's answers, a view, and a decision on a metric.
 
-- **Each source.** A source is a connector, or each of its endpoints whose runs wrote the table,
-  even rows it already held. It is as recent as the newest instant its runs attest:
-    - a database, an API or a topic: a `Completed` run's start, whatever it returned;
-    - a file: when the newest file a `Completed` run read to its end was written;
-    - a `Partial` run that read its source to the end, the same. It guessed the file's encoding, or
-      the source deleted records before it read them.
-    - a `Partial` run that stopped before the end: its start. It wrote everything it read.
-- **Which endpoints.**
-    - A stuck endpoint holds its own table only.
-    - An endpoint just added counts once one of its runs writes the table.
-    - A disabled endpoint still counts, with what its runs last attested: its rows stop there.
-- **What attests nothing.** A file already read, or no file at all: the expected export did not
-  come. A `Failed` or `Cancelled` run. A run still running.
-- **The oldest one.** A metric reads several tables, through its entity, its joins and other
-  entities' views. Its date is the oldest of their sources. One stuck feed holds it.
-- **A joined metric.** An entity that [joins a metric](../entities-metric-joins.md) reads its
-  result. That result's own `data as of` counts as one more source. A joined metric with no result
-  yet leaves no date.
-- **No date.** A source with no run that attests has no date, so neither has what reads it. The
-  same for a table that no connector writes any more, its connector deleted: nothing attests it.
-  The same for a table only a deleted endpoint wrote.
-- **After an upgrade from before 1.17.** The runs from before it attest nothing. A file source has
-  no date until a run reads a new file. A database, an API or a topic gets one at its next run. An
-  endpoint that has not written since the upgrade counts for every table of its connector until one
-  of its runs writes its table.
+??? note "Every case: a disabled endpoint, a partial run, a file already read"
+
+    - **Each source.** A source is a connector, or each of its endpoints whose runs wrote the table,
+      even rows it already held. It is as recent as the newest instant its runs attest:
+        - a database, an API or a topic: a `Completed` run's start, whatever it returned;
+        - a file: when the newest file a `Completed` run read to its end was written;
+        - a `Partial` run that read its source to the end, the same. It guessed the file's encoding, or
+          the source deleted records before it read them.
+        - a `Partial` run that stopped before the end: its start. It wrote everything it read.
+    - **Which endpoints.**
+        - A stuck endpoint holds its own table only.
+        - An endpoint just added counts once one of its runs writes the table.
+        - A disabled endpoint still counts, with what its runs last attested: its rows stop there.
+    - **What attests nothing.** A file already read, or no file at all: the expected export did not
+      come. A `Failed` or `Cancelled` run. A run still running.
+    - **The oldest one.** A metric reads several tables, through its entity, its joins and other
+      entities' views. Its date is the oldest of their sources. One stuck feed holds it.
+    - **A joined metric.** An entity that [joins a metric](../entities-metric-joins.md) reads its
+      result. That result's own `data as of` counts as one more source. A joined metric with no result
+      yet leaves no date.
+    - **No date.** A source with no run that attests has no date, so neither has what reads it. The
+      same for a table that no connector writes any more, its connector deleted: nothing attests it.
+      The same for a table only a deleted endpoint wrote.
+    - **After an upgrade from before 1.17.** The runs from before it attest nothing. A file source has
+      no date until a run reads a new file. A database, an API or a topic gets one at its next run. An
+      endpoint that has not written since the upgrade counts for every table of its connector until one
+      of its runs writes its table.
 
 ### Which source holds the date
 
@@ -751,9 +883,6 @@ data as of: <date> (held by <connector>/<endpoint>)
   connector whose runs carry no endpoint is named alone. A [joined metric](../entities-metric-joins.md)
   that holds the date is named `metric <name>`. A chat answer read from a heavy metric's result names
   that result's source, as `lm metric get` does.
-- **A tie.** Two sources attest the same instant: the first by connector name holds it, then the
-  first by endpoint name. A connector comes before a joined metric, and joined metrics go by
-  name.
 - **Who sees the name.** Only who may open that source:
     - a connector: an integrator, unscoped or holding every one of its scopes as it is tagged now.
       A user without the integrator role never sees a connector's name;
@@ -793,14 +922,14 @@ export:
 
 ```
 $ lm connector run acme-buy-purchase-lines
-run scheduled: 3c812bb6-d214-488a-b3ab-d1ced5d1bbdf
-$ lm run get 3c812bb6
+run scheduled: 0358c9eb-019c-4096-9b8f-68dd61204e92
+$ lm run get 0358c9eb
 ID        CONNECTOR                ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-3c812bb6  acme-buy-purchase-lines  default   Completed  0   0    0        0             2026-12-11 18:50  2026-12-11 18:50  
+0358c9eb  acme-buy-purchase-lines  default   Completed  0   0    0        0             2026-12-28 15:41  2026-12-28 15:41  
 • 1 file(s) unchanged since they were last read — not read again
 $ lm metric get supplier_promises | tail -3
   data as of: 2026-04-29T16:00:00Z (held by acme-buy-purchase-lines/default)
-  computed 2026-12-11T17:50:34.005927Z
+  computed 2026-12-28T14:41:23.002502Z
   coverage 2026-04-29T16:00:00Z
 ```
 
@@ -876,10 +1005,10 @@ prints, and `as_of` its `data as of`:
 - A metric without `materialize: true` publishes nothing.
 
 To be told when a *group* changes, not every result: a process can watch the metric and decide
-when a group enters a condition — [Watch a metric](processes.md#watch-a-metric).
+when a group enters a condition — [Watch a metric](processes-metrics.md#watch-a-metric).
 
 An Export can send each new result to a partner as a file, on SFTP or S3:
-[On each publication](exports.md#on-each-publication).
+[On each publication](exports-metric.md#on-each-publication).
 
 ### Re-applying the same manifest
 
@@ -890,7 +1019,7 @@ A materialised metric is then computed again, and reads not computed yet until i
 $ lm metric apply -f docs/apps/demo/metrics/30-orders-by-week.yaml
 Applied metric "orders_by_week" (definition version 2)
 $ lm metric get orders_by_week
-Error: metric orders_by_week is not computed yet (since 2026-12-11T17:49:17.263933Z) — retry in a moment
+Error: metric orders_by_week is not computed yet (since 2026-12-28T14:40:23.159747Z) — retry in a moment
 ```
 
 Apply a materialised metric when its manifest changes, not on every deployment.
@@ -908,9 +1037,8 @@ Two settings of the hub stop a computation:
   rows of the metric by default.
 
 Here the hub was restarted with `lumnik.metric.materialize.max-points=2`. The metric has three
-weeks. A new order landed, and its computation failed. In between, the ERP exported the same 13
-orders again, and the identical re-apply above computed the metric again. So `data as of` and
-`computed` are later than in the captures before:
+weeks. A new order landed, and its computation failed. This capture comes from another run of the same
+steps, so its dates differ from the ones before:
 
 ```
 $ lm metric get orders_by_week
@@ -924,8 +1052,8 @@ WEEK        WEEKLY_AMOUNT  WEEKLY_ORDERS  _DISPUTED
   weekly_amount: EUR
   weekly_amount = sum(amount), by week of ordered_on, UTC
   weekly_orders = count(rows), by week of ordered_on, UTC
-  data as of: 2026-12-11T18:18:29.978535Z (held by acme-desk-orders-typed/default, as served)
-  computed 2026-12-11T18:18:37.075745Z, refreshing since 2026-12-11T18:20:01.374917Z
+  data as of: 2026-12-28T14:46:45.190790Z (held by acme-desk-orders-typed/default, as served)
+  computed 2026-12-28T14:46:50.012789Z, refreshing since 2026-12-28T14:46:57.702521Z
   last error: the metric has more than 2 groups
 ```
 
@@ -980,14 +1108,7 @@ chat, whatever else the scope holds.
 ## See also
 
 - [Entities](../entities.md) — what a metric reads.
-- [kind: Metric — position among peers](metrics-across.md) — each group's share, rank and ABC class
-  among the others.
-- [kind: Metric — a measure over time](metrics-over-time.md) — each group's mean and spread over complete periods,
-  its XYZ class, and its Syntetos–Boylan class.
-- [kind: Metric — a period that follows the calendar](metrics-periods.md) — the quarter to date against the same
-  days of the one before, on each group's row.
-- [kind: Metric — a delay in days](metrics-durations.md) — the days between two dates of a row, a line still open
-  counted to the day the sources attest.
+- [Which page do I need?](#which-page-do-i-need) — the other metric pages.
 - [Scopes](../rag/scopes.md) — who reads a metric.
 - [When Ask refuses](../transparency/ask-honesty.md) — the `metric:` line among the others.
 - [HTTP API](../rag/http-api.md#analytic-response-mode-analytic) — the `metrics` field of an Ask answer.

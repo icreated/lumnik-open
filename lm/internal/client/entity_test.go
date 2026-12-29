@@ -64,6 +64,21 @@ func TestEntityApply_400(t *testing.T) {
 	assert.Equal(t, 400, apiErr.Status)
 }
 
+// #2746: the delete asks lm_admin alone; an admin who is no integrator is refused the workflows' list, and still deletes.
+func TestEntityWatchers_saysWhatTheRoleDoesNotList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/workflows" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name":"low-stock","table":"connector.v_customer","enabled":true}]`))
+	}))
+	defer srv.Close()
+	on, err := New(config.Context{Server: srv.URL}).EntityWatchers("Customer")
+	require.NoError(t, err)
+	require.Equal(t, []string{"process low-stock", "any workflow on it (your role does not list them)"}, on)
+}
+
 func TestEntityDelete_success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodDelete, r.Method)

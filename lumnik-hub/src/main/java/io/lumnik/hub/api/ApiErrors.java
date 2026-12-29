@@ -108,6 +108,18 @@ public final class ApiErrors {
         return status(400, why).build();
     }
 
+    /** The body a door cannot do without, or the 400: an empty one, or {@code null}, arrives as null (#2747). */
+    public static <T> T requireBody(T body) {
+        if (body == null) throw new BadRequestException(badRequest("the request needs a JSON body"));
+        return body;
+    }
+
+    /** The 400 for a text its column cannot hold (#2747): the limit named, the value never. */
+    public static void requireLength(String field, String value, int max) {
+        if (value != null && value.codePointCount(0, value.length()) > max)
+            throw new BadRequestException(badRequest(field + " takes at most " + max + " characters"));
+    }
+
     /**
      * The dress itself, for any status: {@code {"error": why}} typed JSON. Every helper above is this
      * plus a status; a status with no helper of its own (422, 429, 5xx) calls it directly. A builder,

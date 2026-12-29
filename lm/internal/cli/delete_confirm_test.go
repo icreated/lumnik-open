@@ -41,6 +41,13 @@ func runAgainstStub(t *testing.T, dryRunStatus int, dryRunBody, stdin string, ar
 			_, _ = w.Write([]byte(`[{"id":"c1","name":"orders","typeId":"csv-file"}]`))
 		case r.URL.Path == "/api/search-indexes":
 			_, _ = w.Write([]byte(`[{"name":"pool-products","entity":"Product"},{"name":"pool-orders","entity":"Order"}]`))
+		case r.URL.Path == "/api/processes": // #2746: on the view, off, on another view, on a metric
+			_, _ = w.Write([]byte(`[{"name":"low-stock","table":"connector.v_product","enabled":true},
+				{"name":"asleep","table":"connector.v_product","enabled":false},
+				{"name":"late","table":"connector.v_order","enabled":true},{"name":"share","metric":"product","enabled":true}]`))
+		case r.URL.Path == "/api/workflows":
+			_, _ = w.Write([]byte(`[{"name":"stock-life","table":"connector.v_product","enabled":true},
+				{"name":"order-life","table":"connector.v_order","enabled":true}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -67,7 +74,7 @@ var destructiveDeletes = []struct {
 		"Type 'delete' to delete connector orders (csv-file) — 1204 rows of connector.t_orders, its run history and RAG chunks: ",
 		"/api/platform/connectors/c1"},
 	{[]string{"entity", "delete", "product"},
-		"Type 'delete' to delete entity product — its view (for every tenant if the entity is shared), and search index pool-products: ",
+		"Type 'delete' to delete entity product — its view (for every tenant if the entity is shared), and search index pool-products; it also disables process low-stock, workflow stock-life: ",
 		"/api/entities/product"},
 	{[]string{"search", "rm", "pool-products"},
 		"Type 'delete' to delete search index pool-products over entity Product — its projected documents are purged: ",

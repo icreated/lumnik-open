@@ -3,6 +3,7 @@ package io.lumnik.hub.workflow;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import jakarta.inject.Inject;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -32,7 +33,9 @@ class WorkflowObservationStoreIT {
     void full_lifecycle_insert_transition_alert_and_cross_tenant_binding() throws Exception {
         Instant t0 = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
-        store.insertNew(TENANT, WF, "CMD-1", "EN_COURS", t0);
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.insertNew(c, TENANT, WF, Map.of("CMD-1", "EN_COURS"), t0);
+        });
         Map<String, WorkflowObservationStore.Observation> all = store.loadAll(TENANT, WF);
         assertThat(all).containsKey("CMD-1");
         assertThat(all.get("CMD-1").state()).isEqualTo("EN_COURS");
@@ -40,11 +43,15 @@ class WorkflowObservationStoreIT {
         assertThat(all.get("CMD-1").firstObservedAt()).isEqualTo(t0);
         assertThat(all.get("CMD-1").alertedAt()).isNull();
 
-        store.markAlerted(TENANT, WF, "CMD-1", t0.plusSeconds(60));
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.markAlerted(c, TENANT, WF, "CMD-1", t0.plusSeconds(60));
+        });
         assertThat(store.loadAll(TENANT, WF).get("CMD-1").alertedAt()).isNotNull();
 
         Instant t1 = t0.plusSeconds(120);
-        store.recordTransition(TENANT, WF, "CMD-1", "EN_COURS", "TERMINE", t1);
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.recordTransition(c, TENANT, WF, "CMD-1", "EN_COURS", "TERMINE", t1);
+        });
         WorkflowObservationStore.Observation after = store.loadAll(TENANT, WF).get("CMD-1");
         assertThat(after.state()).isEqualTo("TERMINE");
         assertThat(after.since()).isEqualTo(t1);
@@ -74,10 +81,12 @@ class WorkflowObservationStoreIT {
             st.execute("DELETE FROM core.workflow_observation WHERE doc_key LIKE 'LSTALL-%'");
         }
         Instant now = Instant.now();
-        store.insertNew(1L, "wf-a", "LSTALL-OLD", "draft", now.minusSeconds(3600));
-        store.insertNew(1L, "wf-b", "LSTALL-MID", "sent",  now.minusSeconds(1800));
-        store.insertNew(1L, "wf-a", "LSTALL-NEW", "paid",  now.minusSeconds(60));
-        store.insertNew(2L, "wf-a", "LSTALL-T2",  "draft", now.minusSeconds(7200)); // other tenant
+        Jdbc.transaction(adminDs, "tape", c -> {
+            store.insertNew(c, 1L, "wf-a", Map.of("LSTALL-OLD", "draft"), now.minusSeconds(3600));
+            store.insertNew(c, 1L, "wf-b", Map.of("LSTALL-MID", "sent"), now.minusSeconds(1800));
+            store.insertNew(c, 1L, "wf-a", Map.of("LSTALL-NEW", "paid"), now.minusSeconds(60));
+            store.insertNew(c, 2L, "wf-a", Map.of("LSTALL-T2", "draft"), now.minusSeconds(7200)); // other tenant
+        });
 
         var rows = store.listAll(1L, null, null, 10).stream()
             .filter(r -> r.docKey().startsWith("LSTALL-")).toList();

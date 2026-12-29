@@ -25,6 +25,7 @@ type onboarding struct {
 	fail   func(string)
 	read   func(title, body string)
 	done   func(page string)
+	stays  func() func() bool // called now, whether the page in front is still the one it was
 }
 
 // step is one question of a guided setup.
@@ -136,7 +137,8 @@ func (o onboarding) csv() {
 		{"Scope (Enter: the hub's default): ", false},
 	}, func(a []string) {
 		path, name, scope := a[0], a[1], a[2]
-		o.say("ingesting " + path + "…")
+		o.say("ingesting " + path + "… its result shows here when it ends, in minutes for a large file")
+		stays := o.stays()
 		resources.Background(o.app, func() func() {
 			f, err := os.Open(path)
 			if err != nil {
@@ -150,7 +152,9 @@ func (o onboarding) csv() {
 					return
 				}
 				o.say(ingestedLine(path, res))
-				o.done("tables")
+				if stays() { // a long load ends on whatever page the user went on to: it does not take it away (#2705)
+					o.done("tables")
+				}
 				if len(res.Warnings) > 0 { // whole sentences: a view that wraps and stays, never the one-row footer
 					o.read(" warnings of the load ", tview.Escape(strings.Join(res.Warnings, "\n\n")))
 				}
@@ -170,6 +174,7 @@ func (a *App) onboard(kind string) bool {
 		fail:   a.showError,
 		read:   a.showText,
 		done:   a.switchTo,
+		stays:  func() func() bool { page, _ := a.pages.GetFrontPage(); return a.frontIs(page) },
 	}
 	switch kind {
 	case "jdbc-generic":

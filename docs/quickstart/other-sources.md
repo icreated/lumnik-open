@@ -85,6 +85,11 @@ The one-shot leaves no manifest. Write a `csv-file` manifest under **the name th
 registered**: `--name acme-billing` was registered as `acme_billing`. Read it in
 `lm connector list`. Another name creates a second connector.
 
+**The nightly connector writes a new table,** `connector.t_acme_billing`. The one-shot's `ext.acme_billing` stays, and is never
+refreshed. To keep one table only, run `lm connector delete acme_billing`, then apply the manifest: there is nothing to
+resume. In the new table numbers land as text: add
+[`parse-number`](../connectors/transformers.md#parse-number-numbers-are-1-23456-or-123).
+
 ```yaml
 apiVersion: connectors.lumnik.io/v1
 kind: Connector

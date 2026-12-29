@@ -27,18 +27,15 @@ public final class RequestHeaders {
         for (Object o : list) {
             if (!(o instanceof Map<?, ?> h) || h.get("name") == null) continue;
             String name = String.valueOf(h.get("name"));
-            String value;
             if (h.get("value") != null) {
-                value = String.valueOf(h.get("value"));
+                out = out.withHeader(name, String.valueOf(h.get("value")));
             } else if (h.get("value_env") != null) {
                 String envName = String.valueOf(h.get("value_env"));
-                value = secrets.apply(envName);
+                String value = secrets.apply(envName);
                 if (Text.blank(value))
                     throw new AuthConfigException("Header " + name + " unavailable (env=" + envName + ")");
-            } else {
-                continue;
+                out = out.withCredentialHeader(name, value);
             }
-            out = out.withHeader(name, value);
         }
         return out;
     }

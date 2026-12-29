@@ -17,7 +17,10 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -76,12 +79,35 @@ public class ConnectorScheduler {
     } catch (Exception e) {
       LOG.error("ConnectorScheduler.tick() failed; will retry in 1m", e);
     }
+    heldBackTooLong().forEach(LOG::warn);
+  }
+
+  /** How many ticks in a row a tenant waits for its own runs before it is said: a night's burst passes without a word. */
+  static final int HELD_BACK_TICKS = 5;
+
+  /** For how many ticks in a row each tenant has waited for its own runs. */
+  private final Map<Long, Integer> heldBackFor = new HashMap<>();
+
+  /** #2762: one line for each tenant that has just waited {@link #HELD_BACK_TICKS} ticks, once per wait: who waits, and for whom. */
+  List<String> heldBackTooLong() {
+    RunPlaces places = engine.scheduledRunPlaces();
+    Map<Long, Integer> now = places.heldBack();
+    heldBackFor.keySet().retainAll(now.keySet());
+    List<String> lines = new ArrayList<>();
+    now.forEach((tenant, endpoints) -> {
+      if (heldBackFor.merge(tenant, 1, Integer::sum) != HELD_BACK_TICKS) return;
+      lines.add(("tenant %d has waited %d minutes for its own runs: it may hold %d of this hub's %d places, and %d of its "
+          + "scheduled endpoints wait. If a source went silent, cancel its run: lm run list, then lm run cancel ID")
+          .formatted(tenant, HELD_BACK_TICKS, places.share(), places.total(), endpoints));
+    });
+    return lines;
   }
 
   // Exposed for tests.
   public int tick() {
     ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
     int submitted = 0;
+    engine.sharePlaces();
     for (DueConnector c : listDueConnectors()) {
       Instant reference = c.lastStarted() != null ? c.lastStarted() : c.createdAt();
       if (!isCronDue(c.schedule(), reference, now)) continue;
@@ -92,7 +118,7 @@ public class ConnectorScheduler {
         LOG.debugf("ConnectorScheduler: connector %s due but its slot or this tick is outside window %s — skipped", c.id(), c.window());
         continue;
       }
-      // #897: a fan-out still waiting for run permits has written no row for this slot yet, so the
+      // #897: a fan-out still waiting for places has written no row for this slot yet, so the
       // cron check above still reads the connector as due; another fan-out would run it twice.
       if (engine.hasPendingFanOut(c.id())) {
         LOG.debugf("ConnectorScheduler: connector %s due but its previous fan-out is still waiting for a run slot", c.id());

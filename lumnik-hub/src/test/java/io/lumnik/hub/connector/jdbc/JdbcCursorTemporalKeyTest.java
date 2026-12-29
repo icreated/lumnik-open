@@ -5,20 +5,26 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The cursor is persisted as JSON (a jsonb column) and read back by the next chunk. A primary-key value
@@ -133,6 +139,26 @@ class JdbcCursorTemporalKeyTest {
 
   private static JdbcCursor writtenBefore(String json) throws Exception {
     return JdbcCursor.fromConnectorCursor(new ConnectorCursor(M.readTree(json), Instant.now()));
+  }
+
+  /** #2722: a date an earlier hub stored says what day it was, but on the days infinity fell on; one stored now always does. */
+  @ParameterizedTest
+  @ValueSource(strings = {"8994-08-16", "8994-08-17", "9055-12-02", "9055-12-03", "9999-12-31", "+10000-01-01", "+18994-08-17"})
+  void a_stored_date_is_the_day_it_was(String day) throws Exception {
+    Date read = Date.valueOf(LocalDate.parse(day));
+    JdbcCursor back = persisted(new JdbcCursor("D", read, Map.of("D", read)));
+    assertEquals(read, back.value());
+    assertEquals(read, back.pk().get("D"));
+    assertTrue(back.resumableBy("D", List.of("D")));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"date, 8994-08-16, false", "date, 8994-08-17, false", "date, 9055-12-02, false", "date, 9055-12-03, false",
+      "date, 8994-08-18, true", "date, 9999-12-31, true", "timestamp, 292278994-08-17 00:00:00.0, false",
+      "timestamp, 292269055-12-03 00:00:00.0, true"})
+  void a_position_stored_before_is_gone_on_from_when_it_is_known(String type, String text, boolean known) throws Exception {
+    String typed = "{\"col\":\"D\",\"value\":\"%s\",\"valueType\":\"%s\",\"pk\":{\"id\":1}}".formatted(text, type);
+    assertEquals(known, writtenBefore(typed).resumableBy("D", List.of("id")));
   }
 
   @Test

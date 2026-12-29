@@ -64,10 +64,10 @@ is written. Now run it:
 
 ```
 $ lm connector run acme-partners
-run scheduled: 9deb9cb6-d9bc-427f-ba27-5af060647f19
+run scheduled: 9017746c-e30c-440d-a986-0a30255b226e
 $ lm run list --connector acme-partners
-ID        CONNECTOR      ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-9deb9cb6  acme-partners  partners  Completed  2400  2400  0        0             2026-10-19 01:39  2026-10-19 01:39
+ID        CONNECTOR      ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+9017746c  acme-partners  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 `STARTED` / `ENDED` print in your terminal's time zone; `schedule` is evaluated in UTC.
@@ -346,9 +346,9 @@ API may page by different conventions:
 
 ```
 $ lm run list --connector acme-saas
-ID        CONNECTOR  ENDPOINT         STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-9d7a4883  acme-saas  link-partners    Completed  2400  2400  0        0             2026-10-19 01:40  2026-10-19 01:40
-3531807d  acme-saas  cursor-partners  Completed  2400  2400  0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR  ENDPOINT         STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+9edcfd75  acme-saas  link-partners    Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+f7dbde16  acme-saas  cursor-partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 `lm run list` shows **one run per endpoint**. `stripe` and `drf-page` are two of the
@@ -381,174 +381,10 @@ spec:
 Only these five keys belong in `spec.defaults`. `lm validate` names any other. A mistake in a
 default is reported once, at `spec.defaults.<key>`.
 
-## Auth
+## Credentials
 
-| Kind | Config |
-|---|---|
-| `bearer` | `token_env: VAR_NAME` (preferred), or `token_value: "..."` (dev only); optional `scheme` (`Bearer`) |
-| `basic` | `username` + `password_env: VAR_NAME` |
-| `api-key` | `in: header\|query`, `name`, `value_env: VAR_NAME` |
-| `oauth2` | `token_url`, `client_id`, `client_secret_env: VAR_NAME`; optional `scope`, `client_auth: basic\|post` — [below](#oauth2-client-credentials) |
-| `session` | `login_url`, `username`, `password_env: VAR_NAME`; optional `prime_url`, `username_field`, `password_field`, `csrf_field` — [below](#a-form-login-session) |
-| `none` | no credentials (the default when `auth:` is omitted) |
-
-Every auth `*_env` field names an [`lm secret`](../cli/lm-reference.md#data-runs-answers) entry of
-your tenant. The hub's environment is not read. Set the value before `lm apply`:
-
-```bash
-lm secret set ACME_BASIC_PW     # prompts at the keyboard; what you type is not shown
-lm secret scope ACME_BASIC_PW billing
-```
-
-A connector reads a secret only when it carries every scope of the secret
-([secret scopes](../admin-console-guide.md#which-connectors-may-read-a-secret-its-scopes)).
-
-- `scheme` is the word before a bearer token. An API on Django REST Framework's token
-  authentication, NetBox for one, wants `Authorization: Token <key>` and refuses `Bearer`:
-  `auth: { kind: bearer, scheme: Token, token_env: NETBOX_TOKEN }`. One word that starts with a letter,
-  then letters, digits, `-` or `_`, at most 32 characters.
-- `basic`, `api-key` and `session` have **no inline field**: the value comes from `password_env` /
-  `value_env`, or not at all.
-- `bearer`: when both are set, `token_env` wins and `token_value` is ignored, even if nothing
-  resolves under `token_env`. Declare one or the other.
-
-If the API writes your credential back into a response — an error that repeats the token it
-received, for instance — lumnik hides it as `<redacted>` before showing that response anywhere
-(`lm source rest test`, a failed run). The data you ingest is never rewritten.
-[Credentials a source writes back](../security/echoed-credentials.md)
-
-A credential that does not resolve is named before any run:
-
-```
-$ lm source rest test acme-badauth
-ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
-partners  GET     -       0      Basic password unavailable (env=ACME_NOT_SET_PW)
-Error: 1 of 1 enabled endpoint(s) did not answer with readable data
-```
-
-### OAuth2 client credentials
-
-A SaaS that hands out a client id and a secret, and wants a short-lived token on every call:
-
-```yaml
-auth:
-  kind: oauth2
-  token_url: https://auth.saas.example/oauth/token
-  client_id: lumnik-orders
-  client_secret_env: SAAS_CLIENT_SECRET
-  scope: orders.read            # optional, space-separated
-  client_auth: basic            # optional: basic (the default) or post
-```
-
-- lumnik asks `token_url` for a token, keeps it as long as it is valid, and asks for a new one
-  shortly before it expires.
-- If the API refuses a token during a run (for example after rotating its keys), lumnik asks for
-  a new one once and repeats the request.
-- `client_auth: basic` works with almost every server; use `post` only if the server's
-  documentation asks for it.
-
-With the secret set and the grant accepted, the pre-flight reads the first page:
-
-```
-$ lm source rest test saas-orders
-ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
-orders    GET     200     25     ok
-```
-
-Once the SaaS has revoked that secret, the same command and the next run both say so:
-
-```
-$ lm source rest test saas-orders
-ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
-orders    GET     -       0      OAuth2 token refused by the authorization server: HTTP 401 invalid_client
-Error: 1 of 1 enabled endpoint(s) did not answer with readable data
-```
-
-What `lm source rest test` and a failed run say:
-
-| Cause | Verdict |
-|---|---|
-| `client_secret_env` resolves to nothing | `OAuth2 client secret unavailable (env=SAAS_CLIENT_SECRET)` |
-| The server refuses the grant | `OAuth2 token refused by the authorization server: HTTP 401 invalid_client` |
-| `token_url` cannot be reached | `OAuth2 token request failed: host not resolved` |
-| The answer carries no token | `OAuth2 token response carries no access_token` |
-
-`invalid_client` and the other codes OAuth 2.0 defines come from the authorization server. A code
-outside them, the server's description, the secret and the token are never shown.
-
-### A form login (session)
-
-An older web application often has no API token: a user logs in through a form, and the server
-keeps a session cookie (`JSESSIONID`). Spring MVC behind Spring Security works this way, and so does
-Struts or any servlet application behind the container's own login (`j_security_check`).
-
-Behind the container's login (Tomcat, WebLogic, …):
-
-```yaml
-auth:
-  kind: session
-  login_url: http://clinic.internal/petclinic/j_security_check
-  prime_url: http://clinic.internal/petclinic/vets.json   # a protected page
-  username: lumnik
-  password_env: CLINIC_PASSWORD
-  username_field: j_username
-  password_field: j_password
-```
-
-Behind Spring Security's login form:
-
-```yaml
-auth:
-  kind: session
-  login_url: https://app.internal/login
-  username: lumnik
-  password_env: APP_PASSWORD
-  csrf_field: _csrf             # the hidden input of the login page
-```
-
-- lumnik first reads `prime_url` (by default `login_url`) to get a session cookie. With
-  `csrf_field`, it also reads the token from the page's hidden input of that name.
-- Then it posts `username_field` and `password_field` (by default `username` and `password`) to
-  `login_url`, and keeps the session cookie the login sets.
-- The container's login wants a protected page as `prime_url`: it remembers that page, then
-  accepts the form.
-- lumnik keeps the session for the connector, run after run, while the hub runs. It logs in again when the
-  application stops accepting it, and repeats the request once.
-- The cookie is sent only to the origin of `login_url` (scheme, host, port), as a browser does. An
-  endpoint on another host is refused. `prime_url` must be on the same origin.
-
-With the password set and the login accepted, the pre-flight reads the first page:
-
-```
-$ lm source rest test clinic-vets
-ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
-vets      GET     200     6      ok
-```
-
-With a password the application no longer accepts:
-
-```
-$ lm source rest test clinic-vets-old
-ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
-vets      GET     -       0      session login set no new cookie (HTTP 200): the credentials or the form's field names are refused
-Error: 1 of 1 enabled endpoint(s) did not answer with readable data
-```
-
-A login that works sets a new session cookie, which is how lumnik tells it from a refused one: the
-container answers a wrong password with its error page, not with an error status.
-
-| Cause | Verdict |
-|---|---|
-| `password_env` resolves to nothing | `session password unavailable (env=CLINIC_PASSWORD)` |
-| Wrong password or wrong field names | `session login set no new cookie (HTTP 200): the credentials or the form's field names are refused` |
-| No hidden input named `csrf_field` | `session prime_url page has no input named '_csrf'` |
-| The login answers an error | `session login answered HTTP 500` |
-| Refused again right after a new login | `session refused: the source still answers HTTP 302 after a fresh login` |
-| An endpoint on another origin | `session cookie stays with the login's origin (http://clinic.internal:80): a request to another origin is refused` |
-
-The password and the session cookie are never shown.
-
-Not covered: logins that need JavaScript, a second factor, or a redirect to SAML or CAS.
+<a id="auth"></a><a id="oauth2-client-credentials"></a><a id="a-form-login-session"></a>A bearer token, a basic login, a key, OAuth2 or a login form: declare `auth:` and name the secret, never its value. Each
+kind has its example: [Auth](rest/auth.md).
 
 ## An internal CA
 
@@ -693,7 +529,8 @@ spec:
 ```
 
 - Each entry needs `name` + **exactly one** of `value` / `value_env`.
-- `value_env` reads like an auth `*_env` field: an `lm secret` entry.
+- `value_env` reads like an auth `*_env` field: an `lm secret` entry. lumnik then knows the header is a credential, and hides
+  it from what it shows, whatever its name. A `value` written in the manifest is not a secret.
 - A `value_env` that resolves to nothing is an error, not a missing header: the run,
   `lm source rest test` and `lm source rest probe` stop before sending the request. The error
   names the header and the reference, never a value.
@@ -834,6 +671,7 @@ A new `promote` entry adds its column on the next run — see
     `lm connector delete` removes the connector's rows from its `ext.*` tables (a table goes
     with the last connector writing into it), and every RAG chunk it produced. To empty one
     endpoint's rows and keep the connector, see [Empty one endpoint's rows](#empty-one-endpoints-rows).
+    Two connectors write the same table? See [Who a shared row belongs to](#who-a-shared-row-belongs-to).
 
 ## When the source misbehaves
 
@@ -900,13 +738,13 @@ still declares `"total": 2400`:
 
 ```
 $ lm run list --connector acme-witness
-ID        CONNECTOR     ENDPOINT    STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-03b05ee0  acme-witness  versioned   Completed  2400  2400  0        0             2026-10-19 01:40  2026-10-19 01:40
-a368b49d  acme-witness  incomplete  Failed     2000  2000  0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR     ENDPOINT    STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+0e359899  acme-witness  versioned   Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+41d895ba  acme-witness  incomplete  Failed     2000  2000  0        0             2026-12-28 21:28  2026-12-28 21:28
 
-$ lm run get a368b49d
-ID        CONNECTOR     ENDPOINT    STATUS  IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-a368b49d  acme-witness  incomplete  Failed  2000  2000  0        0             2026-10-19 01:40  2026-10-19 01:40
+$ lm run get 41d895ba
+ID        CONNECTOR     ENDPOINT    STATUS  IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+41d895ba  acme-witness  incomplete  Failed  2000  2000  0        0             2026-12-28 21:28  2026-12-28 21:28
 ✖ run failed: Endpoint 'incomplete': the source declared 2400 rows but this run returned 2300 — refusing to report a partial extract as a complete one
 ```
 
@@ -1168,7 +1006,7 @@ document. Where it may connect: [Where the hub connects](../security/outbound-ad
 ### Empty one endpoint's rows
 
 `lm endpoint purge` deletes the rows one endpoint has landed and keeps the connector, its other
-endpoints and its run history. `--dry-run` only counts:
+endpoints and its run history. In a table several write, see [who a shared row belongs to](#who-a-shared-row-belongs-to). `--dry-run` only counts:
 
 ```
 $ lm endpoint purge acme-incremental/partners --dry-run
@@ -1185,6 +1023,22 @@ Nothing to purge: this endpoint has no rows
 - `--force` skips the question.
 - Add `lm endpoint reset-cursor` to re-read the endpoint from scratch on the next run.
 - In `lm ui`, `Del` on `:endpoints` does the same, with the same count and question.
+
+### Who a shared row belongs to
+
+Two connectors, or two endpoints of one connector, can write the same table. **A row belongs to the last one that changed
+it.** `lm connector delete` and `lm endpoint purge` remove the rows that belong to the one you name, and no other.
+
+A creates the row `k1`. Then B sends `k1`:
+
+| B sent | The row belongs to | You delete A | You delete B |
+|---|---|---|---|
+| other content | B | the row stays, as B wrote it | the row goes |
+| the same content | A | the row goes, though B sends it too | the row stays |
+
+- **You deleted B, and A still sends the row?** It comes back when A reads it again. If A reads only what is new, run
+  `lm endpoint reset-cursor` on A's endpoint, then run A.
+- **An endpoint that no longer exists cannot be purged.** The rows it changed last go with `lm connector delete`.
 
 ### Add a typed column later
 
@@ -1204,11 +1058,11 @@ fills it as rows are read again.
 $ lm apply -f acme-partners.yaml
 Applied connector "acme-partners" — 1 endpoint
 $ lm connector run acme-partners
-run scheduled: b9a1bf1a-f9dc-403c-a2d4-6cdab8fb7f79
+run scheduled: 164d1a43-35c3-463c-8253-a71b26a9450c
 $ lm run list --connector acme-partners
-ID        CONNECTOR      ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-b9a1bf1a  acme-partners  partners  Completed  2400  2400  0        0             2026-10-19 07:25  2026-10-19 07:25
-9af1c00d  acme-partners  partners  Completed  2400  2400  0        0             2026-10-19 07:25  2026-10-19 07:25
+ID        CONNECTOR      ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+164d1a43  acme-partners  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+9017746c  acme-partners  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 ```

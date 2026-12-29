@@ -121,7 +121,7 @@ class MatchKeyEncodingViewParityIT {
     List<String[]> samples = List.of(
         new String[] {"abc", "eu"},
         new String[] {"a|b", "eu:west"},  // both encoding separators present in the VALUE
-        new String[] {"", "eu"},          // empty component
+        new String[] {" F-1 ", "eu"},     // spaces around a value are the key's own
         new String[] {"héllo", "日本"}     // multibyte UTF-8: octet_length must match Java's UTF-8 byte count
     );
 
@@ -130,6 +130,20 @@ class MatchKeyEncodingViewParityIT {
       String expected = MatchKeyEncoding.encode(List.of(s[0], s[1]));
       String actual = readCanonicalKey(s[0], s[1]);
       assertThat(actual).as("tuple %s/%s", s[0], s[1]).isEqualTo(expected);
+    }
+  }
+
+  /** #2789: an empty or blank component is no key, so there is no row to encode: neither side knows such a key. */
+  @Test
+  void aBlankComponentIsNoKeyOnEitherSide() throws Exception {
+    for (String blank : new String[] {"", "   "}) {
+      insertRow(blank, "north");
+      assertThat(EntityViewCompiler.isKey(blank)).isFalse();
+    }
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+         ResultSet rs = st.executeQuery("SELECT count(*) FROM " + VIEW + " WHERE region = 'north'")) {
+      rs.next();
+      assertThat(rs.getInt(1)).isZero();
     }
   }
 }

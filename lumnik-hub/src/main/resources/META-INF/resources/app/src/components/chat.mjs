@@ -1,7 +1,7 @@
 import { html, useEffect, useRef } from '../html.mjs';
 import { Refusal } from './refusal.mjs';
 import { dataAsOfLine, doorGesture, disputedBlock, analyticAsk } from '../format.mjs';
-import { previousOf, detach, understoodLine, continuesLabel } from '../thread.mjs';
+import { previousOf, detach, understoodLine, continuesLabel, ask, settle } from '../thread.mjs';
 
 // D1-D6: the Chat tab — ported from the spike's renderChat/sendQuestion/bubble (m/index.html
 // ~L518-565). Thread state (`log`/`setLog`) is LIFTED to app.mjs so it survives tab switches
@@ -10,12 +10,12 @@ import { previousOf, detach, understoodLine, continuesLabel } from '../thread.mj
 const HINT = 'Je suis lumnik. Pose une question sur tes données — je réponds avec le SQL montré, ou je refuse honnêtement. '
   + 'Tu peux enchaîner : « et seulement… ». Je ne retiens que la dernière question à laquelle j\'ai répondu, '
   + 'et je l\'oublie si la page se recharge.';
-const WAITING = '… je regarde tes données';
+let asked = 0; // one per question: apart from the component, which a tab switch unmounts while an answer is on its way
 
 export function Chat({ api, scope, log, setLog, onOpenFiches }) {
   const inputRef = useRef(null);
   const previous = previousOf(log);
-  const waiting = log.length > 0 && log[log.length - 1].role === 'wait';
+  const waiting = log.length > 0 && log[log.length - 1].role === 'wait'; // the last one: an older one may never answer
 
   useEffect(() => {
     requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight));
@@ -26,8 +26,8 @@ export function Chat({ api, scope, log, setLog, onOpenFiches }) {
     const question = (el.value || '').trim();
     if (!question) return;
     el.value = '';
-    const withMe = [...log, { role: 'me', text: question }];
-    setLog([...withMe, { role: 'wait', text: WAITING }]);
+    const id = ++asked;
+    setLog((now) => ask(now, id, question));
 
     let reply;
     try {
@@ -43,7 +43,7 @@ export function Chat({ api, scope, log, setLog, onOpenFiches }) {
         : { role: 'refusal', kind: 'abstention', text: (a.answer || '').trim() || '(réponse vide)',
             doors: a.otherDoors || [], ...understood };
     } catch (e) {
-      if (e.kind === 'auth') { setLog(withMe); return; } // 401 already flips the screen — no spurious bubble
+      if (e.kind === 'auth') { setLog((now) => settle(now, id, null)); return; } // 401 already flips the screen — no spurious bubble
       // D4 said one tone for every failure — right while every failure WAS an answer-level
       // refusal. It is not: api.mjs already separates 'scope' from 'error', and refusal.mjs
       // already renders both. Amber means lumnik honestly declined about your data; a surface
@@ -51,7 +51,7 @@ export function Chat({ api, scope, log, setLog, onOpenFiches }) {
       reply = { role: 'refusal', kind: e.kind === 'scope' ? 'scope' : 'error',
                 text: e.message || String(e) };
     }
-    setLog([...withMe, reply]);
+    setLog((now) => settle(now, id, reply));
   }
 
   function onKeyDown(e) { if (e.key === 'Enter') send(); }

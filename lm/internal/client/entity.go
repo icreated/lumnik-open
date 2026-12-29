@@ -2,8 +2,11 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -11,6 +14,42 @@ import (
 // Content-Type: application/yaml. Returns raw JSON response.
 func (c *Client) EntityApply(yaml []byte) (json.RawMessage, error) {
 	return c.doRawJSON("POST", "/api/entities/apply", "application/yaml", yaml)
+}
+
+// EntityWatchers names the enabled processes and workflows on an entity's view that the caller may see: its delete drops
+// the view and disables them (#2746). A kind the caller's role does not list is said as such: the delete asks lm_admin
+// alone, the workflows' list lm_integrator.
+func (c *Client) EntityWatchers(name string) ([]string, error) {
+	view := "connector.v_" + strings.ToLower(name)
+	var on []string
+	processes, err := c.ProcessList()
+	if forbidden(err) {
+		on = append(on, "any process on it (your role does not list them)")
+	} else if err != nil {
+		return nil, err
+	}
+	for _, p := range processes {
+		if p.Enabled && p.Table == view {
+			on = append(on, "process "+p.Name)
+		}
+	}
+	workflows, err := c.ListWorkflows()
+	if forbidden(err) {
+		on = append(on, "any workflow on it (your role does not list them)")
+	} else if err != nil {
+		return nil, err
+	}
+	for _, w := range workflows {
+		if w.Enabled && w.Table == view {
+			on = append(on, "workflow "+w.Name)
+		}
+	}
+	return on, nil
+}
+
+func forbidden(err error) bool {
+	var refused *APIError
+	return errors.As(err, &refused) && refused.Status == http.StatusForbidden
 }
 
 // EntityDelete removes an entity manifest via DELETE /api/entities/{name}: the hub drops the

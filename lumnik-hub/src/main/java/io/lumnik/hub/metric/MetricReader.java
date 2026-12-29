@@ -251,13 +251,13 @@ public class MetricReader {
                                           boolean withWindows) {
         if (version == null) return Availability.NO_GENERATION;
         return Jdbc.queryOne(c, "MetricReader.generation", "SELECT as_of, computed_at, coverage_as_of, "
-            + (withWindows ? "windows::text" : "NULL::text") + ", as_of_held_by::text, id FROM core.metric_generation "
-            + "WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
+            + (withWindows ? "windows::text" : "NULL::text") + ", as_of_held_by::text, id, left_out::text "
+            + "FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND definition_version = ? AND current", ps -> {
                 ps.setLong(1, tenant);
                 ps.setString(2, metric);
                 ps.setInt(3, version);
             }, rs -> Availability.current(Jdbc.instant(rs, 1), Jdbc.instant(rs, 2), Jdbc.instant(rs, 3),
-                rs.getString(4), HeldByNames.parse(rs.getString(5)), rs.getLong(6)))
+                rs.getString(4), HeldByNames.parse(rs.getString(5)), rs.getLong(6)).leavingOut(LeftOut.parse(rs.getString(7))))
             .orElse(Availability.NO_GENERATION);
     }
 

@@ -52,14 +52,14 @@ partners, then 300 tombstones:
 ```
 
 ```
-$ lm run get f1005a9a
-ID        CONNECTOR             ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-f1005a9a  acme-kafka-compacted  default   Completed  1300  1000  300      300           2026-10-24 22:37  2026-10-24 22:37
-⚠ 300 rows quarantined — see: lm dlq list --run f1005a9a-9121-45bf-be57-b9a8ddb454e6
-$ lm dlq get b931b145-2503-4ceb-be26-cd759d1d7b7b
-ID:        b931b145-2503-4ceb-be26-cd759d1d7b7b
-Connector: acme-kafka-compacted (845c4dc6-8ec2-429d-bf39-3fe004be76c7)
-Run:       f1005a9a-9121-45bf-be57-b9a8ddb454e6
+$ lm run get da316d97
+ID        CONNECTOR             ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+da316d97  acme-kafka-compacted  default   Completed  1300  1000  300      300           2026-12-28 22:16  2026-12-28 22:16  2026-12-28 22:16
+⚠ 300 rows quarantined — see: lm dlq list --run da316d97-4ceb-405c-9ec1-4abba2e509df
+$ lm dlq get bbd9a2ab-c2c3-4f9a-b0c7-eefe74d21fbc
+ID:        bbd9a2ab-c2c3-4f9a-b0c7-eefe74d21fbc
+Connector: acme-kafka-compacted (697659ed-3113-4a18-8455-19acc52cd869)
+Run:       da316d97-4ceb-405c-9ec1-4abba2e509df
 Reason:    MalformedSource
 Attempts:  1
 Message:   acme.partners-compacted:0:1299:1299 — Kafka tombstone (key '1299'): the message value is null — the producer deleted that key, and append-only ingestion dead-letters the marker rather than applying it as a delete
@@ -79,9 +79,9 @@ Resolution: open
 ```
 
 ```
-$ lm run get c1008671
-ID        CONNECTOR          ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-c1008671  acme-kafka-absent  default   Failed  0   0    0        0             2026-09-13 02:21  2026-09-13 02:21
+$ lm run get 2210035a
+ID        CONNECTOR          ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+2210035a  acme-kafka-absent  default   Failed  0   0    0        0             2026-12-28 21:35  2026-12-28 21:35
 ✖ run failed: kafka topic 'acme.absent' does not exist on the broker: it reports no partition for that name, so there is nothing to read. Check spec.topic for a typo, or create the topic on the broker. The hub never creates one (an ingestion run must not write to its source).
 ```
 
@@ -101,19 +101,19 @@ Replay it on the demo broker:
 ```
 $ lm connector run acme-kafka-trimmed                                    # run 1
 $ python3 docs/connectors/kafka/demo/acme-topics.py feed --topic acme.partners-trimmed --rate 500 --seconds 2
-  ▪ fed 607 messages at 500.0/s into acme.partners-trimmed
+  ▪ fed 587 messages at 500.0/s into acme.partners-trimmed
 $ python3 docs/connectors/kafka/demo/acme-topics.py trim 5500
-  ✓ acme.partners-trimmed now starts at offset 5500 (high watermark 5607): offsets 0..5499 are gone
+  ✓ acme.partners-trimmed now starts at offset 5500 (high watermark 5587): offsets 0..5499 are gone
 $ lm connector run acme-kafka-trimmed                                    # run 2
 $ lm run list --connector acme-kafka-trimmed
-ID        CONNECTOR           ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-49b90bd6  acme-kafka-trimmed  default   Partial    107   107   0        0             2026-09-13 02:22  2026-09-13 02:22
-c30cf76f  acme-kafka-trimmed  default   Completed  5000  5000  0        0             2026-09-13 02:22  2026-09-13 02:22
-$ lm run get 49b90bd6 > /dev/null
+ID        CONNECTOR           ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+33244a00  acme-kafka-trimmed  default   Partial    87    87    0        0             2026-12-28 21:36  2026-12-28 21:36  2026-12-28 21:36
+69e1e0dc  acme-kafka-trimmed  default   Completed  5000  5000  0        0             2026-12-28 21:36  2026-12-28 21:36  2026-12-28 21:36
+$ lm run get 33244a00 > /dev/null
 • run partial: acme.partners-trimmed[0]: the stored position is offset 5000 but the broker's log now starts at 5500 — offsets 5000..5499 are no longer on the broker (retention, compaction or a trim removed them) and can never be read; resuming at 5500
 ```
 
-- Run 2 read the 107 messages left and ended **`Partial`**, naming the lost range (5000..5499).
+- Run 2 read the 87 messages left and ended **`Partial`**, naming the lost range (5000..5499).
   Those messages cannot be recovered.
 - A **first** run on a topic whose start moved completes normally, and so does a run after
   `lm endpoint reset-cursor`: nothing was lost for this connector.
@@ -132,8 +132,8 @@ An empty topic logs no such warning:
 
 ```
 $ lm run list --connector acme-kafka-empty
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-2b7a9ee6  acme-kafka-empty  default   Completed  0   0    0        0             2026-09-13 02:21  2026-09-13 02:21
+ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+cf0e9efd  acme-kafka-empty  default   Completed  0   0    0        0             2026-12-28 21:35  2026-12-28 21:35  2026-12-28 21:35
 ```
 
 ## A broker that does not answer

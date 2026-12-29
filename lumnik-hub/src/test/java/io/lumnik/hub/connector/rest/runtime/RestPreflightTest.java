@@ -5,6 +5,8 @@ import io.lumnik.hub.connector.rest.ResponseTooLargeException;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import org.junit.jupiter.params.provider.CsvSource;
+import io.lumnik.hub.connector.rest.auth.ApiKeyAuthProviderFactory;
 import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
@@ -441,6 +443,37 @@ class RestPreflightTest {
 
         assertThat(verdict.status()).isEqualTo(401);
         assertThat(verdict.sample()).contains("Bearer <redacted>").doesNotContain("tok-1-abcdef", "tok-2-abcdef");
+    }
+
+    /**
+     * #2814: a header the manifest declares as a credential, by its auth block or by {@code value_env}, is hidden from the
+     * sample whatever its name says and in whatever case the source writes it back, on a 200 as on an error.
+     */
+    @ParameterizedTest
+    @CsvSource({"200, true", "200, false", "401, true", "401, false"})
+    void aHeaderDeclaredAsACredentialIsHiddenFromTheSample(int status, boolean inAuth) {
+        preflight.secrets = SecretRefs.of(name -> "sig-9f3a71c2");
+        preflight.authReg = new AuthProviderRegistry() {
+            @Override public AuthProvider build(AuthSpec spec) {
+                return inAuth ? new ApiKeyAuthProviderFactory(preflight.secrets).build(spec) : request -> request;
+            }
+        };
+        preflight.http = new RestHttpClient(TestOutbound.ADDRESSES) {
+            @Override public RestResponse execute(RestRequest r) {
+                return RestResponse.of(status, Map.of(), "{\"data\":[{\"id\":1}],\"headers\":{\"x-signature\":\""
+                    + r.headers().get("X-Signature") + "\"}}");
+            }
+        };
+        Map<String, Object> declared = Map.of("name", "X-Signature", "value_env", "SIG");
+        Connector c = connector(inAuth
+            ? Map.of("base_url", "http://erp.invalid", "auth", Map.of("kind", "api-key", "in", "header", "name", "X-Signature", "value_env", "SIG"))
+            : Map.of("base_url", "http://erp.invalid", "headers", List.of(declared)));
+
+        RestPreflight.Verdict verdict = preflight.check(c, offsetEndpoint());
+
+        assertThat(verdict.status()).isEqualTo(status);
+        assertThat(verdict.items()).as("the rows are read as the source sent them").isEqualTo(status == 200 ? 1 : 0);
+        assertThat(verdict.sample()).contains("\"x-signature\":\"<redacted>\"").doesNotContain("9f3a71c2");
     }
 
     private static final String FAULT_500 = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body>"

@@ -307,10 +307,9 @@ class WorkflowDueSweepIT {
         manifests.upsert(1L, new WorkflowManifestParser().parse(local), local, null);
         sweep.sweepAt(NOW);
         sweep.sweepAt(NOW);
-        assertThat(stampAlerts()).as("the same instant read from the wall clock is the same deadline")
-            .containsExactly("L-1");
+        assertThat(stampAlerts()).as("another column is another deadline (#2743), told once").containsExactly("L-1", "L-1");
         sweep.sweepAt(NOW.plusSeconds(120));
-        assertThat(stampAlerts()).containsExactly("L-1", "L-2");
+        assertThat(stampAlerts()).containsExactly("L-1", "L-1", "L-2");
     }
 
     /** #2761 review: the table leaves the scope once the sweep has begun; its deadlines are news when it is back. */

@@ -158,7 +158,8 @@ public class RestHttpClient {
      */
     public RestResponse exchange(RestRequest signed, ResponseValidator validator) throws Exception {
         RestResponse resp = execute(signed);
-        return SecretRedactor.withoutEchoedCredentials(resp, signed, resp.status() / 100 == 2 && accepts(validator, resp));
+        return SecretRedactor.withoutEchoedCredentials(resp, signed,
+            () -> resp.status() / 100 == 2 && accepts(validator, resp));
     }
 
     private static boolean accepts(ResponseValidator validator, RestResponse resp) {

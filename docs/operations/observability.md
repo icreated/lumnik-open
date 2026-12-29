@@ -123,10 +123,10 @@ lumnik_dead_letters_total{reason="MalformedSource"} 2.0
 
 ```
 $ lm run list --connector orders
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-9c64afbf  orders     default   Completed  9   9    0        0             2026-10-19 01:40  2026-10-19 01:40
-8778809f  orders     default   Completed  10  10   0        0             2026-10-19 01:39  2026-10-19 01:39
-6e52921c  orders     default   Completed  10  8    2        2             2026-10-19 01:38  2026-10-19 01:38
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+1973013e  orders     default   Completed  9   9    0        0             2026-12-28 21:34  2026-12-28 21:34  2026-12-28 21:34
+33a55e89  orders     default   Completed  10  10   0        0             2026-12-28 21:33  2026-12-28 21:33  2026-12-28 21:33
+a6e64c89  orders     default   Completed  10  8    2        2             2026-12-28 21:32  2026-12-28 21:32  2026-12-28 21:32
 ```
 
 ## Scheduled background work
@@ -136,19 +136,20 @@ runs at the cadence that property sets; the others are fixed.
 
 | Job | Cadence | Property | What it does |
 |---|---|---|---|
-| Connector scheduler | every 1 min | | starts each connector whose `spec.schedule` is due; marks runs left `Running` by a dead process as `Failed` |
+| Connector scheduler | every 1 min | | starts each connector whose `spec.schedule` is due; marks runs left `Running` by a dead process as `Failed`; logs a warning when a tenant's scheduled endpoints have waited 5 minutes for [its own runs](../connectors/index.md#several-runs-at-once) |
 | Connector run queue | every 5 s | `lumnik.run-queue.poll-interval` | starts queued manual connector runs ([run queue](upgrade.md#turning-on-the-run-queue)) |
-| Expected deliveries | every 15 min | `lumnik.delivery.sweep.every` | judges each [expected delivery](../connectors/csv.md#a-file-that-did-not-come-an-expected-delivery): opens the decision of a file that did not come. The end of a run judges its own connector at once; this catches the rest |
+| Expected deliveries | every 15 min | `lumnik.delivery.sweep.every` | judges each [expected delivery](../connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery): opens the decision of a file that did not come. The end of a run judges its own connector at once; this catches the rest |
 | Metric builds | every 5 s | `lumnik.metric.materialize.drain-every` | computes the [materialised metrics](../apps/metrics.md) a run or an apply made due, one at a time |
 | Metric sweep | every 1 min | `lumnik.metric.materialize.sweep-every` | checks each materialised metric of each tenant against what it reads: a build when a run changed it, a newer `data as of` when runs only landed. It catches what a run's own trigger missed |
 | Process evaluation | every 5 s | | evaluates new events against each [`kind: Process`](../apps/processes.md) and writes its decisions |
 | Processes on a metric | every 5 s | `lumnik.process.metric.every` | evaluates the Processes on a metric when it publishes |
 | Process rechecks | every 30 s | `lumnik.process.metric.recheck-every` | finishes the rechecks of a Process on a metric that an apply left undone: a hub stopped right after it, a recheck that failed |
 | Process baselines | every 2 s | `lumnik.process.baseline.every` | reads every row once for a new Process on rows, silently, a page at a time, before its changes count |
-| Process clock | every 1 min | `lumnik.process.clock-sweep.every` | re-evaluates the Processes on rows whose result can change while the row does not: a condition that [reads the clock](../apps/processes.md#a-condition-that-reads-the-clock), a duration, `held by`, or an entity with [spans](../entities.md#time-in-a-condition-spans). A row that enters this way raises its decision, though the row itself did not change |
+| Process clock | every 1 min | `lumnik.process.clock-sweep.every` | re-evaluates the Processes on rows whose result can change while the row does not: a condition that [reads the clock](../apps/processes-time.md#a-condition-that-reads-the-clock), a duration, `held by`, or an entity with [spans](../entities-readings.md#time-in-a-condition-spans). A row that enters this way raises its decision, though the row itself did not change |
 | Process row sweep | every 10 min | `lumnik.process.subject-sweep.every` | forgets what a Process on rows holds of a row that is gone, so the row, back, enters again |
 | Lookup fan-out | every 2 s | `lumnik.process.fanout.every` | evaluates again each row that a change in a lookup table reaches, a page at a time |
 | Process indexes | every 1 min | | keeps built the indexes a Process on an Entity reads |
+| Entity views after an upgrade | every 1 min | `lumnik.entity.view-upgrade.every` | after an upgrade, brings the views of the entities up to date. Nothing to do |
 | Workflow dormancy sweep | every 15 min | `lumnik.workflow.sweep.every` | flags documents sitting unmoved past their [dormancy threshold](../apps/workflows.md#dormancy-the-memory-of-the-breathing) |
 | Workflow due-date sweep | every 15 min | `lumnik.workflow.sweep.every` | flags documents whose [due date](../apps/workflows.md#due-date-a-deadline-the-data-carries) has passed in a due state |
 | Workflow entries | every 5 s | `lumnik.workflow.entries.every` | evaluates each changed row against the entries of each Workflow on its table |
@@ -162,7 +163,7 @@ runs at the cadence that property sets; the others are fixed.
 | Webhook retry | every 30 s | | re-attempts each failed delivery once per turn, three attempts in all — the failure journal (`lm outputs`) |
 | Email delivery | every 5 s | | mails events matching notification rules (`lm notify`); mocked until the SMTP settings are set |
 | Email retry | every 30 s | | sends a failed mail again, three attempts in all, then gives it up (`lm notify deliveries`) |
-| Held events | every 1 min | | logs a warning when events have waited more than 2 minutes for an older database transaction ([a transaction left open](../outputs.md#the-three-roads-out)) |
+| Held events | every 1 min | | logs a warning when events have waited more than 2 minutes for an older database transaction ([a transaction left open](../outputs.md#events-arrive-late-or-not-at-all)) |
 | Search projection | every 1 min | | brings search indexes up to date (Search provider builds only) |
 | Search marks | every 1 min | | marks for the search projection the rows a run's own trigger missed (Search provider builds only) |
 | Audit trail | every 2 s | | moves new audit entries into the audit trail |
@@ -251,3 +252,12 @@ shipper. Recipes: [logs](../recipes/logs.md).
 | No traces reach the collector | OTel is disabled in the shipped stacks | See [Traces to a collector](#traces-to-a-collector). |
 | `GET /api/platform/health` returns `401`/`403` | it needs an `lm_integrator` token | Use an `lm_integrator` account (then `lm module list`), or `/q/health` for up/down only. |
 | Set `LUMNIK_WORKFLOW_SWEEP_EVERY` in `.env`, cadence unchanged | the hub reads it at startup only | Recreate the hub; see [Scheduled background work](#scheduled-background-work). |
+
+## Three questions, three commands
+
+| Your question | Ask |
+|---|---|
+| Is the hub up and ready? | `/q/health`, on the management port |
+| Which modules does it carry, and do they run? | `lm module list` |
+| Can I trust this business figure this morning? | `lm status` ([Vitals and Lux](../apps/lux.md)) |
+

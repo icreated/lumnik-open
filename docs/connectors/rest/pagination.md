@@ -180,6 +180,12 @@ the object (`"next": { "href": "…" }`): `link_path: $.links.next` reads either
 refused, naming the JSON type it read: `pagination.link_path must read a URL or a link object with
 href, not an object` for an object without `href`, `… not a number` for a number.
 
+The link may repeat the API key of the request (`…&apikey=…`), here and in a `Link` header: leave it, every page
+is read. The key does not reach your table
+([Credentials a source writes back](../../security/echoed-credentials.md)). The run stops when the key is where lumnik cannot
+take `apikey=…` out: beside a `;` (`?page=2;apikey=…`), in the path, or inside another parameter. Ask the source to leave it out, or
+use another pagination.
+
 **`none`** — the answer holds the whole list, and there is no next page. Older applications
 often answer this way, such as Spring PetClinic before Spring Boot:
 
@@ -229,8 +235,8 @@ The next page is in the response's `Link` header, and the API wants a key:
 
 ```
 $ lm run list --connector acme-header
-ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-539d998f  acme-header  partners  Completed  2400  2400  0        0             2026-10-19 01:40  2026-10-19 01:40
+ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+dde10203  acme-header  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 ## Cursor binding

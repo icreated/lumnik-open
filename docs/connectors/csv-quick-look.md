@@ -34,12 +34,10 @@ A **dormant** connector is registered under the table's name, here `quick_look`.
 turn it into a manifest, or remove it with `lm connector delete quick_look`.
 
 **Every row of the file is kept.** No column is taken as a key: a row is known by its whole content. Two rows that are
-the same in every column count as one.
+the same in every column count as one. To update rows with a later file, name their key: [`--key`](#update-the-rows-key).
 
-The file is written 500 rows at a time. The dormant connector is registered before the first batch. A load that stops
-halfway, on an error or a timeout, keeps the rows written so far, with their connector. Load the same file again to
-complete it, or remove both with `lm connector delete quick_look`. A delete during a load waits for the batch being
-written. It then removes every row the load wrote, and no batch is written after it.
+A load that stops halfway keeps the rows it wrote. Load the same file again to complete it, or remove everything with
+`lm connector delete quick_look`.
 
 ## Where the file can be
 
@@ -50,6 +48,10 @@ lm csv ingest sftp://user@host/export/clients.csv --key-secret ACME_SFTP_KEY \
 lm csv ingest s3://acme-exports/billing/ --region eu-west-3 --suffix .csv
 ```
 
+- **SFTP on another port:** `--port 2222`.
+- **A folder on SFTP:** end the path with `/`, as in `sftp://user@host/export/`. Its `*.csv` files are read. For other names,
+  add `--pattern '*.txt'`. `--pattern` is for such a path only.
+- **A folder on S3:** `--suffix .csv` keeps the objects whose name ends with it. Without it, every object is read.
 - An uploaded file is limited to 10 MB. A larger one: put it on SFTP or S3.
 - A remote file is limited to 500 MB, and stays where it is.
 - Without `--name`, the table is named after the file, without its extension. `clients.csv`
@@ -72,10 +74,13 @@ Loaded ./clients.csv into ext.quick_look again
       - row_id (bigint)
       - email (text)
       - signup_date (text)
+
+  • askable:         scope 'demo' — try: lm ask --scope demo "how many rows are in ext.quick_look?"
+A dormant connector is registered — see `lm connector list`.
 ```
 
 - **A row you edited in the file is added beside its old version.** The old one stays: nothing says which row it
-  replaces.
+  replaces, unless you [name a key](#update-the-rows-key).
 - **A new column with values makes every row a new one,** for the same reason.
 - **To replace the table by the new file,** delete the load, then load again:
 
@@ -88,6 +93,28 @@ Loaded ./clients.csv into ext.quick_look again
   [the file is the table](csv.md#one-file-is-the-table-full-refresh).
 
 A different `--scope` moves the table to that scope.
+
+### Update the rows: `--key`
+
+Name the column that identifies a row, at the first load:
+
+```bash
+lm csv ingest ./clients.csv --name clients --scope demo --key email
+```
+
+Load the name again, with or without `--key`: a row whose key is already there replaces the old one, a new key adds a row. A
+row missing from the new file stays.
+
+- The key is the cell as the file writes it: `01000` and `1000` are two keys.
+- A file where a key is empty, repeated, or longer than 1,000 bytes is refused. Nothing is written. The message names
+  the column and the records: record 2 is the second one after the header. A record can span several lines, so its number is not
+  a line number.
+- A table another connector writes too is refused: the load would replace its rows. Choose another `--name`. If that
+  connector starts to write during the load, the load stops with a `409`. What it wrote stays. Deleting the load
+  then removes its rows, and keeps those the connector has changed since
+  ([who a shared row belongs to](rest.md#who-a-shared-row-belongs-to)).
+- In a folder, two files that land in the same table are refused: the second would replace the rows of the first.
+- A table first loaded without a key does not take one later: load the file under another name, or delete the load first.
 
 ## What it does not do
 
@@ -108,10 +135,11 @@ To make it recurring, write a `csv-file` connector under **the registered name**
 |---|---|
 | `Error: API error 400: malformed CSV row at line 3 — Record has 3 values but only 2 columns are declared` | Fix line 3 of the file, load it again. |
 | `Error: API error 413 (request too large): the hub accepts a request body up to 10 MB …` | Put the file on SFTP or S3, and load it from there. |
+| `Error: no answer within 30m: the hub may still be loading the file …` | `lm data tables` shows the rows landed so far. Run the same command again later: it writes only the rows still missing. |
 | `Error: API error 409: the name 'articles' belongs to a configured connector …` | Pass another `--name`. |
 | `Error: API error 400: the file cannot be loaded: its header row gives columns 1 and 3 the same name …` | Rename one of the two columns in the file. |
 | `column 'cp' of the table is bigint since its first load, and the file holds other values in it …` | The first load read `cp` as a number. Load the file under another `--name`, or delete the load with `lm connector delete NAME` and load it again. If the message comes back, another tenant uses the table: take another `--name`. |
 | `name 'clients' would ingest 3 files into one dataset …` | Drop `--name` (one table per file), point at one file, or write a connector with a glob. |
 | `2 rows of the file replaced another with the same 'client' …`, or `the check for replaced rows is incomplete …` | This table was first loaded before v1.24.0, by its first column. Load the file under another `--name` to keep every row ([upgrade note](../operations/upgrade.md#a-one-shot-csv-load-keeps-every-row)). |
-| `row 12 of the file has no value in 'client', the column this one-shot knows its rows by` | Fill the cell, or load the file under another `--name`: every row is then kept. |
+| `record 12 of the file has no value in 'client', the column this one-shot knows its rows by` | Fill the cell, or load the file under another `--name`: every row is then kept. |
 | A second connector appears after `lm apply -f` | The manifest's `metadata.name` differs from the registered name. Delete the duplicate. |

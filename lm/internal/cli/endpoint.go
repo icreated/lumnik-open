@@ -62,7 +62,8 @@ func newEndpointPurgeCmd() *cobra.Command {
 		Use:   "purge <connector>/<endpoint>",
 		Short: "Delete the rows this endpoint has landed",
 		// The hub decides what is purgeable (EndpointResource.purge, #1181).
-		Long: "Delete the rows this endpoint has landed, keeping the connector and its other endpoints.\n\n" +
+		Long: "Delete the rows this endpoint has landed, keeping the connector and its other endpoints.\n" +
+			"In a table several write, a row another one has changed since is not this endpoint's: it stays.\n\n" +
 			"Purgeable: the endpoints of a rest-generic connector, and the table of a one-shot\n" +
 			"`lm csv ingest`. Refused, the hub says why: the endpoints of a jdbc-generic, csv-file or\n" +
 			"kafka connector, whose table does not record which endpoint wrote a row. To drop that\n" +

@@ -76,6 +76,8 @@ public class DecisionSnapshotReader {
         + "AND NOT EXISTS (" + DecisionOutbox.ackMatch("d") + ") "
         + "ORDER BY d.occurred_at, d.id";
 
+    private static final String QUERY_CANCELED = "57014";
+
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     /**
@@ -90,33 +92,48 @@ public class DecisionSnapshotReader {
 
     /**
      * {@link #read(long, String, List, List, ExportManifest.Format, int)} within {@code budget}: {@code statement_timeout}
-     * guards each fetch of the cursor, the deadline the whole read.
+     * guards each fetch of the cursor, the deadline the whole read. Whichever stops it, the failure is {@link #tooLong}.
      */
     DecisionSnapshot read(long tenant, String scope, List<String> processes, List<String> columns,
                           ExportManifest.Format format, Duration budget) {
         long deadline = System.nanoTime() + budget.toNanos();
         int[] picked = columns.stream().mapToInt(DecisionColumns.ALL::indexOf).toArray();
         List<String> sources = processes.stream().map(p -> ProcessConsumer.TARGET_PREFIX + p).toList();
-        return Jdbc.transaction(adminDs, "DecisionSnapshotReader.read", (Jdbc.TxFunction<DecisionSnapshot>) c -> {
-            // never 0 ms: statement_timeout = 0 switches the guard off
-            Jdbc.update(c, "DecisionSnapshotReader.timeout", "SET LOCAL statement_timeout = '"
-                + Math.max(1, budget.toMillis()) + "ms'", ps -> {});
-            Bounded out = new Bounded("the file of the decisions of scope " + scope);
-            SnapshotStats stats;
-            try (PreparedStatement ps = c.prepareStatement(SQL)) {
-                ps.setBoolean(1, columns.contains(DecisionColumns.EVIDENCE));
-                ps.setLong(2, tenant);
-                ps.setString(3, scope);
-                Jdbc.textArray(ps, 4, sources);
-                // a cursor, as the other readers: the 64 MiB cap stops the read, never a whole result held first
-                ps.setFetchSize(EntitySnapshotStreamer.FETCH_SIZE);
-                try (ResultSet rs = ps.executeQuery()) {
-                    stats = EntitySnapshotStreamer.writeCsv(columns, new Rows(rs, picked, scope, deadline), format,
-                        out);
+        try {
+            return Jdbc.transaction(adminDs, "DecisionSnapshotReader.read", (Jdbc.TxFunction<DecisionSnapshot>) c -> {
+                // never 0 ms: statement_timeout = 0 switches the guard off
+                Jdbc.update(c, "DecisionSnapshotReader.timeout", "SET LOCAL statement_timeout = '"
+                    + Math.max(1, budget.toMillis()) + "ms'", ps -> {});
+                Bounded out = new Bounded("the file of the decisions of scope " + scope);
+                SnapshotStats stats;
+                try (PreparedStatement ps = c.prepareStatement(SQL)) {
+                    ps.setBoolean(1, columns.contains(DecisionColumns.EVIDENCE));
+                    ps.setLong(2, tenant);
+                    ps.setString(3, scope);
+                    Jdbc.textArray(ps, 4, sources);
+                    // a cursor, as the other readers: the 64 MiB cap stops the read, never a whole result held first
+                    ps.setFetchSize(EntitySnapshotStreamer.FETCH_SIZE);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        stats = EntitySnapshotStreamer.writeCsv(columns, new Rows(rs, picked, scope, deadline), format,
+                            out);
+                    }
                 }
-            }
-            return new DecisionSnapshot(out.toByteArray(), stats);
-        });
+                return new DecisionSnapshot(out.toByteArray(), stats);
+            });
+        } catch (RuntimeException e) {
+            // a cancel before the deadline is somebody else's, not the budget's
+            if (QUERY_CANCELED.equals(Jdbc.sqlStateOf(e)) && past(deadline)) throw tooLong(scope, e);
+            throw e;
+        }
+    }
+
+    private static boolean past(long deadline) {
+        return System.nanoTime() - deadline > 0;
+    }
+
+    private static ExportRunFailure tooLong(String scope, Throwable cause) {
+        return new ExportRunFailure(ExportFailureCode.GENERATION, "reading the open decisions of scope " + scope
+            + " took longer than lumnik.export.snapshot.timeout-seconds allows: no file was written", cause);
     }
 
     /** {@code json} with its object keys sorted by name at every depth; null when there is no evidence. */
@@ -163,9 +180,7 @@ public class DecisionSnapshotReader {
         public boolean hasNext() {
             if (ahead == null) {
                 // before each row, so before each fetch: statement_timeout times a fetch, never the read as a whole
-                if (System.nanoTime() - deadline > 0)
-                    throw new ExportRunFailure(ExportFailureCode.GENERATION, "reading the open decisions of scope "
-                        + scope + " took longer than lumnik.export.snapshot.timeout-seconds allows: no file was written");
+                if (past(deadline)) throw tooLong(scope, null);
                 try {
                     ahead = rs.next();
                 } catch (SQLException e) {

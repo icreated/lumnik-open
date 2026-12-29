@@ -1,5 +1,6 @@
 package io.lumnik.hub.metric;
 
+import io.lumnik.hub.entity.EntityLeftOutSql;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.AcrossColumns.AcrossColumn;
 import io.lumnik.hub.metric.AcrossMeasure.Cut;
@@ -679,7 +680,15 @@ public final class MetricCompiler {
      * the same rows.
      */
     private static String fromView(MetricManifest m, EntityColumns e) {
-        String view = EntityViewCompiler.viewName(m.entity());
+        return from(m, e, EntityViewCompiler.viewName(m.entity()));
+    }
+
+    /** {@link #fromView} over {@code relation}, which has the columns of the Entity's view (#2720). */
+    static String from(Validated v, String relation) {
+        return from(v.m(), v.e(), relation);
+    }
+
+    private static String from(MetricManifest m, EntityColumns e, String view) {
         if (!m.durations().declared()) return view;
         List<String> columns = m.durations().entries().values().stream()
             .map(d -> durationSql(d, e) + " AS " + quoteIdent(d.name())).toList();
@@ -1093,20 +1102,97 @@ public final class MetricCompiler {
      * column of the entity, so {@code _conflicts} never names it: it is read as its {@code from} and {@code to}.
      */
     private static String disputedSql(MetricManifest m, EntityColumns e) {
+        Set<String> read = columnsRead(m);
+        read.removeAll(e.matchColumns());
+        if (read.isEmpty()) return "0::bigint AS " + DISPUTED;
+        return "count(*) FILTER (WHERE " + quoteIdent("_conflicts") + " ?| ARRAY["
+            + String.join(", ", read.stream().map(SqlIdentifiers::quoteLiteral).toList()) + "]) AS " + DISPUTED;
+    }
+
+    /**
+     * The entity columns {@code m} reads anywhere — measured, filtered, grouped, or placing a row in time —, a duration
+     * as its two dates.
+     */
+    static Set<String> columnsRead(MetricManifest m) {
         Set<String> named = new LinkedHashSet<>();
         m.measures().values().forEach(measure -> readColumns(measure, named));
+        sharedColumns(m, named);
+        return entityColumns(m, named);
+    }
+
+    /** What every measure reads beside its own columns: {@code spec.where}'s, the groups', and what places a row in time. */
+    private static void sharedColumns(MetricManifest m, Set<String> named) {
         m.where().forEach(f -> named.add(f.column()));
         named.addAll(m.by());
         if (m.grain() != null) named.add(m.grain().column());
         m.overTime().entries().values().forEach(o -> named.add(o.period().column()));
         m.periods().entries().values().forEach(p -> named.add(p.on()));
-        Set<String> read = named.stream().flatMap(column -> m.durations().of(column)
-                .map(d -> Stream.of(d.from(), d.to())).orElseGet(() -> Stream.of(column)))
-            .collect(Collectors.toCollection(LinkedHashSet::new));
-        read.removeAll(e.matchColumns());
-        if (read.isEmpty()) return "0::bigint AS " + DISPUTED;
-        return "count(*) FILTER (WHERE " + quoteIdent("_conflicts") + " ?| ARRAY["
-            + String.join(", ", read.stream().map(SqlIdentifiers::quoteLiteral).toList()) + "]) AS " + DISPUTED;
+    }
+
+    private static Set<String> entityColumns(MetricManifest m, Set<String> named) {
+        return named.stream().flatMap(column -> dated(m, column)).collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /** The entity columns {@link #within} and {@link #from} name: those of every filter, and of every duration. */
+    static Set<String> columnsTested(MetricManifest m) {
+        Stream<ViewFilter> filters = Stream.concat(m.where().stream(), m.measures().values().stream()
+            .flatMap(x -> x instanceof Measure.Filtered f ? f.where().stream() : Stream.empty()));
+        return Stream.concat(filters.map(ViewFilter::column), m.durations().entries().keySet().stream())
+            .flatMap(column -> dated(m, column)).collect(Collectors.toSet());
+    }
+
+    /** The entity columns {@code column} is: its two dates for a duration, itself otherwise. */
+    private static Stream<String> dated(MetricManifest m, String column) {
+        return m.durations().of(column).map(d -> Stream.of(d.from(), d.to())).orElseGet(() -> Stream.of(column));
+    }
+
+    /**
+     * #2720: the condition under which a row the Entity left out would have entered the result: {@code spec.where}, and
+     * the filters of one measure at least. A filter on a value the row misses decides nothing, so it leaves the row in.
+     */
+    static String within(Validated v, EntityLeftOutSql entity) {
+        return passes(v, v.m().where(), entity) + " AND " + anyOf(plain(v.m()).map(m -> passes(v, m, entity)).toList());
+    }
+
+    /**
+     * #2720: {@link #within} for a row missing the value of {@code column} (SQL) alone: it matters to the measures that
+     * read it, each within its own filters; what {@code spec.where}, the groups or a period read, every measure reads.
+     */
+    static String withinReading(Validated v, String column, EntityLeftOutSql entity) {
+        MetricManifest m = v.m();
+        return passes(v, m.where(), entity) + " AND " + anyOf(plain(m).map(measure -> {
+            Set<String> read = new LinkedHashSet<>();
+            sharedColumns(m, read);
+            readColumns(measure, read);
+            return "(" + oneOf(column, entity.dependencies(entityColumns(m, read))) + " AND " + passes(v, measure, entity) + ")";
+        }).toList());
+    }
+
+    /** The measures over the rows: a formula is over them. */
+    private static Stream<Measure> plain(MetricManifest m) {
+        return m.measures().values().stream().filter(x -> !(x instanceof Measure.Formula));
+    }
+
+    private static String passes(Validated v, Measure measure, EntityLeftOutSql entity) {
+        return measure instanceof Measure.Filtered f ? passes(v, f.where(), entity) : "true";
+    }
+
+    private static String passes(Validated v, List<ViewFilter> filters, EntityLeftOutSql entity) {
+        return filters.isEmpty() ? "true"
+            : filters.stream().map(f -> undecided(v, f, entity)).collect(Collectors.joining(" AND ", "(", ")"));
+    }
+
+    private static String anyOf(List<String> conditions) {
+        return conditions.isEmpty() ? "true" : "(" + String.join(" OR ", conditions) + ")";
+    }
+
+    private static String oneOf(String column, Set<String> names) {
+        return column + " = ANY(ARRAY[" + names.stream().map(SqlIdentifiers::quoteLiteral).collect(Collectors.joining(", "))
+            + "]::text[])";
+    }
+
+    private static String undecided(Validated v, ViewFilter f, EntityLeftOutSql entity) {
+        return "((" + inlined(List.of(f), v.e()).getFirst() + ") OR " + entity.anyLost(dated(v.m(), f.column()).toList()) + ")";
     }
 
     /** The entity columns a measure reads; a formula reads measures, which are read on their own. */

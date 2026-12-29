@@ -59,13 +59,15 @@ public final class XmlBodyParser implements BodyParser {
         // it needs is the one every request shape needs — so it is read from the shared guard rather
         // than kept as a second copy that could drift from it.
         ResponseStatusGuard.refuseNonSuccess(raw);
-        JsonNode tree = strippedTree(raw.body());
-        if (tree == null) {
-            // the Content-Type, never the body nor the parser's text, which the run showed (#2680), as XmlRestBodyParser
-            throw new ConnectorException("SOAP response is not valid XML (" + raw.contentTypeLabel() + ")");
-        }
-        if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
-        return new RestResponse(raw.status(), raw.headers(), raw.body(), tree);
+        return raw.withJson(body -> {
+            JsonNode tree = strippedTree(body);
+            if (tree == null) {
+                // the Content-Type, never the body nor the parser's text, which the run showed (#2680), as XmlRestBodyParser
+                throw new ConnectorException("SOAP response is not valid XML (" + raw.contentTypeLabel() + ")");
+            }
+            if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
+            return tree;
+        });
     }
 
     /** Parse XML → JSON with namespace prefixes stripped; null when the body is not XML. Shared with {@link SoapFaultValidator}. */

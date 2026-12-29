@@ -50,6 +50,8 @@ type LuxTrust struct {
 	AttestedUntil string      `json:"attestedUntil,omitempty" yaml:"attestedUntil,omitempty"`
 	Reasons       []LuxReason `json:"reasons" yaml:"reasons"`
 	Omitted       int         `json:"omitted" yaml:"omitted"`
+	// Accepted is what the entity left out of the figure and its source accepts (#2720): it lowers nothing.
+	Accepted []LuxReason `json:"accepted,omitempty" yaml:"accepted,omitempty"`
 }
 
 // LuxReason is one trust reason; Component, Zone and JudgedAt are absent when the caller may not know that node.
@@ -60,6 +62,9 @@ type LuxReason struct {
 	Zone      string   `json:"zone,omitempty" yaml:"zone,omitempty"`
 	JudgedAt  string   `json:"judgedAt,omitempty" yaml:"judgedAt,omitempty"`
 	Path      []string `json:"path" yaml:"path"`
+	// Column and Count say how many rows the entity left out, and for a value of which column (#2720).
+	Column string `json:"column,omitempty" yaml:"column,omitempty"`
+	Count  int    `json:"count,omitempty" yaml:"count,omitempty"`
 }
 
 // LuxSummary counts the rules in each state of each floor.

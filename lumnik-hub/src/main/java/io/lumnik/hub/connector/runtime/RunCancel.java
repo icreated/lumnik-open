@@ -7,7 +7,7 @@ import java.util.function.Supplier;
 
 /**
  * One run's cancel (#2741). Asked while the run waits on its source, it interrupts that wait: a source that sends
- * nothing more would hold the run, its lock and its permit for ever. Asked at any other time (a chunk being written),
+ * nothing more would hold the run, its lock and its place for ever. Asked at any other time (a chunk being written),
  * it only records the ask, which the engine reads between two chunks: a chunk's write is never cut. The wait covers what
  * a type does at the run's start and in a read, its few queries to the hub included: both must bear being done again.
  *

@@ -11,6 +11,8 @@ import jakarta.transaction.UserTransaction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -19,6 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
+import static org.awaitility.Awaitility.await;
 
 final class QueuedRunFixtures {
 
@@ -69,6 +72,35 @@ final class QueuedRunFixtures {
             return c.getId();
         });
         return new Seeded(connectorId, ids, files);
+    }
+
+    /**
+     * The most claims the dispatchers had open at once while {@code burst} asked for passes: the queue's table is held, so
+     * each claim stays on the connection it took from the pool and is counted there. Watched for a second after the first.
+     */
+    static int claimsAtOnce(AgroalDataSource adminDs, Runnable burst) throws SQLException {
+        try (Connection holder = adminDs.getConnection()) {
+            holder.setAutoCommit(false);
+            try {
+                Jdbc.update(holder, "hold the queue", "LOCK TABLE connector.connector_run IN ACCESS EXCLUSIVE MODE", ps -> {});
+                burst.run();
+                await().atMost(Duration.ofSeconds(30)).until(() -> claimsWaiting(adminDs) > 0);
+                int most = 0;
+                for (Instant end = Instant.now().plusSeconds(1); Instant.now().isBefore(end); ) {
+                    most = Math.max(most, claimsWaiting(adminDs));
+                }
+                return most;
+            } finally {
+                holder.rollback();
+                holder.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static int claimsWaiting(AgroalDataSource adminDs) {
+        return Jdbc.queryOne(adminDs, "claims waiting", "SELECT count(*)::int FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            + "AND query LIKE 'SELECT id, tenant_id, endpoint_id, definition_sha256 FROM connector.connector_run%'",
+            ps -> {}, rs -> rs.getInt(1)).orElseThrow();
     }
 
     /** The witness a door would store: the hash of the definition as the dispatcher will read it. */

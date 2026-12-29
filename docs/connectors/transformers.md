@@ -174,10 +174,10 @@ row:
 A file with `C1,Acme Corp` and `C2,` (no name):
 
 ```
-$ lm run get fc9b4ba6
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-fc9b4ba6  csv-customers  default   Completed  2   1    1        1             2026-10-19 07:19  2026-10-19 07:19
-⚠ 1 rows quarantined — see: lm dlq list --run fc9b4ba6-5b32-49a3-af64-f96b8c344a2c
+$ lm run get 8b5abecd
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+8b5abecd  csv-customers  default   Completed  2   1    1        1             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+⚠ 1 rows quarantined — see: lm dlq list --run 8b5abecd-37c0-4dd9-a61c-9a9288998201
 ```
 
 - `C1` lands. `C2` goes to the dead letters, with the reason `required column 'name' is missing or blank`.
@@ -208,14 +208,14 @@ The manifest's mapping:
 The run sets `F-1002` aside, as it was read:
 
 ```
-$ lm run get 460efbba
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-460efbba  invoices   default   Completed  3   2    1        1             2026-10-24 22:15  2026-10-24 22:15
-⚠ 1 rows quarantined — see: lm dlq list --run 460efbba-458f-461d-b6d3-45e439415abe
-$ lm dlq get 260a6940-0d56-4478-a743-a5b8713660d8
-ID:        260a6940-0d56-4478-a743-a5b8713660d8
-Connector: invoices (a7487f8c-c3db-4afa-adc5-88e2ab8cb487)
-Run:       460efbba-458f-461d-b6d3-45e439415abe
+$ lm run get 27fed535
+ID        CONNECTOR     ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+27fed535  invoices-dlq  default   Completed  3   2    1        1             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+⚠ 1 rows quarantined — see: lm dlq list --run 27fed535-1045-40ae-b400-db3f43a2d8e8
+$ lm dlq get 679a4378-a920-44e1-9c7c-74bc362f9488
+ID:        679a4378-a920-44e1-9c7c-74bc362f9488
+Connector: invoices-dlq (ff08d31e-fe8c-4641-8f6d-b53fca777bf2)
+Run:       27fed535-1045-40ae-b400-db3f43a2d8e8
 Reason:    MappingFailed
 Attempts:  1
 Message:   amount_eur: parse-number could not read the value
@@ -335,6 +335,7 @@ cell:
 | `12/31/2019` | *(empty)*, +1 `cell_errors`: no format matched |
 | `31/02/2026` | *(empty)*, +1 `cell_errors`: February has no 31st |
 
+- **One column holds one type.** If some values have a time and others do not, the column is text.
 - Formats are tried in order.
 - `dd` is the day, `MM` the month, `yyyy` the year. **Lowercase `mm` means minutes**: the classic
   trap.
@@ -477,7 +478,7 @@ cell:
   nothing.
 
 An Entity then converts each row's quantity into its column's unit, with
-[`units: { qty: "{unit}" }`](../entities.md#two-sources-two-units-units).
+[`units: { qty: "{unit}" }`](../units.md#two-sources-two-units-units).
 
 ### `parse-boolean` — flags are `0/1`, `O/N` or `Oui/Non`
 
@@ -587,9 +588,9 @@ a hemisphere letter, a pair the wrong way round, a `0;0` left by a geocoder, met
 
 ```
 $ lm connector run delivery-sites
-$ lm run get 0dd0e3a4
-ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-0dd0e3a4  delivery-sites  default   Completed  9   9    0        0             2026-11-13 04:42  2026-11-13 04:42
+$ lm run get a9e2b3f1
+ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+a9e2b3f1  delivery-sites  default   Completed  9   9    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ⚠ 2 cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written
 ```
 
@@ -672,19 +673,19 @@ each one its own reason column. With one shared column, a row shows only one of 
 The two sites go to the dead letters, as they were read:
 
 ```
-$ lm run get 5ba46b70
-ID        CONNECTOR           ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-5ba46b70  delivery-sites-dlq  default   Completed  9   7    2        2             2026-11-13 08:33  2026-11-13 08:33
-⚠ 2 rows quarantined — see: lm dlq list --run 5ba46b70-6bba-4191-b56c-d8de7df880a7
+$ lm run get e2252be5
+ID        CONNECTOR           ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+e2252be5  delivery-sites-dlq  default   Completed  9   7    2        2             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+⚠ 2 rows quarantined — see: lm dlq list --run e2252be5-a767-4aad-95eb-a953920da49d
 ```
 
 Each dead letter says why its pair was refused, with the reasons of the table above:
 
 ```
-$ lm dlq get fc2ff778-77d4-4479-8fee-3e3644bccc78
-ID:        fc2ff778-77d4-4479-8fee-3e3644bccc78
-Connector: delivery-sites-dlq (bb374365-4fed-4ecb-adf3-924806344f01)
-Run:       5ba46b70-6bba-4191-b56c-d8de7df880a7
+$ lm dlq get 487a1413-c2bf-4594-a365-7985cb17e142
+ID:        487a1413-c2bf-4594-a365-7985cb17e142
+Connector: delivery-sites-dlq (2d5095fe-e6d7-4bf9-8bf2-ca31a3917d16)
+Run:       e2252be5-a767-4aad-95eb-a953920da49d
 Reason:    MappingFailed
 Attempts:  1
 Message:   parse-coordinates: parse-coordinates could not read the value: outside the declared area
@@ -707,6 +708,9 @@ $ lm validate -f 74-parse-coordinates.yaml
   ERROR    spec.mapping.cell[0].parse-coordinates
           parse-coordinates hook: 'within': south must be below north
           → The Transformers page lists parse-coordinates's parameters
+
+Fix errors above before running 'lm apply -f 74-parse-coordinates.yaml'.
+Error: validation failed: 1 error(s)
 ```
 
 - It runs on a `csv-file` connector and on a REST endpoint, like every transformer. On a REST
@@ -822,9 +826,9 @@ A bank statement writes the account number once, on the first row of its block:
 
 ```
 $ lm connector run bank-statement
-$ lm run get 3df03f1c
-ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3df03f1c  bank-statement  default   Completed  5   5    0        0             2026-10-24 22:15  2026-10-24 22:15
+$ lm run get ebd5d3dd
+ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+ebd5d3dd  bank-statement  default   Completed  5   5    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 ```
@@ -855,7 +859,7 @@ Without care, `SO-2` would inherit `ACME`. `reset-when` forgets what is carried 
 ```
 
 ```
-lumnik=> select type, order_no, customer, sku, qty from connector.t_order_lines order by order_no, type, sku;
+lumnik=> select type, order_no, customer, sku, qty from connector.t_order_lines_reset order by order_no, type, sku;
  type | order_no | customer |   sku   | qty
 ------+----------+----------+---------+-----
  H    | SO-1     | ACME     |         |
@@ -933,11 +937,14 @@ cell:
 
 ```yaml
 dataset:
-  - enrich-context: { source_system: siebel, ingested_at: "${now}" }
+  - enrich-context: { source_system: siebel, site: lyon }
 ```
 
-Every row gains `source_system = siebel` and the moment of ingestion. An existing value is
-never overwritten.
+Every row gains `source_system = siebel` and `site = lyon`. An existing value is never overwritten.
+
+The table already says when each row was written: in `_ingested_at`, or in `indexed_at` for a REST endpoint. Do not
+stamp it yourself with `"${now}"`: the value changes at each read, so an unchanged row read again counts as a changed one. In a drop folder it
+lands a second time. `lm validate` warns about it.
 
 ### `sort-by` — order within the chunk
 

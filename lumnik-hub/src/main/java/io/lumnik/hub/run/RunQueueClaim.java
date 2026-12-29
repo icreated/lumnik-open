@@ -47,11 +47,18 @@ public final class RunQueueClaim<T> implements AutoCloseable {
      */
     public static <T> Optional<RunQueueClaim<T>> next(AgroalDataSource ds, String sql, Collection<UUID> tried,
                                                       RowMapper<T> mapper) throws SQLException {
+        return next(ds, sql, tried, null, mapper);
+    }
+
+    /** As above, {@code sql} taking a SECOND parameter, the {@code bigint[]} of the tenants whose rows are passed over. */
+    public static <T> Optional<RunQueueClaim<T>> next(AgroalDataSource ds, String sql, Collection<UUID> tried,
+                                                      Collection<Long> passedOver, RowMapper<T> mapper) throws SQLException {
         Connection conn = ds.getConnection();
         try {
             conn.setAutoCommit(false);
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setArray(1, conn.createArrayOf("uuid", tried.toArray()));
+                if (passedOver != null) ps.setArray(2, conn.createArrayOf("bigint", passedOver.toArray()));
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) return Optional.of(new RunQueueClaim<>(conn, mapper.map(rs)));
                 }

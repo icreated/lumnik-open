@@ -46,6 +46,7 @@ public final class Lookback {
      * or over the digits differ, and one of the two may land after the mark: the earlier digits are taken.
      */
     public static Object before(Object watermark, Duration back) {
+        if (Infinity.is(watermark)) return watermark;   // nothing is before it (#2722)
         return switch (watermark) {
             case Timestamp t -> {
                 Duration by = rounded(t) ? back.plus(DAY) : back;

@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.mapping.writer;
 
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -69,7 +70,7 @@ public class MultiTargetWriter {
 
     // Hybrid JSONB target
     if (target.hybridJsonb() != null) {
-      return writeHybrid(target.hybridJsonb(), rows, null, systemContexts, tenantId, connectorId).unreadable();
+      return writeHybrid(target.hybridJsonb(), rows, null, systemContexts, tenantId, connectorId, false).unreadable();
     }
     return 0;
   }
@@ -86,22 +87,33 @@ public class MultiTargetWriter {
                           String source, UUID connectorId) {
     if (items.isEmpty()) return 0;
     return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, runId, mappingId, 1, source), tenantId,
-        connectorId).unreadable();
+        connectorId, false).unreadable();
   }
 
-  /** {@link #writeHybrid} outside a run, with the rows it inserted or changed: a one-shot load's summary (#2704). */
+  /**
+   * {@link #writeHybrid} outside a run, with the rows it inserted or changed: a one-shot load's summary (#2704). One that
+   * knows its rows by a key writes alone ({@link HybridJsonbWriter.AnotherWriterException}): it would replace the rows of
+   * another connector (#2755).
+   */
   public HybridJsonbWriter.Written writeHybridCounted(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
                                                       List<Map<String, Object>> cells, Long tenantId,
                                                       String mappingId, String source, UUID connectorId) {
     return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, null, mappingId, 1, source), tenantId,
-        connectorId);
+        connectorId, hj.uniqueKeyPath() != null);
+  }
+
+  /** {@link HybridJsonbWriter#prepare} of a target. */
+  public Map<String, SqlType> prepareHybrid(MappingTarget.HybridJsonb hj, long tenantId, UUID connectorId) {
+    return hybridJsonbWriter.prepare(new HybridJsonbSpec(hj.table(), hj.uniqueKeyPath(), hj.promote(), hj.uniqueKeyTransform()),
+        tenantId, connectorId);
   }
 
   private HybridJsonbWriter.Written writeHybrid(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
                            List<Map<String, Object>> cells, List<Map<String, Object>> systemContexts,
-                           Long tenantId, UUID connectorId) {
+                           Long tenantId, UUID connectorId, boolean alone) {
     HybridJsonbSpec spec = new HybridJsonbSpec(hj.table(), hj.uniqueKeyPath(), hj.promote(), hj.uniqueKeyTransform());
-    return hybridJsonbWriter.writeCounted(spec, items, cells, systemContexts, tenantId, connectorId, hj.endpointId());
+    return hybridJsonbWriter.writeCounted(spec, items, cells, systemContexts, tenantId, connectorId, hj.endpointId(),
+        alone);
   }
 
   /**

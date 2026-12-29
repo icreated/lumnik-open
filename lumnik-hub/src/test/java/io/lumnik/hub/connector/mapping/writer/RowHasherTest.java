@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.lumnik.hub.testsupport.JvmZone.inZone;
@@ -248,63 +247,22 @@ class RowHasherTest {
     });
   }
 
-  /** A timetz's form 1 is the text of the driver's java.sql.Time: its time of day in this JVM's zone, to the second. */
-  @Test
-  void a_timetz_form_one_is_its_time_of_day_in_this_jvms_zone() throws Exception {
-    Supplier<Map<String, Object>> row = () -> Map.of("t", TimeOfDay.of(OffsetTime.parse("12:30:00.5+02:00")));
-    // {"t":"10:30:00"}
-    inZone("UTC", () -> assertThat(RowHasher.hashFormOne(row.get()))
-        .isEqualTo("728a018dc6f2b4e20528c2b311c2729a74fea3d55a757b647b6ca64484ca6adf"));
-    // {"t":"11:30:00"}: on 1970-01-01, the day the driver builds a time on, Paris was at +01
-    inZone("Europe/Paris", () -> assertThat(RowHasher.hashFormOne(row.get()))
-        .isEqualTo("e74199b80dc0582ca0e059cc0f15915a8174a7a41c47efa58e5e75b27b865638"));
-  }
-
-  /**
-   * Form 1, the hash a hub stored before #2552 and #2553, kept for the keyless probe alone: a time in whole
-   * milliseconds, a date's and a wall clock's {@code getTime()}. Built from fixed epochs, the literals of the cases
-   * those fixes moved.
-   */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("formOneHashes")
-  void form_one_is_the_hash_a_hub_stored_before(String shape, Map<String, Object> row, String expected) {
-    assertThat(RowHasher.hashFormOne(row)).isEqualTo(expected);
-  }
-
-  static Stream<Arguments> formOneHashes() {
-    return Stream.of(
-        // {"t":1734170000123}
-        Arguments.of("timestamptz with microseconds", Map.of("t", timestamp(1_734_170_000L, 123_456_000)),
-            "d54df2033049e84e90138aef8a704ef5ea52001e48bfce5162335ff89dd81b02"),
-        // {"d":1705273200000}
-        Arguments.of("date", Map.of("d", new Date(1705273200000L)),
-            "8bb762c674f38c6472f1754fc4d53b8b4ac488556d907b910299451e0a8bfa24"),
-        // {"t":1785713400000}
-        Arguments.of("wall clock in UTC",
-            Map.of("t", WallClockTimestamp.of(new Timestamp(1785713400000L), ZoneOffset.UTC)),
-            "380f924c5a2c026dc7685d3754885a2a10ea2c50030b395560a9ec29eab849a4"),
-        // {"t":"10:30:00"} — a time of day as the driver's java.sql.Time was written, to the second (#2601)
-        Arguments.of("time of day with microseconds", Map.of("t", TimeOfDay.of(LocalTime.parse("10:30:00.123456"))),
-            "728a018dc6f2b4e20528c2b311c2729a74fea3d55a757b647b6ca64484ca6adf"),
-        // {"t":"00:00:00"} — 24:00, which the driver read as the next day's midnight
-        Arguments.of("time of day at 24:00", Map.of("t", TimeOfDay.of(LocalTime.MAX)),
-            "bef637007dd509d168c56ece0b0c578d17a27a1c55ea3c160170933a84300e3a"));
-  }
-
   /**
    * An ERP's placeholder dates come before 1582-10-15, where java.util's calendar, as pgJDBC's, is Julian. A UTC hub
-   * hashed them through it: in every zone they still hash as it did, and nothing moved on a UTC hub.
+   * hashed them through it: in every zone they still hash as it did.
    */
   @ParameterizedTest
   @ValueSource(strings = {"UTC", "Europe/Paris", "Asia/Tokyo", "America/New_York"})
   void a_date_or_a_wall_clock_before_the_gregorian_cutover_hashes_as_a_utc_hub_did(String zone) throws Exception {
     List<String> storedOnAUtcHub = new ArrayList<>();
-    inZone("UTC", () -> storedOnAUtcHub.add(RowHasher.hashFormOne(placeholders())));
-
-    inZone(zone, () -> {
-      assertThat(hasher.hash(placeholders())).isEqualTo(storedOnAUtcHub.getFirst());
-      if (zone.equals("UTC")) assertThat(RowHasher.moved(placeholders())).as("nothing moved on a UTC hub").isFalse();
+    // what a UTC hub stored: each time's getTime(), a number
+    inZone("UTC", () -> {
+      Map<String, Object> numbers = new LinkedHashMap<>();
+      placeholders().forEach((column, time) -> numbers.put(column, ((java.util.Date) time).getTime()));
+      storedOnAUtcHub.add(hasher.hash(numbers));
     });
+
+    inZone(zone, () -> assertThat(hasher.hash(placeholders())).isEqualTo(storedOnAUtcHub.getFirst()));
   }
 
   /** Built in the JVM's zone, as pgJDBC builds them: a placeholder day, a day before Christ, a wall clock in 1500. */
@@ -326,53 +284,5 @@ class RowHasherTest {
   void a_microsecond_apart_is_another_hash() {
     assertThat(hasher.hash(Map.of("t", timestamp(1_734_170_000L, 123_456_000))))
         .isNotEqualTo(hasher.hash(Map.of("t", timestamp(1_734_170_000L, 123_457_000))));
-  }
-
-  /**
-   * What a writer is told (#2552): a row holds a value whose hash form these fixes changed, so a row stored
-   * before them may carry another hash. A time with sub-millisecond digits, anywhere in the row; a date or
-   * a time without a zone outside a UTC JVM; a time of day with a fraction of a second or at 24:00, and a timetz
-   * outside a UTC JVM (#2601). Nothing else.
-   */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("movedValues")
-  void a_row_says_whether_its_hash_form_moved(String shape, String zone, Object value, boolean moved) throws Exception {
-    inZone(zone, () -> {
-      Object built = value instanceof Supplier<?> s ? s.get() : value;
-      assertThat(RowHasher.moved(Map.of("v", built))).isEqualTo(moved);
-    });
-  }
-
-  static Stream<Arguments> movedValues() {
-    Supplier<Object> date = () -> Date.valueOf("2024-01-15");
-    Supplier<Object> wallClock =
-        () -> WallClockTimestamp.of(Timestamp.valueOf(LocalDateTime.of(2026, 8, 2, 23, 30)), ZoneOffset.UTC);
-    Supplier<Object> wallClockNanos =
-        () -> WallClockTimestamp.of(Timestamp.valueOf(LocalDateTime.of(2026, 8, 2, 23, 30, 0, 1_000)), ZoneOffset.UTC);
-    Supplier<Object> wallClockParis =
-        () -> WallClockTimestamp.of(Timestamp.valueOf(LocalDateTime.of(2026, 8, 2, 23, 30)), ZoneId.of("Europe/Paris"));
-    Supplier<Object> wholeSecond = () -> TimeOfDay.of(LocalTime.of(10, 30));
-    Supplier<Object> millisecond = () -> TimeOfDay.of(LocalTime.parse("10:30:00.123"));
-    Supplier<Object> endOfDay = () -> TimeOfDay.of(LocalTime.MAX);
-    Supplier<Object> timetz = () -> TimeOfDay.of(OffsetTime.parse("12:30:00+02:00"));
-    return Stream.of(
-        Arguments.of("a time of day's whole second", "Europe/Paris", wholeSecond, false),
-        Arguments.of("a time of day's millisecond", "UTC", millisecond, true),
-        Arguments.of("a time of day at 24:00", "UTC", endOfDay, true),
-        Arguments.of("a timetz in UTC", "UTC", timetz, false),
-        Arguments.of("a timetz in Paris", "Europe/Paris", timetz, true),
-        Arguments.of("a java.sql.Time from elsewhere", "UTC", Time.valueOf("10:30:00"), false),
-        Arguments.of("a whole millisecond", "Europe/Paris", new Timestamp(1734170000123L), false),
-        Arguments.of("a microsecond", "UTC", timestamp(1_734_170_000L, 123_456_000), true),
-        Arguments.of("a microsecond in a list", "UTC", List.of("x", timestamp(1_734_170_000L, 123_456_000)), true),
-        Arguments.of("a microsecond in a map", "UTC", Map.of("at", timestamp(1_734_170_000L, 1_000)), true),
-        Arguments.of("a date in UTC", "UTC", date, false),
-        Arguments.of("a date in Paris", "Europe/Paris", date, true),
-        Arguments.of("a wall clock in UTC", "UTC", wallClock, false),
-        Arguments.of("a wall clock in New York", "America/New_York", wallClock, true),
-        Arguments.of("a wall clock's microsecond", "UTC", wallClockNanos, true),
-        Arguments.of("a wall clock in a declared zone", "America/New_York", wallClockParis, false),
-        Arguments.of("java.time", "Europe/Paris", LocalDateTime.of(2024, 1, 15, 10, 30, 0, 123_456_789), false),
-        Arguments.of("text", "Europe/Paris", "2024-01-15T10:30:00.123456", false));
   }
 }

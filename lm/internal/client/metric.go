@@ -41,6 +41,18 @@ type MetricMaterialization struct {
 	Since        string `json:"since,omitempty" yaml:"since,omitempty"`
 	LastError    string `json:"lastError,omitempty" yaml:"lastError,omitempty"`
 	CoverageAsOf string `json:"coverageAsOf,omitempty" yaml:"coverageAsOf,omitempty"`
+	// LeftOut is what the entity left out of the figures (#2720), empty when nothing.
+	LeftOut []MetricLeftOut `json:"leftOut,omitempty" yaml:"leftOut,omitempty"`
+}
+
+// MetricLeftOut is one thing the entity left out: Rows rows of Table without their key, Accepted when their source says
+// they are ordinary, or Rows rows whose Column is in a unit the hub does not know. Both names are empty for a table the
+// caller may not know.
+type MetricLeftOut struct {
+	Table    string `json:"table,omitempty" yaml:"table,omitempty"`
+	Column   string `json:"column,omitempty" yaml:"column,omitempty"`
+	Rows     int    `json:"rows" yaml:"rows"`
+	Accepted bool   `json:"accepted" yaml:"accepted"`
 }
 
 // MetricMeasure is one measure of a metric's definition: its output column, its unit (empty for a count or a

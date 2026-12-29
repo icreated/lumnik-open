@@ -93,7 +93,13 @@
         "state": { "$ref": "#/definitions/trustState" },
         "attestedUntil": { "anyOf": [{ "$ref": "#/definitions/instant" }, { "type": "null" }] },
         "reasons": { "type": "array", "maxItems": 10, "items": { "$ref": "#/definitions/reason" } },
-        "omitted": { "$ref": "#/definitions/count" }
+        "omitted": { "$ref": "#/definitions/count" },
+        "accepted": {
+          "description": "What the entity left out of the figure and its source accepts: it lowers nothing.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/reason" }
+        }
       }
     },
     "reason": {
@@ -111,6 +117,15 @@
           "minItems": 1,
           "items": [{ "allOf": [{ "$ref": "#/definitions/component" }, { "pattern": "^vital:" }] }],
           "additionalItems": { "$ref": "#/definitions/component" }
+        },
+        "column": {
+          "description": "The entity's column whose values, in a unit the hub does not know, are left out of the figure.",
+          "type": "string",
+          "minLength": 1
+        },
+        "count": {
+          "description": "How many rows the entity left out of the figure.",
+          "allOf": [{ "$ref": "#/definitions/count" }]
         }
       }
     },

@@ -37,6 +37,8 @@ public class CsvIngestForm {
     @RestForm("delimiter")   public String  delimiter;
     @RestForm("encoding")    public String  encoding;
     @RestForm("limit")       public Integer limit;
+    /** The column that identifies a row (#2755): a later load of the name then updates it. Absent: a row is its content. */
+    @RestForm("key")         public String  key;
 
     /** JSON-encoded transport block — used when submitting via multipart HTTP. */
     @RestForm("transport")

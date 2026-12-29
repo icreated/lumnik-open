@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { listInbox, listOpen, treat, openCount, decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
+import { createDesk, listInbox, listOpen, treat, refuseTreat, openCount, decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
   from '../../main/resources/META-INF/resources/app/src/inbox.mjs';
 import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
 
@@ -848,4 +848,141 @@ test('the scope is the app\'s in both reads', async () => {
   const urls = [];
   await listInbox({ json: async (url) => { urls.push(url); return []; } }, 'a b');
   assert.deepEqual(urls, ['/api/inbox?limit=200&scope=a%20b', '/api/inbox?limit=200&all=true&scope=a%20b']);
+});
+
+// #2708: one « Traiter » that fails is said on its card; the list, the badge and the other cards stay.
+test('a decision that could not be treated says why on its own card, and a new try clears it', () => {
+  const list = { entries: decisions(1, 3, false), more: true };
+  const said = { status: 'error', kind: 'error', message: 'le hub ne répond pas' };
+  const after = refuseTreat(list, 2, said);
+  assert.deepEqual(after.entries.map((e) => e.refusal), [undefined, said, undefined]);
+  assert.equal(openCount(after), '3+');
+  assert.equal(refuseTreat(after, 2, null).entries[1].refusal, null);
+  // two tries of one decision, one passed and one failed: treated, in either order
+  assert.deepEqual(treat(after, 2).entries[1], { id: 2, acked: true });
+  assert.deepEqual(refuseTreat(treat(list, 2), 2, said).entries[1], { id: 2, acked: true });
+});
+
+// ── #2708, review of #2795: « Traiter » outlives the screen it was pressed on ──
+
+/** A hub whose answers land when the test says so: each call waits in `calls`, by its url. */
+function slowHub() {
+  const calls = [];
+  return {
+    json: (url) => new Promise((resolve, reject) => { calls.push({ url, resolve, reject }); }),
+    async answer(part, value) {
+      const at = calls.findIndex((c) => c.url.includes(part));
+      assert.notEqual(at, -1, `no call to ${part}`);
+      const [call] = calls.splice(at, 1);
+      if (value instanceof Error) call.reject(value); else call.resolve(value);
+      await new Promise((r) => setTimeout(r, 0));
+    },
+    /** The two reads of one list: what waits, then the last ones. */
+    async list(open) { await this.answer('limit=200&scope', open); await this.answer('all=true', open); },
+  };
+}
+
+/** The Décisions tab as its screen sees it: `list` is what it draws, `badge` what the tab bar wears. */
+function tab(desk, api, seen) {
+  const screen = { list: null, error: null };
+  screen.leave = desk.open({ api, scope: 'desk', onList: (l) => { screen.list = l; }, onError: (e) => { screen.error = e; },
+    onBadge: (n) => { seen.badge = n; } });
+  return screen;
+}
+
+const two = () => [{ id: 1, acked: false }, { id: 2, acked: false }];
+const drawn = (screen) => screen.list.entries.map((e) => (e.acked ? `${e.id} treated` : `${e.id} open`));
+
+async function pressedThenLeft() {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const first = tab(desk, api, seen);
+  await api.list(two());
+  desk.treat(api, 1);
+  first.leave();
+  return { api, desk, seen, first };
+}
+
+test('back on the tab before the 200: the new list, landed first, then shows the decision treated', async () => {
+  const { api, desk, seen, first } = await pressedThenLeft();
+  const back = tab(desk, api, seen);
+  await api.list(two());
+  assert.deepEqual(drawn(back), ['1 open', '2 open']);
+  await api.answer('/1/ack', {});
+  assert.deepEqual(drawn(back), ['1 treated', '2 open'], 'in its place');
+  assert.equal(seen.badge, 1);
+  assert.deepEqual(drawn(first), ['1 open', '2 open'], 'the screen left is not written to');
+});
+
+test('back on the tab, the 200 first: a list read before it does not reopen the decision', async () => {
+  const { api, desk, seen } = await pressedThenLeft();
+  const back = tab(desk, api, seen);
+  await api.answer('/1/ack', {});
+  assert.equal(back.list, null, 'its own list is still on its way');
+  assert.equal(seen.badge, 1);
+  await api.list(two());
+  assert.deepEqual(drawn(back), ['1 treated', '2 open']);
+  assert.equal(seen.badge, 1);
+});
+
+test('the tab left for good: the badge still goes down', async () => {
+  const { api, seen } = await pressedThenLeft();
+  assert.equal(seen.badge, 2);
+  await api.answer('/1/ack', {});
+  assert.equal(seen.badge, 1);
+});
+
+test('a start-up count read before the 200 does not count the decision again', async () => {
+  const { api, desk } = await pressedThenLeft();
+  await api.answer('/1/ack', {});
+  assert.equal(openCount(desk.marked({ entries: two(), more: false })), 1);
+});
+
+test('a failure landing on the screen come back to is said on its card, and moves no badge', async () => {
+  const { api, desk, seen } = await pressedThenLeft();
+  const back = tab(desk, api, seen);
+  await api.answer('/1/ack', Object.assign(new Error('Réseau indisponible'), { kind: 'error' }));
+  await api.list(two());
+  assert.equal(back.list.entries[0].refusal.message, 'Réseau indisponible');
+  assert.equal(seen.badge, 2);
+  desk.treat(api, 1);
+  assert.equal(back.list.entries[0].refusal, undefined, 'a new try clears it');
+  await api.answer('/1/ack', Object.assign(new Error('encore'), { kind: 'error' }));
+  back.leave();
+  const later = tab(desk, api, seen);
+  await api.list(two());
+  assert.equal(later.list.entries[0].refusal, undefined, 'another visit starts clean');
+});
+
+test('a failure landing with the tab left is said once it is come back to, then no more', async () => {
+  const { api, desk, seen } = await pressedThenLeft();
+  await api.answer('/1/ack', new Error('Réseau indisponible'));
+  const back = tab(desk, api, seen);
+  await api.list(two());
+  assert.equal(back.list.entries[0].refusal.message, 'Réseau indisponible');
+  back.leave();
+  const later = tab(desk, api, seen);
+  await api.list(two());
+  assert.equal(later.list.entries[0].refusal, undefined);
+});
+
+test('a lost session says nothing on the card', async () => {
+  const { api, desk, seen } = await pressedThenLeft();
+  const back = tab(desk, api, seen);
+  await api.list(two());
+  await api.answer('/1/ack', Object.assign(new Error('401'), { kind: 'auth' }));
+  assert.equal(back.list.entries[0].refusal, undefined);
+  assert.equal(seen.badge, 2);
+});
+
+test('a list landing once its screen is left writes nothing, nor does its failure', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const first = tab(desk, api, seen);
+  first.leave();
+  await api.list(two());
+  assert.equal(first.list, null);
+  assert.equal(seen.badge, undefined);
+  const second = tab(desk, api, seen);
+  second.leave();
+  await api.answer('limit=200&scope', new Error('down'));
+  assert.equal(second.error, null);
 });

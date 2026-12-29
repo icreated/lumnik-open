@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.entity.EntityViewCompiler;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
@@ -363,7 +364,7 @@ public class EntityResolutionPass {
    * first, fresh-mints or matches an entity, and the newer row's differently-computed resolution
    * is then refused by {@link CascadeResolver}'s "never silently recycle" guard: {@code ambiguous}
    * purely from intra-run processing order, not any genuine external conflict. Reusing {@link
-   * #latestPerIdentitySql} also folds in its {@code IS NOT NULL} guard on the identity column
+   * #latestPerIdentitySql} also folds in its guard on the identity column ({@link EntityViewCompiler#keyed})
    * (core.entity_identity's {@code source_id} is {@code NOT NULL}, part of its PK, V49 — a row
    * with no declared identity value can never be given a crosswalk row).
    */
@@ -410,7 +411,7 @@ public class EntityResolutionPass {
         + joinClause
         + " WHERE src.tenant_id = ?" + extraWhere;
     String winners = "SELECT DISTINCT ON (" + identity + ") src.id"
-        + from + " AND src.id > ? AND " + identity + " IS NOT NULL"
+        + from + " AND src.id > ? AND " + EntityViewCompiler.keyed(identity)
         + " ORDER BY " + identity + ", src.id DESC";
     String page = "SELECT src.id" + selectList(t.physicalCols(), "src.")
         + from + " AND src.id = ANY(?) ORDER BY src.id";

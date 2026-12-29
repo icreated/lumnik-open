@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.Timestamp;
@@ -178,8 +180,8 @@ class DeliveryJudgmentIT {
     /**
      * The state said is the one judged under the definition it names. The endpoint is MISSED under UTC; an apply moves
      * the zone to Europe/Paris while the judgment waits on the connector's row: under the lock the facts no longer match
-     * the observation, it is reconciled — a new observation, HEALTHY — and said as such. Never the old MISSED, never
-     * MISSED with Europe/Paris.
+     * the observation, it is reconciled — a new observation, not judged yet (#2718) — and said as such. Never the old
+     * MISSED, never MISSED with Europe/Paris.
      */
     @Test
     void a_zone_changed_mid_judgment_is_never_mixed_with_the_old_state() throws Exception {
@@ -199,9 +201,9 @@ class DeliveryJudgmentIT {
         }
         assertThat(j.complete()).isTrue();
         assertThat(j.endpoints()).singleElement().satisfies(e -> {
-            assertThat(e.state()).isEqualTo("HEALTHY");
-            assertThat(e.zone()).isNull();
-            assertThat(e.streakSince()).isNull();
+            assertThat(e.state()).isEqualTo("UNCHECKED");
+            assertThat(e.zone()).isEqualTo("Europe/Paris");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));   // the file still missing
         });
     }
 
@@ -344,6 +346,229 @@ class DeliveryJudgmentIT {
         assertThat(decisions()).isEqualTo(1);
     }
 
+    /** Changes the deadline as the apply door writes it: the expectation and the delivery epoch together. */
+    private void by(String time) {
+        Jdbc.update(admin, "it", "UPDATE connector.connector SET config = jsonb_set(config, '{expects,by}', to_jsonb(?::text)), "
+            + "delivery_epoch = delivery_epoch + 1 WHERE id = ?", ps -> {
+                ps.setString(1, time);
+                ps.setObject(2, connector);
+            });
+    }
+
+    /** #2718: the late file read after a change answers the miss it came for: it never meets the next deadline too. */
+    @Test
+    void a_late_file_after_a_changed_expectation_counts_once() {
+        run("2026-12-01T07:10", null);
+        assertThat(at("2026-12-01T07:20").opened()).isEqualTo(1);
+        by("07:30");
+        assertThat(at("2026-12-01T09:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("UNCHECKED");
+
+        run("2026-12-01T10:10", "2026-12-01T10:00");
+        assertThat(at("2026-12-01T10:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-02T07:40", null);   // Wednesday's own file does not come
+        Judged wednesday = at("2026-12-02T07:50");
+
+        assertThat(wednesday.opened()).isEqualTo(1);
+        assertThat(wednesday.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("MISSED");
+    }
+
+    /** #2718: moved later the same day, the deadline is still ahead: the file written before it meets it. */
+    @Test
+    void a_file_written_before_a_deadline_moved_later_the_same_day_meets_it() {
+        run("2026-12-01T07:10", null);
+        at("2026-12-01T07:20");
+        by("10:00");
+        assertThat(at("2026-12-01T07:30").endpoints()).singleElement().satisfies(e -> {
+            assertThat(e.state()).isEqualTo("UNCHECKED");   // since the deadline whose file is missing, never Monday's
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        });
+        enabled(false);
+        at("2026-12-01T07:40");
+        enabled(true);
+        assertThat(at("2026-12-01T07:45").endpoints()).singleElement().satisfies(e -> {
+            assertThat(e.state()).as("a pause changes nothing to it").isEqualTo("UNCHECKED");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        });
+
+        run("2026-12-01T09:40", "2026-12-01T09:30");
+        assertThat(at("2026-12-01T09:50").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-01T10:10", null);
+        Judged after = at("2026-12-01T10:20");
+
+        assertThat(after.opened()).isZero();
+        assertThat(after.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+    }
+
+    /** #2718: the late file ended the streak; a deadline moved after it the same day is met by that very file. */
+    @Test
+    void a_late_file_meets_a_deadline_moved_after_it_the_same_day() {
+        run("2026-12-01T07:10", null);
+        at("2026-12-01T07:20");
+        run("2026-12-01T10:10", "2026-12-01T10:00");
+        at("2026-12-01T10:20");
+        by("11:00");
+
+        assertThat(at("2026-12-01T12:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+    }
+
+    /** #2718: an old file recovered after the change is not the one missing: the late file is still counted, once. */
+    @Test
+    void an_old_file_read_after_a_changed_expectation_does_not_answer_the_miss() {
+        run("2026-12-04T07:10", null);   // Tuesday's file, then none
+        at("2026-12-04T07:20");
+        by("07:30");
+        at("2026-12-04T09:00");
+
+        run("2026-12-04T09:10", "2026-12-02T10:00");   // a file of Wednesday, recovered
+        assertThat(at("2026-12-04T09:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("UNCHECKED");
+        run("2026-12-04T10:10", "2026-12-04T10:00");   // Friday's, late
+        assertThat(at("2026-12-04T10:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-05T07:40", null);
+        assertThat(at("2026-12-05T07:50").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("MISSED");
+    }
+
+    /** Expects a delivery one day a week only, as the apply door writes it. */
+    private void weeklyOn(String day) {
+        Jdbc.update(admin, "it", "UPDATE connector.connector SET config = jsonb_set(config, '{expects,on}', "
+            + "jsonb_build_array(?::text)), delivery_epoch = delivery_epoch + 1 WHERE id = ?", ps -> {
+                ps.setString(1, day);
+                ps.setObject(2, connector);
+            });
+    }
+
+    /**
+     * #2718 (review): Tuesday's file came on time and met Tuesday's deadline. Expected on Wednesdays only from now on,
+     * it is newer than last Wednesday, and still not Wednesday's: a file credited never meets another day's deadline.
+     */
+    @Test
+    void a_file_credited_on_time_does_not_meet_another_days_deadline() {
+        run("2026-12-01T07:10", "2026-12-01T06:50");
+        assertThat(at("2026-12-01T07:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+        weeklyOn("wed");
+
+        Judged changed = at("2026-12-02T12:00");
+
+        assertThat(changed.opened()).isZero();
+        assertThat(changed.endpoints()).singleElement().satisfies(e -> {
+            assertThat(e.state()).isEqualTo("UNCHECKED");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-02T07:00:00Z"));
+        });
+
+        run("2026-12-02T15:10", "2026-12-02T15:00");   // Wednesday's, late
+        assertThat(at("2026-12-02T15:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-09T07:10", null);   // it does not meet the next Wednesday either
+        Judged next = at("2026-12-09T07:20");
+
+        assertThat(next.opened()).isEqualTo(1);
+        assertThat(next.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("MISSED");
+    }
+
+    /**
+     * #2718 (review): Wednesday's late file is read before the expectation changes, or before the resume, and not
+     * judged yet: the new baseline counts it itself, and it does not meet the next deadline too.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"changed", "changed after a miss judged", "resumed"})
+    void a_late_file_read_before_the_new_baseline_counts_once(String how) {
+        run("2026-12-01T07:10", "2026-12-01T06:50");
+        at("2026-12-01T07:20");
+        if (how.equals("changed after a miss judged")) {
+            run("2026-12-02T07:10", null);
+            assertThat(at("2026-12-02T07:20").opened()).isEqualTo(1);
+        }
+        if (how.equals("resumed")) {
+            enabled(false);
+            at("2026-12-02T06:00");
+            enabled(true);
+        } else {
+            weeklyOn("wed");
+        }
+        run("2026-12-02T15:10", "2026-12-02T15:00");
+
+        assertThat(at("2026-12-02T15:20").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        String next = how.equals("resumed") ? "2026-12-03" : "2026-12-09";
+        run(next + "T07:10", null);
+        Judged judged = at(next + "T07:20");
+
+        assertThat(judged.opened()).isEqualTo(1);
+        assertThat(judged.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("MISSED");
+    }
+
+    /** Read before the change too, a file of the day whose deadline moves later still meets that deadline. */
+    @Test
+    void a_file_read_before_its_deadline_moves_later_the_same_day_meets_it() {
+        run("2026-12-01T07:10", null);
+        at("2026-12-01T07:20");
+        run("2026-12-01T09:40", "2026-12-01T09:30");
+        by("10:00");
+        assertThat(at("2026-12-01T09:50").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-01T10:10", null);
+        Judged after = at("2026-12-01T10:20");
+
+        assertThat(after.opened()).isZero();
+        assertThat(after.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+    }
+
+    /** The same when Monday's file was never credited, read before anything was judged: it is still Monday's. */
+    @Test
+    void a_file_written_before_the_last_judged_deadline_does_not_meet_another_days() {
+        run("2026-11-30T06:55", "2026-11-30T06:50");
+        weeklyOn("tue");
+
+        assertThat(at("2026-12-01T12:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("UNCHECKED");
+    }
+
+    /** Tuesday's file came, then the deadline moved: nothing is missing, so the evening's file is Wednesday's. */
+    @Test
+    void a_file_read_after_a_change_that_owes_nothing_meets_the_next_deadline() {
+        run("2026-11-30T07:10", "2026-11-30T06:50");
+        at("2026-11-30T07:20");
+        run("2026-12-01T06:55", "2026-12-01T06:50");
+        by("07:30");
+        assertThat(at("2026-12-01T09:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        run("2026-12-01T22:10", "2026-12-01T22:00");
+        at("2026-12-01T22:20");
+        run("2026-12-02T07:40", null);
+        Judged wednesday = at("2026-12-02T07:50");
+
+        assertThat(wednesday.opened()).isZero();
+        assertThat(wednesday.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+    }
+
+    /** The exception: the same day's deadline, moved or made weekly, is met by the file that already met it. */
+    @Test
+    void a_file_credited_on_time_still_meets_the_same_days_deadline() {
+        run("2026-12-01T07:10", "2026-12-01T06:50");
+        at("2026-12-01T07:20");
+        weeklyOn("tue");
+        assertThat(at("2026-12-01T12:00").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+
+        by("08:00");
+        assertThat(at("2026-12-01T12:10").endpoints()).singleElement()
+            .extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+    }
+
     /** A deadline that passes while paused is not judged: the resume starts again from there (csv.md). */
     @Test
     void a_deadline_that_passes_while_paused_is_not_judged() {
@@ -357,8 +582,20 @@ class DeliveryJudgmentIT {
         Judged j = at("2026-12-01T08:20");
 
         assertThat(j.opened()).isZero();
-        assertThat(j.endpoints()).singleElement().extracting(SourceDelivery::state).isEqualTo("HEALTHY");
+        assertThat(j.endpoints()).singleElement().satisfies(e -> {   // nor delivered (#2718)
+            assertThat(e.state()).isEqualTo("UNCHECKED");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
+        });
         assertThat(decisions()).isZero();
+
+        run("2026-12-02T07:10", null);   // Wednesday's is judged: the first since the resume
+        Judged wednesday = at("2026-12-02T07:20");
+
+        assertThat(wednesday.opened()).isEqualTo(1);
+        assertThat(wednesday.endpoints()).singleElement().satisfies(e -> {
+            assertThat(e.state()).isEqualTo("MISSED");
+            assertThat(e.streakSince()).isEqualTo(Instant.parse("2026-12-02T07:00:00Z"));
+        });
     }
 
     /** Facts that move again after every reconcile: one retry, then the judgment says it is incomplete. */

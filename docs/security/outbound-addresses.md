@@ -127,3 +127,13 @@ Error: API error 400: the host resolves to a link-local address, which the hub n
     unreachable source. In a failover list, the client moves on to the next host.
 - **Oracle:** a listener that sends the connection on to another host is not checked.
 - **A JDBC URL that sets its own timeouts keeps them.**
+
+## Kafka on a shared hub
+
+The hub checks the brokers a manifest names, not the ones the cluster names afterwards.
+
+On a shared hub, do not connect to a Kafka cluster a tenant controls, unless network rules also
+keep the hub away from its own private infrastructure. Such a rule limits the private
+destinations the hub may reach, on every port, and allows by name what the hub needs: its
+PostgreSQL, its Keycloak, its model server. A broker can name any port, so a rule on Kafka
+ports alone is not enough.

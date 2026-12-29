@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -53,8 +54,11 @@ import static org.awaitility.Awaitility.await;
 @ApplicationScoped
 public class LuxChain {
 
-    /** The file every chain reads first: written on Sunday 29 November, before any deadline a test judges. */
-    public static final Instant FIRST_FILE = Instant.parse("2026-11-29T06:00:00Z");
+    /**
+     * The file every chain reads first: written an hour ago, so that an expected delivery is met — an old file is no
+     * delivery (#2718). {@link #judgedLastOnMonday} moves it back with the observation.
+     */
+    public static final Instant FIRST_FILE = Instant.now().minusSeconds(3600).truncatedTo(ChronoUnit.SECONDS);
 
     private static final String FIRST_CSV = "code,status\nA1,open\nA2,overdue\n";
 
@@ -217,14 +221,16 @@ public class LuxChain {
 
     /**
      * {@code endpoint}'s observation, last judged at {@code judged} on Monday 30 November: every deadline since has
-     * passed. With {@code forgetRuns}, the next judgment replays all its runs, nothing credited; without, it has none
-     * left to replay.
+     * passed, and the files read so far were written the day before it. With {@code forgetRuns}, the next judgment
+     * replays all its runs, nothing credited; without, it has none left to replay.
      */
     public void judgedLastOnMonday(UUID endpoint, String judged, boolean forgetRuns) {
         execSql(adminDs, "UPDATE connector.delivery_observation SET baseline_at = '" + judged + "'::timestamptz - "
             + "interval '1 hour', last_judged = '" + judged + "'"
             + (forgetRuns ? ", replayed_started_at = NULL, replayed_id = NULL, consumed_at = NULL" : "")
             + " WHERE endpoint_id = '" + endpoint + "'");
+        execSql(adminDs, "UPDATE connector.connector_run SET source_coverage_at = '2026-11-29T06:00:00Z' "
+            + "WHERE endpoint_id = '" + endpoint + "' AND source_coverage_at IS NOT NULL");
     }
 
     /**

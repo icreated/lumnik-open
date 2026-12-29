@@ -1,10 +1,7 @@
 # kind: Entity — fuse
 
-> Fuse N legacy tables into **one canonical, queryable thing**. Each source keeps landing in
-> its own table; the manifest says how their columns map onto one shape and which column
-> identifies the same real-world row across systems. The hub compiles that into a SQL view —
-> and every disagreement between sources is kept in a `_conflicts` ledger on the row, never
-> silently resolved.
+> The ERP has a customer table, the CRM has another. An entity makes them **one row per customer**: you say which system
+> wins, and every disagreement stays visible on the row.
 
 | | |
 |---|---|
@@ -16,33 +13,9 @@
 | **Read** | [`lm entity get NAME`](#read-api) — `lm_user`, scope-bound; also `lm view`, and `lm ask` (Pro) |
 | **Edition** | Open; asking it in plain language is Pro |
 
-The ERP has a customer table, the CRM has another. An entity declares which one wins, exposes one
-row per customer, and records per row and per column where the systems disagree.
-
-That ledger is what a [`kind: View`](apps/views.md) shows under *Ambiguïtés et divergences*, and
+Each source keeps landing in its own table. The entity is a view over them, and a `_conflicts` column keeps, for each row,
+what each system said. That ledger is what a [`kind: View`](apps/views.md) shows under *Ambiguïtés et divergences*, and
 what `lm conflicts list` lists across every entity you can read.
-
-## Features
-
-- **[Join without collapsing.](entities-joins.md)** A lookup table enriches each fused row — one row per
-  product with its category — and an ambiguous lookup key is *shown*, never guessed.
-- **[Priority is the source order, per column.](#fusion-semantics)** The first source that has a
-  value wins that column; a source that has none lets the next one fill the gap, which is never
-  a conflict.
-- **[Nothing is dropped.](#the-_conflicts-ledger)** Two distinct non-null values for one column land
-  in the row's `_conflicts` ledger with the source that said each.
-- **[Grounding for the surfaces above.](#the-columns-grounding-block)** Labels a view renders,
-  descriptions the chat reads, and a `values` domain the filters enforce — refusing what is
-  outside it rather than returning an empty table.
-- **[Askable immediately](#askable-immediately) (Pro).** The fused entity can be asked about as
-  soon as it is applied.
-- **[Time in a condition, per row.](#time-in-a-condition-spans)** Each lot of a cold store reads the
-  minutes its room spent above its product's maximum while it was inside — a lot already gone
-  included, a lot put in afterwards not.
-- **[Refused before compiled.](#refusals)** A manifest that cannot compile is not saved. Every
-  refusal names what to change.
-- **[The delete interlock.](#remove)** A connector whose table feeds an entity cannot be deleted
-  until the entity is — a `409` that names both.
 
 ## Quickstart
 
@@ -114,8 +87,19 @@ AcmeCustomer  P-1002  city     t_acme_desk_erp,t_acme_desk_crm
 AcmeCustomer  P-1008  city     t_acme_desk_erp,t_acme_desk_crm
 ```
 
-Three rows in dispute, exactly the three the hand count predicted. P-1005 is not one of them:
-the ERP had no city for it, the CRM did, and the fused row simply carries Aarhus.
+Three rows in dispute. P-1005 is not one: the ERP had no city, the CRM did, and the row carries Aarhus.
+
+## More an entity can do
+
+| You want | Read |
+|---|---|
+| one column from a lookup table: a product's category | [Joins](entities-joins.md) |
+| a computed figure beside the row: what a customer still has on order | [Join a metric](entities-metric-joins.md) |
+| the latest reading of a sensor, how it moved, the minutes spent above a limit | <a id="a-stream-of-readings-latest_by"></a><a id="the-reading-before-previous"></a><a id="time-in-a-condition-spans"></a><a id="watch-it-with-a-process"></a><a id="its-refusals_1"></a>[Readings](entities-readings.md) |
+| a delay in days between two dates | <a id="a-delay-in-days-durations"></a><a id="ask-about-it-in-the-chat"></a><a id="what-else-reads-it"></a><a id="an-open-line-stays-a-metrics"></a><a id="its-refusals"></a>[Delays](entities-delays.md) |
+| what is within 20 km of a point (Pro) | <a id="ask-by-distance-points"></a>[Distance](entities-distance.md) |
+| one column in kg, though a source writes pounds | [Units](units.md#two-sources-two-units-units) |
+| one customer from two systems that share no key | [Resolve](entities-resolution.md) |
 
 ## The manifest
 
@@ -125,13 +109,14 @@ the ERP had no city for it, the CRM did, and the fused row simply carries Aarhus
 | `name` | yes | a simple identifier (letters, digits, `_`), at most 61 characters. It names the view `connector.v_<name>` (lower-cased) and the entity in the chat |
 | `label` | no | the entity's human name — a `kind: View` that declares no `title:` is headed with it, and the schema card shows it beside the view name. Without one, both fall back to `name` |
 | `description` | no | free text for humans |
-| `match` | yes (≥ 1), unless `resolution` | the canonical column(s) that identify the same real-world row across sources; several make a composite key. **Every source must map every match column, in the same case** |
+| `match` | yes (≥ 1), unless `resolution` | the canonical column(s) that identify the same real-world row across sources; several make a composite key. **Every source must map every match column, in the same case**. A row whose key is empty or only spaces stays out of the view; of a composite key, one such column is enough. [Lux counts it](apps/lux-repairs.md#what-lux-does-not-see) |
 | `resolution` | no | instead of `match`, when the systems share no key — see [kind: Entity — resolve](entities-resolution.md) |
 | `sources[]` | yes (≥ 1) | ordered — **the order is the merge priority**; the first source wins a disagreement, unless the column names its own (`columns.<col>.prefer`) |
 | `sources[].table` | yes | the source's dynamic table in the `connector` schema, without the schema prefix (`t_acme_desk_erp`) |
 | `sources[].map` | yes (≥ 1) | `source column: canonical column`, per source |
-| `sources[].latest_by` | no | a source column it maps, a date, a timestamp or a number: per match key, only the row of its greatest value takes part — the latest reading of a stream. See [A stream of readings](#a-stream-of-readings-latest_by) |
-| `sources[].previous` | no | with `latest_by`, a duration (`10m`, `2h`, `1d`) or a number column of the row in braces (`"{window_minutes}m"`): beside the latest row, the source keeps the one taken that long before it or earlier, each column it maps as `<column>_before`. See [The reading before](#the-reading-before-previous) |
+| `sources[].latest_by` | no | a source column it maps, a date, a timestamp or a number: per match key, only the row of its greatest value takes part — the latest reading of a stream. See [A stream of readings](entities-readings.md#a-stream-of-readings-latest_by) |
+| `sources[].previous` | no | with `latest_by`, a duration (`10m`, `2h`, `1d`) or a number column of the row in braces (`"{window_minutes}m"`): beside the latest row, the source keeps the one taken that long before it or earlier, each column it maps as `<column>_before`. See [The reading before](entities-readings.md#the-reading-before-previous) |
+| `sources[].rows_without_key` | no | `accepted`: rows without a match key are ordinary in this source. They stay out of the view, and no longer lower the trust of a figure. See [What the entity leaves out](apps/lux-repairs.md#what-lux-does-not-see) |
 | `joins[]` | no | relational lookups that **enrich** the fused rows — see [Fuse or join](#fuse-or-join). Never fused, never add a row |
 | `joins[].table` | yes | the lookup's dynamic table in the `connector` schema; it must not also be a source |
 | `joins[].from` | yes | a **canonical** column of the fused entity (it may be a `match` column) — the value looked up |
@@ -140,12 +125,12 @@ the ERP had no city for it, the CRM did, and the fused row simply carries Aarhus
 | `zone` | no | the business's time zone, a region such as `Europe/Paris`: a date meets a time on the day it has there. Without it the day is the UTC one — see [The business's day](entities-types.md#the-businesss-day) |
 | `scopes` | no | the business scopes whose chat and views may read this entity. With none, the chat cannot ask it and a [scope-bound](rag/scopes.md#binding-users-to-scopes-opt-in) user cannot read it |
 | `columns` | no | per-canonical-column [grounding](#the-columns-grounding-block) |
-| `points[]` | no | the GPS points of the entity, at most 8 — see [Ask by distance](#ask-by-distance-points) |
+| `points[]` | no | the GPS points of the entity, at most 8 — see [Ask by distance](entities-distance.md#ask-by-distance-points) |
 | `points[].name` | yes | a simple identifier, unique in the entity |
 | `points[].lat`, `points[].lon` | yes | two different canonical columns, latitude first. Both must be numbers |
-| `durations` | no | delays in days between two dates of the row, at most 16 — see [A delay in days](#a-delay-in-days-durations) |
+| `durations` | no | delays in days between two dates of the row, at most 16 — see [A delay in days](entities-delays.md#a-delay-in-days-durations) |
 | `durations.<name>.from`, `durations.<name>.to` | yes | two different date or timestamp columns the row holds |
-| `spans` | no | how long a stream of readings in another table spent in a condition while the row's interval ran, at most 8 — see [Time in a condition](#time-in-a-condition-spans) |
+| `spans` | no | how long a stream of readings in another table spent in a condition while the row's interval ran, at most 8 — see [Time in a condition](entities-readings.md#time-in-a-condition-spans) |
 | `spans.<name>.readings`, `.on`, `.at`, `.at_most`, `.from`, `.when` | yes | the readings' table; `{ <column of the row>: <column of the readings> }`; the readings' time column; how long a reading holds at most (`15m`, `2h`, `1d`); the row's start; one condition on a reading |
 | `spans.<name>.to` | no | the row's end; without it, the interval runs to the latest reading |
 
@@ -166,7 +151,7 @@ The key set is closed: an unknown key such as `scope:` for `scopes:` is refused,
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/63-refused-unknown-key.yaml
-Error: API error 400: unknown key(s) in the manifest: scope — kind:Entity honors root {apiVersion, columns, description, durations, formulas, joins, kind, label, match, name, points, resolution, scopes, sources, spans, zone}, sources[] {latest_by, map, previous, table}, joins[] {from, map, metric, on, table, to}, points[] {lat, lon, name}, formulas.<name> {formula, unit}, durations.<name> {from, open, to}, spans.<name> {at, at_most, from, on, readings, to, when}, resolution {cascade, identity}, resolution.cascade[] {exact, id, propose}, resolution.cascade[].exact {fields, normalize}, resolution.cascade[].propose {acceptAbove, provider, reviewAbove}
+Error: API error 400: unknown key(s) in the manifest: scope — kind:Entity honors root {apiVersion, columns, description, durations, formulas, joins, kind, label, match, name, points, resolution, scopes, sources, spans, zone}, sources[] {latest_by, map, previous, rows_without_key, table, units}, joins[] {from, map, metric, on, table, to}, points[] {lat, lon, name}, formulas.<name> {formula, unit}, durations.<name> {from, open, to}, spans.<name> {at, at_most, from, on, readings, to, when}, resolution {cascade, identity}, resolution.cascade[] {exact, id, propose}, resolution.cascade[].exact {fields, normalize}, resolution.cascade[].propose {acceptAbove, provider, reviewAbove}
 ```
 
 ## Fusion semantics
@@ -218,7 +203,7 @@ through the fusion.
 ### When a source row changes
 
 Run the connector again after the source changed, and the entity shows the new value. On the demo
-desk, the ERP said Milano for P-1002 and the CRM said Milan — one of the three disputes above:
+desk, the ERP said Milano for P-1002 and the CRM said Milan — one of the three disputes of the quickstart:
 
 ```
 $ lm entity get acmecustomer --filter code=P-1002 -o json
@@ -276,9 +261,9 @@ The demo's ERP connector reads **one local file**, so each run is a
 entity.
 
 ```
-$ lm run get 630cee80
-ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-630cee80  acme-desk-erp  default   Completed  11  11   0        0             2026-10-19 07:28  2026-10-19 07:28
+$ lm run get f9737870
+ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE          EVALUATED
+f9737870  acme-desk-erp  default   Completed  11  11   0        0             2026-12-28 19:52  2026-12-28 19:52  2026-12-28 19:52  yes
 • 1 row(s) removed — the source no longer holds them
 $ lm entity get acmecustomer --filter code=P-1011
 no rows
@@ -342,226 +327,6 @@ The chat cannot query it: *"where do the ERP and the CRM disagree?"* is a questi
 record in a `disputed` block ([Disputed rows](transparency/ask-rules.md#disputed-rows-a-disclosure-not-a-veto)).
 
 
-### A stream of readings — `latest_by`
-
-A sensor's gateway exports one line per reading: several lines per room, in the order they reached
-it, not the order they were measured. The room has one CO₂ level: its latest reading by the time
-the sensor took it. `latest_by` says which column that is:
-
-```yaml
---8<-- "docs/apps/demo/sources/91-room-co2.yaml"
-```
-
-```yaml
---8<-- "docs/apps/demo/entities/85-room.yaml"
-```
-
-The first file:
-
-```text
-room,co2_ppm,measured_at
-R-101,800,2026-12-09 09:00:00
-R-101,950,2026-12-09 09:05:00
-R-102,600,2026-12-09 09:04:00
-```
-
-```
-$ lm apply -f docs/apps/demo/sources/91-room-co2.yaml
-Applied connector "acme-desk-room-co2" — 1 endpoint
-$ lm connector run acme-desk-room-co2
-run scheduled: bfe11182-c673-4562-8d05-5b4fb8ab3cb2
-$ lm entity apply -f docs/apps/demo/entities/85-room.yaml
-Applied entity "DeskRoom" → connector."v_deskroom"
-$ lm entity get DeskRoom
-ROOM   CO2_PPM  MEASURED_AT           _CONFLICTS
-R-101  950      2026-12-09T09:05:00Z  {}
-R-102  600      2026-12-09T09:04:00Z  {}
-```
-
-A reading taken at 09:02 reaches the gateway late, after the 09:05 one:
-
-```text
-room,co2_ppm,measured_at
-R-101,800,2026-12-09 09:00:00
-R-101,950,2026-12-09 09:05:00
-R-102,600,2026-12-09 09:04:00
-R-101,700,2026-12-09 09:02:00
-```
-
-```
-$ lm connector run acme-desk-room-co2
-run scheduled: 0f14a3ac-08b5-474b-be2b-f6ca0722f297
-$ lm entity get DeskRoom
-ROOM   CO2_PPM  MEASURED_AT           _CONFLICTS
-R-101  950      2026-12-09T09:05:00Z  {}
-R-102  600      2026-12-09T09:04:00Z  {}
-```
-
-R-101 still reads 950: the 09:02 reading is older. The next one, 09:10, is newer:
-
-```text
-room,co2_ppm,measured_at
-R-101,800,2026-12-09 09:00:00
-R-101,950,2026-12-09 09:05:00
-R-102,600,2026-12-09 09:04:00
-R-101,700,2026-12-09 09:02:00
-R-101,1010,2026-12-09 09:10:00
-```
-
-```
-$ lm connector run acme-desk-room-co2
-run scheduled: 842e8a8a-6311-4a22-af4e-e5521c2efd68
-$ lm entity get DeskRoom
-ROOM   CO2_PPM  MEASURED_AT           _CONFLICTS
-R-101  1010     2026-12-09T09:10:00Z  {}
-R-102  600      2026-12-09T09:04:00Z  {}
-```
-
-- **Per match key**, the source keeps its one row of the greatest `latest_by`. Its other columns
-  come from that row, never from an older one: a reading without a value is a reading without a
-  value.
-- **Whatever run brought it.** A re-run that brings only the late line does not make it the
-  latest: every line the source holds is an observation.
-- **A tie** (two readings of one instant) keeps one of them, the same at every read.
-- **One stream, one source.** A room fusing its CO₂ readings and its occupancy events takes one
-  source for each, each with its own `latest_by`.
-- **A Process on the Entity** reads the latest reading: a late, older one landing changes nothing.
-- **A wrong instant stays the latest.** A reading dated 19:05 by mistake stays the room's until a
-  reading after 19:05 comes: the source keeps every line it read. Correct it at the source with a
-  reading of its own, or on a source kept by its key (a REST `unique_key`), whose line is replaced.
-- **Every line is ranked.** A stream that grows without end makes `lm entity get` of the whole
-  Entity slower; a read of one room stays fast.
-- **A date, a timestamp or a number.** A text would order `9:05` after `10:00`; it is refused at
-  apply. So is `latest_by` on another Entity's view `v_…`, with a `resolution:`, or on a column
-  the source does not map.
-
-```
-$ lm entity apply -f docs/apps/demo/entities/86-refused-latest-by-text.yaml
-Error: API error 400: source 't_acme_desk_room_co2' keeps its latest row by 'room', which is neither a date, a timestamp nor a number: latest_by orders as time does — type it at the door (parse-date, parse-number)
-```
-
-### The reading before — `previous`
-
-A latest reading says where a value is, not how it moved. A compressor's maintenance rule reads a
-change: over 10 minutes, the pressure rose by 0.5 bar while the flow fell by 20 m³/h — a filter
-clogging downstream. `previous` keeps, beside the latest packet, the one taken a window before it:
-
-```yaml
---8<-- "docs/apps/demo/sources/88-compressors.yaml"
-```
-
-```yaml
---8<-- "docs/apps/demo/sources/89-compressor-telemetry.yaml"
-```
-
-```yaml
---8<-- "docs/apps/demo/entities/89-compressor.yaml"
-```
-
-The register holds one line, `C-2,10,0.5,20`. The telemetry, one packet every five minutes:
-
-```text
-asset,pressure_bar,flow_m3h,measured_at
-C-2,5.5,152,2026-12-09 14:18:00
-C-2,5.5,151,2026-12-09 14:23:00
-C-2,5.6,150,2026-12-09 14:28:00
-C-2,5.9,140,2026-12-09 14:33:00
-```
-
-```console
-$ lm entity apply -f docs/apps/demo/entities/89-compressor.yaml
-Applied entity "PlantCompressor" → connector."v_plantcompressor"
-$ lm entity get PlantCompressor
-ASSET  WINDOW_MINUTES  RISE_BAR  FLOW_DROP  PRESSURE_BAR  FLOW_M3H  MEASURED_AT           PRESSURE_BAR_BEFORE  FLOW_M3H_BEFORE  MEASURED_AT_BEFORE    PRESSURE_RISE  FLOW_FALL  _CONFLICTS
-C-2    10              0.5       20         5.9           140       2026-12-09T14:33:00Z  5.5                  151              2026-12-09T14:23:00Z  0.4            11         {}
-```
-
-The latest packet, 14:33, against the one of 14:23. The next packet lands:
-
-```text
-C-2,6.2,128,2026-12-09 14:38:00
-```
-
-```console
-$ lm connector run acme-plant-telemetry
-run scheduled: a46c3e2f-1d44-48e9-9c0a-861a1064a82d
-$ lm entity get PlantCompressor
-ASSET  WINDOW_MINUTES  RISE_BAR  FLOW_DROP  PRESSURE_BAR  FLOW_M3H  MEASURED_AT           PRESSURE_BAR_BEFORE  FLOW_M3H_BEFORE  MEASURED_AT_BEFORE    PRESSURE_RISE  FLOW_FALL  _CONFLICTS
-C-2    10              0.5       20         6.2           128       2026-12-09T14:38:00Z  5.6                  150              2026-12-09T14:28:00Z  0.6            22         {}
-```
-
-- **The reading before** is the source's row of the greatest `latest_by` at or before the latest
-  minus the window — by event time, as the latest is. A packet landing late, older than the one
-  before, changes nothing.
-- **Each column the source maps**, but the match key, comes again as `<column>_before`, from that
-  one row. The name must be free among the Entity's columns, and at most 63 characters long (an
-  accented letter counts as two).
-- **A column's unit and its `observed_at`** carry over: `pressure_bar_before` is in bar, measured
-  at `measured_at_before`. A `columns.<column>_before` of its own replaces them.
-- **None is unknown, never zero:** no reading that old, a row with no window, or a window of zero
-  or less, or longer than a century, leaves every `_before` column empty, and a formula over it
-  empty. With its first packet only, `C-2,5.5,152,2026-12-09 14:18:00`, the compressor reads:
-
-```console
-$ lm entity get PlantCompressor
-ASSET  WINDOW_MINUTES  RISE_BAR  FLOW_DROP  PRESSURE_BAR  FLOW_M3H  MEASURED_AT           PRESSURE_BAR_BEFORE  FLOW_M3H_BEFORE  MEASURED_AT_BEFORE  PRESSURE_RISE  FLOW_FALL  _CONFLICTS
-C-2    10              0.5       20         5.5           152       2026-12-09T14:18:00Z                                                                                      {}
-```
-
-- **The window** is written (`10m`, `2h`, `1d`: days of 24 hours) or read from a number column of
-  the row: fused, joined, or a metric's value — never a formula.
-- **A Process** reads the change as any column. The clogging rule, one line per limit:
-
-```yaml
---8<-- "docs/apps/demo/processes/88-compressor-clogging.yaml"
-```
-
-```console
-$ lm inbox --process compressor-clogging
-ID  WHEN      PROCESS              MESSAGE                                                ENTITY_KEY
-8   just now  compressor-clogging  C-2: +0.6 bar and -22 m3/h since 2026-12-09T14:28:00Z  C-2
-$ lm inbox get 8
-DECISION   8 · compressor-clogging · 2026-12-12 18:43 · open
-MESSAGE    C-2: +0.6 bar and -22 m3/h since 2026-12-09T14:28:00Z
-KEY        C-2
-READ       rise_bar: 0.5 bar
-           flow_drop: 20 m3/h
-           asset: C-2
-           measured_at_before: 2026-12-09T14:28:00Z
-           pressure_bar: 6.2 bar · observed 2026-12-09 15:38
-           pressure_bar_before: 5.6 bar · observed 2026-12-09 15:28
-           flow_m3h: 128 m3/h · observed 2026-12-09 15:38
-           flow_m3h_before: 150 m3/h · observed 2026-12-09 15:28
-DATA AS OF 2026-12-12 18:43 (held by acme-plant-compressors/default)
-COMPOSED   pressure_rise: 0.6 bar  (formula(pressure_bar - pressure_bar_before); pressure_bar ← the row; pressure_bar_before ← the row)
-           flow_fall: 22 m3/h  (formula(flow_m3h_before - flow_m3h); flow_m3h_before ← the row; flow_m3h ← the row)
-```
-
-  It decides at 14:38, when both moved past their limits; at 14:33, +0.4 bar and −11 m³/h, it
-  stays silent. The decision reads both packets, each with its unit and when it was measured
-  (`lm` shows the instant in its own time zone).
-
-- **Each subject's rows are read by its key.** A read of one compressor reads its own packets; a
-  read of the whole Entity reads each compressor's. The Process's apply names the index the hub
-  builds for it:
-
-```console
-$ lm process apply -f docs/apps/demo/processes/88-compressor-clogging.yaml
-Applied process "compressor-clogging" → table connector.v_plantcompressor, emits decision.compressor-clogging
-warning: managed index on connector.t_acme_plant_compressors is pending; Entity Process reads may be slower until it is ready
-warning: managed index on connector.t_acme_plant_telemetry is pending; Entity Process reads may be slower until it is ready
-```
-
-- **Refused at apply:** `previous` without `latest_by` (there is no latest to count back from),
-  with `previous`, a `latest_by` that is a number, a duration out of its grammar or written longer
-  than a century, a window column that is text or not a column of the row, and a `_before` name
-  already taken.
-
-```console
-$ lm entity apply -f docs/apps/demo/entities/84-refused-previous-without-latest-by.yaml
-Error: API error 400: source 't_acme_plant_telemetry' keeps a previous reading without latest_by: the reading before is counted back from the latest by event time
-```
-
 ## Fuse or join
 
 Two different things happen between legacy tables:
@@ -588,7 +353,7 @@ This is where you teach the surfaces what a column *means* — the input the
 | `conflicts` | `false`: the sources **progress** rather than disagree — the value still follows the source order, the column is never in `_conflicts` |
 | `unit` | the value's unit: a text (`mg/L`), or one column in braces read from the row (`"{free_chlorine_unit}"`). A decision citing the value carries it |
 | `observed_at` | the column holding when the value was measured. A decision citing the value carries it |
-| `valid_for` | how long after `observed_at` the value stays attested: `12h`, `90m`, `2d`, `{column}h`. Past it, no process line reads it: [A reading too old to judge](apps/processes.md#a-reading-too-old-to-judge) |
+| `valid_for` | how long after `observed_at` the value stays attested: `12h`, `90m`, `2d`, `{column}h`. Past it, no process line reads it: [A reading too old to judge](apps/processes-time.md#a-reading-too-old-to-judge) |
 
 A terse question such as `status SO-000004` needs an `example` on the identifier column, or the
 model abstains: nothing ties that shape to a column. Declare a synthetic one
@@ -713,9 +478,9 @@ A decision on a row cites each value it read with them:
 - `observed_at` names another column of the Entity, a date or a timestamp. A value there that is not
   an instant is not shown.
 - `valid_for` says how long the value stays attested after it: past it, a process reads it as
-  unknown ([A reading too old to judge](apps/processes.md#a-reading-too-old-to-judge)).
+  unknown ([A reading too old to judge](apps/processes-time.md#a-reading-too-old-to-judge)).
 - The view, Ask and Search do not show them. A source may convert into them:
-  [Two sources, two units](#two-sources-two-units-units).
+  [Two sources, two units](units.md#two-sources-two-units-units).
 - A metric, a process and a vital read `unit` when they are applied. A known unit that contradicts
   what reads it is refused, or holds a metric invalid until they agree
   ([Units](units.md#two-units-the-hub-knows-that-differ)); a unit the hub cannot judge is warned about.
@@ -727,63 +492,8 @@ $ lm entity apply -f docs/apps/demo/entities/69-refused-unit-brace.yaml
 Error: API error 400: column 'free_chlorine' has the unit '{free_chlorine_unit': a text such as mg/L, or one column in braces such as {unit}
 ```
 
-### Two sources, two units — `units`
-
-A US system weighs in pounds and reads Fahrenheit, a European one writes kilograms and Celsius,
-and a sensor sends its unit with each reading. Each source says what it writes:
-
-```yaml
-kind: Entity
-name: Item
-match: [sku]
-columns:
-  weight:      { unit: kg }
-  temperature: { unit: °C }
-sources:
-  - table: t_us_items
-    map:   { sku: sku, weight_lb: weight, temp_f: temperature }
-    units: { weight: lb, temperature: °F }
-  - table: t_eu_items
-    map:   { sku: sku, weight: weight, temp: temperature }
-  - table: t_sensors
-    map:   { sku: sku, t: temperature, u: temperature_unit }
-    units: { temperature: "{temperature_unit}" }
-```
-
-- `units` names a column the source maps, and the unit the source writes it in.
-- A source with no `units` writes the column's own unit.
-- `"{temperature_unit}"`: the unit is in each row, in another column this source maps. The row
-  says `°F`, `°C` or `K`. A unit it says that is no temperature of the list, such as `KG`,
-  gives no value: the view holds none, and names it in `_units`, `{"temperature": ["KG"]}`.
-  A row that gives a value but no unit loses it too, named `""`: `{"temperature": [""]}`. A row
-  with no value loses nothing, and names nothing.
-  `lm entity get` shows `_units` beside `_conflicts`.
-
-- The view converts each source before it fuses them. `150 lb` and `68.04 kg` are two values in
-  `kg`, `68.0388555` and `68.04`: they disagree, and `_conflicts` says so.
-- Only a number converts. Parse a text at the door first (`parse-number`). A number typed with its
-  unit in one cell, `12,5 kg`, is split by
-  [`parse-quantity`](connectors/transformers.md#parse-quantity-a-number-and-its-unit-in-one-cell-125-kg)
-  into a number and a unit column, which `units: { qty: "{unit}" }` then reads. The view holds a
-  converted column as a number, so every source that feeds it writes a number, even one with no
-  `units`.
-- Another `units` at a re-apply rescales every value of the column. Each process on the entity
-  starts again from the new values, without a decision, as after another formula. Another name of
-  the same unit (`lbs` for `lb`) changes nothing.
-
-Refused at apply:
-
-- `units` on a column the source does not map, or on a key (match, join, metric join, identity,
-  a span's `on`): a key is compared as written.
-- A column whose `columns.<c>.unit` is absent, or read from each row: the column needs one unit.
-- Two units that cannot become one another: a mass and a volume, two currencies, a unit the hub
-  does not know (unless it is written exactly as the column's).
-- A source column that is not a number, in the source that declares `units` or in any other source
-  that feeds the column.
-
-```text
-Error: API error 400: source 't_us_items', units.weight: L is a volume and kg a mass: one cannot become the other
-```
+<a id="two-sources-two-units-units"></a>One source writes pounds and another kilograms? Say it on each source, and the view converts:
+[Two sources, two units](units.md#two-sources-two-units-units).
 
 ## Askable immediately
 
@@ -843,516 +553,6 @@ LIMIT 500
 - A re-apply updates what the chat knows of the entity. A scope it left, or a
   column it dropped, is no longer offered to the chat.
 - If a scope is missing from the chat, `lm source rediscover --scope <tag>` refreshes it.
-
-## Ask by distance: `points`
-
-**lumnik Pro for the chat.** Declare which two columns are a GPS point. The chat can then answer
-"which sites are within 20 km of …".
-
-The delivery sites of [`parse-coordinates`](connectors/transformers.md#parse-coordinates-gps-points-typed-by-several-tools)
-land with their coordinates as numbers. Declare the point on an Entity:
-
-```yaml
---8<-- "docs/apps/demo/entities/70-delivery-site-point.yaml"
-```
-
-```
-$ lm entity apply -f docs/apps/demo/entities/70-delivery-site-point.yaml
-Applied entity "DeliverySite" → connector."v_deliverysite"
-```
-
-Ask from coordinates. Type them as a pair, latitude first:
-
-```
-$ lm ask --scope dispatch "Which sites are within 20 km of 45.764, 4.8357?"
-There are 2 sites within 20 km of 45.764, 4.8357. The sites are S01 and S02.
-  data as of: 2026-12-11T18:01:17.958392Z (held by delivery-sites/default)
-
-  SITE
-  S01
-  S02
-  2 rows returned
-
-  SQL: SELECT "site"
-FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
-WHERE connector.distance_m(45.764, 4.8357, "latitude", "longitude") <= 20000
-LIMIT 500
-```
-
-Or from a row that has a point:
-
-```
-$ lm ask --scope dispatch "Quels sites sont à moins de 20 km du site S01 ?"
-There are 2 sites within 20 km of S01. The sites are S01 and S02.
-  data as of: 2026-12-11T18:01:17.958392Z (held by delivery-sites/default)
-
-  SITE
-  S01
-  S02
-  2 rows returned
-
-  SQL: SELECT "site"
-FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
-WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'S01'), (SELECT "longitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'S01')) <= 20000
-LIMIT 500
-```
-
-A place name has no coordinates in the hub. Here the model looks for a site called Grenoble, finds
-none, and the answer says so:
-
-```
-$ lm ask --scope dispatch "Which sites are within 20 km of Grenoble?"
-The query returned no rows. That can mean there are genuinely none, or that the query did not capture your question — verify the SQL before reporting that there are none.
-  data as of: 2026-12-11T18:01:17.958392Z (held by delivery-sites/default)
-
-  no rows returned
-
-  SQL: SELECT DISTINCT "site"
-FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite"
-WHERE connector.distance_m("latitude", "longitude", (SELECT "latitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'Grenoble'), (SELECT "longitude" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "site" = 'Grenoble')) <= 20000
-LIMIT 500
-```
-
-If the model writes the coordinates of Grenoble itself, the query does not run. The answer is
-"I can't measure from there: I know no coordinates for that place. Name a row that has a point, or
-type the coordinates, latitude first: 45.764, 4.8357."
-
-- **Before the query runs, the hub checks every distance.** It measures from a declared point, in
-  `lat, lon` order, from one row's point, or from a pair the question typed. Anything else is
-  refused.
-- **A row's point is read from that row only.** A query that could take the latitude from one row
-  and the longitude from another, or bring in coordinates from elsewhere, is refused.
-- **A point's column next to a number is checked too, with or without a distance.** The number must
-  be typed in the question, its sign with it:
-
-```
-$ lm ask --scope dispatch "Which sites are north of latitude 45.75?"
-There are 4 sites north of latitude 45.75. The sites are S02, S03, S04, and S06.
-  data as of: 2026-12-11T18:01:17.958392Z (held by delivery-sites/default)
-
-  SITE
-  S02
-  S03
-  S04
-  S06
-  4 rows returned
-
-  SQL: SELECT "site" FROM (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "v_deliverysite" WHERE "latitude" > 45.75
-LIMIT 500
-```
-
-  A number the question did not type is refused. Here the question wrote it in words:
-
-```
-$ lm ask --scope dispatch "Which sites are north of latitude forty-six?"
-I won't run this: the query compares a latitude or a longitude with a number your question does not contain. Type that number in the question (north of latitude 45.75), or ask for a distance from a row that has a point.
-
-  no rows returned
-
-  SQL: SELECT "site" FROM "connector"."v_deliverysite" WHERE "latitude" > 46
-LIMIT 500
-```
-
-  0, 90 and 180 are always allowed: they mark the equator, the prime meridian, the poles and the date
-  line, not a place.
-  "Which sites are in the northern hemisphere?" runs `"latitude" > 0`.
-
-- **This check catches the usual ways of writing a coordinate, not every one.** When an answer
-  filters on a latitude or a longitude without `distance_m`, read its SQL before you trust it.
-- **A typed pair is two numbers side by side**: `45.764, 4.8357`, `45.764; 4.8357` or `45.764 4.8357`.
-  Decimals take a dot: `45,764` is not read as one number. A minus sign goes right before the number
-  (`-33.8688`); `33.8688 S` is not read.
-- **The distance is in metres**, on a sphere. Against the WGS84 ellipsoid it was within 0.3 % on
-  five measured pairs: Paris–Lyon 391,499 m against 391,713 m, Paris–New York off by 0.27 %.
-- **An entity without `points` cannot be measured**, whatever its columns are called.
-- **A point needs two numbers.** A column of text is refused at apply. Parse it at the door first:
-
-```
-$ lm entity apply -f docs/apps/demo/entities/71-refused-point-on-text.yaml
-Error: API error 400: points[0].lat: column 'city' is text, a point needs a number — parse it at the door (parse-coordinates)
-```
-
-- If a later run turns a point's column into text, the entity stays. The chat simply stops
-  measuring from that point.
-- The scope's raw connector tables have no point. When the model measures from one of them, the
-  query is refused.
-- **Each row against every other row depends on the wording** with the
-  [default model](rag/models.md#which-model-does-what) (`qwen2.5-coder:7b`). "Near another site" gets no SQL:
-
-```text
-$ lm ask --scope dispatch "Quels sites sont à moins de 20 km d'un autre site ?"
-I can't answer that from the data available for this scope — the question doesn't map to the declared schema.
-```
-
-  In French, "Pour chaque site, quels autres sites sont à moins de 20 km de lui ?" is answered. Here each pair
-  comes back twice, once from each side:
-
-```text
-$ lm ask --scope dispatch "Pour chaque site, quels autres sites sont à moins de 20 km de lui ?"
-There are 2 rows in the result. The key totals are:
-
-- S01 is within 20 km of S02.
-- S02 is within 20 km of S01.
-  data as of: 2026-12-11T18:01:17.958392Z (held by delivery-sites/default)
-
-  SITE1  SITE2
-  S01    S02
-  S02    S01
-  2 rows returned
-
-  SQL: SELECT 
-    ds1."site" AS "site1",
-    ds2."site" AS "site2"
-FROM 
-    (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "ds1"
-JOIN 
-    (SELECT "site", "city", "latitude", "longitude" FROM connector."v_deliverysite") AS "ds2"
-ON 
-    ds1."site" <> ds2."site"
-WHERE 
-    connector.distance_m(ds1."latitude", ds1."longitude", ds2."latitude", ds2."longitude") <= 20000
-LIMIT 500
-```
-
-  The English wording tried, "For each site, which other sites are within 20 km of it?", got no SQL either.
-  When a wording gets no SQL, ask from one row at a time: "Quels sites sont à moins de 20 km du site S01 ?".
-  That row comes back too, in its own answer.
-
-## A delay in days: `durations`
-
-**Ask a lead time as a column of the row.** `durations` turns two dates of a row into a whole number
-of days. The entity's view carries it as a column: `lm entity get` shows it, and the chat names it,
-filters on it and averages it.
-
-```yaml
---8<-- "docs/apps/demo/entities/97-purchase-lead-time.yaml"
-```
-
-- `durations` maps each name to `{ from, to }`, as a metric's
-  [durations](apps/metrics-durations.md#the-manifest) do. `open: empty` may be written, so a
-  metric's closed duration pastes as is; it changes nothing. Any other `open` is refused.
-- `from` and `to` are two different date or timestamp columns the row holds: mapped by a source,
-  or looked up by a join.
-- The value is `to` minus `from`, in calendar days. It is negative when `to` comes first. A
-  timestamp counts as its day in the entity's `zone`. The rule is the metric's:
-  [A day, not a moment](apps/metrics-durations.md#a-day-not-a-moment).
-- An empty `from` or `to` gives an empty duration. A line not delivered yet has no lead time.
-- `columns.delai_livraison` labels and describes it, as any column. The chat reads both.
-
-Run the connector as in [Set it up yourself](apps/metrics-durations.md#set-it-up-yourself), then
-apply the entity:
-
-```
-$ lm entity apply -f docs/apps/demo/entities/97-purchase-lead-time.yaml
-Applied entity "BuyLeadTime" → connector."v_buyleadtime"
-$ lm entity get BuyLeadTime
-LIGNE  FOURNISSEUR    COMMANDE_LE  PROMIS_LE   RECU_LE               DELAI_LIVRAISON  _CONFLICTS
-A-01   Fournisseur A  2026-03-02   2026-03-09  2026-03-09T08:10:00Z  7                {}
-A-02   Fournisseur A  2026-03-05   2026-03-12  2026-03-11T14:20:00Z  6                {}
-A-03   Fournisseur A  2026-03-16   2026-03-23  2026-03-25T09:45:00Z  9                {}
-A-04   Fournisseur A  2026-04-01   2026-04-08  2026-04-09T10:30:00Z  8                {}
-A-05   Fournisseur A  2026-04-14   2026-04-21  2026-04-21T07:55:00Z  7                {}
-B-01   Fournisseur B  2026-03-03   2026-03-10  2026-03-12T11:00:00Z  9                {}
-B-02   Fournisseur B  2026-03-10   2026-03-17  2026-03-31T22:30:00Z  22               {}
-B-03   Fournisseur B  2026-03-20   2026-03-27                                         {}
-B-04   Fournisseur B  2026-04-02   2026-04-09  2026-04-15T15:10:00Z  13               {}
-B-05   Fournisseur B  2026-04-07   2026-04-14                                         {}
-B-06   Fournisseur B  2026-04-14   2026-04-21                                         {}
-C-01   Fournisseur C  2026-03-04               2026-03-20T13:00:00Z  16               {}
-C-02   Fournisseur C  2026-03-06   2026-03-13  2026-03-26T08:40:00Z  20               {}
-C-03   Fournisseur C  2026-03-25   2026-03-18  2026-03-30T16:05:00Z  5                {}
-C-04   Fournisseur C  2026-04-10   2026-04-17  2026-04-16T12:15:00Z  6                {}
-C-05   Fournisseur C  2026-02-20   2026-02-27  2026-03-20T09:00:00Z  28               {}
-C-06   Fournisseur C  2026-04-01   2026-04-08  2026-04-10T10:00:00Z  9                {}
-```
-
-- B-02 was received at 22:30 UTC on 31 March: 00:30 on 1 April in Paris. 22 days, not 21.
-- B-03, B-05 and B-06 are not delivered: no lead time.
-
-### Ask about it in the chat
-
-**lumnik Pro.** The chat reads `delai_livraison` as a number of the row. Played with the
-[default model](rag/models.md#which-model-does-what) (`qwen2.5-coder:7b`):
-
-```
-$ lm ask --scope buy "Quel est le délai de livraison moyen par fournisseur ?"
-The phrased answer stated a figure these rows do not back, so it is withheld. The rows and the SQL below are the answer.
-  data as of: 2026-04-28T07:00:00Z (held by acme-buy-purchase-lines/default)
-
-  FOURNISSEUR    DELAI_MOYEN
-  Fournisseur A  7.4000000000000000
-  Fournisseur B  14.6666666666666667
-  Fournisseur C  14.0000000000000000
-  3 rows returned
-
-  SQL: SELECT fournisseur, AVG(delai_livraison) AS delai_moyen
-FROM (SELECT "ligne", "fournisseur", "commande_le", "promis_le", "recu_le", "delai_livraison" FROM connector."v_buyleadtime") AS "v_buyleadtime"
-GROUP BY fournisseur
-LIMIT 500
-```
-
-- The hub withheld the model's sentence: it stated a figure the rows do not back. The table is the
-  answer: 37 days over A's 5 lines, 44 over B's 3 delivered ones, 84 over C's 6.
-- `AVG` skips an empty lead time: B's open lines are not counted as 0.
-
-A filter reads it too:
-
-```
-$ lm ask --scope buy "Quelles lignes ont un délai de livraison de plus de 20 jours ?"
-There are 2 lines with a delivery lead time of more than 20 days. The lines are B-02 and C-05.
-  data as of: 2026-04-28T07:00:00Z (held by acme-buy-purchase-lines/default)
-
-  LIGNE
-  B-02
-  C-05
-  2 rows returned
-
-  SQL: SELECT ligne
-FROM (SELECT "ligne", "fournisseur", "commande_le", "promis_le", "recu_le", "delai_livraison" FROM connector."v_buyleadtime") AS "v_buyleadtime"
-WHERE delai_livraison > 20
-LIMIT 500
-```
-
-- **The days are read, never counted again.** A query that subtracts the two dates —
-  `recu_le::date - commande_le`, `EXTRACT(EPOCH FROM (recu_le - commande_le)) / 86400`,
-  `age(recu_le, commande_le)`, in either order — is refused before it runs, and the answer names
-  `'delai_livraison'`. Counted again, a reception at 22:30 UTC would fall on another day than the
-  entity's zone gives it.
-
-### What else reads it
-
-- **A change of `durations`** (one added, removed or changed) raises no decision itself. The
-  processes on the entity decide from the next change of a row.
-- **A metric** over the entity does not read it. Declare the metric's own
-  [durations](apps/metrics-durations.md), with the same `from` and `to`: it counts the same days.
-
-### An open line stays a metric's
-
-A line still open, counted up to the sources' date, is a metric's `open: coverage`; an entity
-refuses it. `98-refused-open-duration.yaml` is the entity above with `open: coverage`:
-
-```
-$ lm entity apply -f docs/apps/demo/entities/98-refused-open-duration.yaml
-Error: API error 400: durations.delai_livraison.open must be empty: an Entity's duration is empty while its to is empty; open: coverage is a metric's, which counts an open line to the sources' coverage
-```
-
-### Its refusals
-
-Each names the duration and its field. Nothing is applied.
-
-```
-$ lm entity apply -f lead-time-on-text.yaml
-Error: API error 400: durations.delai_livraison.to: fournisseur is a text column; a duration needs a date or a timestamp
-$ lm entity apply -f lead-time-without-recu.yaml
-Error: API error 400: durations.delai_livraison.to: 'recu_le' is not a column of the entity
-```
-
-`lead-time-on-text.yaml` is the entity above with `to: fournisseur`. `lead-time-without-recu.yaml`
-drops `recu_le` from the source's `map`: a re-apply that removes a column a duration reads is
-refused, and the entity stays as it was.
-
-The others:
-
-- `durations.<name>.from: '…' is computed by the entity; a duration reads two dates the row holds`:
-  a formula, a joined metric's value or another duration.
-- `durations.<name>: from and to are the same column`.
-- `durations.<name>: '…' collides (case-insensitively) with another column of the entity`, or
-  `… is a match column`.
-- `durations: '…' is not a duration name (…)`: the metric's rule, lower-case letters, digits and
-  `_`, from a letter.
-- `durations.<name>.from is required`, `must be a string`, `must not be blank`, `must not start or
-  end with spaces`.
-- `durations.<name>.<key> is not a key of a duration (from, open, to)`; `durations: at most 16
-  durations`.
-
-## Time in a condition: `spans`
-
-A cold room's door stays open: the room climbs above 6 °C from 10:16 to 10:41. The quality team
-owes a review to each lot that was inside while it was above its product's maximum, for longer
-than the product tolerates — not to the whole room. A span reads, for each lot, the room's
-readings from the lot's `loaded_at` to its `unloaded_at`:
-
-```yaml
---8<-- "docs/apps/demo/sources/86-cold-lots.yaml"
-```
-
-```yaml
---8<-- "docs/apps/demo/sources/87-cold-room-readings.yaml"
-```
-
-```yaml
---8<-- "docs/apps/demo/entities/83-cold-lot.yaml"
-```
-
-The lots, and the room's readings up to 10:31, in the file the platform exported at 10:32. The hub
-dates a `csv-file` source by the time its file was written: the readings are "data as of" 10:32.
-
-```text
-lot,asset,product,loaded_at,unloaded_at,max_c,tolerance_minutes
-L-101,CR-1,yoghurts,2026-12-09 09:00:00,,6,15
-L-102,CR-1,minced meat,2026-12-09 09:58:00,2026-12-09 10:18:00,4,0
-L-103,CR-1,apples,2026-12-09 09:00:00,,12,120
-L-104,CR-1,minced meat,2026-12-09 10:48:00,,4,0
-L-105,CR-1,minced meat,2026-12-09 09:40:00,2026-12-09 10:05:00,4,0
-```
-
-```text
-room,temperature_c,measured_at
-CR-1,3.6,2026-12-09 10:00:00
-CR-1,3.6,2026-12-09 10:05:00
-CR-1,3.8,2026-12-09 10:10:00
-CR-1,6.5,2026-12-09 10:16:00
-CR-1,8.0,2026-12-09 10:21:00
-CR-1,9.5,2026-12-09 10:26:00
-CR-1,10.2,2026-12-09 10:31:00
-```
-
-```console
-$ lm entity get ColdLot
-LOT    ASSET  PRODUCT      LOADED_AT             UNLOADED_AT           MAX_C  TOLERANCE_MINUTES  EXPOSED_MINUTES  EXPOSED_FROM          EXPOSED_TO            EXPOSED_GAP_MINUTES  _CONFLICTS
-L-101  CR-1   yoghurts     2026-12-09T09:00:00Z                        6      15                 16               2026-12-09T10:16:00Z  2026-12-09T10:31:00Z  60                   {}
-L-102  CR-1   minced meat  2026-12-09T09:58:00Z  2026-12-09T10:18:00Z  4      0                  2                2026-12-09T10:16:00Z  2026-12-09T10:16:00Z  2                    {}
-L-103  CR-1   apples       2026-12-09T09:00:00Z                        12     120                0                                                            60                   {}
-L-104  CR-1   minced meat  2026-12-09T10:48:00Z                        4      0                                                                                                    {}
-L-105  CR-1   minced meat  2026-12-09T09:40:00Z  2026-12-09T10:05:00Z  4      0                  0                                                            20                   {}
-```
-
-Four columns per span, named after it:
-
-- **`exposed_minutes`**: the time a reading in `when` held within the lot's interval. L-102 left at
-  10:18: the 10:16 reading held 2 of its minutes. L-101 counts 16: 10:16 to 10:32, the 10:31 reading
-  holding until what the export attests.
-- **`exposed_from`, `exposed_to`**: the first and the last reading counted.
-- **`exposed_gap_minutes`**: the time no reading with a value covers. L-101 was in from 09:00,
-  the room's first reading is 10:00: 60 minutes nobody measured. A gap is never in the condition:
-  `exposed_minutes` counts only what a reading covers.
-- **L-104 is empty, not 0:** it came in at 10:48, and the readings are known up to 10:32 only.
-  Nothing was observed while it was inside: it is unknown, not cleared. Once the later readings
-  land, it reads 0 below.
-
-The rest of the readings land, in the platform's export of 10:57:
-
-```text
-CR-1,9.0,2026-12-09 10:36:00
-CR-1,5.0,2026-12-09 10:41:00
-CR-1,3.9,2026-12-09 10:46:00
-CR-1,3.6,2026-12-09 10:51:00
-CR-1,3.6,2026-12-09 10:56:00
-```
-
-```console
-$ lm entity get ColdLot
-LOT    ASSET  PRODUCT      LOADED_AT             UNLOADED_AT           MAX_C  TOLERANCE_MINUTES  EXPOSED_MINUTES  EXPOSED_FROM          EXPOSED_TO            EXPOSED_GAP_MINUTES  _CONFLICTS
-L-101  CR-1   yoghurts     2026-12-09T09:00:00Z                        6      15                 25               2026-12-09T10:16:00Z  2026-12-09T10:36:00Z  60                   {}
-L-102  CR-1   minced meat  2026-12-09T09:58:00Z  2026-12-09T10:18:00Z  4      0                  2                2026-12-09T10:16:00Z  2026-12-09T10:16:00Z  2                    {}
-L-103  CR-1   apples       2026-12-09T09:00:00Z                        12     120                0                                                            60                   {}
-L-104  CR-1   minced meat  2026-12-09T10:48:00Z                        4      0                  0                                                            0                    {}
-L-105  CR-1   minced meat  2026-12-09T09:40:00Z  2026-12-09T10:05:00Z  4      0                  0                                                            20                   {}
-```
-
-- **A reading holds until the next one**, at most `at_most`. Past it, the time is a gap.
-- **The latest reading holds until the readings' ["data as of"](apps/metrics.md#what-data-as-of-tells-you)**:
-  what the last run of their connector attests. A `csv-file` source attests its file's write time; a
-  REST or database source, its run's start. That is why L-101 read 16 at 10:32, and 25 once the
-  later readings came. A reading dated after it holds nothing yet.
-- **Before the readings' first run**, the latest reading holds nothing. Its minutes count once a
-  later reading makes them sure.
-- **A second connector filling the same readings table:** until its first run, the latest reading
-  counts no minutes. A lot just past its tolerance can drop below it and rise again.
-- **The interval** runs from `from` to `to`, two timestamps of the row.
-    - Without a `to` (a lot still in), it runs as far as the latest reading holds.
-    - A `to` still to come: the time not read yet counts as gap.
-    - No span at all — unknown, never a zero nor a gap — for a row with no `from`, a `to` before
-      its `from`, no value in the column `when` reads (`{max_c}`), or no `to` and no reading
-      holding past its `from` yet.
-- **`when`** compares one column of a reading with a number (`temperature_c>8`) or with a column of
-  the row in braces (`{max_c}`), with `>`, `>=`, `<`, `<=` or `=`. A reading without a value is
-  neither in nor out of the condition: its time is a gap.
-- **The readings of a row** are those whose `on` column equals the row's: two texts or two numbers
-  as they are. Their `at` is a timestamp; a timestamp without a time zone reads as UTC. A date is
-  refused: a span counts minutes, a date is a day — that is [`durations`](#a-delay-in-days-durations).
-- **When they change:** a reading lands, a run of the readings ends, or the row changes.
-
-A reading taken at 10:33 reaches the platform late. It lands in the export of 11:02, after the
-10:57 one:
-
-```text
-CR-1,5.5,2026-12-09 10:33:00
-```
-
-```console
-$ lm connector run acme-cold-room-temp
-run scheduled: d1e30794-00df-4c6a-982c-f1274487c02d
-$ lm entity get ColdLot
-LOT    ASSET  PRODUCT      LOADED_AT             UNLOADED_AT           MAX_C  TOLERANCE_MINUTES  EXPOSED_MINUTES  EXPOSED_FROM          EXPOSED_TO            EXPOSED_GAP_MINUTES  _CONFLICTS
-L-101  CR-1   yoghurts     2026-12-09T09:00:00Z                        6      15                 22               2026-12-09T10:16:00Z  2026-12-09T10:36:00Z  60                   {}
-L-102  CR-1   minced meat  2026-12-09T09:58:00Z  2026-12-09T10:18:00Z  4      0                  2                2026-12-09T10:16:00Z  2026-12-09T10:16:00Z  2                    {}
-L-103  CR-1   apples       2026-12-09T09:00:00Z                        12     120                0                                                            60                   {}
-L-104  CR-1   minced meat  2026-12-09T10:48:00Z                        4      0                  0                                                            0                    {}
-L-105  CR-1   minced meat  2026-12-09T09:40:00Z  2026-12-09T10:05:00Z  4      0                  0                                                            20                   {}
-```
-
-- **A late reading corrects the minutes.** 5.5 °C is not above L-101's 6 °C. The 10:31 reading
-  now holds until 10:33, not 10:36: L-101 reads 22, not 25.
-
-### Watch it with a process
-
-```yaml
---8<-- "docs/apps/demo/processes/89-cold-lot-exposed.yaml"
-```
-
-Applied before the door opened:
-
-```console
-$ lm process apply -f docs/apps/demo/processes/89-cold-lot-exposed.yaml
-Applied process "cold-lot-exposed" → table connector.v_coldlot, emits decision.cold-lot-exposed
-warning: managed index on connector.t_acme_cold_lots is pending; Entity Process reads may be slower until it is ready
-```
-
-It decides once for each lot exposed beyond its own tolerance, here after the run of 10:32:
-
-```console
-$ lm inbox --process cold-lot-exposed
-ID  WHEN  PROCESS           MESSAGE                                                                                                             ENTITY_KEY
-12  1min  cold-lot-exposed  L-101 (yoghurts): 16 min above 6 °C, from the reading of 2026-12-09T10:16:00Z to the one of 2026-12-09T10:31:00Z    L-101
-11  1min  cold-lot-exposed  L-102 (minced meat): 2 min above 4 °C, from the reading of 2026-12-09T10:16:00Z to the one of 2026-12-09T10:16:00Z  L-102
-```
-
-- **Both were decided at the 10:32 run**: L-102 had left, and L-101 had passed its 15 minutes —
-  16, by what the export attests. A decision says what was sure when it was made: the later
-  readings bring L-101 to 25, and decide nothing again. L-103 (apples, 12 °C), L-104 (put in at
-  10:48) and L-105 (gone at 10:05) owe nothing.
-- **A lot is decided within about a minute** of the run that made its exposure sure, even when
-  that run brought no new reading.
-- **A new reading re-evaluates every row of its room**, as a change in a joined table does.
-- **Another span** (one added, removed or changed) raises no decision itself. The processes on the
-  entity decide from the next change of a row.
-
-### Its refusals
-
-Each names the span and its key. Nothing is applied.
-
-```console
-$ lm entity apply -f docs/apps/demo/entities/82-refused-span-when.yaml
-Error: API error 400: spans.exposed.when: 'temperature_c > max_c' is not a condition on a reading — write column>number or column>{column of the row} (>, >=, <, <=, =)
-```
-
-The others:
-
-- `spans.<name>.readings: '…' is another Entity's view — a span reads a table a connector writes`.
-- `spans.<name>.on: one column of the row, equal to one of the readings`, or `'…' is not a column
-  the sources fuse`.
-- `spans.<name>.at_most: '…' — write a duration such as 15m, 2h or 1d`.
-- `spans.<name>.from: '…' is not a column of the entity`, `spans.<name>: from and to are the same
-  column`.
-- `spans.<name>.when: '…' is not a column of the row`; at apply, `… is a text column of <table> — a
-  reading is compared as a number`, `spans.<name>.at: … is not a timestamp of <table>`, and
-  `spans.<name>: … is a date, not an instant of the row — a span counts minutes between two
-  timestamps`.
-- `spans.<name>: '<name>_minutes' collides (case-insensitively) with another column of the
-  entity`; `spans: '…' is not a span name (…)`: at most 51 characters.
-- `spans.<name> is required to carry readings, on, at, at_most, from and when — … is missing`;
-  `spans.<name>.<key> is not a key of a span (…)`; `spans: at most 8 spans`.
 
 ## Refusals
 
@@ -1533,6 +733,10 @@ The `409` names one entity at a time: delete each entity that reads the table, t
 
 - `lm entity delete` (`lm_admin`) drops the view, the manifest and every search index over the
   entity. Questions can no longer read it. The prompt names the search indexes when there are some.
+- **The processes and workflows on it are disabled.** They have nothing left to read. The prompt names the
+  enabled ones you can see. `lm process list` and `lm workflow list` say why: `entity acmecustomer was deleted — apply
+  the entity again, then enable it`. Applying the entity again does not enable them: do it yourself, with
+  `lm process enable NAME` or `lm workflow enable NAME`.
 - **An entity belongs to the tenant that applied it:** deleting it touches that tenant only. One applied
   from `hubadmin` is shared: deleting it removes it for every tenant.
 - In a script, pass `--force`; without it and without a keyboard nothing is deleted:

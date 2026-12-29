@@ -274,6 +274,29 @@ class EntityResolutionPassIT {
     assertThat(readIdentity(tenant, "after-1").state()).isEqualTo("resolved");
   }
 
+  /** #2789: an identity of spaces is none, as the view reads it: no crosswalk row, nobody asked to decide on it. */
+  @Test
+  void an_identity_of_spaces_gets_no_crosswalk_row() throws Exception {
+    long tenant = freshTenant();
+    UUID runId = insertConnectorRun(tenant, 3, 3, 0);
+    insertRow(tenant, runId, "   ", "blank@example.com");
+    insertRow(tenant, runId, "", "empty@example.com");
+    insertRow(tenant, runId, "real-1", "real@example.com");
+
+    pass.runIncremental(tenant, runId);
+    pass.runReplay(tenant, "ResIt620");
+
+    try (Connection c = adminDs.getConnection();
+         PreparedStatement ps = c.prepareStatement(
+             "SELECT string_agg(source_id, '|') FROM core.entity_identity WHERE tenant_id = ?")) {
+      ps.setLong(1, tenant);
+      try (ResultSet rs = ps.executeQuery()) {
+        rs.next();
+        assertThat(rs.getString(1)).isEqualTo("real-1");
+      }
+    }
+  }
+
   @Test
   void incremental_pass_resolves_only_the_rows_this_run_touched() throws Exception {
     long tenant = freshTenant();

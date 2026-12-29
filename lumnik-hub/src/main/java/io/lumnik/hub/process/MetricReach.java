@@ -95,8 +95,7 @@ record MetricReach(String target, String metric, String sourceTable, List<String
         StringBuilder sql = new StringBuilder(" FROM (SELECT ?::text AS v) bk, ").append(EntityViewCompiler.SCHEMA)
             .append('.').append(quoteIdent(sourceTable)).append(" WHERE tenant_id = ? AND ").append(column).append(" = ")
             .append(bound);
-        for (String k : matchKeys) sql.append(" AND (").append(k).append(") IS NOT NULL");
-        return sql.toString();
+        return sql.append(" AND ").append(EntityViewCompiler.keyed(matchKeys)).toString();
     }
 
     /** The group's value of {@link #key}, as text; null when it has none. What a reverse read binds. */

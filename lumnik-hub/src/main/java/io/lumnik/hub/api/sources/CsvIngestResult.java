@@ -25,7 +25,9 @@ public record CsvIngestResult(
     /** True when an existing one-shot connector took this ingest as one more breath. */
     boolean             refreshed,
     /** What each file of a multi-file batch became; empty for one file (#1920). */
-    List<FileResult>    files
+    List<FileResult>    files,
+    /** The column the rows are known by (#2755); null when they are known by their content. */
+    String              key
 ) {
     /** One file of a batch: its own table, rows and columns. */
     public record FileResult(String sourceFile, String tableName, int rowsRead, int rowsWritten, long tableRows, List<PromoteColumn> promoteColumns,

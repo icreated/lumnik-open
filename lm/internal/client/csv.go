@@ -2,14 +2,19 @@ package client
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // CsvIngestOpts controls a one-shot CSV ingest: the destination connector name
@@ -20,6 +25,7 @@ type CsvIngestOpts struct {
 	Scope      string
 	Tags       []string
 	Limit      int
+	Key        string // the column that identifies a row (#2755); empty: a row is its whole content
 }
 
 // CsvIngestPromote names one column the ingest promoted to its own typed field
@@ -58,6 +64,7 @@ type CsvIngestResult struct {
 	ChatAvailable  bool               `json:"chatAvailable"`
 	Refreshed      bool               `json:"refreshed"`
 	Files          []CsvIngestFile    `json:"files"` // one entry per file when the source held several
+	Key            string             `json:"key"`   // the column the rows are known by; "" from a hub older than #2755
 	Scope          string             `json:"-"` // echoed back for output
 	SourceFile     string             `json:"-"`
 }
@@ -84,6 +91,7 @@ func (c *Client) CsvIngest(file *os.File, sourcePath string, opts CsvIngestOpts)
 	}
 	addField("name", opts.Name)
 	addField("scope", opts.Scope)
+	addField("key", opts.Key)
 	if len(opts.Tags) > 0 {
 		addField("tags", strings.Join(opts.Tags, ","))
 	}
@@ -92,39 +100,72 @@ func (c *Client) CsvIngest(file *os.File, sourcePath string, opts CsvIngestOpts)
 	}
 	_ = mw.Close()
 
-	url := strings.TrimRight(c.ctx.Server, "/") + "/api/platform/sources/csv/ingest"
-	req, err := http.NewRequest("POST", url, &buf)
+	result, err := c.postCsv(&buf, mw.FormDataContentType())
+	var refused *APIError
+	if errors.As(err, &refused) && refused.Status == http.StatusRequestEntityTooLarge {
+		return nil, fmt.Errorf("%w — put a larger CSV on sftp:// or s3://", refused)
+	}
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
+	result.Scope = opts.Scope
+	result.SourceFile = sourcePath
+	return result, nil
+}
+
+const csvIngestPath = "/api/platform/sources/csv/ingest"
+
+// csvLoadTimeout bounds a load, which the hub writes while the caller waits: up to 500 MB from sftp or s3 (#2705). A
+// variable for the tests only.
+var csvLoadTimeout = 30 * time.Minute
+
+// postCsv sends one load's form and reads its result, on the client without the fast 30 s budget.
+func (c *Client) postCsv(form io.Reader, contentType string) (*CsvIngestResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), csvLoadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.ctx.Server, "/")+csvIngestPath, form)
+	if err != nil {
+		return nil, err
+	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(w httptrace.WroteRequestInfo) { sent.Store(w.Err == nil) },
+	}))
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	if err := c.authorize(req); err != nil {
 		return nil, err
 	}
 
-	resp, err := c.http.Do(req)
+	resp, err := c.stream.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, pastDeadline(err, sent.Load())
 	}
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(resp.Body) // a refusal reads what arrived
 	if resp.StatusCode >= 300 {
-		apiErr := &APIError{Status: resp.StatusCode, Body: string(body), RetryAfter: resp.Header.Get("Retry-After")}
-		if resp.StatusCode == http.StatusRequestEntityTooLarge {
-			return nil, fmt.Errorf("%w — put a larger CSV on sftp:// or s3://", apiErr)
-		}
-		return nil, apiErr
+		return nil, &APIError{Status: resp.StatusCode, Body: string(body), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if readErr != nil {
-		return nil, readErr // a body cut short fails as itself (#2663)
+		return nil, pastDeadline(readErr, true) // a body cut short fails as itself (#2663)
 	}
-
 	var result CsvIngestResult
-	if err := ReadAnswer("POST /api/platform/sources/csv/ingest", body, &result); err != nil {
+	if err := ReadAnswer("POST "+csvIngestPath, body, &result); err != nil {
 		return nil, err
 	}
-	result.Scope = opts.Scope
-	result.SourceFile = sourcePath
 	return &result, nil
+}
+
+// pastDeadline says a deadline that passed for what it is. Once the request was sent, lm stopped waiting and the hub did
+// not stop loading; before, there is nothing to load.
+func pastDeadline(err error, sent bool) error {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	waited := strings.Replace(csvLoadTimeout.String(), "m0s", "m", 1)
+	if !sent {
+		return fmt.Errorf("the hub did not take the request within %s: nothing was loaded", waited)
+	}
+	return fmt.Errorf("no answer within %s: the hub may still be loading the file. 'lm data tables' shows the rows landed so far. "+
+		"Running the same command again is safe: it writes only the rows still missing", waited)
 }

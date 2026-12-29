@@ -30,6 +30,12 @@ public record HybridJsonbSpec(String table, String uniqueKeyPath, List<PromotedC
      */
     public static final String RUN_COLUMN = "_changed_run_id";
 
+    /**
+     * Who last changed a row (#2812): its connector, its endpoint and its run, which the writer moves together, with the
+     * row's content. A connector delete picks its rows by the first, an endpoint purge by the second.
+     */
+    static final List<String> AUTHOR_COLUMNS = List.of("connector_id", "endpoint_id", RUN_COLUMN);
+
     /** The columns of a hybrid table before the promoted ones, in table order. */
     static final List<TableColumn> LEADING_COLUMNS = List.of(
         new TableColumn("id", "BIGSERIAL PRIMARY KEY"),

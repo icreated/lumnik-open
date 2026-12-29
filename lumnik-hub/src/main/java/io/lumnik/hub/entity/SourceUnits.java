@@ -115,7 +115,7 @@ final class SourceUnits {
     }
 
     /** The canonical column giving {@code s}'s unit of {@code column} per row, or null. */
-    private static String perRowColumn(EntityManifest.Source s, String column) {
+    static String perRowColumn(EntityManifest.Source s, String column) {
         String declared = s.units().get(column);
         return declared != null && UnitRef.of(declared) instanceof UnitRef.PerRow p ? p.column() : null;
     }

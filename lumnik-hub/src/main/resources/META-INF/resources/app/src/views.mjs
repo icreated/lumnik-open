@@ -56,6 +56,31 @@ export function shownDetail(payload) {
 }
 
 /**
+ * One record's sheet, apart from the screen (#2708): the last record tapped wins, and an answer landing once the sheet is
+ * closed never reopens it.
+ *   read(key) → Promise<payload>   onState(null | {status, payload? | kind?, message?})
+ */
+export function createDetailOpener({ read, onState }) {
+  let seq = 0;
+
+  async function open(key) {
+    const mine = ++seq;
+    onState({ status: 'loading' });
+    let next;
+    try {
+      next = { status: 'ready', payload: shownDetail(await read(key)) };   // #2524
+    } catch (e) {
+      next = { status: 'error', kind: (e && e.kind) || 'error', message: (e && e.message) || String(e) };
+    }
+    if (mine === seq) onState(next);
+  }
+
+  function close() { seq += 1; onState(null); }
+
+  return { open, close };
+}
+
+/**
  * #2533 review: the title a card or a map point shows — its row's second column as its cell reads, converted when the
  * display moves it; its key, as stored, when it has none. The key itself is never converted.
  */

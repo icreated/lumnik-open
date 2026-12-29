@@ -67,11 +67,11 @@ The captures on this page come from an integrator with no `scope:*` role. `lm as
 Land the typed orders and apply the entity, as in
 [kind: Metric — count](metrics.md#land-the-typed-orders). Start from the demo file's twelve orders,
 as this page does. If you ran [A run that changes a row](metrics.md#a-run-that-changes-a-row), your
-file also holds SO-000013, and every number here would differ. Remove that line:
+file also holds SO-000013, and every number here would differ. Copy the original file again:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub sh -c \
-  "sed -i '/^SO-000013,/d' /tmp/drop/1/acme-desk/acme-orders.csv"
+docker compose -f docker-compose.selfhost.yml cp docs/apps/demo/data/acme-orders.csv \
+  hub:/tmp/drop/1/acme-desk/acme-orders.csv
 ```
 
 Then run the connector, and read its run when it says `Completed`. The file is the table's whole
@@ -79,10 +79,10 @@ state, so the run removes the order the file no longer holds:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: c7b4796d-c76f-41a3-b69d-9a0bb8ae299e
-$ lm run get c7b4796d
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-c7b4796d  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-26 20:10  2026-11-26 20:10
+run scheduled: 9fbe2baf-760c-4a73-a8cb-7cba5ea9bc83
+$ lm run get 9fbe2baf
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+9fbe2baf  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-28 01:47
 • 1 row(s) removed — the source no longer holds them
 ```
 
@@ -124,7 +124,12 @@ them. With the demo's names:
 
 ## How a class is decided
 
-A product's class is read from the value of the products before it, never from its own value:
+Sort the products, largest first. Add up what comes **before** each one. Under 80 %: A. Under 95 %: B. Else C.
+
+With four products, at 170, 30, -20 and no value: only the positive amounts count, 200 in all. Before 170 there is 0 %: A.
+Before 30 there is 170 / 200 = 85 %: B. The other two have no class.
+
+In detail:
 
 1. The products are sorted by value, the largest first.
 2. The value of the products before a product, as a share of the total, is its `abc_class_before`.
@@ -262,7 +267,7 @@ P-1011  55           55.0000000000000000    LOW         81.8181818181818182  5  
   order_value = sum(amount), by code
   avg_order = avg(amount), by code
   price_band = quantile(avg_order, bounds [50], labels [HIGH, LOW]) over every group, prior headcount, null unclassified
-  data as of: 2026-12-13T11:53:20.104747Z (held by acme-desk-orders-typed/default)
+  data as of: 2026-12-28T14:39:51.834742Z (held by acme-desk-orders-typed/default)
 ```
 
 `HIGH` holds the six products in the first half by average order. No column says what share of
@@ -294,7 +299,7 @@ Add three orders to the file in your tenant's folder
 amount:
 
 ```bash
-docker compose -f docker-compose.selfhost.yml exec hub sh -c '
+docker compose -f docker-compose.selfhost.yml exec -u root hub sh -c '
   cd /tmp/drop/1/acme-desk
   echo "SO-000014,P-1013,AVOIR,-50.00,2026-08-14" >> acme-orders.csv
   echo "SO-000015,P-1014,BROUILLON,0.00,2026-08-14" >> acme-orders.csv
@@ -305,13 +310,13 @@ Run the connector, and wait until the run says `Completed`:
 
 ```
 $ lm connector run acme-desk-orders-typed
-run scheduled: 0c4df3d2-88db-4010-a1ae-e2acab62bd6c
-$ lm run list
-ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-0c4df3d2  acme-desk-orders-typed  default   Completed  15  15   0        0             2026-11-26 20:10  2026-11-26 20:10
-c7b4796d  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-26 20:10  2026-11-26 20:10
-79c1ab34  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-11-26 20:10  2026-11-26 20:10
-1330e0b8  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-11-26 20:10  2026-11-26 20:10
+run scheduled: f825398e-efeb-4b9a-8d78-a9d628ee6e13
+$ lm run list --connector acme-desk-orders-typed
+ID        CONNECTOR               ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f825398e  acme-desk-orders-typed  default   Completed  15  15   0        0             2026-12-28 15:40  2026-12-28 15:40  2026-12-28 15:40
+9fbe2baf  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-28 01:47
+4bf2d9f8  acme-desk-orders-typed  default   Completed  13  13   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-28 15:39
+8afbc3f6  acme-desk-orders-typed  default   Completed  12  12   0        0             2026-12-28 15:39  2026-12-28 15:39  2026-12-28 01:47
 ```
 
 Read the three new products, and P-1008 beside them:
@@ -401,7 +406,7 @@ P-1015  2026-08-10                                                              
   abc_class_share: %
   order_value = sum(amount), by code, by week of ordered_on, UTC
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) within week, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
+  data as of: 2026-12-28T14:40:05.144742Z (held by acme-desk-orders-typed/default)
 ```
 
 - P-1000 is A in the week of 27 July: it is the only product that week. It is B in the week of
@@ -461,7 +466,7 @@ SO-2      980.5       2026-07-03T09:00:00Z  1
   due_amount: EUR
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
-  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
+  data as of: 2026-12-28T00:47:27Z (held by due-erp/default)
 ```
 
 Add each order's share of the amount at the end of the file:
@@ -490,7 +495,7 @@ SO-2      980.5       2026-07-03T09:00:00Z  39.5283209030437412  2480.5        1
   due_amount = sum(amount), by order_no
   last_due = max(due), by order_no
   weight = share(due_amount) over every group
-  data as of: 2026-12-11T17:47:35.539336Z (held by due-erp/default)
+  data as of: 2026-12-28T00:47:27Z (held by due-erp/default)
 ```
 
 Delete it before you go on:
@@ -536,12 +541,12 @@ P-1015                                        12878.24                13        
   weight = share(order_value) over every group
   position = rank(order_value) over every group, 1 = largest
   abc_class = pareto(order_value, bounds [80, 95], labels [A, B, C]) over every group, prior mass, null and ≤ 0 unclassified
-  data as of: 2026-12-11T18:12:19.165405Z (held by acme-desk-orders-typed/default)
+  data as of: 2026-12-28T14:40:05.144742Z (held by acme-desk-orders-typed/default)
 ```
 
 - `abc_class` reads as the `pareto` that `preset: abc` stands for, with its bounds and labels.
-- `over every group` is one population. With `within`, the line says `within` and the keys.
-- `prior mass` is the rule of [How a class is decided](#how-a-class-is-decided).
+- `over every group`: all the products are compared together. With `within`, the line says `within` and the keys.
+- `prior mass` says « what comes before »: the rule of [How a class is decided](#how-a-class-is-decided).
 - `null and ≤ 0 unclassified` is the rule of [Null, zero and negative values](#null-zero-and-negative-values).
 - The shares are in `%`. `weight_total` is in the measure's unit. Ranks and counts have no unit.
 
@@ -624,18 +629,6 @@ Three answers are not cited:
   returns 0 EUR. No column of the metric holds that total, so nothing is cited, even when a class
   size or a rank happens to be the same number. For a figure of the metric, ask for the column
   that holds it.
-
-## The matrix
-
-Each cell is one way to place a group. The columns say what is measured: the number of groups,
-their value, or the group's own value alone. The rows say what comes out: a number or a label.
-
-| | by headcount | by weight | by own value |
-|---|---|---|---|
-| **number** | `rank` | `share` | the measure itself |
-| **label** | `quantile` | `pareto`, `preset: abc` | not available |
-
-Only `rank`, `share`, `pareto` and `quantile` exist under `across`.
 
 ## In the business app
 
@@ -729,11 +722,6 @@ Error: API error 400: spec.across.weight: share needs a measure that adds up (a 
 - The refusal names what the measure is: an average, a minimum, a maximum, a distinct count or a
   formula.
 - Read `order_value` instead. Or rank the averages with `rank` or `quantile`.
-
-**A stored metric with such an entry.** A stored `share`, `pareto` or `preset: abc` over a measure
-that does not add up is not computed. `lm metric get` shows a `last error:` line, and the
-Processes that read the metric are suspended. Re-apply it over a `sum` or a `count`, or drop the
-entry. A stored `quantile` over such a measure keeps a `_share` column until it is applied again.
 
 ## Limits
 

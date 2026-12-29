@@ -378,6 +378,7 @@ button.more {
 .card.vital { cursor: default; }
 .card.vital:active { transform: none; }
 .card.vital p { margin: 8px 0 0; font-size: 15px; line-height: 1.4; }
+.card.vital p.accepted { color: var(--dim); }   /* told, and no doubt: quieter than one */
 .card.vital .foot { margin-top: 8px; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
 .verdicts { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
 .verdict { font-size: 14px; border: 1px solid currentColor; border-radius: 8px; padding: 3px 10px; color: var(--dim); }

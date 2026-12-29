@@ -71,6 +71,9 @@ public class IntegrationResource {
     @CustomDeserialization(KnownKeysOnly.class)
     public Response create(@PathParam("tid") Long tid, IntegrationCreate in) {
         requireTenant(tid);
+        ApiErrors.requireBody(in);
+        if (Text.blank(in.name())) throw new BadRequestException(ApiErrors.badRequest("name is required"));
+        requireLengths(in.name(), in.targetUrl(), in.platform());
         requireNameFree(tid, in.name(), null);
         requireHttpTarget(in.targetUrl());
         WebhookEndpoint e = new WebhookEndpoint();
@@ -96,6 +99,9 @@ public class IntegrationResource {
                                  IntegrationUpdate in) {
         requireTenant(tid);
         WebhookEndpoint e = Require.owned(repo, id, tid, "Integration");
+        ApiErrors.requireBody(in);
+        if (in.name() != null && in.name().isBlank()) throw new BadRequestException(ApiErrors.badRequest("name is empty"));
+        requireLengths(in.name(), in.targetUrl(), in.platform());
         requireNameFree(tid, in.name(), e.getId());
         if (in.name()       != null) e.setName(in.name());
         if (in.targetUrl()  != null) {
@@ -153,6 +159,13 @@ public class IntegrationResource {
         if (holder == null || holder.getId().equals(selfId)) return;
         throw new ClientErrorException(ApiErrors.conflict(
             "an integration named " + name + " already exists (id " + holder.getId() + ")"));
+    }
+
+    /** What each column of the integration holds. */
+    private static void requireLengths(String name, String targetUrl, String platform) {
+        ApiErrors.requireLength("name", name, 120);
+        ApiErrors.requireLength("targetUrl", targetUrl, 500);
+        ApiErrors.requireLength("platform", platform, 32);
     }
 
     /**

@@ -36,14 +36,14 @@ Command 5 is the screen you will read most. On every row, `IN = OUT + SKIPPED`:
 
 ```
 $ lm run list
-ID        CONNECTOR     ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-30b078c6  customers     default   Completed  12  12   0        0             2026-09-05 05:38  2026-09-05 05:38
-f0466804  orders        default   Completed  10  8    2        2             2026-09-05 05:38  2026-09-05 05:38
-3ccd21eb  products      default   Failed     0   0    0        0             2026-09-05 05:38  2026-09-05 05:38
-852771fa  crm-contacts  default   Completed  5   5    0        0             2026-09-05 05:39  2026-09-05 05:39
+ID        CONNECTOR     ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+2097ed7b  customers     default   Completed  12  12   0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+de40fc07  orders        default   Completed  10  8    2        2             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+6042a509  products      default   Failed     0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
+a5e8a0f6  crm-contacts  default   Completed  5   5    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 ```
 
-- **`Failed`** is the run itself (source unreachable, bad credentials): `lm run get 3ccd21eb` prints the reason.
+- **`Failed`** is the run itself (source unreachable, bad credentials): `lm run get 6042a509` prints the reason.
 - **`DEAD-LETTERS`** are rows set aside with their reason: `lm dlq list`.
 - **Stop a running run:** `lm run cancel ID`. It ends at once, or after the batch it is writing.
 - Every `-f` also takes `-f -` (stdin), and every listing takes `-o json`:
@@ -90,12 +90,8 @@ f0466804  orders        default   Completed  10  8    2        2             202
 |---|---|---|
 | `Error: access refused (403): scope not granted` | your user holds scope roles, and this resource is in none of them | [Scopes](rag/scopes.md) |
 | `Je ne peux pas répondre à partir des données disponibles…` from `lm ask` | a [guard](transparency/ask-honesty.md) refused rather than guess. The message says what to do next | [When Ask refuses](transparency/ask-honesty.md) |
-| `this value is not read the same by every YAML reader lumnik uses` | a value that the hub, a coming release of the hub and `lm` read apart. For example, without quotes: `010`, `+1`, `1_000`, `0x1F`, `.5`, `True` or `Null`; a tagged value such as `!!float 010`; `.inf` or `.nan`. Write a typed value as JSON does: `31`, `0.5`, `true`, `null`. To keep its spelling, quote it with no tag. The upgrade note lists every form | [Upgrade notes](operations/upgrade.md#an-unquoted-value-the-readers-read-apart-is-refused) |
-| `this alias is not read the same by every YAML reader lumnik uses` | an alias (`*name`) in a manifest: the hub reads the anchor's name, `lm` the anchored value. Write the value out in full where it is used | [Upgrade notes](operations/upgrade.md#an-unquoted-value-the-readers-read-apart-is-refused) |
-| `this merge key is not read the same by every YAML reader lumnik uses` | a merge key `<<` (unquoted, or tagged `!!merge`): the hub keeps it as a key, `lm` merges the mapping. Write the merged keys out in the mapping | [Upgrade notes](operations/upgrade.md#an-unquoted-value-the-readers-read-apart-is-refused) |
-| `an alias names no anchor defined before it` | `lm` only: an alias (`*name`) with no anchor (`&name`) above it, which `lm` cannot read. The hub refuses the same alias by its line. Write the value out in full where it is used | [Upgrade notes](operations/upgrade.md#lm-sends-a-date-as-written) |
-| `this value does not fit its tag` | `lm` only: a tagged value whose text is not of its tag's type (`!!int 12.5`, `!!bool yes`), or a number in a form only the hub reads (`!!float 0x1p3`, `!!float 1d`). Drop the tag, or write a value of its type | [Upgrade notes](operations/upgrade.md#lm-sends-a-date-as-written) |
-| `this number is longer than the hub reads, 1000 characters` | `lm` only: a number the hub cannot read: past 1000 characters as written (its `_` not counted), or past 1000 digits as sent (a `!!float` gains a `.0`). Quote it to keep it as text | [Upgrade notes](operations/upgrade.md#lm-sends-a-date-as-written) |
-| `this key is already written above in the same mapping` | `lm` only: one mapping names the same key twice. Keep one | [Upgrade notes](operations/upgrade.md#lm-sends-a-date-as-written) |
-| `a key that is a list or a mapping cannot be sent` | `lm` only: a complex key (`? [a, b]`). Write the key as text | [Upgrade notes](operations/upgrade.md#lm-sends-a-date-as-written) |
+| `… is not read the same by every YAML reader lumnik uses`, about a value, an alias `*name` or a merge key `<<` | the YAML is written in a way two readers understand differently | Quote the value (`"010"`), or write it plainly: `31`, `0.5`, `true`, `null`. Write aliases and merged keys out in full. [These forms](operations/upgrade.md#an-unquoted-value-the-readers-read-apart-is-refused) |
+| `this value does not fit its tag`, `this key is already written above in the same mapping`, `a key that is a list or a mapping cannot be sent` | `lm` cannot send this YAML to the hub as it is written | Drop the tag `!!`, or write a value of its type. Of a key written twice, keep one. Write a key as text. [What `lm` refuses](operations/upgrade.md#lm-sends-a-date-as-written) |
+| `… is already written by connector '…'` | one connector writes a table | give this one its own table with `target:`, or delete the other |
+| `secret … does not serve scope …` | a connector reads a secret only when it carries all its scopes | `lm secret scope NAME SCOPES` |
 | a run with `SKIPPED > 0` | rows counted and not written: filtered out on purpose, already present, or set aside. `DEAD-LETTERS` is the part set aside, with its reason | [Ingestion honesty](transparency/ingestion-honesty.md) |

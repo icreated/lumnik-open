@@ -462,42 +462,59 @@ public class ProcessApplyResource {
      * is forgotten, and its recheck suspends it with the reason. One already enabled is left as it is: a new baseline
      * would swallow an entry not yet evaluated.
      */
-    private void enableOnMetric(long tenant, String name) {
-        UUID id = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnMetric", c -> {
-            UUID process = store.idOf(c, tenant, name);
-            Watching w = store.findWatching(c, tenant, process).orElseThrow();
-            if (w.process().enabled()) return null;
-            store.setEnabled(c, tenant, name, true);
+    private boolean enableOnMetric(long tenant, String name) {
+        Enabled done = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnMetric", c -> {
+            Watching w = store.findWatching(c, tenant, name).orElse(null);
+            if (w == null) return Enabled.CHANGED;   // removed since the door asked
+            if (w.process().onMetric() == null) return Enabled.CHANGED;   // applied on rows since the door asked
+            requireHeld(w.process().scope());   // it may have moved since the door read it
+            if (w.process().enabled()) return Enabled.ALREADY;
+            if (!ProcessManifestStore.enableAsJudged(c, tenant, name, w.process().revision())) return Enabled.CHANGED;
             switch (fit.check(c, tenant, w.process())) {
                 case Fits fits -> evaluator.reset(c, tenant, w, fits, ENABLED_AGAIN);
                 case Unfit u -> evaluator.forget(c, tenant, w, ENABLED_AGAIN);
             }
-            return process;
+            return new Enabled(true, w.id());
         });
-        if (id != null) recheck(tenant, id, name);
+        if (done.started() != null) recheck(tenant, done.started(), name);
+        return done.asJudged();
+    }
+
+    /**
+     * What an enable did. {@code asJudged} false: an apply, a switch or a removal changed the Process since it was read
+     * (#2746), nothing was written, and the door judges it again. {@code started}: the Process that starts again, null when
+     * it was enabled already.
+     */
+    private record Enabled(boolean asJudged, UUID started) {
+        static final Enabled CHANGED = new Enabled(false, null);
+        static final Enabled ALREADY = new Enabled(true, null);
     }
 
     /**
      * Enables a Process on rows (#2287): the changes made while it was off were never seen, so it starts again from a
      * new silent baseline under the fingerprint it had. One already enabled is left as it is.
      */
-    private void enableOnRows(long tenant, String name) {
-        UUID reset = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnRows", c -> {
-            UUID process = store.idOf(c, tenant, name);
-            Watching w = store.findWatching(c, tenant, process).orElseThrow();
-            if (w.process().enabled()) return null;
+    private boolean enableOnRows(long tenant, String name) {
+        Enabled done = Jdbc.transaction(adminDs, "ProcessApplyResource.enableOnRows", c -> {
+            Watching w = store.findWatching(c, tenant, name).orElse(null);
+            if (w == null) return Enabled.CHANGED;   // removed since the door asked
+            if (w.process().onMetric() != null) return Enabled.CHANGED;   // applied on a metric since the door asked
+            requireHeld(w.process().scope());   // it may have moved since the door read it
+            if (w.process().enabled()) return Enabled.ALREADY;
             Optional<List<WindowRead>> windows = fittingWindows(c, tenant, w.process());
             if (!TableScope.carried(c, tenant, w.process().scope(), w.process().onTable()))
                 throw new WebApplicationException(ApiErrors.conflict(TableScope.left(w.process().scope(), w.process().onTable())));
-            store.setEnabled(c, tenant, name, true);
-            Optional<RowWatchStore.Watch> watch = RowWatchStore.lock(c, tenant, process);
-            RowWatchStore.reset(c, tenant, process, watch.map(RowWatchStore.Watch::fingerprint).orElse(null), ENABLED_AGAIN);
+            // the Entity's lock first, then the row, as an Entity's delete takes them
+            if (!ProcessManifestStore.enableAsJudged(c, tenant, name, w.process().revision())) return Enabled.CHANGED;
+            Optional<RowWatchStore.Watch> watch = RowWatchStore.lock(c, tenant, w.id());
+            RowWatchStore.reset(c, tenant, w.id(), watch.map(RowWatchStore.Watch::fingerprint).orElse(null), ENABLED_AGAIN);
             // what rolled while it was off is no new period for it: its baseline begins from the anchors now (#2304)
             windows.ifPresent(reads -> MetricJoinWatch.anchorDoor(c, tenant,
-                process, reads, watch.map(RowWatchStore.Watch::anchors).orElse(List.of()), true));
-            return process;
+                w.id(), reads, watch.map(RowWatchStore.Watch::anchors).orElse(List.of()), true));
+            return new Enabled(true, w.id());
         });
-        if (reset != null) baselineNow(reset, name);
+        if (done.started() != null) baselineNow(done.started(), name);
+        return done.asJudged();
     }
 
     /** What a baseline taken at an enable says caused it. */
@@ -515,11 +532,10 @@ public class ProcessApplyResource {
      * compares, until it is applied again in the new unit ({@link ProcessUnits}, #2484). The definition is held shared first, as the apply
      * door holds it, so an Entity apply never judges the Process disabled while this enables it over the definition before.
      *
-     * <p>Empty for a Process on a table, which joins no window (its apply refused a roll), or on an Entity none stored
-     * (deleted): nothing to judge it by, nor anchors to record — an Entity applied under that name finds none stored and
-     * judges every enabled Process on its view. A stored definition this hub cannot read refuses the enable, 409, and so
-     * does one this tenant does not read — another tenant's, whose applies judge only their owner's Processes: nothing
-     * is enabled unjudged.
+     * <p>Empty for a Process on a table, which joins no window (its apply refused a roll). An Entity none stored — deleted,
+     * its view with it (#2746) — refuses the enable, 409, as does a stored definition this hub cannot read, or one this
+     * tenant does not read, another tenant's, whose applies judge only their owner's Processes: nothing is enabled
+     * unjudged.
      */
     private Optional<List<WindowRead>> fittingWindows(Connection c, long tenant, StoredProcess p) {
         String entity = EntityViewCompiler.entityNameFromView(p.onTable());
@@ -535,10 +551,9 @@ public class ProcessApplyResource {
                 + "definition of its Entity cannot be read — its owner applies it again first, the hub's administrator "
                 + "for a shared Entity"));
         }
-        if (stored.isEmpty() && MetricJoiners.storedForAnotherTenant(c, tenant, entity))
-            // its owner is not this tenant's to read: structure only
-            throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: the Entity "
-                + "under its view is not one this tenant reads"));
+        if (stored.isEmpty()) RowColumnFit.noEntity(c, tenant, entity, p.onTable()).ifPresent(why -> {
+            throw new WebApplicationException(ApiErrors.conflict("process " + p.name() + " cannot be enabled: " + why));
+        });
         return stored.map(m -> {
             // #2515: the metrics it joins held too, as the apply door holds them: a column joined from one is in its
             // measure's unit, which a metric's apply judges this Process by once it is enabled, never before
@@ -730,18 +745,27 @@ public class ProcessApplyResource {
         if (body == null || body.enabled() == null) {
             return ApiErrors.badRequest("body must carry {\"enabled\": true|false}");
         }
-        Optional<String> scope = store.findScope(tenant, name);
-        Response refusal = refuseUnlessHeld(name, scope);
-        if (refusal != null) return refusal;
-        if (body.enabled() && store.onMetric(tenant, name)) enableOnMetric(tenant, name);
-        else if (body.enabled()) enableOnRows(tenant, name);
-        else store.setEnabled(tenant, name, false);
+        Optional<String> scope;
+        do {
+            scope = store.findScope(tenant, name);
+            Response refusal = refuseUnlessHeld(name, scope);
+            if (refusal != null) return refusal;
+        } while (!(body.enabled() ? enable(tenant, name) : store.disable(tenant, name, scope.get())));
         // Turning a process off silences what it sends: who did it is recorded (#1234).
         audit.record("Process", name, "UPDATE", Map.of("scope", scope.get(), "enabled", body.enabled()));
         return Response.ok(new EnabledResult(name, body.enabled())).build();
     }
 
     public record EnabledResult(String name, boolean enabled) {}
+
+    /** Whether it was enabled as it was judged; false when it changed meanwhile, and is to be judged again. */
+    private boolean enable(long tenant, String name) {
+        return store.onMetric(tenant, name) ? enableOnMetric(tenant, name) : enableOnRows(tenant, name);
+    }
+
+    private static void requireHeld(String scope) {
+        if (!ScopeGrants.allows(scope)) throw new WebApplicationException(ApiErrors.scopeNotGranted());
+    }
 
     /** 404 when this tenant has no such process ({@code scope} empty), 403 when the caller's scopes
      *  exclude it, else null. The caller reads the scope, so a write can record it afterwards. */

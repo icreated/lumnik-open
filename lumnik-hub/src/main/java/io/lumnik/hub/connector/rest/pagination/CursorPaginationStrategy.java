@@ -37,11 +37,12 @@ public class CursorPaginationStrategy implements PaginationStrategy {
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
         if (hasMorePath == null) {
-            String cursor = PaginationSupport.next(resp.json(), cursorPath, "cursor_path");
-            return cursor == null || items(resp).isEmpty() ? null : binding.bind(current, cursor);
+            if (items(resp).isEmpty()) return null;
+            String cursor = PaginationSupport.cursor(resp, cursorPath);
+            return cursor == null ? null : binding.bind(current, cursor);
         }
         if (!Boolean.TRUE.equals(PaginationSupport.flag(resp.json(), hasMorePath, "has_more_path"))) return null;
-        return binding.bind(current, PaginationSupport.cursorWhileMore(resp.json(), cursorPath));
+        return binding.bind(current, PaginationSupport.cursorWhileMore(resp, cursorPath));
     }
 
     @Override

@@ -5,7 +5,9 @@
 
 ## The pipeline, in order
 
-Every question passes the same seven stages, in order.
+The main stages, in order. Other refusals and disclosures have their own section below: an
+[incomplete question](#before-the-model-an-incomplete-question), [names a source chose](#names-the-source-chose),
+[a date](#asking-about-a-date), [another unit](#asking-in-another-unit).
 
 ```mermaid
 flowchart TB
@@ -78,7 +80,7 @@ more before it declines.
 ingest/declare the missing data.
 
 The default model also declines some questions the schema does answer: "Quels sites sont à moins de 20 km d'un
-autre site ?" is one. [Ask by distance](../entities.md#ask-by-distance-points) shows the French wording it
+autre site ?" is one. [Ask by distance](../entities-distance.md#ask-by-distance-points) shows the French wording it
 answers; the English one tried got no SQL either.
 
 Two questions abstain because the analytic door cannot read what answers them. The refusal adds a

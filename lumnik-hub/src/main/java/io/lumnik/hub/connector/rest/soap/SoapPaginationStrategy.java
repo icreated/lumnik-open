@@ -10,7 +10,6 @@ import io.lumnik.hub.connector.rest.pagination.PaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.PaginationSupport;
 
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -71,11 +70,10 @@ public class SoapPaginationStrategy implements PaginationStrategy {
         // Carry forward connector-level headers and query params from the current page.
         // SOAP-specific headers set by render() (Content-Type, SOAPAction) override the base.
         // Auth headers in current are re-applied/overwritten by the reader — no double-auth risk.
-        Map<String, String> h = new HashMap<>(current.headers());
-        h.putAll(next.headers());
-        Map<String, String> q = new HashMap<>(current.queryParams());
-        q.putAll(next.queryParams()); // next queryParams is empty for SOAP; future-safe merge
-        return new RestRequest(next.method(), next.url(), h, q, next.body());
+        // Built from current, so what the manifest declares as a credential stays declared (#2814).
+        RestRequest page = current.withUrl(next.url()).withBody(next.body());
+        for (Map.Entry<String, String> h : next.headers().entrySet()) page = page.withHeader(h.getKey(), h.getValue());
+        return page;
     }
 
     @Override

@@ -139,9 +139,14 @@ public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on, String m
         return on.stream().map(d -> d.name().substring(0, 3).toLowerCase(Locale.ROOT)).toList();
     }
 
+    /** The day of {@code t} in the expectation's zone. */
+    LocalDate dayOf(Instant t) {
+        return LocalDate.ofInstant(t, zone);
+    }
+
     /** The first deadline strictly after {@code t}. */
     public Instant firstDeadlineAfter(Instant t) {
-        LocalDate day = LocalDate.ofInstant(t, zone).minusDays(1);
+        LocalDate day = dayOf(t).minusDays(1);
         while (true) {
             Instant d = deadlineOn(day);
             if (d != null && d.isAfter(t)) return d;
@@ -151,7 +156,7 @@ public record Expects(LocalTime by, ZoneId zone, EnumSet<DayOfWeek> on, String m
 
     /** The last deadline at or before {@code t}. */
     public Instant lastDeadlineAtOrBefore(Instant t) {
-        LocalDate day = LocalDate.ofInstant(t, zone).plusDays(1);
+        LocalDate day = dayOf(t).plusDays(1);
         while (true) {
             Instant d = deadlineOn(day);
             if (d != null && !d.isAfter(t)) return d;

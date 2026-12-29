@@ -562,7 +562,7 @@ public class SearchProjectionRunHook {
         StringBuilder sql = new StringBuilder("SELECT DISTINCT ");
         appendCastedCols(sql, keyExprs);
         sql.append(fromWhere);
-        for (String expr : keyExprs) sql.append(" AND ").append(expr).append(" IS NOT NULL");
+        sql.append(" AND ").append(EntityViewCompiler.keyed(keyExprs));
         sql.append(" ORDER BY ");
         appendCastedCols(sql, keyExprs);
 

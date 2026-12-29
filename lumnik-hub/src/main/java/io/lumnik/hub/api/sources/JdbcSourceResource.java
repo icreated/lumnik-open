@@ -67,6 +67,7 @@ public class JdbcSourceResource {
   @POST
   @Path("/test")
   public Response test(TestRequest req) {
+    ApiErrors.requireBody(req);
     long start = System.currentTimeMillis();
     JdbcConnectionConfig cc;
     try {
@@ -107,6 +108,7 @@ public class JdbcSourceResource {
   @POST
   @Path("/discover")
   public Response discover(DiscoverRequest req) {
+    ApiErrors.requireBody(req);
     JdbcConnectionConfig cc = ApiErrors.orBadRequest(
         () -> JdbcConnectionConfig.parse(req.url(), req.user(), req.password(), dialectRegistry));
     String schema = req.schemaOrDefault();
@@ -128,6 +130,7 @@ public class JdbcSourceResource {
   @POST
   @Path("/add")
   public Response add(AddRequest req) {
+    ApiErrors.requireBody(req);
     // The guided add creates its connectors with no tags — scopeless, tenant-wide — which a
     // scope-bound caller may not create (#1212, the apply door's rule). Asked before anything else:
     // the existing-connector lookup below answers with another scope's connector ids.

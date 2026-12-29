@@ -28,15 +28,6 @@ live event stream with `Error: access refused (403): scope not granted`.
 | **Email** | events matching a rule, one mail per rule and event, retried, journaled, replayable | `lm notify` |
 | **Pull** | the decision pile and the delivery journal, when you come asking | `lm inbox` · `lm outputs` |
 
-**A transaction left open holds events back.** A road takes an event only once every older
-database transaction has ended.
-
-- One write left open holds back the events of every tenant on the hub. Nothing is lost: they
-  leave when it ends.
-- This includes another application's database on the same PostgreSQL server.
-- After two minutes the hub log says so: `… event(s) have waited more than 2 minutes for an older
-  database transaction to end`. Look for a database session left idle in transaction.
-
 ## Wire a webhook
 
 ```bash
@@ -203,17 +194,27 @@ in the journal like any delivery.
 4. **Is it the pipe or the event?** `lm integration test <ID>` proves the pipe;
    `lm outputs list` gives the journal's verdict on every real attempt.
 
+## Events arrive late, or not at all
+
+**What you see:** no new webhook, no mail and no new decision, for any tenant. Someone left a write open in the database, and
+every later event waits for it.
+
+- Nothing is lost: the events leave when that write ends.
+- This includes another application's database on the same PostgreSQL server.
+- After two minutes the hub log says so: `… event(s) have waited more than 2 minutes for an older
+  database transaction to end`. Look for a database session left idle in transaction.
+
 ## The event registry
 
 The hub's governed vocabulary — what `--events` patterns match against and what each
 payload carries. `decision.<name>` types are **dynamic**: your processes mint them, and your
 workflows mint `decision.dormant.<name>`, `decision.overdue.<name>`,
 `workflow.undeclared.<name>` and `workflow.entered.<workflow>.<entry>`. A csv-file connector that declares `expects` mints
-`decision.freshness.<connector>` when a file did not come ([an expected delivery](connectors/csv.md#a-file-that-did-not-come-an-expected-delivery)). A workflow decision carries `fields` like a Process's when its
+`decision.freshness.<connector>` when a file did not come ([an expected delivery](connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery)). A workflow decision carries `fields` like a Process's when its
 message cites columns or it declares some, and `evidence`: its state, the deadline that passed or since
 when it has not moved ([reading one decision](apps/workflows.md#reading-one-decision)).
 A decision of a process on a metric also carries `evidence`: the result read, the group, the condition
-and its values ([What a decision cites](apps/processes.md#what-a-decision-cites)).
+and its values ([What a decision cites](apps/processes-metrics.md#what-a-decision-cites)).
 
 ??? note "Every event type, from the registry the hub ships (`events.yaml`)"
 
@@ -229,10 +230,10 @@ Five emission rules worth planning around:
   [materialised metric](apps/metrics.md#be-told-when-a-new-result-is-published), per tenant. It
   carries no value.
 - **`workflow.entered.<workflow>.<entry>`** is emitted once per document entering a Workflow's
-  [entry](apps/workflows.md#entries-a-document-enters-a-set-of-states). It never reaches the Inbox.
+  [entry](apps/workflows-entries.md#entries-a-document-enters-a-set-of-states). It never reaches the Inbox.
   The type names the workflow and the entry, never the document: the document is `doc_key`, in the
   payload, a value of your data. Subscribe with `workflow.entered.<workflow>.*`, or name one entry.
-  An [Export on an entry](apps/exports.md#deliver-when-a-document-enters-a-state) can put `doc_key`
+  An [Export on an entry](apps/exports-on-entry.md#deliver-when-a-document-enters-a-state) can put `doc_key`
   in its file name, percent-encoded.
 - **`notification.mail.given-up`** is emitted once for each [mail given up](email.md#delivery-what-to-expect).
   A webhook can carry it. A mail rule never receives it: a mail does not tell about mails.

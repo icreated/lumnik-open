@@ -4,6 +4,8 @@ import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
+import io.lumnik.hub.connector.rest.auth.SecretRedactor;
+import io.lumnik.hub.connector.rest.runtime.XmlRestBodyParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -38,6 +40,33 @@ class BodyLinkPaginationStrategyTest {
 
         assertNull(strategy().next(resp("{\"next\":null,\"results\":[]}"), current));
         assertNull(strategy().next(resp("{\"results\":[]}"), current));   // absent
+    }
+
+    /** #2814: only the credential's parameter leaves; one that looks like a credential goes back as the source wrote it. */
+    @Test
+    void next_leaves_out_the_credential_s_own_parameter_only() {
+        RestRequest current = RestRequest.get("http://api/v1/items").withQuery("since_token", "abc").withQuery("size", "50");
+        RestRequest signed = current.withCredentialQuery("appid", "KEY12345");
+        RestRequest next = strategy().next(cleaned("since_token=abc&page=2&appid=KEY12345", signed), current);
+        assertEquals("http://api/v1/items?since_token=abc&page=2", next.url());
+        assertEquals(Map.of("size", "50"), next.queryParams());
+        for (String query : List.of("start_token=abc&page=2", "since_token=abcd&page=2", "page=2&u=KEY123456")) {
+            assertEquals("http://api/v1/items?" + query, strategy().next(cleaned(query, signed), current).url());
+        }
+    }
+
+    /** An XML answer is read again as XML. */
+    @Test
+    void next_reads_the_link_of_an_xml_answer_as_the_source_wrote_it() {
+        RestRequest signed = RestRequest.get("http://api/v1/items").withCredentialQuery("apikey", "KEY12345");
+        RestResponse page = SecretRedactor.withoutEchoedCredentials(RestResponse.of(200, Map.of(),
+            "<r><next>http://api/v1/items?page=2&amp;apikey=KEY12345</next><results/></r>"), signed, () -> true);
+        RestRequest next = strategy().next(new XmlRestBodyParser("$.results").reparse(page), RestRequest.get("http://api/v1/items"));
+        assertEquals("http://api/v1/items?page=2", next.url());
+    }
+
+    private RestResponse cleaned(String query, RestRequest signed) {
+        return SecretRedactor.withoutEchoedCredentials(resp("{\"next\":\"http://api/v1/items?" + query + "\"}"), signed, () -> true);
     }
 
     @Test

@@ -37,18 +37,18 @@ $ lm validate -f docs/connectors/csv/10-local-simple.yaml
 $ lm apply -f docs/connectors/csv/10-local-simple.yaml
 Applied connector "csv-local-simple" — 1 endpoint
 $ lm connector run csv-local-simple
-run scheduled: 2e37cb12-0a66-4c4c-a4c2-b796b2d40540
+run scheduled: b2198671-8014-4c4c-8af0-9d08935bfc7a
 ```
 
 "Scheduled" is not "done" — the result lands in the run ledger a second later:
 
 ```
-$ lm run get 2e37cb12
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-2e37cb12  csv-local-simple  default   Completed  2   2    0        0             2026-10-19 01:39  2026-10-19 01:39
+$ lm run get b2198671
+ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+b2198671  csv-local-simple  default   Completed  2   2    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 ```
 
-`STARTED` / `ENDED` are in your terminal's time zone (these screens: Paris, UTC+2); `schedule`
+`STARTED` / `ENDED` are in your terminal's time zone (these screens: Paris); `schedule`
 is evaluated in UTC.
 
 What landed in `connector.t_csv_local_simple` — the header row became the columns:
@@ -66,10 +66,10 @@ Run it again on the unchanged file, then once more after a third line is appende
 
 ```
 $ lm run list --connector csv-local-simple
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-2565ea5a  csv-local-simple  default   Completed  3   3    0        0             2026-10-19 01:39  2026-10-19 01:39
-52d1ac0b  csv-local-simple  default   Completed  0   0    0        0             2026-10-19 01:39  2026-10-19 01:39
-2e37cb12  csv-local-simple  default   Completed  2   2    0        0             2026-10-19 01:39  2026-10-19 01:39
+ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+43ca6726  csv-local-simple  default   Completed  3   3    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+1c4b0b4f  csv-local-simple  default   Completed  0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
+b2198671  csv-local-simple  default   Completed  2   2    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 ```
 
 - **A file already read is not read again.** The second run says `IN 0`, and `lm run get` adds
@@ -142,9 +142,9 @@ transport:
 `path: ../2/*.csv`, from tenant `1`, on a hub whose folder is `/tmp/cap-drop`:
 
 ```
-$ lm run get bdc787a3
-ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-bdc787a3  csv-local-other  default   Failed  0   0    0        0             2026-11-14 19:21  2026-11-14 19:21
+$ lm run get 8bc9e556
+ID        CONNECTOR        ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+8bc9e556  csv-local-other  default   Failed  0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
 ✖ run failed: a local path must lie inside its tenant's folder of the root: lumnik.csv.local-root/<tenant id>
 ```
 
@@ -152,11 +152,11 @@ bdc787a3  csv-local-other  default   Failed  0   0    0        0             202
 
 ```
 $ lm run list --connector orders-drop
-ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-b159e727  orders-drop  default   Completed  0     0     0        0             2026-10-19 01:39  2026-10-19 01:39
-393a2729  orders-drop  default   Completed  10    10    0        0             2026-10-19 01:39  2026-10-19 01:39
-165a4c6d  orders-drop  default   Completed  0     0     0        0             2026-10-19 01:39  2026-10-19 01:39
-ff5b8f80  orders-drop  default   Completed  1200  1200  0        0             2026-10-19 01:39  2026-10-19 01:39
+ID        CONNECTOR    ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+cb56d3ce  orders-drop  default   Completed  0     0     0        0             2026-12-28 16:14  2026-12-28 16:14
+330a30d2  orders-drop  default   Completed  10    10    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+0cd11917  orders-drop  default   Completed  0     0     0        0             2026-12-28 16:14  2026-12-28 16:14
+8b69a4db  orders-drop  default   Completed  1200  1200  0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 ```
 
 | run | the folder holds | `IN` | why |
@@ -184,7 +184,7 @@ transport:
   user: lumnik
   path: /erp-export/*.csv     # glob OK
   password_env: SFTP_ERP_PASSWORD           # OR key_env (the PEM private key) — one is required
-  host_key_fingerprint: "SHA256:M0Is0aG8ubOr0cLpQs6QcDwVSxMkvmlfuW4K9Q6CJuc"  # required unless strict_host_key: false
+  host_key_fingerprint: "SHA256:L4JIC3Jz3Rii+I3Lt0O2DnLbjTvTlo2DMBX8hjUCvIE"  # required unless strict_host_key: false
   # strict_host_key: true     # the default — refuses unless the fingerprint above matches
 # spec level, next to transport:
 after_process: archive
@@ -224,10 +224,10 @@ run. Mind its idle timeout and its limit on concurrent sessions.
 must match what the server presents. Here a wrong fingerprint is declared:
 
 ```
-$ lm run get b31b1efe
-ID        CONNECTOR    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-b31b1efe  sftp-badkey  default   Failed  0   0    0        0             2026-09-06 22:13  2026-09-06 22:13
-✖ run failed: SFTP host key refused for sftp.example.com:22 — the server presented SHA256:M0Is0aG8ubOr0cLpQs6QcDwVSxMkvmlfuW4K9Q6CJuc, and it does not match the declared SHA256:0000000000000000000000000000000000000000000. Confirm that fingerprint out of band (ssh-keyscan -p 22 sftp.example.com | ssh-keygen -lf -), then set host_key_fingerprint: "SHA256:M0Is0aG8ubOr0cLpQs6QcDwVSxMkvmlfuW4K9Q6CJuc" in the transport block. Setting strict_host_key: false connects without checking at all — which accepts an impostor as readily as the real server.
+$ lm run get 2b26b453
+ID        CONNECTOR    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+2b26b453  sftp-badkey  default   Failed  0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
+✖ run failed: SFTP host key refused for sftp.example.com:22 — the server presented SHA256:L4JIC3Jz3Rii+I3Lt0O2DnLbjTvTlo2DMBX8hjUCvIE, and it does not match the declared SHA256:0000000000000000000000000000000000000000000. Confirm that fingerprint out of band (ssh-keyscan -p 22 sftp.example.com | ssh-keygen -lf -), then set host_key_fingerprint: "SHA256:L4JIC3Jz3Rii+I3Lt0O2DnLbjTvTlo2DMBX8hjUCvIE" in the transport block. Setting strict_host_key: false connects without checking at all — which accepts an impostor as readily as the real server.
 ```
 
 - **Confirm the presented fingerprint out of band** (the `ssh-keyscan | ssh-keygen -lf -` line,
@@ -239,18 +239,18 @@ b31b1efe  sftp-badkey  default   Failed  0   0    0        0             2026-09
 A wrong password:
 
 ```
-$ lm run get f1842502
+$ lm run get 985a6d7a
 ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-f1842502  csv-sftp   default   Failed  0   0    0        0             2026-12-25 15:38  2026-12-25 15:38
+985a6d7a  csv-sftp   default   Failed  0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
 ✖ run failed: SFTP connect failed: the server refused the credentials
 ```
 
 A user who cannot read the folder:
 
 ```
-$ lm run get 1ca35610
+$ lm run get 2b58096f
 ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-1ca35610  csv-sftp   default   Failed  0   0    0        0             2026-12-25 15:38  2026-12-25 15:38
+2b58096f  csv-sftp   default   Failed  0   0    0        0             2026-12-28 16:14  2026-12-28 16:14
 ✖ run failed: SFTP list failed for /upload/locked: permission denied
 ```
 
@@ -329,21 +329,8 @@ parser:
 
 - **The encoding and the delimiter are guessed per file.** A UTF-8 file needs no declaration. Declare
   `delimiter` or `encoding` when the guess is wrong.
-- **A doubtful guess is said.** A DOS export (FoxPro, Clipper, dBase) read as windows-1252
-  turns `Huré` into `Hur‚`. When the guess looks like that, the run ends `Partial`. Its error
-  names the file and the encoding chosen. Declare the right encoding (`encoding: IBM850`), or the
-  guessed one if it is right: the next runs stop being `Partial`. Then run
-  `lm endpoint reset-cursor <connector>/<endpoint>`, so the next run reads the file again.
-  Until that run, a vital over this source is not confirmed (`content.encoding-unproven`,
-  [Lux](../apps/lux.md)). Meanwhile the `Partial` run still shows in `COVERAGE` when the file was
-  written, and `data as of` dates the data by it. A folder of files only adds rows: reading its
-  files again adds the right rows beside the wrong ones. There, delete the connector, apply it again
-  with the encoding, and run it:
-    - `lm connector delete NAME --dry-run` lists what goes: the connector's rows, its run history
-      and its chat chunks ([below](#target-table)).
-    - An entity that fuses its table must go first, `lm entity delete`. Its view and the search
-      indexes over it go too ([Remove](../entities.md#remove)).
-    - The new run reads only the files still in the folder.
+- **Accents wrong, and the run is `Partial`?** The hub was not sure of the encoding, and the run names the one it chose. See
+  [Wrong accents](#wrong-accents).
 - **A byte the encoding cannot read stops the file there.** The rows before it land. Its line
   goes to the dead letters (`MalformedSource`): `windows-1252 has no character for the byte 0x90
   at line 3`. The rows after it are not read. Declare the real encoding, then
@@ -466,6 +453,45 @@ parser:
 - **An empty value is a present column.** `1,` against two columns is written, and the second
   value is `null`: `""` is in the default `null_values`. To keep `""`, declare your own list.
 
+### Wrong accents
+
+A DOS export (FoxPro, Clipper, dBase) read as windows-1252 turns `Huré` into `Hur‚`. The run ends `Partial` when the guess
+looks like that.
+
+**Declare the encoding** in the manifest, under `spec.parser`. Name the right one, or the one the run chose if the accents are
+right:
+
+```yaml
+spec:
+  parser:
+    encoding: IBM850
+    has_header: true
+```
+
+What comes next depends on how the connector writes its table.
+
+**It does a [full refresh](#one-file-is-the-table-full-refresh)** (one local file, or one sftp file declared
+`refresh.snapshot: true`). The new read replaces the rows:
+
+```bash
+lm apply -f FILE.yaml
+lm endpoint reset-cursor NAME/default
+lm connector run NAME
+```
+
+**It only adds rows** (every other source, one remote file included). The wrong rows would stay beside the right ones, so the
+table is rebuilt:
+
+1. **Before you delete anything, check that you have every file**, the archived ones too. The table will hold only the files
+   you give it again. With `after_process: delete`, the source no longer has them: without another copy, do not go further.
+2. `lm connector delete NAME --dry-run` lists what goes: the rows, and the run history. An
+   [entity that fuses the table](../entities.md#remove) must be deleted first.
+3. `lm connector delete NAME`.
+4. Put all the files back at the source, the archived ones too.
+5. `lm apply -f FILE.yaml`, then `lm connector run NAME`.
+
+Until then, a vital over this source is [not confirmed](../apps/lux-repairs.md#every-reason-and-what-to-do).
+
 ### A column that goes missing
 
 An export renames `days_overdue` to `days_late`. The run ends `Failed`, and no row of that file is loaded:
@@ -538,23 +564,23 @@ BADROW2
 ```
 
 ```
-$ lm run get 58541d0f
+$ lm run get d4dacf95
 ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-58541d0f  csv-malformed  default   Completed  6   4    2        2             2026-12-24 16:00  2026-12-24 16:00  2026-12-24 16:00
-⚠ 2 rows quarantined — see: lm dlq list --run 58541d0f-b608-40ed-8211-73703a8049ee
-$ lm dlq list --run 58541d0f-b608-40ed-8211-73703a8049ee
+d4dacf95  csv-malformed  default   Completed  6   4    2        2             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
+⚠ 2 rows quarantined — see: lm dlq list --run d4dacf95-b715-47ec-94cc-2f35e71ba200
+$ lm dlq list --run d4dacf95-b715-47ec-94cc-2f35e71ba200
 ID        CONNECTOR      RUN       REASON           ATTEMPTS  RESOLUTION  MESSAGE
-0cfb9379  csv-malformed  58541d0f  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:6 — Record has 1 value b…
-ae520af4  csv-malformed  58541d0f  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:4 — Record has 3 values …
+40254f20  csv-malformed  d4dacf95  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:6 — Record has 1 value b…
+2fd01e28  csv-malformed  d4dacf95  MalformedSource  1                     erp-export/c_bpartner_malformed.csv:4 — Record has 3 values …
 ```
 
 The entry keeps every raw value, with the file and line:
 
 ```
-$ lm dlq get ae520af4
-ID:        ae520af4-2001-4ba1-9e0a-788cf290d5f5
-Connector: csv-malformed (154d9d50-c7ee-45f4-8042-c3112749c894)
-Run:       58541d0f-b608-40ed-8211-73703a8049ee
+$ lm dlq get 2fd01e28
+ID:        2fd01e28-b5bc-4563-84a3-4cf43f8420cc
+Connector: csv-malformed (0ee00e08-d40c-4ef2-bc20-78a1ddfd7124)
+Run:       d4dacf95-b715-47ec-94cc-2f35e71ba200
 Reason:    MalformedSource
 Attempts:  1
 Message:   erp-export/c_bpartner_malformed.csv:4 — Record has 3 values but only 2 columns are declared
@@ -597,20 +623,17 @@ refresh:
 Ten articles, then `A07` deleted from the file:
 
 ```
-$ lm run get 2a1c346f
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-2a1c346f  articles   default   Completed  9   9    0        0             2026-10-19 01:41  2026-10-19 01:41
+$ lm run get 203f804e
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+203f804e  articles   default   Completed  9   9    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 • 1 row(s) removed — the source no longer holds them
 ```
 
 The removed count sits outside `IN = OUT + SKIPPED`: the run never read those rows.
 
-**A full refresh publishes whole, or not at all.** Until the file is read to its end, the table
-does not change. Then the guards judge the run. An accepted run changes the table at once: the new
-rows, the rows met again and the rows removed, with their events. A refused run
-changes nothing: no row, no event, and every metric and export reads what it read before. A run
-that stops half-way publishes nothing either: the next one reads the file again from its first row. If the
-file is gone by then, that run fails and says so, until the file is back.
+**The table changes in one go,** when the file has been read to its end. If the run is refused, or stops half-way, nothing
+changes: no row, no event. The next run reads the file again from its first row. If the file is gone by then, that run fails
+and says so, until the file is back.
 
 **Four guards: the run fails and nothing is published.** The next run reads the whole file again,
 and judges it against the table the last accepted run left.
@@ -620,9 +643,9 @@ and judges it against the table the last accepted run left.
   threshold is raised:
 
 ```
-$ lm run get d4fa0d53
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-d4fa0d53  articles   default   Failed  4   4    0        0             2026-10-19 01:41  2026-10-19 01:41
+$ lm run get 229c6128
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+229c6128  articles   default   Failed  4   4    0        0             2026-12-28 16:14  2026-12-28 16:14
 ✖ run failed: 5 of 9 rows would be removed: the file holds 4 where the table held 9, more than refresh.max_removed (30%) allows — nothing was removed. If the file really lost them, raise refresh.max_removed (or set it to off) and run again.
 $ tail -3 articles.yaml
   after_process: none
@@ -631,10 +654,10 @@ $ tail -3 articles.yaml
 $ lm apply -f articles.yaml
 Applied connector "articles" — 1 endpoint
 $ lm connector run articles
-run scheduled: 54de3ded-1939-449a-bd99-73eb36813a1d
-$ lm run get 54de3ded
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-54de3ded  articles   default   Completed  4   4    0        0             2026-10-19 01:41  2026-10-19 01:41
+run scheduled: 4d8a3e67-c293-45a5-9caf-9a949f9c605f
+$ lm run get 4d8a3e67
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+4d8a3e67  articles   default   Completed  4   4    0        0             2026-12-28 16:14  2026-12-28 16:14  2026-12-28 16:14
 • 5 row(s) removed — the source no longer holds them
 ```
 
@@ -642,19 +665,19 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
   version stays. A row a `validate-row` hook drops counts the same way.
 
 ```
-$ lm run get 08cb8fb5
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-08cb8fb5  articles   default   Failed  4   3    1        1             2026-10-19 01:41  2026-10-19 01:41
-⚠ 1 rows quarantined — see: lm dlq list --run 08cb8fb5-286b-4fe0-84bd-eafec50d10f5
-✖ run failed: 1 row(s) of the file went to the dead letters this run (lm dlq list --run 08cb8fb5-286b-4fe0-84bd-eafec50d10f5): a full refresh removes nothing while a row of the file is in the dead letters, whatever its reason (unreadable, dropped by validate-row…) — nothing was removed. Fix the cause each dead letter reports (lm dlq get <id>) and run again.
+$ lm run get 6889ebb3
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+6889ebb3  articles   default   Failed  4   3    1        1             2026-12-28 16:15  2026-12-28 16:15
+⚠ 1 rows quarantined — see: lm dlq list --run 6889ebb3-8fc4-4da0-ae1e-9db7343f0c7c
+✖ run failed: 1 row(s) of the file went to the dead letters this run (lm dlq list --run 6889ebb3-8fc4-4da0-ae1e-9db7343f0c7c): a full refresh removes nothing while a row of the file is in the dead letters, whatever its reason (unreadable, dropped by validate-row…) — nothing was removed. Fix the cause each dead letter reports (lm dlq get <id>) and run again.
 ```
 
 - **An empty file** (a header and no rows) never empties the table:
 
 ```
-$ lm run get 4f61dcf3
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-4f61dcf3  articles   default   Failed  0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
+$ lm run get d21ce59a
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+d21ce59a  articles   default   Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
 ✖ run failed: the file is empty: a full refresh never empties a table from an empty file — nothing was removed. If the source really is empty, delete the connector's data instead (lm connector delete).
 ```
 
@@ -671,9 +694,9 @@ It is not counted as removed, and the guard sees no shrink. Ten articles, then t
 `A03` changed:
 
 ```
-$ lm run get dd0a52c4
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             EVALUATED
-dd0a52c4  articles   default   Completed  10  10   0        0             2026-10-25 11:17  2026-10-25 11:17  yes
+$ lm run get a265802c
+ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+a265802c  articles   default   Completed  10  10   0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 The removed count is how much the table shrank. A row lost while another is added counts as a
@@ -732,191 +755,10 @@ $ lm validate -f drop.yaml
 
 A removed row also leaves the entities fused from it, `lm ask`, and any Search index over them.
 
-## A file that did not come — an expected delivery
+## When a file does not come
 
-A legacy export that stops is silent. The run is `Completed`, the table keeps yesterday's rows, and nothing says
-the file never came. Declare when it is expected, and a missed delivery opens a decision in the inbox. A Workflow
-decision over the table says it too ([when a source did not deliver](../apps/workflows.md#when-a-source-did-not-deliver)).
-
-```yaml
-spec:
-  transport:
-    kind: local
-    path: erp/open-items.csv
-  expects:
-    every: day       # the only value for now
-    by: "17:57"      # the deadline, HH:MM, in UTC here
-```
-
-- `zone: Europe/Paris` reads `by` in that zone, summer and winter time included. UTC by default.
-- `on: [mon, tue, wed, thu, fri]` expects a file on those days only. Every day by default. Friday's deadline is then
-  followed by Monday's.
-- `zone:` or `on:` with no value takes its default, as if left out.
-- `message` is the decision's sentence, in your business's language. English by default:
-  [the decision's sentence](#the-decisions-sentence).
-
-**What counts as a delivery.** A file the run read to its end, whose modification time is after the previous
-deadline and at or before this one. A file written at 06:55 meets a 07:00 deadline, even if lumnik reads it at
-07:10. The row count does not matter: a file with no rows is a delivery.
-
-**When a deadline is judged.** At the end of the first `Completed` run that starts after it. Lumnik says a file did
-not come only once it looked after the deadline. Schedule the connector after the deadline: `schedule: "15 7 * * 1-5"`
-for `by: "07:00"` on weekdays (UTC).
-
-- Between the deadline and the end of that run, `lm connector get` says `UNCHECKED` since the deadline.
-- No file came: when that run ends, the decision is in the inbox and `lm connector get` says `MISSED`.
-- A failed or cancelled run judges nothing. The next `Completed` run does.
-- A `Partial` run that guessed the file's encoding still read the file to its end. That file counts: it meets
-  the deadlines it was written before. Such a run never says a file did not come; the next `Completed` run judges
-  that. Declare `parser.encoding` all the same, so the runs stop being `Partial`.
-- If the hub cannot judge at the end of the run, the next sweep judges again: every 15 minutes by default,
-  `LUMNIK_DELIVERY_SWEEP_EVERY` to change it ([Scheduled background work](../operations/observability.md#scheduled-background-work)).
-
-Each run shows the time of the newest file it read to its end, in `COVERAGE`. `lm run list` and `lm connector get`
-print times in your terminal's time zone: the 17:57 UTC deadline reads 18:57 in Paris. A decision speaks in the
-expectation's zone, UTC here, and says so. The file in the folder was written two days before:
-
-```text
-$ lm run list --connector erp-open-items
-ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-a56d340a  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-01 18:54
-```
-
-Nothing new came by 17:57. One decision opens. Its last file is the newest file a run read to its end before the
-deadline:
-
-```text
-$ lm inbox
-ID  WHEN      PROCESS                   MESSAGE                                                                                   ENTITY_KEY
-3   just now  connector:erp-open-items  the file expected by 17:57 (UTC) on 2026-12-03 did not come; last file: 2026-12-01 17:54  default
-$ lm inbox get 3
-DECISION   3 · connector:erp-open-items · 2026-12-03 18:57 · open
-MESSAGE    the file expected by 17:57 (UTC) on 2026-12-03 did not come; last file: 2026-12-01 17:54
-KEY        default
-EXPECTED   by 17:57 (UTC) · every day
-DEADLINE   2026-12-03 17:57 UTC
-LAST FILE  2026-12-01 17:54 UTC
-LOOKED     run a56d340a started 2026-12-03 17:57 UTC · 0 file(s) unchanged
-```
-
-`LOOKED` is the run that judged the deadline. `1 file(s) unchanged` there means that run found the file it had
-already read, not rewritten since: the source wrote no new version. It counts a local file and an sftp snapshot, not
-the files of a remote drop folder.
-
-`lm connector get` says where each endpoint stands, on stderr, under the YAML. After the deadline, until that run
-ended:
-
-```text
-• delivery default: UNCHECKED since 2026-12-03 18:57 (no completed run has judged it yet) · last file 2026-12-01 18:54
-```
-
-Once it ended:
-
-```text
-• delivery default: MISSED since 2026-12-03 18:57 · last file 2026-12-01 18:54 · next deadline 2026-12-04 18:57
-```
-
-The file comes late. The next run reads it, and the observation is healthy again:
-
-```text
-$ lm run list --connector erp-open-items
-ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-98401b2d  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-03 18:57
-a56d340a  erp-open-items  default   Completed  2   2    0        0             2026-12-03 18:57  2026-12-03 18:57  2026-12-01 18:54
-$ lm connector get erp-open-items
-...
-• delivery default: HEALTHY · last file 2026-12-03 18:57 · next deadline 2026-12-04 18:57
-```
-
-- **One decision per streak.** A source that stays dead for a week opens one decision, not seven. A new file ends
-  the streak; a later miss opens a new decision.
-- **A file counts once.** A late file ends the streak, but it never meets the next deadline too: lumnik cannot tell
-  Tuesday's late file from Wednesday's early one. Wednesday needs a newer file.
-- **A file seen late still counts.** If the file was written before the deadline but the run that judged it did not
-  see it yet (a listing not up to date, a copy still in progress), the next run that reads it ends the streak.
-- **A file read again is not a delivery.** A re-run that reads an old file again changes nothing.
-- **The decision stays in the inbox** until it is treated (`lm inbox ack`). The next delivery does not remove it.
-- **A disabled connector or endpoint expects nothing.** `lm connector pause` suspends the expectation; `resume`
-  starts it again from now. Deadlines in between are not judged. A miss judged before the pause is kept. After
-  `resume`, the endpoint is `MISSED` again until a new file ends the streak. The inbox keeps the same decision.
-- **A changed expectation starts again from now.** Applying the same expectation again keeps an open streak.
-- **Files only.** `lm validate` refuses `expects` on a database, REST or Kafka connector: their runs say when lumnik
-  asked, not when the source produced its data.
-
-The decision is `decision.freshness.<connector>`. Its `entity_key` is the endpoint. It is in the inbox of a user who
-holds every scope of the connector. In the app, the Décisions tab shows what was expected, the deadline, the last
-file and the run that looked.
-
-### The decision's sentence
-
-The sentence is English unless the expectation declares its own. `message` writes it in the words of the people who
-read the inbox. It can use four names, each in the expectation's zone:
-
-| Name | What it says |
-|---|---|
-| `{by}` | the deadline, as `by` declares it: `07:00` |
-| `{zone}` | the zone of `by`: `Europe/Paris`, or `UTC` when none is declared |
-| `{day}` | the day of the missed deadline: `2026-12-03` |
-| `{last_file}` | the newest file read at or before the deadline: `2026-12-02 06:58`. Empty when none was read |
-
-```yaml
-  expects:
-    every: day
-    by: "07:00"
-    zone: Europe/Paris
-    on: [mon, tue, wed, thu, fri]
-    message: "Export des encours attendu à {by} le {day} : non reçu. Dernier fichier lu : {last_file}"
-```
-
-The inbox, `lm inbox` and the app's Décisions tab then show the sentence. Played here with
-`by: "23:43"`, a few minutes after the apply, on a file written the day before at 06:58:
-
-```text
-$ lm connector run erp-open-items
-run scheduled: 7b868dd2-7853-4bbe-a425-b1051dcaf0a7
-$ lm inbox --process connector:erp-open-items
-ID  WHEN      PROCESS                   MESSAGE                                                                                             ENTITY_KEY
-22  just now  connector:erp-open-items  Export des encours attendu à 23:43 le 2026-12-10 : non reçu. Dernier fichier lu : 2026-12-09 06:58  default
-$ lm inbox get 22
-DECISION   22 · connector:erp-open-items · 2026-12-10 23:44 · open
-MESSAGE    Export des encours attendu à 23:43 le 2026-12-10 : non reçu. Dernier fichier lu : 2026-12-09 06:58
-KEY        default
-EXPECTED   by 23:43 (Europe/Paris) · every day
-DEADLINE   2026-12-10 23:43 Europe/Paris
-LAST FILE  2026-12-09 06:58 Europe/Paris
-LOOKED     run 7b868dd2 started 2026-12-10 23:44 Europe/Paris · 1 file(s) unchanged
-```
-
-`EXPECTED`, `DEADLINE`, `LAST FILE` and `LOOKED` speak in the expectation's zone, as the sentence does.
-
-- The default is `the file expected by {by} ({zone}) on {day} did not come; last file: {last_file}`, where
-  `{last_file}` reads `none read` when no file was read.
-- Any other name is refused at apply, and so is a blank `message`: leave the key out for the English sentence.
-  Spaces around the sentence are dropped. `{montant}` in the sentence, then `message: "   "`:
-
-  ```text
-  $ lm apply -f unknown.yaml
-  ✗ unknown.yaml — 1 error(s), 0 warning(s)
-
-    ERROR    spec.expects.message
-            message: {montant} is not one of {by}, {zone}, {day}, {last_file}
-
-  Fix errors above before running 'lm apply -f unknown.yaml'.
-  Error: validation failed: 1 error(s)
-  $ lm apply -f blank.yaml
-  ✗ blank.yaml — 1 error(s), 0 warning(s)
-
-    ERROR    spec.expects.message
-            message: a sentence, not blank — leave it out for the English one
-
-  Fix errors above before running 'lm apply -f blank.yaml'.
-  Error: validation failed: 1 error(s)
-  ```
-
-- The grammar is a [Process message](../apps/processes.md#message-templating)'s: a brace that does not frame a name
-  stays as written.
-- Rewording the message does not start the expectation again: an open streak stays open. The next decision says the
-  new sentence. A decision already in the inbox keeps its words.
+<a id="a-file-that-did-not-come-an-expected-delivery"></a><a id="the-decisions-sentence"></a>An export that stops is silent: the run is `Completed`, and the table keeps yesterday's rows. Say when the file is expected
+(`expects:`), and a missed one opens a decision in the inbox: [An expected delivery](expected-delivery.md).
 
 ## Scheduling & lifecycle
 
@@ -961,7 +803,7 @@ $ lm validate -f typo.yaml
 
 - One table per connector, `connector.t_<name>`, columns from the header (or `parser.columns`).
 - **Reserved column names:** `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`,
-  `_mapping_version`, `tenant_id`, [`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one), and `_seen_run` on
+  `_mapping_version`, `tenant_id`, and `_seen_run` on
   a one-file table. A source column with one of these names is refused: rename it with
   [`map-columns`](transformers.md#map-columns-legacy-column-names-cust_nm).
 - **Two identical lines are one row.** `OUT` counts the lines; the table holds distinct rows.
@@ -1022,7 +864,8 @@ does not schedule, transform or set rows aside: [One file, one command](csv-quic
     scopes: demo
     ```
 
-2. Apply the manifest — this one targets the docker-compose demo server:
+2. Take the manifest below. Set `host`, `port`, `user` and `path` to your server's. Replace `strict_host_key: false` by your
+   server's `host_key_fingerprint`. Then apply it:
 
     ```yaml
     --8<-- "docs/connectors/csv/30-sftp-key.yaml"

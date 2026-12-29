@@ -128,6 +128,18 @@ class SoapPaginationStrategyTest {
         assertThat(next.headers()).containsKey("SOAPAction");
     }
 
+    /** #2814: what the manifest declares as a credential stays one; and the same request is still seen as the same (#1387). */
+    @Test
+    void next_carries_what_the_manifest_declares_as_a_credential() throws Exception {
+        SoapPaginationStrategy s = strat();
+        s.first(cfg(), null);
+        RestRequest current = new RestRequest("POST", "http://h/svc", Map.of(), Map.of(), "")
+            .withCredentialHeader("X-Signature", "sig").withCredentialQuery("appid", "key");
+        RestRequest next = s.next(converted(false), current);
+        assertThat(next.credentialHeaders()).containsExactly("X-Signature");
+        assertThat(next.credentialParams()).containsExactly("appid");
+    }
+
     @Test
     void next_carries_query_params_from_current() throws Exception {
         SoapPaginationStrategy s = strat();

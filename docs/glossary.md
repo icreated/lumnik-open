@@ -70,6 +70,23 @@ the last value of a field that moves on every change. The next run reads only wh
 **`_conflicts` ledger** — where fused sources that disagree stay visible, instead of
 one value silently winning. [`lm conflicts list`](cli/lm-reference.md).
 
+## Measure — figures everyone reads the same way
+
+**Metric (`kind: Metric`)** — a figure declared once: what is counted or added, over which rows, per what, in which unit.
+`lm metric get <name>` prints it with its definition and its date. [Metrics](apps/metrics.md).
+
+**Measure** — one figure of a metric: a count, a sum, an average, or a formula between them.
+[What a figure can be made of](apps/metrics.md#what-a-figure-can-be-made-of).
+
+**Stored metric** — a metric with `materialize: true`: computed after a run, then read as is.
+[Heavy metrics](apps/metrics.md#heavy-metrics).
+
+**`data as of`** — how recent the data is: the date of the oldest source under a figure.
+[Three dates](apps/metrics.md#three-dates-data-as-of-computed-coverage).
+
+**Coverage** — up to when the sources are known to be complete. A week, a quarter or an open delay is cut there, never at
+today's date. [The coverage](apps/metrics-over-time.md#the-coverage).
+
 ## Ask — questions over your data
 
 **Edition note** — everything in this section is lumnik Pro. On lumnik Open, `lm ask` and a

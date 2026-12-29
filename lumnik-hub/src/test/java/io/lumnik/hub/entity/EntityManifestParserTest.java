@@ -341,6 +341,26 @@ class EntityManifestParserTest {
     assertThat(new EntityManifestParser().parse(CUSTOMER_YAML).sources().get(0).latestBy()).isNull();
   }
 
+  /** #2720: one word says yes; anything else, a yes written another way included, is refused rather than guessed. */
+  @Test
+  void rows_without_key_is_accepted_in_one_word_or_left_out() {
+    String manifest = """
+        kind: Entity
+        name: Invoice
+        match: [no]
+        sources:
+          - table: t_invoices
+            map: { no: no }
+        """;
+    assertThat(new EntityManifestParser().parse(manifest).sources().get(0).acceptsRowsWithoutKey()).isFalse();
+    assertThat(new EntityManifestParser().parse(manifest + "    rows_without_key: accepted\n").sources().get(0)
+        .acceptsRowsWithoutKey()).isTrue();
+    for (String other : List.of("true", "yes", "Accepted", "\"\"", "\"   \"", "\" accepted \"", "refused"))
+      assertThatThrownBy(() -> new EntityManifestParser().parse(manifest + "    rows_without_key: " + other + "\n"))
+          .as(other).isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("source 't_invoices': rows_without_key must be accepted, or left out");
+  }
+
   @Test
   void latest_by_names_a_column_the_source_maps_and_reads_a_table() {
     assertThatThrownBy(() -> new EntityManifestParser().parse(latest("seen_at", "")))

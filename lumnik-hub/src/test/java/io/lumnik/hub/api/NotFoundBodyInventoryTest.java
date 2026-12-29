@@ -37,10 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * a reader is not left to assume this regex covers a throw it never sees.
  *
  * <p>{@link #SILENT_404_ALLOWED} are the doors where a bare 404 is DELIBERATE silence, not an
- * oversight: {@code DataRowResource} returns the same empty 404 for "no citation store", "unknown
- * row hash" and "not this tenant's row" — that uniformity is a privacy feature (a message that
- * distinguished them would be an existence oracle), and {@code SecretResource} keeps its refusals
- * bare for the same caution around a secret's existence. The list fails BOTH ways: a file on it
+ * oversight: {@code SecretResource} keeps its refusals bare, for a message that told them apart would
+ * say whether a secret exists. The list fails BOTH ways: a file on it
  * that no longer has a bare 404 is flagged too, so an excuse cannot outlive the code it covered.
  */
 class NotFoundBodyInventoryTest {
@@ -62,9 +60,6 @@ class NotFoundBodyInventoryTest {
 
   /** File name → why a bare 404 there is deliberate silence rather than a missing body. */
   private static final Map<String, String> SILENT_404_ALLOWED = Map.of(
-      "DataRowResource.java",
-          "one empty 404 for 'no store' / 'unknown hash' / 'not this tenant's row' — the "
-              + "uniformity is a privacy feature; a distinguishing message would be an existence oracle",
       "SecretResource.java",
           "a secret's refusals stay bare — caution around whether a secret name exists");
 

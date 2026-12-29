@@ -23,6 +23,19 @@ export function previousOf(log) {
   return null;
 }
 
+export const WAITING = '… je regarde tes données';
+
+// #2708: a question and the line that waits for its answer, known by `id`: several may wait at once.
+export function ask(log, id, text) {
+  return [...log, { role: 'me', text }, { role: 'wait', text: WAITING, id }];
+}
+
+// The answer to question `id` takes the place of its own waiting line, in the log as it is now; null only takes that line
+// away. A conversation left meanwhile holds no such line: nothing is added to the one on screen.
+export function settle(log, id, reply) {
+  return log.flatMap((m) => (m.role === 'wait' && m.id === id ? (reply ? [reply] : []) : [m]));
+}
+
 // ✕: the next question is sent alone. The thread stays on screen; only the cut is added.
 export function detach(log) {
   return [...log, { role: 'cut' }];

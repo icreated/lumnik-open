@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
@@ -22,6 +23,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -47,7 +49,9 @@ import java.util.UUID;
  * the source holds, or a row is skipped, read again, or the read refused. JSON carries a number, a string, a boolean.
  * Everything else is written as its text and its type:
  * <ul>
- *   <li>a {@code java.sql.Timestamp} or {@code Date}, its local digits;</li>
+ *   <li>a {@code java.sql.Timestamp} or {@code Date}, its local digits, or {@code infinity}. A date is a {@code localdate}:
+ *       a {@code date} was written by an earlier hub, whose text for {@code infinity} is a real day's too. There the position
+ *       is not known, and the table is read again from the start, once (#2722);</li>
  *   <li>a {@code LocalTime} or {@code OffsetTime}: a key the reader read as a {@link TimeOfDay}, whose own
  *       {@code java.sql.Time} keeps milliseconds and writes seconds; a plain {@code java.sql.Time}, as its wall clock
  *       to the millisecond;</li>
@@ -101,7 +105,9 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
   private static final String KEYS_KEY = "keys";
   private static final String PK_TYPES_KEY = "pkTypes";
   private static final String TIMESTAMP = "timestamp";
+  /** A date as an earlier hub wrote it. */
   private static final String DATE = "date";
+  private static final String LOCAL_DATE = "localdate";
   private static final String TIME = "time";
   private static final String LOCAL_TIME = "localtime";
   private static final String OFFSET_TIME = "offsettime";
@@ -132,6 +138,17 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
     }
     pk.forEach(ordered::putIfAbsent);
     return ordered;
+  }
+
+  /**
+   * Whether a reader paging on {@code watermarkColumn} ({@code ""} for a full scan) and {@code pkColumns} goes on from
+   * here. Not from a position another configuration stored, nor from one where a key column or the watermark is NULL, which
+   * compares with no row, or not known ({@link Infinity#dateStoredBefore}), or the watermark is infinity, which nothing comes
+   * after (#2722). The one rule the read and the measure of its target share.
+   */
+  boolean resumableBy(String watermarkColumn, List<String> pkColumns) {
+    return !pk.isEmpty() && watermarkColumn.equals(col) && List.copyOf(pk.keySet()).equals(pkColumns)
+        && pk.values().stream().noneMatch(Objects::isNull) && (value != null || col.isEmpty()) && !Infinity.after(value);
   }
 
   public static JdbcCursor empty() {
@@ -175,7 +192,7 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
     }
     String type = switch (v) {
       case Timestamp t -> TIMESTAMP;
-      case Date d -> DATE;
+      case Date d -> LOCAL_DATE;
       case LocalTime t -> LOCAL_TIME;
       case OffsetTime t -> OFFSET_TIME;
       case BigDecimal d -> DECIMAL;
@@ -184,17 +201,18 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
       case null, default -> null;
     };
     if (type == null) node.putPOJO(name, v);
-    else node.put(name, v.toString());
+    else node.put(name, Infinity.text(v));
     return type;
   }
 
-  /** The text of a typed value back in its type; a text that does not parse, or a type it does not know, stays text. */
+  /** The text of a typed value back in its type; a text that does not parse, or a type it does not know, stays text. Null: not known. */
   private static Object typed(JsonNode type, Object raw) {
     if (type == null || !(raw instanceof String text)) return raw;
     try {
       return switch (type.asText()) {
-        case TIMESTAMP -> Timestamp.valueOf(text);
-        case DATE -> Date.valueOf(text);
+        case TIMESTAMP -> Infinity.timestamp(text);
+        case DATE -> Infinity.dateStoredBefore(text);
+        case LOCAL_DATE -> Infinity.date(text);
         case TIME -> Time.valueOf(text);
         case LOCAL_TIME -> LocalTime.parse(text);
         case OFFSET_TIME -> OffsetTime.parse(text);
@@ -214,7 +232,7 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
     if (pk.containsKey(col)) return pk.get(col);
     if (!(raw instanceof String text)) return raw;
     try {
-      return Timestamp.valueOf(text);
+      return Infinity.timestamp(text);
     } catch (IllegalArgumentException notATimestamp) {
       return text;
     }
@@ -224,8 +242,8 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
   private static Passage passageOf(JsonNode v) {
     if (!v.hasNonNull(RUN_KEY) || !v.hasNonNull(MARK_KEY) || !v.hasNonNull(SINCE_KEY)) return null;
     try {
-      return new Passage(v.get(RUN_KEY).asText(),
-          typed(v.get(MARK_TYPE_KEY), M.convertValue(v.get(MARK_KEY), Object.class)),
+      Object mark = typed(v.get(MARK_TYPE_KEY), M.convertValue(v.get(MARK_KEY), Object.class));
+      return mark == null ? null : new Passage(v.get(RUN_KEY).asText(), mark,
           Instant.parse(v.get(SINCE_KEY).asText()), v.hasNonNull(SETTLED_KEY) ? Duration.parse(v.get(SETTLED_KEY).asText()) : null,
           v.path(ENDED_KEY).asBoolean(false));
     } catch (DateTimeException unreadable) {

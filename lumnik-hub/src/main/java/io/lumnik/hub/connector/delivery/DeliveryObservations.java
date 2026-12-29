@@ -99,22 +99,25 @@ public class DeliveryObservations {
     private void reconcile(Connection c, long tenant, UUID connectorId, ConnectorFacts conn, EndpointFacts ep,
                            Expects expects, Instant now) {
         Optional<DeliveryObservationStore.Stored> stored = DeliveryObservationStore.lock(c, connectorId, ep.id());
-        Instant consumed = stored.map(s -> s.observation().consumedAt()).orElse(null);
         String reason = !conn.enabled() ? "the connector is disabled" : !ep.enabled() ? "the endpoint is disabled" : null;
         if (stored.isPresent() && reconciled(stored.get(), reason == null, expects, conn.epoch(), ep.epoch())) return;
+        Observation before = stored.map(DeliveryObservationStore.Stored::observation).orElse(Observation.NONE);
         // a streak opened under this very expectation: a pause keeps it, a resume gives it back — a miss judged before
-        // the pause is still one after (#2574); a changed expectation drops it, as it does while running
-        Optional<Observation> streak = stored.map(DeliveryObservationStore.Stored::observation)
-            .filter(o -> o.streakSince() != null && expects.fingerprint().equals(o.fingerprint()));
+        // the pause is still one after (#2574); a changed expectation drops it, as it does while running, and carries only
+        // the deadline and the floor of its miss: what the new baseline needs a file for (#2718)
+        boolean streak = before.holdsStreak(expects.fingerprint());
         Observation next;
         if (reason != null) {
-            next = streak.map(o -> o.suspended(reason)).orElseGet(() -> new Observation(DeliveryState.SUSPENDED, reason,
-                expects.fingerprint(), null, null, null, consumed, null, null, null));
+            next = streak ? before.suspended(reason) : new Observation(DeliveryState.SUSPENDED, reason,
+                expects.fingerprint(), null, before.lastJudged(), null, before.consumedAt(), before.streakSince(),
+                before.streakFloor(), null);
         } else {
-            next = streak.map(o -> o.resumed(now, expects.lastDeadlineAtOrBefore(now))).orElseGet(() ->
-                new Observation(DeliveryState.HEALTHY, null, expects.fingerprint(), now,
-                    expects.lastDeadlineAtOrBefore(now), DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), now),
-                    consumed, null, null, null));
+            Instant passed = expects.lastDeadlineAtOrBefore(now);
+            next = streak ? before.resumed(now, passed) : new Observation(DeliveryState.HEALTHY, null,
+                expects.fingerprint(), now, passed, DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), now),
+                before.consumedAt(), before.streakSince(), before.floorOfBaseline(expects, passed), null);
+            // its file may be there already, read and not judged: credited here, the next file is the next deadline's
+            if (!streak) next = next.credited(expects, DeliveryObservationStore.lastFile(c, connectorId, ep.id()));
         }
         DeliveryObservationStore.save(c, tenant, connectorId, ep.id(), next, conn.epoch(), ep.epoch());
     }
@@ -132,23 +135,10 @@ public class DeliveryObservations {
             : o.state() == DeliveryState.SUSPENDED;
     }
 
-    /**
-     * The first deadline no completed run has judged yet, when a {@code HEALTHY} observation has one passed at
-     * {@code now} (#2284 review, #2359): a deadline is judged by the first Completed run that starts after it, and none
-     * has yet (a run still open, failed or cancelled judges nothing; a Partial one credits only the files it read,
-     * #2374) — never « delivered » for it. Null otherwise. The one rule a decision's sources and
-     * {@code lm connector get} both say {@link SourceDelivery#UNCHECKED} by.
-     */
-    static Instant uncheckedSince(DeliveryState state, Instant lastJudged, Instant baselineAt, Expects e, Instant now) {
-        if (state != DeliveryState.HEALTHY || now == null) return null;
-        Instant judged = lastJudged != null ? lastJudged : baselineAt;
-        Instant passed = e.lastDeadlineAtOrBefore(now);
-        return judged != null && passed != null && passed.isAfter(judged) ? e.firstDeadlineAfter(judged) : null;
-    }
-
     private static final String COLUMNS = "SELECT e.name, o.state, o.reason, "
         + DeliveryObservationStore.LAST_FILE_OF_ENDPOINT + ", o.last_judged, o.streak_since, o.baseline_at, e.id, "
-        + "o.connector_id FROM connector.delivery_observation o JOIN connector.connector_endpoint e ON e.id = o.endpoint_id ";
+        + "o.connector_id, o.streak_floor FROM connector.delivery_observation o "
+        + "JOIN connector.connector_endpoint e ON e.id = o.endpoint_id ";
 
     private static final String ROWS = COLUMNS + "WHERE o.connector_id = ? AND o.tenant_id = ? ORDER BY e.name";
 
@@ -158,7 +148,14 @@ public class DeliveryObservations {
 
     /** One stored row with the {@code UNCHECKED} verdict (#2359) already derived into its state, reason and streak. */
     private record Row(UUID endpointId, String name, String state, String reason, Instant lastFile, Instant streakSince,
-                       Instant lastJudged, boolean unchecked) {}
+                       Instant lastJudged, boolean unchecked) {
+
+        /** The deadline judged next; null when it has passed already, still to judge. */
+        Instant nextDeadline(Expects e, Instant now) {
+            Instant next = lastJudged == null ? null : e.firstDeadlineAfter(lastJudged);
+            return unchecked && next != null && !next.isAfter(now) ? null : next;
+        }
+    }
 
     private static Row row(ResultSet rs, Expects expects, Instant now) throws SQLException {
         return row(rs, DeliveryState.valueOf(rs.getString(2)), expects, now);
@@ -170,16 +167,20 @@ public class DeliveryObservations {
         boolean suspended = stored == DeliveryState.SUSPENDED;
         Instant judged = suspended ? null : Jdbc.instant(rs, 5);
         Instant streak = suspended ? null : Jdbc.instant(rs, 6);
-        Instant unchecked = uncheckedSince(stored, judged, Jdbc.instant(rs, 7), expects, now);
+        Instant lastFile = Jdbc.instant(rs, 4);
+        Instant unchecked = new Observation(stored, null, null, Jdbc.instant(rs, 7), judged, null, null, streak,
+            Jdbc.instant(rs, 10), null).uncheckedSince(expects, now, () -> lastFile);
         UUID id = rs.getObject(8, UUID.class);
         return unchecked != null
-            ? new Row(id, rs.getString(1), SourceDelivery.UNCHECKED, null, Jdbc.instant(rs, 4), unchecked, judged, true)
-            : new Row(id, rs.getString(1), rs.getString(2), rs.getString(3), Jdbc.instant(rs, 4), streak, judged, false);
+            ? new Row(id, rs.getString(1), SourceDelivery.UNCHECKED, null, lastFile, unchecked, judged, true)
+            : new Row(id, rs.getString(1), rs.getString(2), rs.getString(3), lastFile,
+                stored == DeliveryState.MISSED ? streak : null, judged, false);
     }
 
     /**
      * Where each endpoint's expected delivery stands; null when the connector expects none ({@code stored}). A deadline
-     * passed that no completed run has judged is said {@code UNCHECKED} since that deadline, with no next deadline.
+     * passed that no completed run has judged is said {@code UNCHECKED} since that deadline, with no next deadline; so
+     * is the last one before a baseline when no file read meets it, with the next deadline, which will be judged.
      */
     public List<EndpointDelivery> of(long tenant, UUID connectorId, Object stored) {
         Optional<Expects> expects = Expects.stored(stored);
@@ -190,8 +191,7 @@ public class DeliveryObservations {
                     ps.setLong(2, tenant);
                 }, rs -> {
                     Row r = row(rs, expects.get(), now);
-                    return new EndpointDelivery(r.name(), r.state(), r.reason(), r.lastFile(),
-                        r.unchecked() || r.lastJudged() == null ? null : expects.get().firstDeadlineAfter(r.lastJudged()),
+                    return new EndpointDelivery(r.name(), r.state(), r.reason(), r.lastFile(), r.nextDeadline(expects.get(), now),
                         r.streakSince());
                 });
         return out.isEmpty() ? null : out;

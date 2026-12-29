@@ -40,15 +40,17 @@ public final class XmlRestBodyParser implements BodyParser {
     @Override
     public RestResponse reparse(RestResponse raw) {
         ResponseStatusGuard.refuseNonSuccess(raw);   // an error page is never read as rows
-        JsonNode tree;
-        try {
-            // An empty answer is an empty page, as with JSON and SOAP: it ends the read, it is not a failure.
-            tree = Text.blank(raw.body()) ? JsonNodeFactory.instance.objectNode() : read(raw.body());
-        } catch (XMLStreamException unreadable) {
-            throw new ConnectorException("the response is not readable XML (" + raw.contentTypeLabel() + ")");
-        }
-        if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
-        return new RestResponse(raw.status(), raw.headers(), raw.body(), tree);
+        return raw.withJson(body -> {
+            JsonNode tree;
+            try {
+                // An empty answer is an empty page, as with JSON and SOAP: it ends the read, it is not a failure.
+                tree = Text.blank(body) ? JsonNodeFactory.instance.objectNode() : read(body);
+            } catch (XMLStreamException unreadable) {
+                throw new ConnectorException("the response is not readable XML (" + raw.contentTypeLabel() + ")");
+            }
+            if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
+            return tree;
+        });
     }
 
     /** The document's root element, as the tree under it. */

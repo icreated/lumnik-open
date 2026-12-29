@@ -53,7 +53,7 @@ $ lm validate -f docs/connectors/jdbc/10-full-dump.yaml
 $ lm apply -f docs/connectors/jdbc/10-full-dump.yaml
 Applied connector "demo-invoices" — 1 endpoint
 $ lm connector run demo-invoices
-run scheduled: 47028eb3-2c55-4e6a-b942-a3d2e7fbaccf
+run scheduled: c2634c28-36d9-4f0f-9483-6fdbd8ae2eea
 ```
 
 "Scheduled" is not "done" — the run ledger is where the result lands:
@@ -61,7 +61,7 @@ run scheduled: 47028eb3-2c55-4e6a-b942-a3d2e7fbaccf
 ```
 $ lm run list --connector demo-invoices
 ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-47028eb3  demo-invoices  invoices  Completed  4   4    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+c2634c28  demo-invoices  invoices  Completed  4   4    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 `STARTED` / `ENDED` print in **your terminal's** time zone (these screens: Paris).
@@ -135,20 +135,20 @@ UPDATE demo.invoices SET status = 'paid', updated_at = '2026-09-08 09:10:00' WHE
 ```
 $ lm run list --connector demo-invoices
 ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-c80be15e  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-609cb567  demo-invoices  invoices  Completed  3   3    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-4707c1f6  demo-invoices  invoices  Completed  5   5    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-02cd31fa  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-47028eb3  demo-invoices  invoices  Completed  4   4    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+8b4efb86  demo-invoices  invoices  Completed  1   1    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+79ac1ec6  demo-invoices  invoices  Completed  3   3    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+e9f1ce5b  demo-invoices  invoices  Completed  5   5    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+030bb09f  demo-invoices  invoices  Completed  1   1    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+c2634c28  demo-invoices  invoices  Completed  4   4    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 | run | mode | source change before it | `IN` | why |
 |---|---|---|---|---|
-| 47028eb3 | full | — | 4 | first read, no cursor |
-| 02cd31fa | full | 1 insert, 1 update | **1** | only the insert — its key sorts past the cursor. The update is invisible to a key cursor |
-| 4707c1f6 | watermark | the manifest changed mode | 5 | the table restarts — see [What restarts a table](#resume-restart-reset) |
-| 609cb567 | watermark | 1 update | **3** | the changed row, and the two rows of that morning, read again |
-| c80be15e | watermark | — | 1 | the last row, read again. Later on, 0: [a change that arrives late](#a-change-that-arrives-late) |
+| c2634c28 | full | — | 4 | first read, no cursor |
+| 030bb09f | full | 1 insert, 1 update | **1** | only the new invoice. `mode: full` goes on after the highest key it read: it does not see an update |
+| e9f1ce5b | watermark | the manifest changed mode | 5 | the table restarts — see [What restarts a table](#resume-restart-reset) |
+| 79ac1ec6 | watermark | 1 update | **3** | the changed row, and the two rows of that morning, read again |
+| 8b4efb86 | watermark | — | 1 | the last row, read again. Later on, 0: [a change that arrives late](#a-change-that-arrives-late) |
 
 After run 2 the hub still said invoice 1002 was `open` while the source said `paid`: `mode: full`
 does not see updates.
@@ -241,10 +241,10 @@ does not hold:
 
 ```
 $ lm connector run demo-invoices
-run scheduled: 3570bbf6-29f5-4b1c-99a9-5e6e0aec810e
-$ lm run get 3570bbf6
-ID        CONNECTOR      ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3570bbf6  demo-invoices  invoices  Failed  0   0    0        0             2026-10-19 07:24  2026-10-19 07:24
+run scheduled: 171906d0-1d30-44f1-809c-a276249add65
+$ lm run get 171906d0
+ID        CONNECTOR      ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+171906d0  demo-invoices  invoices  Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
 ✖ run failed: password_env 'ACME_DB_PASSWORD' is not in lm secret
 ```
 
@@ -263,10 +263,10 @@ Each entry in `source.tables[]` is an **endpoint** of the connector:
 ```
 $ lm run list --connector demo-erp
 ID        CONNECTOR  ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-65f0ccd0  demo-erp   warehouses  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-39dfd7ed  demo-erp   price_list  Completed  0   0    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-c4c6be28  demo-erp   warehouses  Completed  2   2    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-d72d7f7f  demo-erp   price_list  Completed  3   3    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+1d4b3968  demo-erp   warehouses  Completed  1   1    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+abb36e24  demo-erp   price_list  Completed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+b5174da8  demo-erp   warehouses  Completed  2   2    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+f4c4e584  demo-erp   price_list  Completed  3   3    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 The first run read `warehouses` (2 rows) and `price_list` (3); the second found nothing
@@ -304,9 +304,9 @@ new: it read the last row of `warehouses` again ([why](#a-change-that-arrives-la
 
     ```
     $ lm run list --connector demo-lines --limit 2
-    ID        CONNECTOR   ENDPOINT     STATUS     IN   OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-    a04d56c9  demo-lines  order_lines  Completed  0    0    0        0             2026-10-19 01:42  2026-10-19 01:42
-    17ce005f  demo-lines  order_lines  Completed  700  700  0        0             2026-10-19 01:41  2026-10-19 01:41
+    ID        CONNECTOR   ENDPOINT     STATUS     IN   OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+    b66d042e  demo-lines  order_lines  Completed  0    0    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+    2bf766ee  demo-lines  order_lines  Completed  700  700  0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
     note: result hit the limit of 2 — there may be more
     ```
 
@@ -317,9 +317,9 @@ new: it read the last row of `warehouses` again ([why](#a-change-that-arrives-la
       that read writes nothing. `demo.order_lines` declared on `order_id` alone:
 
     ```
-    $ lm run get 0fdd0a87
-    ID        CONNECTOR   ENDPOINT     STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-    0fdd0a87  demo-lines  order_lines  Failed  0   0    0        0             2026-10-19 01:42  2026-10-19 01:42
+    $ lm run get 55214648
+    ID        CONNECTOR   ENDPOINT     STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+    55214648  demo-lines  order_lines  Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
     ✖ run failed: pk_columns (order_id) does not identify one row of demo.order_lines: two rows share the key where a read ends, and paging past it would skip one — declare the columns of the source table's primary key
     ```
 
@@ -391,10 +391,11 @@ The hub types each column from the source's declared type:
     Applied connector "erp" — 1 endpoint
     $ lm endpoint reset-cursor erp/orders
     $ lm connector run erp
-    run scheduled: a97e7633-c3d3-43f6-8aac-a3dd0711aed7
-    $ lm run list
-    ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-    a97e7633  erp        orders    Completed  2   2    0        0             2026-10-20 15:33  2026-10-20 15:33
+    run scheduled: 1aebea7c-7415-495b-b8b8-08fbbb64448c
+    $ lm run list --connector erp --limit 1
+    ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+    1aebea7c  erp        orders    Completed  2   2    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+    note: result hit the limit of 1 — there may be more
     ```
 
     Each row it reads again is rewritten in place, at the right instant. Without
@@ -407,6 +408,9 @@ The hub types each column from the source's declared type:
 
       ERROR    spec.connection.zone
               'zone' is not a time zone: "Europe/Pariss" (for example Europe/Paris or UTC)
+
+    Fix errors above before running 'lm apply -f erp.yaml'.
+    Error: validation failed: 1 error(s)
     ```
 
 - **A table the hub already created keeps the types it was created with.** To retype it, delete
@@ -418,16 +422,14 @@ The hub types each column from the source's declared type:
 the hub adds these to every table it creates. A source column of one of those names fails the run:
 
 ```
-$ lm run get ded8b2ac
-ID        CONNECTOR        ENDPOINT    STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-ded8b2ac  demo-price-list  price_list  Failed  0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
+$ lm run get b6ab5d53
+ID        CONNECTOR        ENDPOINT    STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+b6ab5d53  demo-price-list  price_list  Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
 ✖ run failed: source column 'id' collides with a hub system column (_ingested_at, _mapping_version, _row_hash, _run_id, _source, id, tenant_id); it must reach the hub under another name — jdbc: source.tables[].rename; csv: a map-columns row hook under spec.mapping; kafka: no rename exists, the field must be renamed in the topic payload
 ```
 
-A column named [`_row_hash_form_one`](../operations/upgrade.md#a-column-named-row-hash-form-one) fails the run too, with its own message: the hub
-keeps that name for its own use on every table.
-
-`rename:` is the fix:
+`rename:` is the fix. If you ran `demo-erp` above, delete it first with `lm connector delete demo-erp`: it already writes the
+`price_list` table.
 
 ```yaml
 --8<-- "docs/connectors/jdbc/30-rename-reserved-column.yaml"
@@ -435,11 +437,11 @@ keeps that name for its own use on every table.
 
 ```
 $ lm connector run demo-price-list
-run scheduled: ee29d37e-843e-4cd3-8972-9422ea54b36e
+run scheduled: dd23332e-de0b-458b-bd48-33b501febab1
 $ lm run list --connector demo-price-list
-ID        CONNECTOR        ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-ee29d37e  demo-price-list  price_list  Completed  3   3    0        0             2026-10-19 01:41  2026-10-19 01:41
-ded8b2ac  demo-price-list  price_list  Failed     0   0    0        0             2026-10-19 01:41  2026-10-19 01:41
+ID        CONNECTOR        ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+dd23332e  demo-price-list  price_list  Completed  3   3    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+b6ab5d53  demo-price-list  price_list  Failed     0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
 ```
 
 ```
@@ -568,11 +570,11 @@ refused, naming the holder:
 
 ```
 $ lm run list --connector erp-south
-ID        CONNECTOR  ENDPOINT   STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-501528ee  erp-south  customers  Failed  0   0    0        0             2026-10-19 01:42  2026-10-19 01:42
-$ lm run get 501528ee
-ID        CONNECTOR  ENDPOINT   STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-501528ee  erp-south  customers  Failed  0   0    0        0             2026-10-19 01:42  2026-10-19 01:42
+ID        CONNECTOR  ENDPOINT   STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+7e605df6  erp-south  customers  Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
+$ lm run get 7e605df6
+ID        CONNECTOR  ENDPOINT   STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+7e605df6  erp-south  customers  Failed  0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
 ✖ run failed: connector.t_customers is already written by connector 'erp-north'; a second connector cannot write it — give this one its own hub table: jdbc: source.tables[].target; csv: the table is named after the connector, rename it; kafka: the endpoint's name
 ```
 
@@ -591,15 +593,15 @@ Name the second one's hub table with `target:`, apply, run:
 $ lm apply -f erp-south.yaml
 Applied connector "erp-south" — 1 endpoint
 $ lm connector run erp-south
-run scheduled: bf0b74c8-6132-4df7-b789-3ac960d069ee
+run scheduled: 50ec2c89-9b5e-40ea-9945-39ccb95504dc
 $ lm run list --connector erp-south
-ID        CONNECTOR  ENDPOINT   STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-bf0b74c8  erp-south  customers  Completed  3   3    0        0             2026-10-19 01:42  2026-10-19 01:42
-501528ee  erp-south  customers  Failed     0   0    0        0             2026-10-19 01:42  2026-10-19 01:42
-$ lm data tables | grep -E '^(MAPPING|jdbc:)'
-MAPPING                               SCHEMA     TABLE                      ROWS
-jdbc:customers                        connector  t_customers                2
-jdbc:customers_south                  connector  t_customers_south          3
+ID        CONNECTOR  ENDPOINT   STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+50ec2c89  erp-south  customers  Completed  3   3    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+7e605df6  erp-south  customers  Failed     0   0    0        0             2026-12-28 16:15  2026-12-28 16:15
+$ lm data tables | grep -E '^(MAPPING|jdbc:customers)'
+MAPPING               SCHEMA     TABLE              ROWS
+jdbc:customers        connector  t_customers        2
+jdbc:customers_south  connector  t_customers_south  3
 ```
 
 - **The endpoint keeps the source table's name** — `customers` in `lm run list` and in
@@ -633,21 +635,22 @@ break theirs.
   - A table where it is empty on every row is read again at each run.
   - To be sure of every row, fill the column or read the table in `mode: full`.
 - **Changing `mode`, `watermark_column` or `pk_columns` reads the table again once.** `IN` shows
-  the full count; the table does not grow (run 4707c1f6 above).
+  the full count; the table does not grow (run e9f1ce5b above).
 
 ### Restarting a table on purpose
 
 `lm endpoint reset-cursor <connector>/<endpoint>` drops the stored cursor; for jdbc the endpoint is
-the table name. It prints nothing; the next run's `IN` is the proof:
+the table name. It prints nothing; the next run's `IN` is the proof: 1 before, 5 after. If you deleted `demo-invoices`
+above, apply `20-watermark.yaml` again and run it twice first.
 
 ```
 $ lm endpoint reset-cursor demo-invoices/invoices
 $ lm connector run demo-invoices
-run scheduled: d85fb5cf-d37d-4dfe-9003-9a0aaef5deef
+run scheduled: f399cfa6-7454-49c0-97d5-b665043fbab4
 $ lm run list --connector demo-invoices --limit 2
 ID        CONNECTOR      ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
-d85fb5cf  demo-invoices  invoices  Completed  5   5    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
-c80be15e  demo-invoices  invoices  Completed  1   1    0        0             2026-12-26 11:55  2026-12-26 11:55  2026-12-26 11:55
+f399cfa6  demo-invoices  invoices  Completed  5   5    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
+19a04423  demo-invoices  invoices  Completed  1   1    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 note: result hit the limit of 2 — there may be more
 ```
 
@@ -695,9 +698,9 @@ control.
 $ printf '%s\n' "$DB_PASSWORD" | lm source jdbc test --password-stdin --url jdbc:postgresql://postgres:5432/lumnik --user lumnik_readonly
 OK       : true
 Dialect  : postgres
-Version  : 16.15 (Debian 16.15-1.pgdg12+2)
-Latency  : 1 ms
-Schemas  : connector, core, demo, ext, identity, information_schema, pg_catalog, platform, public, rag
+Version  : 18.6 (Debian 18.6-1.pgdg12+2)
+Latency  : 18 ms
+Schemas  : connector, connector_refresh, core, demo, ext, identity, information_schema, pg_catalog, platform, public, rag
 ```
 
 `Schemas` lists every schema of the database, granted or not.
@@ -727,6 +730,9 @@ demo       warehouses                         2     4 warehouse_id         updat
 
 ### `add`
 
+One connector writes a table. If you ran `demo-erp` above, delete it first with `lm connector delete demo-erp`: it holds the
+`warehouses` table.
+
 ```
 $ printf '%s\n' "$DB_PASSWORD" | lm source jdbc add --password-stdin demo-src --url jdbc:postgresql://postgres:5432/lumnik --user lumnik_readonly --schema demo --tables warehouses
 Created 1 connectors:
@@ -735,10 +741,10 @@ $ lm source jdbc list-tables demo-src
 TABLE                          CONNECTOR                                STATUS
 warehouses                     demo-src--warehouses                     active
 $ lm connector run demo-src--warehouses
-run scheduled: b2e594a3-bd79-4944-b50b-1642b5edc066
+run scheduled: da779adc-2822-4573-9be6-a1a2242d818c
 $ lm run list --connector demo-src--warehouses
-ID        CONNECTOR             ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-b2e594a3  demo-src--warehouses  warehouses  Completed  2   2    0        0             2026-10-19 01:43  2026-10-19 01:43
+ID        CONNECTOR             ENDPOINT    STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+da779adc  demo-src--warehouses  warehouses  Completed  2   2    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 What it creates, per requested table:
@@ -794,12 +800,13 @@ reserved column name, or more rows than the team needs.
 
 ```
 $ lm run list --connector demo-open-invoices
-ID        CONNECTOR           ENDPOINT         STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-22356ffd  demo-open-invoices  v_open_invoices  Completed  2   2    0        0             2026-10-19 01:42  2026-10-19 01:42
+ID        CONNECTOR           ENDPOINT         STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+42ebc5e8  demo-open-invoices  v_open_invoices  Completed  2   2    0        0             2026-12-28 16:15  2026-12-28 16:15  2026-12-28 16:15
 ```
 
 The columns named in `pk_columns` must be unique together and stable — they are what the
-reader pages on.
+reader pages on. They must hold a value in every row, too. A `LEFT JOIN` may leave one empty: the run
+then fails and names the column. Leave such rows out of the view (`WHERE customer_id IS NOT NULL`).
 
 ## Validation rules
 
@@ -852,7 +859,6 @@ Error: validation failed: 1 error(s)
 | `password_env '...' is not in lm secret` | the tenant's `lm secret` does not hold that name | `lm secret set <NAME>`, or attach a credential through the guided flow |
 | `lm validate`: `required field missing` at `spec.source.tables[i].schema` | no `schema` on the table nor in `defaults` | add `schema:` — see [Per-table keys](#per-table-keys) |
 | `source column 'id' collides with a hub system column` | the source has a column named like one of the seven | add `rename: { id: source_id }` on that table |
-| `source column '_row_hash_form_one' is a name the hub keeps for a full refresh's own use` | the source has a column of that name | add a `rename:` for it on that table |
 | run `Failed`: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes that hub table | add `target: <name>` on that table — see [Two connectors reading a table of the same name](#two-connectors-reading-a-table-of-the-same-name) |
 | the run reads 0 rows and nothing is wrong | the cursor is already past everything | expected — change a row at the source, or `lm endpoint reset-cursor` |
 | updated rows never arrive | `mode: full`, or a watermark column the application does not move | switch to `watermark` on a column that moves |
@@ -862,6 +868,8 @@ Error: validation failed: 1 error(s)
 | a table is in `discover` but `add` refuses it | no primary key, or it is a view | declare `pk_columns` in a manifest |
 | `discover` lists nothing in a schema `test` shows | the wrong `--schema` (default `public`), or no `SELECT` grant on its tables | pass `--schema <name>`; grant `USAGE` on the schema and `SELECT` on its tables |
 | run `Failed`: `pk_columns (…) does not identify one row of …` | the declared `pk_columns` is not unique | declare the whole primary key — see [Per-table keys](#per-table-keys) |
+| run `Failed`: `pk_columns (…) is NULL in at least one row of …` | a row has no value in its key, often from a `LEFT JOIN` in a view | leave such rows out of the view, or declare columns that always hold a value. The next run reads the table again from the start if it has to |
+| run `Failed`: `watermark_column … is infinity in at least one row of …` | the column is a « valid until », not the time of the last change | declare a column that says when the row changed, or use `mode: full` |
 
 ## See also
 

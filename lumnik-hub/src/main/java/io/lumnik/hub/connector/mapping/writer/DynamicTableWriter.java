@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.event.RunTableStats;
-import io.lumnik.hub.connector.event.RunTableStats.HashTransition;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
@@ -31,7 +30,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -127,7 +125,8 @@ public class DynamicTableWriter {
     if (spec.marksSeen()) {
       stage.ensure(spec, registered);
       try {
-        w = stageRows(spec, rows, systemContexts, tenantId, registered);
+        w = insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, systemContexts, tenantId,
+            registered);
       } catch (ConnectorException e) {
         stage.forget(spec);   // the next chunk checks the stage against the live table again
         throw e;
@@ -140,7 +139,6 @@ public class DynamicTableWriter {
     // stage is nothing a reader sees: RefreshStage records the table when it publishes (#2268).
     if (!spec.marksSeen()) {
       stats.recordCounts(runIdOf(systemContexts), fqnUnquoted(spec), w.written(), w.skipped());
-      stats.recordHashTransition(runIdOf(systemContexts), fqnUnquoted(spec), w.transition());
     }
   }
 
@@ -529,12 +527,6 @@ public class DynamicTableWriter {
               "source column '" + col + "' collides with a hub system column "
               + "(" + systemColumnList() + "); " + UNDER_ANOTHER_NAME);
         }
-        // Reserved on every table, whoever writes it (#2603): a t_* table is shared, and a column of this name, once
-        // in it, would be taken over by any full refresh of the table — another tenant's included.
-        if (col.equals(RefreshStage.FORM_ONE)) {
-          throw new ConfigValidationException("source column '" + col + "' is a name the hub keeps for a full "
-              + "refresh's own use; " + UNDER_ANOTHER_NAME);
-        }
       }
     }
   }
@@ -668,56 +660,21 @@ public class DynamicTableWriter {
       + "(tenant_id, event_type, source, entity, entity_key, payload, carried, occurred_at, created_at) "
       + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, NOW(), NOW())";
 
-  /**
-   * What one insert path wrote: rows inserted (or touched by DO UPDATE) and rows it skipped; and, of the written,
-   * #2552's transition: keyed rows whose hash form moved, rewritten while no business column changed; keyless rows now
-   * stored twice, under their form-1 and their corrected hash.
-   */
-  private record Written(int written, int skipped, HashTransition transition) {
-    Written(int written, int skipped) {
-      this(written, skipped, HashTransition.NONE);
-    }
-
+  /** What one insert path wrote: rows inserted (or touched by DO UPDATE) and rows it skipped. */
+  private record Written(int written, int skipped) {
     Written plus(Written other) {
-      return new Written(written + other.written, skipped + other.skipped, transition.plus(other.transition));
+      return new Written(written + other.written, skipped + other.skipped);
     }
   }
 
-  /**
-   * Dispatcher: the returning path emits per-new-row events in the data tx; the plain batch, the default, cannot. A
-   * chunk holding a value whose hash form #2552 and #2553 changed takes the returning path too, events or not: only
-   * it tells a keyed row rewritten for its hash alone from a changed one, and a keyless insertion from a conflict.
-   */
+  /** Dispatcher: the returning path emits per-new-row events in the data tx; the plain batch, the default, cannot. */
   private Written insertRows(MappingTarget.Table spec, List<Map<String, Object>> rows,
                              List<Map<String, Object>> sys, Long tenantId,
                              Map<String, String> schema, UUID connectorId) {
     RowEventGate.Emission emission = gate.emission(tenantId, fqnUnquoted(spec));
-    boolean moved = rows.stream().anyMatch(RowHasher::moved);
-    return emission.emits() || moved
-        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission, moved)
+    return emission.emits()
+        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission.carried())
         : insertRowsBatched(spec, rows, sys, tenantId, schema);
-  }
-
-  /**
-   * A full refresh's chunk into its stage (#2268). A row whose hash form moved (#2552) carries its form-1 hash in the
-   * stage's own column, so the publication can tell it from a new row (#2603); a chunk without one is staged as is.
-   */
-  private Written stageRows(MappingTarget.Table spec, List<Map<String, Object>> rows, List<Map<String, Object>> sys,
-                            Long tenantId, Map<String, String> registered) {
-    if (rows.stream().noneMatch(RowHasher::moved)) {
-      return insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, sys, tenantId, registered);
-    }
-    Map<String, String> staged = new LinkedHashMap<>(registered);
-    staged.put(RefreshStage.FORM_ONE, "TEXT");
-    List<Map<String, Object>> withFormOne = rows.stream().map(row -> RowHasher.moved(row) ? withFormOne(row) : row)
-        .toList();
-    return insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, withFormOne, sys, tenantId, staged);
-  }
-
-  private static Map<String, Object> withFormOne(Map<String, Object> row) {
-    Map<String, Object> copy = new HashMap<>(row);
-    copy.put(RefreshStage.FORM_ONE, RowHasher.hashFormOne(row));
-    return copy;
   }
 
   /**
@@ -767,8 +724,7 @@ public class DynamicTableWriter {
 
   /**
    * Returning path: a multi-row {@code INSERT … RETURNING _row_hash, (old.id IS NULL), unchanged} detects
-   * genuinely-new rows and, when {@code emission} emits, writes one {@code data.row.changed} outbox event per insert —
-   * all in ONE admin {@link Jdbc#transaction}, so data rows, their events and the run's ledger row (#2168) commit
+   * genuinely-new rows and writes one {@code data.row.changed} outbox event per insert, all in ONE admin {@link Jdbc#transaction}, so data rows, their events and the run's ledger row (#2168) commit
    * atomically.
    *
    * <p>PostgreSQL 18's {@code old} is the row a DO UPDATE replaced, and none for an insert; DO NOTHING
@@ -776,15 +732,11 @@ public class DynamicTableWriter {
    *
    * <p>A keyed row rewritten while no business column differs moved its hash alone: the hash is an internal
    * representation, the data did not change, so it is no event (decided with Sergey: a webhook, a decision or an audit
-   * would say the source changed). When its hash form moved, as #2552 and #2553 move it, it is counted, for the run's
-   * line. A keyless row holding such a value, inserted, is looked up under its form-1 hash, its content compared, in
-   * the same transaction ({@link #storedTwice}).
+   * would say the source changed).
    */
   private Written insertRowsReturning(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                       List<Map<String, Object>> sys, Long tenantId,
-                                      Map<String, String> schema, UUID connectorId, RowEventGate.Emission emission,
-                                      boolean moved) {
-    List<String> carried = emission.carried();
+                                      Map<String, String> schema, UUID connectorId, List<String> carried) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
     String fqn = fqnUnquoted(spec);
     String source = connectorId != null ? connectorId.toString() : "ingest";
@@ -811,16 +763,15 @@ public class DynamicTableWriter {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
         // skipped = dropped intra-chunk dups + each sub-batch's conflicts (uniques that didn't come back).
         Written total = new Written(0, droppedDups);
-        // null when nothing emits: there is nothing to stage
-        try (PreparedStatement outbox = emission.emits() ? c.prepareStatement(OUTBOX_SQL) : null) {
+        try (PreparedStatement outbox = c.prepareStatement(OUTBOX_SQL)) {
           for (int start = 0; start < idx.size(); start += sub) {
             int end = Math.min(start + sub, idx.size());
             total = total.plus(writeSubBatch(c, outbox, spec, rows, sys, tenantId, schemaCols, schema,
-                                             idx, start, end, fqn, source, runId, moved, carried));
+                                             idx, start, end, fqn, source, runId, carried));
             // Flush the staged events per sub-batch so the outbox JDBC batch never grows past `sub`
             // rows — a 100k-row chunk would otherwise hold 100k addBatch() entries before one flush.
             // Still ONE transaction (commit once): data + events stay atomic.
-            if (outbox != null) outbox.executeBatch();
+            outbox.executeBatch();
           }
         }
         RunMutations.record(c, tenantId, runId, spec.schema(), spec.name(), total.written(), 0);
@@ -850,8 +801,7 @@ public class DynamicTableWriter {
 
   /**
    * Executes one multi-row INSERT … RETURNING over the de-duped indices {@code idx[start,end)} and stages the outbox
-   * events, {@code outbox} null when nothing emits. Written: the rows that came back; skipped: the conflicts that did
-   * not.
+   * events. Written: the rows that came back; skipped: the conflicts that did not.
    */
   // S107: these are the row-binding coordinates for one INSERT … RETURNING sub-batch (statement,
   // spec, the parallel rows/sys lists, tenant, schema, the de-duped index window, run/source tags).
@@ -862,7 +812,7 @@ public class DynamicTableWriter {
                             List<Map<String, Object>> rows, List<Map<String, Object>> sys,
                             Long tenantId, List<String> schemaCols, Map<String, String> schema,
                             List<Integer> idx, int start, int end, String fqn, String source, UUID runId,
-                            boolean moved, List<String> carried)
+                            List<String> carried)
                             throws SQLException, JsonProcessingException {
     int n = end - start;
     // A carried column the table does not have is carried as null: a Workflow never fails a write (#2232).
@@ -871,19 +821,11 @@ public class DynamicTableWriter {
         + returningCarried(null, present);
     int written = 0;
     int returned = 0;
-    int migrations = 0;
     int colsPerRow = FIXED_COLS.size() + schemaCols.size();
-    // A chunk holding a value whose hash form changed (#2552): its rows by hash, to tell whether a row that came back
-    // is one of them. A keyed one is then a migration; a keyless one inserted is looked up under its form-1 hash, the
-    // one a row stored before carries.
-    Map<String, Integer> byHash = moved ? new HashMap<>() : null;
-    List<String> corrected = new ArrayList<>();
-    List<String> formOne = new ArrayList<>();
     try (PreparedStatement ps = c.prepareStatement(sql)) {
       for (int k = start; k < end; k++) {
         int r = idx.get(k);
         bindRow(ps, (k - start) * colsPerRow, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
-        if (byHash != null) byHash.put((String) sys.get(r).get(ROW_HASH), r);
       }
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
@@ -892,49 +834,17 @@ public class DynamicTableWriter {
           boolean inserted = rs.getBoolean(2);
           // UPDATE touches (inserted=false) count as written too, to match the un-gated path.
           written++;
-          Integer r = byHash != null ? byHash.get(hash) : null;
-          boolean formMoved = r != null && RowHasher.moved(rows.get(r));
-          // No business column changed: no business event, whatever moved the hash; #2552's when its form did.
-          if (rs.getBoolean(3)) {
-            if (formMoved) migrations++;
-            continue;
-          }
-          if (inserted && formMoved && spec.key() == null) {
-            corrected.add(hash);
-            formOne.add(RowHasher.hashFormOne(rows.get(r)));
-          }
+          // No business column changed: no business event, whatever moved the hash.
+          if (rs.getBoolean(3)) continue;
           // A keyed table returns a row only when it changed (#1196): its new version is an event too.
-          if (outbox != null && (inserted || spec.key() != null)) {
+          if (inserted || spec.key() != null) {
             stageEvent(outbox, mapper, tenantId, source, fqn, hash, runId, inserted ? "insert" : "update", null,
                 carriedOf(rs, 4, carried, present));
           }
         }
       }
     }
-    int movements = corrected.isEmpty() ? 0 : storedTwice(c, spec, tenantId, schemaCols, corrected, formOne);
-    return new Written(written, n - returned, new HashTransition(migrations, movements));
-  }
-
-  /**
-   * #2552's keyless probe, bounded migration compatibility: of the rows this statement just inserted under their
-   * {@code corrected} hash, how many a row of this tenant already holds under their {@code formOne} hash, the same
-   * content: every business column as PostgreSQL stored both, as text, as {@link #unchanged} compares them. A row
-   * whose corrected hash is only equal to another's form-1 hash (a time on the whole millisecond) is not counted. Of
-   * two timestamps a microsecond apart that shared one form-1 hash, #2552's own case, the one stored before is; the
-   * other, which the collision lost, is recovered. Read in the write's own transaction, so a row counted is stored
-   * twice. Nothing is removed: the run says so.
-   */
-  private static int storedTwice(Connection c, MappingTarget.Table spec, Long tenantId, List<String> schemaCols,
-                                 List<String> corrected, List<String> formOne) {
-    String table = fqn(spec);
-    return Jdbc.queryOne(c, "DynamicTableWriter.storedTwice", "SELECT count(*)::int FROM unnest(?::text[], ?::text[])"
-        + " AS f(corrected, form_one) WHERE EXISTS (SELECT 1 FROM " + table + " n JOIN " + table + " l"
-        + " ON l.tenant_id = n.tenant_id AND l._row_hash = f.form_one WHERE n.tenant_id = ? AND n._row_hash = f.corrected"
-        + " AND " + sameContent("n", "l", schemaCols) + ")", ps -> {
-          Jdbc.textArray(ps, 1, corrected);
-          Jdbc.textArray(ps, 2, formOne);
-          ps.setLong(3, tenantId);
-        }, rs -> rs.getInt(1)).orElse(0);
+    return new Written(written, n - returned);
   }
 
   /**
@@ -1055,7 +965,7 @@ public class DynamicTableWriter {
   /**
    * Whether rows {@code a} and {@code b} hold the same content: every one of {@code cols}, as text, since a
    * {@code json}, {@code xml} or {@code point} column has no equality. The one judgement of a hash-only change on
-   * every write path (#2552, #2603): the keyed rewrite, the keyless probe, the full refresh, the hybrid upsert.
+   * every write path (#2552, #2603): the keyed rewrite and the hybrid upsert.
    */
   static String sameContent(String a, String b, List<String> cols) {
     return "ROW(" + asText(a, cols) + ") IS NOT DISTINCT FROM ROW(" + asText(b, cols) + ")";
@@ -1170,9 +1080,15 @@ public class DynamicTableWriter {
     }
   }
 
-  /** Whether a relation ({@code "schema"."name"}, quoted) exists. */
+  /**
+   * Whether the relation ({@code "schema"."name"}, quoted) is there now. Asked through {@code pg_class}, on purpose
+   * (#2765): a bare {@code to_regclass} reads no table, so it takes no lock and may answer from what the session
+   * remembers. After a wait on {@link #firstWriteLock} it still said « no » of the table the holder had just made, and
+   * its creation failed (42P07).
+   */
   static boolean tableExists(Connection c, String relation) throws SQLException {
-    try (PreparedStatement ps = c.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+    try (PreparedStatement ps = c.prepareStatement(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = to_regclass(?))")) {
       ps.setString(1, relation);
       try (ResultSet rs = ps.executeQuery()) {
         rs.next();

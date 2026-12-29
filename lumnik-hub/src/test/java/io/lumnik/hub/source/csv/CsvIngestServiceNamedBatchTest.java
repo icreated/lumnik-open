@@ -156,6 +156,52 @@ class CsvIngestServiceNamedBatchTest {
         assertTrue(result.files().isEmpty(), "the summary of one file is the top-level one");
     }
 
+    /** #2755: two files of one table, loaded by a key: the second would replace the rows of the first without a word. */
+    @Test
+    void a_key_is_refused_when_two_files_land_in_one_table() throws Exception {
+        Path dir = Files.createTempDirectory("r2755_");
+        String stem = "orders" + System.nanoTime();
+        Files.writeString(dir.resolve(stem + "-1.csv"), "code,montant\nA1,10\n");
+        Files.writeString(dir.resolve(stem + "_1.csv"), "code,montant\nA1,20\n");
+        CsvIngestForm form = remoteForm(dir);
+        form.key = "code";
+
+        var ex = assertThrows(IllegalArgumentException.class,
+            () -> TenantContext.callAsSystem(() -> service.execute(form, 1L)));
+
+        assertTrue(ex.getMessage().contains("ext." + stem + "_1"), ex.getMessage());
+        verifyNoInteractions(writer);
+    }
+
+    /** A one-shot keeps its key: loaded again without naming it, the second file would replace the rows all the same. */
+    @Test
+    void a_stored_key_is_refused_too_when_two_files_land_in_its_table() throws Exception {
+        Path dir = Files.createTempDirectory("r2755k_");
+        String stem = "orders" + System.nanoTime();
+        Files.writeString(dir.resolve(stem + "_1.csv"), "code,montant\nA1,20\n");
+        CsvIngestForm keyed = remoteForm(dir);
+        keyed.key = "code";
+        TenantContext.callAsSystem(() -> service.execute(keyed, 1L));
+        Files.writeString(dir.resolve(stem + "-1.csv"), "code,montant\nA1,10\n");
+
+        var ex = assertThrows(IllegalArgumentException.class,
+            () -> TenantContext.callAsSystem(() -> service.execute(remoteForm(dir), 1L)));
+
+        assertTrue(ex.getMessage().contains("ext." + stem + "_1"), ex.getMessage());
+    }
+
+    /** {@code lm} reads no key in the answer as a hub that does not know the flag. */
+    @Test
+    void a_folder_with_no_file_still_answers_the_key() throws Exception {
+        CsvIngestForm form = remoteForm(Files.createTempDirectory("r2755e_"));
+        form.key = "code";
+
+        CsvIngestResult result = TenantContext.callAsSystem(() -> service.execute(form, 1L));
+
+        assertEquals(0, result.rowsRead());
+        assertEquals("code", result.key());
+    }
+
     /** A local-transport form with an explicit glob path — the one-shot remote (FileSource) pipeline. */
     private CsvIngestForm remoteForm(Path dir) {
         CsvIngestForm form = new CsvIngestForm();

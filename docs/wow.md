@@ -95,9 +95,9 @@ lm connector run cust-csv
 
 ```
 $ lm run list
-ID        CONNECTOR         ENDPOINT   STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-3e9f353a  cust-csv          default    Completed  8   8    0        0             2026-10-24 21:57  2026-10-24 21:57
-9d1792ef  siebel-customers  customers  Completed  2   2    0        0             2026-10-24 21:57  2026-10-24 21:57
+ID        CONNECTOR         ENDPOINT   STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+746d962c  cust-csv          default    Completed  8   8    0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
+4a422e9f  siebel-customers  customers  Completed  2   2    0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 | You see | Fix |

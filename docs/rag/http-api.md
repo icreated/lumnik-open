@@ -698,6 +698,10 @@ two of its nine columns shown:
 - `definition` states the rule. The instant is `coverageAsOf`, and each row's `<entry>_coverage_as_of`.
 - `coverageAsOf` is absent when no source attested a period yet, and on a metric without `over_time`.
 - A metric without `over_time` has no `overTime` key.
+- `leftOut`, in `materialization`, counts what the entity left out of the figures, and is absent when it left nothing:
+  `{"table": "connector.t_open_items", "rows": 3, "accepted": true}` for rows without a key,
+  `{"column": "weight", "rows": 1, "accepted": false}` for a unit the hub does not know. A caller who may not know the
+  table gets the count without its name. See [What the entity leaves out](../apps/lux-repairs.md#what-lux-does-not-see).
 
 ### The distribution of a cut
 

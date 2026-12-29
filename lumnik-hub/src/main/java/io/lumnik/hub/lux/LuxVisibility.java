@@ -30,7 +30,7 @@ import java.util.function.UnaryOperator;
  * What a caller is told of an attestation path (#2336), judged when the answer is served — the rule {@link HeldByNames}
  * keeps for a « data as of » (#2400): never a scope's name, never a hint. A reason counts whatever its component. Its
  * path stops after the last node of the longest prefix the caller may know; when that is not the whole path, the reason
- * keeps its code, its state and {@code since} only — no component, no zone, no judgment of the hidden source. Every
+ * keeps its code, its state, {@code since} and what it counts (#2720, as the metric's own door says it) only — no component, no zone, no judgment of the hidden source. Every
  * doubtful reason is narrowed so before the reasons are ordered and cut ({@link #bound}): neither the order nor the cut
  * reads a name the caller is not told. Who may know a node:
  * <ul>
@@ -98,7 +98,18 @@ final class LuxVisibility {
     Bounded bound(List<TrustReason> reasons) {
         if (unbound) return bound(reasons, r -> r);
         read(reasons);
-        return bound(reasons, r -> redact(r, node -> knows(r, node), t -> writers.getOrDefault(t, List.of())));
+        return bound(reasons, this::redact);
+    }
+
+    /** {@code accepted}, which lowers nothing (#2720), as this caller may be told it: every one, in its order. */
+    List<TrustReason> told(List<TrustReason> accepted) {
+        if (unbound) return accepted;
+        read(accepted);
+        return accepted.stream().map(this::redact).toList();
+    }
+
+    private TrustReason redact(TrustReason r) {
+        return redact(r, node -> knows(r, node), t -> writers.getOrDefault(t, List.of()));
     }
 
     /**
@@ -113,7 +124,6 @@ final class LuxVisibility {
         Set<UUID> ids = new HashSet<>();
         Set<String> names = new HashSet<>();
         for (TrustReason r : reasons) {
-            if (r.state() == TrustState.ATTESTED) continue;
             if (r.writer() != null && !held.containsKey(r.writer())) ids.add(r.writer());
             for (String node : r.path()) {
                 if (node.startsWith(TABLE) && !writers.containsKey(node)) tables.add(node);
@@ -166,7 +176,7 @@ final class LuxVisibility {
         }
         if (kept == r.path().size()) return r;
         return new TrustReason(r.code(), r.state(), null, null, r.since(), null, null,
-            List.copyOf(r.path().subList(0, kept)));
+            List.copyOf(r.path().subList(0, kept)), r.column(), r.count());
     }
 
     /**

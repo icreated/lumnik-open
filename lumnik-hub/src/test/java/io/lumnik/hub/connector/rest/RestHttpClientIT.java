@@ -3,10 +3,15 @@ package io.lumnik.hub.connector.rest;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.rest.reliability.GraphQlResponseValidator;
+import io.lumnik.hub.connector.rest.reliability.ResponseValidator;
+import io.lumnik.hub.connector.rest.soap.SoapFaultValidator;
 import io.lumnik.hub.outbound.OutboundAddress;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.hub.testsupport.TestServers;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -39,6 +44,39 @@ class RestHttpClientIT {
         RestResponse resp = client.execute(req);
         assertEquals(200, resp.status());
         assertTrue(resp.body().contains("\"ok\":true"));
+    }
+
+    private static final String TOKEN = "the-token-value";
+
+    /**
+     * #2694: what a source writes back of the credential, page by page: a body to ingest keeps the bare value, one its
+     * validator refuses or a non-2xx loses it, the whole Authorization value goes everywhere. The validator reads a page
+     * here only when it repeats the bare value: on the others, the retry's reading is the only one.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+        "graphql, plain     | 200 | {\"data\":{\"id\":1}}                                      | {\"data\":{\"id\":1}}                                   | 0",
+        "graphql, whole     | 200 | {\"data\":{\"s\":\"Bearer the-token-value\"}}                | {\"data\":{\"s\":\"Bearer <redacted>\"}}                  | 0",
+        "graphql, data      | 200 | {\"data\":{\"s\":\"the-token-value\"}}                       | {\"data\":{\"s\":\"the-token-value\"}}                    | 1",
+        "graphql, errors    | 200 | {\"errors\":[{\"message\":\"bad the-token-value\"}]}         | {\"errors\":[{\"message\":\"bad <redacted>\"}]}           | 1",
+        "graphql, 401       | 401 | {\"message\":\"bad the-token-value, Bearer the-token-value\"} | {\"message\":\"bad <redacted>, Bearer <redacted>\"}       | 0",
+        "soap, plain        | 200 | <E><Body><Id>1</Id></Body></E>                             | <E><Body><Id>1</Id></Body></E>                          | 0",
+        "soap, whole        | 200 | <E><Body><S>Bearer the-token-value</S></Body></E>          | <E><Body><S>Bearer &lt;redacted&gt;</S></Body></E>      | 0",
+        "soap, data         | 200 | <E><Body><S>the-token-value</S></Body></E>                 | <E><Body><S>the-token-value</S></Body></E>              | 1",
+        "soap, fault        | 200 | <E><Body><Fault><faultstring>the-token-value</faultstring></Fault></Body></E> | <E><Body><Fault><faultstring>&lt;redacted&gt;</faultstring></Fault></Body></E> | 1",
+        "soap, 500          | 500 | <E><Body><S>the-token-value</S></Body></E>                 | <E><Body><S>&lt;redacted&gt;</S></Body></E>             | 0"})
+    void an_echoed_credential_is_redacted_and_the_validator_read_only_for_a_bare_one(String page, int status, String sent,
+                                                                                     String received, int readings) throws Exception {
+        wm.stubFor(get("/echo").willReturn(aResponse().withStatus(status).withBody(sent)));
+        ResponseValidator real = page.startsWith("soap") ? new SoapFaultValidator() : new GraphQlResponseValidator();
+        int[] read = {0};
+        RestResponse resp = client.exchange(RestRequest.get("http://localhost:" + wm.port() + "/echo")
+            .withHeader("Authorization", "Bearer " + TOKEN), r -> {
+                read[0]++;
+                real.validate(r);
+            });
+        assertEquals(received, resp.body());
+        assertEquals(readings, read[0]);
     }
 
     /** A loopback source on a hub that refuses loopback (#2002): refused before anything is sent. */

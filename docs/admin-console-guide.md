@@ -169,7 +169,7 @@ They follow the live event stream, which your own tooling can read too:
 | `topic` | repeatable; `*` is a wildcard over the event type; none = every event |
 | Each element | `{"topic": "<type>", "payload": "<JSON as a string>", "capturedAt": "<ISO-8601>"}` |
 | Size | one element is one line, under 1 MiB. A payload over 500 000 bytes is left out: `payload` is `"{}"`, and `payloadOmitted` gives its size in bytes |
-| Order | an event shows once every older database transaction has ended: none is missed, and one left open delays them all ([Outputs](outputs.md#the-three-roads-out)) |
+| Order | an event shows once every older database transaction has ended: none is missed, and one left open delays them all ([Outputs](outputs.md#events-arrive-late-or-not-at-all)) |
 | Its end | the stream ends with the caller's token, and after 5 minutes at the latest: open another. `lm ui` does it by itself |
 | Carrying on | each event has an `id`, and some come alone, with no event. Send the last one back in the `Last-Event-ID` header: no event of the time between is missed. Without it, the stream starts from now |
 | Scope-bound caller | refused (`scope not granted`); in `lm ui` the views then refresh only when opened |
@@ -213,15 +213,16 @@ A connector reads a secret only when the connector carries **every scope of the 
 - A connector without scopes reads every secret of its tenant.
 - `lm secret scope NAME SCOPES` sets the scopes (comma-separated). It replaces the list. The value stays.
 - `lm secret scope NAME ""` removes them all.
+- `lm secret rm NAME` does not look for the connectors that name the secret: they fail at their next run.
 - A secret scoped `ventes,achats` serves only connectors carrying both. Only a caller holding both may write one.
 - One password for a `ventes` connector and an `achats` connector: store it twice, one secret per scope.
 
 Here the `orders` connector has `scopes: [ventes]`, and `ERP_PASSWORD` has none yet:
 
 ```
-$ lm run get 6707cc13-af41-4cac-ba7f-ee939ce7f16a
-ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-6707cc13  orders     orders    Failed  0   0    0        0             2026-11-15 13:12  2026-11-15 13:12
+$ lm run get 495da43c-2dbe-402d-b222-367adfb99f6e
+ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+495da43c  orders     orders    Failed  0   0    0        0             2026-12-28 21:34  2026-12-28 21:34
 ✖ run failed: secret ERP_PASSWORD does not serve scope ventes: lm secret scope ERP_PASSWORD SCOPES replaces the scopes it serves
 
 $ lm secret scope ERP_PASSWORD ventes
@@ -232,11 +233,11 @@ NAME                           ROTATED_AT                     SCOPES            
 ERP_PASSWORD                   -                              ventes
 
 $ lm connector run orders
-run scheduled: 65c6e188-db63-4d14-87d7-b372b31785b3
+run scheduled: 1f56281f-5419-47aa-b3b8-a2ebd1e1101d
 $ lm run list --connector orders
-ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-65c6e188  orders     orders    Completed  1   1    0        0             2026-11-15 13:12  2026-11-15 13:12
-6707cc13  orders     orders    Failed     0   0    0        0             2026-11-15 13:12  2026-11-15 13:12
+ID        CONNECTOR  ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+1f56281f  orders     orders    Completed  2400  2400  0        0             2026-12-28 21:34  2026-12-28 21:34  2026-12-28 21:34
+495da43c  orders     orders    Failed     0     0     0        0             2026-12-28 21:34  2026-12-28 21:34
 ```
 
 The refused run sent nothing: the secret is checked before any request leaves the hub.

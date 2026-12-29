@@ -10,9 +10,15 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -30,6 +36,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -180,6 +187,8 @@ class DeliveryObservationsIT {
                 ps -> ps.setObject(1, c), rs -> rs.getString(1)).orElse(null));
         }
 
+        fileWritten(hoursAgo(1));
+
         List<DeliveryFact> facts = Jdbc.transaction(admin, "test",
             (Jdbc.TxFunction<List<DeliveryFact>>) c -> observations.facts(c, TENANT, stored));
 
@@ -231,10 +240,11 @@ class DeliveryObservationsIT {
 
     /**
      * #2359: a deadline passed that no Completed run has judged yet reads UNCHECKED since that deadline — never HEALTHY
-     * with a next deadline in the past. Just applied, the last deadline passed is the one the baseline took: HEALTHY.
+     * with a next deadline in the past. Just applied, its file read, the last deadline passed is the baseline's: HEALTHY.
      */
     @Test
     void a_passed_deadline_no_run_has_judged_reads_unchecked() {
+        fileWritten(hoursAgo(1));
         given().headers(TestIdentity.tenantAndUser(1))
             .when().get("/api/platform/connectors/" + connector)
             .then().statusCode(200)
@@ -320,7 +330,8 @@ class DeliveryObservationsIT {
         Map<String, Object> r = row();
         assertThat(r.get("state")).isEqualTo("HEALTHY");
         assertThat(r.get("fingerprint")).isNotEqualTo(before);
-        assertThat(r.get("streak_since")).isNull();
+        assertThat(r.get("streak_since")).as("the miss it carries, no streak (#2718)")
+            .isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
         assertThat(r.get("decision_key")).isNull();
         assertThat(r.get("consumed_at")).isEqualTo(Instant.parse("2026-11-30T06:58:00Z"));
     }
@@ -340,8 +351,7 @@ class DeliveryObservationsIT {
     void a_pause_keeps_the_open_streak_and_the_resume_gives_it_back() {
         missed();
 
-        given().headers(TestIdentity.tenantAndUser(1))
-            .when().post("/api/platform/connectors/" + connector + "/pause").then().statusCode(200);
+        door("pause");
         assertThat(row().get("state")).isEqualTo("SUSPENDED");
         assertThat(row().get("reason")).isEqualTo("the connector is disabled");
         given().headers(TestIdentity.tenantAndUser(1))
@@ -361,8 +371,7 @@ class DeliveryObservationsIT {
             assertThat(f.lastJudged()).as("nothing is judged while paused").isNull();
         });
 
-        given().headers(TestIdentity.tenantAndUser(1))
-            .when().post("/api/platform/connectors/" + connector + "/resume").then().statusCode(200);
+        door("resume");
         Map<String, Object> r = row();
         assertThat(r.get("state")).isEqualTo("MISSED");
         assertThat(r.get("reason")).isNull();
@@ -375,16 +384,14 @@ class DeliveryObservationsIT {
     @Test
     void an_expectation_changed_while_paused_drops_the_streak() {
         missed();
-        given().headers(TestIdentity.tenantAndUser(1))
-            .when().post("/api/platform/connectors/" + connector + "/pause").then().statusCode(200);
+        door("pause");
 
         applyCsv("  expects: { every: day, by: '08:00' }\n");
-        given().headers(TestIdentity.tenantAndUser(1))
-            .when().post("/api/platform/connectors/" + connector + "/resume").then().statusCode(200);
+        door("resume");
 
         Map<String, Object> r = row();
-        assertThat(r.get("state")).isEqualTo("HEALTHY");
-        assertThat(r.get("streak_since")).isNull();
+        assertThat(r.get("state")).isEqualTo("HEALTHY");   // no streak, no decision; the miss it carries (#2718)
+        assertThat(r.get("streak_since")).isEqualTo(Instant.parse("2026-12-01T07:00:00Z"));
         assertThat(r.get("decision_key")).isNull();
         assertThat(r.get("consumed_at")).isEqualTo(Instant.parse("2026-11-30T06:58:00Z"));
     }
@@ -452,5 +459,183 @@ class DeliveryObservationsIT {
             .when().get("/api/inbox?all=true&limit=500")
             .then().statusCode(200)
             .body("type", hasItem("decision.freshness." + name));
+    }
+
+    /** A daily expectation whose last deadline passed {@code hoursAgo} hours ago; a negative one is still ahead today. */
+    private static String by(int hoursAgo) {
+        return "  expects: { every: day, by: '" + LocalTime.ofInstant(hoursAgo(hoursAgo), ZoneOffset.UTC)
+            .truncatedTo(ChronoUnit.MINUTES) + "' }\n";
+    }
+
+    private static Instant hoursAgo(int hours) {
+        return Instant.now().minus(Duration.ofHours(hours));
+    }
+
+    /** A run started ten minutes after the file it read to its end was written. */
+    private void fileWritten(Instant at) {
+        UUID read = run(at.plus(Duration.ofMinutes(10)));
+        Jdbc.update(admin, "it", "UPDATE connector.connector_run SET source_coverage_at = ? WHERE id = ?", ps -> {
+            ps.setTimestamp(1, Timestamp.from(at));
+            ps.setObject(2, read);
+        });
+    }
+
+    /** Where the delivery stands, the connector's door and Lux's read agreeing. */
+    private String stands() {
+        String said = given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200).extract().path("delivery[0].state");
+        String expects = Jdbc.queryOne(admin, "it", "SELECT config->'expects' FROM connector.connector WHERE id = ?",
+            ps -> ps.setObject(1, connector), rs -> rs.getString(1)).orElseThrow();
+        List<DeliveryFact> facts = Jdbc.transaction(admin, "test", c -> {
+            return observations.facts(c, TENANT, connector, expects);
+        });
+        assertThat(facts).singleElement().satisfies(f -> assertThat(f.state().name()).isEqualTo(said));
+        return said;
+    }
+
+    private void door(String verb) {
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().post("/api/platform/connectors/" + connector + "/" + verb).then().statusCode(200);
+    }
+
+    /** The file of the day before came on time; the one due three hours ago did not, and a run judged it missed. */
+    private void missedToday() {
+        applyCsv(by(3));
+        fileWritten(hoursAgo(28));
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET state = 'MISSED', streak_since = last_judged, "
+            + "streak_floor = last_judged - interval '1 day', decision_key = 'k', consumed_at = ? WHERE endpoint_id = ?",
+            ps -> {
+                ps.setTimestamp(1, Timestamp.from(hoursAgo(28)));
+                ps.setObject(2, endpoint);
+            });
+        assertThat(stands()).isEqualTo("MISSED");
+    }
+
+    /** The deadline of the day before is the last one judged, the newest file read credited to it. */
+    private void judgedYesterday() {
+        Jdbc.update(admin, "it", "UPDATE connector.delivery_observation SET baseline_at = baseline_at - interval '3 day', "
+            + "last_judged = last_judged - interval '1 day', consumed_at = (SELECT max(source_coverage_at) "
+            + "FROM connector.connector_run WHERE endpoint_id = ?) WHERE endpoint_id = ?", ps -> {
+                ps.setObject(1, endpoint);
+                ps.setObject(2, endpoint);
+            });
+    }
+
+    /**
+     * #2718: a changed expectation starts again from now, and delivers nothing: with the file still missing it is not
+     * judged yet, never delivered. {@code -2}: moved past now, so the last deadline is yesterday's, which the file of
+     * the day before would meet: the miss already judged still asks for a newer one.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {5, 1, -2})
+    void a_changed_expectation_never_turns_a_missing_file_into_a_delivery(int hoursAgo) {
+        missedToday();
+        Instant missed = (Instant) row().get("streak_since");
+
+        applyCsv(by(hoursAgo));
+        assertThat(stands()).isEqualTo("UNCHECKED");
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].streakSince", startsWith(missed.toString().substring(0, 16)))   // the file still missing
+            .body("delivery[0].nextDeadline", notNullValue());   // when it will be judged
+
+        fileWritten(hoursAgo(1).plus(Duration.ofMinutes(30)));
+        given().headers(TestIdentity.tenantAndUser(1))
+            .when().get("/api/platform/connectors/" + connector)
+            .then().statusCode(200)
+            .body("delivery[0].streakSince", nullValue());
+        assertThat(stands()).as("the file came").isEqualTo("HEALTHY");
+    }
+
+    /** #2718: changed twice, or changed while paused, the miss is still not a delivery. */
+    @Test
+    void a_missing_file_stays_unconfirmed_through_several_changes() {
+        missedToday();
+
+        applyCsv(by(-2));
+        applyCsv(by(-3));
+        assertThat(stands()).isEqualTo("UNCHECKED");
+
+        door("pause");
+        applyCsv(by(-4));
+        door("resume");
+        assertThat(stands()).isEqualTo("UNCHECKED");
+    }
+
+    @Test
+    void an_expectation_removed_then_declared_again_delivers_nothing() {
+        missedToday();
+
+        applyCsv("");
+        applyCsv(by(3));
+
+        assertThat(stands()).isEqualTo("UNCHECKED");
+    }
+
+    /** #2718: a file that did come in time keeps its confirmation when the deadline moves. */
+    @ParameterizedTest
+    @ValueSource(ints = {5, 1, -2})
+    void a_changed_expectation_keeps_a_delivered_file(int hoursAgo) {
+        applyCsv(by(3));
+        fileWritten(hoursAgo(4));
+        assertThat(stands()).isEqualTo("HEALTHY");
+
+        applyCsv(by(hoursAgo));
+
+        assertThat(stands()).isEqualTo("HEALTHY");
+    }
+
+    /** #2718: at the first apply, an old file on the disk is not the delivery expected; a new one is. */
+    @Test
+    void a_first_expectation_is_not_met_by_an_old_file() {
+        applyCsv("");
+        applyCsv(by(3));
+        assertThat(stands()).as("no file read").isEqualTo("UNCHECKED");
+
+        fileWritten(hoursAgo(24 * 5));
+        assertThat(stands()).as("a file of last week").isEqualTo("UNCHECKED");
+
+        fileWritten(hoursAgo(1));
+        assertThat(stands()).as("today's file").isEqualTo("HEALTHY");
+    }
+
+    /** #2718: a deadline that passed while paused is not judged, and not delivered either. */
+    @Test
+    void a_resume_after_a_deadline_passed_while_paused_is_not_a_delivery() {
+        applyCsv(by(3));
+        fileWritten(hoursAgo(28));
+        judgedYesterday();
+
+        door("pause");
+        door("resume");
+
+        assertThat(stands()).isEqualTo("UNCHECKED");
+    }
+
+    /** #2718: the same when the last file came late: it ended yesterday's streak, it does not meet today's deadline. */
+    @Test
+    void a_late_file_already_counted_does_not_meet_the_deadline_passed_while_paused() {
+        applyCsv(by(3));
+        fileWritten(hoursAgo(26));
+        judgedYesterday();
+
+        door("pause");
+        door("resume");
+
+        assertThat(stands()).isEqualTo("UNCHECKED");
+    }
+
+    /** A pause and a resume the same day, the file delivered: nothing is owed. */
+    @Test
+    void a_pause_after_the_delivery_keeps_it() {
+        applyCsv(by(3));
+        fileWritten(hoursAgo(4));
+
+        door("pause");
+        door("resume");
+
+        assertThat(stands()).isEqualTo("HEALTHY");
     }
 }

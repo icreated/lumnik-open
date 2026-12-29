@@ -69,7 +69,7 @@ func TestHandBuiltRequestsUseLoginAccessToken(t *testing.T) {
 		"describe": func(c *Client) error { _, err := c.DescribeConnectorType("csv-file"); return err },
 		"csv":      func(c *Client) error { _, err := c.CsvIngest(tempCSV(), "x.csv", CsvIngestOpts{Name: "n"}); return err },
 		"csv-remote": func(c *Client) error {
-			_, err := c.CsvIngestRemote(map[string]any{"kind": "local"}, "n", "s", nil, 0)
+			_, err := c.CsvIngestRemote(map[string]any{"kind": "local"}, "n", "s", "", nil, 0)
 			return err
 		},
 		"openapi": func(c *Client) error { _, err := c.RestFromOpenApi("http://x/openapi.json", "n", nil); return err },

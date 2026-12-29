@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -176,7 +177,11 @@ func New(ctx config.Context) *Client {
 // a --context override never overwrites another context's tokens. An empty name
 // falls back to current-context at persist time.
 func NewForContext(name string, ctx config.Context) *Client {
-	tr := &http.Transport{}
+	// Reaching the hub is bounded on its own: a call on stream may wait minutes for its answer, never for a connection.
+	tr := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: connectTimeout}).DialContext,
+		TLSHandshakeTimeout: connectTimeout,
+	}
 	if tlsCfg, err := TLSConfigFor(ctx); err != nil {
 		// Keep NewForContext's no-error signature: warn once and fall back to
 		// system trust rather than failing every call built from this context.
@@ -247,6 +252,9 @@ func (c *Client) GET(path string, out any) error {
 func (c *Client) POST(path string, body, out any) error {
 	return c.do("POST", path, body, out)
 }
+
+// connectTimeout bounds the connection and the TLS handshake, each: what the whole of an ordinary call may take.
+const connectTimeout = 30 * time.Second
 
 // modelCallTimeout bounds the calls that can legitimately run past the 30s c.http budget: the
 // model-bound ones (ask, chat, view generate — CPU inference takes minutes on a cold model) and

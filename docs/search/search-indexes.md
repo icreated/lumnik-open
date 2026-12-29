@@ -71,6 +71,9 @@ also makes it a facet. So:
 --8<-- "docs/search/search-indexes/20-orders-return-only.yaml"
 ```
 
+This file and the two below are models to copy: the demo ships no `AcmeOrder` nor `Product` entity. Put your own
+entity's name and columns in them.
+
 | `match` | Meant for |
 |---|---|
 | `exact` | codes, identifiers, closed values |

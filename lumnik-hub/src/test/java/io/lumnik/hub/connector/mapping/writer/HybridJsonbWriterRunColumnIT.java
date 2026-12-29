@@ -70,6 +70,18 @@ class HybridJsonbWriterRunColumnIT {
         assertThat(runOf(table, "A")).isEqualTo(b);
     }
 
+    /** #2812, #2603: a hash rewritten alone is no business change, so the row changes hands no more than it does run. */
+    @Test
+    void aHashRewrittenAloneLeavesTheRowToWhoWroteIt() {
+        String table = table();
+        write(table, UUID.randomUUID(), item("A", 10), "h1");
+        String author = authorOf(table, "A");
+
+        write(table, UUID.randomUUID(), item("A", 10), "h1-of-another-form");
+
+        assertThat(authorOf(table, "A")).isEqualTo(author);
+    }
+
     @Test
     void aWriteWithoutARunLeavesTheProvenanceUnknown() {
         String table = table();
@@ -153,6 +165,13 @@ class HybridJsonbWriterRunColumnIT {
     private UUID runOf(String table, String key) {
         return Jdbc.queryOne(adminDs, "run", "SELECT " + HybridJsonbSpec.RUN_COLUMN + " FROM " + table
             + " WHERE external_id = ?", ps -> ps.setString(1, key), rs -> (UUID) rs.getObject(1)).orElse(null);
+    }
+
+    /** The connector, the endpoint and the run the row names. */
+    private String authorOf(String table, String key) {
+        return Jdbc.queryOne(adminDs, "author", "SELECT concat_ws(' ', connector_id, endpoint_id, "
+            + HybridJsonbSpec.RUN_COLUMN + ") FROM " + table + " WHERE external_id = ?", ps -> ps.setString(1, key),
+            rs -> rs.getString(1)).orElseThrow();
     }
 
     private String indexedAt(String table, String key) {

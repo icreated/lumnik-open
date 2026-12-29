@@ -92,6 +92,8 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 
 - A hub runs at most **4** scheduled endpoints at once. The others wait; a waiting endpoint has
   no run in `lm run list` yet.
+- **When several tenants have scheduled connectors, one tenant takes at most 3 of the 4.** The last place is kept for the
+  others. With the run queue on, queued manual runs take the same places, and every tenant with an enabled connector counts.
 - `lm run cancel <id>` stops a run: at once when it waits for its source, after the current batch when it is writing.
 - A run that stays `Running` for too long: [A source that goes silent](#a-source-that-goes-silent).
 - Raising the limit, and queuing manual runs:
@@ -104,7 +106,9 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 - **A REST source** that sends nothing for 60 seconds is asked again, 5 times in all. Then the run ends `Failed`, with
   `timeout`.
 - **A database** the network no longer reaches is noticed in 2 to 15 minutes, and the run ends `Failed`. A slow query is
-  never cut: a database that is there but does not answer keeps its run.
+  never cut: a database that is there but does not answer keeps its run, and its place among the scheduled ones, until you
+  cancel it. When such runs hold all your places, your other schedules wait. Another tenant has the last place, unless you held
+  all 4 before it came: then cancel one of them.
 - **An SFTP server** that stops answering ends the run `Failed` after about 10 minutes.
 - **In every case**, `lm run cancel <id>` ends the run at once. What it was reading is thrown away, and the next run
   starts where the last batch written ended. A slow query may still finish on the database: the hub only stops waiting

@@ -96,7 +96,7 @@ public final class MetricFreshness {
      * now has other participants, or has reached the instant it completes a new period, owed; one whose watermark is
      * not {@code live}'s, advanced; otherwise nothing. The
      * digests are compared as {@code jsonb}, never as Java trees, and a generation from before the ledger, its
-     * mutations {@code NULL}, is owed. The advance moves the generation's {@code watermark} and {@code as_of} (with the
+     * mutations {@code NULL}, is owed; so is one that does not say what its Entity leaves out (#2720). The advance moves the generation's {@code watermark} and {@code as_of} (with the
      * source holding it, #2400) only, in one statement guarded on it still being current with the mutations read, and
      * on its date never moving back:
      * when a newer generation won meanwhile, or {@code live} is older than what the generation already says (read
@@ -109,17 +109,18 @@ public final class MetricFreshness {
                 ps.setString(2, metric);
             })) return Verdict.NOTHING;
         record Current(long id, int version, boolean sameMutations, boolean sameWatermark, String fingerprint,
-                       Instant rebuildAt) {}
+                       Instant rebuildAt, boolean counted) {}
         Optional<Current> current = Jdbc.queryOne(c, "MetricFreshness.current", "SELECT id, definition_version, "
-            + "coalesce(mutations = ?::jsonb, false), watermark = ?::jsonb, coverage_fingerprint, coverage_rebuild_at "
-            + "FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current", ps -> {
+            + "coalesce(mutations = ?::jsonb, false), watermark = ?::jsonb, coverage_fingerprint, coverage_rebuild_at, "
+            + "left_out IS NOT NULL FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current", ps -> {
                 ps.setString(1, live.mutations().json());
                 ps.setString(2, live.watermark().json());
                 ps.setLong(3, tenant);
                 ps.setString(4, metric);
             }, rs -> new Current(rs.getLong(1), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4), rs.getString(5),
-                Jdbc.instant(rs, 6)));
-        if (current.isEmpty() || current.get().version() != definitionVersion || !current.get().sameMutations()) {
+                Jdbc.instant(rs, 6), rs.getBoolean(7)));
+        if (current.isEmpty() || current.get().version() != definitionVersion || !current.get().sameMutations()
+            || !current.get().counted()) {
             return Verdict.OWED;
         }
         if (current.get().fingerprint() != null && MetricCoverage.owes(MetricCoverage.walk(c, tenant, live.entity()),

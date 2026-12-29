@@ -24,7 +24,7 @@ public class ApiKeyAuthProviderFactory implements AuthProviderFactory {
         return new AuthProvider() {
             @Override public RestRequest apply(RestRequest r) {
                 if (value == null) return r;
-                return "query".equalsIgnoreCase(in) ? r.withQuery(name, value) : r.withHeader(name, value);
+                return "query".equalsIgnoreCase(in) ? r.withCredentialQuery(name, value) : r.withCredentialHeader(name, value);
             }
             @Override public void probe() {
                 if (Text.blank(value))

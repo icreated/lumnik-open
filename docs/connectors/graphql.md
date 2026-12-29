@@ -42,10 +42,10 @@ The pre-flight sends the request a run sends (`POST`): one page, 500 nodes, noth
 
 ```
 $ lm connector run acme-graphql
-run scheduled: f26868f0-641e-471a-8719-e6c4c2957fee
+run scheduled: f0c8eb5c-cc1b-4eef-8de0-b2a45ecb2d78
 $ lm run list --connector acme-graphql
-ID        CONNECTOR     ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED
-f26868f0  acme-graphql  partners  Completed  2400  2400  0        0             2026-10-19 01:45  2026-10-19 01:45
+ID        CONNECTOR     ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f0c8eb5c  acme-graphql  partners  Completed  2400  2400  0        0             2026-12-28 21:28  2026-12-28 21:28  2026-12-28 21:28
 ```
 
 ## The manifest

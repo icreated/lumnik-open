@@ -31,18 +31,18 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
 /**
  * Starts the connector runs that were accepted into the queue (#952). A queued run belongs to nobody:
  * any replica's dispatcher may start it, so a replica that dies leaves nothing to recover. One start
- * attempt is (D2): a permit from the SAME budget the scheduled fan-out draws on (D11); a transaction that
+ * attempt is (D2): a place from the SAME budget the scheduled fan-out draws on (D11); a transaction that
  * selects one queued row {@code FOR UPDATE SKIP LOCKED}; that row's {@link RunLock}; a check that its
  * endpoint and definition are the ones accepted (D10); {@code Queued → Running}, commit; and the
- * hand-over of lock and permit to the worker. What an attempt leaves behind is D12: a busy lock or a lock
+ * hand-over of lock and place to the worker. What an attempt leaves behind is D12: a busy lock or a lock
  * error leaves the row queued for the next poll; an endpoint or definition that is gone, or a wait past
  * {@code lumnik.run-queue.max-age}, ends it explicitly: {@code Cancelled}, with the endpoint's {@code last_run_*} stamped in
  * the same transaction, as {@code finalizeRun} does for every ending. With the flag off it only drains rows an earlier flag-on period left.
@@ -63,7 +63,7 @@ public class ConnectorRunDispatcher {
     // Cross-tenant by design, like RunReaper's: the oldest queued run of ANY tenant. Every write below binds that run's own tenant_id.
     private static final String NEXT =
         "SELECT id, tenant_id, endpoint_id, definition_sha256 FROM connector.connector_run "
-      + "WHERE status = 'Queued' AND endpoint_id IS NOT NULL AND NOT (id = ANY (?)) "
+      + "WHERE status = 'Queued' AND endpoint_id IS NOT NULL AND NOT (id = ANY (?)) AND NOT (tenant_id = ANY (?)) "
       + "ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
 
     // The start re-reads what the run was queued before: the cursor it resumes from and the fence of its first write.
@@ -134,60 +134,88 @@ public class ConnectorRunDispatcher {
             ps -> {}, rs -> rs.getBoolean(1)).orElse(false);
     }
 
-    /** The door that just queued a run calls this: the next poll is not waited for. Several may run at once (SKIP LOCKED, permits). */
+    /**
+     * One pass at a time on this hub: a claim holds a connection of the admin pool before it knows whether its tenant may
+     * have a place, and the run that has one still needs another for its endpoint's lock (review of #2820).
+     */
+    private final ReentrantLock pass = new ReentrantLock();
+
+    /** Whether a woken pass has yet to begin: it will read every row queued until then. */
+    private final AtomicBoolean woken = new AtomicBoolean();
+
+    /**
+     * The door that just queued a run calls this: the next poll is not waited for. A burst of calls joins the one pass that
+     * waits for the one under way.
+     */
     public void wake() {
-        if (settings.enabled()) Thread.startVirtualThread(() -> {
+        if (settings.enabled() && woken.compareAndSet(false, true)) Thread.startVirtualThread(() -> {
+            pass.lock();
             try {
+                woken.set(false);   // before the queue is read: a run queued from here on asks for a pass of its own
                 dispatch();
             } catch (RuntimeException e) {
                 LOG.error("ConnectorRunDispatcher wake-up failed; the next poll retries", e);
+            } finally {
+                pass.unlock();
             }
         });
     }
 
-    /** Starts as many queued runs as there are permits; how many it started. Each row is attempted at most once per call (D2). */
+    /**
+     * Starts as many queued runs as there are places; how many it started. Each row is attempted at most once per call (D2).
+     * A tenant at its share is passed over, its rows left for a later poll (#2762), and a fan-out that waits goes first.
+     * Waits for the pass under way.
+     */
     int dispatch() {
-        Semaphore permits = engine.scheduledRunPermits();
+        pass.lock();
+        try {
+            return startQueued();
+        } finally {
+            pass.unlock();
+        }
+    }
+
+    private int startQueued() {
+        engine.sharePlaces();
+        RunPlaces places = engine.scheduledRunPlaces();
         Set<UUID> tried = new HashSet<>();
         int started = 0;
-        while (true) {
-            if (!acquire(permits)) break;
-            boolean handedOver = false;
+        while (places.freePlaces() > 0) {
             try {
-                Optional<RunQueueClaim<Queued>> next = RunQueueClaim.next(adminDs, NEXT, tried, rs ->
+                Optional<RunQueueClaim<Queued>> next = RunQueueClaim.next(adminDs, NEXT, tried, places.atTheirShare(), rs ->
                     new Queued(rs.getObject(1, UUID.class), rs.getLong(2), rs.getObject(3, UUID.class), rs.getString(4)));
                 if (next.isEmpty()) break;
                 try (RunQueueClaim<Queued> claim = next.get()) {
                     tried.add(claim.row().runId());
-                    try {
-                        handedOver = attempt(claim, permits);
-                    } catch (SQLException | RuntimeException e) {
-                        // One row's failure is that row's: it stays queued (it is in `tried`), the poll goes on.
-                        LOG.warnf(e, "queued run %s stays queued: its start attempt failed", claim.row().runId());
-                    }
+                    long tenant = claim.row().tenantId();
+                    RunPlaces.Answer place = places.tryTake(tenant);
+                    // The pass ends with this row: a newer one must not have the place it was refused.
+                    if (place == RunPlaces.Answer.NOT_NOW) break;
+                    if (place == RunPlaces.Answer.TAKEN && startIn(claim, () -> places.giveBack(tenant))) started++;
                 }
-                if (handedOver) started++;
             } catch (SQLException e) {
                 LOG.warnf("ConnectorRunDispatcher could not read the queue: %s", e.getMessage());
                 break;
-            } finally {
-                if (!handedOver) permits.release();
             }
         }
         return started;
     }
 
-    /** {@code tryAcquire(0, …)} honours the semaphore's fairness; the no-argument form would barge past waiting fan-outs. */
-    private static boolean acquire(Semaphore permits) {
+    /** Whether the run started, its place its own until it ends; one that did not gives it back at once. */
+    private boolean startIn(RunQueueClaim<Queued> claim, Runnable giveBack) {
+        boolean handedOver = false;
         try {
-            return permits.tryAcquire(0, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+            handedOver = attempt(claim, giveBack);
+        } catch (SQLException | RuntimeException e) {
+            // One row's failure is that row's: it stays queued (it was tried), the pass goes on.
+            LOG.warnf(e, "queued run %s stays queued: its start attempt failed", claim.row().runId());
+        } finally {
+            if (!handedOver) giveBack.run();
         }
+        return handedOver;
     }
 
-    private boolean attempt(RunQueueClaim<Queued> claim, Semaphore permits) throws SQLException {
+    private boolean attempt(RunQueueClaim<Queued> claim, Runnable onEnd) throws SQLException {
         Queued q = claim.row();
         // A lock error propagates: dispatch() logs it, and the row stays queued for the next poll (D12).
         RunLock lock = RunLock.tryAcquire(adminDs, q.endpointId());
@@ -205,7 +233,7 @@ public class ConnectorRunDispatcher {
             if (!start(claim, verdict, Instant.now())) return false;   // no longer Queued: someone else ended it
             claim.commit();
             afterCommit.run();
-            engine.startClaimedRun(verdict.connector(), verdict.endpoint(), q.runId(), lock, permits::release);
+            engine.startClaimedRun(verdict.connector(), verdict.endpoint(), q.runId(), lock, onEnd);
             handedOver = true;
             return true;
         } finally {

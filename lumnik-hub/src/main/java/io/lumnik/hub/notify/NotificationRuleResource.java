@@ -90,8 +90,11 @@ public class NotificationRuleResource {
             return ApiErrors.badRequest(badPattern);
         if (Text.blank(in.recipient()))
             return ApiErrors.badRequest("recipient is required");
+        ApiErrors.requireLength("eventPattern", in.eventPattern().strip(), 120);
+        ApiErrors.requireLength("recipient", in.recipient().strip(), 320);
         String template = Text.blank(in.template())
             ? "event-notification" : in.template();
+        ApiErrors.requireLength("template", template, 120);
         // Same guard as the consumer (one truth): a template name is a kebab-case token,
         // never a path — refused at the door instead of skipped at delivery time.
         if (!EmailConsumer.SAFE_TEMPLATE.matcher(template).matches())
@@ -101,6 +104,7 @@ public class NotificationRuleResource {
             return ApiErrors.badRequest("template '" + template + "' is not one this hub carries — the ones it ships: "
                 + String.join(", ", EmailConsumer.SHIPPED_TEMPLATES));
         String entityFilter = blankToNull(in.entityFilter());
+        ApiErrors.requireLength("entityFilter", entityFilter, 120);
         // Only for data.row.changed is the entity a table a connector's row writer fills. Other
         // families stamp their own: a decision.dormant.* carries the workflow's watched table,
         // which may legitimately be a fused view. So the strict check speaks only when the

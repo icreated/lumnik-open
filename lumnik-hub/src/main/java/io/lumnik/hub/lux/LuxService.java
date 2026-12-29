@@ -44,6 +44,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Lux's answer (#2336): each vital the caller may read ({@link VitalStore#visible}), its business verdict and its trust
@@ -184,7 +185,8 @@ public class LuxService {
             Map<String, TrustRead> trusts = trusts(c, tenant, shown, reads);
             LuxVisibility visibility = new LuxVisibility(c, tenant, metrics, entities, known);
             // every lookup of the answer at once: each rule's reasons then find theirs read
-            visibility.read(trusts.values().stream().flatMap(t -> t.reasons().stream()).toList());
+            visibility.read(trusts.values().stream().flatMap(t -> Stream.concat(
+                t.reasons().stream().filter(r -> r.state() != TrustState.ATTESTED), t.accepted().stream())).toList());
             List<RuleVerdict> out = new ArrayList<>();
             for (Shown s : shown) {
                 out.add(verdict(s, reads.get(s.metricName()), trusts.get(s.metricName()), visibility));
@@ -282,7 +284,7 @@ public class LuxService {
             String metric = s.metricName();
             if (s.metric().isEmpty()) {
                 trusts.put(metric, new TrustRead(TrustState.UNKNOWN, null, List.of(TrustReason.on(
-                    ReasonCodes.ATTESTATION_NONE, TrustState.UNKNOWN, List.of("metric:" + metric)))));
+                    ReasonCodes.ATTESTATION_NONE, TrustState.UNKNOWN, List.of("metric:" + metric))), List.of()));
                 continue;
             }
             Read read = reads.get(metric);
@@ -306,11 +308,13 @@ public class LuxService {
         Bounded told = visibility.bound(t.reasons().stream().filter(r -> r.state() != TrustState.ATTESTED)
             .map(r -> under(id, r)).toList());
         List<Reason> reasons = told.shown().stream().map(Reason::of).toList();
+        List<Reason> accepted = visibility.told(t.accepted().stream().map(r -> under(id, r)).toList()).stream()
+            .map(Reason::of).toList();
         Policy policy = new Policy(s.vital().name(), s.vital().revision(), s.vital().appliedAt(),
             s.vital().valid() ? vital.owner() : null);
         return new RuleVerdict(id, "metric:" + s.metricName(),
             new Business(b.state().wire(), b.reason(), policy, s.fit() ? read.evaluatedOn() : null),
-            new Trust(t.state().wire(), t.attestedUntil(), reasons, told.omitted()),
+            new Trust(t.state().wire(), t.attestedUntil(), reasons, told.omitted(), accepted),
             TrustRules.confirmed(b.state(), t.state()));
     }
 
@@ -320,7 +324,7 @@ public class LuxService {
         path.add(vital);
         path.addAll(r.path());
         return new TrustReason(r.code(), r.state(), r.component(), r.writer(), r.since(), r.zone(), r.judgedAt(),
-            List.copyOf(path));
+            List.copyOf(path), r.column(), r.count());
     }
 
     private static BusinessVerdict unknown(String reason) {

@@ -7,6 +7,58 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.25.0 — 2026-12-29
+
+A figure says what it leaves out: a row without a key, a unit nobody knows. A CSV loaded by hand can update its rows. A key that
+an API writes back no longer ends up in your tables. One tenant's silent sources no longer stop the others. The documentation
+opens each page on its first success. Five database migrations. `lm` 1.21.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **A confirmed figure may no longer be,** and a figure can go down. Rows without a key, or with a key made only of spaces, are
+  left out, counted and shown. Correct the source, or accept them on the entity.
+- **Stop the old hub, then start the new one.** The first start can be longer when two connectors write the same large table.
+- **An API key sent in the URL may be in your database,** if the source repeats it in its answers. The upgrade does not clean the
+  past. The guide says when to change the key.
+- **From v1.22 or older, with a CSV hook that writes a `java.sql` date or time:** go through v1.24 first.
+- **A JDBC view with an empty key now fails its run,** and the message names the column. It read nothing more, and said
+  `Completed`.
+- **A script that calls `lm data row`** must read the rows another way: the command is gone.
+- **A script that reads the words of `lm status`:** four messages changed. Read the codes instead.
+- **Install the new `lm` with the hub.**
+
+### Added
+- **`lm csv ingest --key COLUMN`** updates the rows of an earlier load instead of adding them beside the old ones.
+- **`lm status`, `lm metric get` and the app count what an entity left out** of a figure. `rows_without_key: accepted` says such
+  rows are ordinary in a source.
+- **On a hub with several tenants, one place is kept for the others** among the scheduled runs.
+
+### Changed
+- **A row that two connectors write belongs to the last one that changed it.** `lm connector delete` and `lm endpoint purge`
+  remove that connector's rows, and no other.
+- **Deleting an entity disables the processes and workflows on it,** and their list says why. Enable them again yourself.
+- **A workflow applied on another table starts again** from nothing. It kept what it had seen on the first one.
+- **`lm status` says what to do** in the message itself.
+- **`enrich-context` with `${now}` is warned about:** it makes every row a new one at each read.
+
+### Fixed
+- **A missing file is not confirmed** because its `expects` was changed, or its connector resumed.
+- **An API key or a token that the source writes back** is hidden from the test sample, and no longer reaches the rows or the
+  saved position.
+- **A next page whose link repeats the key** is followed.
+- **A large CSV is waited for up to 30 minutes.** `lm` gave up after 30 seconds while the hub went on.
+- **Two tenants loading the same new name at once** get the right types.
+- **`infinity` in a PostgreSQL `timestamp` column** is read.
+- **In the app, two questions sent close together** each get their answer, and a record sheet stays on the one you opened.
+- **About ten kinds of odd values** are refused with the reason. They answered an internal error.
+- **A process that reads the clock** reads less at each pass on a large entity.
+
+### Removed
+- **`lm data row`.** It found no row of a connector.
+
+### Documentation
+- Processes, exports, workflows, entities, units, CSV and REST: one subject per page. The links you kept still work.
+
 ## v1.24.1 — 2026-12-27
 
 Fixes only. What lumnik dropped or passed over in silence, it now refuses or says. A file, an answer or a webhook target

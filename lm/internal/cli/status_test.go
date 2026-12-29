@@ -121,15 +121,19 @@ func TestStatusWordsEveryCodeAndHiddenSources(t *testing.T) {
 		`{"code":"result.behind","component":"metric:m","path":[]}`:                                                            "m: result needs recomputing",
 		`{"code":"result.behind","component":"table:connector.t","path":[]}`:                                                   "connector.t: result needs recomputing",
 		`{"code":"result.behind","component":"entity:E","path":[]}`:                                                            "E: result needs recomputing",
-		`{"code":"result.unproven","component":"metric:m","path":[]}`:                                                          "computed by an older hub: what it holds cannot be proven yet — wait for the next computation",
+		`{"code":"result.unproven","component":"metric:m","path":[]}`:                                                          "computed by an older hub — wait for the next computation",
 		`{"code":"attestation.depth","component":"metric:m","path":[]}`:                                                        "m: joined too deep to follow",
 		`{"code":"run.failed","component":"connector:c","path":[]}`:                                                            "c: last run failed",
 		`{"code":"run.partial","component":"endpoint:a/b","path":[]}`:                                                          "a/b: last run incomplete",
 		`{"code":"run.cancelled","component":"endpoint:a/b","path":[]}`:                                                        "a/b: last run cancelled",
-		`{"code":"content.rows-lost","component":"endpoint:a/b","path":[]}`:                                                    "a/b: rows in the dead letters, not replayed or discarded",
-		`{"code":"content.rows-lost","path":[]}`:                                                                               "a source: rows in the dead letters, not replayed or discarded",
-		`{"code":"content.encoding-unproven","component":"endpoint:a/b","path":[]}`:                                            "a/b: encoding guessed, not read again under a declared one",
-		`{"code":"content.cells-lost","component":"endpoint:a/b","path":[]}`:                                                   "a/b: cells not delivered as declared, not read again whole or accepted lost",
+		`{"code":"content.rows-lost","component":"endpoint:a/b","path":[]}`:                                                    "a/b: rows in the dead letters — recover them before marking them replayed, or accept the loss and discard them",
+		`{"code":"content.rows-lost","path":[]}`:                                                                               "a source: rows in the dead letters — recover them before marking them replayed, or accept the loss and discard them",
+		`{"code":"content.encoding-unproven","component":"endpoint:a/b","path":[]}`:                                            "a/b: encoding guessed — declare it, then read the file again",
+		`{"code":"content.cells-lost","component":"endpoint:a/b","path":[]}`:                                                   "a/b: values lost in a run — read the source again whole, or accept the loss",
+		`{"code":"content.rows-without-key","component":"table:connector.t_a","count":2,"path":[]}`:                            "connector.t_a: 2 rows without a key, left out",
+		`{"code":"content.rows-without-key","path":[]}`:                                                                        "a source: rows without a key, left out",
+		`{"code":"content.units-unknown","component":"entity:e","column":"weight","count":1,"path":[]}`:                        "e: 1 row with a unit the hub does not know in weight",
+		`{"code":"content.units-unknown","path":[]}`:                                                                           "a source: values in a unit the hub does not know",
 		`{"code":"metric.computation-failed","component":"metric:m","path":[]}`:                                                "m: last computation failed",
 		`{"code":"evaluation.error","path":[]}`:                                                                                "could not be evaluated",
 		`{"code":"brand.new","path":[]}`:                                                                                       "brand.new",
@@ -404,5 +408,31 @@ func TestExportsReachNeitherTheCheckNorTheJSONNorOneRule(t *testing.T) {
 		assert.Equal(t, 0, code, args)
 		assert.NotContains(t, out+errOut, "bank", args)
 		assert.Len(t, *requests, 1, args)
+	}
+}
+
+// What a source accepts lowers nothing and stays said (#2720): in the list, and on the rule's own page.
+func TestStatus_saysWhatASourceAccepts(t *testing.T) {
+	const trust = `"trust":{"state":"attested","reasons":[],"omitted":0,"accepted":[{"code":"content.rows-without-key",` +
+		`"component":"table:connector.t_a","count":3,"path":["vital:v","metric:m","entity:e","table:connector.t_a"]},` +
+		`{"code":"content.rows-without-key","count":1,"path":["vital:v","metric:m","entity:e"]}]}`
+	var r client.LuxRule
+	if err := json.Unmarshal([]byte(`{"id":"vital:v","business":{"state":"healthy","policy":{"name":"v"}},"confirmed":true,`+trust+`}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if row := statusRow(r); row[3] != "yes" || row[5] != "connector.t_a: 3 rows without a key, accepted" {
+		t.Errorf("row = %q", row)
+	}
+	var out bytes.Buffer
+	printPaths(&out, r)
+	want := "\nv\n  no trust reason: every source attests this result\n" +
+		"  connector.t_a: 3 rows without a key, accepted\n    path: vital:v > metric:m > entity:e > table:connector.t_a\n" +
+		"  a source: 1 row without a key, accepted\n    path: vital:v > metric:m > entity:e\n"
+	if out.String() != want {
+		t.Errorf("got  %q\nwant %q", out.String(), want)
+	}
+	r.Trust.Reasons = []client.LuxReason{{Code: "run.failed", Component: "endpoint:a/b"}}
+	if row := statusRow(r); row[5] != "a/b: last run failed" {
+		t.Errorf("a doubt goes first: %q", row[5])
 	}
 }

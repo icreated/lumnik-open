@@ -41,10 +41,10 @@ for n in erp crm orders; do lm connector run acme-desk-$n; done
 
 ```
 $ lm run list
-ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED
-7b972d2b  acme-desk-orders  default   Completed  12  12   0        0             2026-10-19 01:38  2026-10-19 01:38
-8869459c  acme-desk-crm     default   Completed  8   8    0        0             2026-10-19 01:38  2026-10-19 01:38
-bfb8a55e  acme-desk-erp     default   Completed  12  12   0        0             2026-10-19 01:38  2026-10-19 01:38
+ID        CONNECTOR         ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+5ca325ea  acme-desk-orders  default   Completed  12  12   0        0             2026-12-28 19:50  2026-12-28 19:50  2026-12-28 19:50
+21e240b0  acme-desk-erp     default   Completed  12  12   0        0             2026-12-28 19:50  2026-12-28 19:50  2026-12-28 19:50
+030014d8  acme-desk-crm     default   Completed  8   8    0        0             2026-12-28 19:50  2026-12-28 19:50  2026-12-28 19:50
 ```
 
 Three tables in the `connector` schema, every column `text` (an empty CSV cell lands as SQL

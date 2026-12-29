@@ -105,7 +105,7 @@ public class JdbcQueryBuilder {
     // was meant to bound and touches nothing else: a first pass reads them, a resume does not,
     // both exactly as before.
     //
-    // FULL mode needs none: its keys are primary-key columns, which cannot be null.
+    // FULL mode needs none: a row with an empty key column fails the run (#2722).
     if (bound != null) {
       KeyComparison upTo = dialect.keyComparison(quoted, Comparison.LESS_OR_EQUAL).validateFor(quoted.size());
       String ceiling = upTo.sql();
@@ -125,6 +125,12 @@ public class JdbcQueryBuilder {
     return new Select(sb.toString(), cursorPlan, ceilingPlan);
   }
 
+  /** Finds one row with no value in {@code column} (#2722). */
+  public String buildNullKeyProbe(String schema, String table, String column) {
+    return "SELECT 1 FROM " + dialect.quoteIdentifier(schema) + "." + dialect.quoteIdentifier(table) + " WHERE "
+        + dialect.quoteIdentifier(column) + " IS NULL " + dialect.limitClause(1);
+  }
+
   /**
    * The query that measures the ceiling: the greatest key row the table holds right now.
    *
@@ -134,8 +140,8 @@ public class JdbcQueryBuilder {
    * Those rows are not thereby excluded from the READ: {@link #buildSelect} keeps them with an
    * {@code OR <watermark> IS NULL} on the ceiling clause, because a cursorless first pass has always
    * read them. What this query measures is the ceiling of the rows that HAVE a watermark, which is
-   * the only thing a ceiling can be about. Primary-key columns cannot be null, so FULL mode needs no
-   * such clause.
+   * the only thing a ceiling can be about. A key column may be empty in a view: the NULL then comes first here too,
+   * and it is what tells the run (#2722).
    */
   public String buildCeilingProbe(String schema, String table, String watermarkColumn,
                                   List<String> pkColumns, Mode mode) {

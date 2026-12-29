@@ -14,16 +14,6 @@ type DataTable struct {
 	RowCount    *int64 `json:"rowCount"` // the caller's rows; nil when the hub could not count (the table is gone)
 }
 
-// DataRowGet fetches one ingested row by its content hash via
-// GET /api/platform/data/row/{hash}.
-func (c *Client) DataRowGet(hash string) (map[string]any, error) {
-	var out map[string]any
-	if err := c.GET("/api/platform/data/row/"+hash, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // DataTables lists every dynamic table landed in the hub via
 // GET /api/platform/data/tables.
 func (c *Client) DataTables() ([]DataTable, error) {
