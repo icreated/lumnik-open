@@ -636,6 +636,14 @@ break theirs.
   - To be sure of every row, fill the column or read the table in `mode: full`.
 - **Changing `mode`, `watermark_column` or `pk_columns` reads the table again once.** `IN` shows
   the full count; the table does not grow (run e9f1ce5b above).
+- **Changing the database in `url`, the `schema` or the `target` reads the table from the start too.** `lm apply` says
+  so and names what changed. The rows the old source landed stay in the hub table: to start from an empty one, run
+  `lm connector delete NAME` first, then apply again. A new host name for the same database also reads everything once;
+  nothing is doubled.
+  - Applied while a run is reading, a new `url` ends that run: it is `Failed`, names what changed, and the next run
+    reads the new source.
+  - A new `schema` or `target` of one table does not: the run finishes on the table it started with, and the next one reads
+    the new table from the start.
 
 ### Restarting a table on purpose
 

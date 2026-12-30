@@ -163,7 +163,7 @@ class RowEventGateUnreadIT {
         UUID id = seed(dir.resolve("*.csv").toString(), name);
         IllegalStateException lookup = new IllegalStateException("registry reload failed");
         EntityProcessTargets broken = mock(EntityProcessTargets.class);
-        when(broken.anyObserving(anyLong(), anyString())).thenThrow(lookup);
+        when(broken.keyColumns(anyLong(), anyString())).thenThrow(lookup);
         gate(noSubscription(), broken);   // whatever another test left subscribed: the Entity processes are asked
 
         RunStatus failed = run(id);

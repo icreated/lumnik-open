@@ -60,6 +60,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -816,20 +817,18 @@ public class ConnectorEngine {
      * chunk loop — nothing here claims the run IS cancelled, only that it was requested. A reader that fetches many
      * pages inside one chunk (SOAP) also reads it between two pages, through its {@code RunScope} (#1444).
      *
-     * <p>Atomic against the run ending concurrently: {@code computeIfPresent} only flags an entry
-     * that is still present, so a run whose chunk loop already exited (and removed itself from
-     * {@link #liveRuns}) cannot be resurrected into "cancelling" — it simply is not there.
+     * <p>A run whose chunk loop already exited (and removed itself from {@link #liveRuns}) is simply not there. Asked
+     * outside the map's own lock: the ask may send a cancel to the database (#2830), and other runs start meanwhile.
      *
      * @return {@code false} for a {@code null} id or when no chunk loop in THIS JVM is watching
      *         {@code runId} (never started here, or already ended);
      *         {@code true} once cancellation has been recorded for a run this JVM is driving.
      */
     public boolean cancel(UUID runId) {
-        if (runId == null) return false;
-        return liveRuns.computeIfPresent(runId, (k, run) -> {
-            run.request();
-            return run;
-        }) != null;
+        RunCancel live = runId == null ? null : liveRuns.get(runId);
+        if (live == null) return false;
+        live.request();
+        return true;
     }
 
     /** Since when a run of this JVM waits its turn to read a large answer (#2740); null when it does not, or is not live. */
@@ -1245,7 +1244,8 @@ public class ConnectorEngine {
                 // stopped position is never a normal ending here, and reporting Completed would
                 // hide a re-reading endpoint behind a green run.
                 cursor = currentCursor(endpoint.getId());
-                if (cursor.value().equals(before.value())) {
+                // Beside its place (#2832): read from the start of another source, a run may stop at the very same value.
+                if (cursor.value().equals(before.value()) && Objects.equals(cursor.place(), before.place())) {
                     return failRun(runId, new ChunkResult.Failure(
                             "endpoint '" + endpoint.getName() + "' read " + processed
                                     + " records but its stored position did not move — the same"
@@ -1438,7 +1438,7 @@ public class ConnectorEngine {
                     if (e == null || e.getCursorValue() == null || e.getCursorValue().isNull()) {
                         return ConnectorCursor.empty();
                     }
-                    return new ConnectorCursor(e.getCursorValue(), e.getCapturedAt(), e.getMappingCarry());
+                    return new ConnectorCursor(e.getCursorValue(), e.getCapturedAt(), e.getMappingCarry(), e.getPlace());
                 })
         );
     }

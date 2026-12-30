@@ -170,13 +170,13 @@ func (n *NewKind) handlePickKey(ev *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	}
-	if ev.Rune() == 'w' && n.onWizard != nil {
+	if Typed(ev) == 'w' && n.onWizard != nil {
 		if k, ok := n.selectedKind(); ok && !n.onWizard(k.Kind) && n.toast != nil {
 			n.toast(k.Kind + " has no guided setup — Enter edits its example")
 		}
 		return nil
 	}
-	if ev.Rune() == 'v' {
+	if Typed(ev) == 'v' {
 		if k, ok := n.selectedKind(); ok {
 			n.validateOnly(k)
 		}
@@ -187,13 +187,13 @@ func (n *NewKind) handlePickKey(ev *tcell.EventKey) *tcell.EventKey {
 
 func (n *NewKind) handleIssuesKey(ev *tcell.EventKey) *tcell.EventKey {
 	switch {
-	case ev.Rune() == 'e':
+	case Typed(ev) == 'e':
 		n.reEdit()
 		return nil
-	case ev.Rune() == 'a' && n.held:
+	case Typed(ev) == 'a' && n.held:
 		n.finish(n.current, n.buffer)
 		return nil
-	case ev.Rune() == 'a' && n.inFlight.busy(turnKey, n.toast): // the apply a started is still out
+	case Typed(ev) == 'a' && n.inFlight.busy(turnKey, n.toast): // the apply a started is still out
 		return nil
 	case ev.Key() == tcell.KeyEscape:
 		if path := n.abandon(); path != "" && n.toast != nil {

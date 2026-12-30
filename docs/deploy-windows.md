@@ -106,9 +106,9 @@ This single command downloads and starts everything **inside Docker** — nothin
 else to install on your PC. The first run downloads the images: a few minutes,
 depending on your connection. Later runs take seconds.
 
-On a PC with an ARM processor, run `./deploy/selfhost/up.sh --build` instead: the
-image is `linux/amd64` only, and `--build` compiles lumnik for your machine. That
-first run takes 10 to 20 minutes.
+On a PC with an ARM processor, the Open image runs as it is, from version 1.26.0. The Pro
+image is `linux/amd64` only: run `./deploy/selfhost/up.sh --build` instead, which compiles
+lumnik for your machine. That first run takes 10 to 20 minutes.
 
 **What the end must look like** — the last lines, in this order:
 
@@ -117,6 +117,9 @@ first run takes 10 to 20 minutes.
   hubadmin: per-install password set (HUBADMIN_PASSWORD in .env)
   integrator: per-install password set (INTEGRATOR_PASSWORD in .env)
   tenant_id and user_id: admin-only
+  access tokens: 300 s
+  lumnik-spa: no password grant
+  lm-cli: no password grant
 
   Hub:       http://localhost:8080   (health: ./deploy/selfhost/health.sh)
   Keycloak:  http://localhost:8180/realms/lumnik

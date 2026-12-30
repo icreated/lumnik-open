@@ -84,7 +84,8 @@ class RestEndpointReaderRepeatedPageTest {
         assertThatThrownBy(() -> readAll(pagination, 1000))
             .isInstanceOf(ConnectorException.class)
             .hasMessage("Endpoint 'products': the source answered the same page twice in a row — the paging parameter"
-                + " is not reaching it (check the pagination's parameter names, or use the source's preset)");
+                + " is not reaching it (check the pagination's parameter names, or use the source's preset; for a list the"
+                + " source answers whole, declare total_path, or pagination kind: none)");
     }
 
     @Test

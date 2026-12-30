@@ -1,6 +1,7 @@
 package io.lumnik.hub.ask;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -110,6 +111,15 @@ final class AskSentences {
                 + "votre question — vérifiez le SQL avant de vous y fier.");
     }
 
+    /** #2842: {@link #nothingCounted}, for a query that wrote its « no » itself. */
+    static String answeredNo(String lang) {
+        return pick(lang,
+            "The query found nothing. There may really be none, or the query did not capture your question (a name "
+                + "written with other accents, for example) — verify the SQL before relying on it.",
+            "La requête n'a rien trouvé. Il n'y en a peut-être vraiment aucun, ou la requête n'a pas saisi votre "
+                + "question (un nom écrit avec d'autres accents, par exemple) — vérifiez le SQL avant de vous y fier.");
+    }
+
     static String unbackedAnswer(String lang) {
         return pick(lang,
             "The phrased answer stated a figure these rows do not back, so it is withheld. "
@@ -179,6 +189,23 @@ final class AskSentences {
                 + "Ask again, naming the columns you want.",
             "Je n'exécuterai pas cette requête : elle nomme « " + table + " » d'une façon que je ne peux pas vérifier "
                 + "contre les colonnes de ce périmètre. Reformulez en nommant les colonnes voulues.");
+    }
+
+    /** #2841: {@code asked} opens a date on one side, and the query bounds it otherwise. */
+    static String openDateBounded(String lang, OpenDates.Open asked) {
+        String words = asked.written();
+        if (asked.side() == OpenDates.Side.FROM)
+            return pick(lang,
+                "I won't run this: '" + words + "' has a first day and no last one, and the query bounds the dates "
+                    + "otherwise. Ask with both dates: 'from " + asked.bound() + " to [date]'.",
+                "Je n'exécuterai pas cette requête : « " + words + " » a un premier jour et pas de dernier, et la requête "
+                    + "borne les dates autrement. Donnez les deux dates : « du " + asked.bound() + " au [date] ».");
+        LocalDate last = asked.bound().minusDays(1);
+        return pick(lang,
+            "I won't run this: '" + words + "' has a last day and no first one, and the query bounds the dates "
+                + "otherwise. Ask with both dates: 'from [date] to " + last + "'.",
+            "Je n'exécuterai pas cette requête : « " + words + " » a un dernier jour et pas de premier, et la requête "
+                + "borne les dates autrement. Donnez les deux dates : « du [date] au " + last + " ».");
     }
 
     /** #1974: a distance measured from something no point of this scope declares. */

@@ -194,10 +194,12 @@ ID        CONNECTOR          ENDPOINT  STATUS     IN     OUT    SKIPPED  DEAD-LE
 - The first run reads everything the topic still retains. A partition added later is read
   from its beginning.
 - Nothing is set up on the broker: no consumer group, and each connector keeps its own position.
+- **A connector pointed at another `topic`, other `brokers` or another `name` reads from the beginning.** `lm apply` says
+  so and names what changed. The rows already in the hub table stay.
 
 ### The head is the target
 
-When a run starts, it reads the **head** of every partition (the high watermark), reads up to
+When a run starts, it reads the **head** of every partition (its last committed message), reads up to
 it, then completes. A message produced while the run reads belongs to the **next** run:
 
 ```yaml
@@ -221,6 +223,11 @@ d65e5304  acme-kafka-live  default   Completed  1320  1320  0        0          
 
 The first run read the 1 320 messages present at its start, and completed while the feeder was
 still writing. The second read the 2 602 that arrived since. Together 3 922, the feeder's count.
+
+**Transactions.** A message lands once its transaction is committed, never when it is aborted. While a transaction is
+open, the head stops before it: the messages after it, whoever wrote them, wait for a later run. So a transaction that
+is never closed freezes its partition: the runs are `Completed` with `IN 0`. Find it on the broker with
+`kafka-transactions.sh find-hanging`.
 
 A run is reported **`Partial`** in two cases only:
 

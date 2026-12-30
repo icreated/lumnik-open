@@ -94,7 +94,7 @@ func hookKey(hk types.Hook) string { return hk.ID }
 // registered once, in-memory, from classpath manifests at startup; there is nothing here to
 // reload individually (#610, same finding as `lm hook reload`).
 func (h *Hooks) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	if ev.Rune() == 'r' {
+	if Typed(ev) == 'r' {
 		h.Refresh()
 		return nil
 	}

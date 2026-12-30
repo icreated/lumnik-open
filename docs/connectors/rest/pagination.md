@@ -56,7 +56,7 @@ Two presets require an override:
 
 PrestaShop answers XML unless asked. Either read it as it answers, with `response_format: xml` and
 `response_path: $.products.product` ([An answer in XML](../rest.md#an-answer-in-xml)), or put
-`output_format=JSON` in the endpoint's `path:`. It gives no total, so the read stops on a short page.
+`output_format=JSON` in the endpoint's `path:`. It gives no total, so the read stops on an empty page.
 
 An OData service sends the next link and the total only when asked, so the endpoint's `path:` carries
 the query option. `odata-v2` needs `$format=json&$inlinecount=allpages`, `odata-v4` needs `$count=true`.
@@ -141,7 +141,8 @@ pagination:
 ```
 
 `page` stops at `total_pages_path`, `has_more_path` or `last_path` (whichever you declare), and
-on the first empty page.
+on the first empty page. With `total_pages_path`, an empty page before the last one is a hole: the run
+goes on, up to three empty pages in a row.
 
 **`offset`** — a row offset and a limit:
 
@@ -157,6 +158,14 @@ pagination:
   limit: 500
   response_path: $.data
 ```
+
+`offset` stops on an empty page, or once `total_path` rows are read. A short page does not stop it: many APIs cap
+`limit` without a word, and answer 50 rows for a limit of 100. The next request starts after the rows answered. So a run
+sends one more request than the pages it needs; `total_path` spares it when every page was full. A source that refuses
+that last request (HTTP 400, 404 or 416) ends the read too. So does one that answers its last, shorter page again. The run
+first asks further, a few rows at a time and never past a row it has not seen, as the source may hide rows between two pages;
+`total_path` spares these requests. `lm source rest test` says when the first
+page is short: `50 items for a limit of 100`.
 
 Some APIs carry both in one parameter, `offset,count` — PrestaShop's `?limit=0,50`, MySQL's
 `LIMIT 0,50`. Name the same parameter twice: `offset_param: limit` and `limit_param: limit` send

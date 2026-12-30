@@ -361,12 +361,31 @@ A date the question writes is a filter, and the column's type decides how:
 | a month, *« … en juillet 2026 »* | `>= '2026-07-01' AND < '2026-08-01'` | the same range |
 | a day inside a month, *« … en juillet 2026 après le 4 »* | `>= '2026-07-05' AND < '2026-08-01'` | the same range |
 | December, *« … en décembre 2026 après le 15 »* | `>= '2026-12-16' AND < '2027-01-01'` | the same range |
+| since a month, *« depuis mars 2026 »* | `>= '2026-03-01'`, and no end | the same |
+| after a month, *« après mars 2026 »* | `>= '2026-04-01'`, and no end | the same |
+| before a month, *« avant octobre 2026 »* | `< '2026-10-01'`, and no start | the same |
+| up to a month, *« jusqu'en juin 2026 »* | `< '2026-07-01'`, June included | the same |
 | a day no row holds | no row, with the zero-row caveat — not a refusal | the same |
 
 - Recognised: an ISO date (`2026-07-02`, a time after it allowed), or a month with its year
   (*juillet 2026*, *1er juillet 2026*, *July 2026*, *July 2, 2026*, *the 4th of July 2026*).
 - A month written without a day (*juillet 2026*) has its bounds computed by the hub, the turn of the year included.
   *« après le 4 »* moves only the start: the month still ends on its last day.
+- **A date open on one side keeps one bound.** The words: *depuis, à partir de, dès, après, avant, jusqu'à*; *since,
+  starting, after, before, until, up to, from … onwards*. A query that adds another bound is refused, and the refusal says
+  how to ask with both dates:
+
+    > I won't run this: 'since March 2026' has a first day and no last one, and the query bounds the dates otherwise. Ask with both dates: 'from 2026-03-01 to [date]'.
+
+- **Such a bound counts whole days, on a timestamp too.** When the model writes `> '2026-02-28'` or `<= '2026-09-30'`, the
+  hub writes `>= '2026-03-01'` or `< '2026-10-01'` before it runs the query; a `BETWEEN` becomes the same two bounds. The
+  SQL shows it. A bound at another hour, or at midnight elsewhere than in UTC, is refused.
+- **A negation is read too.** `NOT (d >= '2026-03-01')` gives the rows before March: refused for *« depuis mars 2026 »*. So is
+  a bound inside `NOT EXISTS`, `NOT IN` or `EXCEPT`, unless the question leaves rows out itself (*« qui n'ont pas commandé
+  depuis mars 2026 »*, *« sauf ceux qui… »*).
+- *orders from March 2026* are March's: *from* alone opens nothing.
+- Left to the model: both sides of one date (*« avant et après mars 2026 »*), and a second date the hub does not read
+  (*« depuis le 4 mars jusqu'au 10 juin 2026 »*). Write the year of each date.
 - *« avant le 10 »* inside a month is left to the model. Check the end of the range in the SQL.
 - Left to the model:
     - `01/07/2026` (first of July or seventh of January?);
@@ -380,6 +399,13 @@ A date the question writes is a filter, and the column's type decides how:
   [Dates across sources](../entities-types.md).
 - The model may count where you asked for the list (*« Quelles commandes… »* answered with `COUNT(*)`): the range is
   right, the SQL shows the shape.
+
+## Asking for the highest or the latest
+
+A row with no value never comes first. *« La commande la plus chère »* is the highest amount there is, not the order whose
+amount is missing, and the lowest is an amount too: the hub adds `NULLS LAST` to every descending order, writes it over a
+`NULLS FIRST`, and the SQL shows it. To see the rows with no value, ask for them: *« les commandes sans montant »*. When the
+question asks for them first (*« en mettant d'abord celles sans montant »*), a `NULLS FIRST` the model wrote is kept.
 
 ## Asking in another unit
 

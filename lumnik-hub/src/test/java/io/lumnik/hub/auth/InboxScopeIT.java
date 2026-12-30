@@ -22,6 +22,7 @@ import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasToString;
 
 /**
  * #1209: a decision belongs to the scope of the Process or Workflow that raised it. A user bound
@@ -189,7 +190,7 @@ class InboxScopeIT {
   @Test
   void the_detail_keeps_to_the_callers_scopes() {
     as("lm_user", "scope:ventes").get("/api/inbox/" + achats).then().statusCode(404);
-    as("lm_user", "scope:ventes").get("/api/inbox/" + ventes).then().statusCode(200).body("id", equalTo((int) ventes));
+    as("lm_user", "scope:ventes").get("/api/inbox/" + ventes).then().statusCode(200).body("id", hasToString(String.valueOf(ventes)));
   }
 
   /** #2222: from an app, knowing an id never opens another scope's decision — nor an orphan. */

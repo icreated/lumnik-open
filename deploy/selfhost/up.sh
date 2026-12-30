@@ -123,7 +123,9 @@ fi
 # H2 file, its realm moved there (#1997) — before it starts.
 if [[ "$BUILD" -eq 0 ]]; then
   echo "==> pulling images"
-  "${COMPOSE[@]}" pull || { echo "!! image pull failed — if the ghcr image is private run 'docker login ghcr.io', or use --build to compile from source" >&2; exit 1; }
+  # shellcheck source=deploy/selfhost/image.sh
+  source deploy/selfhost/image.sh
+  "${COMPOSE[@]}" pull || { advise_on_pull; exit 1; }
 fi
 # shellcheck source=deploy/selfhost/volumes.sh
 source deploy/selfhost/volumes.sh
@@ -292,6 +294,12 @@ for _ in $(seq 1 60); do
       shorten_access_tokens http://localhost:8180
     with_kc_token "password grants unchecked (docs/operations/upgrade.md#the-public-clients-take-no-password)" \
       close_password_grants http://localhost:8180
+    if tls_host="$(tls_facade_host)"; then
+      with_kc_token "the app's sign-in address unchecked (docs/deploy.md#one-https-origin-the-tls-proxy)" \
+        open_app_address http://localhost:8180 "$tls_host"
+    else
+      echo "  !! could not read the TLS façade's address from the hub — the app's sign-in address unchecked (docs/deploy.md#one-https-origin-the-tls-proxy)"
+    fi
     echo ""
     echo "  Hub:       http://localhost:8080   (health: ./deploy/selfhost/health.sh)"
     echo "  Keycloak:  http://localhost:8180/realms/lumnik"

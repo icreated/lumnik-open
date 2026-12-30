@@ -37,7 +37,7 @@ class EntityProcessTargetsMissTest {
     @Test
     void aMissIsReloadedOnceNotOncePerTableOfEveryBatch() {
         for (int i = 0; i < 5; i++) {
-            assertThat(targets.anyObserving(1L, "connector.t_orders" + i)).isFalse();
+            assertThat(targets.keyColumns(1L, "connector.t_orders" + i)).isEmpty();
         }
 
         assertThat(reloads.get()).as("one reload for five tables, each asked for as a source and as a lookup").isEqualTo(1);
@@ -45,9 +45,9 @@ class EntityProcessTargetsMissTest {
 
     @Test
     void theMissIsAskedAgainOnceItHasExpired() {
-        targets.anyObserving(1L, "connector.t_orders");
+        targets.keyColumns(1L, "connector.t_orders");
         now.addAndGet(EntityProcessTargets.MISS_MILLIS + 1);
-        targets.anyObserving(1L, "connector.t_orders");
+        targets.keyColumns(1L, "connector.t_orders");
 
         assertThat(reloads.get()).isEqualTo(2);
     }

@@ -66,6 +66,16 @@ public class EventRetentionPurger {
     @ConfigProperty(name = "lumnik.events.retention-days", defaultValue = "30")
     int retentionDays;
 
+    /**
+     * How many events come after a cursor, counted no further than {@code atMost}. Counted, never two ids subtracted: the
+     * ids jump after a restore (#2845), and one unread event would read as millions.
+     */
+    long unread(long xact, long id, long atMost) {
+        return ((Number) em.createNativeQuery("SELECT count(*) FROM (SELECT 1 FROM core.event_outbox "
+                + "WHERE (xact_id, id) > (:xact, :id) LIMIT :atMost) q")
+            .setParameter("xact", xact).setParameter("id", id).setParameter("atMost", atMost).getSingleResult()).longValue();
+    }
+
     @Scheduled(cron = "0 30 4 * * ?", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void tick() {
         TenantContext.runAsSystem(this::purge);
@@ -86,17 +96,15 @@ public class EventRetentionPurger {
         long floorXact = ((Number) slowest.get(0)[0]).longValue();
         Number floor = (Number) slowest.get(0)[1];
 
-        Number maxId = (Number) em.createNativeQuery(
-            "SELECT MAX(id) FROM core.event_outbox").getSingleResult();
-        if (maxId != null && maxId.longValue() - floor.longValue() > STALE_CURSOR_LAG_WARN) {
-            LOG.warnf("EventRetentionPurger: floor %d lags max event id %d by more than %d — "
+        if (unread(floorXact, floor.longValue(), STALE_CURSOR_LAG_WARN + 1) > STALE_CURSOR_LAG_WARN) {
+            LOG.warnf("EventRetentionPurger: more than %d events come after the slowest cursor, at event %d — "
                       + "retention is pinned to the slowest consumer cursor. Only if that consumer "
                       + "has been decommissioned (not merely lagging — e.g. a node that is down), "
                       + "drop its abandoned cursor to let retention advance: "
                       + "DELETE FROM core.event_consumer WHERE consumer_name = '<decommissioned>'. "
                       + "Deleting a live consumer's cursor makes it permanently miss every event "
                       + "purged below the new floor.",
-                      floor.longValue(), maxId.longValue(), STALE_CURSOR_LAG_WARN);
+                      STALE_CURSOR_LAG_WARN, floor.longValue());
         }
 
         int purged = ((Number) em.createNativeQuery(DELETE_ACKED)

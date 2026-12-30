@@ -85,6 +85,9 @@ public class ParseNumberHook implements CellHook {
   /** Why {@code auto} refuses a number it could read two ways (#2472). */
   private static final String AMBIGUOUS_SEPARATOR = "one separator before three digits reads two ways: declare decimal-separator";
 
+  /** Why {@code (-5)} is refused (#2835): negated twice, it was read as 5. */
+  private static final String SIGNED_TWICE = "a sign stands inside the parentheses that already say the number is negative";
+
   /** Why a declared separator refuses {@code 12.5} under a comma (#2701): it was read as 125. */
   private static final String MISPLACED_SEPARATOR =
       "a separator other than decimal-separator stands elsewhere than between groups of three digits";
@@ -110,6 +113,7 @@ public class ParseNumberHook implements CellHook {
 
     // Strip currency symbols, spaces
     str = NOISE.matcher(str).replaceAll("");
+    if (negative && (str.startsWith("-") || str.startsWith("+"))) throw new SeparatorRefused(SIGNED_TWICE);
 
     // Normalize decimal separator
     if ("auto".equals(decimalSep)) {
@@ -140,7 +144,7 @@ public class ParseNumberHook implements CellHook {
     return str.replace(thousands, "").replace(',', '.');
   }
 
-  /** A number whose separators cannot be read: the cell is refused with its message. */
+  /** A number whose separators, or sign, cannot be read: the cell is refused with its message. */
   static final class SeparatorRefused extends RuntimeException {
     SeparatorRefused(String reason) {
       super(reason, null, false, false);

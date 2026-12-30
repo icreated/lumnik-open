@@ -197,6 +197,9 @@ class RestEngineBreadthIT {
         stubFor(post(urlEqualTo(path)).atPriority(1).withHeader("Content-Type", containing("application/json"))
             .withRequestBody(equalToJson("{\"domain\":[],\"fields\":[\"name\"],\"offset\":2,\"limit\":2}"))
             .willReturn(okJson("[{\"id\":3,\"name\":\"Z\"}]")));
+        stubFor(post(urlEqualTo(path)).atPriority(1).withHeader("Content-Type", containing("application/json"))
+            .withRequestBody(equalToJson("{\"domain\":[],\"fields\":[\"name\"],\"offset\":3,\"limit\":2}"))
+            .willReturn(okJson("[]")));
 
         UUID id = seed(
             "{\"kind\":\"rest-generic\",\"base_url\":\"http://localhost:" + wm.port()
@@ -212,7 +215,7 @@ class RestEngineBreadthIT {
         RunStatus s = TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L)));
         assertInstanceOf(RunStatus.Completed.class, s);
         assertEquals(3L, count(table));
-        verify(2, postRequestedFor(urlEqualTo(path)));
+        verify(3, postRequestedFor(urlEqualTo(path)));
     }
 
     /** page pagination (has_more) + HTTP Basic auth header. */

@@ -119,7 +119,7 @@ func (s *Secrets) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		s.delete()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'n':
 		s.create()
 		return nil

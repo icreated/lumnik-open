@@ -232,36 +232,59 @@ class ExportEntryDrainerIT extends ExportEntryITSupport {
                 .isAfterOrEqualTo(runs.get(i - 1).endedAt().minusMillis(5));
     }
 
-    /** Review Focus 3: a hub that died with an entry run Running — reaped, and the queue goes on. */
-    @Test
-    void a_reaped_entry_run_lets_the_queue_go_on() throws Exception {
-        parcel("L-2", "P2", "2");
-        enter("L-1");
-        UUID exportId = Jdbc.queryOne(adminDs, "export id", "SELECT id FROM connector.export_manifest "
-            + "WHERE tenant_id = ? AND name = ?", ps -> {
-                ps.setLong(1, TENANT);
-                ps.setString(2, EXPORT);
-            }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+    /** The oldest waiting delivery taken by a run {@code Running} that no hub carries, under {@code sha}: a hub that died. */
+    private UUID deadRun(String sha) {
         UUID dead = Jdbc.queryOne(adminDs, "dead run", "INSERT INTO connector.export_run (tenant_id, export_id, "
             + "export_name, scope, entity_name, destination_kind, manifest_sha256, trigger, artifact_time, status, "
-            + "started_at, event_id, doc_key, entry_seq) SELECT tenant_id, ?, export_name, scope, entity_name, 'sftp', "
-            + "'sha', 'entry', observed_at, 'Running', now(), event_id, doc_key, entry_seq "
-            + "FROM connector.export_obligation WHERE tenant_id = ? RETURNING id", ps -> {
-                ps.setObject(1, exportId);
+            + "started_at, event_id, doc_key, entry_seq) SELECT tenant_id, export_id, export_name, scope, entity_name, "
+            + "'sftp', ?, 'entry', observed_at, 'Running', now(), event_id, doc_key, entry_seq "
+            + "FROM connector.export_obligation WHERE tenant_id = ? AND status = 'Pending' "
+            + "ORDER BY event_xact, event_id LIMIT 1 RETURNING id", ps -> {
+                ps.setString(1, sha);
                 ps.setLong(2, TENANT);
             }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
-        Jdbc.update(adminDs, "taken", "UPDATE connector.export_obligation SET status = 'Taken', run_id = ?, "
-            + "attempts = 1 WHERE tenant_id = ?", ps -> {
-                ps.setObject(1, dead);
-                ps.setLong(2, TENANT);
-            });
+        Jdbc.update(adminDs, "taken", "UPDATE connector.export_obligation o SET status = 'Taken', run_id = r.id, "
+            + "attempts = 1 FROM connector.export_run r WHERE r.id = ? AND o.tenant_id = r.tenant_id "
+            + "AND o.event_id = r.event_id", ps -> ps.setObject(1, dead));
+        return dead;
+    }
+
+    /**
+     * #2843: a hub that died with an entry run Running. The document leaves again, before the ones behind it — after
+     * the pause an unreachable destination gives, so a document that takes the hub down does not do it in a loop.
+     */
+    @Test
+    void a_reaped_entry_run_puts_its_document_back_at_the_head_of_the_queue() throws Exception {
+        parcel("L-1", "P1", "1");
+        parcel("L-2", "P2", "2");
+        enter("L-1", "L-2");
+        UUID dead = deadRun(AuditRecorder.sha256(StoredExports.row(adminDs, TENANT, EXPORT).yaml()));
         assertThat(drainer.drain()).as("the run in flight holds the queue").isEmpty();
 
         reaper.reap(Instant.now(), Duration.ZERO);
-        enter("L-2");
+
+        assertThat(drainer.drain()).as("paused").isEmpty();
+        assertThat(pending()).isEqualTo(2);
+        Jdbc.update(adminDs, "a minute later", "UPDATE connector.export_queue_hold SET next_attempt_at = now() "
+            + "WHERE tenant_id = ? AND state = 'Paused'", ps -> ps.setLong(1, TENANT));
         drainAll();
 
-        assertThat(docs(runs())).containsExactly("L-1:Failed/interrupted", "L-2:Completed");
+        assertThat(docs(runs())).containsExactly("L-1:Failed/interrupted", "L-1:Completed", "L-2:Completed");
+        assertThat(runs().get(1).retryOf()).isEqualTo(dead);
+        assertThat(remote(path("loading-L-1-1.csv"))).isNotNull();
+    }
+
+    /** #2843: the Export was applied again since the run started: its delivery is tried at once under the new definition. */
+    @Test
+    void a_reaped_run_of_an_older_definition_does_not_pause_the_queue() throws Exception {
+        parcel("L-1", "P1", "1");
+        enter("L-1");
+        deadRun("another definition");
+
+        reaper.reap(Instant.now(), Duration.ZERO);
+        drainAll();
+
+        assertThat(docs(runs())).containsExactly("L-1:Failed/interrupted", "L-1:Completed");
     }
 
     /** Review Focus 4: a removed Workflow fails what waits (its scope can no longer be checked); a disabled one does not. */

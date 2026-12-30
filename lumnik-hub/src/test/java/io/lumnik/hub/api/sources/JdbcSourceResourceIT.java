@@ -1,6 +1,7 @@
 package io.lumnik.hub.api.sources;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.LogProbe;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +10,8 @@ import io.restassured.http.ContentType;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.Driver;
+import org.postgresql.util.PGPropertyUtil;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.MountableFile;
 
@@ -102,6 +105,26 @@ class JdbcSourceResourceIT {
         .then().statusCode(200)
               .body("tables.name", hasItems("c_bpartner", "m_product", "c_order"))
               .body("tables.name", not(hasItems("t_temp", "ad_meta")));
+  }
+
+  /**
+   * #2850: pgjdbc logs the URL it cannot read, or the part it stumbles on: a password read as a port, a URL with no
+   * slash after its host, one with a slash too many. The caller reads a refusal; the log must not read the password.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "jdbc:postgresql://reader:Sup3rSecret@erp-db/erp",
+      "jdbc:postgresql://erp-db?user=reader&password=Sup3rSecret",
+      "jdbc:postgresql://reader:Sup3r/Secret@erp-db/erp"})
+  void a_password_in_a_url_the_driver_does_not_read_is_not_logged(String url) {
+    List<String> logged = new ArrayList<>();
+    logged.addAll(LogProbe.warnings(Driver.class, () -> logged.addAll(LogProbe.warnings(PGPropertyUtil.class, () ->
+        given().headers(TestIdentity.tenantAndUser(1))
+            .contentType(ContentType.JSON)
+            .body(Map.of("url", url, "user", "u", "password", "p"))
+            .when().post("/api/platform/sources/jdbc/test")
+            .then().statusCode(400).body(not(containsString("Sup3r")))))));
+    assertThat(logged).isEmpty();
   }
 
   /** #2002: the cloud metadata address is never a source — refused at every door, before any connection. */

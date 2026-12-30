@@ -32,7 +32,7 @@ func (a *App) showAuthLost() {
 	body.SetBorder(true).SetTitle(" auth ")
 	body.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		switch {
-		case ev.Rune() == 'L' || ev.Rune() == 'l':
+		case resources.Typed(ev) == 'L' || resources.Typed(ev) == 'l':
 			a.setRoot(a.rootFlex)
 			a.reLogin()
 			return nil

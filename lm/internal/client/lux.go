@@ -65,6 +65,9 @@ type LuxReason struct {
 	// Column and Count say how many rows the entity left out, and for a value of which column (#2720).
 	Column string `json:"column,omitempty" yaml:"column,omitempty"`
 	Count  int    `json:"count,omitempty" yaml:"count,omitempty"`
+	// Holds and Held are the dates of the older export a source holds and of the newest it held before (#2840).
+	Holds string `json:"holds,omitempty" yaml:"holds,omitempty"`
+	Held  string `json:"held,omitempty" yaml:"held,omitempty"`
 }
 
 // LuxSummary counts the rules in each state of each floor.

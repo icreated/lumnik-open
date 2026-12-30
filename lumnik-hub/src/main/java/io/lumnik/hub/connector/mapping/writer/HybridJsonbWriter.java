@@ -480,6 +480,9 @@ public class HybridJsonbWriter {
             .filter(col -> HybridJsonbSpec.RESERVED_COLUMNS.contains(col)
                 || spec.promote().stream().anyMatch(p -> p.name().equals(col)))
             .toList();
+        // the table's columns, not the spec's: another endpoint may fill one of the key's, which the row keeps
+        Set<String> held = emission.leaving().isEmpty() ? Set.of() : loadColumns(c, spec.table());
+        String left = DynamicTableWriter.returningLeft(emission.leaving().stream().filter(held::contains).toList());
         List<ParsedItem> parsed = new ArrayList<>(items.size());
         boolean[] shadowed = new boolean[items.size()];
         Map<String, Integer> lastOf = new HashMap<>();
@@ -514,7 +517,7 @@ public class HybridJsonbWriter {
                 for (int start = 0; start < live.size(); start += sub) {
                     int end = Math.min(start + sub, live.size());
                     try (PreparedStatement ps = tx.prepareStatement(buildInsertSql(spec, end - start)
-                        + returningChange(spec) + DynamicTableWriter.returningCarried("cur", present))) {
+                        + returningChange(spec) + DynamicTableWriter.returningCarried("cur", present) + left)) {
                         int base = 0;
                         for (int k = start; k < end; k++) {
                             int r = live.get(k);
@@ -534,6 +537,8 @@ public class HybridJsonbWriter {
                                     DynamicTableWriter.stageEvent(outbox, JSON, tenantId, source, entity, hash, runId,
                                         inserted ? "insert" : "update", rs.getLong(4),
                                         DynamicTableWriter.carriedOf(rs, 6, carried, present));
+                                    DynamicTableWriter.stageLeft(outbox, JSON, tenantId, source, entity, runId, hash,
+                                        rs.getString(6 + present.size()));
                                 }
                             }
                         }

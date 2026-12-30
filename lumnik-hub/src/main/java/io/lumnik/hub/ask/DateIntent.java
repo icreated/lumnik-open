@@ -7,10 +7,12 @@ import java.time.YearMonth;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Does the question write a date (#1330)? Only then does the SQL prompt carry the date rule. The prompt's "never guess
@@ -43,6 +45,9 @@ final class DateIntent {
         "decembre", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
         "november", "december");
 
+    /** The month names that are no other word: "may be late" names no month. */
+    static final String UNAMBIGUOUS_MONTHS = MONTHS.stream().filter(m -> !m.equals("may")).collect(Collectors.joining("|", "(?:", ")"));
+
     /**
      * "juillet 2026", "1er juillet 2026", "4 juillet 2026", "July 2026", "July 2, 2026", "July 2nd 2026", "2nd July
      * 2026", "4th of July 2026".
@@ -67,7 +72,7 @@ final class DateIntent {
             + "(\\d{4})\\b");
 
     /** The ordinals of TRIMESTRE and QUARTER, in quarter order: a word's index / 2 + 1 is its quarter. */
-    private static final List<String> ORDINALS = List.of("1er", "premier", "2e", "deuxieme", "3e", "troisieme",
+    static final List<String> ORDINALS = List.of("1er", "premier", "2e", "deuxieme", "3e", "troisieme",
         "4e", "quatrieme", "first", "1st", "second", "2nd", "third", "3rd", "fourth", "4th");
 
     private DateIntent() {}
@@ -86,31 +91,64 @@ final class DateIntent {
             String month = String.valueOf(monthOf(named));
             if (day == null ? exists(named.group(4), month, "1") : exists(named.group(4), month, day)) return true;
         }
-        return !quarters(question).isEmpty();
+        return !quartersByPosition(folded, folded).isEmpty();
+    }
+
+    /** A date the question writes, where it stands in the folded text: from its {@code first} day to its {@code next}, excluded. */
+    record Mention(int start, int end, LocalDate first, LocalDate next) {}
+
+    /** Every date {@code folded} writes whose bounds are PostgreSQL dates, in the order it writes them (#2841). */
+    static List<Mention> mentions(String folded) {
+        Map<Integer, Mention> byPosition = new TreeMap<>();
+        ISO_DATE.matcher(folded).results().filter(iso -> exists(iso.group(1), iso.group(2), iso.group(3)))
+            .forEach(iso -> day(byPosition, iso, iso.group(1), iso.group(2), iso.group(3)));
+        NAMED_MONTH.matcher(folded).results().forEach(named -> {
+            String day = named.group(1) != null ? named.group(1) : named.group(3);
+            String month = String.valueOf(monthOf(named));
+            if (day != null && exists(named.group(4), month, day)) day(byPosition, named, named.group(4), month, day);
+            else if (day == null) wholeMonth(named).ifPresent(m -> byPosition.put(named.start(),
+                new Mention(named.start(), named.end(), m.atDay(1), m.plusMonths(1).atDay(1))));
+        });
+        quartersByPosition(folded, folded).forEach((start, q) -> byPosition.put(start,
+            new Mention(start, start + q.written().length(), q.quarter().start(), q.quarter().endExclusive())));
+        return List.copyOf(byPosition.values());
+    }
+
+    private static void day(Map<Integer, Mention> byPosition, MatchResult m, String year, String month, String day) {
+        LocalDate first = LocalDate.of(Integer.parseInt(year), Integer.parseInt(month), Integer.parseInt(day));
+        if (first.getYear() >= 1 && first.plusDays(1).getYear() <= 9999)
+            byPosition.put(m.start(), new Mention(m.start(), m.end(), first, first.plusDays(1)));
     }
 
     /** #2193: a calendar quarter the question names, and the words it wrote it in, as written. */
     record Quarter(String written, CalendarQuarter quarter) {}
 
     /**
-     * The calendar quarters the question names with their year (#2193), in the order it writes them, each once: the
-     * closed list of {@link #Q_QUARTER}, {@link #TRIMESTRE} and {@link #QUARTER}. A quarter whose bounds are no
-     * PostgreSQL date ({@code Q3 0000}, {@code Q4 9999}) is none. The words are cut from the question as typed (folding
-     * keeps its length); from the folded text in the rare question whose folding does not.
+     * The calendar quarters the question names with their year (#2193) and does not open ({@link OpenDates}), in the
+     * order it writes them, each once: the closed list of {@link #Q_QUARTER}, {@link #TRIMESTRE} and {@link #QUARTER}.
+     * A quarter whose bounds are no PostgreSQL date ({@code Q3 0000}, {@code Q4 9999}) is none. The words are cut from
+     * the question as typed (folding keeps its length); from the folded text in the rare question whose folding does not.
      */
     static List<Quarter> quarters(String question) {
         if (Text.blank(question)) return List.of();
         String folded = QuestionWords.fold(question);
-        String words = folded.length() == question.length() ? question : folded;
+        String words = QuestionWords.typed(question, folded);
+        OpenDates.Reading read = OpenDates.read(question);
+        Map<CalendarQuarter, Quarter> once = new LinkedHashMap<>();
+        quartersByPosition(folded, words).forEach((start, q) -> {
+            if (read.whole(start)) once.putIfAbsent(q.quarter(), q);
+        });
+        return List.copyOf(once.values());
+    }
+
+    private static Map<Integer, Quarter> quartersByPosition(String folded, String words) {
         Map<Integer, Quarter> byPosition = new TreeMap<>();
         Q_QUARTER.matcher(folded).results().forEach(m ->
             named(byPosition, words, m, m.group(2), Integer.parseInt(m.group(1))));
         for (Pattern ordinal : List.of(TRIMESTRE, QUARTER))
             ordinal.matcher(folded).results().forEach(m ->
                 named(byPosition, words, m, m.group(2), ORDINALS.indexOf(m.group(1)) % 8 / 2 + 1));
-        Map<CalendarQuarter, Quarter> once = new LinkedHashMap<>();
-        for (Quarter q : byPosition.values()) once.putIfAbsent(q.quarter(), q);
-        return List.copyOf(once.values());
+        return byPosition;
     }
 
     private static void named(Map<Integer, Quarter> byPosition, String words, MatchResult m, String year, int quarter) {
@@ -121,17 +159,23 @@ final class DateIntent {
 
     /**
      * The months the question names whole, with their year and no day (#1976): "juillet 2026", never "4 juillet
-     * 2026". Their bounds are computed here, not by the model: given only "the first day of the next month", the 7B
-     * ran "en juillet 2026 après le 4" to 5 August, and could not turn December into January of the next year.
+     * 2026", nor « depuis juillet 2026 » ({@link OpenDates}). Their bounds are computed here, not by the model: given
+     * only "the first day of the next month", the 7B ran "en juillet 2026 après le 4" to 5 August, and could not turn
+     * December into January of the next year.
      */
     static List<YearMonth> wholeMonths(String question) {
         if (Text.blank(question)) return List.of();
+        OpenDates.Reading read = OpenDates.read(question);
         return NAMED_MONTH.matcher(QuestionWords.fold(question)).results()
-            .filter(named -> named.group(1) == null && named.group(3) == null)
-            .map(named -> YearMonth.of(Integer.parseInt(named.group(4)), monthOf(named)))
-            // both bounds a PostgreSQL date literal: not year 0, not December 9999 (an ERP's open end) -> '+10000-01-01'
-            .filter(month -> month.getYear() >= 1 && month.plusMonths(1).getYear() <= 9999)
+            .filter(named -> named.group(1) == null && named.group(3) == null && read.whole(named.start()))
+            .flatMap(named -> wholeMonth(named).stream())
             .distinct().toList();
+    }
+
+    /** Both bounds a PostgreSQL date literal: not year 0, not December 9999 (an ERP's open end) -> '+10000-01-01'. */
+    private static Optional<YearMonth> wholeMonth(MatchResult named) {
+        return Optional.of(YearMonth.of(Integer.parseInt(named.group(4)), monthOf(named)))
+            .filter(month -> month.getYear() >= 1 && month.plusMonths(1).getYear() <= 9999);
     }
 
     private static int monthOf(MatchResult named) {

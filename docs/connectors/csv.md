@@ -76,7 +76,8 @@ b2198671  csv-local-simple  default   Completed  2   2    0        0            
   `• 1 file(s) unchanged since they were last read — not read again`.
 - **A file that changed is read again in full** — replaced in place, or grown. The third run
   says `IN 3`. This holds even when the new copy kept the file's size and date.
-- **Every file is read again after you apply a changed `mapping:`.**
+- **Every file is read again after you apply a changed `mapping:`** or a changed place in `transport:` (host, path,
+  bucket…). `lm apply` names the place that changed.
 - **The table deduplicates**: after three runs it holds 3 rows, not 5.
 - `SKIPPED` and `DEAD-LETTERS` are explained [below](#malformed-rows-the-per-row-dlq).
 
@@ -173,6 +174,13 @@ cb56d3ce  orders-drop  default   Completed  0     0     0        0             2
 
     - Have the producer write under a name the glob does not match (`.tmp`), then rename it.
     - Archive a file only after its run is `Completed`.
+    - A file replaced while a run reads it fails that run, which names the file. The next run reads the new file from its
+      first row.
+    - A file that only grows is read on to its end. If lines are added just as the run meets that end, the run reads
+      them too, up to three times, before it goes on to the next file. A line that was cut in its middle lands once, whole. Lines added to a file the run has already left
+      are never read: write the file whole first. Under a mapping that uses
+      [`fill-down`](transformers.md#fill-down-a-value-written-once-for-the-rows-that-follow), any change to the file
+      asks for `lm endpoint reset-cursor`.
 
 ### SFTP — a remote folder, a secret, a fingerprint
 
@@ -346,7 +354,8 @@ parser:
     ```
 
     The value then reads `Client: "never received", chased`. `escape` is one character, not the
-    delimiter or the quote, and not allowed with `lines: true`.
+    delimiter or the quote, and not allowed with `lines: true`. It escapes the quote and itself: `\\` reads `\`. Before
+    anything else it stays: `C:\new\` lands as written. In quotes, write that last one twice: `"C:\new\\"`.
 
 - **A header name is trimmed.** ` DATE_MAJ ` gives `DATE_MAJ`. Values keep their padding;
   `clean: { strip: true }` removes it.
@@ -733,7 +742,10 @@ refresh:
   whole, with the same guards. A row the new version no longer holds leaves the table.
 - A version already read is not read again: nothing is published, nothing removed. As for a local file, `lm run get`
   says `• 1 file(s) unchanged since they were last read — not read again`.
-- An older export put back on the server is read like any other version, whatever its date.
+- **An older export put back is read like any other version, and its date comes with it.** The table is the last file
+  accepted: `data as of` and the coverage go back to that file's, not to the newest one ever read. The same holds for
+  one local file. The hub says it on the run, `COVERAGE` `2026-12-28 06:30 (back from 2026-12-29 06:30)`, and
+  [in `lm status`](../apps/lux.md#an-older-export-was-put-back). Put the newer export again, and everything comes back.
 - Without `snapshot: true`, the same remote file only ever adds rows.
 - A snapshot is read over **sftp** only. An s3 source reads every object under its prefix, never one key: `lm
   validate` refuses `refresh.snapshot` there.

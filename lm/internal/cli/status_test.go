@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -360,6 +361,12 @@ func TestStatusShowsTheExportsThatNeedAHand(t *testing.T) {
 			`"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"publication"}`),
 		exportJSON("partner", `,"waiting":"workflow loading is disabled","lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"empty"}`),
 		exportJSON("weights", `,"unitSuspended":"unit of weight moved"`),
+		exportJSON("scales", `,"undelivered":1,"unitSuspended":"unit of weight moved"`),
+		// #2843: a document that failed behind the next one's success, one of several, and one behind a held queue
+		exportJSON("parcels", `,"undelivered":1,"lastRun":{"status":"Completed","endedAt":"2026-12-26T05:00:00Z"}`),
+		exportJSON("pallets", `,"undelivered":3,"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"empty"}`),
+		exportJSON("crates", `,"undelivered":1,"lastRun":{"status":"Failed","endedAt":"2026-12-26T05:00:00Z","failureCode":"empty"}`),
+		exportJSON("boxes", `,"undelivered":2,"queue":{"state":"suspended","runId":"r","failures":1,"since":"2026-12-26T05:00:00Z","waiting":3}`),
 	}, ",")+"]")
 	out, errOut, code := runStatus(t, srv, "status")
 	assert.Equal(t, 0, code)
@@ -378,6 +385,11 @@ func TestStatusShowsTheExportsThatNeedAHand(t *testing.T) {
 		"carrier Invoice suspended: 3 waiting — lm export resume carrier",
 		"partner Invoice waiting: workflow loading is disabled; last run failed " + at + " (empty) — lm export status partner",
 		"weights Invoice suspended: unit of weight moved — apply it again",
+		"scales Invoice suspended: unit of weight moved — apply it again; 1 document failed, not delivered since — lm export runs scales",
+		"parcels Invoice 1 document failed, not delivered since — lm export runs parcels",
+		"pallets Invoice last run failed " + at + " (empty) — lm export status pallets; 3 documents failed, not delivered since — lm export runs pallets",
+		"crates Invoice last run failed " + at + " (empty) — lm export status crates; 1 document failed, not delivered since — lm export runs crates",
+		"boxes Invoice suspended: 3 waiting — lm export resume boxes; 2 documents failed, not delivered since — lm export runs boxes",
 	}, shown)
 }
 
@@ -434,5 +446,20 @@ func TestStatus_saysWhatASourceAccepts(t *testing.T) {
 	r.Trust.Reasons = []client.LuxReason{{Code: "run.failed", Component: "endpoint:a/b"}}
 	if row := statusRow(r); row[5] != "a/b: last run failed" {
 		t.Errorf("a doubt goes first: %q", row[5])
+	}
+}
+
+// An older export put back (#2840) lowers nothing: the figure and its date are that export's, and the row says so.
+func TestStatus_saysAnOlderExportIsBack(t *testing.T) {
+	r := client.LuxReason{Code: "delivery.stepped-back", Component: "endpoint:accounting/default",
+		Holds: "2026-12-28T05:30:00Z", Held: "2026-12-29T05:30:00Z"}
+	want := "accounting/default: an older export is back, of " + output.HumanTimeStr(r.Holds) + " — it held one of " +
+		output.HumanTimeStr(r.Held)
+	if got := acceptedWords(r); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// the hub gives neither its name nor its dates to who may not know the source
+	if got, want := acceptedWords(client.LuxReason{Code: r.Code}), "a source: an older export is back"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

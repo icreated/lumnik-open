@@ -25,6 +25,13 @@ public class RowEventGate {
 
     public static final String DATA_ROW_CHANGED = "data.row.changed";
 
+    /**
+     * Rows of a key left a table, and the run brought none (#2837): what the other sources hold of the fused row now shows,
+     * and may enter a condition no write tells of. Written for the Processes on an Entity over the table, and theirs alone
+     * ({@link EventPatterns#INTERNAL}). It carries the key, {@link Emission#leaving}: the row is gone.
+     */
+    public static final String ROW_LEFT = EventPatterns.INTERNAL;
+
     @Inject
     @DataSource("admin")
     AgroalDataSource adminDs;
@@ -35,9 +42,11 @@ public class RowEventGate {
      * What a write to {@code table} stages: whether it emits {@code data.row.changed} at all, and which of its columns
      * each event carries beside its payload — the key and status of every enabled Workflow with entries on it (#2232).
      * Columns carried make it emit.
+     *
+     * @param leaving the columns a {@link #ROW_LEFT} carries, empty when no process listens on an Entity over the table
      */
-    public record Emission(boolean emits, List<String> carried) {
-        static final Emission NONE = new Emission(false, List.of());
+    public record Emission(boolean emits, List<String> carried, List<String> leaving) {
+        static final Emission NONE = new Emission(false, List.of(), List.of());
     }
 
     public boolean enabled(Long tenantId, String table) {
@@ -53,8 +62,8 @@ public class RowEventGate {
                 subscribed = !carried.isEmpty() || subscribed(c, tenantId, table);
             }
             // a process on an Entity wants the changes of the tables the Entity fuses (#1833)
-            boolean emits = subscribed || entityTargets.anyObserving(tenantId, table);
-            return emits ? new Emission(true, carried) : Emission.NONE;
+            List<String> leaving = entityTargets.keyColumns(tenantId, table);
+            return subscribed || !leaving.isEmpty() ? new Emission(true, carried, leaving) : Emission.NONE;
         } catch (Exception e) {
             // Could not tell is not "no" (#2627): that answer landed the rows without their events, which no later run
             // sends.

@@ -59,7 +59,7 @@ class RowEventGateUnreadTest {
         when(c.prepareStatement(anyString())).thenReturn(ps);
         when(ps.executeQuery()).thenReturn(mock(ResultSet.class));   // no workflow, webhook, rule or process
         EntityProcessTargets targets = mock(EntityProcessTargets.class);
-        when(targets.anyObserving(1L, TABLE)).thenThrow(new IllegalStateException("registry reload failed"));
+        when(targets.keyColumns(1L, TABLE)).thenThrow(new IllegalStateException("registry reload failed"));
 
         assertThatThrownBy(() -> gate(ds, targets).emission(1L, TABLE))
             .hasMessage("the event subscriptions of connector.t_orders could not be read (an internal step failed):"

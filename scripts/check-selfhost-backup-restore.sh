@@ -57,6 +57,13 @@ untouched() {
 }
 
 sql lumnik "CREATE TABLE core.orders AS SELECT g AS id, md5(g::text) AS label FROM generate_series(1, 2000) g"
+# The numbers the receivers keep (#2845), at 10 and 5 in the snapshot.
+sql lumnik "CREATE TABLE core.event_outbox (id bigserial); CREATE TABLE core.metric_generation (id bigserial)"
+numbers() { sql lumnik "SELECT string_agg(last_value::text, ' ' ORDER BY sequencename) FROM pg_sequences WHERE schemaname = 'core' AND sequencename IN ('event_outbox_id_seq', 'metric_generation_id_seq')"; }
+# The bound the hub reads at its start, after its migrations and before it gives a number.
+bound() { sql postgres "SELECT coalesce((SELECT array_to_string(setconfig, ' ') FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE datname = 'lumnik' AND setrole = 0), 'none')"; }
+given() { sql lumnik "SELECT setval('core.event_outbox_id_seq', $1), setval('core.metric_generation_id_seq', $2)" >/dev/null; }
+given 10 5
 sql keycloak "CREATE TABLE realm AS SELECT 'lumnik' AS name"
 sql keycloak "ALTER TABLE realm OWNER TO keycloak"
 
@@ -113,6 +120,17 @@ expect "a restore killed half-way before: refused" "$RC $(live)" "1 3000 1"
 said "a restore killed half-way before: said" "lumnik_before_restore"
 sql postgres "DROP DATABASE lumnik_before_restore"
 
+run bash deploy/selfhost/restore.sh --sent-up-to 12 "$GOOD"
+untouched "a --sent-up-to with one number"
+said "a --sent-up-to with one number: said" "--sent-up-to takes two numbers"
+expect "a --sent-up-to with one number: nothing was stopped" "$(cat "$WORK/services")" ""
+
+# What the replaced database gave since the snapshot left the hub: the numbers go on past it, before the hub starts.
+given 5000 900
+run "FAIL_ON=SET lumnik.sent_up_to" bash deploy/selfhost/restore.sh "$GOOD"
+untouched "the bound cannot be written"
+expect "the bound cannot be written: they are the live ones" "$(numbers)" "5000 900"
+
 # A session that stays connected, as a reporting tool's: it is ended, the restore goes through.
 "${COMPOSE[@]}" exec -T postgres psql -X -q -U lumnik -d lumnik -c 'SELECT pg_sleep(120)' >/dev/null 2>&1 &
 run bash deploy/selfhost/restore.sh "$GOOD"
@@ -121,6 +139,9 @@ expect "the live names take connections" "$(sql postgres "SELECT bool_and(datall
 expect "the data is the snapshot's" "$(live)" "2000 1"
 expect "no other database is left after a restore" "$(databases)" "keycloak lumnik postgres"
 expect "the hub starts last" "$(tail -1 "$WORK/services")" "start hub"
+expect "the replaced database's last numbers are the bound" "$(bound)" "lumnik.sent_up_to=5000,900"
+said "the replaced database's last numbers are the bound: said" "go on past 5000, those of metric results past 900"
+given 5000 900   # as the hub does at its start
 expect "Keycloak's database opens to its role only" \
   "$(sql postgres "SELECT has_database_privilege('lumnik_app', 'keycloak', 'CONNECT'), pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'keycloak'")" "f|keycloak"
 expect "the read-only role cannot call set_config" \
@@ -132,5 +153,27 @@ rm "$GOOD/keycloak.dump"
 sql keycloak "INSERT INTO realm VALUES ('kept')"
 run bash deploy/selfhost/restore.sh "$GOOD"
 expect "a snapshot without Keycloak leaves its database alone" "$RC $(live)" "0 2000 2"
+
+run bash deploy/selfhost/restore.sh --sent-up-to 07000,08 "$GOOD"
+# The restore just above left its bound, and no hub started since to apply it.
+expect "the receivers' numbers count too, and a bound not applied yet: the highest of all" "$RC $(bound)" "0 lumnik.sent_up_to=7000,900"
+given 7000 900
+run "FAIL_ON=max(last_value)" bash deploy/selfhost/restore.sh "$GOOD"
+expect "a replaced database that does not say its numbers: nothing is restored" "$RC $(numbers)" "1 7000 900"
+said "a replaced database that does not say its numbers: said" "run it again with --sent-up-to"
+expect "a replaced database that does not say its numbers: the services start again" "$(tail -1 "$WORK/services")" "start keycloak hub"
+run "FAIL_ON=max(last_value)" bash deploy/selfhost/restore.sh --sent-up-to 8000,950 "$GOOD"
+expect "the receivers' numbers are enough then" "$RC $(bound)" "0 lumnik.sent_up_to=8000,950"
+given 8000 950
+
+# A snapshot from before the hub kept metric results: no sequence to move, the bound waits for the one the hub makes.
+sql lumnik "ALTER TABLE core.metric_generation RENAME TO kept; ALTER SEQUENCE core.metric_generation_id_seq RENAME TO kept_id_seq"
+sleep 1
+run bash deploy/selfhost/backup.sh
+OLD="$(ls -d backups/2*/ | tail -1)"; OLD="${OLD%/}"
+sql lumnik "ALTER TABLE core.kept RENAME TO metric_generation; ALTER SEQUENCE core.kept_id_seq RENAME TO metric_generation_id_seq"
+run bash deploy/selfhost/restore.sh "$OLD"
+expect "a snapshot older than metric results keeps the bound" "$RC $(bound)" "0 lumnik.sent_up_to=8000,950"
+expect "a snapshot older than metric results asks nothing by hand" "$(grep -c setval "$WORK/out")" 0
 
 exit "$fail"

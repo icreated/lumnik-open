@@ -251,13 +251,36 @@ public final class ExportObligations {
 
     /** How many deliveries wait, by Export, in the tenant (#2234: {@code lm export list}). */
     public static Map<String, Integer> pendingByExport(Connection c, long tenant) {
-        Map<String, Integer> waiting = new HashMap<>();
-        Jdbc.query(c, "ExportObligations.pendingByExport", "SELECT o.export_name, count(*) FROM " + OWED_BY_STORED
-                + " WHERE o.tenant_id = ? AND o." + IS_PENDING + " GROUP BY o.export_name",
-                ps -> ps.setLong(1, tenant),
-                rs -> Map.entry(rs.getString(1), rs.getInt(2)))
-            .forEach(e -> waiting.put(e.getKey(), e.getValue()));
-        return waiting;
+        return countByExport(c, "ExportObligations.pendingByExport", "SELECT o.export_name, count(*) FROM " + OWED_BY_STORED
+            + " WHERE o.tenant_id = ? AND o." + IS_PENDING + " GROUP BY o.export_name", ps -> ps.setLong(1, tenant));
+    }
+
+    /**
+     * How many documents failed and were not delivered since, by Export, in the tenant (#2843): the last run alone hides
+     * one behind the next document's success. Counted until a run delivers it: while it waits for its next attempt, which
+     * keeps the failed run's id, and while that attempt runs. A document whose subscription the Export no longer has is
+     * not its own to send ({@link Obligation#reservedUnder}), and a metric's failed result is the next one's to replace:
+     * neither counts.
+     */
+    public static Map<String, Integer> undeliveredByExport(Connection c, long tenant) {
+        return countByExport(c, "ExportObligations.undeliveredByExport", "SELECT o.export_name, count(*) FROM "
+            + OWED_BY_STORED + " JOIN connector.export_run r ON r.tenant_id = o.tenant_id AND r.id = o.run_id "
+            + "WHERE o.tenant_id = ? AND (r.status = ? OR r.status <> ? AND o.attempts > 1) "
+            + "AND o.workflow = m.on_workflow AND o.entry = m.on_entry AND o.entity_name = m.entity_name "
+            + "AND o.scope = m.scope GROUP BY o.export_name",
+            ps -> {
+                ps.setLong(1, tenant);
+                ps.setString(2, ExportRunStatus.FAILED.sqlValue());
+                ps.setString(3, ExportRunStatus.COMPLETED.sqlValue());
+            });
+    }
+
+    /** {@code sql}'s rows, an Export's name then a count, by name. */
+    private static Map<String, Integer> countByExport(Connection c, String label, String sql, Jdbc.Binder binder) {
+        Map<String, Integer> counts = new HashMap<>();
+        Jdbc.query(c, label, sql, binder, rs -> Map.entry(rs.getString(1), rs.getInt(2)))
+            .forEach(e -> counts.put(e.getKey(), e.getValue()));
+        return counts;
     }
 
     /**

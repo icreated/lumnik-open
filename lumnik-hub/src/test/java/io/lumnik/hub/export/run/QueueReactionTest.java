@@ -1,15 +1,20 @@
 package io.lumnik.hub.export.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
+import io.lumnik.hub.export.SnapshotStats;
+import io.lumnik.hub.export.destination.FileDestination;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.FileDestinationException.Fault;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.Mockito;
 
 /** Spec 2026-11-30 §10's failure table as code (#2234): whose failure it is decides what the Export's queue does. */
 class QueueReactionTest {
@@ -34,6 +39,20 @@ class QueueReactionTest {
     @Test
     void anUnreachableDestinationPausesTheQueue() {
         var failure = new FileDestinationException(Fault.UNREACHABLE, "SFTP destination: sftp:22 is unreachable", null);
+        assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, failure)).isEqualTo(QueueReaction.PAUSE);
+    }
+
+    /** #2843: the file a run met after a lost one is gone when it is read: the document waits, the queue does not pass it. */
+    @Test
+    void aFileGoneSinceTheCollisionPausesTheQueue() {
+        FileDestination met = Mockito.mock(FileDestination.class);
+        Mockito.when(met.commit()).thenThrow(new FileDestinationCollisionException("already there", null));
+        Mockito.when(met.existing(3, "abc")).thenThrow(new FileDestinationException(Fault.UNREACHABLE, "it is gone", null));
+
+        Throwable failure = catchThrowable(() -> ExportRunner.commit(UUID.randomUUID(), met, new SnapshotStats(1, 3, "abc"),
+            true));
+
+        assertThat(failure).hasMessage("it is gone");
         assertThat(QueueReaction.after(ExportFailureCode.PUBLICATION, failure)).isEqualTo(QueueReaction.PAUSE);
     }
 

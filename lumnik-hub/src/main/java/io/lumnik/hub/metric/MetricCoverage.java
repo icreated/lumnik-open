@@ -28,7 +28,8 @@ import java.util.UUID;
  * minimum over the streams — one stuck feed holds it:
  * <ul>
  *   <li>the coverage ({@link #walk}): how far an entity's {@code sources} are known to be complete, what an
- *       {@code over_time} series is cut at, from {@code Completed} runs only;</li>
+ *       {@code over_time} series is cut at, from {@code Completed} runs only; a source of one file is held back by a
+ *       {@code Partial} run that put an older export in place since (#2840);</li>
  *   <li>the data's date over tables ({@link #asOf}, #2343), over every table a reader reads; a {@code Partial} run
  *       counts too, with what it attests when it read its source to the end (#2351), its start otherwise. What every
  *       « data as of » shows — a metric's, its decisions', a chat answer's, a view's — is that and each joined
@@ -38,14 +39,19 @@ import java.util.UUID;
  */
 public final class MetricCoverage {
 
-    /** {@code asOf} null: some source has no stream, or a stream has no {@code Completed} run that attests. */
-    public record Coverage(Instant asOf, String fingerprint) {}
+    /**
+     * {@code asOf} null: some source has no stream, or a stream has no {@code Completed} run that attests.
+     * {@code stepsBack} (#2840): a source of one file is among them, whose older export put back takes the coverage back.
+     */
+    public record Coverage(Instant asOf, String fingerprint, boolean stepsBack) {}
 
     /**
      * One stream of a source table, as the coverage counts it: its writer, its endpoint (null: the writer's own runs,
-     * which carry none) and {@code coveredAt}, the newest coverage its {@code Completed} runs attest (null: none).
+     * which carry none), {@code coveredAt}, the newest coverage its {@code Completed} runs attest (null: none), and
+     * {@code wholeFile} (#2840): its source is one file, so that coverage is the last export accepted's, and an older one
+     * a {@code Partial} run put back since holds it.
      */
-    public record Covered(String table, UUID writer, UUID endpoint, Instant coveredAt) {}
+    public record Covered(String table, UUID writer, UUID endpoint, Instant coveredAt, boolean wholeFile) {}
 
     /**
      * The tables of the text array bound first ({@code schema.name}), {@code q}, and the streams that write them,
@@ -63,7 +69,8 @@ public final class MetricCoverage {
         + "streams AS (SELECT * FROM connector.table_streams(?::text[], ?::bigint))";
 
     /** Per source table, each stream ({@link #STREAMS}) with the newest coverage its {@code Completed} runs attest. */
-    static final String SQL = "WITH " + STREAMS + " SELECT s.t, s.writer, s.endpoint, s.covered_at FROM streams s";
+    static final String SQL = "WITH " + STREAMS + " SELECT s.t, s.writer, s.endpoint, s.covered_at, s.whole_file "
+        + "FROM streams s";
 
     /**
      * The data's date over the streams that write the tables (#2343): per stream, the newest instant its runs attest
@@ -89,7 +96,8 @@ public final class MetricCoverage {
      * as of » counts (Lux's trust). Bound with the tables ({@code schema.name}, a text array) twice, then the tenant
      * ({@link #bindStreams}). {@code streams} has {@code t}, {@code tenant}, {@code writer}, {@code endpoint} (null: the
      * writer's own runs, which carry none), {@code writer_name}, {@code writer_tags}, {@code endpoint_name},
-     * {@code covered_at} and {@code attested_at}.
+     * {@code covered_at} and {@code attested_at}; and, for a source of one file (#2840), {@code whole_file} and
+     * {@code stepped_back_from}, the newest coverage it had attested when the last export accepted is older.
      */
     public static String streams() {
         return STREAMS;
@@ -117,6 +125,15 @@ public final class MetricCoverage {
     }
 
     /**
+     * Whether a source of one file that writes {@code tables} holds an export older than one it held before (#2840):
+     * the only way the date of data moves back.
+     */
+    static boolean steppedBack(Connection c, long tenant, Collection<String> tables) {
+        return !tables.isEmpty() && Jdbc.exists(c, "MetricCoverage.steppedBack", "WITH " + STREAMS
+            + " SELECT 1 FROM streams s WHERE s.stepped_back_from IS NOT NULL", ps -> bindStreams(ps, 1, tables, tenant));
+    }
+
+    /**
      * The date of the data in {@code tables} ({@code schema.name}, in the case the hub created them) for
      * {@code tenant} ({@link #AS_OF}), and the stream that holds it, in {@code c}'s snapshot; empty when it has none. A
      * table no live connector writes has no stream: nothing attests it, so the tables read with it have no date either.
@@ -141,7 +158,7 @@ public final class MetricCoverage {
         List<String> tables = MetricWatermark.sourceTables(c, tenant, entity);
         List<Covered> streams = tables.isEmpty() ? List.of() : Jdbc.query(c, "MetricCoverage.walk", SQL,
             ps -> bindStreams(ps, 1, tables, tenant), rs -> new Covered(rs.getString(1), rs.getObject(2, UUID.class),
-                rs.getObject(3, UUID.class), Jdbc.instant(rs, 4)));
+                rs.getObject(3, UUID.class), Jdbc.instant(rs, 4), rs.getBoolean(5)));
         return of(tables, streams);
     }
 
@@ -161,16 +178,19 @@ public final class MetricCoverage {
         for (String table : tables)
             if (!written.contains(table)) attested.put(table + "|-|-", null);
         Instant asOf = attested.isEmpty() || attested.containsValue(null) ? null : Collections.min(attested.values());
-        return new Coverage(asOf, AuditRecorder.sha256(String.join("\n", attested.keySet())));
+        return new Coverage(asOf, AuditRecorder.sha256(String.join("\n", attested.keySet())),
+            streams.stream().anyMatch(Covered::wholeFile));
     }
 
     /**
      * Whether a generation cut at the coverage {@code fingerprint} names, owed a build from {@code rebuildAt} on
      * ({@link #rebuildAt}; null: from any coverage), is owed one now that its sources' coverage is {@code now}: other
-     * participants, or a coverage at or past that instant.
+     * participants, or a coverage at or past that instant; or one that stepped back before {@code used}, the coverage
+     * the generation is cut at (#2840).
      */
-    public static boolean owes(Coverage now, String fingerprint, Instant rebuildAt) {
+    public static boolean owes(Coverage now, String fingerprint, Instant rebuildAt, Instant used) {
         if (!now.fingerprint().equals(fingerprint)) return true;
+        if (now.stepsBack() && now.asOf() != null && used != null && now.asOf().isBefore(used)) return true;
         return now.asOf() != null && (rebuildAt == null || !now.asOf().isBefore(rebuildAt));
     }
 
@@ -200,12 +220,14 @@ public final class MetricCoverage {
 
     /**
      * The coverage a build uses: never older than the current generation's when the participants are the same;
-     * {@code walked} as is when they are not, or when there is no current generation.
+     * {@code walked} as is when they are not, when there is no current generation, or when a source of one file is among
+     * them: its older export put back is what the table holds (#2840).
      */
     static Coverage floor(Coverage walked, Coverage current) {
         if (current == null || current.asOf() == null || !walked.fingerprint().equals(current.fingerprint())) {
             return walked;
         }
+        if (walked.stepsBack() && walked.asOf() != null) return walked;
         return walked.asOf() == null || current.asOf().isAfter(walked.asOf()) ? current : walked;
     }
 }

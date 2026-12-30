@@ -324,7 +324,7 @@ public class LuxService {
         path.add(vital);
         path.addAll(r.path());
         return new TrustReason(r.code(), r.state(), r.component(), r.writer(), r.since(), r.zone(), r.judgedAt(),
-            List.copyOf(path), r.column(), r.count());
+            List.copyOf(path), r.column(), r.count(), r.holds(), r.held());
     }
 
     private static BusinessVerdict unknown(String reason) {

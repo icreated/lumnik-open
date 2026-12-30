@@ -32,3 +32,15 @@ reload_tls_facade() {
     echo "  !! the TLS façade kept its previous Caddyfile: fix deploy/tls/Caddyfile, then re-run this script" >&2
   fi
 }
+
+# tls_facade_host — the façade's address, read from the running hub, whose issuer the overlay sets from it: whatever
+# .env or the shell wrote, compose has read it. Nothing without the façade; a failure when there is one and its address
+# cannot be read, which is not the same.
+tls_facade_host() {
+  [[ " ${COMPOSE[*]} " == *"docker-compose.tls.yml "* ]] || return 0
+  local host
+  host="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$("${COMPOSE[@]}" ps -q hub)" \
+    | sed -n 's#^QUARKUS_OIDC_TOKEN_ISSUER=https://\([^/]*\)/realms/lumnik$#\1#p')" || return 1
+  [[ -n "$host" ]] || return 1
+  printf '%s' "$host"
+}

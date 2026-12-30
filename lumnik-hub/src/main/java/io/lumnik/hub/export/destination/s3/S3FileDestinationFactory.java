@@ -90,6 +90,15 @@ public class S3FileDestinationFactory implements FileDestinationFactory {
 
     @Override
     public FileDestination build(Map<String, Object> cfg) {
+        return build(cfg, false);
+    }
+
+    @Override
+    public FileDestination buildAfterLost(Map<String, Object> cfg) {
+        return build(cfg, true);
+    }
+
+    private FileDestination build(Map<String, Object> cfg, boolean afterLost) {
         String bucket = required(cfg, "S3", "bucket");
         String key = resolveKey((String) cfg.getOrDefault("prefix", ""), required(cfg, "S3", "filename"));
 
@@ -101,6 +110,10 @@ public class S3FileDestinationFactory implements FileDestinationFactory {
         }
         try {
             precheck(s3, bucket, key);
+        } catch (FileDestinationCollisionException taken) {
+            if (afterLost) return new S3ExistingObject(s3, bucket, key, taken);
+            s3.close();
+            throw taken;
         } catch (RuntimeException e) {
             s3.close();
             throw e;

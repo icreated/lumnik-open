@@ -50,6 +50,19 @@ class LuxVisibilityTest {
         assertThat(r.writer()).as("nothing of the hidden source is kept").isNull();
     }
 
+    /** The dates of an older export put back are the hidden source's (#2840): told to who may know it, and only so. */
+    @Test
+    void aHiddenSourceKeepsTheDatesOfItsExports() {
+        TrustReason back = TrustReason.steppedBack(ACCOUNTING, List.of(VITAL, METRIC, ENTITY, TABLE, ENDPOINT), SINCE, JUDGED);
+
+        TrustReason r = LuxVisibility.redact(back, knowsAllBut(ENDPOINT), WRITERS);
+
+        assertThat(r.code()).isEqualTo(ReasonCodes.DELIVERY_STEPPED_BACK);
+        assertThat(r.holds()).isNull();
+        assertThat(r.held()).isNull();
+        assertThat(LuxVisibility.redact(back, node -> true, WRITERS)).isEqualTo(back);
+    }
+
     @Test
     void allKnownIsUnchanged() {
         assertThat(LuxVisibility.redact(MISSED, node -> true, WRITERS)).isEqualTo(MISSED);

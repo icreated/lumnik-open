@@ -103,6 +103,8 @@ type Run struct {
 	// SourceCoverageAt is the newest mtime of the files the run read to their end (#2248): what an expected delivery
 	// is judged on (#2274). Nil when the run read nothing new, or on an older hub.
 	SourceCoverageAt *time.Time `json:"sourceCoverageAt,omitempty"`
+	// CoverageStepBackFrom is what the run before this one covered, when the export this one accepted is older (#2840).
+	CoverageStepBackFrom *time.Time `json:"coverageStepBackFrom,omitempty"`
 	TriggeredBy      string     `json:"triggeredBy"`
 	ChunkCount       int        `json:"chunkCount"`
 	ErrorMessage     string     `json:"errorMessage"`

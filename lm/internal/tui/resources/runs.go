@@ -326,7 +326,7 @@ func (r *Runs) render() {
 		r.table.SetCell(row, colDuration, tview.NewTableCell(duration).SetExpansion(1))
 		r.table.SetCell(row, colRecords, tview.NewTableCell(fmt.Sprintf("%d/%d/%d", run.RecordsIn, run.RecordsOut, run.RecordsSkipped)).SetExpansion(1))
 		r.table.SetCell(row, colTrigger, dataCell(run.TriggeredBy).SetExpansion(1))
-		r.table.SetCell(row, colCoverage, tview.NewTableCell(output.HumanTime(run.SourceCoverageAt)).SetExpansion(1))
+		r.table.SetCell(row, colCoverage, tview.NewTableCell(output.Coverage(run)).SetExpansion(1))
 		if showEvaluated {
 			r.table.SetCell(row, colEvaluated, tview.NewTableCell(run.EvaluatedLabel()).SetExpansion(1))
 		}
@@ -373,20 +373,20 @@ func (r *Runs) selected() (types.Run, bool) {
 }
 
 func (r *Runs) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	if ev.Rune() == 's' {
+	if Typed(ev) == 's' {
 		r.sort.Next()
 		r.Refresh()
 		return nil
 	}
-	if ev.Rune() == 'r' {
+	if Typed(ev) == 'r' {
 		r.Refresh()
 		return nil
 	}
-	if ev.Rune() == 'c' {
+	if Typed(ev) == 'c' {
 		r.cancel()
 		return nil
 	}
-	if ev.Rune() == 'D' {
+	if Typed(ev) == 'D' {
 		if run, ok := r.selected(); ok && r.onDead != nil {
 			r.onDead(run.ID)
 		}

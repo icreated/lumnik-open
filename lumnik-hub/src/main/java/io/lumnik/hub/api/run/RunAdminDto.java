@@ -45,6 +45,11 @@ public record RunAdminDto(
      * delivery is judged on (#2274). Null when the run read nothing new, or its source has no such clock.
      */
     Instant sourceCoverageAt,
+    /**
+     * For a source of one file (#2840): the coverage of the run before this one, when the export this run accepted is
+     * older — the table went back to it. Null for any other run.
+     */
+    Instant coverageStepBackFrom,
     /** Each version of a Kotlin script the run's rows went through, in the order first run; empty when none (#1430). */
     List<ScriptVersion> scripts,
     String triggeredBy,
@@ -70,7 +75,8 @@ public record RunAdminDto(
    * endpoints, or one whose endpoint was hard-deleted ({@code ON DELETE SET NULL}, V13).
    */
   public static RunAdminDto from(ConnectorRun r, Instant waitsTurnSince, long deadLetterCount,
-                                 String connectorName, String endpointName, RunEvaluation.Snapshot evaluation) {
+                                 String connectorName, String endpointName, Instant coverageStepBackFrom,
+                                 RunEvaluation.Snapshot evaluation) {
     return new RunAdminDto(
         r.getId(), r.getConnectorId(), connectorName,
         r.getEndpointId(), endpointName, r.getStatus(), waitsTurnSince,
@@ -78,6 +84,7 @@ public record RunAdminDto(
         r.getRecordsIn(), r.getRecordsOut(), r.getRecordsSkipped(), r.getCellErrors(),
         r.getLossAcceptedAt(), r.getLossAcceptedBy(),
         r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived(), r.getSourceCoverageAt(),
+        coverageStepBackFrom,
         r.scriptVersions(), r.getTriggeredBy(), r.getChunkCount(),
         r.getErrorMessage(), deadLetterCount,
         evaluation.evaluated(r)

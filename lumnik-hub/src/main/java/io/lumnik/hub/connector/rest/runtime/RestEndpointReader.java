@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.rest.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.audit.CanonicalHash;
 import io.lumnik.hub.connector.mapping.Lookback;
@@ -26,6 +27,7 @@ import io.lumnik.hub.connector.rest.auth.AuthSpec;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
 import io.lumnik.hub.connector.rest.pagination.JsonPathExtractor;
 import io.lumnik.hub.connector.rest.pagination.PaginationFactory;
+import io.lumnik.hub.connector.rest.pagination.PagesRead;
 import io.lumnik.hub.connector.rest.pagination.PaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.PaginationSupport;
 import io.lumnik.hub.connector.rest.pagination.VariableCursorBinding;
@@ -48,10 +50,13 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -147,6 +152,18 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     private static final String RESUME = "resume";
     private static final String PAGES = "pages";
     private static final String LAST_PAGE = "lastPage";
+    /** {@link PagesSoFar}, between chunks. */
+    private static final String FIELDS = "fields";
+    private static final String ANNOUNCED = "announced";
+    private static final String ROWS = "rows";
+    private static final String SHORT_PAGE = "shortPage";
+    private static final String EMPTY_IN_A_ROW = "emptyInARow";
+    private static final String FILTERED = "filtered";
+    private static final String TAIL = "tail";
+    private static final String LARGEST = "largest";
+    private static final String TWICE = "twice";
+    private static final String PAST = "past";
+    private static final String ROW_HASHES = "hashes";
     private static final String EMITTED = "emitted";
     private static final String DECLARED_TOTAL = "declaredTotal";
     /** The list is being read a second time, its total having moved during the first read (#1771). */
@@ -260,7 +277,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
                                      : firstRequest(pag, cfg, ep, inc, parsed, secrets::lookup);
         PageWindow window = fetchPageWindow(ep, conn, rl, retry, pag, start, bodyParser,
             chunkSize, resuming ? parsed.pages : 0, resuming ? parsed.lastPage : null,
-            resuming ? parsed.declaredTotal : DeclaredTotal.NONE, totalPath, totalHeader, str(pagCfg.get("response_path")));
+            resuming ? parsed.soFar : PagesSoFar.none(inc.filtersRows()),
+            resuming ? parsed.declaredTotal : DeclaredTotal.NONE, totalPath, totalHeader, str(pagCfg.get("response_path")), keyPath(cfg));
 
         // `resuming` gates the running tally for the same reason it gates `pages` above: a cursor
         // left behind by a DEAD run makes this run start from page 1, so its counts are not ours.
@@ -282,7 +300,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         // line sits, so the next mode that starts filtering has to answer it instead of inheriting
         // the guard by falling past a branch.
         if (!inc.filtersRows() && window.next() == null) {
-            reconcileWithDeclaredTotal(ep, emitted, window.total());
+            reconcileWithDeclaredTotal(ep, emitted - window.soFar().tail().twice(), window.total());
         }
 
         if (inc.enabled()) {
@@ -459,6 +477,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         RestRequest req = first;
         int pages = 0;
         String lastPage = null;
+        PagesSoFar soFar = PagesSoFar.none(false);
         try {
             while (req != null) {
                 if (pages >= MAX_PAGES) throw pageCapReached(ep);
@@ -468,8 +487,11 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
                 resp = bodyParser.reparse(resp);   // SOAP: XML→JSON; JSON/GraphQL: identity
                 if (pages == 0) requireRowsOnFirstPage(ep, resp, responsePath);
                 List<Map<String, Object>> page = pag.items(resp);
+                RestRequest following = pag.next(resp, req, soFar.read());
+                soFar = soFar.and(named(ep), resp.json(), responsePath, page, pag.asked(),
+                    following != null && pag.announcesNext(resp, soFar.read()), bodyParser != JsonBodyParser.INSTANCE, null);
                 // The cursor's own echo check first: when the request itself came back, its message is the precise one.
-                RestRequest next = advancing(ep, req, pag.next(resp, req), pages == 0);
+                RestRequest next = advancing(ep, req, following, pages == 0);
                 lastPage = notRepeated(ep, lastPage, page);
                 all.addAll(page);
                 AnswerMemory.requireWithinHeap();   // one chunk whatever it weighs: it cannot be cut
@@ -499,10 +521,10 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
      * exhausted), the run-wide page count, and what the source has claimed about its own size.
      */
     private record PageWindow(List<Map<String, Object>> items, RestRequest next, int pages, String lastPage,
-                              DeclaredTotal total) {
+                              PagesSoFar soFar, DeclaredTotal total) {
         /** The rows read so far kept, the next request the list's first page, nothing yet declared about it. */
         PageWindow readAgainFrom(RestRequest first) {
-            return new PageWindow(items, first, pages, null, DeclaredTotal.NONE);
+            return new PageWindow(items, first, pages, null, PagesSoFar.none(false), DeclaredTotal.NONE);
         }
     }
 
@@ -557,7 +579,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         String digest = CanonicalHash.of(page);
         if (digest.equals(previous)) {
             throw new ConnectorException(named(ep) + ": the source answered the same page twice in a row — the paging"
-                + " parameter is not reaching it (check the pagination's parameter names, or use the source's preset)");
+                + " parameter is not reaching it (check the pagination's parameter names, or use the source's preset; for a"
+                + " list the source answers whole, declare total_path, or pagination kind: none)");
         }
         return digest;
     }
@@ -593,29 +616,56 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     private PageWindow fetchPageWindow(ConnectorEndpoint ep, RestConnection conn, RateLimiter rl, RetryExecutor retry,
                                        PaginationStrategy pag, RestRequest first, BodyParser bodyParser,
                                        int chunkSize, int pagesAlreadyFetched, String carriedLastPage,
-                                       DeclaredTotal carriedTotal, String totalPath, String totalHeader,
-                                       String responsePath) {
+                                       PagesSoFar carriedPages, DeclaredTotal carriedTotal, String totalPath, String totalHeader,
+                                       String responsePath, String key) {
         List<Map<String, Object>> items = new ArrayList<>();
         RestRequest req = first;
         int pages = pagesAlreadyFetched;
         String lastPage = carriedLastPage;
+        PagesSoFar soFar = carriedPages;
         DeclaredTotal total = carriedTotal;
         try {
             while (req != null && items.size() < chunkSize && !(AnswerMemory.chunkFull() && !items.isEmpty())) {
                 if (pages >= MAX_PAGES) throw pageCapReached(ep);
                 RestResponse resp = send(conn, rl, retry, req);
+                if (soFar.endsOn(resp.status(), total.usable() ? total.value() : null)) {
+                    req = null;
+                    break;
+                }
                 ResponseStatusGuard.refuseNonSuccess(resp);   // a non-2xx must never read as an empty page
                 resp = bodyParser.reparse(resp);   // SOAP: XML→JSON; JSON/GraphQL: identity
                 if (pages == 0) requireRowsOnFirstPage(ep, resp, responsePath);
                 List<Map<String, Object>> page = pag.items(resp);
+                // Read before anything ends the read, a page that came again included: this answer may say that the list grew. It is
+                // then read again from page 1, whatever this page is. A filtering read goes on: its total is not the list's size.
+                total = total.observe(PaginationSupport.declaredItems(resp, totalPath, totalHeader));
+                if (total.disputed() && !soFar.read().filtered()) {
+                    items.addAll(page);
+                    pages++;
+                    break;
+                }
+                Long declared = total.usable() ? total.value() : null;
+                boolean tailAgain = soFar.bringsTheTailAgain(lastPage, page, declared);
+                RestRequest further = tailAgain && soFar.mayGoOn(declared) ? pag.beyond(req, page.size()) : null;
+                if (further != null) {
+                    soFar = soFar.askedFurther();
+                    req = further;
+                    pages++;
+                    continue;
+                }
+                if (tailAgain && !soFar.announced()) {
+                    req = null;
+                    break;
+                }
+                RestRequest following = pag.next(resp, req, soFar.read());
+                soFar = soFar.and(named(ep), resp.json(), responsePath, page, pag.asked(),
+                    following != null && pag.announcesNext(resp, soFar.read()), bodyParser != JsonBodyParser.INSTANCE, key);
                 // The cursor's own echo check first: when the request itself came back, its message is the precise one.
-                RestRequest next = advancing(ep, req, pag.next(resp, req), pages == 0);
+                RestRequest next = advancing(ep, req, following, pages == 0);
                 lastPage = notRepeated(ep, lastPage, page);
                 items.addAll(page);
-                total = total.observe(PaginationSupport.declaredItems(resp, totalPath, totalHeader));
                 req = next;
                 pages++;
-                if (total.disputed()) break;   // the list moved: the pages after this one are read again anyway
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
@@ -625,7 +675,13 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         } catch (Exception call) {
             throw new SourceCallException(call);
         }
-        return new PageWindow(items, req, pages, lastPage, total);
+        return new PageWindow(items, req, pages, lastPage, soFar, total);
+    }
+
+    /** The path of a row's {@code target.unique_key}, null without one. */
+    private static String keyPath(Map<String, Object> cfg) {
+        Object key = mapConfig(cfg, "target").get("unique_key");
+        return str(key instanceof Map<?, ?> object ? object.get("path") : key);
     }
 
     /** The header carrying the pagination token when the strategy binds its cursor to a header, else null. */
@@ -700,6 +756,8 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
      * <p>Refusing (rather than warning) is the same choice {@code ResponseStatusGuard} makes one
      * layer down: a run that reports success over a partial extract is the failure mode being
      * fought, and a green-but-short run is indistinguishable from "nothing changed upstream".
+     *
+     * @param emitted the rows returned, one that came twice counted once ({@link PagesSoFar.Tail})
      */
     private static void reconcileWithDeclaredTotal(ConnectorEndpoint ep, long emitted, DeclaredTotal total) {
         if (!total.usable() || emitted == total.value()) return;
@@ -755,6 +813,26 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         }
         node.put(PAGES, window.pages());
         if (window.lastPage() != null) node.put(LAST_PAGE, window.lastPage());
+        ArrayNode fields = node.putArray(FIELDS);
+        window.soFar().fields().forEach(fields::add);
+        node.put(ANNOUNCED, window.soFar().announced());
+        PagesRead read = window.soFar().read();
+        node.put(ROWS, read.rows());
+        node.put(SHORT_PAGE, read.shortPage());
+        node.put(EMPTY_IN_A_ROW, read.emptyInARow());
+        node.put(FILTERED, read.filtered());
+        PagesSoFar.Tail tail = window.soFar().tail();
+        ObjectNode last = node.putObject(TAIL);
+        last.put(ROWS, tail.last()).put(SHORT_PAGE, tail.isShort()).put(LARGEST, tail.largest()).put(TWICE, tail.twice())
+            .put(PAST, tail.past());
+        tail.rows().forEach(last.putArray(ROW_HASHES)::add);
+    }
+
+    private static PagesSoFar.Tail tailOf(JsonNode tail) {
+        Set<String> rows = new LinkedHashSet<>();
+        tail.path(ROW_HASHES).forEach(hash -> rows.add(hash.asText()));
+        return new PagesSoFar.Tail(tail.path(ROWS).asInt(0), tail.path(SHORT_PAGE).asBoolean(false), tail.path(LARGEST).asInt(0),
+            tail.path(TWICE).asLong(0), rows, tail.path(PAST).asInt(0));
     }
 
     private static String text(JsonNode node, String field) {
@@ -812,12 +890,12 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
     }
 
     private record Parsed(String watermark, String watermarkCandidate, String emittedByRun,
-                          JsonNode resume, int pages, String lastPage, long emitted, DeclaredTotal declaredTotal,
+                          JsonNode resume, int pages, String lastPage, PagesSoFar soFar, long emitted, DeclaredTotal declaredTotal,
                           boolean readAgain, Instant runStartedAt, Long runSeconds) {}
 
     private Parsed parse(ConnectorCursor cursor) {
         if (cursor == null || cursor.isEmpty()) {
-            return new Parsed(null, null, null, null, 0, null, 0, DeclaredTotal.NONE, false, null, null);
+            return new Parsed(null, null, null, null, 0, null, PagesSoFar.none(false), 0, DeclaredTotal.NONE, false, null, null);
         }
         JsonNode v = cursor.value();
         String wm = v.hasNonNull(WATERMARK) ? v.get(WATERMARK).asText() : null;
@@ -826,6 +904,10 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         JsonNode resume = v.hasNonNull(RESUME) ? v.get(RESUME) : null;
         int pages = v.hasNonNull(PAGES) ? v.get(PAGES).asInt() : 0;
         String lastPage = v.hasNonNull(LAST_PAGE) ? v.get(LAST_PAGE).asText() : null;
+        Set<String> fields = new TreeSet<>();
+        v.path(FIELDS).forEach(field -> fields.add(field.asText()));
+        PagesSoFar soFar = new PagesSoFar(fields, v.path(ANNOUNCED).asBoolean(false), new PagesRead(v.path(ROWS).asLong(0),
+            v.path(SHORT_PAGE).asBoolean(false), v.path(EMPTY_IN_A_ROW).asInt(0), v.path(FILTERED).asBoolean(false)), tailOf(v.path(TAIL)));
         // Absent on a cursor written by an older hub: read as "nothing counted, nothing declared",
         // which is exactly the state that makes the reconciliation abstain instead of misfire.
         long emitted = v.hasNonNull(EMITTED) ? v.get(EMITTED).asLong() : 0;
@@ -835,7 +917,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         boolean readAgain = v.path(READ_AGAIN).asBoolean(false);
         Instant runStartedAt = v.hasNonNull(RUN_STARTED_AT) ? Instant.parse(v.get(RUN_STARTED_AT).asText()) : null;
         Long runSeconds = v.hasNonNull(RUN_SECONDS) ? v.get(RUN_SECONDS).asLong() : null;
-        return new Parsed(wm, wmCandidate, run, resume, pages, lastPage, emitted, declaredTotal, readAgain, runStartedAt,
+        return new Parsed(wm, wmCandidate, run, resume, pages, lastPage, soFar, emitted, declaredTotal, readAgain, runStartedAt,
             runSeconds);
     }
 

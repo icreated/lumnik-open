@@ -3,8 +3,11 @@ package io.lumnik.hub.export.run;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.export.MetricExportFixture;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -17,6 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @QuarkusTest
 class ExportMetricDeliveryIT extends ExportMetricITSupport {
+
+    @Inject ExportRunReaper reaper;
 
     @Test
     void aReservedDeliveryIsTakenByAMetricRun() throws Exception {
@@ -109,5 +114,32 @@ class ExportMetricDeliveryIT extends ExportMetricITSupport {
         ExportRunView run = view(UUID.fromString(delivery(id).split(" ")[1]));
         assertThat(run.retryOf()).isEqualTo(failed);
         assertThat(run.attempt()).isEqualTo(3);
+    }
+
+    /** #2843: a hub that died while it sent a result. Nothing else would send it before the next publication. */
+    @Test
+    void aReapedRunPutsItsResultBackToWait() throws Exception {
+        fixture.rows(TENANT, "('1', 'SUP-A', 'A-1', 'LYON', 10)");
+        fixture.publish(TENANT);
+        UUID id = reserve(null, 0).orElseThrow();
+        UUID dead = Jdbc.queryOne(adminDs, "dead", "INSERT INTO connector.export_run (tenant_id, export_id, export_name, "
+            + "scope, destination_kind, destination_sha256, manifest_sha256, trigger, metric, artifact_time, status, "
+            + "started_at) SELECT tenant_id, export_id, export_name, scope, 'sftp', 'x', 'x', 'metric', metric, now(), "
+            + "'Running', now() "
+            + "FROM connector.export_obligation WHERE id = ? RETURNING id", ps -> ps.setObject(1, id),
+            rs -> rs.getObject(1, UUID.class)).orElseThrow();
+        Jdbc.update(adminDs, "taken", "UPDATE connector.export_obligation SET status = 'Taken', run_id = ?, attempts = 1 "
+            + "WHERE id = ?", ps -> {
+                ps.setObject(1, dead);
+                ps.setObject(2, id);
+            });
+
+        reaper.reap(Instant.now(), Duration.ZERO);
+        assertThat(delivery(id)).isEqualTo("Pending " + dead);
+        drainAll();
+
+        ExportRunView run = view(UUID.fromString(delivery(id).split(" ")[1]));
+        assertThat(run.status()).isEqualTo(ExportRunStatus.COMPLETED);
+        assertThat(run.retryOf()).isEqualTo(dead);
     }
 }

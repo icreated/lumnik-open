@@ -220,6 +220,20 @@ exit 0
 export was written. It is the `data as of` of `lm metric get`
 ([three dates](metrics.md#three-dates-data-as-of-computed-coverage)).
 
+### An older export was put back
+
+A source of one file holds what its last file holds. When someone puts yesterday's export back, the figure is
+yesterday's again, and so is its date. Until the figure is computed again, `CONFIRMED` is `no`: `result needs
+recomputing`. Then the figure matches its source, and the row says what happened:
+
+```text
+$ lm status
+RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
+overdue-share  healthy   attested  yes        2026-12-28 06:30  accounting/default: an older export is back, of 2026-12-28 06:30 — it held one of 2026-12-29 06:30
+```
+
+It is no doubt on the figure: put today's export again, and the reason goes.
+
 ### The export did not come
 
 Send nothing, and wait until the deadline has passed. No run has looked for the file yet, so the hub cannot say whether it
@@ -331,8 +345,8 @@ LUX OK - 1 rule healthy and confirmed
 exit 0
 ```
 
-- An export is listed when its queue is [held](exports.md), when its subscription cannot fire, or
-  when its last run failed. When every export is fine, there is no second table.
+- An export is listed when its queue is [held](exports.md), when its subscription cannot fire,
+  when its last run failed, or when a document failed and was not delivered since. When every export is fine, there is no second table.
 - A wait that ends on its own is not listed: a connector run still writing, or a metric's first
   result still to come. `lm export list` shows it.
 - **An export changes no verdict.** It sends a figure out, it does not make it. `--check` and

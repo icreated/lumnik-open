@@ -44,6 +44,7 @@ public class RunAdminResource {
   @Inject ConnectorEngine engine;
   @Inject ConnectorRunDispatcher dispatcher;
   @Inject RunEvaluation evaluation;
+  @Inject CoverageStepBack stepBack;
 
   @GET
   @Transactional
@@ -73,10 +74,12 @@ public class RunAdminResource {
         page.stream().map(ConnectorRun::getEndpointId).filter(Objects::nonNull).distinct().toList());
     // One grouped COUNT for the whole page: it used to be one per run, up to 200 on each refresh (#892).
     var deadLetters = dlq.countByRuns(page.stream().map(ConnectorRun::getId).toList());
+    var steppedBack = stepBack.of(page.stream().map(ConnectorRun::getId).toList());
     var evaluated = evaluation.snapshot(TenantContextFilter.current());
     return page.stream()
         .map(r -> RunAdminDto.from(r, engine.waitsTurnSince(r.getId()), deadLetters.get(r.getId()), names.get(r.getConnectorId()),
-            r.getEndpointId() == null ? null : endpointNames.get(r.getEndpointId()), evaluated))
+            r.getEndpointId() == null ? null : endpointNames.get(r.getEndpointId()),
+            steppedBack.get(r.getId()), evaluated))
         .toList();
   }
 
@@ -92,7 +95,8 @@ public class RunAdminResource {
     var endpointName = r.getEndpointId() == null ? null
         : endpoints.namesById(List.of(r.getEndpointId())).get(r.getEndpointId());
     return Response.ok(RunAdminDto.from(r, engine.waitsTurnSince(r.getId()), dlq.countByRun(r.getId()),
-        names.get(r.getConnectorId()), endpointName, evaluation.snapshot(TenantContextFilter.current()))).build();
+        names.get(r.getConnectorId()), endpointName, stepBack.of(List.of(r.getId())).get(r.getId()),
+        evaluation.snapshot(TenantContextFilter.current()))).build();
   }
 
   /**

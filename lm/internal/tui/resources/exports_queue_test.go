@@ -29,6 +29,16 @@ func TestExportCellsCarryTheQueueState(t *testing.T) {
 		{exportRow{ExportSummary: client.ExportSummary{Name: "customers-daily", Schedule: "0 4 * * *"}}, ""},
 		{exportRow{ExportSummary: client.ExportSummary{Name: "weights", UnitSuspended: "unit of weight moved"}},
 			"suspended: unit of weight moved — apply it again"},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "parcels", Undelivered: 2}},
+			"2 documents failed, not delivered since"},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "parcels", Undelivered: 1,
+			Queue: &client.ExportQueue{State: "paused", Waiting: 3}}}, "paused; 1 document failed, not delivered since"},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "parcels", Undelivered: 2,
+			Queue: &client.ExportQueue{State: "suspended", Waiting: 3}}}, "suspended; 2 documents failed, not delivered since"},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "parcels", Undelivered: 1, Waiting: "a run is writing a table"}},
+			"waiting: a run is writing a table; 1 document failed, not delivered since"},
+		{exportRow{ExportSummary: client.ExportSummary{Name: "parcels", Undelivered: 1, UnitSuspended: "unit of weight moved"}},
+			"suspended: unit of weight moved — apply it again; 1 document failed, not delivered since"},
 	} {
 		cells := exportCells(c.row)
 		if got := cells[len(cells)-1]; got != c.want {

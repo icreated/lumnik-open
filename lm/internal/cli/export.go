@@ -661,19 +661,23 @@ func printExportRun(cmd *cobra.Command, run *client.ExportRun) error {
 // exportState is why an export needs a hand, in one cell — lm export list's STATE, lm status's (#2697); "" when it does
 // not. A held queue already names the failure that held it; a subscription that cannot fire does not.
 func exportState(e client.ExportSummary) string {
+	var why []string
 	switch {
 	case e.UnitSuspended != "": // #2485: applying it again releases it, never resume
-		return "suspended: " + e.UnitSuspended + " — apply it again"
+		why = append(why, "suspended: "+e.UnitSuspended+" — apply it again")
 	case e.Queue != nil:
-		return queueState(e.Name, e.Queue)
+		why = append(why, queueState(e.Name, e.Queue))
+	default:
+		if e.Waiting != "" {
+			why = append(why, "waiting: "+e.Waiting)
+		}
+		if r := e.LastRun; r != nil && r.Status == client.ExportRunFailed {
+			why = append(why, fmt.Sprintf("last run failed %s (%s) — lm export status %s", output.HumanTime(r.EndedAt),
+				r.FailureCode, e.Name))
+		}
 	}
-	var why []string
-	if e.Waiting != "" {
-		why = append(why, "waiting: "+e.Waiting)
-	}
-	if r := e.LastRun; r != nil && r.Status == client.ExportRunFailed {
-		why = append(why, fmt.Sprintf("last run failed %s (%s) — lm export status %s", output.HumanTime(r.EndedAt),
-			r.FailureCode, e.Name))
+	if e.Undelivered > 0 { // #2843: the last run hides a document that failed before it
+		why = append(why, e.UndeliveredWords()+" — lm export runs "+e.Name)
 	}
 	return strings.Join(why, "; ")
 }

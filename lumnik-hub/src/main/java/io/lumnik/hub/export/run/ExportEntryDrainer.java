@@ -338,8 +338,8 @@ public class ExportEntryDrainer {
                 worker = runner.startClaimed(claimed.runId(), request, row, run.artifactTime(), lock);
             } catch (RuntimeException e) {
                 // committed: the delivery is taken by a Running run no worker carries — the reaper ends it interrupted
-                LOG.errorf(e, "run %s of export %s took a delivery but did not start: the reaper ends it, then lm export "
-                    + "retry redoes it", claimed.runId(), row.name());
+                LOG.errorf(e, "run %s of export %s took a delivery but did not start: the reaper ends it, and the delivery "
+                    + "waits again", claimed.runId(), row.name());
                 throw e;
             }
             handedOver = true;

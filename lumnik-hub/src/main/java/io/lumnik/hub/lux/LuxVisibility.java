@@ -30,7 +30,7 @@ import java.util.function.UnaryOperator;
  * What a caller is told of an attestation path (#2336), judged when the answer is served — the rule {@link HeldByNames}
  * keeps for a « data as of » (#2400): never a scope's name, never a hint. A reason counts whatever its component. Its
  * path stops after the last node of the longest prefix the caller may know; when that is not the whole path, the reason
- * keeps its code, its state, {@code since} and what it counts (#2720, as the metric's own door says it) only — no component, no zone, no judgment of the hidden source. Every
+ * keeps its code, its state, {@code since} and what it counts (#2720, as the metric's own door says it) only — no component, no zone, no judgment of the hidden source, no date of its exports (#2840). Every
  * doubtful reason is narrowed so before the reasons are ordered and cut ({@link #bound}): neither the order nor the cut
  * reads a name the caller is not told. Who may know a node:
  * <ul>
@@ -176,7 +176,7 @@ final class LuxVisibility {
         }
         if (kept == r.path().size()) return r;
         return new TrustReason(r.code(), r.state(), null, null, r.since(), null, null,
-            List.copyOf(r.path().subList(0, kept)), r.column(), r.count());
+            List.copyOf(r.path().subList(0, kept)), r.column(), r.count(), null, null);
     }
 
     /**

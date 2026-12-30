@@ -149,12 +149,13 @@ public class RestPreflight {
             if (firstPage != null) {
                 return new Verdict(ep.getName(), req.method(), req.url(), resp.status(), false, 0, firstPage, sample);
             }
-            int items = pagination.build(pagCfg).items(parsed).size();
+            PaginationStrategy strategy = pagination.build(pagCfg);
+            int items = strategy.items(parsed).size();
             // The count a run would read off this page, so a header it refuses is not answered ok (#1866).
             PaginationSupport.declaredItems(parsed, RestEndpointReader.str(pagCfg.get("total_path")),
                 RestEndpointReader.str(pagCfg.get("total_header")));
             return new Verdict(ep.getName(), req.method(), req.url(), resp.status(),
-                true, items, "", sample);
+                true, items, strategy.firstPageNote(parsed), sample);
         } catch (Exception unreadable) {
             // 2xx, and still not data: a GraphQL errors[] envelope, a SOAP fault, an HTML page
             // served with 200. The run would fail the chunk here; the pre-flight says so first.

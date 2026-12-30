@@ -356,8 +356,9 @@ public class ExportRunner {
         try {
             // SecretRefs reads the tenant's lm secret registry, so build() runs inside the tenant — and as the export's
             // scope, which every secret it names must serve (#2015).
+            boolean afterLost = inTenant(tenantId, () -> ledger.followsLost(runId));
             FileDestination built = TenantScope.get(tenantId, () -> SecretAudience.get(
-                List.of(definition.manifest().scope()), () -> destinations.build(definition.cfg())));
+                List.of(definition.manifest().scope()), () -> destination(definition.cfg(), afterLost)));
             destination = built;
             OutputStream out = built.open();
 
@@ -370,13 +371,33 @@ public class ExportRunner {
                     + " matches this document (" + ArtifactName.shown(entered.docKey()) + "): nothing was published");
 
             otherwise = ExportFailureCode.PUBLICATION;
-            return new Delivered(stats, built.commit());
+            return new Delivered(stats, commit(runId, built, stats, afterLost));
         } catch (Exception e) {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             abortQuietly(destination, runId);
             return new Failed(classify(e, otherwise), e);
         } finally {
             closeQuietly(destination, runId);
+        }
+    }
+
+    private FileDestination destination(Map<String, Object> cfg, boolean afterLost) {
+        return afterLost ? destinations.buildAfterLost(cfg) : destinations.build(cfg);
+    }
+
+    /**
+     * Publishes; after a run the hub lost (#2843), a file already under the name is that run's when it holds the very bytes
+     * this one would have sent: then the delivery is confirmed, not refused. Any other file stays a collision.
+     */
+    static PublishedArtifact commit(UUID runId, FileDestination built, SnapshotStats stats, boolean afterLost) {
+        try {
+            return built.commit();
+        } catch (FileDestinationCollisionException taken) {
+            if (!afterLost) throw taken;
+            PublishedArtifact there = built.existing(stats.byteCount(), stats.sha256Hex()).orElseThrow(() -> taken);
+            LOG.infof("Export run %s: %s holds this run's bytes, published by a run the hub lost: delivered", runId,
+                there.location());
+            return there;
         }
     }
 
@@ -511,14 +532,15 @@ public class ExportRunner {
         try {
             Map<String, Object> cfg = destinationConfig(root, name);
             ArtifactName.requireFits(cfg);
+            boolean afterLost = inTenant(tenantId, () -> ledger.followsLost(runId));
             FileDestination built = TenantScope.get(tenantId, () -> SecretAudience.get(
-                List.of(scope), () -> destinations.build(cfg)));
+                List.of(scope), () -> destination(cfg, afterLost)));
             destination = built;
             try (OutputStream out = built.open()) {
                 out.write(bytes);
             }
             beforeCommit.run();
-            return delivered.apply(built.commit());
+            return delivered.apply(commit(runId, built, stats, afterLost));
         } catch (Exception e) {
             LOG.errorf(e, "Export run %s (%s) failed", runId, row.name());
             abortQuietly(destination, runId);

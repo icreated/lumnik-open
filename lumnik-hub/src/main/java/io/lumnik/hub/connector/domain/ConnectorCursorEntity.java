@@ -47,6 +47,13 @@ public class ConnectorCursorEntity extends TenantedEntity {
   @ColumnTransformer(write = "?::jsonb", read = "mapping_carry::text")
   private JsonNode mappingCarry;
 
+  /** Which source and hub table {@link #cursorValue} belongs to (#2832); null when stored before it was asked. */
+  @Convert(converter = JsonNodeConverter.class)
+  @Mutability(ImmutableJsonNodePlan.class)
+  @Column(name = "place", columnDefinition = "jsonb")
+  @ColumnTransformer(write = "?::jsonb", read = "place::text")
+  private JsonNode place;
+
   @Column(name = "captured_at", nullable = false)
   private Instant capturedAt = Instant.now();
 

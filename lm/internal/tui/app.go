@@ -620,7 +620,7 @@ func (a *App) bindGlobalKeys() {
 			// A page's own field (:ambiguous' entity, :ask's question, :view's file) can hold the
 			// keys: `:` in it while empty opens the palette — nothing typed there starts with one
 			// (#1175). An overlay's field (the palette, a prompt) keeps its `:`.
-			if ev.Rune() == ':' && in.GetText() == "" && !a.overlaid {
+			if resources.Typed(ev) == ':' && in.GetText() == "" && !a.overlaid {
 				a.showPalette()
 				return nil
 			}
@@ -630,7 +630,7 @@ func (a *App) bindGlobalKeys() {
 			return ev // a confirmation is open: its keys answer it, they do not quit or switch pages
 		}
 		if a.overlaid { // the overlay owns the keys (its Esc closes it); q still quits
-			if ev.Rune() == 'q' {
+			if resources.Typed(ev) == 'q' {
 				a.tv.Stop()
 				return nil
 			}
@@ -668,7 +668,7 @@ func (a *App) bindGlobalKeys() {
 				return nil
 			}
 		}
-		switch ev.Rune() {
+		switch resources.Typed(ev) {
 		case ':':
 			a.showPalette()
 			return nil

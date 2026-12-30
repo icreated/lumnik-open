@@ -1,10 +1,14 @@
 package io.lumnik.hub.process;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.event.EventOutboxRow;
+import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.search.mark.MatchKeyEncoding;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.sql.TemporalText;
@@ -43,6 +47,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 @ApplicationScoped
 class FusedRowReader {
 
+    private static final ObjectMapper JSON = Mappers.reading().build();
+
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
 
@@ -61,22 +67,38 @@ class FusedRowReader {
      *
      * @param keyExprs {@link EntityViewCompiler#matchKeyExpressions} of the event's table
      * @param rowId the hybrid row's id, {@code null} for a dynamic table
+     *
+     * <p>A row that left its table ({@link RowEventGate#ROW_LEFT}) is read off what its event carries: the columns the key is
+     * made of, in a row of the table's own types.
      */
     Optional<FusedKey> key(EventOutboxRow row, List<String> keyExprs, String hashColumn, Long rowId) {
         StringBuilder select = new StringBuilder("SELECT ");
         for (int i = 0; i < keyExprs.size(); i++) select.append(i == 0 ? "" : ", ").append(keyExprs.get(i)).append("::text");
-        String sql = select + " FROM " + quoteTable(row.getEntity()) + SourceRows.where(hashColumn);
+        boolean left = RowEventGate.ROW_LEFT.equals(row.getEventType());
+        String sql = select + " FROM " + (left ? "jsonb_populate_record(NULL::" + quoteTable(row.getEntity())
+            + ", ?::jsonb)"
+            : quoteTable(row.getEntity()) + SourceRows.where(hashColumn));
+        Jdbc.Binder binder = !left ? SourceRows.binder(rowId, row.getTenantId(), row.getEntityKey())
+            : ps -> ps.setString(1, json(row.getCarried()));
         // a key's text in UTC, as the view casts it (#1325)
         Optional<List<String>> values = Jdbc.transaction(adminDs, "FusedRowReader.key", c -> {
             TemporalText.utcSession(c);
             return Jdbc.queryOne(c, "FusedRowReader.key", sql,
-                SourceRows.binder(rowId, row.getTenantId(), row.getEntityKey()), rs -> {
+                binder, rs -> {
                     List<String> cells = new ArrayList<>();
                     for (int i = 1; i <= keyExprs.size(); i++) cells.add(rs.getString(i));
                     return cells;
                 });
         });
         return values.filter(v -> v.stream().allMatch(EntityViewCompiler::isKey)).map(FusedKey::new);
+    }
+
+    private static String json(Map<String, String> carried) {
+        try {
+            return JSON.writeValueAsString(carried);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("an event's key did not serialize", e);
+        }
     }
 
     /** A fused row's match tuple, as text; {@link #canonical} is the view's {@code _canonical_key}. */

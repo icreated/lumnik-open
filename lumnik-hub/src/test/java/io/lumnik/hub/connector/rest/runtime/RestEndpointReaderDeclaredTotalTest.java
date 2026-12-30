@@ -54,8 +54,8 @@ class RestEndpointReaderDeclaredTotalTest {
     /**
      * An offset/limit source that declares its total on every page — like the `rated` and `offset`
      * dialects of the REST bench. {@code shortPageAtOffset} makes it hand back fewer rows than are
-     * due at ONE offset: the shape a hiccuping source produces, and the one that ends pagination
-     * early while the run still reports success.
+     * due at ONE offset, which a read goes on from (#2834); {@code emptyFromOffset}, none from an offset on: the
+     * one that ends pagination early while the run still reports success.
      */
     static final class OffsetHttp extends RestHttpClient {
         OffsetHttp() { super(TestOutbound.ADDRESSES); }
@@ -72,6 +72,8 @@ class RestEndpointReaderDeclaredTotalTest {
         final List<Integer> offsets = new ArrayList<>();
         /** An offset where the source hands back fewer rows than are due. */
         int shortPageAtOffset = -1;
+        /** From here on, the source hands back an empty page. */
+        int emptyFromOffset = Integer.MAX_VALUE;
 
         @Override public RestResponse execute(RestRequest req) {
             served++;
@@ -79,7 +81,7 @@ class RestEndpointReaderDeclaredTotalTest {
             offsets.add(off);
             int limit = Integer.parseInt(req.queryParams().getOrDefault("limit", "4"));
             int due = Math.max(0, Math.min(limit, rows - off));
-            int n = (off == shortPageAtOffset) ? 2 : due;
+            int n = off >= emptyFromOffset ? 0 : off == shortPageAtOffset ? 2 : due;
             String body = IntStream.range(0, n)
                 .mapToObj(i -> "{\"id\":" + (off + i) + ",\"updated_at\":\"2026-01-01\"}")
                 .collect(Collectors.joining(","));
@@ -160,17 +162,28 @@ class RestEndpointReaderDeclaredTotalTest {
     void a_run_that_returns_fewer_rows_than_the_source_declared_is_refused() {
         http.rows = 20;
         http.declaredTotal = 20;
-        http.shortPageAtOffset = 8;   // 2 rows where 4 were due: pagination ends at 10 of 20
+        http.emptyFromOffset = 12;   // no row where 4 were due: pagination ends at 12 of 20
 
         ConnectorException e = assertThrows(ConnectorException.class,
             () -> drain(8, offsetConfig()),
-            "a run that silently returns 10 of the 20 rows the source declares must not succeed");
+            "a run that silently returns 12 of the 20 rows the source declares must not succeed");
 
-        assertTrue(e.getMessage().contains("10") && e.getMessage().contains("20"),
+        assertTrue(e.getMessage().contains("12") && e.getMessage().contains("20"),
             "the refusal must name BOTH numbers so the operator can see the gap: " + e.getMessage());
         // #1373: the endpoint as the manifest names it, not the hub's internal id
         assertTrue(e.getMessage().startsWith("Endpoint 'partners': ") && !e.getMessage().contains(ENDPOINT.toString()),
             "the refusal must name the endpoint by its manifest id: " + e.getMessage());
+    }
+
+    /** #2834: a page two rows short was the last one read; the run goes on from the rows it was answered. */
+    @Test
+    void a_run_goes_on_past_a_short_page_and_returns_every_row() {
+        http.rows = 20;
+        http.declaredTotal = 20;
+        http.shortPageAtOffset = 8;
+
+        assertEquals(20, drain(8, offsetConfig()).size());
+        assertEquals(List.of(0, 4, 8, 10, 14, 18, 20), http.offsets, "after a short page, only an empty one is the end");
     }
 
     @Test
@@ -188,7 +201,7 @@ class RestEndpointReaderDeclaredTotalTest {
     void a_watermark_run_returns_fewer_rows_than_the_total_BY_DESIGN_and_is_not_refused() {
         http.rows = 20;
         http.declaredTotal = 20;
-        http.shortPageAtOffset = 8;   // 10 of 20 returned — a full-mode run would be refused here
+        http.emptyFromOffset = 12;   // 12 of 20 returned — a full-mode run would be refused here
 
         assertDoesNotThrow(() -> drain(8, watermarkConfig()),
             "an incremental run FILTERS: comparing it against the source's unfiltered total "

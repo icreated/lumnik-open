@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * #2277: a database restored elsewhere keeps its stored transaction ids while the new database counts on from another
@@ -32,10 +33,18 @@ class ClusterMoveRepairIT {
 
     @AfterEach
     void clean() throws SQLException {
+        exec("DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET lumnik.sent_up_to', current_database()); END $$");
         exec("DELETE FROM core.event_outbox WHERE tenant_id = " + TENANT);
         exec("DELETE FROM core.event_consumer WHERE consumer_name = '" + CONSUMER + "'");
         exec("DELETE FROM core.workflow_entry_watch WHERE tenant_id = " + TENANT);
-        repair.repair();   // the record names this database again
+        // the record names this database again, and the numbers go on past every one given: the classes after this one live
+        // with fourteen digits, as a restored hub does (#2845)
+        restoredElsewhere();
+        repair.repair();
+        // a test may have moved them ahead of the clock: back on it, or past what the table holds
+        for (ClusterMoveRepair.Column sent : ClusterMoveRepair.SENT)
+            exec("SELECT setval(pg_get_serial_sequence('" + sent.table() + "', '" + sent.name() + "'), greatest("
+                + ClusterMoveRepair.RESTORED_AT + ", (SELECT max(" + sent.name() + ") FROM " + sent.table() + ")))");
     }
 
     private long scalar(String sql) throws SQLException {
@@ -97,6 +106,136 @@ class ClusterMoveRepairIT {
         assertThat(unread()).as("an event written after the restore comes after").containsExactly(late, fresh);
         assertThat(scalar("SELECT max(xact_id) FROM core.event_outbox WHERE id IN (" + first + ", " + late + ", "
             + middle + ")")).isNegative();
+    }
+
+    /**
+     * #2845: the numbers given after the backup left the hub: X-Lumnik-Event-Id on a webhook, ${generation} in a file's
+     * name. The restored sequences would give them again to other events and other results.
+     */
+    @Test
+    void a_restored_database_never_gives_again_a_number_it_may_have_sent() throws SQLException {
+        repair.repair();
+        long before = event(4_000_100);
+        long generation = scalar("SELECT nextval(pg_get_serial_sequence('core.metric_generation', 'id'))");
+        restoredElsewhere();
+
+        ClusterMoveRepair.Repair done = repair.repair();
+
+        // the other beans of the hub take numbers too: past, never the very next one
+        assertThat(done.sentAfter()).satisfiesExactly(e -> assertThat(e).isGreaterThan(before),
+            g -> assertThat(g).isGreaterThan(generation));
+        assertThat(event(4_000_200)).isGreaterThan(done.sentAfter().getFirst());
+        assertThat(scalar("SELECT nextval(pg_get_serial_sequence('core.metric_generation', 'id'))"))
+            .isGreaterThan(done.sentAfter().getLast());
+        assertThat(repair.repair()).as("once per restore").isEqualTo(ClusterMoveRepair.Repair.NONE);
+    }
+
+    /**
+     * The same dump restored twice: nothing in it tells the second restore from the first, and what the first one gave
+     * was sent too.
+     */
+    @Test
+    void the_same_dump_restored_twice_never_gives_a_number_twice() throws SQLException {
+        repair.repair();
+        long event = event(4_000_100);
+        long generation = scalar("SELECT nextval(pg_get_serial_sequence('core.metric_generation', 'id'))");
+        List<Long> events = new ArrayList<>();
+        List<Long> generations = new ArrayList<>();
+        for (int restore = 0; restore < 3; restore++) {
+            exec("DELETE FROM core.event_outbox WHERE tenant_id = " + TENANT + " AND id > " + event);
+            exec("SELECT setval(pg_get_serial_sequence('core.event_outbox', 'id'), " + event + ")");
+            exec("SELECT setval(pg_get_serial_sequence('core.metric_generation', 'id'), " + generation + ")");
+            restoredElsewhere();
+            repair.repair();
+            for (int i = 0; i < 3; i++) {
+                events.add(event(4_000_200));
+                generations.add(scalar("SELECT nextval(pg_get_serial_sequence('core.metric_generation', 'id'))"));
+            }
+        }
+
+        assertThat(events).doesNotHaveDuplicates().isSorted().allMatch(id -> id > event);
+        assertThat(generations).doesNotHaveDuplicates().isSorted().allMatch(id -> id > generation);
+        assertThat(events.getLast()).as("a spreadsheet reads fifteen digits, JavaScript 2^53").isLessThan(1_000_000_000_000_000L);
+    }
+
+    /**
+     * A first restore on a clock that ran ahead gave numbers no later clock reaches, and the dump says nothing of them: the
+     * numbers start where the repair says, and moved past what the receivers hold before the hub starts, as restore.sh
+     * does, they stay there.
+     */
+    @Test
+    void a_clock_set_back_is_told_by_the_first_number_and_mended_by_hand() throws SQLException {
+        repair.repair();
+        event(4_000_100);
+        restoredElsewhere();
+        ClusterMoveRepair.Repair done = repair.repair();
+        long first = event(4_000_200);
+        assertThat(done.sentAfter()).hasSize(2);
+        assertThat(done.sentAfter().getFirst()).isLessThan(first);
+
+        long sentByTheOneAhead = first + 30_000_000_000_000L;
+        restoredElsewhere();
+        bound(sentByTheOneAhead + ",0");
+        repair.repair();
+
+        assertThat(event(4_000_300)).isGreaterThan(sentByTheOneAhead);
+    }
+
+    /** The numbers may be all there was to move: the page asks to read them in the log, so it says them. */
+    @Test
+    void the_log_says_the_numbers_even_when_nothing_was_shifted() {
+        assertThat(ClusterMoveRepair.said(new ClusterMoveRepair.Repair(0, 0, 0, List.of(5000L, 900L)))).get().asString()
+            .contains("events go on after 5000 and those of metric results after 900");
+        assertThat(ClusterMoveRepair.said(ClusterMoveRepair.Repair.NONE)).isEmpty();
+    }
+
+    /**
+     * The bound restore.sh writes is applied whether the hub sees a move or not: a dump from before the record (V118) shows
+     * none, and one from before metric results (V104) has that sequence made by the migrations just before.
+     */
+    @Test
+    void the_bound_restore_sh_writes_is_applied_at_each_start_and_never_moves_back() throws SQLException {
+        repair.repair();
+        long event = event(4_000_100);
+        exec("SELECT setval('core.metric_generation_id_seq', 1, false)");   // just made
+        bound((event + 5000) + "," + 900);
+
+        ClusterMoveRepair.Repair done = repair.repair();
+
+        assertThat(done.sentAfter()).satisfiesExactly(e -> assertThat(e).isGreaterThanOrEqualTo(event + 5000),
+            g -> assertThat(g).isGreaterThanOrEqualTo(900));
+        assertThat(ClusterMoveRepair.said(done)).isPresent();
+        assertThat(event(4_000_200)).isGreaterThan(event + 5000);
+        long generation = scalar("SELECT nextval('core.metric_generation_id_seq')");
+        assertThat(generation).isGreaterThan(900);
+        assertThat(repair.repair()).as("the next start").isEqualTo(ClusterMoveRepair.Repair.NONE);
+        assertThat(scalar("SELECT nextval('core.metric_generation_id_seq')")).as("past the bound already")
+            .isGreaterThan(generation);
+    }
+
+    @Test
+    void a_bound_that_cannot_be_read_stops_the_start() throws SQLException {
+        bound("5000");
+
+        assertThatThrownBy(() -> repair.repair()).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("lumnik.sent_up_to").hasMessageContaining("<event>,<generation>");
+    }
+
+    /** What restore.sh writes on the database it restored. */
+    private void bound(String value) throws SQLException {
+        exec("DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET lumnik.sent_up_to = %L', current_database(), '" + value
+            + "'); END $$");
+    }
+
+    /** restore.sh reads these two sequences of the database it replaces (#2845). */
+    @Test
+    void the_sequences_restore_sh_reads_are_the_ones_the_hub_gives_from() throws SQLException {
+        for (ClusterMoveRepair.Column sent : ClusterMoveRepair.SENT) {
+            assertThat(scalar("SELECT count(*) FROM pg_sequences WHERE schemaname || '.' || sequencename = "
+                + "pg_get_serial_sequence('" + sent.table() + "', '" + sent.name() + "') AND sequencename IN "
+                + "('event_outbox_id_seq', 'metric_generation_id_seq')")).as(sent.table()).isEqualTo(1);
+        }
+        assertThat(ClusterMoveRepair.SENT).hasSize(2);
     }
 
     @Test

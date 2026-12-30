@@ -37,12 +37,45 @@ public class OffsetPaginationStrategy implements PaginationStrategy {
 
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
-        int off = offsetOf(current);
+        return next(resp, current, PagesRead.none(false));
+    }
+
+    @Override
+    public RestRequest next(RestResponse resp, RestRequest current, PagesRead before) {
         int n = items(resp).size();
-        if (n < limit) return null;
+        if (n == 0) return null;
+        int read = offsetOf(current) + n;
+        // From the rows answered, not the limit asked (#2834): a source that caps the limit answers a short page. So does one
+        // that leaves a row out of the page it has cut: its next page then holds a row again, never misses one, and the rows
+        // counted reach the total before the end. After a short page, only an empty one says that there is nothing left.
+        return before.shortPage() || !reached(resp, read) ? at(current, read) : null;
+    }
+
+    @Override
+    public boolean announcesNext(RestResponse resp, PagesRead before) {
         OptionalLong declared = PaginationSupport.declaredItems(resp.json(), totalPath);
-        if (declared.isPresent() && off + n >= declared.getAsLong()) return null;
-        return at(current, off + limit);
+        return !before.filtered() && declared.isPresent() && before.rows() + items(resp).size() < declared.getAsLong();
+    }
+
+    @Override
+    public RestRequest beyond(RestRequest current, int rows) {
+        return at(current, offsetOf(current) + rows);
+    }
+
+    private boolean reached(RestResponse resp, long read) {
+        OptionalLong declared = PaginationSupport.declaredItems(resp.json(), totalPath);
+        return declared.isPresent() && read >= declared.getAsLong();
+    }
+
+    @Override
+    public int asked() {
+        return limit;
+    }
+
+    @Override
+    public String firstPageNote(RestResponse resp) {
+        String note = PaginationSupport.shortPage(items(resp).size(), limit, "limit");
+        return note.isEmpty() ? note : note + " — a run asks on until an empty page";
     }
 
     /**

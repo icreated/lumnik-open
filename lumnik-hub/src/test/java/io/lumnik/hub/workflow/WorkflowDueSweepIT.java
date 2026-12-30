@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.ParameterizedTest;
 
 /**
  * #1448 on a real fused view, under enforced RLS: the view is security_invoker and carries no
@@ -182,6 +184,84 @@ class WorkflowDueSweepIT {
                 while (rs.next()) scopes.add(rs.getString(1));
                 assertThat(scopes).containsExactly("{dueit}", "{dueit}");
             }
+        }
+    }
+
+    /**
+     * #2838: 1,200 late lines, of 400 orders or of one, read a page of 1,000 rows at a time. A page cut in the middle of an
+     * order lost the order's other lines, the same ones at each sweep. The one order's days go back over three autumns: on a
+     * JVM that is not in UTC, the deadline in each one's repeated hour was lost too.
+     */
+    @ParameterizedTest
+    @CsvSource({"400, 3", "1, 1200"})
+    void every_line_of_an_order_cut_by_a_page_is_alerted(int orders, int lines) throws Exception {
+        watchedByOrder(orders, lines, "date '" + TODAY.minusDays(9) + "' - l");
+
+        sweep.sweepAt(NOW);
+        sweep.sweepAt(NOW);
+
+        assertThat(overdue(1)).hasSize(1200);
+    }
+
+    /**
+     * 1,200 late lines of one order, all of one day: the ledger remembers the order and its deadline once, so they are told
+     * once. The 900 orders of one line before it put the end of the first page in the middle of its lines.
+     */
+    @Test
+    void the_lines_of_an_order_late_on_the_same_day_are_one_alert() throws Exception {
+        watchedByOrder(900, 1, "date '" + TODAY.minusDays(9) + "'");
+        asTenant(1, "INSERT INTO " + TABLE + " SELECT 1, 'SO-0901-' || l, 'CONFIRMED', date '" + TODAY.minusDays(9)
+            + "', 'SO-0901' FROM generate_series(1, 1200) l");
+        asTenant(1, "INSERT INTO " + TABLE + " VALUES (1, 'SO-0902-1', 'CONFIRMED', '" + TODAY.minusDays(9) + "', 'SO-0902')");
+
+        sweep.sweepAt(NOW);
+        sweep.sweepAt(NOW);
+
+        assertThat(overdue(1)).hasSize(902).doesNotHaveDuplicates().contains("SO-0900", "SO-0901", "SO-0902");
+    }
+
+    /** Two deadlines a microsecond apart are two entries of the ledger, so two alerts, in one page of one key. */
+    @Test
+    void two_deadlines_within_a_millisecond_are_two_alerts() throws Exception {
+        admin("DROP VIEW connector.v_dueitline");
+        admin("ALTER TABLE " + TABLE + " ALTER COLUMN confirmed TYPE timestamptz USING confirmed");
+        watchedByOrder(1, 3, "timestamptz '" + TODAY.minusDays(9) + "T12:00:00.123Z' + least(l, 2) * interval '1 microsecond'");
+
+        sweep.sweepAt(NOW);
+        sweep.sweepAt(NOW);
+
+        assertThat(overdue(1)).as("the second and the third line share theirs").containsExactly("SO-0001", "SO-0001");
+    }
+
+    /** {@code orders} of {@code lines} late lines each, due on {@code due} of the line {@code l}, watched by their order. */
+    private void watchedByOrder(int orders, int lines, String due) throws Exception {
+        admin("ALTER TABLE " + TABLE + " ADD COLUMN ord text");
+        asTenant(1, "INSERT INTO " + TABLE + " SELECT 1, 'SO-' || o || '-' || l, 'CONFIRMED', " + due
+            + ", 'SO-' || lpad(o::text, 4, '0') FROM generate_series(1, " + orders + ") o, generate_series(1, " + lines + ") l");
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(ENTITY.replace("stage: stage,", "stage: stage, ord: ord,"))
+            .post("/api/entities/apply").then().statusCode(200);
+        String yaml = workflow(null).replace("key: line", "key: ord");
+        manifests.upsert(1L, new WorkflowManifestParser().parse(yaml), yaml, null);
+    }
+
+    /** #2838: a status is read without the blanks around it, whichever they are: the states report says it is declared. */
+    @Test
+    void a_status_with_a_tab_or_a_line_end_around_it_falls_due() throws Exception {
+        asTenant(1, "INSERT INTO " + TABLE + " VALUES (1, 'L-7', E'CONFIRMED\\t', '" + TODAY.minusDays(1) + "'),"
+            + " (1, 'L-8', E'\\r\\n Confirmée\\r', '" + TODAY.minusDays(1) + "')");
+        sweep.sweepAt(NOW);
+        assertThat(overdue(1)).containsExactlyInAnyOrder("L-1", "L-2", "L-7", "L-8");
+    }
+
+    /** One rule, in Java and in SQL: every character {@code String.trim} takes off, and no other. */
+    @Test
+    void the_sql_trims_what_java_trims() {
+        for (int ch = 1; ch <= 0xA0; ch++) {
+            String raw = (char) ch + "a" + (char) ch;
+            assertThat(Jdbc.queryOne(adminDs, "WorkflowDueSweepIT.trimmed", "SELECT "
+                    + WorkflowManifestParser.trimmedSql("?::text"), ps -> ps.setString(1, raw), rs -> rs.getString(1)))
+                .as("character %d", ch).hasValue(raw.trim());
         }
     }
 

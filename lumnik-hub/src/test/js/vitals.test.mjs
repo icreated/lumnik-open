@@ -65,6 +65,11 @@ test('rows a source accepts are said with their number, and the card stays confi
   assert.match(card({ accepted: rows(12345) }).accepted[0], /^12\s345 lignes /u);
 });
 
+test('an older export put back is said, and the card stays confirmed', () => {
+  assert.deepEqual(card({ accepted: [{ code: 'delivery.stepped-back' }] }).accepted,
+    ['Un export plus ancien a été remis en place. Le chiffre et sa date sont les siens.']);
+});
+
 test('no accepted row is no line; an older hub sends none, a newer one may send a code unknown here', () => {
   assert.deepEqual(card().accepted, []);
   assert.deepEqual(card({ accepted: [] }).accepted, []);
@@ -129,7 +134,8 @@ test('every reason the hub may give a doubt has its own sentence', () => {
   const codes = [...java.matchAll(/= "([a-z-]+\.[a-z-]+)"/g)].map((m) => m[1]);
   assert.ok(codes.length >= 20, `read ${codes.length} codes`);
   const answers = ['result.none', 'value.unknown', 'policy.invalid'];
-  const quiet = codes.filter((c) => !c.startsWith('rule.') && c !== 'delivery.healthy' && !answers.includes(c)
+  const noDoubt = ['delivery.healthy', 'delivery.stepped-back'];   // the second is told as accepted, above
+  const quiet = codes.filter((c) => !c.startsWith('rule.') && !noDoubt.includes(c) && !answers.includes(c)
     && card({ doubts: [{ code: c }] }).doubts[0] === 'Un point reste à vérifier.');
   assert.deepEqual(quiet, []);
   for (const reason of [...answers, 'evaluation.error']) {

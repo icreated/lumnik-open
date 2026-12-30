@@ -95,6 +95,8 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 - **When several tenants have scheduled connectors, one tenant takes at most 3 of the 4.** The last place is kept for the
   others. With the run queue on, queued manual runs take the same places, and every tenant with an enabled connector counts.
 - `lm run cancel <id>` stops a run: at once when it waits for its source, after the current batch when it is writing.
+  A refresh of a whole file is undone, up to its last step. Once PostgreSQL has committed it, the cancel is too late: the
+  run ends `Completed`, and its rows are there.
 - A run that stays `Running` for too long: [A source that goes silent](#a-source-that-goes-silent).
 - Raising the limit, and queuing manual runs:
   [Turning on the run queue](../operations/upgrade.md#turning-on-the-run-queue).

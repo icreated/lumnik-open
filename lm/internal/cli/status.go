@@ -309,8 +309,16 @@ func printPath(out io.Writer, words string, path []string) {
 	}
 }
 
-// acceptedWords says the rows without a key a source accepts (#2720): left out of the figure, and no doubt on it.
+// acceptedWords says what lowers nothing and is told: an older export put back (#2840), or the rows without a key a
+// source accepts (#2720), left out of the figure.
 func acceptedWords(r client.LuxReason) string {
+	if r.Code == "delivery.stepped-back" {
+		words := reasonComponent(r) + ": an older export is back"
+		if r.Holds == "" || r.Held == "" { // a source the caller may not know keeps its dates
+			return words
+		}
+		return fmt.Sprintf("%s, of %s — it held one of %s", words, output.HumanTimeStr(r.Holds), output.HumanTimeStr(r.Held))
+	}
 	return reasonComponent(r) + ": " + output.RowCount(r.Count) + " without a key, accepted"
 }
 

@@ -21,6 +21,7 @@ import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.validator.ConnectorValidationService;
+import io.lumnik.hub.validator.ValidationError;
 import io.lumnik.hub.validator.ValidationResult;
 import io.lumnik.hub.validator.VersionDependentNumbers;
 import jakarta.enterprise.inject.Instance;
@@ -30,7 +31,9 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 @CallerBound
@@ -49,6 +52,7 @@ public class ConnectorApplyResource {
     @Inject ConnectorRepository connectors;
     @Inject SchemaCardRefresher cardRefresher;
     @Inject AuditRecorder audit;
+    @Inject MovedPositions positions;
     @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
 
     @POST
@@ -100,7 +104,9 @@ public class ConnectorApplyResource {
             return ApiErrors.badRequest("no apply handler for kind: " + kind);
         }
 
+        Map<UUID, JsonNode> places = positions.before(tenant, doc.path(METADATA).path("name").asText());
         ApplyResult result = handler.apply(doc, tenant);
+        List<ValidationError> moved = positions.since(places, result.connectorId());
         deliveries.reconcileAfterCommit(tenant, result.connectorId());
         // A re-apply that moves the connector moves its tables between cards once committed (#1194).
         storedScopes.ifPresent(before -> cardRefresher.afterRetag(tenant, before, ApplyUpsert.scopes(doc.path(METADATA))));
@@ -114,7 +120,7 @@ public class ConnectorApplyResource {
         // have no other way out, and the one they warn about most — no scopes, so nothing the
         // connector ingests is askable in any scope — is silent everywhere else (#531).
         return Response.ok(result.withWarnings(
-            Stream.concat(result.warnings().stream(), vr.warnings().stream()).toList())).build();
+            Stream.of(result.warnings(), moved, vr.warnings()).flatMap(List::stream).toList())).build();
     }
 
     private ConnectorApplyHandler findHandler(String kind) {

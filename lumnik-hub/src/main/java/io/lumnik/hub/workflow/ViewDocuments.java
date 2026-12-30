@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.lumnik.hub.workflow.WorkflowManifestParser.trimmedSql;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 
@@ -132,7 +133,7 @@ final class ViewDocuments {
         return "WITH versions AS (SELECT " + key + "::text AS k, " + column + "::text AS v, "
             + order.expression(quoteIdent(g.order())) + " AS o, " + identity + " AS ident" + projected
             + " FROM " + quoteTable(g.table()) + " WHERE " + key + " IS NOT NULL AND btrim(" + key + "::text) <> ''"
-            + (blankIsAVersion ? "" : " AND " + column + " IS NOT NULL AND btrim(" + column + "::text) <> ''") + "), "
+            + (blankIsAVersion ? "" : " AND " + column + " IS NOT NULL AND " + trimmedSql(column + "::text") + " <> ''") + "), "
             + "ranked AS (SELECT k, v, ident" + carried + ", bool_or(o IS NULL) OVER (PARTITION BY k) AS unreadable, "
             + "rank() OVER (PARTITION BY k ORDER BY o DESC NULLS LAST) AS r FROM versions) "
             + "SELECT k, v, unreadable" + carried + " FROM ranked WHERE r = 1 ORDER BY k, ident";

@@ -30,6 +30,7 @@ import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
 
+import static io.lumnik.hub.workflow.WorkflowManifestParser.trimmedSql;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.workflow.WorkflowManifestParser.norm;
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
@@ -466,7 +467,7 @@ public class WorkflowDormancySweep {
             key + "::text AS k, " + column + "::text AS v" + context.projected(), g.table(),
             tables.writtenAtColumn(tenant, g.table()),
             " WHERE tenant_id = ? AND " + key + " IS NOT NULL AND btrim(" + key + "::text) <> '' AND " + column
-                + " IS NOT NULL AND btrim(" + column + "::text) <> ''");
+                + " IS NOT NULL AND " + trimmedSql(column + "::text") + " <> ''");
         String sql = "DECLARE " + cursor + " CURSOR WITH HOLD FOR "
             + "SELECT s.k, s.v, s.unreadable" + context.carried() + ", " + WorkflowObservationStore.Observation.columns("o.")
             + " FROM ("

@@ -16,10 +16,22 @@ class OffsetPaginationStrategyTest {
         RestRequest next = s.next(r, first);
         assertEquals("10", next.queryParams().get("offset"));
     }
-    @Test void stops_when_items_lt_limit() {
-        RestRequest req = RestRequest.get("https://x").withQuery("offset", "0");
+    /** #2834: a short page is a limit the source caps, or a row left out; the next one starts after the rows answered. */
+    @Test void a_short_page_asks_on_from_the_rows_answered() {
+        RestRequest req = RestRequest.get("https://x").withQuery("offset", "20");
         RestResponse r = RestResponse.of(200, Map.of(), "{\"items\":[{},{}]}");
-        assertNull(s.next(r, req));
+        assertEquals("22", s.next(r, req).queryParams().get("offset"));
+    }
+
+    @Test void stops_on_an_empty_page() {
+        RestRequest req = RestRequest.get("https://x").withQuery("offset", "20");
+        assertNull(s.next(RestResponse.of(200, Map.of(), "{\"items\":[]}"), req));
+    }
+
+    @Test void says_that_a_first_page_is_shorter_than_the_limit() {
+        assertEquals("2 items for a limit of 10: the source has no more, or it caps the limit — a run asks on until an empty page",
+            s.firstPageNote(RestResponse.of(200, Map.of(), "{\"items\":[{},{}]}")));
+        assertEquals("", s.firstPageNote(RestResponse.of(200, Map.of(), "{\"items\":[]}")));
     }
 
     /** #1754: PrestaShop's Webservice pages with one parameter carrying both, limit=offset,count — named twice, written once. */
@@ -38,7 +50,9 @@ class OffsetPaginationStrategyTest {
         assertEquals(Map.of("limit", "100,50"), oneParam.next(rows(50), second).queryParams());
     }
 
-    @Test void one_parameter_stops_on_a_short_page() {
-        assertNull(oneParam.next(rows(19), RestRequest.get("https://shop.test/api/products").withQuery("limit", "0,50")));
+    @Test void one_parameter_asks_on_after_a_short_page() {
+        RestRequest first = RestRequest.get("https://shop.test/api/products").withQuery("limit", "0,50");
+        assertEquals("19,50", oneParam.next(rows(19), first).queryParams().get("limit"));
+        assertNull(oneParam.next(rows(0), first));
     }
 }

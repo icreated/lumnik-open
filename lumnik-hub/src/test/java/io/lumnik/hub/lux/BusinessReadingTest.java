@@ -51,16 +51,16 @@ class BusinessReadingTest {
     void whatSeveralSourcesAcceptIsOneCount() {
         BusinessReading.Line line = line(0, List.of(accepted("table:connector.t_a", 3), accepted(null, 2)));
 
-        assertThat(line.accepted()).containsExactly(new Accepted("content.rows-without-key", 5));
+        assertThat(line.accepted()).containsExactly(new Accepted("content.rows-without-key", 5L));
         assertThat(line(0).accepted()).isEmpty();
     }
 
     private static Reason accepted(String component, long rows) {
-        return new Reason("content.rows-without-key", component, null, null, null, List.of("vital:v"), null, rows);
+        return new Reason("content.rows-without-key", component, null, null, null, List.of("vital:v"), null, rows, null, null);
     }
 
     private static Reason missed(String component, Instant since, String zone) {
-        return new Reason("delivery.missed", component, since, zone, null, List.of("vital:v"), null, null);
+        return new Reason("delivery.missed", component, since, zone, null, List.of("vital:v"), null, null, null, null);
     }
 
     private static BusinessReading.Line line(int omitted, Reason... reasons) {
@@ -72,5 +72,15 @@ class BusinessReadingTest {
             new Business("healthy", "rule.healthy", new Policy("v", 1, SEVEN, null), null),
             new Trust("late", SEVEN, List.of(reasons), omitted, accepted), false);
         return BusinessReading.of(new LuxAnswer(SEVEN, List.of(verdict)), Map.of()).vitals().getFirst();
+    }
+
+    /** #2840: an older export put back counts no row: one line of its code, whatever the number of sources. */
+    @Test
+    void anOlderExportPutBackIsToldWithoutACount() {
+        Instant old = Instant.parse("2026-12-28T05:30:00Z");
+        Reason back = new Reason("delivery.stepped-back", "endpoint:a/b", null, null, null, List.of("vital:v"), null, null,
+            old, old.plusSeconds(86_400));
+        assertThat(BusinessReading.accepted(List.of(back, back)))
+            .containsExactly(new Accepted("delivery.stepped-back", null));
     }
 }

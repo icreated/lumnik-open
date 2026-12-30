@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.runtime;
 
 import com.fasterxml.jackson.databind.node.TextNode;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
@@ -23,6 +24,8 @@ import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
+import io.lumnik.hub.testsupport.EventItSupport;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -37,7 +40,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,6 +80,7 @@ class ChunkExecutorTxBoundaryTest {
     @Inject ConnectorRunRepository runs;
     @Inject ConnectorCursorEntityRepository cursors;
     @Inject TransactionManager tm;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     private UUID endpointId;
     private UUID runId;
@@ -87,7 +95,7 @@ class ChunkExecutorTxBoundaryTest {
      * A connector type whose reader and writer are recording doubles. It is passed straight to
      * {@code executeChunk}, so nothing needs to be registered in the CDI type registry.
      */
-    static final class RecordingType implements ConnectorType {
+    static class RecordingType implements ConnectorType {
         final AtomicBoolean txDuringRead    = new AtomicBoolean(true);   // fail-closed
         final AtomicBoolean txDuringPrepare = new AtomicBoolean(true);   // fail-closed
         final AtomicBoolean txDuringWrite   = new AtomicBoolean(false);  // fail-closed: a write that never ran is no tx
@@ -155,13 +163,16 @@ class ChunkExecutorTxBoundaryTest {
     }
 
     /**
-     * #1214 review: a type whose stream ends with a position, and whose {@code endOfStream} records
-     * the position stored when it is called — its side effects (a csv full refresh deletes rows,
-     * committed on the admin datasource) must come after the step that can still fail the chunk.
+     * A type whose stream ends with a position, and whose {@code endOfStream} records what stands when it is called: its
+     * side effects (a csv full refresh publishes and deletes rows, committed on the admin datasource) can take minutes.
      */
     final class EndingType implements ConnectorType {
         final AtomicReference<String> storedWhenEnding = new AtomicReference<>("never called");
+        final AtomicBoolean txWhenEnding = new AtomicBoolean(true);   // fail-closed
+        final AtomicLong countedWhenEnding = new AtomicLong(-1);
         final boolean refuses;
+        /** Run as the stream is ended, once it has recorded what stands. */
+        Runnable ending = () -> { };
 
         EndingType(boolean refuses) { this.refuses = refuses; }
 
@@ -175,22 +186,120 @@ class ChunkExecutorTxBoundaryTest {
         }
 
         @Override public StreamEnd endOfStream(ConnectorContext ctx) {
-            ConnectorCursorEntity stored = cursors.findByEndpoint(endpointId);
-            storedWhenEnding.set(stored == null ? null : stored.getCursorValue().asText());
+            txWhenEnding.set(QuarkusTransaction.getStatus() != Status.STATUS_NO_TRANSACTION);
+            QuarkusTransaction.requiringNew().run(() -> {
+                ConnectorCursorEntity stored = cursors.findByEndpoint(endpointId);
+                storedWhenEnding.set(stored == null ? null : stored.getCursorValue().asText());
+                countedWhenEnding.set(runs.findById(runId).getRecordsIn());
+            });
+            ending.run();
             return refuses ? new StreamEnd.Refused("refused at the end") : new StreamEnd.Removed(0);
         }
     }
 
+    /**
+     * #2830: held in the last chunk's transaction, a publication longer than its timeout ended the run Failed, its rows
+     * published. The rows are written and counted first; the position waits for the end of the stream: a hub that dies in
+     * between reads the source again, where a stored position would have said it was read.
+     */
     @Test
-    void the_final_position_is_stored_before_the_type_ends_the_stream() {
+    void the_stream_is_ended_outside_the_chunks_transaction_and_the_final_position_stored_after_it() {
         EndingType type = new EndingType(false);
 
         TenantContext.callAsSystem(() -> exec.executeChunk(run, type, endpoint, ConnectorCursor.empty(), null));
 
-        assertThat(type.storedWhenEnding.get())
-            .as("endOfStream's side effects must follow the last step that can still fail the chunk")
-            .isEqualTo("cursor-after-chunk");
+        assertThat(type.txWhenEnding.get()).as("no transaction, so no timeout, while the stream is ended").isFalse();
+        assertThat(type.countedWhenEnding.get()).as("the chunk is committed").isEqualTo(1);
+        assertThat(type.storedWhenEnding.get()).as("the source is not said to be read yet").isNull();
         assertThat(persistedCursor().getCursorValue().asText()).isEqualTo("cursor-after-chunk");
+    }
+
+    /**
+     * #2832: applied toward another source under a running run. The reader's session is still open on the first one, the
+     * endpoint is the run's own: going on, it would file one source's rows, or its position, under the other.
+     */
+    @Test
+    void a_run_whose_source_moves_under_it_ends_and_stores_no_position() {
+        AtomicReference<String> url = new AtomicReference<>("test");
+        AtomicBoolean read = new AtomicBoolean();
+        ConnectorType moving = new ConnectorType() {
+            @Override public String id() { return "moving-probe"; }
+            @Override public WritePerformanceProfile defaultWriteProfile() { return new WritePerformanceProfile.Safe(); }
+            @Override public Set<TriggerMode> supportedTriggerModes() { return Set.of(TriggerMode.MANUAL); }
+            @Override public void validateConfig(Map<String, Object> config) { /* nothing to validate */ }
+            @Override public Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+                return Map.of("url", url.get());
+            }
+            @Override public ItemReader<Map<String, Object>> reader(ConnectorContext ctx) {
+                return (chunkSize, cursor, c) -> {
+                    read.set(true);
+                    return new ReadResult.HasMore<>(List.of(Map.of("k", "v")), NEXT);
+                };
+            }
+        };
+        try (OwnedRunScope scope = new OwnedRunScope(runId)) {
+            assertThat(TenantContext.callAsSystem(() -> exec.executeChunk(run, moving, endpoint, ConnectorCursor.empty(), null, scope)))
+                .isInstanceOf(ChunkResult.Success.class);
+            var ofTheFirst = persistedCursor().getPlace();
+            url.set("prod");
+            read.set(false);
+
+            ChunkResult second = TenantContext.callAsSystem(() -> exec.executeChunk(run, moving, endpoint, NEXT, null, scope));
+
+            assertThat(second).isInstanceOfSatisfying(ChunkResult.Failure.class,
+                f -> assertThat(f.message()).startsWith("url changed while this run was reading"));
+            assertThat(read).isFalse();
+            assertThat(persistedCursor().getPlace()).isEqualTo(ofTheFirst);
+        }
+    }
+
+    /**
+     * What a manifest says of one table, its schema, its path, is on the endpoint, and a run keeps the one it was accepted
+     * with: it goes on, and leaves a position that the next run knows for the old table's.
+     */
+    @Test
+    void a_run_whose_endpoint_is_applied_again_finishes_on_its_own() {
+        try (OwnedRunScope scope = new OwnedRunScope(runId)) {
+            RecordingType bySchema = placedBy("schema");
+            TenantContext.runAsSystem(() -> exec.runStart(run, connectorOf(run), bySchema, endpoint, ConnectorCursor.empty(), scope));
+            TenantContext.runAsSystem(() -> QuarkusTransaction.requiringNew()
+                .run(() -> endpoints.findById(endpointId).setConfig(Map.of("schema", "prod"))));
+
+            assertThat(TenantContext.callAsSystem(() -> exec.executeChunk(run, bySchema, endpoint, ConnectorCursor.empty(), null, scope)))
+                .isInstanceOf(ChunkResult.Success.class);
+
+            assertThat(CursorPlace.moved(persistedCursor().getPlace(), CursorPlace.of(bySchema, Map.of("schema", "prod"), "GET", "/", s -> null)))
+                .containsExactly("schema");
+        }
+    }
+
+    /** The run measured its target on the first source: applied toward another before the first chunk, it reads neither. */
+    @Test
+    void a_run_whose_connector_moves_before_its_first_chunk_ends_before_it_reads() {
+        try (OwnedRunScope scope = new OwnedRunScope(runId)) {
+            RecordingType byUrl = placedBy("url");
+            TenantContext.runAsSystem(() -> exec.runStart(run, connectorOf(run), byUrl, endpoint, ConnectorCursor.empty(), scope));
+            TenantContext.runAsSystem(() -> QuarkusTransaction.requiringNew()
+                .run(() -> connectors.findById(run.getConnectorId()).setConfig(Map.of("url", "prod"))));
+
+            ChunkResult result = TenantContext.callAsSystem(() -> exec.executeChunk(run, byUrl, endpoint, ConnectorCursor.empty(), null, scope));
+
+            assertThat(result).isInstanceOfSatisfying(ChunkResult.Failure.class,
+                f -> assertThat(f.message()).startsWith("url changed while this run was reading"));
+            assertThat(byUrl.writeCalled).isFalse();
+        }
+    }
+
+    private static RecordingType placedBy(String key) {
+        return new RecordingType(false) {
+            @Override public Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+                return Map.of(key, String.valueOf(config.get(key)));
+            }
+        };
+    }
+
+    private Connector connectorOf(ConnectorRun run) {
+        return QuarkusTransaction.requiringNew().call(() -> connectors.findById(run.getConnectorId()));
     }
 
     @Test
@@ -202,6 +311,64 @@ class ChunkExecutorTxBoundaryTest {
 
         assertThat(result).isInstanceOf(ChunkResult.Failure.class);
         assertThat(persistedCursor()).as("the next run reads the source from its start").isNull();
+    }
+
+    /** An Error too ends the run Failed, its position cleared: escaping, it left the run Running until the reaper. */
+    @Test
+    void an_error_while_the_stream_is_ended_fails_the_chunk() {
+        TenantContext.callAsSystem(() -> exec.executeChunk(run, new RecordingType(false), endpoint, ConnectorCursor.empty(), null));
+        assertThat(persistedCursor()).isNotNull();
+        EndingType type = new EndingType(false);
+        type.ending = () -> {
+            throw new NoClassDefFoundError("a class the build lost");
+        };
+
+        ChunkResult result = TenantContext.callAsSystem(() -> exec.executeChunk(run, type, endpoint, ConnectorCursor.empty(), null));
+
+        assertThat(result).isInstanceOf(ChunkResult.Failure.class);
+        assertThat(persistedCursor()).as("the next run reads the source from its start").isNull();
+    }
+
+    /** What the end published is committed: one failure to store its result must not end the run Failed. */
+    @Test
+    void the_end_of_a_stream_that_could_not_be_stored_once_is_stored_again() {
+        failingToStoreAPosition(1, asked -> {
+            ChunkResult result = TenantContext.callAsSystem(
+                () -> exec.executeChunk(run, new EndingType(false), endpoint, ConnectorCursor.empty(), null));
+
+            assertThat(result).isInstanceOf(ChunkResult.Success.class);
+            assertThat(persistedCursor().getCursorValue().asText()).isEqualTo("cursor-after-chunk");
+            assertThat(asked.getAsLong()).as("asked twice").isEqualTo(2);
+        });
+    }
+
+    /** The end refused nothing: the position the chunks before it stored is a good one, and the next run resumes from it. */
+    @Test
+    void the_end_of_a_stream_that_cannot_be_stored_leaves_the_position_there_was() {
+        TenantContext.callAsSystem(() -> exec.executeChunk(run, new RecordingType(false), endpoint, ConnectorCursor.empty(), null));
+
+        failingToStoreAPosition(100, _ -> assertThat(TenantContext.callAsSystem(
+            () -> exec.executeChunk(run, new EndingType(false), endpoint, ConnectorCursor.empty(), null))).isInstanceOf(ChunkResult.Failure.class));
+
+        assertThat(persistedCursor()).isNotNull();
+    }
+
+    /** {@code work} while the first {@code times} writes of the endpoint's position fail; it is given how many were asked. */
+    private void failingToStoreAPosition(int times, Consumer<LongSupplier> work) {
+        String name = "tx_boundary_" + Long.toString(System.nanoTime(), 36);
+        EventItSupport.execSql(adminDs, "CREATE SEQUENCE core." + name);
+        EventItSupport.execSql(adminDs, "GRANT USAGE ON SEQUENCE core." + name + " TO lumnik_app");
+        EventItSupport.execSql(adminDs, "CREATE FUNCTION core." + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('core."
+            + name + "') <= " + times + " THEN RAISE EXCEPTION 'not now'; END IF; RETURN NEW; END $$");
+        EventItSupport.execSql(adminDs, "CREATE TRIGGER " + name + " BEFORE INSERT OR UPDATE ON connector.connector_cursor FOR EACH ROW WHEN "
+            + "(NEW.endpoint_id = '" + endpointId + "') EXECUTE FUNCTION core." + name + "()");
+        try {
+            work.accept(() -> EventItSupport.scalar(adminDs, "SELECT last_value FROM core." + name));
+        } finally {
+            EventItSupport.execSql(adminDs, "DROP TRIGGER " + name + " ON connector.connector_cursor");
+            EventItSupport.execSql(adminDs, "DROP FUNCTION core." + name + "()");
+            EventItSupport.execSql(adminDs, "DROP SEQUENCE core." + name);
+        }
     }
 
     @BeforeEach

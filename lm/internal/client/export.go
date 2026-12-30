@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -68,6 +69,8 @@ type ExportSummary struct {
 	UnitSuspended string `json:"unitSuspended,omitempty" yaml:"unitSuspended,omitempty"`
 	// LastRun is how its last run ended (#2697); nil when none has, or from a hub that does not say.
 	LastRun *ExportLastRun `json:"lastRun,omitempty" yaml:"lastRun,omitempty"`
+	// Undelivered is how many documents failed and were not delivered since (#2843), of an Export on a Workflow entry.
+	Undelivered int `json:"undelivered,omitempty" yaml:"undelivered,omitempty"`
 }
 
 // ExportLastRun is the end of an Export's newest ended run; FailureCode is set on a Failed one only.
@@ -86,6 +89,15 @@ func (e ExportSummary) Source() string {
 		return "decisions: " + strings.Join(e.Processes, ", ")
 	}
 	return e.Entity
+}
+
+// UndeliveredWords says how many documents failed and were not delivered since, as the CLI and the TUI show it (#2843).
+func (e ExportSummary) UndeliveredWords() string {
+	documents := "documents"
+	if e.Undelivered == 1 {
+		documents = "document"
+	}
+	return fmt.Sprintf("%d %s failed, not delivered since", e.Undelivered, documents)
 }
 
 // EntryOn is the Workflow entry the Export delivers on (#2233); "" for any other, an Export of a metric on its

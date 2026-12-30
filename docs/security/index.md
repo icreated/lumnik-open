@@ -13,7 +13,8 @@ The hub, the database, the model runtime: all on your infrastructure. There is n
 <div class="lm-meta-item" markdown>
 <strong>Read-only mirror</strong>
 
-Ingestion reads your ERP and never writes back. The source stays the system of record.
+Ingestion only reads your ERP, as long as the API requests you declare
+[only read](../architecture.md#read-only-first). The source stays the system of record.
 </div>
 <div class="lm-meta-item" markdown>
 <strong>Isolated by RLS</strong>
@@ -338,7 +339,8 @@ Collect these for your risk register.
 
 - No master-key rotation. Changing `LUMNIK_SECRET_MASTER_KEY` or `LUMNIK_CRYPTO_SECRET_KEY`
   makes every secret it protects undecryptable; losing it makes them unrecoverable.
-- The backup script does not cover `.env`: back both keys up separately.
+- The backup script does not cover `.env`, which holds these two keys and a third one nothing replaces:
+  [what to back up separately](../operations/backup-restore.md).
 - The keys sit in `.env` on the host, in clear. A copy of `.env` plus a database dump decrypts
   every stored secret.
 - Ingested data, the RAG corpus and backups are plaintext.

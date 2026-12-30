@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @SuppressWarnings("java:S1452") // wildcards are intentional in this SPI seam — callers work through the erasure
 public interface ConnectorType {
@@ -38,12 +39,26 @@ public interface ConnectorType {
   }
 
   /**
-   * Called once the stream has ended, in the last chunk's transaction, LAST: after its rows were
-   * written and counted and its position stored, so a side effect here follows every step that can
-   * still fail the chunk — all but the transaction's own commit and the run's finalisation, which an
-   * admin-datasource write (it commits at once) cannot wait for. A {@link StreamEnd.Refused}, or a
-   * throw, fails the run and clears the position. csv-file publishes or discards the run it staged (#1195, #2268,
-   * see {@code CsvFullRefresh}); jdbc-generic moves a table written before #1196 to one row per key.
+   * The source and the hub table a run of {@code config} works between, each part under the manifest's word for it
+   * (#2832): a stored position belongs to them, and a run that finds another starts from the beginning. Whatever changes
+   * which rows the source answers with is a part, null when the manifest leaves it out; how it is reached (a password, a
+   * rate, a page size) is not. A part whose secret it cannot read goes by the
+   * secret's name: another name is another source, as far as can be told. Empty by default: the position is resumed whatever changed.
+   *
+   * @param config  the endpoint's effective config
+   * @param method  the endpoint's HTTP method, null for none
+   * @param path    the endpoint's path
+   * @param secrets reads a {@code *_env} reference; null when it answers none
+   */
+  default Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+    return Map.of();
+  }
+
+  /**
+   * Called once the stream has ended, after the last chunk is committed, its rows written and counted, and outside any
+   * transaction, as it may take minutes (#2830). The final position is stored after it: a hub that dies here reads the
+   * source again. A {@link StreamEnd.Refused}, or a throw, fails the run and clears the position; a cancel of the run
+   * stores none. csv-file publishes or discards the run it staged (#1195, #2268, see {@code CsvFullRefresh}); jdbc-generic moves a table written before #1196 to one row per key.
    */
   default StreamEnd endOfStream(ConnectorContext ctx) {
     return new StreamEnd.Removed(0);

@@ -13,8 +13,9 @@ host with Docker. It runs anywhere Docker runs: a laptop, or a VM on any cloud (
     grants access only if your GitHub account was added to the package.
 - `--build` compiles the hub from source inside Docker instead: no image access and no local
   Maven/JDK needed, only Docker. The first build takes a few minutes.
-- On an ARM Linux server (Raspberry Pi, AWS Graviton), use `--build`: the image is `linux/amd64`
-  only. A Mac with Apple silicon runs it through Docker Desktop's emulation.
+- On an ARM machine (a Mac with Apple silicon, AWS Graviton, Raspberry Pi), the Open image runs as it is, from version
+  1.26.0. The Pro image, and an older Open one, are `linux/amd64` only: use `--build`, or, on a Mac,
+  `DOCKER_DEFAULT_PLATFORM=linux/amd64 ./deploy/selfhost/up.sh` (emulated).
 - **For the natural-language layer (RAG chat, semantic search, analytic "ask"):** an
   [Ollama](https://ollama.com) running on the host, with the three models pulled. Without it,
   *structured* ingestion, canonical fusion, and the REST API still work — but the embedding model

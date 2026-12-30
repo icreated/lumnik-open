@@ -69,7 +69,7 @@ class WorkflowEntryGateIT {
     @Test
     void a_workflow_with_entries_emits_and_carries_its_key_and_status() {
         apply(workflow("gate-loading", "loading_no", "status", true));
-        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(true, List.of("loading_no", "status")));
+        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(true, List.of("loading_no", "status"), List.of()));
         assertThat(gate.enabled(TENANT, TABLE)).isTrue();
     }
 
@@ -77,13 +77,13 @@ class WorkflowEntryGateIT {
     void a_disabled_workflow_carries_nothing() {
         apply(workflow("gate-loading", "loading_no", "status", true));
         store.setEnabled(TENANT, "gate-loading", false);
-        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(false, List.of()));
+        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(false, List.of(), List.of()));
     }
 
     @Test
     void a_workflow_without_entries_carries_nothing() {
         apply(workflow("gate-loading", "loading_no", "status", false));
-        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(false, List.of()));
+        assertThat(gate.emission(TENANT, TABLE)).isEqualTo(new Emission(false, List.of(), List.of()));
     }
 
     @Test

@@ -12,6 +12,9 @@ public class PagePaginationStrategy implements PaginationStrategy {
 
     private final String pageParam;
     private final String sizeParam;
+    /** As many empty pages in a row end a read, whatever the page count says. */
+    private static final int HOLES = 3;
+
     private final String responsePath;
     private final int size;
     private final int startPage;
@@ -64,21 +67,25 @@ public class PagePaginationStrategy implements PaginationStrategy {
 
     @Override
     public RestRequest next(RestResponse resp, RestRequest current) {
+        return next(resp, current, new PagesRead((long) (readParam(current, pageParam, startPage) - startPage) * size, false, 0, false));
+    }
+
+    @Override
+    public RestRequest next(RestResponse resp, RestRequest current, PagesRead before) {
         int currentPage = readParam(current, pageParam, startPage);
+        boolean pagesLeft = false;
         if (totalPagesPath != null) {
             Long tp = PaginationSupport.number(resp.json(), totalPagesPath, "total_pages_path");
             // Stop once every page is fetched. pages-fetched = currentPage - startPage + 1, which is
             // correct for both 0-indexed (start_page=0) and 1-indexed APIs — no over-fetch past the last.
             if (tp != null && currentPage - startPage + 1 >= tp.intValue()) return null;
+            pagesLeft = tp != null && !before.filtered();
         }
         var page = items(resp);   // read once: the total check and the empty check both count it
-        // Only when size_param is sent: the page size is then ours, and the rows read so far are known. An API that
-        // fixes its own page size (no size_param) leaves the configured size a guess, not a count. One that clamps
-        // a larger size ends the read early, and the run is then refused for returning fewer rows than the total declared.
+        // Only when size_param is sent. By the rows read, not the size asked: a source that caps it answers fewer (#2834).
         if (sizeParam != null) {
             var total = PaginationSupport.declaredItems(resp.json(), totalPath);
-            long rowsRead = (long) (currentPage - startPage) * size + page.size();
-            if (total.isPresent() && rowsRead >= total.getAsLong()) return null;
+            if (total.isPresent() && before.rows() + page.size() >= total.getAsLong()) return null;
         }
         if (hasMorePath != null) {
             Boolean hm = PaginationSupport.flag(resp.json(), hasMorePath, "has_more_path");
@@ -88,8 +95,24 @@ public class PagePaginationStrategy implements PaginationStrategy {
             Boolean last = PaginationSupport.flag(resp.json(), lastPath, "last_path");
             if (Boolean.TRUE.equals(last)) return null;
         }
-        if (emptyCheck && page.isEmpty()) return null;
+        // An empty page ends the read, unless the source counts pages after it (#2834): then it is a hole. A count that is
+        // too high would be followed page by page: a few holes in a row are the end.
+        if (emptyCheck && page.isEmpty() && (!pagesLeft || before.emptyInARow() + 1 >= HOLES)) return null;
         return withParam(current, pageParam, currentPage + 1);
+    }
+
+    /** A flag does, and so does a count, but the whole list's says nothing of a filtered one. */
+    @Override
+    public boolean announcesNext(RestResponse resp, PagesRead before) {
+        return hasMorePath != null
+            || lastPath != null && PaginationSupport.flag(resp.json(), lastPath, "last_path") != null
+            || !before.filtered() && (totalPagesPath != null && PaginationSupport.number(resp.json(), totalPagesPath, "total_pages_path") != null
+                || sizeParam != null && PaginationSupport.declaredItems(resp.json(), totalPath).isPresent());
+    }
+
+    @Override
+    public String firstPageNote(RestResponse resp) {
+        return sizeParam == null ? "" : PaginationSupport.shortPage(items(resp).size(), size, "size");
     }
 
     @Override

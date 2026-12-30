@@ -57,6 +57,9 @@ the tenant. Check *before* the last day that the departing consultant is not the
           hubadmin: per-install password set (HUBADMIN_PASSWORD in .env)
           integrator: per-install password set (INTEGRATOR_PASSWORD in .env)
           tenant_id and user_id: admin-only
+          access tokens: 300 s
+          lumnik-spa: no password grant
+          lm-cli: no password grant
         ```
 
     - **The Postgres superuser**: `up.sh` does not change it. Set it in the database, then the

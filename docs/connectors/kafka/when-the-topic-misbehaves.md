@@ -36,6 +36,7 @@ Resolution: open
 
 - `IN 1000 = OUT 857 + SKIPPED 143`, and the table holds 857 rows.
 - Each entry names `topic:partition:offset` and keeps the raw value, cut after 8 192 characters.
+- A message that holds the character `U+0000` in a text is dead-lettered too: PostgreSQL stores no such text.
 - A bad message is set aside once, and never read again.
 - A long run of them stops the run early, `Partial`. The next run continues after them.
 - The producer sent a fixed message? Once a run has read it, close the old entry:
@@ -126,7 +127,7 @@ time out before the first fetch. The run then ends with less than the topic hold
 
 The run stays **`Completed`**. The hub log names the topic in a warning:
 `<topic>: the poll returned no record within <poll_timeout_ms> ms and the position is below the
-high watermark …`. A green run that read less than expected: raise `poll_timeout_ms`.
+head …`. A green run that read less than expected: raise `poll_timeout_ms`.
 
 An empty topic logs no such warning:
 

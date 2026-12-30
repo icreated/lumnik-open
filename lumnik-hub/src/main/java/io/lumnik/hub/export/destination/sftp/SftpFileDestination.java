@@ -6,12 +6,16 @@ import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.FileDestinationException.Fault;
 import io.lumnik.hub.export.destination.PublishedArtifact;
+import io.lumnik.hub.export.destination.SameBytes;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
+import org.jboss.logging.Logger;
 
 import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -20,6 +24,8 @@ import java.util.UUID;
  * doc / issue #678 for why no {@code SftpClient.CopyMode} is ever passed to that rename.
  */
 public class SftpFileDestination implements FileDestination {
+
+    private static final Logger LOG = Logger.getLogger(SftpFileDestination.class);
 
     private enum State { READY, OPEN, COMMITTED, ABORTED }
 
@@ -194,6 +200,37 @@ public class SftpFileDestination implements FileDestination {
         }
         if (state == State.OPEN) cleanupPart();
         state = State.ABORTED;
+    }
+
+    @Override
+    public synchronized Optional<PublishedArtifact> existing(long byteCount, String sha256Hex) {
+        try {
+            if (connection.sftp().stat(finalPath).getSize() != byteCount) return Optional.empty();
+            try (InputStream in = connection.sftp().read(finalPath)) {
+                return SameBytes.holds(in, byteCount, sha256Hex)
+                    ? Optional.of(new PublishedArtifact("sftp", finalPath, null, null)) : Optional.empty();
+            }
+        } catch (IOException | RuntimeException unread) {
+            if (gone(unread))
+                throw new FileDestinationException(Fault.UNREACHABLE,
+                    "SFTP destination: " + finalPath + " had a file and it is gone: the name is free, to try again", unread);
+            if (!answered(unread))
+                throw new FileDestinationException(Fault.UNREACHABLE,
+                    "SFTP destination: reading " + finalPath + " back to compare it failed", unread);
+            LOG.infof(unread, "SFTP destination: the server does not give %s back to compare it", finalPath);
+            return Optional.empty();
+        }
+    }
+
+    private static boolean gone(Exception failure) {
+        return failure instanceof SftpException sftp && (sftp.getStatus() == SftpConstants.SSH_FX_NO_SUCH_FILE
+            || sftp.getStatus() == SftpConstants.SSH_FX_NO_SUCH_PATH);
+    }
+
+    /** Whether the server said no, whatever its status; a connection that broke is no answer. */
+    private static boolean answered(Exception failure) {
+        return failure instanceof SftpException sftp && sftp.getStatus() != SftpConstants.SSH_FX_NO_CONNECTION
+            && sftp.getStatus() != SftpConstants.SSH_FX_CONNECTION_LOST;
     }
 
     /** Best-effort: removes only the .part this instance owns. A cleanup failure must never mask

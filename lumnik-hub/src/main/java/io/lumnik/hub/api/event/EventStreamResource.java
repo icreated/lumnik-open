@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.common.tenant.CallerBound;
+import io.lumnik.hub.event.EventPatterns;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.tenant.RequireTenant;
@@ -248,7 +249,8 @@ public class EventStreamResource {
         while (rs.next()) {
           last = new Position(rs.getLong("xact_id"), rs.getLong("id"));  // advance over EVERY scanned row
           String eventType = rs.getString("event_type");
-          if (!patterns.isEmpty() && patterns.stream().noneMatch(p -> p.matcher(eventType).matches())) {
+          if (eventType.equals(EventPatterns.INTERNAL)
+              || !patterns.isEmpty() && patterns.stream().noneMatch(p -> p.matcher(eventType).matches())) {
             continue;
           }
           String payload = rs.getString("payload");

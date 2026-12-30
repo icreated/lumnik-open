@@ -6,6 +6,7 @@ import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.metric.MetricFreshness.Live;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
 import io.lumnik.hub.metric.MetricWatermark.Reads;
+import io.lumnik.hub.process.MetricJoinWatch;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.run.Backoff;
 import io.lumnik.hub.tenant.DeploymentTenancy;
@@ -161,6 +162,7 @@ public class MetricRefreshStore {
             ps -> ps.setString(1, metric));
         Jdbc.update(c, "MetricRefreshStore.forget obligations", "DELETE FROM core.metric_refresh WHERE metric = ?",
             ps -> ps.setString(1, metric));
+        MetricJoinWatch.forgetMetric(c, metric);
         // nothing is published: the Processes watching it are rechecked, and suspended if they no longer fit (#2212)
         ProcessWatchStore.recheckWatchersOf(c, metric);
     }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Restore a backup.sh snapshot into the RUNNING self-host stack.
-#   usage: restore.sh backups/<UTC-stamp>
+#   usage: restore.sh [--sent-up-to <event>,<generation>] backups/<UTC-stamp>
+#   --sent-up-to: the highest X-Lumnik-Event-Id and ${generation} your receivers hold, when a hub elsewhere gave them
 # The snapshot is read to its end before anything stops, then restored into databases of its own beside the live ones,
 # whose names change at the end, together: a step that fails leaves the live data as it was (#2731). The hub is stopped
 # meanwhile (no writes mid-restore), and Keycloak too if the snapshot has its database.
@@ -12,7 +13,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 COMPOSE=(docker compose -f docker-compose.selfhost.yml)
 
-DIR="${1:?usage: restore.sh backups/<UTC-stamp>}"
+SENT=(0 0) sent_given=""
+if [[ "${1:-}" == --sent-up-to ]]; then
+  [[ "${2:-}" =~ ^([0-9]{1,18}),([0-9]{1,18})$ ]] \
+    || { echo "!! --sent-up-to takes two numbers: <highest event>,<highest generation>" >&2; exit 1; }
+  SENT=("$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))")   # 10#: a leading zero is not octal
+  sent_given=1
+  shift 2
+fi
+DIR="${1:?usage: restore.sh [--sent-up-to <event>,<generation>] backups/<UTC-stamp>}"
 [[ -s "$DIR/lumnik.dump" ]] || { echo "!! $DIR/lumnik.dump not found, or empty" >&2; exit 1; }
 [[ ! -e "$DIR/keycloak.dump" || -s "$DIR/keycloak.dump" ]] || { echo "!! $DIR/keycloak.dump is empty: this snapshot cannot restore Keycloak" >&2; exit 1; }
 # A snapshot taken before #1997 holds Keycloak's H2 store, which this stack no longer runs. Refused before anything
@@ -83,6 +92,39 @@ drop_dbs() {
   for db in "${DBS[@]}"; do docker exec "$pg_cid" dropdb -U "$pg_super" --if-exists --force "$db$1" || return; done
 }
 
+# The numbers of events and of metric results leave the hub (X-Lumnik-Event-Id, ${generation}), and the snapshot does not
+# know those given after it (#2845). The database being replaced does, and --sent-up-to says what a hub elsewhere gave: the
+# restored numbers go on past the highest.
+NUMBERS=(event_outbox_id_seq metric_generation_id_seq)
+
+# read_the_numbers_sent — from the live database, the hub stopped: its last numbers, and the bound of an earlier restore the
+# hub has not applied yet. Unread and not given, they stop the restore: that
+# database is dropped at the end, and nothing else here knows them.
+read_the_numbers_sent() {
+  local i live
+  for i in 0 1; do
+    if live="$(docker exec "$pg_cid" psql -X -q -At -v ON_ERROR_STOP=1 -U "$pg_super" -d lumnik \
+        -c "SELECT greatest(0, (SELECT max(last_value) FROM pg_sequences WHERE schemaname = 'core' AND sequencename = '${NUMBERS[i]}'),
+              (SELECT split_part(split_part(v, '=', 2), ',', $((i + 1)))::bigint FROM pg_db_role_setting s
+                 JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) v
+               WHERE d.datname = current_database() AND s.setrole = 0 AND v LIKE 'lumnik.sent@_up@_to=%' ESCAPE '@'))")"; then
+      [[ "$live" -le "${SENT[i]}" ]] || SENT[i]="$live"
+    elif [[ -z "$sent_given" ]]; then
+      echo "!! the live database does not say the last numbers it gave: run it again with --sent-up-to <event>,<generation>," >&2
+      echo "   the highest your receivers hold, 0,0 if none (docs/operations/backup-restore.md#restore)" >&2
+      return 1
+    fi
+  done
+}
+
+# keep_the_numbers_sent — the bound, written on the restored database: the hub applies it at its start, after its migrations
+# and before it gives a number (ClusterMoveRepair), so a sequence the snapshot is too old to have is moved too.
+keep_the_numbers_sent() {
+  docker exec "$pg_cid" psql -X -q -v ON_ERROR_STOP=1 -U "$pg_super" -d postgres \
+    -c "ALTER DATABASE lumnik SET lumnik.sent_up_to = '${SENT[0]},${SENT[1]}'" || return 1
+  echo "    the numbers of events go on past ${SENT[0]}, those of metric results past ${SENT[1]}"
+}
+
 # However the script ends: the stack comes back (set -e would otherwise leave the hub, and possibly Keycloak, down until
 # someone notices), on the data it had unless every step went through. Armed BEFORE the first stop so there is no
 # unguarded window. `start` on an already-running service is a harmless no-op. Which data has the live names is asked of
@@ -112,6 +154,7 @@ trap 'exit 130' INT TERM HUP
 
 echo "==> stopping the hub"
 "${COMPOSE[@]}" stop hub
+read_the_numbers_sent
 
 for db in "${DBS[@]}"; do
   echo "==> restoring the $db database beside the live one"
@@ -128,6 +171,7 @@ if [[ "${#DBS[@]}" -gt 1 ]]; then
   # A new database opens to every role: 03-keycloak.sh closes it again.
   "${COMPOSE[@]}" exec -T postgres sh -c 'POSTGRES_USER="${POSTGRES_USER:-lumnik}" bash /docker-entrypoint-initdb.d/03-keycloak.sh'
 fi
+keep_the_numbers_sent
 trap '"${COMPOSE[@]}" start keycloak hub >/dev/null 2>&1 || true' EXIT   # restored: only the services are left to start
 drop_dbs _before_restore || echo "!! could not drop ${DBS[*]/%/_before_restore}: drop them by hand, they only take space" >&2
 

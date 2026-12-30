@@ -123,6 +123,9 @@ func preflightRow(v types.PreflightVerdict) []string {
 		status = strconv.Itoa(v.Status)
 	}
 	verdict := "ok"
+	if v.OK && v.Detail != "" {
+		verdict = "ok — " + v.Detail
+	}
 	if !v.OK {
 		verdict = v.Detail
 		if verdict == "" {

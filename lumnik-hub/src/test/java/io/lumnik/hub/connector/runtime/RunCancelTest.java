@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Timeout;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -60,6 +61,22 @@ class RunCancelTest {
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
         assertThatThrownBy(() -> cancel.interruptibly(() -> { throw new AssertionError("called"); }))
             .isInstanceOf(RunCancelledException.class);
+    }
+
+    /** A write that went through in spite of the cancel is there: what it answered stands, and so does what refused it. */
+    @Test
+    void what_a_cancelled_write_answered_stands() {
+        AtomicInteger stopped = new AtomicInteger();
+        assertThat(cancel.stoppableWrite(stopped::incrementAndGet, () -> {
+            cancel.request();
+            return "committed";
+        })).isEqualTo("committed");
+        assertThat(stopped).as("the write was asked to stop").hasValue(1);
+
+        assertThatThrownBy(() -> cancel.stoppableWrite(stopped::incrementAndGet, () -> { throw new AssertionError("called"); }))
+            .as("asked before it starts").isInstanceOf(RunCancelledException.class);
+        assertThatThrownBy(() -> new RunCancel().stoppableWrite(() -> { }, () -> { throw new IllegalStateException("refused"); }))
+            .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

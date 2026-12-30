@@ -148,6 +148,19 @@ class EventRetentionPurgerIT {
     }
 
     /** #1848: a resolved mail goes with the retention; one still to send, or leased, stays however old. */
+    /** #2845: after a restore the ids jump: one event a consumer has not read is one, not the millions between two ids. */
+    @Test
+    @Transactional
+    void theEventsBehindACursorAreCountedNotSubtracted() {
+        Position read = seedOldEvent("purge.test.read", 9_000_000_000_001L);
+        em.createNativeQuery("INSERT INTO core.event_outbox (id, tenant_id, event_type, payload, occurred_at, created_at, xact_id) "
+            + "VALUES (:id, 1, 'purge.test.jumped', '{}'::jsonb, NOW(), NOW(), 9000000000002)")
+            .setParameter("id", read.id() + 31_000_000_000_000L).executeUpdate();
+
+        assertEquals(1, purger.unread(read.xact(), read.id(), 10));
+        assertEquals(1, purger.unread(read.xact() - 1, read.id(), 1), "no further than asked");
+    }
+
     @Test
     void purgesTheResolvedMailDeliveriesBeyondTheRetentionOnly() {
         seedConsumer("purge-any", seedOldEvent("purge.test.mail"));

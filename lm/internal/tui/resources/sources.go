@@ -305,7 +305,7 @@ func (c *Sources) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		c.delete()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'e':
 		c.editYAML()
 		return nil

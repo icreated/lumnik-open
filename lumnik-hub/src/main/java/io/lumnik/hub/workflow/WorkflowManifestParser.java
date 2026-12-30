@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Parses a kind:Workflow YAML manifest — the declarative document lifecycle. Structural
@@ -82,6 +84,15 @@ public class WorkflowManifestParser {
     public static String norm(String s) {
         return s.trim().toLowerCase(Locale.ROOT);
     }
+
+    /** {@code expression}, text, trimmed as {@link #norm} trims: SQL's own {@code btrim} takes the space alone (#2838). */
+    public static String trimmedSql(String expression) {
+        return "btrim(" + expression + ", " + TRIMMED + ")";
+    }
+
+    /** Every character {@link String#trim} takes off, as an SQL literal: 1 to 32, PostgreSQL's text holding no NUL. */
+    private static final String TRIMMED = IntStream.rangeClosed(1, ' ').mapToObj("\\%03o"::formatted)
+        .collect(Collectors.joining("", "E'", "'"));
 
     /**
      * A manifest is a CATALOGUE of rules, not a knot: an envelope, the column it watches, the states,

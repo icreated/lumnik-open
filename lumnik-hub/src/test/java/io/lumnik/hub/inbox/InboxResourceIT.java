@@ -274,7 +274,7 @@ class InboxResourceIT {
         String raw = given().header("X-Tenant-Id", "5100")
         .when().get("/api/inbox/" + id)
         .then().statusCode(200)
-            .body("id", is((int) id))
+            .body("id", hasToString(String.valueOf(id)))
             .body("type", is("decision.watched"))
             .body("process", is("watched"))
             .body("acked", is(false))
@@ -353,7 +353,7 @@ class InboxResourceIT {
         given().header("X-Tenant-Id", "5100")
         .when().get("/api/inbox?limit=1")
         .then().statusCode(200)
-            .body("[0].id", is((int) id));   // RestAssured JSON numbers compare as int at this scale
+            .body("[0].id", hasToString(String.valueOf(id)));   // an int or a long, as the number is long (#2845)
     }
 
     @Test
@@ -441,7 +441,7 @@ class InboxResourceIT {
         .when().get("/api/inbox")
         .then().statusCode(200)
             .body("size()", is(1))
-            .body("id", not(hasItem((int) id)));
+            .body("id", not(hasItem(hasToString(String.valueOf(id)))));
 
         // --all: both, with the acked marker
         given().header("X-Tenant-Id", "5100")

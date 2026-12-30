@@ -6,6 +6,7 @@ import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
 import io.lumnik.hub.connector.rest.pagination.JsonPathExtractor;
+import io.lumnik.hub.connector.rest.pagination.PagesRead;
 import io.lumnik.hub.connector.rest.pagination.PaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.PaginationSupport;
 
@@ -74,6 +75,11 @@ public class SoapPaginationStrategy implements PaginationStrategy {
         RestRequest page = current.withUrl(next.url()).withBody(next.body());
         for (Map.Entry<String, String> h : next.headers().entrySet()) page = page.withHeader(h.getKey(), h.getValue());
         return page;
+    }
+
+    @Override
+    public boolean announcesNext(RestResponse resp, PagesRead before) {
+        return lastPagePath != null || hasMorePath != null;
     }
 
     @Override

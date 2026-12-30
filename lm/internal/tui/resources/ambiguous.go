@@ -241,12 +241,12 @@ func (a *Ambiguous) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	case ev.Key() == tcell.KeyCtrlR:
 		a.resolve()
 		return nil
-	case ev.Rune() == 's':
+	case Typed(ev) == 's':
 		a.sortCol.Next()
 		a.applySort()
 		a.render()
 		return nil
-	case ev.Rune() == 'r':
+	case Typed(ev) == 'r':
 		a.Refresh()
 		return nil
 	}

@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.Date;
 import java.sql.ResultSet;
@@ -41,6 +42,7 @@ import java.util.function.Supplier;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
 import static io.lumnik.hub.workflow.WorkflowManifestParser.norm;
+import static io.lumnik.hub.workflow.WorkflowManifestParser.trimmedSql;
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
 /**
@@ -89,7 +91,12 @@ public class WorkflowDueSweep {
     }
 
     /** One page of a table: its overdue documents, the keys it could not read, and where the next page starts. */
-    private record Page(List<Overdue> overdue, List<String> unreadable, String lastKey, int rows) {}
+    private record Page(List<Overdue> overdue, List<String> unreadable, Place last, int rows) {}
+
+    /** Where a page ended: the key and the deadline of its last row, which has none when it is unreadable. */
+    private record Place(String key, Object due) {
+        static final Place START = new Place("", null);
+    }
 
     /** What has already been said, so a declaration the data does not match is said ONCE ({@link WorkflowConditions}). */
     private final WorkflowConditions conditions = new WorkflowConditions(LOG, "due");
@@ -178,16 +185,16 @@ public class WorkflowDueSweep {
         String writtenAt = g.onFusedView() ? null : tables.writtenAtColumn(tenant, g.table());
         OrderColumn ordered = order;
         KeySample unreadable = new KeySample();
-        String after = "";
+        Place after = Place.START;
         Page page;
         do {
-            String from = after;
+            Place from = after;
             page = QuarkusTransaction.requiringNew().call(
                 () -> readPage(tenant, g, kind, ordered, context, values, writtenAt, zone, now, from));
             alert(tenant, w, page.overdue(), health);
             page.unreadable().forEach(unreadable::add);
-            after = page.lastKey();
-        } while (page.rows() == PAGE);
+            after = page.last();
+        } while (page.rows() >= PAGE);
         if (order != null) {
             conditions.noteKeys(tenant, g.name(), WorkflowConditions.UNREADABLE, unreadable,
                 WorkflowConditions.UNREADABLE_WHY);
@@ -246,59 +253,65 @@ public class WorkflowDueSweep {
     }
 
     /**
-     * One page of documents keyed after {@code after}: the overdue ones, and those whose current version cannot be
-     * told, both in one read. An ingest table keeps a document's versions, so its current one is picked first
+     * One page of documents after {@code after}: the overdue ones, and those whose current version cannot be
+     * told, both in one read. By key, then by deadline, ties included: a fused view without an order gives a key several
+     * rows, and none is cut off by the page (#2838). An ingest table keeps a document's versions, so its current one is picked first
      * ({@link OrderColumn#currentOnTable}); a fused view without an order is read row by row, as before #1588. The
      * state and the date are filtered on that current version, never before.
      */
     private Page readPage(long tenant, WorkflowGraph g, DueColumn kind, OrderColumn order, CitedColumns context,
-                          String[] values, String writtenAt, ZoneId zone, Instant now, String after) throws SQLException {
+                          String[] values, String writtenAt, ZoneId zone, Instant now, Place after) throws SQLException {
         String key = quoteIdent(g.key());
         // Built from its parts, never by rewriting its own text: a column name is the source's, free, and may hold
         // " FROM " inside its quotes — a String.replace on the statement would rewrite the name, or break out of it.
         String columns = key + "::text AS k, " + quoteIdent(g.column()) + "::text AS v, "
             + quoteIdent(g.due().column()) + " AS d" + context.projected();
-        // The page bound sits inside, on the key every version shares: each later page sorts less.
-        String where = " WHERE " + key + " IS NOT NULL AND btrim(" + key + "::text) <> '' AND " + key + "::text > ?";
+        // The key's bound sits inside too, as every version shares it: each later page sorts less. Never the deadline's: it
+        // would leave out the current version and pick an older one.
+        String where = " WHERE " + key + " IS NOT NULL AND btrim(" + key + "::text) <> '' AND " + key + "::text >= ?";
         String documents = g.onFusedView()
             ? "SELECT " + columns + ", false AS unreadable FROM " + quoteTable(g.table()) + where
             : OrderColumn.currentOnTable(order, order == null ? null : quoteIdent(g.order()), key, columns, g.table(),
                 writtenAt, where);
         String sql = "SELECT s.k, s.v, s.d, s.unreadable" + context.carried() + " FROM (" + documents + ") s "
-            + "WHERE s.unreadable OR (lower(btrim(s.v)) = ANY (?) AND s.d " + (kind == DueColumn.DATE ? "<" : "<=")
-            + " ?) ORDER BY s.k LIMIT " + PAGE;
+            + "WHERE (s.k > ?" + (after.due() == null ? "" : " OR s.d > ?") + ") AND (s.unreadable OR lower(" + trimmedSql("s.v")
+            + ") = ANY (?) AND s.d " + (kind == DueColumn.DATE ? "<" : "<=") + " ?) ORDER BY s.k, s.d FETCH FIRST " + PAGE + " ROWS WITH TIES";
         List<Overdue> overdue = new ArrayList<>();
         List<String> unreadable = new ArrayList<>();
-        List<String> keys;
+        List<Place> read;
         try (Connection c = readonlyDs.getConnection()) {
             TenantRlsScope.applyTo(c, tenant);
-            keys = Jdbc.query(c, "WorkflowDueSweep.readPage", sql, ps -> {
-                ps.setString(1, after);
-                ps.setArray(2, c.createArrayOf("text", values));
-                switch (kind) {
-                    case DATE -> ps.setObject(3, LocalDate.ofInstant(now, zone));
-                    case TIMESTAMPTZ -> ps.setObject(3, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
-                    case TIMESTAMP -> ps.setObject(3, LocalDateTime.ofInstant(now, zone));
-                }
+            read = Jdbc.query(c, "WorkflowDueSweep.readPage", sql, ps -> {
+                int at = 1;
+                ps.setString(at++, after.key());
+                ps.setString(at++, after.key());
+                if (after.due() != null) ps.setObject(at++, after.due());
+                ps.setArray(at++, c.createArrayOf("text", values));
+                ps.setObject(at, switch (kind) {
+                    case DATE -> LocalDate.ofInstant(now, zone);
+                    case TIMESTAMPTZ -> OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
+                    case TIMESTAMP -> LocalDateTime.ofInstant(now, zone);
+                });
             }, rs -> {
                 String k = rs.getString(1);
-                if (rs.getBoolean(4)) unreadable.add(k);
-                else overdue.add(overdue(rs, kind, zone, g, context.read(rs, 5)));
-                return k;
+                if (rs.getBoolean(4)) {
+                    unreadable.add(k);
+                    return new Place(k, null);
+                }
+                Object due = due(rs, kind);
+                overdue.add(overdue(k, WorkflowDormancySweep.resolve(g, rs.getString(2)), due, kind, zone, context.read(rs, 5)));
+                return new Place(k, due);
             });
         }
-        String last = keys.isEmpty() ? after : keys.getLast();
-        return new Page(overdue, unreadable, last, keys.size());
+        return new Page(overdue, unreadable, read.isEmpty() ? after : read.getLast(), read.size());
     }
 
-    private static Overdue overdue(ResultSet rs, DueColumn kind, ZoneId zone, WorkflowGraph g,
-                                   Map<String, Object> context) throws SQLException {
-        Object due = switch (kind) {
+    private static Object due(ResultSet rs, DueColumn kind) throws SQLException {
+        return switch (kind) {
             case DATE -> rs.getObject(3, LocalDate.class);
             case TIMESTAMPTZ -> rs.getObject(3, OffsetDateTime.class);
             case TIMESTAMP -> rs.getObject(3, LocalDateTime.class);
         };
-        return overdue(rs.getString(1), WorkflowDormancySweep.resolve(g, rs.getString(2)), due, kind, zone, context);
     }
 
     /** The deadline a due value sets, and the date as the decision writes it — from a typed read or a view row's. */
@@ -344,14 +357,14 @@ public class WorkflowDueSweep {
                 if (!TableScope.held(c, tenant, g.scope(), g.table())) return;
                 // …or the Workflow be gone, disabled, or pointed at other documents under the same name (#2743)
                 if (!WorkflowMemory.watched(c, tenant, g.name(), w.guard())) return;
-                Set<String> fresh = new HashSet<>(Jdbc.query(c, "WorkflowDueSweep.remember", REMEMBER_SQL, ps -> {
+                Set<Deadline> fresh = new HashSet<>(Jdbc.query(c, "WorkflowDueSweep.remember", REMEMBER_SQL, ps -> {
                     ps.setLong(1, tenant);
                     ps.setString(2, g.name());
                     ps.setArray(3, c.createArrayOf("text", docs.stream().map(Overdue::key).toArray()));
-                    ps.setArray(4, c.createArrayOf("timestamptz",
-                        docs.stream().map(o -> Timestamp.from(o.dueAt())).toArray()));
-                }, rs -> deadline(rs.getString(1), Jdbc.instant(rs, 2))));
-                for (Overdue o : docs) if (fresh.contains(deadline(o.key(), o.dueAt()))) emit(c, tenant, g, o, health);
+                    ps.setArray(4, deadlines(c, docs));
+                }, rs -> new Deadline(rs.getString(1), Jdbc.instant(rs, 2))));
+                // taken out as it is told: rows of one key and one deadline are one entry of the ledger, and one alert
+                for (Overdue o : docs) if (fresh.remove(new Deadline(o.key(), o.dueAt()))) emit(c, tenant, g, o, health);
             });
         } catch (RuntimeException e) {
             if (docs.size() > 1) {
@@ -365,16 +378,22 @@ public class WorkflowDueSweep {
     private boolean anyFresh(long tenant, WorkflowGraph g, List<Overdue> docs) {
         return Jdbc.queryOne(adminDs, "WorkflowDueSweep.anyFresh", ANY_FRESH_SQL, ps -> {
             ps.setArray(1, ps.getConnection().createArrayOf("text", docs.stream().map(Overdue::key).toArray()));
-            ps.setArray(2, ps.getConnection().createArrayOf("timestamptz",
-                docs.stream().map(o -> Timestamp.from(o.dueAt())).toArray()));
+            ps.setArray(2, deadlines(ps.getConnection(), docs));
             ps.setLong(3, tenant);
             ps.setString(4, g.name());
         }, rs -> rs.getBoolean(1)).orElse(false);
     }
 
-    private static String deadline(String key, Instant dueAt) {
-        return key + '\0' + dueAt.toEpochMilli();
+    /**
+     * As texts in UTC: a {@code Timestamp} goes into an array as the JVM's wall clock, with no offset, and one in the hour
+     * an autumn repeats came back an hour later: never the deadline asked for, its alert was remembered and not sent.
+     */
+    private static Array deadlines(Connection c, List<Overdue> docs) throws SQLException {
+        return c.createArrayOf("timestamptz", docs.stream().map(o -> o.dueAt().toString()).toArray());
     }
+
+    /** One entry of the ledger, to the microsecond PostgreSQL keeps. */
+    private record Deadline(String key, Instant dueAt) {}
 
     private void emit(Connection c, long tenant, WorkflowGraph g, Overdue o, Supplier<Map<String, Object>> health)
         throws Exception {

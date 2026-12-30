@@ -18,8 +18,8 @@ import java.util.UUID;
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
 /**
- * A row that disappears is outside (#2287). No event is staged when a refresh removes a row, so a subject would
- * outlive its row, and the row, back inside, would not be an entry. This sweep forgets the subjects of an observing
+ * A row that disappears is outside (#2287). No event reaches a table's own Processes when a refresh removes a row, so a
+ * subject would outlive its row, and the row, back inside, would not be an entry. This sweep forgets the subjects of an observing
  * row Process whose row is gone, a page at a time: each subject held as an evaluation holds it (so an evaluation of a
  * row re-created meanwhile waits, then finds no state, and decides: back inside is an entry), then its row looked for.
  * A baselining watch is left alone: its baseline owns its subjects until it flips.

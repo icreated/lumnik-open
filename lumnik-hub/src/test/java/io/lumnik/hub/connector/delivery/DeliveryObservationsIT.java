@@ -461,10 +461,17 @@ class DeliveryObservationsIT {
             .body("type", hasItem("decision.freshness." + name));
     }
 
+    /**
+     * The zone where it is noon while this class runs. A file of one day never meets another day's deadline (#2718), so
+     * in UTC « three hours ago » was yesterday when the class ran at night, and « one hour ago » today.
+     */
+    private static final ZoneOffset NOON =
+        ZoneOffset.ofHours(12 - Instant.now().atOffset(ZoneOffset.UTC).getHour());
+
     /** A daily expectation whose last deadline passed {@code hoursAgo} hours ago; a negative one is still ahead today. */
     private static String by(int hoursAgo) {
-        return "  expects: { every: day, by: '" + LocalTime.ofInstant(hoursAgo(hoursAgo), ZoneOffset.UTC)
-            .truncatedTo(ChronoUnit.MINUTES) + "' }\n";
+        return "  expects: { every: day, by: '" + LocalTime.ofInstant(hoursAgo(hoursAgo), NOON)
+            .truncatedTo(ChronoUnit.MINUTES) + "', zone: '" + NOON + "' }\n";
     }
 
     private static Instant hoursAgo(int hours) {

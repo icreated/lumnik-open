@@ -20,6 +20,7 @@ import io.lumnik.hub.connector.exceptions.TransientFailureException;
 import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
+import io.lumnik.hub.connector.secret.SecretRefs;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -32,6 +33,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 public class ChunkExecutor {
@@ -43,6 +46,9 @@ public class ChunkExecutor {
   @Inject DeadLetterCapture deadLetter;
   @Inject ObjectMapper mapper;
   @Inject RunTableStats stats;
+  @Inject SecretRefs secrets;
+
+  private static final Logger LOG = Logger.getLogger(ChunkExecutor.class);
 
   /**
    * Runs one chunk: read from the source, then write + advance the cursor + update the run
@@ -57,7 +63,9 @@ public class ChunkExecutor {
    *   <li>load the connector row and build the reader/writer,</li>
    *   <li>— read, with no transaction and no connection held —</li>
    *   <li>— {@code writer.prepare(records, ctx)}, same no-tx/no-connection zone —</li>
-   *   <li>write, persist the cursor and update the counters, together.</li>
+   *   <li>write, persist the cursor and update the counters, together,</li>
+   *   <li>on the last chunk, that cursor waits for the end of the stream: {@link #endStream}, with no transaction held,
+   *       then its result and the cursor, together.</li>
    * </ol>
    *
    * <p>Step 3, {@code prepare}, is the hook a writer with its own network round-trip (e.g.
@@ -74,7 +82,7 @@ public class ChunkExecutor {
    * an RLS-enforced datasource returns nothing. It is also inside the same failure funnel as every
    * other step — see {@link #prepare}.
    *
-   * <p><b>Atomicity is unchanged.</b> Step 3 is a single transaction, in the same order as before:
+   * <p><b>Atomicity is unchanged.</b> Step 4 is a single transaction, in the same order as before:
    * the write happens first and the cursor is persisted only after it returns, so a cursor can
    * never advance past rows that were never written. {@code joiningExisting()} keeps a caller that
    * already holds a transaction (the ITs) on exactly the old single-transaction behaviour.
@@ -92,7 +100,7 @@ public class ChunkExecutor {
   /** As above, for a caller that owns the run's {@link RunScope} and closes it when the run ends. */
   @SuppressWarnings({"rawtypes", "unchecked"})
   public ChunkResult executeChunk(ConnectorRun run, ConnectorType type,
-                                  ConnectorEndpoint endpoint, ConnectorCursor cursorIn,
+                                  ConnectorEndpoint endpoint, ConnectorCursor stored,
                                   RunBound bound, RunScope scope) {
     Preparation.Ready prepared;
     switch (QuarkusTransaction.joiningExisting().call(() -> prepare(run, type, endpoint, bound, scope))) {
@@ -103,6 +111,21 @@ public class ChunkExecutor {
     ConnectorContext ctx = prepared.ctx();
     ItemReader reader = prepared.reader();
     ItemWriter writer = prepared.writer();
+    JsonNode place = prepared.place();
+    // The connector is read again at every chunk, and what a type keeps in the scope (its target, an sftp session) is the first
+    // source's: applied toward another one meanwhile, the run ends rather than mix them. The endpoint is the one the run was
+    // accepted with, to its end: a table's or a path's change is the next run's.
+    List<String> under = CursorPlace.moved(scope.resource(RunPlace.class, () -> new RunPlace(place)).place(), place);
+    if (!under.isEmpty()) {
+      return new ChunkResult.Failure(String.join(", ", under) + " changed while this run was reading: the connector was"
+          + " applied toward another source. The next run reads that one from its start.", null, false);
+    }
+    List<String> moved = CursorPlace.moved(stored.place(), place);
+    if (!moved.isEmpty()) {
+      LOG.infof("run %s: %s changed since the position of endpoint %s was stored: reading from the start",
+          run.getId(), String.join(", ", moved), endpoint.getName());
+    }
+    ConnectorCursor cursorIn = CursorPlace.resumable(stored, place);
 
     ReadResult result;
     try {
@@ -137,7 +160,7 @@ public class ChunkExecutor {
     // never sees. Stored only with a position, so a refused batch moves neither.
     JsonNode carryAfter = maps ? carryOut : startsAFile ? null : cursorIn.mappingCarry();
 
-    return QuarkusTransaction.joiningExisting().call(() -> {
+    ChunkResult written = QuarkusTransaction.joiningExisting().call(() -> {
       try {
         // Re-load the run INSIDE this transaction so the counter mutations below are dirty-checked
         // and flushed by its commit — the instance the caller handed us was loaded by an earlier,
@@ -160,48 +183,16 @@ public class ChunkExecutor {
             // still commits what preceded the throw — the position must not be among it, or the next
             // run resumes past rows this one never counted. Left alone, the replay is absorbed by the
             // row-hash dedup.
-            persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), hm.nextCursor(), carryAfter);
+            persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), hm.nextCursor(), carryAfter, place);
             yield new ChunkResult.Success(hm.records().size(), hm.nextCursor(), false);
           }
           case ReadResult.EndOfStream eos -> {
             var outcome = write(r, writer, eos.records(), ctx);
-            // See the HasMore branch. There is no cursor to hold back here — the stream is done —
-            // but the counters must not move either.
+            // See the HasMore branch: the counters must not move either.
             if (outcome instanceof WriteOutcome.AllFailed f) yield allFailed(c, f);
             account(r, reader, writer, eos.records().size(), outcome);
             markGuessed(r, ctx, outcome);
-            // A final cursor is the reader saying where the finished stream ended; like the
-            // EmptyButOpen position, only a real one is stored. After the accounting: a chunk whose
-            // accounting throws is a failure, and the transaction still commits what preceded the
-            // throw — the position must not be among it.
-            if (!eos.finalCursor().isEmpty()) {
-              persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), eos.finalCursor(), carryAfter);
-            }
-            // The type's last word on the finished stream (#1195), LAST: its side effects (a csv full
-            // refresh deletes rows, committed on the admin datasource) must follow every step that can
-            // still fail this chunk. A refusal, or a throw, clears the position just stored, so the
-            // next run reads the source it was refused on again rather than skipping it.
-            StreamEnd end;
-            try {
-              end = type.endOfStream(ctx);
-            } catch (Exception e) {
-              clearCursor(endpoint.getId());
-              yield failure(c, e);
-            }
-            switch (end) {
-              case StreamEnd.Removed removed -> {
-                r.setRecordsRemoved(r.getRecordsRemoved() + removed.rows());
-                if (removed.declared()) r.setContentEncoding(ConnectorRun.CONTENT_DECLARED);
-                // #2470: read whole and published with no cell emptied, it replaced what an earlier run emptied
-                if (removed.whole() && r.getCellErrors() == 0) r.setContentCells(ConnectorRun.CELLS_WHOLE);
-              }
-              case StreamEnd.Unchanged unchanged -> r.setFilesUnchanged(r.getFilesUnchanged() + unchanged.files());
-              case StreamEnd.NotArchived left -> r.setFilesNotArchived(r.getFilesNotArchived() + left.files());
-              case StreamEnd.Refused refused -> {
-                clearCursor(endpoint.getId());
-                yield new ChunkResult.Failure(refused.reason(), null, false);
-              }
-            }
+            // The position waits for the end of the stream, which this transaction must not hold (#2830): see endStream.
             yield new ChunkResult.Success(eos.records().size(),
                 eos.finalCursor().isEmpty() ? cursorIn : eos.finalCursor(), true);
           }
@@ -225,7 +216,7 @@ public class ChunkExecutor {
             // that says nothing — it reads back exactly like the absent row, while touching
             // captured_at. Only a real advance is stored.
             if (!ep.position().isEmpty()) {
-              persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), ep.position(), carryAfter);
+              persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), ep.position(), carryAfter, place);
             }
             // "Short of the target" needs a target, and THIS is the one place that rule lives. A
             // reader with no bound cannot be short of anything, so its empty-but-open pass ends the
@@ -244,6 +235,90 @@ public class ChunkExecutor {
         return failure(c, t);
       }
     });
+    return result instanceof ReadResult.EndOfStream eos && written instanceof ChunkResult.Success read
+        ? endStream(run, type, endpoint, c, ctx, eos.finalCursor(), carryAfter, place, read) : written;
+  }
+
+  /**
+   * The type's last word on the finished stream (#1195), once its last rows are committed: a csv full refresh counts and
+   * publishes there, for minutes on a large file, so no transaction is held meanwhile (#2830). Then its result and the
+   * final position, together. A hub that dies in between has stored no position, and the next run reads the source again; so
+   * does it after a refusal or a throw, which clear the one an earlier run left, and after a cancel.
+   */
+  private ChunkResult endStream(ConnectorRun run, ConnectorType type, ConnectorEndpoint endpoint, Connector c,
+                                ConnectorContext ctx, ConnectorCursor finalCursor, JsonNode carryAfter,
+                                JsonNode place, ChunkResult.Success read) {
+    StreamEnd end;
+    try {
+      end = type.endOfStream(ctx);
+    } catch (RunCancelledException cancelled) {
+      return new ChunkResult.Cancelled();
+    } catch (Throwable e) {
+      return endFailed(c, endpoint, e);
+    }
+    AtomicReference<EndCounts> before = new AtomicReference<>();
+    Supplier<ChunkResult> store = () -> QuarkusTransaction.joiningExisting()
+        .call(() -> storeEnd(run, end, before, endpoint, c, finalCursor, carryAfter, place, read));
+    try {
+      return store.get();
+    } catch (Exception once) {
+      // what it published is committed: a connection that was not there a moment must not end the run Failed
+      LOG.warnf(once, "run %s: the end of its stream was not stored, trying once more", run.getId());
+    } catch (Throwable error) {
+      return endNotStored(c, end, endpoint, error);
+    }
+    try {
+      return store.get();
+    } catch (Throwable e) {
+      return endNotStored(c, end, endpoint, e);
+    }
+  }
+
+  /**
+   * Nothing refused the stream: the position its last chunk stored is a good one, and stays. Only a table published whole
+   * loses it: that position says which version of its file was read, and the table holds another now.
+   */
+  private ChunkResult endNotStored(Connector c, StreamEnd end, ConnectorEndpoint endpoint, Throwable e) {
+    return end instanceof StreamEnd.Removed published && published.whole() ? endFailed(c, endpoint, e) : failure(c, e);
+  }
+
+  /** What the run had counted before the end of its stream: read once, so that storing the end twice counts it once. */
+  private record EndCounts(long removed, long unchanged, long notArchived) {}
+
+  /** The end's own failure, worded and logged before the position is cleared, which may fail too. */
+  private ChunkResult endFailed(Connector c, ConnectorEndpoint endpoint, Throwable e) {
+    ChunkResult.Failure failure = failure(c, e);
+    try {
+      QuarkusTransaction.joiningExisting().run(() -> clearCursor(endpoint.getId()));
+    } catch (RuntimeException kept) {
+      LOG.errorf(kept, "the position of endpoint %s was not cleared after its stream failed to end", endpoint.getName());
+    }
+    return failure;
+  }
+
+  private ChunkResult storeEnd(ConnectorRun run, StreamEnd end, AtomicReference<EndCounts> counted, ConnectorEndpoint endpoint, Connector c,
+                               ConnectorCursor finalCursor, JsonNode carryAfter, JsonNode place, ChunkResult.Success read) {
+    ConnectorRun r = runs.findById(run.getId());
+    if (r == null) return new ChunkResult.Failure("Run not found: " + run.getId(), null, false);
+    counted.compareAndSet(null, new EndCounts(r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived()));
+    EndCounts before = counted.get();
+    switch (end) {
+      case StreamEnd.Removed removed -> {
+        r.setRecordsRemoved(before.removed() + removed.rows());
+        if (removed.declared()) r.setContentEncoding(ConnectorRun.CONTENT_DECLARED);
+        // #2470: read whole and published with no cell emptied, it replaced what an earlier run emptied
+        if (removed.whole() && r.getCellErrors() == 0) r.setContentCells(ConnectorRun.CELLS_WHOLE);
+      }
+      case StreamEnd.Unchanged unchanged -> r.setFilesUnchanged(before.unchanged() + unchanged.files());
+      case StreamEnd.NotArchived left -> r.setFilesNotArchived(before.notArchived() + left.files());
+      case StreamEnd.Refused refused -> {
+        clearCursor(endpoint.getId());
+        return new ChunkResult.Failure(refused.reason(), null, false);
+      }
+    }
+    // Like the EmptyButOpen position, only a real one is stored.
+    if (!finalCursor.isEmpty()) persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), finalCursor, carryAfter, place);
+    return read;
   }
 
   /**
@@ -278,7 +353,8 @@ public class ChunkExecutor {
             "Connector not found: " + run.getConnectorId(), null, false));
       }
       ConnectorContext context = buildContext(run, conn, endpoint, bound, scope);
-      return new Preparation.Ready(conn, context, type.reader(context), type.writer(context));
+      return new Preparation.Ready(conn, context, type.reader(context), type.writer(context),
+          CursorPlace.of(type, context.config(), endpoint.getMethod(), endpoint.getPath(), secrets::lookup));
     } catch (Throwable t) {
       return new Preparation.Refused(
           failure(conn != null ? conn.getName() : String.valueOf(run.getConnectorId()), t));
@@ -347,7 +423,7 @@ public class ChunkExecutor {
   private sealed interface Preparation {
 
     record Ready(Connector connector, ConnectorContext ctx,
-                 ItemReader<?> reader, ItemWriter<?> writer) implements Preparation {}
+                 ItemReader<?> reader, ItemWriter<?> writer, JsonNode place) implements Preparation {}
 
     record Refused(ChunkResult.Failure failure) implements Preparation {}
   }
@@ -444,7 +520,18 @@ public class ChunkExecutor {
   /** As above, for the engine, which owns the run's {@link RunScope} and closes it when the run ends. */
   public RunStart runStart(ConnectorRun run, Connector c, ConnectorType type,
                            ConnectorEndpoint endpoint, ConnectorCursor cursor, RunScope scope) {
-    return type.runStart(buildContext(run, c, endpoint, null, scope), cursor);
+    ConnectorContext ctx = buildContext(run, c, endpoint, null, scope);
+    JsonNode place = CursorPlace.of(type, ctx.config(), endpoint.getMethod(), endpoint.getPath(), secrets::lookup);
+    scope.resource(RunPlace.class, () -> new RunPlace(place));   // the target measured below is this place's
+    return type.runStart(ctx, CursorPlace.resumable(cursor, place));
+  }
+
+  /** The place the run works between, from the moment it measures its target. */
+  private record RunPlace(JsonNode place) implements AutoCloseable {
+    @Override
+    public void close() {
+      // holds no resource
+    }
   }
 
   /** No stored position: the next run reads the source from its start. */
@@ -454,7 +541,7 @@ public class ChunkExecutor {
   }
 
   private void persistCursor(UUID connectorId, UUID endpointId, Long tenantId, ConnectorCursor newCursor,
-                             JsonNode mappingCarry) {
+                             JsonNode mappingCarry, JsonNode place) {
     var ent = cursors.findByEndpoint(endpointId);
     boolean fresh = ent == null;
     if (fresh) {
@@ -465,6 +552,7 @@ public class ChunkExecutor {
     }
     ent.setCursorValue(newCursor.value());
     ent.setMappingCarry(mappingCarry);
+    ent.setPlace(place);
     ent.setCapturedAt(Instant.now());
     // Persisted once its NOT NULL fields are set: the insert carries them, no null-then-update.
     if (fresh) cursors.persist(ent);

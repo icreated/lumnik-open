@@ -228,10 +228,10 @@ func (p *Entities) listKey(ev *tcell.EventKey) *tcell.EventKey {
 	case ev.Key() == tcell.KeyDelete && ok:
 		p.deleteEntity(e.Name)
 		return nil
-	case ev.Rune() == 'a' && ok && p.onAmbig != nil:
+	case Typed(ev) == 'a' && ok && p.onAmbig != nil:
 		p.onAmbig(e.Name)
 		return nil
-	case ev.Rune() == 'r':
+	case Typed(ev) == 'r':
 		p.Refresh()
 		return nil
 	}
@@ -243,7 +243,7 @@ func (p *Entities) rowsKey(ev *tcell.EventKey) *tcell.EventKey {
 		p.resolve()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'n':
 		if len(p.rows) == entityPage {
 			p.setView(p.entity, p.offset+entityPage)

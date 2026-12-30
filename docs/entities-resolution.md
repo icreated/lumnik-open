@@ -218,6 +218,12 @@ OCCURRED_AT          OUTCOME   RULE   PROVIDER  CANDIDATES                      
 2026-10-24 23:12:13  RESOLVED  email            643566ff-d862-4748-95bf-61dca428bcd1             automatic   ada9937e-9dc1-4444-adae-fda4c29b9afb
 ```
 
+Two sources can run at the same time. Your rules still decide whether two rows are the same customer:
+
+- They match: one entity, whichever row is decided first.
+- They do not match, or no rule can try: the rows stay separate.
+- One row matches several customers: it is [ambiguous](#review-what-it-could-not-decide) and waits for you.
+
 Run `lm entity resolve NAME` yourself after applying the entity, after changing its rules, and after
 a correction.
 

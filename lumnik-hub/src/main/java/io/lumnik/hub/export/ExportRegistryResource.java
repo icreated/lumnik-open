@@ -87,7 +87,9 @@ public class ExportRegistryResource {
                          // #2485: why a unit moved under it; it runs again once applied again
                          @JsonInclude(JsonInclude.Include.NON_NULL) String unitSuspended,
                          // #2697: how its last run ended; absent when it never ran to an end
-                         @JsonInclude(JsonInclude.Include.NON_NULL) ExportRunLedger.LastRun lastRun) {}
+                         @JsonInclude(JsonInclude.Include.NON_NULL) ExportRunLedger.LastRun lastRun,
+                         // #2843: the documents that failed and were not delivered since; absent when there are none
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Integer undelivered) {}
 
     @GET
     @Transactional
@@ -103,28 +105,31 @@ public class ExportRegistryResource {
         boolean entries = exports.stream().anyMatch(e -> e.on() != null || e.sourceMetric() != null);
         Map<String, ExportQueueHold.Hold> holds = entries ? store.holds(tenant) : Map.of();
         Map<String, Integer> pending = entries ? store.pendingByExport(tenant) : Map.of();
+        Map<String, Integer> undelivered = exports.stream().anyMatch(e -> e.on() != null)   // an entry's documents only
+            ? store.undeliveredByExport(tenant) : Map.of();
         Map<String, Boolean> writing = new HashMap<>();   // several Exports may read one entity
         Map<String, MetricNow> metricsNow = new HashMap<>();   // several Exports may read one metric
         Map<String, ExportRunLedger.LastRun> lastRuns = exports.isEmpty() ? Map.of() : ledger.lastEnded(tenant);
         return Response.ok(exports.stream()
             .map(e -> listed(tenant, e, enabled, graphs, holds, pending, writing, metricsNow,
-                lastRuns.get(e.name()))).toList()).build();
+                lastRuns.get(e.name()), undelivered.get(e.name()))).toList()).build();
     }
 
     private Listed listed(long tenant, ExportManifestStore.Summary e, Map<String, Boolean> enabled,
                           Map<String, Optional<WorkflowGraph>> graphs, Map<String, ExportQueueHold.Hold> holds,
                           Map<String, Integer> pending, Map<String, Boolean> writing,
-                          Map<String, MetricNow> metricsNow, ExportRunLedger.LastRun last) {
+                          Map<String, MetricNow> metricsNow, ExportRunLedger.LastRun last, Integer undelivered) {
         if (e.onMetric() != null) {
             Wait wait = metricWaiting(tenant, e, metricsNow);
             return new Listed(e.name(), e.scope(), null, e.sourceMetric(), null, e.destinationKind(), null,
                 "newest result of " + e.onMetric(), wait.why(), wait.passes(), holds.get(e.name()), e.unitSuspended(),
-                last);
+                last, undelivered);
         }
         ExportManifest.On on = e.on();
         if (on == null)
             return new Listed(e.name(), e.scope(), e.entityName(), e.sourceMetric(), e.sourceDecisions(),
-                e.destinationKind(), e.schedule(), null, null, null, holds.get(e.name()), e.unitSuspended(), last);
+                e.destinationKind(), e.schedule(), null, null, null, holds.get(e.name()), e.unitSuspended(), last,
+                undelivered);
         EntityManifest entity = entities.findReloadingIfMissing(tenant, e.entityName());
         Wait wait = Wait.until(ExportSubscription.waiting(on, e.scope(),
                 graphs.computeIfAbsent(on.workflow(), name -> ExportSubscription.workflow(workflows, tenant, name)),
@@ -136,7 +141,7 @@ public class ExportRegistryResource {
                 && writing.computeIfAbsent(entity.name(), name -> writers.writing(tenant, entity)))
             wait = Wait.passing("a run is writing a table of entity " + entity.name());
         return new Listed(e.name(), e.scope(), e.entityName(), null, null, e.destinationKind(), e.schedule(), on.label(),
-            wait.why(), wait.passes(), held, e.unitSuspended(), last);
+            wait.why(), wait.passes(), held, e.unitSuspended(), last, undelivered);
     }
 
     /** Why an Export's deliveries wait, null when they do not, and whether that ends with nobody's hand (#2697). */

@@ -4,6 +4,7 @@ import static io.lumnik.hub.ask.SqlFilters.calledFunction;
 import static io.lumnik.hub.ask.SqlFilters.isKeyword;
 import static io.lumnik.hub.ask.SqlFilters.isPunct;
 import static io.lumnik.hub.ask.SqlFilters.matchingParen;
+import static io.lumnik.hub.ask.SqlFilters.openingParen;
 
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
@@ -200,15 +201,5 @@ final class ReaggregationGuard {
             ctes.add(new Cte(SqlRelation.identifier(t.get(name)), body, close));
         }
         return ctes;
-    }
-
-    /** The {@code (} the {@code )} at {@code close} closes; -1 when unbalanced. */
-    private static int openingParen(List<Token> t, int close) {
-        int depth = 0;
-        for (int j = close; j >= 0; j--) {
-            if (isPunct(t.get(j), ")")) depth++;
-            else if (isPunct(t.get(j), "(") && --depth == 0) return j;
-        }
-        return -1;
     }
 }

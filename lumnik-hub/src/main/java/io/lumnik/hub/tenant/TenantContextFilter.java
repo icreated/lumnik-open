@@ -284,7 +284,18 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
             LOG.debug(e.getMessage());
             denyDeactivated(ctx);
             return Optional.empty();
+        } catch (LoginTakenException e) {
+            denyLoginTaken(ctx);
+            return Optional.empty();
         }
+    }
+
+    /** Another account holds this login (#2849): said with what an administrator does when the hub's address changed. */
+    private void denyLoginTaken(ContainerRequestContext ctx) {
+        String why = "another account of this tenant already has this login. If the hub's sign-in address changed, an "
+            + "administrator must move the accounts to the new one (docs/security/byo-idp.md, Keep the same public address)";
+        refusals.claims(why);
+        ctx.abortWith(ApiErrors.forbidden(why));
     }
 
     /**

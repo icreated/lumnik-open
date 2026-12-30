@@ -240,6 +240,8 @@ public class AskToSqlAgent implements AskPort {
             LOG.infof("ask: a named value searched as a pattern was made an equality (scope %s)", scope);
             rawSql = exact;
         }
+        // #2841: an empty value is never the highest, and a day that bounds an open date is whole on a timestamp too
+        rawSql = OpenDateGuard.canonical(RankedValues.emptyLast(rawSql, question), question);
 
         String safeSql;
         try {
@@ -285,10 +287,17 @@ public class AskToSqlAgent implements AskPort {
             return new AskResult(point.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
 
+        // #2841: a date the question opens on one side is never closed by the query, nor opened on the other
+        List<SqlLexer.Token> tokens = SqlLexer.tokenize(safeSql);   // lexed once, for the guards below
+        var openDate = OpenDateGuard.check(tokens, question);
+        if (openDate.isPresent()) {
+            LOG.infof("OpenDateGuard refused a bound the question does not give (scope %s)", scope);
+            return new AskResult(openDate.get().message(lang), safeSql, List.of(), 0).withAbstained();
+        }
+
         // #2150: the metric views the model's SQL reads, found once for the guard below and for the citation. A metric
         // with no groups is one row, already aggregated: counting it answers 1 with the metric's authority, never its
         // number.
-        List<SqlLexer.Token> tokens = SqlLexer.tokenize(safeSql);   // lexed once for both
         Set<String> metricViews = MetricReads.viewsRead(tokens, card);
         ReaggregationGuard.Reading reaggregation = ReaggregationGuard.read(tokens, card, metricViews);
         if (reaggregation.refusal().isPresent()) {
@@ -419,7 +428,8 @@ public class AskToSqlAgent implements AskPort {
         // nor a count of 0, the same miss told as one row (#1982). That row is kept: it is what the query returned.
         // No metric is cited (#2150): no number of it was returned, and its dispute must not open a door for none.
         if (rows.isEmpty() || ZeroRowGuard.foundNothing(safeSql, rows)) {
-            String caveat = rows.isEmpty() ? AskSentences.zeroRows(lang) : AskSentences.nothingCounted(lang);
+            String caveat = rows.isEmpty() ? AskSentences.zeroRows(lang)
+                : ZeroRowGuard.saysNo(rows) ? AskSentences.answeredNo(lang) : AskSentences.nothingCounted(lang);
             var abstention = abstentionGuard.signpost(caveat, lang, lifecycleDoorIsRelevant, conflictsDoorIsRelevant);
             return dated(new AskResult(abstention.answer(), safeSql, served, rows.size(), null,
                     abstention.otherDoors()),
@@ -687,7 +697,8 @@ public class AskToSqlAgent implements AskPort {
      * {@code date} column and is the day's range on a timestamp, whose time of day the asker never wrote. Ask reads in
      * UTC ({@code TenantRlsScope}), so a bare day is the platform's midnight UTC on both ends of that range.
      * A month the question names whole is stated in figures (#1976), see {@link DateIntent#wholeMonths}, and so is a
-     * calendar quarter (#2193), see {@link DateIntent#quarters}.
+     * calendar quarter (#2193), see {@link DateIntent#quarters}. A date it opens on one side has that one bound (#2841),
+     * see {@link OpenDates}.
      */
     private static final String DATE_RULE = """
         - A date written in the question is a value the question gives, not a guessed literal: filter on it,
@@ -700,8 +711,16 @@ public class AskToSqlAgent implements AskPort {
         if (!DateIntent.in(asked)) return "";
         String figures = DateIntent.wholeMonths(asked).stream().map(AskToSqlAgent::monthInFigures)
             .collect(Collectors.joining())
-            + DateIntent.quarters(asked).stream().map(AskToSqlAgent::quarterInFigures).collect(Collectors.joining());
+            + DateIntent.quarters(asked).stream().map(AskToSqlAgent::quarterInFigures).collect(Collectors.joining())
+            + OpenDates.read(asked).opens().stream().map(AskToSqlAgent::openDateInFigures).collect(Collectors.joining());
         return DATE_RULE.formatted(figures.isEmpty() ? "; \"after the 4th\" starts on the 5th." : ":" + figures);
+    }
+
+    /** #2841: one bound, said to be the only one: given a month's two, the 7B wrote both. */
+    private static String openDateInFigures(OpenDates.Open open) {
+        boolean from = open.side() == OpenDates.Side.FROM;
+        return "\n  In this question, \"%s\" means %s '%s', and nothing else: there is no %s date.".formatted(
+            open.written(), from ? ">=" : "<", open.bound(), from ? "end" : "start");
     }
 
     private static String monthInFigures(YearMonth month) {

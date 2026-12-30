@@ -63,6 +63,16 @@ public final class OwnedRunScope implements RunScope, AutoCloseable {
   }
 
   @Override
+  public <T> T stoppable(Runnable stop, Supplier<T> call) {
+    return cancel.stoppable(stop, call);
+  }
+
+  @Override
+  public <T> T stoppableWrite(Runnable stop, Supplier<T> call) {
+    return cancel.stoppableWrite(stop, call);
+  }
+
+  @Override
   @SuppressWarnings("unchecked")
   public <T extends AutoCloseable> T resource(Object key, Supplier<T> factory) {
     Objects.requireNonNull(key, "a run scope resource needs a key");

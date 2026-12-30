@@ -31,8 +31,11 @@ public record BusinessReading(List<Line> vitals) {
     public record Doubt(String code, @JsonInclude(Include.NON_NULL) Instant since,
                         @JsonInclude(Include.NON_NULL) String zone) {}
 
-    /** What the sources of the figure accept leaving out of it (#2720): how many rows in all, of no named source. */
-    public record Accepted(String code, long count) {}
+    /**
+     * What the sources of the figure accept leaving out of it (#2720): how many rows in all, of no named source; or an
+     * older export put back (#2840), which counts nothing.
+     */
+    public record Accepted(String code, @JsonInclude(Include.NON_NULL) Long count) {}
 
     /** {@code answer} as the app reads it, {@code titles} by vital name. */
     static BusinessReading of(LuxAnswer answer, Map<String, String> titles) {
@@ -47,9 +50,12 @@ public record BusinessReading(List<Line> vitals) {
     }
 
     /** One count per code, whatever the number of sources: they are not named, so not told apart either. */
-    private static List<Accepted> accepted(List<Reason> accepted) {
+    static List<Accepted> accepted(List<Reason> accepted) {
         Map<String, Long> rows = new LinkedHashMap<>();
-        accepted.forEach(r -> rows.merge(r.code(), r.count(), Long::sum));
+        for (Reason r : accepted) {
+            if (r.count() == null) rows.putIfAbsent(r.code(), null);
+            else rows.merge(r.code(), r.count(), Long::sum);
+        }
         return rows.entrySet().stream().map(e -> new Accepted(e.getKey(), e.getValue())).toList();
     }
 

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.mapping.writer;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.runtime.OwnedRunScope;
 import io.lumnik.hub.connector.event.RunTableStats;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
@@ -122,10 +123,10 @@ class RunMutationPathsIT {
         UUID first = run(TENANT);
         UUID second = run(TENANT);
         write(spec, TENANT, first, row("A", 1), row("B", 1));
-        sweeper.publish(spec, TENANT, SOURCE, first, null, false);
+        sweeper.publish(spec, TENANT, SOURCE, first, null, false, new OwnedRunScope("test"));
         write(spec, TENANT, second, row("A", 1));
 
-        assertThat(sweeper.publish(spec, TENANT, SOURCE, second, null, true).removed()).isEqualTo(1);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, second, null, true, new OwnedRunScope("test")).removed()).isEqualTo(1);
 
         assertThat(ledger(second)).containsExactly(at(spec) + " 0/1");
     }
@@ -142,7 +143,7 @@ class RunMutationPathsIT {
         assertThat(rowsOf(at(spec), TENANT)).isZero();
         assertThat(ledger(first)).isEmpty();
 
-        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(2);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test")).inserted()).isEqualTo(2);
         assertThat(outboxOf(TENANT, at(spec))).isEqualTo(2);
         assertThat(rowsOf(at(spec), TENANT)).isEqualTo(2);
         assertThat(ledger(first)).containsExactly(at(spec) + " 2/0");
@@ -153,7 +154,7 @@ class RunMutationPathsIT {
         MappingTarget.Table spec = fullRefresh(newTable());
         UUID first = run(TENANT);
         write(spec, TENANT, first, row("A", 1));
-        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test"));
         UUID refused = run(TENANT);
         write(spec, TENANT, refused, row("A", 2), row("B", 1));
 
@@ -173,7 +174,7 @@ class RunMutationPathsIT {
         UUID next = run(TENANT);
         write(spec, TENANT, next, row("C", 1));
 
-        assertThat(sweeper.publish(spec, TENANT, SOURCE, next, CONNECTOR, false).inserted()).isEqualTo(1);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, next, CONNECTOR, false, new OwnedRunScope("test")).inserted()).isEqualTo(1);
         assertThat(rowsOf(at(spec), TENANT)).isEqualTo(1);
         assertThat(rowsOf("connector_refresh." + spec.name(), TENANT)).isZero();
     }
@@ -187,7 +188,7 @@ class RunMutationPathsIT {
         write(spec, TENANT, first, row("A", 1));
         write(spec, TENANT, first, wider);
 
-        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(2);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test")).inserted()).isEqualTo(2);
         assertThat(count("SELECT count(*) FROM " + at(spec) + " WHERE tenant_id = " + TENANT + " AND extra = 'x'"))
             .isEqualTo(1);
     }
@@ -201,7 +202,7 @@ class RunMutationPathsIT {
         write(spec, TENANT, first, row("A", 1));
         execSql(adminDs, "ALTER TABLE " + at(spec) + " ADD COLUMN other_writer TEXT");
 
-        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false).inserted()).isEqualTo(1);
+        assertThat(sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test")).inserted()).isEqualTo(1);
     }
 
     @Test
@@ -211,12 +212,12 @@ class RunMutationPathsIT {
         MappingTarget.Table spec = fullRefresh(newTable());
         UUID first = run(TENANT);
         write(spec, TENANT, first, row("A", 1), row("B", 1));
-        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test"));
         execSql(adminDs, "UPDATE " + at(spec) + " SET _source = 'other' WHERE _row_hash = 'h_A_1'");
         UUID second = run(TENANT);
         write(spec, TENANT, second, row("A", 1), row("B", 1));
 
-        assertThat(sweeper.count(spec, TENANT, SOURCE, second)).isEqualTo(new RefreshStage.Count(1, 1, 0));
+        assertThat(sweeper.count(spec, TENANT, SOURCE, second, new OwnedRunScope("test"))).isEqualTo(new RefreshStage.Count(1, 1, 0));
     }
 
     @Inject RunTableStats stats;
@@ -229,7 +230,7 @@ class RunMutationPathsIT {
         write(spec, TENANT, first, row("A", 1), row("B", 1));
         assertThat(stats.drain(first)).isEmpty();
 
-        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false);
+        sweeper.publish(spec, TENANT, SOURCE, first, CONNECTOR, false, new OwnedRunScope("test"));
         assertThat(stats.drain(first)).containsOnlyKeys(at(spec));
     }
 
@@ -246,7 +247,7 @@ class RunMutationPathsIT {
         execSql(adminDs, "CREATE CONSTRAINT TRIGGER it2168_refuse AFTER INSERT ON connector.run_table_mutation "
             + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION connector.it2168_refuse()");
 
-        assertThatThrownBy(() -> sweeper.publish(spec, SENTINEL, SOURCE, failing, SENTINEL_CONNECTOR, false))
+        assertThatThrownBy(() -> sweeper.publish(spec, SENTINEL, SOURCE, failing, SENTINEL_CONNECTOR, false, new OwnedRunScope("test")))
             .isInstanceOf(ConnectorException.class);
         assertThat(rowsOf(at(spec), SENTINEL)).isZero();
         assertThat(stats.drain(failing)).isEmpty();
@@ -348,10 +349,10 @@ class RunMutationPathsIT {
                 MappingTarget.Table spec = fullRefresh(table);
                 UUID landed = run(SENTINEL);
                 write(spec, SENTINEL, landed, row("A", 1), row("B", 1));
-                sweeper.publish(spec, SENTINEL, SOURCE, landed, null, false);
+                sweeper.publish(spec, SENTINEL, SOURCE, landed, null, false, new OwnedRunScope("test"));
                 write(spec, SENTINEL, failing, row("A", 1));
                 rowsBefore = 2;
-                failingWrite = () -> sweeper.publish(spec, SENTINEL, SOURCE, failing, null, true);
+                failingWrite = () -> sweeper.publish(spec, SENTINEL, SOURCE, failing, null, true, new OwnedRunScope("test"));
             }
             case KEY_INDEX_MOVE -> {
                 fqn = "connector." + table;

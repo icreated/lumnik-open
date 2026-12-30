@@ -30,6 +30,7 @@ import io.lumnik.hub.connector.transport.LocalRoots;
 import io.lumnik.hub.connector.transport.SeekableSource;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -48,6 +49,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -142,6 +144,20 @@ public class CsvFileConnectorType implements ConnectorType {
 
     // No local file is looked at here (#2001): a check made without a tenant would read the whole root, and tell a
     // caller whether a file exists in another tenant's folder. The run resolves the path in its tenant's folder.
+  }
+
+  /** Where the files are, and which are asked for. */
+  private static final List<String> TRANSPORT_PLACE =
+      List.of("kind", "host", "port", "user", "path", "endpoint", "bucket", "prefix", "suffix");
+
+  @Override
+  public Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+    if (!(config.get("transport") instanceof Map) && !(config.get("path") instanceof String)) return Map.of();
+    Map<String, Object> transport = resolveTransport(config);
+    Map<String, Object> place = new HashMap<>();
+    place.put("name", config.get("name"));   // the hub table, named after the connector: a renamed one writes another
+    for (String part : TRANSPORT_PLACE) place.put("transport." + part, transport.get(part));
+    return place;
   }
 
   /**
@@ -388,14 +404,14 @@ public class CsvFileConnectorType implements ConnectorType {
       stage.discard(spec, ctx.tenantId(), source);
       return new StreamEnd.Refused(CsvFullRefresh.CHANGED_WHILE_READ);
     }
-    RefreshStage.Count n = stage.count(spec, ctx.tenantId(), source, ctx.runId());
+    RefreshStage.Count n = stage.count(spec, ctx.tenantId(), source, ctx.runId(), ctx.scope());
     // read whole from its first row and published, it replaced what an earlier run emptied (#2470) and, under a
     // declared encoding, what a guess read (#2442)
     boolean declared = parserOverrides(ctx).encoding() != null;
     // The guards speak only when rows would go: a first run, or one that met every row, has
     // nothing to remove and nothing to refuse.
     if (n.unseen() == 0) {
-      stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), false);
+      stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), false, ctx.scope());
       return new StreamEnd.Removed(0, true, declared);
     }
     StreamEnd refusal = refusal(ctx, pass, n);
@@ -404,7 +420,7 @@ public class CsvFileConnectorType implements ConnectorType {
       return refusal;
     }
     // Every unseen version goes; the run reports the rows the source lost, not the versions replaced (#1544).
-    long deleted = stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), true).removed();
+    long deleted = stage.publish(spec, ctx.tenantId(), source, ctx.runId(), ctx.connectorId(), true, ctx.scope()).removed();
     return new StreamEnd.Removed(Math.min(deleted, n.lost()), true, declared);
   }
 
@@ -418,7 +434,8 @@ public class CsvFileConnectorType implements ConnectorType {
   /** The guard that refuses this full refresh, or null when none does (#1195). */
   private StreamEnd refusal(ConnectorContext ctx, CsvFullRefresh.Pass pass, RefreshStage.Count n) {
     if (pass.events == 0) return new StreamEnd.Refused(CsvFullRefresh.EMPTY_FILE);
-    long unread = deadLetters.countByRun(ctx.runId());
+    // in a transaction of its own: the stream is ended outside the chunk's (#2830), and RLS answers inside one only
+    long unread = QuarkusTransaction.joiningExisting().call(() -> deadLetters.countByRun(ctx.runId()));
     if (unread > 0) return CsvFullRefresh.deadLettered(unread, ctx.runId());
     double max = CsvFullRefresh.maxRemoved(ctx.config());
     return n.shrinksBeyond(max) ? CsvFullRefresh.refused(n, max) : null;
@@ -532,6 +549,22 @@ public class CsvFileConnectorType implements ConnectorType {
     }
   }
 
+  /** How many times the run met the end of a file that then grew. Holds no resource; the scope only keeps {@code AutoCloseable}s. */
+  private static final class Growing implements AutoCloseable {
+    private record Key(String file) {}
+
+    int looks;
+
+    static Growing of(RunScope scope, Path file) {
+      return scope.resource(new Key(file.toString()), Growing::new);
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
+  }
+
   /** The folder as the run's first chunk found it. Holds no resource; the scope only keeps {@code AutoCloseable}s. */
   record LocalListing(List<Path> files) implements AutoCloseable {
     @Override
@@ -587,7 +620,7 @@ public class CsvFileConnectorType implements ConnectorType {
     private final boolean oneFilePerChunk;
     /** Whether the last {@link #read} began at a file's first record. */
     private boolean startsAFile;
-    /** The run's scope, where a carrying mapping's content fingerprints are kept. */
+    /** The run's scope, where the files' content fingerprints are kept. */
     private RunScope scope;
     /** The run, as the positions it stores name it (#2716). */
     private String run;
@@ -662,7 +695,7 @@ public class CsvFileConnectorType implements ConnectorType {
         // the content's fingerprint decides (#1371). A token from before it carries none.
         Path file = listed(fileIndex);
         FileDescriptor now = describe(file);
-        if (start.version() != null && start.version().matches(now, () -> sha256(file))) {
+        if (start.version() != null && start.version().matches(now, () -> contentHash(file))) {
           Unchanged.of(ctx.scope()).files++;
           if (++fileIndex >= resolvedFiles.size()) return new ReadResult.EndOfStream<>(List.of());
           start = new CsvCursor(resolvedFiles.get(fileIndex).toString(), 0L);
@@ -695,11 +728,9 @@ public class CsvFileConnectorType implements ConnectorType {
         // file would lose its place. A read that found nothing new leaves the stored one alone.
         if (chunk.isEmpty() && malformedBuffer.isEmpty()) return new ReadResult.EndOfStream<>(chunk);
         return new ReadResult.EndOfStream<>(chunk,
-            wrap(CsvCursor.finished(walk.file(), walk.consumed(),
-                walk.lastStat() == null ? null
-                    : CsvCursor.Version.of(walk.lastStat(), sha256(root.confine(Path.of(walk.file())))))));
+            wrap(CsvCursor.finished(walk.file(), walk.consumed(), walk.read())));
       }
-      return new ReadResult.HasMore<>(chunk, encodeCursor(walk.file(), walk.consumed(), walk.last(), walk.lastStat()));
+      return new ReadResult.HasMore<>(chunk, encodeCursor(walk));
     }
 
     /**
@@ -707,20 +738,23 @@ public class CsvFileConnectorType implements ConnectorType {
      * table; in a drop folder, when it is no longer the file that run read, whose row count says nothing of this one, or when
      * that run split it on another delimiter, whose records are not cut at the same lines (#2699). A
      * position stored before positions named a version cannot tell, and resumes. A carrying mapping refuses changed
-     * bytes itself (#1452). A run goes on from its own positions whatever the file does: a file that keeps growing
-     * would never end.
+     * bytes itself (#1452). A run goes on from its own positions, or fails on a file replaced since
+     * ({@link #stillTheFile}).
      */
     private boolean startsOver(CsvCursor start, int fileIndex) {
       if (start.rowsProcessed() == 0 || run.equals(start.run())) return false;
       if (holdsTheSourceState) return true;
       if (oneFilePerChunk) return false;
       Path file = listed(fileIndex);
-      return start.version() != null && !start.version().matches(describe(file))
+      return start.version() != null && !start.version().matches(describe(file), () -> contentHash(file))
           || !start.splitOn(effectiveConfig(file, overrides, scope, root.named(file)).delimiter());
     }
 
-    /** Where the walk stopped: the file it is on, how much of it is consumed, and its last window. */
-    record Walk(int fileIndex, String file, long consumed, WindowOutcome last, FileDescriptor lastStat) {}
+    /**
+     * Where the walk stopped: the file it is on, how much of it is consumed, its last window, and the version of that file
+     * its rows came from (#2829).
+     */
+    record Walk(int fileIndex, String file, long consumed, WindowOutcome last, CsvCursor.Version read) {}
 
     /**
      * Walks files from {@code fileIndex}, one window at a time, until the chunk is full or the files
@@ -732,19 +766,22 @@ public class CsvFileConnectorType implements ConnectorType {
       long recordsConsumed = start.rowsProcessed();   // events consumed (good + malformed)
       WindowOutcome last = null;
       long weighed = reader.charsDelivered();
-      FileDescriptor lastStat = null;   // taken BEFORE the file is read: a change during the read shows next run
+      CsvCursor.Version read = null;   // taken BEFORE the file is read: a change during the read shows at the next look
 
       while (chunk.size() < chunkSize && fileIndex < resolvedFiles.size()) {
         // listed inside the root, judged again now: a swap for a link since the listing is caught here (#2001)
         Path file = listed(fileIndex);
-        lastStat = describe(file);
+        FileDescriptor stat = describe(file);
         boolean isCursorFile = file.toString().equals(currentFile);
         long skip = isCursorFile ? recordsConsumed : 0L;
+        // elsewhere the changed file was refused above (a carrying mapping), or refuses the run at its end (a full refresh)
+        read = skip == 0 ? fingerprinted(file) : plainDropFolder() ? stillTheFile(file, start.version(), skip) : start.version();
 
         // The cursor's checkpoint belongs to the cursor's own file: a later file of the walk starts
         // from byte 0 even when its size and modification time happen to equal the cursor file's.
         boolean startsFromCursor = file.toString().equals(start.file());
         int malformed = malformedBuffer.size();
+        int rows = chunk.size();
         try {
           last = readOneWindow(file, skip, chunkSize - chunk.size(), chunk,
               startsFromCursor ? start : null);
@@ -759,7 +796,27 @@ public class CsvFileConnectorType implements ConnectorType {
         }
 
         if (last.exhausted()) {
-          FilesRead.of(scope).readToItsEnd(lastStat);
+          // replaced during this window, its first one or not, it is met by no later one: the next file takes the position on
+          if (plainDropFolder()) {
+            CsvCursor.Version now = stillTheFile(file, read, skip + last.consumed());
+            // Lines added once the end was met: no later run comes back for them when another file follows. This window is
+            // read again, and what it read thrown away: the last line it met may have been cut in its middle.
+            if (read != null && now.size() > read.size()) {
+              boolean another = fileIndex + 1 < resolvedFiles.size();
+              boolean again = Growing.of(scope, file).looks++ < LOOKS;
+              if (!again && another) throw stillWritten(file);
+              // the last file, a log that grows for ever, is left: the next run sees that it changed
+              if (again) {
+                chunk.subList(rows, chunk.size()).clear();
+                malformedBuffer.subList(malformed, malformedBuffer.size()).clear();
+                currentFile = file.toString();
+                recordsConsumed = skip;
+                last = new WindowOutcome(0, false);
+                continue;
+              }
+            }
+          }
+          FilesRead.of(scope).readToItsEnd(stat);
           fileIndex++;
           if (fileIndex < resolvedFiles.size()) {
             currentFile = resolvedFiles.get(fileIndex).toString();
@@ -782,21 +839,25 @@ public class CsvFileConnectorType implements ConnectorType {
           break;
         }
       }
-      return new Walk(fileIndex, currentFile, recordsConsumed, last, lastStat);
+      return new Walk(fileIndex, currentFile, recordsConsumed, last, read);
+    }
+
+    /** Neither the table's one file nor a mapping that carries values: a file is resumed mid-way, grown or not. */
+    private boolean plainDropFolder() {
+      return !holdsTheSourceState && !oneFilePerChunk;
     }
 
     /**
      * One window's outcome: the plain consumed/exhausted pair plus, when the window ran on the
-     * checkpoint path, the cursor payload — ABSOLUTE anchor, headers, version token. All-null
+     * checkpoint path, the cursor payload — ABSOLUTE anchor, headers. All-null
      * checkpoint fields → the cursor stays legacy-shaped.
      */
     record WindowOutcome(long consumed, boolean exhausted,
                                  Long anchorByte, Long charDelta, Long lineBase,
-                                 List<String> headers, CsvCursor.Version version, String encoding,
-                                 String delimiter) {
+                                 List<String> headers, String encoding, String delimiter) {
       /** No checkpoint. */
       WindowOutcome(long consumed, boolean exhausted) {
-        this(consumed, exhausted, null, null, null, null, null, null, null);
+        this(consumed, exhausted, null, null, null, null, null, null);
       }
     }
 
@@ -809,8 +870,8 @@ public class CsvFileConnectorType implements ConnectorType {
      * present, never worse. Correctness lives in the fallback; the fast path only ever buys
      * speed.
      */
-    private WindowOutcome readOneWindow(Path file, long skip, int limit,
-                                        List<Map<String, Object>> chunk, CsvCursor incoming) {
+    WindowOutcome readOneWindow(Path file, long skip, int limit,
+                                List<Map<String, Object>> chunk, CsvCursor incoming) {
       CsvFileReader.Config cfg = effectiveConfig(file, overrides, scope, root.named(file));
       if (source instanceof SeekableSource seekable && CheckpointingReader.canCheckpoint(cfg.encoding())) {
         FileDescriptor now = describe(file);
@@ -850,7 +911,7 @@ public class CsvFileConnectorType implements ConnectorType {
           readWindowCheckpointed(rdr, now, headerless, limit, incoming.lineBase(), chunk);
       // Rows are flowing again, so parse failures past this point propagate exactly as on the
       // plain path — falling back NOW would deliver the same rows twice.
-      return outcome(w, incoming.anchorByte(), now, cfg);
+      return outcome(w, incoming.anchorByte(), cfg);
     }
 
     /** First window of a file through the checkpointing reader. Null (→ fallback) if open fails. */
@@ -868,7 +929,7 @@ public class CsvFileConnectorType implements ConnectorType {
         return null;
       }
       CsvFileReader.CheckpointedWindow w = readWindowCheckpointed(rdr, now, cfg, limit, 0L, chunk);
-      return outcome(w, 0L, now, cfg);
+      return outcome(w, 0L, cfg);
     }
 
     /** openAt + resume; any failure here is pre-parse (no rows delivered) → safe to fall back. */
@@ -899,8 +960,7 @@ public class CsvFileConnectorType implements ConnectorType {
       }
     }
 
-    private WindowOutcome outcome(CsvFileReader.CheckpointedWindow w, long baseAnchor, FileDescriptor now,
-                                  CsvFileReader.Config cfg) {
+    private WindowOutcome outcome(CsvFileReader.CheckpointedWindow w, long baseAnchor, CsvFileReader.Config cfg) {
       // The window's checkpoint is relative to the stream it ran on; the cursor stores the
       // absolute byte position, so the next resume seeks the file directly.
       boolean checkpointed = w.nextCheckpoint() != null && !w.headers().isEmpty();
@@ -909,7 +969,6 @@ public class CsvFileConnectorType implements ConnectorType {
           checkpointed ? w.nextCheckpoint().charDelta() : null,
           checkpointed ? w.nextLineBase() : null,
           checkpointed ? w.headers() : null,
-          checkpointed ? CsvCursor.Version.of(now) : null,
           checkpointed ? cfg.encoding().name() : null,
           checkpointed ? String.valueOf(cfg.delimiter()) : null);
     }
@@ -946,14 +1005,16 @@ public class CsvFileConnectorType implements ConnectorType {
 
 
     /**
-     * The file's content fingerprint, hex; null when it cannot be read. A finished token then carries
-     * none and is judged on its stat; at a skip check, an unreadable file counts as changed and is read.
+     * The fingerprint of the file's first {@code size} bytes, hex: a file that grows meanwhile is not hashed further. Null
+     * when it cannot be read: a finished token then carries none and is judged on its stat; at a skip check, an
+     * unreadable file counts as changed and is read.
      */
-    private static String sha256(Path p) {
+    private static String sha256(Path p, long size) {
       try (InputStream in = Files.newInputStream(p)) {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[64 * 1024];
-        for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+        long left = size;
+        for (int n; left > 0 && (n = in.read(buf, 0, (int) Math.min(buf.length, left))) > 0; left -= n) md.update(buf, 0, n);
         return HexFormat.of().formatHex(md.digest());
       } catch (IOException | NoSuchAlgorithmException unreadable) {
         return null;
@@ -1051,22 +1112,16 @@ public class CsvFileConnectorType implements ConnectorType {
 
     /**
      * The position after a window: the row count, and the checkpoint when the window ran on a seekable, allowlist-charset
-     * stream and named a resume point. Mid-file it names the file's version and the run (#2716). For a carrying mapping
-     * the version holds the content's fingerprint too (#1452): a stat survives a same-length copy that keeps the mtime,
-     * and carried values belong to the bytes they were taken from.
+     * stream and named a resume point. Mid-file it names the run (#2716) and the version its rows came from, content
+     * included (#2829, #1452): a stat survives a same-length copy that keeps the mtime.
      */
-    private ConnectorCursor encodeCursor(String file, long rowsProcessed, WindowOutcome last, FileDescriptor stat) {
-      if (rowsProcessed == 0) return wrap(new CsvCursor(file, 0L));
-      boolean seek = last != null && last.anchorByte() != null;
-      CsvCursor.Version v = seek ? last.version()
-          : stat != null && stat.path().equals(file) ? CsvCursor.Version.of(stat) : null;
-      if (oneFilePerChunk && v != null) {
-        v = new CsvCursor.Version(v.size(), v.lastModified(), v.etag(), contentHash(root.confine(Path.of(file))));
-      }
-      return wrap(seek
-          ? new CsvCursor(file, rowsProcessed, last.anchorByte(), last.charDelta(), last.lineBase(), last.headers(), v,
-              null, last.encoding(), last.delimiter(), run)
-          : new CsvCursor(file, rowsProcessed, null, null, null, null, v, null, null, null, run));
+    private ConnectorCursor encodeCursor(Walk walk) {
+      if (walk.consumed() == 0) return wrap(new CsvCursor(walk.file(), 0L));
+      WindowOutcome last = walk.last();
+      return wrap(last != null && last.anchorByte() != null
+          ? new CsvCursor(walk.file(), walk.consumed(), last.anchorByte(), last.charDelta(), last.lineBase(), last.headers(),
+              walk.read(), null, last.encoding(), last.delimiter(), run)
+          : new CsvCursor(walk.file(), walk.consumed(), null, null, null, null, walk.read(), null, null, null, run));
     }
 
     /**
@@ -1082,13 +1137,51 @@ public class CsvFileConnectorType implements ConnectorType {
     }
 
     /**
-     * The file's SHA-256 (#1452), kept for the run under its {@link ContentKey}: a carrying mapping reads an unchanged
-     * file a second time per run, not once per chunk.
+     * The version of a drop folder's {@code file} the next rows are read from, when its first {@code consumed} rows came
+     * from {@code read} (#2829): the same bytes, or the same with more after them, a file that grew. Any other content is
+     * another file, and its first rows would never be read: refused, the next run starting over ({@link #startsOver}).
+     * A file that cannot be stated or read keeps {@code read}: the read that follows says why. A position with no
+     * fingerprint, stored before #2829, cannot tell, and resumes.
+     */
+    private CsvCursor.Version stillTheFile(Path file, CsvCursor.Version read, long consumed) {
+      CsvCursor.Version now = fingerprinted(file);
+      if (now == null || now.sha256() == null) return read;
+      if (read == null || read.sha256() == null) return now;
+      // its first bytes after the whole: swapped between the two, it is refused, never taken for the one that grew
+      if (read.sha256().equals(now.size() == read.size() ? now.sha256() : sha256(file, read.size()))) return now;
+      throw new ConnectorException("csv-file: " + root.named(file) + " was replaced while this run was reading it: "
+          + consumed + " rows were read before that was seen, and going on would leave rows of the new file unread. "
+          + "The next run reads it from its first row.");
+    }
+
+    /** How many times a run reads a growing file again before it gives up: its producer may never stop. */
+    private static final int LOOKS = 3;
+
+    private ConnectorException stillWritten(Path file) {
+      return new ConnectorException("csv-file: " + root.named(file) + " was still being written each time this run read it to"
+          + " its end, and the files after it wait. Write it under a name the glob does not match, then rename it; then run"
+          + " again.");
+    }
+
+    /** {@code file} as it stands, with its content's fingerprint; null when it cannot be stated. */
+    private CsvCursor.Version fingerprinted(Path file) {
+      ContentKey now = ContentKey.of(file);
+      if (now != null) return new CsvCursor.Version(now.size(), now.lastModified(), null, contentHash(now));
+      FileDescriptor stat = describe(file);
+      return stat == null ? null : CsvCursor.Version.of(stat, sha256(file, stat.size()));
+    }
+
+    /**
+     * The file's SHA-256 (#1452), kept for the run under its {@link ContentKey}: an unchanged file is hashed once per
+     * run, not once per chunk.
      */
     private String contentHash(Path file) {
       ContentKey identity = ContentKey.of(file);
-      if (identity == null) return sha256(file);
-      return scope.resource(identity, () -> new Kept<>(sha256(file))).value();
+      return identity == null ? sha256(file, Long.MAX_VALUE) : contentHash(identity);
+    }
+
+    private String contentHash(ContentKey file) {
+      return scope.resource(file, () -> new Kept<>(sha256(Path.of(file.path()), file.size()))).value();
     }
 
     private ConnectorCursor wrap(CsvCursor out) {

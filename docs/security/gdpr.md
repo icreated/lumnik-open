@@ -15,7 +15,9 @@ advice.
     - **the rows the question returned**, up to a size [you can set](../rag/models.md#the-knobs) (6,000
       characters by default);
     - the facts of a decision, when someone asks to have it explained.
-- **lumnik is a read-only mirror.** Ingestion never writes back. Ask-to-SQL runs under a
+- **lumnik is a read-only mirror.** Ingestion writes no data back into a source. Two things are yours to choose:
+  the API requests, which [must only read](../connectors/rest.md#the-manifest), and what becomes of
+  [a file once read](../connectors/csv.md). Ask-to-SQL runs under a
   read-only database role behind [its guards](../transparency/ask-honesty.md). The hub keeps no
   conversation history.
 - **Each tenant sees its own rows only.** The database itself enforces it ([RLS](rls.md)). Chat,
@@ -81,7 +83,7 @@ How a change at the source reaches the mirror tables:
 flowchart LR
   s["1. erase in the<br/>source system"] --> e["2. lm entity delete"]
   e --> d["lm connector delete"]
-  d --> r["3. apply again,<br/>run again"]
+  d --> r["3. connector, run,<br/>then the entity"]
   r --> a["4. ack the decisions<br/>that name the person"]
 ```
 
@@ -89,7 +91,20 @@ flowchart LR
    manifests** you will re-apply in step 3: no `lm` command gives them back once deleted.
 2. Delete every entity that reads the connector's tables (`lm connector delete` names it), then
    delete the connector.
-3. Apply the connector, the entity and its SearchIndex again, then run the connector.
+3. Put them back, in this order: the entity reads tables the run creates.
+    1. `lm apply` the connector, then `lm connector run`. Wait for the run to end.
+    2. `lm entity apply` the entity, then its SearchIndex.
+    3. **Switch on again the Processes and the Workflows that step 2 switched off**, and only those. Until you do, they
+       raise no decision. The list gives the reason, with the entity's name:
+
+        ```bash
+        lm process list | grep 'entity Customer was deleted'
+        lm workflow list | grep 'entity Customer was deleted'
+        ```
+
+        Then `lm process enable NAME`, `lm workflow enable NAME`. One switched off without this reason was off before:
+        leave it. `lm entity delete` also names the ones it switches off, before it asks you to confirm.
+
 4. Ack every open decision that names the person. Search the whole decision, not only its message:
 
     ```bash

@@ -247,7 +247,7 @@ public class CsvFileReader {
     CSVParser opened;
     RecordBound bound = new RecordBound(rdr);
     try {
-      opened = format.parse(bound);
+      opened = format.parse(LiteralEscapes.over(bound, effective.escape()));
     } catch (CheckpointingReader.UndecodableByteException headerBytes) {
       // The first record, header included, holds a byte the encoding does not map: nothing was read.
       if (seen >= skip) {
@@ -323,7 +323,7 @@ public class CsvFileReader {
         if (leadingShort) {
           // The block before the table (#1863): read, counted, not an anomaly. The line it stood on is kept for the log.
           malformed.accept(new MalformedRecord(fileLabel, lineBase + parser.getCurrentLineNumber(),
-              heavy ? null : rec.toList(), "Leading short row skipped: " + rec.size() + " of " + declaredColumns + " values", true));
+              heavy ? null : values(rec, effective), "Leading short row skipped: " + rec.size() + " of " + declaredColumns + " values", true));
           consumed++;
           continue;
         }
@@ -331,11 +331,11 @@ public class CsvFileReader {
         try {
           row = effective.lines()
               ? lineRow(rec, headers.get(0), nullSet, effective.bomStrip())
-              : toRow(rec, originalToStripped, nullSet, effective.bomStrip());
+              : toRow(rec, originalToStripped, nullSet, effective);
         } catch (IllegalArgumentException badColumns) {
           // Column-count mismatch: isolate this row, keep going.
           malformed.accept(new MalformedRecord(
-              fileLabel, lineBase + parser.getCurrentLineNumber(), heavy ? null : rec.toList(), badColumns.getMessage()));   // too many to hold: said by their lines
+              fileLabel, lineBase + parser.getCurrentLineNumber(), heavy ? null : values(rec, effective), badColumns.getMessage()));   // too many to hold: said by their lines
           consumed++;
           continue;
         }
@@ -424,7 +424,7 @@ public class CsvFileReader {
     if (effective.hasHeader() && !effective.lines()) {
       return CSVFormat.Builder.create(CSVFormat.DEFAULT)
           .setDelimiter(effective.delimiter())
-          .setEscape(effective.escape())
+          .setEscape(LiteralEscapes.forParser(effective.escape(), effective.delimiter()))
           .setHeader()
           .setSkipHeaderRecord(true)
           .setIgnoreEmptyLines(true)
@@ -438,7 +438,7 @@ public class CsvFileReader {
     return CSVFormat.Builder.create(CSVFormat.DEFAULT)
         .setDelimiter(effective.delimiter())
         .setQuote(effective.lines() ? null : CSVFormat.DEFAULT.getQuoteCharacter())
-        .setEscape(effective.escape())
+        .setEscape(LiteralEscapes.forParser(effective.escape(), effective.delimiter()))
         .setHeader(effective.columns().toArray(new String[0]))
         .setSkipHeaderRecord(false)
         .setIgnoreEmptyLines(true)
@@ -458,7 +458,9 @@ public class CsvFileReader {
     Map<String, String> originalToStripped = new LinkedHashMap<>();
     Map<String, Integer> places = new HashMap<>();
     for (int i = 0; i < names.size(); i++) {
-      String name = stripBom(names.get(i), effective.bomStrip()).strip();
+      String name = stripBom(names.get(i), effective.bomStrip());
+      if (effective.hasHeader()) name = LiteralEscapes.restored(name, effective.escape());   // parser.columns never were in the file
+      name = name.strip();
       Integer first = places.putIfAbsent(name, i);
       if (first != null) {
         throw new CsvHeaderRefusedException(fileLabel, (effective.hasHeader() ? "its header row" : "parser.columns")
@@ -484,7 +486,7 @@ public class CsvFileReader {
    * — a row the run counted as written, with nothing in the DLQ to say a field had gone missing.
    */
   private Map<String, Object> toRow(CSVRecord rec, Map<String, String> originalToStripped,
-                                    Set<String> nullSet, boolean bomStrip) {
+                                    Set<String> nullSet, Config cfg) {
     int declaredColumns = originalToStripped.size();
     if (rec.size() > declaredColumns) {
       // "are declared", not "the header declares": a headerless file declares its columns in the
@@ -502,10 +504,15 @@ public class CsvFileReader {
         throw new IllegalArgumentException("Record has " + (rec.size() == 1 ? "1 value" : rec.size() + " values")
             + " but " + columns(declaredColumns), tooFew);
       }
-      String v = stripBom(cell, bomStrip);
+      String v = LiteralEscapes.restored(stripBom(cell, cfg.bomStrip()), cfg.escape());
       row.put(entry.getValue(), nullSet.contains(v) ? null : v);
     }
     return row;
+  }
+
+  /** The record's values as the file holds them, for the dead letters. */
+  private static List<String> values(CSVRecord rec, Config cfg) {
+    return rec.stream().map(v -> LiteralEscapes.restored(v, cfg.escape())).toList();
   }
 
   /**

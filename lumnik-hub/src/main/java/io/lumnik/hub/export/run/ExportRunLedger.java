@@ -496,12 +496,12 @@ public class ExportRunLedger {
     /**
      * {@link #fail(UUID, Instant, ExportFailureCode, String)}, then the queue's reaction in the same transaction — and
      * only when the run was still {@code Running}: a run the reaper already ended moves neither its delivery nor the
-     * queue.
+     * queue. {@code end} is null for a run that took no delivery.
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public boolean fail(UUID runId, Instant endedAt, ExportFailureCode code, String reason, DeliveryEnd end) {
         if (!fail(runId, endedAt, code, reason)) return false;
-        reacted(runId, end);
+        if (end != null) reacted(runId, end);
         return true;
     }
 
@@ -614,6 +614,18 @@ public class ExportRunLedger {
                 rs -> new RetrySeed(ExportRunStatus.fromSql(rs.getString(1)),
                     ExportTrigger.fromSql(rs.getString(2)), Jdbc.instant(rs, 3),
                     Jdbc.instant(rs, 4), rs.getInt(8) + 1, (Long) rs.getObject(5), rs.getString(6), rs.getBoolean(7))));
+    }
+
+    /** Whether an attempt before {@code runId}, of its lineage, was lost by the hub: its file may have been published (#2843). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public boolean followsLost(UUID runId) {
+        return session().doReturningWork(conn -> Jdbc.exists(conn, "ExportRunLedger.followsLost",
+            "SELECT 1 FROM connector.export_run r JOIN connector.export_run p ON p.tenant_id = r.tenant_id AND p.id <> r.id "
+          + "AND COALESCE(p.root_run_id, p.id) = COALESCE(r.root_run_id, r.id) WHERE r.id = ? AND p.failure_code = ?",
+            ps -> {
+                ps.setObject(1, runId);
+                ps.setString(2, ExportFailureCode.INTERRUPTED.sqlValue());
+            }));
     }
 
     /** The delivery of {@code eventId} the export owes (#2233, #2394), on the request's connection. */

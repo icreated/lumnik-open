@@ -53,12 +53,13 @@ class DataAsOfPlanIT {
 
     /**
      * #2353: the coverage of an over_time series ({@link MetricCoverage#walk}, every sweep tick) reads each stream the
-     * same way: the newest coverage of its Completed runs, never every Completed run it ever had.
+     * same way: the newest coverage of its Completed runs, never every Completed run it ever had. A source of one file
+     * (#2840) reads its newest run instead, from the head of {@code idx_run_endpoint_said}, by start.
      */
     @Test
     void the_coverage_answers_each_stream_from_the_head_of_its_index() throws Exception {
         assertThat(probed(MetricCoverage.SQL, true)).as("each probe stops at the first entry of its own index, and only")
-            .containsOnly("idx_run_endpoint_last_file", "idx_run_writer_last_file");
+            .containsOnly("idx_run_endpoint_last_file", "idx_run_writer_last_file", "idx_run_endpoint_said");
     }
 
     /**

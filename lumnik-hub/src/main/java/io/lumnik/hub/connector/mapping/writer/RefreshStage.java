@@ -5,18 +5,23 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.event.RunTableStats;
+import io.lumnik.hub.connector.api.types.RunScope;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.search.mark.SearchProjectionRunHook;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import org.postgresql.PGConnection;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +62,8 @@ public class RefreshStage {
   @Inject
   @DataSource("admin")
   AgroalDataSource adminDs;
+
+  private static final Logger LOG = Logger.getLogger(RefreshStage.class);
 
   @Inject SearchProjectionRunHook searchMarks;
   @Inject RowEventGate gate;
@@ -157,19 +164,28 @@ public class RefreshStage {
     return schema + "." + table;
   }
 
-  /** Counts this run's staged rows against the live table, changing nothing: the caller's guards decide. */
-  public Count count(MappingTarget.Table live, long tenantId, String source, UUID runId) {
+  /**
+   * Counts this run's staged rows against the live table, changing nothing: the caller's guards decide. Analysed first
+   * (#2830): both tables may have been filled a moment ago, and without statistics PostgreSQL takes them for empty and joins
+   * them row by row, minutes for 20,000 rows. {@code scope}: a cancel of the run ends the query it is at.
+   */
+  public Count count(MappingTarget.Table live, long tenantId, String source, UUID runId, RunScope scope) {
     String table = DynamicTableWriter.fqn(live);
     String stage = DynamicTableWriter.fqn(of(live));
     try (Connection c = adminDs.getConnection()) {
       if (!DynamicTableWriter.tableExists(c, table)) return new Count(0, 0, 0);
       boolean staged = DynamicTableWriter.tableExists(c, stage);
+      if (staged) {
+        analyse(c, scope, stage + " (tenant_id, _source, _run_id, _row_hash)", Duration.ofMinutes(1));
+        // Each time: another tenant's or source's statistics know nothing of the rows this one has just landed.
+        analyse(c, scope, table + " (tenant_id, _source, _row_hash)", Duration.ofSeconds(5));
+      }
       String sql = "SELECT (SELECT count(*) FROM " + table + " l WHERE " + mine("l") + "), "
           + (staged ? "(SELECT count(*) FROM " + stage + " s WHERE " + staged()
                     + " AND " + notElsewhere(table) + "), "
                     + "(SELECT count(*) FROM " + table + " l WHERE " + mine("l") + " AND " + notStaged(stage) + ")"
                     : "0, (SELECT count(*) FROM " + table + " l WHERE " + mine("l") + ")");
-      return Jdbc.queryOne(c, "RefreshStage.count", sql, ps -> {
+      return scope.stoppable(() -> cancelOn(c), () -> Jdbc.queryOne(c, "RefreshStage.count", sql, ps -> {
         int at = bind(ps, 1, tenantId, source, null);
         if (staged) {
           at = bind(ps, at, tenantId, source, runId);
@@ -177,42 +193,63 @@ public class RefreshStage {
           bind(ps, bind(ps, at, tenantId, source, null), tenantId, source, runId);
         }
         else bind(ps, at, tenantId, source, null);
-      }, rs -> new Count(rs.getLong(1), rs.getLong(2), rs.getLong(3))).orElseThrow();
+      }, rs -> new Count(rs.getLong(1), rs.getLong(2), rs.getLong(3))).orElseThrow());
     } catch (SQLException e) {
       throw new ConnectorException(Jdbc.failureText("RefreshStage.count", e), e);
     }
   }
 
   /**
+   * Statistics on the columns the count joins, no others: a wide file has hundreds. An autovacuum lets go of the table within a
+   * second or so of being waited for; an index built beside holds it for minutes: past {@code patience}, the count goes with
+   * the statistics there are.
+   */
+  private static void analyse(Connection c, RunScope scope, String columns, Duration patience) {
+    try {
+      scope.stoppable(() -> cancelOn(c), () -> Jdbc.transaction(c, "RefreshStage.analyse", tx -> {
+        Jdbc.update(tx, "RefreshStage.analyse lock_timeout", "SET LOCAL lock_timeout = '" + patience.toMillis() + "ms'", ps -> { });
+        return Jdbc.update(tx, "RefreshStage.analyse", "ANALYZE " + columns, ps -> { });
+      }));
+    } catch (RuntimeException e) {
+      if (!LOCK_NOT_AVAILABLE.equals(Jdbc.sqlStateOf(e))) throw e;
+      LOG.infof("another session holds %s: counted with the statistics there are", columns);
+    }
+  }
+
+  private static final String LOCK_NOT_AVAILABLE = "55P03";
+  private static final String QUERY_CANCELED = "57014";
+
+  /** Ends the statement {@code c} is at, in the database; one that cannot be reached leaves it to finish. */
+  private static void cancelOn(Connection c) {
+    try {
+      c.unwrap(PGConnection.class).cancelQuery();
+    } catch (SQLException unreachable) {
+      LOG.warnf("a cancel did not reach the database: %s", Jdbc.failureText("RefreshStage.cancel", unreachable));
+    }
+  }
+
+  /**
    * Publishes the rows this run staged, reading the file from its first row: the new ones inserted, and, when
    * {@code sweep}, the live rows it did not meet removed. Without it nothing goes: the caller counted none to remove, and
-   * one landed since was judged by no guard. The source's stage is emptied.
+   * one landed since was judged by no guard. The source's stage is emptied. A cancel of the run undoes all of it until the
+   * database has committed, a COMMIT that waits included. Past that it is too late: this returns, and the run ends as one that
+   * published.
    */
   public Published publish(MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
-                           boolean sweep) {
+                           boolean sweep, RunScope scope) {
     String tableName = live.schema() + "." + live.name();
     // Asked before the transaction, as the other writers ask it: a run holds its lock and ONE connection more (#897),
     // and a gate waiting for a third inside it ran out of slots and published the rows without events (#2576).
     RowEventGate.Emission emission = gate.emission(tenantId, tableName);
     Done done;
-    try {
-      done = Jdbc.transaction(adminDs, "RefreshStage.publish", c -> {
-        String table = DynamicTableWriter.fqn(live);
-        String stage = DynamicTableWriter.fqn(of(live));
-        if (!DynamicTableWriter.tableExists(c, stage)) return new Done(new Published(0, 0), 0);
-        Map<String, String> columns = types(c, live);
-        Map<String, String> staged = types(c, of(live));
-        // The old versions go first: a declared unique index over a changed row would refuse the new one beside them.
-        long removed = !sweep ? 0 : Jdbc.update(c, "RefreshStage.publish", "DELETE FROM " + table + " l WHERE "
-            + mine("l") + " AND " + notStaged(stage), ps -> bind(ps, bind(ps, 1, tenantId, source, null), tenantId,
-                source, runId));
-        Done published = insert(c, columns, staged, table, stage, tableName, emission, tenantId, source, runId,
-            connectorId, removed);
-        RunMutations.record(c, tenantId, runId, live.schema(), live.name(), published.published().inserted(), removed);
-        empty(c, stage, tenantId, source);
-        return published;
-      });
-    } catch (RuntimeException e) {
+    try (Connection c = adminDs.getConnection()) {
+      done = scope.stoppableWrite(() -> cancelOn(c), () -> Jdbc.transaction(c, "RefreshStage.publish",
+          tx -> publish(tx, live, tenantId, source, runId, connectorId, sweep, emission, scope)));
+    } catch (RunCancelledException cancelled) {
+      throw cancelled;
+    } catch (RuntimeException | SQLException e) {
+      // the database ended a statement, the COMMIT included, and undid them all
+      if (scope.cancelRequested() && QUERY_CANCELED.equals(Jdbc.sqlStateOf(e))) throw new RunCancelledException();
       forget(live);   // the next chunk checks the stage against the live table again
       throw new ConnectorException(Jdbc.failureText("RefreshStage.publish", e), e);
     }
@@ -222,6 +259,60 @@ public class RefreshStage {
     return done.published();
   }
 
+  /** {@link #publish}, inside its transaction. */
+  private Done publish(Connection c, MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
+                       boolean sweep, RowEventGate.Emission emission, RunScope scope) {
+    String tableName = live.schema() + "." + live.name();
+    try {
+      String table = DynamicTableWriter.fqn(live);
+      String stage = DynamicTableWriter.fqn(of(live));
+      if (!DynamicTableWriter.tableExists(c, stage)) return new Done(new Published(0, 0), 0);
+      Map<String, String> columns = types(c, live);
+      Map<String, String> staged = types(c, of(live));
+      // The old versions go first: a declared unique index over a changed row would refuse the new one beside them.
+      List<String> keys = emission.leaving().stream().filter(k -> columns.containsKey(k) && staged.containsKey(k)).toList();
+      long removed = !sweep ? 0 : remove(c, keys, table, stage, tableName, tenantId, source, runId, connectorId);
+      stopIfCancelled(scope);
+      Done published = insert(c, columns, staged, table, stage, tableName, emission, tenantId, source, runId,
+          connectorId, removed, scope);
+      RunMutations.record(c, tenantId, runId, live.schema(), live.name(), published.published().inserted(), removed);
+      empty(c, stage, tenantId, source);
+      stopIfCancelled(scope);
+      return published;
+    } catch (SQLException e) {
+      throw new ConnectorException(Jdbc.failureText("RefreshStage.publish", e), e);
+    }
+  }
+
+  /**
+   * The live rows this run did not stage, removed. One {@link RowEventGate#ROW_LEFT} for each value of {@code keys} they
+   * held and no new row of the run holds: that row's own event evaluates it. Grouped, never joined: neither side of the
+   * comparison has statistics.
+   */
+  private static long remove(Connection c, List<String> keys, String table, String stage, String tableName, long tenantId,
+                             String source, UUID runId, UUID connectorId) {
+    String delete = "DELETE FROM " + table + " l WHERE " + mine("l") + " AND " + notStaged(stage);
+    if (keys.isEmpty()) {
+      return Jdbc.update(c, "RefreshStage.publish", delete, ps -> bind(ps, bind(ps, 1, tenantId, source, null), tenantId,
+          source, runId));
+    }
+    return Jdbc.queryOne(c, "RefreshStage.publish", "WITH gone AS (" + delete + " RETURNING l._row_hash AS h, "
+        + DynamicTableWriter.keyObject("l", keys) + " AS k), told AS (INSERT INTO core.event_outbox (tenant_id, event_type, "
+        + "source, entity, entity_key, payload, carried, occurred_at, created_at) SELECT ?, '" + RowEventGate.ROW_LEFT
+        + "', ?, ?, min(h), jsonb_build_object('entity', ?::text, 'op', 'delete', 'run_id', ?::text), k, now(), now() FROM ("
+        + "SELECT k, h FROM gone UNION ALL SELECT " + DynamicTableWriter.keyObject("s", keys) + ", NULL FROM " + stage
+        + " s WHERE " + staged() + " AND NOT EXISTS (SELECT 1 FROM " + table + " o WHERE o.tenant_id = s.tenant_id "
+        + "AND o._row_hash = s._row_hash)) v GROUP BY k HAVING count(h) = count(*)) SELECT count(*) FROM gone", ps -> {
+          int at = bind(ps, bind(ps, 1, tenantId, source, null), tenantId, source, runId);
+          ps.setLong(at++, tenantId);
+          ps.setString(at++, connectorId != null ? connectorId.toString() : "ingest");
+          ps.setString(at++, tableName);
+          ps.setString(at++, tableName);
+          ps.setString(at++, runId.toString());
+          bind(ps, at, tenantId, source, runId);
+        }, rs -> rs.getLong(1)).orElseThrow();
+  }
+
   /**
    * The staged rows into the live table, landed under this run, one event per new row when the table emits. The
    * columns are the ones both tables have — a column another writer gave the shared live table is null for this
@@ -229,7 +320,7 @@ public class RefreshStage {
    */
   private Done insert(Connection c, Map<String, String> liveColumns, Map<String, String> staged, String table,
                       String stage, String tableName, RowEventGate.Emission emission, long tenantId, String source,
-                      UUID runId, UUID connectorId, long removed) throws SQLException {
+                      UUID runId, UUID connectorId, long removed, RunScope scope) throws SQLException {
     List<String> columns = liveColumns.keySet().stream()
         .filter(col -> !NOT_COPIED.contains(col) && staged.containsKey(col)).toList();
     List<String> present = emission.carried().stream().filter(columns::contains).toList();
@@ -250,7 +341,7 @@ public class RefreshStage {
       bind(ps, 2, tenantId, source, runId);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          inserted++;
+          if (++inserted % FLUSH_EVERY == 0) stopIfCancelled(scope);
           if (!emission.emits()) continue;
           DynamicTableWriter.stageEvent(outbox, mapper, tenantId, connectorId != null ? connectorId.toString()
               : "ingest", tableName, rs.getString(1), runId, "insert", null,
@@ -266,6 +357,11 @@ public class RefreshStage {
         + staged(), ps -> bind(ps, 1, tenantId, source, runId), rs -> rs.getLong(1))
         .orElse(0L);
     return new Done(new Published(inserted, removed), Math.max(0, met - inserted));
+  }
+
+  /** Between two statements the database has nothing to cancel, and drops the ask: it is read here. */
+  private static void stopIfCancelled(RunScope scope) {
+    if (scope.cancelRequested()) throw new RunCancelledException();
   }
 
   /** How many returned rows, and staged events, a publication holds before it reads or flushes more. */

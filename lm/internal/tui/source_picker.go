@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/icreated/lumnik-open/lm/internal/tui/resources"
 	"github.com/rivo/tview"
 
 	"github.com/icreated/lumnik-open/lm/internal/client"
@@ -40,7 +41,7 @@ func newTablePicker(tables []client.JdbcTable, title string, done func(picked []
 		case ev.Key() == tcell.KeyEscape:
 			finish(false)
 			return nil
-		case ev.Rune() == ' ':
+		case resources.Typed(ev) == ' ':
 			if i := list.GetCurrentItem(); i >= 0 && i < len(tables) && Selectable(tables[i]) {
 				selected[i] = !selected[i]
 				list.SetItemText(i, tview.Escape(PickerLabel(tables[i], selected[i])), "")

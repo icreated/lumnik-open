@@ -11,6 +11,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -76,16 +79,33 @@ public class EntityProcessTargets {
     }
 
     /**
-     * Does any enabled process of the tenant listen on an Entity that fuses {@code sourceTable}? The emission gate asks
-     * it for every table of every write batch, so it reads the views the processes name and no manifest.
+     * What an enabled process of the tenant, on an Entity over {@code sourceTable}, knows a row of the table by: the columns
+     * of the Entity's match key where it fuses the table, and the key it joins the table by, itself or through another
+     * Entity's view. Sorted; empty when none listens. The emission gate asks it for every table of every write batch, so it
+     * reads the views the processes name and no manifest.
      */
-    public boolean anyObserving(long tenantId, String sourceTable) {
+    public List<String> keyColumns(long tenantId, String sourceTable) {
+        Set<String> columns = new TreeSet<>();
         for (String view : store.enabledEntityViews(tenantId)) {
-            EntityManifest m = fusing(tenantId, view, sourceTable);
-            if (m == null) m = joined(tenantId, view, sourceTable);   // a lookup of the Entity: its changes fan out (#1834)
-            if (m != null && servable(m)) return true;
+            EntityManifest m = entityOf(tenantId, view);
+            if (m == null || !servable(m)) continue;
+            addMatchKey(columns, m, sourceTable);
+            for (EntityManifest.Join j : m.watchedJoins()) {
+                String joined = EntityViewCompiler.SCHEMA + "." + j.table();
+                if (sourceTable.equals(joined)) columns.add(j.to());
+                EntityManifest other = EntityViewCompiler.entityNameFromView(joined) == null ? null : entityOf(tenantId, joined);
+                if (other != null && LookupReach.notThrough(other, j).isEmpty()) addMatchKey(columns, other, sourceTable);
+            }
         }
-        return false;
+        return List.copyOf(columns);
+    }
+
+    /** The physical columns {@code m}'s match key reads off each listing of {@code sourceTable}. */
+    private static void addMatchKey(Set<String> columns, EntityManifest m, String sourceTable) {
+        for (EntityManifest.Source s : m.sources()) {
+            if (!sourceTable.equals(s.fqn())) continue;
+            m.match().stream().map(c -> EntityViewCompiler.sourceColumn(m, s, c)).filter(Objects::nonNull).forEach(columns::add);
+        }
     }
 
     /** How long a name the registry could not find stays unasked: it reloads EVERY manifest to say so. */

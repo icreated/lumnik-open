@@ -12,6 +12,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.EntityViewCompiler.Rebuilt;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.sql.JsonbSql;
 import io.lumnik.hub.sql.TableLock;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,6 +41,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
+import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
 
 /**
  * Writes rows to per-tenant dynamic Postgres tables.
@@ -673,7 +675,7 @@ public class DynamicTableWriter {
                              Map<String, String> schema, UUID connectorId) {
     RowEventGate.Emission emission = gate.emission(tenantId, fqnUnquoted(spec));
     return emission.emits()
-        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission.carried())
+        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission)
         : insertRowsBatched(spec, rows, sys, tenantId, schema);
   }
 
@@ -736,7 +738,7 @@ public class DynamicTableWriter {
    */
   private Written insertRowsReturning(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                       List<Map<String, Object>> sys, Long tenantId,
-                                      Map<String, String> schema, UUID connectorId, List<String> carried) {
+                                      Map<String, String> schema, UUID connectorId, RowEventGate.Emission emission) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
     String fqn = fqnUnquoted(spec);
     String source = connectorId != null ? connectorId.toString() : "ingest";
@@ -767,7 +769,7 @@ public class DynamicTableWriter {
           for (int start = 0; start < idx.size(); start += sub) {
             int end = Math.min(start + sub, idx.size());
             total = total.plus(writeSubBatch(c, outbox, spec, rows, sys, tenantId, schemaCols, schema,
-                                             idx, start, end, fqn, source, runId, carried));
+                                             idx, start, end, fqn, source, runId, emission));
             // Flush the staged events per sub-batch so the outbox JDBC batch never grows past `sub`
             // rows — a 100k-row chunk would otherwise hold 100k addBatch() entries before one flush.
             // Still ONE transaction (commit once): data + events stay atomic.
@@ -812,13 +814,14 @@ public class DynamicTableWriter {
                             List<Map<String, Object>> rows, List<Map<String, Object>> sys,
                             Long tenantId, List<String> schemaCols, Map<String, String> schema,
                             List<Integer> idx, int start, int end, String fqn, String source, UUID runId,
-                            List<String> carried)
+                            RowEventGate.Emission emission)
                             throws SQLException, JsonProcessingException {
     int n = end - start;
+    List<String> carried = emission.carried();
     // A carried column the table does not have is carried as null: a Workflow never fails a write (#2232).
     List<String> present = carried.stream().filter(schemaCols::contains).toList();
     String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), true, n)
-        + returningCarried(null, present);
+        + returningCarried(null, present) + returningLeft(emission.leaving().stream().filter(schemaCols::contains).toList());
     int written = 0;
     int returned = 0;
     int colsPerRow = FIXED_COLS.size() + schemaCols.size();
@@ -841,6 +844,7 @@ public class DynamicTableWriter {
             stageEvent(outbox, mapper, tenantId, source, fqn, hash, runId, inserted ? "insert" : "update", null,
                 carriedOf(rs, 4, carried, present));
           }
+          stageLeft(outbox, mapper, tenantId, source, fqn, runId, rs.getString(1), rs.getString(4 + present.size()));
         }
       }
     }
@@ -856,11 +860,6 @@ public class DynamicTableWriter {
   static void stageEvent(PreparedStatement outbox, ObjectMapper mapper, Long tenantId, String source, String fqn,
                          String hash, UUID runId, String op, Long rowId, Map<String, String> carried)
       throws SQLException, JsonProcessingException {
-    outbox.setLong(1, tenantId);
-    outbox.setString(2, RowEventGate.DATA_ROW_CHANGED);
-    outbox.setString(3, source);
-    outbox.setString(4, fqn);
-    outbox.setString(5, hash);
     // Omit run_id when absent rather than emitting the string "null" — an ambiguous value to consumers.
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("entity", fqn);
@@ -868,9 +867,43 @@ public class DynamicTableWriter {
     payload.put("op", op);
     if (runId != null) payload.put("run_id", runId.toString());
     if (rowId != null) payload.put("row_id", rowId.toString());
-    outbox.setString(6, mapper.writeValueAsString(payload));
-    outbox.setString(7, carried == null ? null : mapper.writeValueAsString(carried));
+    stage(outbox, tenantId, RowEventGate.DATA_ROW_CHANGED, source, fqn, hash, mapper.writeValueAsString(payload),
+        carried == null ? null : mapper.writeValueAsString(carried));
+  }
+
+  /**
+   * One {@link RowEventGate#ROW_LEFT} added to {@code outbox}'s batch, for a row that took another key ({@link
+   * #returningLeft}): the fused row it was part of is evaluated without it. Nothing when {@code left} is null.
+   */
+  static void stageLeft(PreparedStatement outbox, ObjectMapper mapper, Long tenantId, String source, String fqn, UUID runId,
+                        String hash, String left) throws SQLException, JsonProcessingException {
+    if (left == null) return;
+    Map<String, Object> payload = new LinkedHashMap<>(Map.of("entity", fqn, "op", "delete"));
+    if (runId != null) payload.put("run_id", runId.toString());
+    stage(outbox, tenantId, RowEventGate.ROW_LEFT, source, fqn, hash, mapper.writeValueAsString(payload), left);
+  }
+
+  private static void stage(PreparedStatement outbox, long tenantId, String type, String source, String fqn, String hash,
+                            String payload, String carried) throws SQLException {
+    outbox.setLong(1, tenantId);
+    outbox.setString(2, type);
+    outbox.setString(3, source);
+    outbox.setString(4, fqn);
+    outbox.setString(5, hash);
+    outbox.setString(6, payload);
+    outbox.setString(7, carried);
     outbox.addBatch();
+  }
+
+  /** Each of {@code keys} of the row {@code alias} as text, in one JSON object: what a {@code ROW_LEFT} event carries. */
+  static String keyObject(String alias, List<String> keys) {
+    return "(" + JsonbSql.object(keys.stream().map(k -> quoteLiteral(k) + ", " + alias + "." + quoteIdent(k) + "::text").toList()) + ")";
+  }
+
+  /** One more RETURNING column: the {@code keys} an updated row held, when it holds others now; null for any other row. */
+  static String returningLeft(List<String> keys) {
+    return keys.isEmpty() ? ", NULL::text" : ", CASE WHEN old.id IS NOT NULL AND " + keyObject("old", keys)
+        + " IS DISTINCT FROM " + keyObject("new", keys) + " THEN " + keyObject("old", keys) + "::text END";
   }
 
   /**
@@ -1050,6 +1083,9 @@ public class DynamicTableWriter {
    *
    * <p>A {@link TimeOfDay} — a jdbc time of day, in a TEXT column like every time — is stored as pgJDBC stored its
    * {@code java.sql.Time} on a UTC hub, with the digits the driver lost (#2601).
+   *
+   * <p>A finite {@code Float} or {@code Double} going into a NUMERIC column is bound as the decimal its text says
+   * (#2831): cast by PostgreSQL, it kept 6 or 15 digits. NUMERIC takes the others, NaN and the infinities, as they are.
    */
   static Object bindable(Object v, String columnType) {
     boolean timestamptz = "TIMESTAMPTZ".equals(columnType);
@@ -1059,8 +1095,20 @@ public class DynamicTableWriter {
       case WallClockTimestamp wallClock when timestamptz -> wallClock.instant();
       case TimeOfDay time -> time.text() + "+00";
       case ZonedDateTime zdt -> zdt.toOffsetDateTime();
+      case Float f when Float.isFinite(f) && isNumeric(columnType) -> decimal(f);
+      case Double d when Double.isFinite(d) && isNumeric(columnType) -> decimal(d);
       case null, default -> v;
     };
+  }
+
+  /** 20000 for 20000.0, as PostgreSQL casts it. */
+  private static BigDecimal decimal(Number floating) {
+    BigDecimal d = new BigDecimal(floating.toString()).stripTrailingZeros();
+    return d.scale() < 0 ? d.setScale(0) : d;
+  }
+
+  private static boolean isNumeric(String columnType) {
+    return NUMERIC.equals(columnType) || LEGACY_NUMERIC.equals(columnType);
   }
 
   /**

@@ -95,7 +95,9 @@ class BodyBindingTest {
 
         RestRequest second = s.next(rows(2), first);
         assertThat(body(second)).containsEntry("offset", 2).containsEntry("limit", 2).containsKey("domain");
-        assertThat(s.next(rows(1), second)).isNull();
+        RestRequest third = s.next(rows(1), second);
+        assertThat(body(third)).as("from the rows answered").containsEntry("offset", 3);
+        assertThat(s.next(rows(0), third)).isNull();
     }
 
     @Test

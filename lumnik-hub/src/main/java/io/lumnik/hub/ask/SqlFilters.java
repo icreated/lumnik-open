@@ -72,6 +72,16 @@ final class SqlFilters {
         return -1;
     }
 
+    /** The {@code (} the {@code )} at {@code close} closes; -1 when unbalanced. */
+    static int openingParen(List<Token> t, int close) {
+        int depth = 0;
+        for (int j = close; j >= 0; j--) {
+            if (isPunct(t.get(j), ")")) depth++;
+            else if (isPunct(t.get(j), "(") && --depth == 0) return j;
+        }
+        return -1;
+    }
+
     /** Every literal filter the domain guard can enforce. (S3776: a guard chain plus two shapes.) */
     static List<Filter> columnLiteralFilters(List<Token> tokens) {
         return filters(tokens, Kind.STRING);

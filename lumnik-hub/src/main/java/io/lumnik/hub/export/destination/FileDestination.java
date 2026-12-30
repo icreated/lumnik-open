@@ -1,6 +1,7 @@
 package io.lumnik.hub.export.destination;
 
 import java.io.OutputStream;
+import java.util.Optional;
 
 /**
  * Write-then-atomically-publish lifecycle for one export artifact — the writer-side counterpart
@@ -42,6 +43,15 @@ public interface FileDestination extends AutoCloseable {
     PublishedArtifact commit();
 
     void abort();
+
+    /**
+     * The artifact already under the final name when it holds exactly these bytes (#2843): what a run that follows one the
+     * hub lost asks after a collision, to know whose file it met. Empty when it holds others, or when the server
+     * refuses to give it back: a destination that may only be written to confirms nothing. A server that does not answer
+     * says nothing of the file, and a file gone since the collision leaves its name free: either is a
+     * {@link FileDestinationException.Fault#UNREACHABLE}, to try again. Before {@link #close()}.
+     */
+    Optional<PublishedArtifact> existing(long byteCount, String sha256Hex);
 
     @Override
     void close();

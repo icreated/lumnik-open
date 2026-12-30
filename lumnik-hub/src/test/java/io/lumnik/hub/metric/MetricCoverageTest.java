@@ -71,14 +71,14 @@ class MetricCoverageTest {
 
     @Test
     void floorKeepsTheOldCoverageForTheSameParticipantsOnly() {
-        Coverage old = new Coverage(Instant.parse("2026-11-25T10:00:00Z"), "fp-1");
-        assertThat(MetricCoverage.floor(new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-1"), old)).isEqualTo(old);
-        assertThat(MetricCoverage.floor(new Coverage(null, "fp-1"), old)).isEqualTo(old);
-        Coverage newer = new Coverage(Instant.parse("2026-11-30T10:00:00Z"), "fp-1");
+        Coverage old = new Coverage(Instant.parse("2026-11-25T10:00:00Z"), "fp-1", false);
+        assertThat(MetricCoverage.floor(new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-1", false), old)).isEqualTo(old);
+        assertThat(MetricCoverage.floor(new Coverage(null, "fp-1", false), old)).isEqualTo(old);
+        Coverage newer = new Coverage(Instant.parse("2026-11-30T10:00:00Z"), "fp-1", false);
         assertThat(MetricCoverage.floor(newer, old)).isEqualTo(newer);
-        Coverage otherTopology = new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-2");
+        Coverage otherTopology = new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-2", false);
         assertThat(MetricCoverage.floor(otherTopology, old)).isEqualTo(otherTopology);
-        assertThat(MetricCoverage.floor(new Coverage(null, "fp-2"), old)).isEqualTo(new Coverage(null, "fp-2"));
+        assertThat(MetricCoverage.floor(new Coverage(null, "fp-2", false), old)).isEqualTo(new Coverage(null, "fp-2", false));
         assertThat(MetricCoverage.floor(otherTopology, null)).isEqualTo(otherTopology);
     }
 
@@ -89,8 +89,8 @@ class MetricCoverageTest {
         Instant tuesday = Instant.parse("2026-11-24T10:00:00Z");
         List<String> tables = List.of("connector.t_a", "connector.t_b");
         List<Covered> streams = List.of(
-            new Covered("connector.t_a", writer, null, Instant.parse("2026-11-25T10:00:00Z")),
-            new Covered("connector.t_b", writer, new UUID(0, 2), tuesday));
+            new Covered("connector.t_a", writer, null, Instant.parse("2026-11-25T10:00:00Z"), false),
+            new Covered("connector.t_b", writer, new UUID(0, 2), tuesday, false));
         Coverage both = MetricCoverage.of(tables, streams);
 
         assertThat(both.asOf()).isEqualTo(tuesday);
@@ -100,7 +100,7 @@ class MetricCoverageTest {
             assertThat(c.asOf()).isNull();
             assertThat(c.fingerprint()).isNotEqualTo(both.fingerprint());
         });
-        Covered attestsNothing = new Covered("connector.t_a", writer, null, null);
+        Covered attestsNothing = new Covered("connector.t_a", writer, null, null, false);
         assertThat(MetricCoverage.of(List.of("connector.t_a"), List.of(attestsNothing)).asOf())
             .as("a stream that attests nothing").isNull();
     }
@@ -111,14 +111,30 @@ class MetricCoverageTest {
         Instant rebuildAt = Instant.parse("2026-11-25T23:00:00Z");
         Instant sameDay = Instant.parse("2026-11-25T15:00:00Z");
 
-        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-1"), "fp-1", rebuildAt)).as("the same day").isFalse();
-        assertThat(MetricCoverage.owes(new Coverage(rebuildAt, "fp-1"), "fp-1", rebuildAt)).as("at the instant")
+        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-1", false), "fp-1", rebuildAt, null)).as("the same day").isFalse();
+        assertThat(MetricCoverage.owes(new Coverage(rebuildAt, "fp-1", false), "fp-1", rebuildAt, null)).as("at the instant")
             .isTrue();
-        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-2"), "fp-1", rebuildAt)).as("other participants")
+        assertThat(MetricCoverage.owes(new Coverage(sameDay, "fp-2", false), "fp-1", rebuildAt, null)).as("other participants")
             .isTrue();
-        assertThat(MetricCoverage.owes(new Coverage(null, "fp-1"), "fp-1", rebuildAt)).as("nothing attested now")
+        assertThat(MetricCoverage.owes(new Coverage(null, "fp-1", false), "fp-1", rebuildAt, null)).as("nothing attested now")
             .isFalse();
-        assertThat(MetricCoverage.owes(new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-1"), "fp-1", null))
+        assertThat(MetricCoverage.owes(new Coverage(Instant.parse("2026-11-20T10:00:00Z"), "fp-1", false), "fp-1", null, null))
             .as("built at no coverage: any coverage owes one").isTrue();
+    }
+
+    /** #2840: a source of one file steps back to an older export: the coverage goes with it, and owes a build. */
+    @Test
+    void anOlderExportPutBackTakesTheCoverageBack() {
+        Instant october25 = Instant.parse("2026-10-25T18:00:00Z");
+        Instant october5 = Instant.parse("2026-10-05T18:00:00Z");
+        Coverage back = new Coverage(october5, "fp-1", true);
+
+        assertThat(MetricCoverage.floor(back, new Coverage(october25, "fp-1", false))).isEqualTo(back);
+        assertThat(MetricCoverage.owes(back, "fp-1", Instant.parse("2026-11-01T00:00:00Z"), october25)).isTrue();
+        assertThat(MetricCoverage.owes(back, "fp-1", Instant.parse("2026-11-01T00:00:00Z"), october5)).as("built since").isFalse();
+        assertThat(MetricCoverage.owes(new Coverage(october5, "fp-1", false), "fp-1",
+            Instant.parse("2026-11-01T00:00:00Z"), october25)).as("a source that adds rows never steps back").isFalse();
+        assertThat(MetricCoverage.of(List.of("connector.t_a"), List.of(new Covered("connector.t_a", new UUID(0, 1),
+            new UUID(0, 2), october5, true))).stepsBack()).isTrue();
     }
 }

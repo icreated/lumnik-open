@@ -84,7 +84,9 @@ service commitments.
 When a page marks a capability **"not in the open edition"**, it speaks of the build — the one
 [`lm module list`](#which-edition-am-i-running) shows — not of the tier.
 
-Prices: **contact@lumnik.fr**. The open edition is the same hub, so an evaluation can start there.
+Prices: **contact@lumnik.fr**. The open edition is the same hub, so an evaluation can start there:
+the Pro hub opens the database the open one created, with everything in it. Take a
+[backup](operations/backup-restore.md) first, and keep the same `.env`.
 
 ## See also
 

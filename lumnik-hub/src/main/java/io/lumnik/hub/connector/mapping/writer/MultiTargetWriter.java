@@ -56,7 +56,7 @@ public class MultiTargetWriter {
     if (target == null) return 0;
 
     List<Map<String, Object>> systemContexts =
-        buildSystemContexts(rows, tenantId, runId, mappingId, mappingVersion, source);
+        buildSystemContexts(rows, keyed(target), tenantId, runId, mappingId, mappingVersion, source);
 
     // RAG (always if configured) — batched: one dedup probe, sub-batched embedAll, one INSERT batch
     if (target.rag() != null) {
@@ -86,8 +86,8 @@ public class MultiTargetWriter {
                           List<Map<String, Object>> cells, Long tenantId, UUID runId, String mappingId,
                           String source, UUID connectorId) {
     if (items.isEmpty()) return 0;
-    return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, runId, mappingId, 1, source), tenantId,
-        connectorId, false).unreadable();
+    return writeHybrid(hj, items, cells, buildSystemContexts(items, false, tenantId, runId, mappingId, 1, source),
+        tenantId, connectorId, false).unreadable();
   }
 
   /**
@@ -98,8 +98,8 @@ public class MultiTargetWriter {
   public HybridJsonbWriter.Written writeHybridCounted(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,
                                                       List<Map<String, Object>> cells, Long tenantId,
                                                       String mappingId, String source, UUID connectorId) {
-    return writeHybrid(hj, items, cells, buildSystemContexts(items, tenantId, null, mappingId, 1, source), tenantId,
-        connectorId, hj.uniqueKeyPath() != null);
+    return writeHybrid(hj, items, cells, buildSystemContexts(items, false, tenantId, null, mappingId, 1, source),
+        tenantId, connectorId, hj.uniqueKeyPath() != null);
   }
 
   /** {@link HybridJsonbWriter#prepare} of a target. */
@@ -132,18 +132,23 @@ public class MultiTargetWriter {
     if (rows.isEmpty() || target == null || target.rag() == null) return Map.of();
 
     List<Map<String, Object>> systemContexts =
-        buildSystemContexts(rows, tenantId, runId, mappingId, mappingVersion, source);
+        buildSystemContexts(rows, keyed(target), tenantId, runId, mappingId, mappingVersion, source);
     return ragWriter.prepare(target.rag(), rows, systemContexts, tenantId);
+  }
+
+  /** Whether the target finds a row again by its key: {@link RowHasher#hashOfKeyedRow} then. */
+  private static boolean keyed(MappingTarget target) {
+    return target.table() != null && target.table().key() != null;
   }
 
   /** Per-row system context shared by {@link #write} and {@link #prepare} — same shape, so a
    * row's {@code _row_hash} (the prepare-cache key) agrees between the two phases. */
-  private List<Map<String, Object>> buildSystemContexts(List<Map<String, Object>> rows, Long tenantId,
+  private List<Map<String, Object>> buildSystemContexts(List<Map<String, Object>> rows, boolean keyed, Long tenantId,
                                                          UUID runId, String mappingId, int mappingVersion,
                                                          String source) {
     List<Map<String, Object>> systemContexts = new ArrayList<>(rows.size());
     for (var row : rows) {
-      String hash = hasher.hash(row);
+      String hash = keyed ? hasher.hashOfKeyedRow(row) : hasher.hash(row);
       Map<String, Object> sys = new HashMap<>();
       sys.put("_row_hash", hash);
       sys.put("_tenant", tenantId);

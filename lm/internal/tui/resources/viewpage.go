@@ -150,7 +150,7 @@ func NewViewPage(app *tview.Application, c *client.Client, suspend func(func()),
 		}
 	})
 	v.recentsUI.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Rune() == 'g' {
+		if Typed(ev) == 'g' {
 			v.promptGenerate()
 			return nil
 		}
@@ -327,22 +327,22 @@ func (v *ViewPage) handleListKey(ev *tcell.EventKey) *tcell.EventKey {
 			v.openDetail(row[0])
 		}
 		return nil
-	case ev.Rune() == 'f':
+	case Typed(ev) == 'f':
 		v.promptFilter()
 		return nil
-	case ev.Rune() == 'F':
+	case Typed(ev) == 'F':
 		v.render(v.manifest, nil, nil)
 		return nil
-	case ev.Rune() == 'o':
+	case Typed(ev) == 'o':
 		v.toState(viewOpen)
 		return nil
-	case ev.Rune() == 'r':
+	case Typed(ev) == 'r':
 		v.render(v.manifest, v.filters, nil)
 		return nil
-	case ev.Rune() == 'g':
+	case Typed(ev) == 'g':
 		v.promptGenerate()
 		return nil
-	case ev.Rune() == 'a':
+	case Typed(ev) == 'a':
 		v.applyToHub()
 		return nil
 	}

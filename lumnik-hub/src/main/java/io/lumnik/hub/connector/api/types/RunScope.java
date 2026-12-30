@@ -58,4 +58,21 @@ public interface RunScope {
   default <T> T interruptibly(Supplier<T> call) {
     return call.get();
   }
+
+  /**
+   * {@code call}, a long query of the hub's own that writes nothing, which {@code lm run cancel} ends with {@code stop}
+   * (#2830): an interrupt would leave it running in the database. Asked from the canceller's thread. A scope with no run
+   * around it only calls.
+   */
+  default <T> T stoppable(Runnable stop, Supplier<T> call) {
+    return call.get();
+  }
+
+  /**
+   * {@link #stoppable}, for a write in one transaction, its COMMIT included: what {@code call} answers stands, cancelled
+   * meanwhile or not, since a commit that went through is done. The caller tells a write undone by {@code stop}.
+   */
+  default <T> T stoppableWrite(Runnable stop, Supplier<T> call) {
+    return call.get();
+  }
 }

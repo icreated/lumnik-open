@@ -379,8 +379,18 @@ format:
 | `2019-12-31` | `dd MMM yyyy` | `31 Dec 2019`: month names are in English |
 
 Pattern letters: `dd` day, `MM` month, `yyyy` year, `HH` hour (00–23), `mm` minutes, `ss`
-seconds. Capital **M** is the month, lowercase `mm` the minutes: mixing them up is the classic
-mistake.
+seconds. Capital **M** is the month, lowercase `mm` the minutes.
+
+A letter that would write a wrong date is refused when you apply, with the one to write:
+
+| You wrote | What it is | Write |
+|---|---|---|
+| `YYYY` | the year of the week: 28/12/2026 leaves as 28/12/2027 | `yyyy` |
+| `DD/MM/yyyy` | the day of the year in place of the day | `dd/MM/yyyy` |
+| `hh` alone | the hour on twelve: 14:30 leaves as 02:30 | `HH`, or `hh:mm a` |
+| `dd/mm/yyyy`, `HH:MM` | the minutes for the month, the month for the minutes | `dd/MM/yyyy`, `HH:mm` |
+
+An Export stored with one of them fails its next run (`definition`) and says the same: correct it, and apply it again.
 
 #### `format-number`: decimal comma, fixed decimals
 
@@ -580,7 +590,7 @@ third-party message.
 | `generation` | reading or encoding the snapshot failed | nothing (temporary file removed, multipart aborted) | yes |
 | `publication` | upload or commit refused (credentials, missing directory, network, host key) | nothing | yes, once the cause is fixed |
 | `collision` | the final name already exists | the existing file, untouched | **no, look first** |
-| `interrupted` | the hub stopped mid-run (crash, restart) | possibly a leftover, [below](#recovering-from-a-crash) | yes, and a `collision` then means it was delivered |
+| `interrupted` | the hub stopped mid-run (crash, restart) | possibly a leftover, [below](#recovering-from-a-crash) | yes: the retry [knows its own file](#what-a-retry-does) |
 
 ```
 $ lm export status customers-daily c7d0e913
@@ -591,13 +601,18 @@ Reason        SFTP destination: /inbound/customers-2026-09-24.csv already exists
 ✖ export run c7d0e913-… failed (collision): … — retry with: lm export retry customers-daily c7d0e913
 ```
 
-**What a retry does.** It is a new run, `ATTEMPT 2`. It writes the whole file again, under the
+### What a retry does
+
+It is a new run, `ATTEMPT 2`. It writes the whole file again, under the
 **same file name**. So:
 
 - A retry is always safe: it can never overwrite. At worst it ends in `collision`.
-- **`collision` on a retry means the earlier attempt did publish**, even though the ledger says it failed.
-  Compare the remote file's SHA-256 with a fresh one-shot (`lm entity export … -o - | sha256sum`,
-  same columns and order). Then either leave it, or move it aside on the remote and retry.
+- **After an `interrupted` run, the retry compares.** The lost run may have published its file. When the file there holds
+  the same bytes, the retry ends `Completed` and sends nothing. When it holds others, because the data changed since or the
+  file is somebody else's, it ends in `collision`. So it does when the account may not read the file back.
+- **`collision` says that a file has this name, not that yours was delivered.** Compare the remote file's SHA-256 with a
+  fresh one-shot (`lm entity export … -o - | sha256sum`, same columns and order). Then either leave it, or move it aside on
+  the remote and retry.
 - Only `Failed` runs can be retried. A scheduled slot that was delivered since answers
   `409 {"error":"already delivered"}`.
 
@@ -630,8 +645,8 @@ With the run queue on ([Turning on the run queue](../operations/upgrade.md#turni
 ## Recovering from a crash
 
 A run whose hub died is closed as `Failed / interrupted` within a minute (at startup, and on every
-scheduler tick). Run `lm export retry`: it either delivers or ends in `collision`, and a
-`collision` means the lost run had already published. The hub cannot clean up what the lost run
+scheduler tick). Run `lm export retry`: it delivers, or finds [the file the lost run had published](#what-a-retry-does). An Export that [delivers on its own](exports-on-entry.md)
+needs no hand: its delivery waits again, and leaves about a minute later. The hub cannot clean up what the lost run
 left on the remote side:
 
 - **SFTP.** A `<name>.<uuid>.part` file stays next to the target. It never takes the final

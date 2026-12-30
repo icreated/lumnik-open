@@ -1,5 +1,6 @@
 package io.lumnik.hub.export.destination.sftp;
 
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.connector.transport.sftp.SftpAuthMethod;
@@ -178,6 +179,47 @@ class SftpFileDestinationIT {
                 assertThat(helper.get("/out/collide.csv")).isEqualTo("original\n");
                 assertNoLeftoverPartFiles(helper, "/out");
             }
+        }
+    }
+
+    /** #2843: after a run the hub lost, the file there is ours when its bytes are, and only then. */
+    @Test
+    void afterACollisionTheFileThereIsComparedByItsBytes() throws Exception {
+        byte[] bytes = "content\n".getBytes(StandardCharsets.UTF_8);
+        try (var helper = helper()) {
+            helper.put("/out/same.csv", "content\n");
+        }
+        try (var destination = factory().buildAfterLost(cfg("/out/same.csv"))) {
+            destination.open().write(bytes);
+            assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class);
+
+            assertThat(destination.existing(bytes.length, AuditRecorder.sha256("content\n")))
+                .contains(new PublishedArtifact("sftp", "/out/same.csv", null, null));
+            assertThat(destination.existing(bytes.length, AuditRecorder.sha256("CONTENT\n"))).as("other bytes").isEmpty();
+            assertThat(destination.existing(bytes.length + 1, AuditRecorder.sha256("content\n"))).as("another size").isEmpty();
+        }
+    }
+
+    /** Taken away between the collision and the reading: its name is free, so it is tried again, and then published. */
+    @Test
+    void aFileGoneSinceTheCollisionIsTriedAgain() throws Exception {
+        try (var helper = helper()) {
+            helper.put("/out/gone.csv", "somebody else's\n");
+            try (var destination = factory().buildAfterLost(cfg("/out/gone.csv"))) {
+                destination.open().write("ours\n".getBytes(StandardCharsets.UTF_8));
+                assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class);
+                helper.remove("/out/gone.csv");
+
+                assertThatThrownBy(() -> destination.existing(5, AuditRecorder.sha256("ours\n")))
+                    .isInstanceOf(FileDestinationException.class).isNotInstanceOf(FileDestinationCollisionException.class)
+                    .hasMessageContaining("is gone")
+                    .extracting(SftpFileDestinationIT::fault).isEqualTo(Fault.UNREACHABLE);
+            }
+            try (var again = factory().buildAfterLost(cfg("/out/gone.csv"))) {
+                again.open().write("ours\n".getBytes(StandardCharsets.UTF_8));
+                again.commit();
+            }
+            assertThat(helper.get("/out/gone.csv")).isEqualTo("ours\n");
         }
     }
 
@@ -379,6 +421,23 @@ class SftpFileDestinationIT {
             try (var helper = helper()) {
                 assertThat(helper.exists("/out/disc/disconnected.csv")).isFalse();
             }
+        }
+    }
+
+    /** #2843: a connection that breaks says nothing of the file there: tried again, never a collision. */
+    @Test
+    void aBrokenConnectionDoesNotAnswerForTheFileThere() throws Exception {
+        try (var helper = helper()) {
+            helper.put("/out/unread.csv", "content\n");
+        }
+        var connection = SftpConnectionFactory.connect(TestOutbound.ADDRESSES, "localhost", port, USER,
+            new SftpAuthMethod.Password(PASS), true, fingerprint);
+        try (var destination = new SftpFileDestination(connection, "/out/unread.csv")) {
+            connection.close();
+
+            assertThatThrownBy(() -> destination.existing(8, AuditRecorder.sha256("content\n")))
+                .isInstanceOf(FileDestinationException.class)
+                .extracting(SftpFileDestinationIT::fault).isEqualTo(Fault.UNREACHABLE);
         }
     }
 

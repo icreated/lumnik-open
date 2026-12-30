@@ -58,8 +58,9 @@ git clone https://github.com/icreated/lumnik-open.git && cd lumnik-open
   granted access.
 - **`up.sh --build` compiles the hub from source** instead of pulling it. It takes a few minutes, and
   needs only Docker.
-- **On an ARM Linux server** (Raspberry Pi, AWS Graviton), use `--build`: the image is `linux/amd64`
-  only. A Mac with Apple silicon runs it through Docker Desktop's emulation.
+- **On an ARM machine** (a Mac with Apple silicon, AWS Graviton, Raspberry Pi), the Open image runs as it is, from
+  version 1.26.0. The Pro image, and an older Open one, are `linux/amd64` only: use `--build`. On a Mac,
+  `DOCKER_DEFAULT_PLATFORM=linux/amd64 ./deploy/selfhost/up.sh` runs them too, emulated and slower.
 
 Check what runs with `lm module list` ([The two editions](editions.md)).
 
@@ -114,6 +115,9 @@ It sets the `hubadmin` and `integrator` passwords in Keycloak and prints the URL
   hubadmin: per-install password set (HUBADMIN_PASSWORD in .env)
   integrator: per-install password set (INTEGRATOR_PASSWORD in .env)
   tenant_id and user_id: admin-only
+  access tokens: 300 s
+  lumnik-spa: no password grant
+  lm-cli: no password grant
 
   Hub:       http://localhost:8080   (health: ./deploy/selfhost/health.sh)
   Keycloak:  http://localhost:8180/realms/lumnik
@@ -138,7 +142,18 @@ Keycloak's `lumnik` realm under `/realms/lumnik` and `/realms/lumnik/*`. Layer i
 ```bash
 LUMNIK_TLS_HOST=erp.example.com \
   docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml up -d
+deploy/selfhost/up.sh
 ```
+
+Run `up.sh` again, as above: it tells Keycloak the new address. Without it, `lm login` works and the app does not:
+Keycloak answers `Invalid parameter: redirect_uri`. It ends with:
+
+```
+  lumnik-spa: now signs in from https://erp.example.com/app/
+```
+
+When the address changes, or the proxy goes, run it again too: it takes back the address it had added. The ones you added by
+hand in Keycloak stay.
 
 - A public name gets a Let's Encrypt certificate by itself. Ports 80 and 443 must be reachable.
 - A LAN IP or `localhost` gets a local certificate, for testing.
@@ -327,8 +342,9 @@ scripts come from a ConfigMap.
       "$(docker compose -f docker-compose.selfhost.yml ps -q hub)"
     # no TLS proxy, no Search:
     docker compose -f docker-compose.selfhost.yml -f hub-settings.yml up -d hub
-    # with the TLS proxy:
-    docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml -f hub-settings.yml up -d hub
+    # with the TLS proxy, its address again:
+    LUMNIK_TLS_HOST=erp.example.com \
+      docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml -f hub-settings.yml up -d hub
     ```
 
 - **Helm:** `outbound.allowPrivate` for `LUMNIK_OUTBOUND_ALLOW_PRIVATE`, `hub.extraEnv` for the others. The chart mounts no folder for `LUMNIK_CSV_LOCAL_ROOT`

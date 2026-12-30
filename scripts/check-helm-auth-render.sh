@@ -52,6 +52,32 @@ oidc_acked="$(render --set auth.iUnderstandNoAuth=true)" || true
 grep -q 'QUARKUS_PROFILE: "prod"' <<<"$oidc_acked" \
   && ok "the acknowledgement alone changes nothing" || nope "the acknowledgement alone changes nothing"
 
+# #2848: behind https, Keycloak reads the proxy's scheme, or it announces its token endpoint in http and lm refuses it
+proxy_headers() { grep -A1 'name: KC_PROXY_HEADERS' | grep -c 'value: xforwarded' || true; }
+PUBLIC=(--set keycloak.hostname=https://lumnik.example.com
+        --set 'keycloak.proxyFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx')
+[ "$(render "${PUBLIC[@]}" | proxy_headers)" = 1 ] \
+  && ok "a public Keycloak reads its proxy's headers" || nope "a public Keycloak reads its proxy's headers"
+# whoever reaches the port could write those headers: the hub and the proxy the operator names, nobody else
+kc_policy() { python3 -c '
+import sys
+docs = sys.stdin.read().split("\n---\n")
+print(next(d for d in docs if "kind: NetworkPolicy" in d and "name: t-keycloak\n" in d))'; }
+policy="$(render "${PUBLIC[@]}" | kc_policy)"
+grep -A40 'ingress:' <<<"$policy" | tr -d ' \n' | grep -F -- '-from:-podSelector:matchLabels:app:t-hub-namespaceSelector:matchLabels:kubernetes.io/metadata.name:ingress-nginxports:-port:8180' >/dev/null \
+  && [ "$(grep -c 'port: 8180' <<<"$policy")" = 1 ] \
+  && ok "only the hub and the named proxy reach a public Keycloak" || nope "only the hub and the named proxy reach a public Keycloak: $policy"
+if alone="$(render --set keycloak.hostname=https://lumnik.example.com)"; then
+  nope "a public Keycloak with no proxy named refuses to render"
+else
+  grep -F 'keycloak.proxyFrom' <<<"$alone" >/dev/null \
+    && ok "a public Keycloak with no proxy named refuses to render" || nope "the refusal names keycloak.proxyFrom: $alone"
+fi
+! grep -F 'from:' <<<"$(kc_policy <<<"$defaults")" >/dev/null \
+  && ok "a Keycloak reached by port-forward keeps its port open" || nope "a Keycloak reached by port-forward keeps its port open"
+[ "$(proxy_headers <<<"$defaults")" = 0 ] \
+  && ok "a Keycloak reached by port-forward trusts no header" || nope "a Keycloak reached by port-forward trusts no header"
+
 grep -qF -- '--set auth.iUnderstandNoAuth="$([ "$AUTH_MODE" = "dev-bypass" ] && echo true || echo false)"' deploy/helm/up.sh \
   && ok "up.sh acknowledges dev-bypass only in dev-bypass" || nope "up.sh acknowledges dev-bypass only in dev-bypass"
 

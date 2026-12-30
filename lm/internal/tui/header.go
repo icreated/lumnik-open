@@ -40,8 +40,9 @@ func (h *Header) refresh() {
 	// says who it is. The context still follows immediately — you must never wonder where you are.
 	// Gold, like the borders: the name is chrome. The semantic yellow further along the bar stays
 	// a different colour on purpose — a warning must never read as decoration.
+	// The state is escaped: tview reads [RECONNECTING] as a colour tag, and draws nothing (#2851).
 	h.tv.SetText(fmt.Sprintf(" [%s::b]%s[white::-] · lm @ %s · %s · %s · %s  %s ",
-		brand.GoldHex, brand.Name, h.context, h.resource, scopeText, now, h.live))
+		brand.GoldHex, brand.Name, h.context, h.resource, scopeText, now, tview.Escape(h.live)))
 }
 
 func (h *Header) scopeText() string {

@@ -805,9 +805,9 @@ Under a result, up to three lines carry a date. They answer three different ques
 
 | Line | Answers | Moves when |
 |---|---|---|
-| `data as of` | how recent is the data? What the oldest source under the metric attests: the newest file a run read, or a run's start for a database ([below](#what-data-as-of-tells-you)). The parenthesis names that source ([below](#which-source-holds-the-date)) | a run attests a newer instant |
+| `data as of` | how recent is the data? What the oldest source under the metric attests: the newest file a run read, or a run's start for a database ([below](#what-data-as-of-tells-you)). The parenthesis names that source ([below](#which-source-holds-the-date)) | a run attests a newer instant. It moves back only when a source of one file [gets an older export](../connectors/csv.md) |
 | `computed` | when did the hub compute these numbers? | a new result is computed |
-| `coverage` | up to when does the result count? The instant it was cut at. Only a metric that counts time has it: an [`over_time`](metrics-over-time.md#the-coverage) series, a [`periods`](metrics-periods.md) window, or a [duration](metrics-durations.md) with `open: coverage` | a new result is cut at a newer coverage |
+| `coverage` | up to when does the result count? The instant it was cut at. Only a metric that counts time has it: an [`over_time`](metrics-over-time.md#the-coverage) series, a [`periods`](metrics-periods.md) window, or a [duration](metrics-durations.md) with `open: coverage` | a new result is cut at a newer coverage, or at an older one when an older export was put back |
 
 `COVERAGE` in `lm run list` and `lm run get` is the instant one run attests, in your time. A
 result's `coverage` is cut from those of its sources.

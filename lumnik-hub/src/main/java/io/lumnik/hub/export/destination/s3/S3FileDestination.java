@@ -5,11 +5,16 @@ import io.lumnik.hub.export.destination.FileDestination;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.PublishedArtifact;
+import io.lumnik.hub.export.destination.SameBytes;
+import org.jboss.logging.Logger;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Optional;
 
 /**
  * Streams into a multipart upload (or, for a small artifact, a buffer that was never sent), then
@@ -19,6 +24,8 @@ import java.io.OutputStream;
  * no-clobber rename. See the design doc / issue #679.
  */
 public class S3FileDestination implements FileDestination {
+
+    private static final Logger LOG = Logger.getLogger(S3FileDestination.class);
 
     private enum State { READY, OPEN, COMMITTED, ABORTED }
 
@@ -92,6 +99,35 @@ public class S3FileDestination implements FileDestination {
             stream.abortUpload();
         }
         state = State.ABORTED;
+    }
+
+    @Override
+    public synchronized Optional<PublishedArtifact> existing(long byteCount, String sha256Hex) {
+        return existing(s3, bucket, key, byteCount, sha256Hex);
+    }
+
+    static Optional<PublishedArtifact> existing(S3Client s3, String bucket, String key, long byteCount, String sha256Hex) {
+        try (ResponseInputStream<GetObjectResponse> in = s3.getObject(b -> b.bucket(bucket).key(key))) {
+            GetObjectResponse object = in.response();
+            if (object.contentLength() != byteCount || !SameBytes.holds(in, byteCount, sha256Hex)) {
+                in.abort();   // closing would read the rest of it
+                return Optional.empty();
+            }
+            return Optional.of(new PublishedArtifact("s3", "s3://" + bucket + "/" + key, object.versionId(), object.eTag()));
+        } catch (IOException broken) {
+            throw new FileDestinationException(FileDestinationException.Fault.UNREACHABLE,
+                "S3 destination: reading s3://" + bucket + "/" + key + " back to compare it failed", broken);
+        } catch (RuntimeException unread) {
+            if (unread instanceof AwsServiceException answer && answer.statusCode() == 404)
+                throw new FileDestinationException(FileDestinationException.Fault.UNREACHABLE, "S3 destination: s3://" + bucket
+                    + "/" + key + " had an object and it is gone: the key is free, to try again", unread);
+            if (S3UploadStream.fault(unread) == FileDestinationException.Fault.UNREACHABLE)
+                throw new FileDestinationException(FileDestinationException.Fault.UNREACHABLE, "S3 destination: reading s3://"
+                    + bucket + "/" + key + " back to compare it failed (" + S3Failure.describe(unread) + ")", unread);
+            LOG.infof("S3 destination: the store does not give s3://%s/%s back to compare it (%s)", bucket, key,
+                S3Failure.describe(unread));
+            return Optional.empty();
+        }
     }
 
     @Override

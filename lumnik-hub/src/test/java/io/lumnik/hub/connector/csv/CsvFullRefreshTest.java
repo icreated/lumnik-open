@@ -190,7 +190,7 @@ class CsvFullRefreshTest {
     CsvFileConnectorType type = new CsvFileConnectorType();
     type.localRoots = new LocalRoots(LocalRoot.at(drop));
     type.stage = Mockito.mock(RefreshStage.class);
-    Mockito.when(type.stage.count(Mockito.any(), Mockito.anyLong(), Mockito.any(), Mockito.any()))
+    Mockito.when(type.stage.count(Mockito.any(), Mockito.anyLong(), Mockito.any(), Mockito.any(), Mockito.any()))
         .thenReturn(new RefreshStage.Count(2, 2, 0));
     MapScope scope = new MapScope();
     ConnectorContext ctx = new ConnectorContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 1L, "ref",
@@ -200,7 +200,7 @@ class CsvFullRefreshTest {
     type.reader(ctx).read(500, ConnectorCursor.empty(), ctx);
     type.endOfStream(ctx);
 
-    Mockito.verify(type.stage).count(Mockito.any(), Mockito.eq(1L), Mockito.any(), Mockito.any());
+    Mockito.verify(type.stage).count(Mockito.any(), Mockito.eq(1L), Mockito.any(), Mockito.any(), Mockito.any());
   }
 
   /**

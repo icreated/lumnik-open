@@ -54,6 +54,7 @@ https://<your-host>/app/?m=desk     # the desk app
 A phone installs a PWA only from an `https` address. The self-host stack has a
 [TLS proxy](../deploy.md#one-https-origin-the-tls-proxy) for that; on a LAN address, the phone
 must trust its certificate first ([how](../deploy.md#trust-the-local-certificate-on-a-phone)).
+`Invalid parameter: redirect_uri` at the sign-in: run `deploy/selfhost/up.sh` again after the proxy.
 
 1. Open `https://<host>/app/?m=desk` and sign in.
 2. **iOS Safari:** Share → *Add to Home Screen*. **Android Chrome:** the install prompt, or ⋮ →

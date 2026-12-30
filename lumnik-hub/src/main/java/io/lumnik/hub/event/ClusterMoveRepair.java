@@ -8,8 +8,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Keeps the outbox's order when the database was restored (#2277). The outbox orders events by {@code (xact_id, id)}
@@ -19,9 +21,10 @@ import java.util.Optional;
  * <p>Run at start, before any consumer. The hub records the cluster and the database it runs on (V118); when either is
  * another one, every stored transaction id, in every column that keeps one, is shifted by the same amount below zero: the order
  * of everything stored is kept — each consumer stays exactly where it was, what it had not read it still reads — and
- * every id the new database gives comes after it. A shift on a database that did not move breaks nothing, so the check
- * is the identity, never a guess from the ids. A Workflow entry watch takes its baseline again: a snapshot
- * cannot be shifted.
+ * every id the new database gives comes after it. The numbers a partner keeps go on from the time of the restore
+ * ({@link #SENT}), past those given after the backup when they were given before that time. A shift on a database that did
+ * not move breaks nothing, so the check is the identity, never a guess from the ids. A Workflow entry watch takes its
+ * baseline again: a snapshot cannot be shifted.
  */
 @ApplicationScoped
 public class ClusterMoveRepair {
@@ -44,9 +47,32 @@ public class ClusterMoveRepair {
     /** The one snapshot stored: a Workflow entry's baseline. */
     static final Column SNAPSHOT = new Column("core.workflow_entry_watch", "baseline_snapshot");
 
-    /** What one start did: the ids shifted and by how much, the watches sent back to their baseline. */
-    public record Repair(long shifted, long by, long watches) {
-        static final Repair NONE = new Repair(0, 0, 0);
+    /**
+     * The numbers a partner keeps (#2845): an event's, in {@code X-Lumnik-Event-Id}, and a metric result's, in a file's
+     * {@code ${generation}}. Those given after the backup are known outside and not here.
+     */
+    static final List<Column> SENT = List.of(
+        new Column("core.event_outbox", "id"),
+        new Column("core.metric_generation", "id"));
+
+    /**
+     * Where {@link #SENT} goes on from: the microseconds since 2026 on the server's clock. Nothing in a dump tells its second
+     * restore from its first, so a fixed step would give twice what was given after the first; the clock has moved on, and
+     * faster than a hub gives numbers. A clock set back between two restores of one dump breaks it: only what the receivers
+     * hold would tell, and restore.sh hands it over ({@link #goOnPastTheBound}). Fourteen digits: a spreadsheet and JavaScript
+     * read them exactly.
+     */
+    static final String RESTORED_AT =
+        "(extract(epoch FROM clock_timestamp() - timestamptz '2026-01-01 00:00:00+00') * 1000000)::bigint";
+
+    private static final Pattern BOUND = Pattern.compile("[0-9]{1,18},[0-9]{1,18}");
+
+    /**
+     * What one start did: the ids shifted and by how much, the watches sent back to their baseline, and the number each of
+     * {@link #SENT} goes on after.
+     */
+    public record Repair(long shifted, long by, long watches, List<Long> sentAfter) {
+        static final Repair NONE = new Repair(0, 0, 0, List.of());
     }
 
     @Inject
@@ -70,7 +96,16 @@ public class ClusterMoveRepair {
                     ps.setObject(1, cluster);
                     ps.setLong(2, oid);
                 });
-            if (!moved) return Repair.NONE;
+            List<Long> bounded = goOnPastTheBound(c);
+            if (!moved) return bounded.isEmpty() ? Repair.NONE : new Repair(0, 0, 0, bounded);
+            List<Long> sentAfter = new ArrayList<>();
+            for (Column sent : SENT) {
+                sentAfter.add(Jdbc.queryOne(c, LABEL, "SELECT setval(s, greatest(nextval(s), " + RESTORED_AT + ")) FROM "
+                    + "(SELECT pg_get_serial_sequence(?, ?)::regclass) q(s)", ps -> {
+                        ps.setString(1, sent.table());
+                        ps.setString(2, sent.name());
+                    }, rs -> rs.getLong(1)).orElseThrow());
+            }
             long top = 0;
             for (Column column : COLUMNS) {
                 top = Math.max(top, Jdbc.queryOne(c, LABEL, "SELECT coalesce(max(" + column.name() + "), 0) FROM "
@@ -87,15 +122,57 @@ public class ClusterMoveRepair {
             long watches = Jdbc.update(c, LABEL, "UPDATE " + SNAPSHOT.table() + " SET state = 'UNKNOWN', reason = NULL, "
                 + "awaited_runs = NULL, " + SNAPSHOT.name() + " = NULL, updated_at = now() WHERE " + SNAPSHOT.name()
                 + " IS NOT NULL", ps -> { });
-            return new Repair(shifted, top > 0 ? by : 0, watches);
+            return new Repair(shifted, top > 0 ? by : 0, watches, List.copyOf(sentAfter));
         });
-        if (done.shifted() > 0 || done.watches() > 0) {
-            LOG.warnf("This database was restored: %d stored transaction id(s) were shifted by -%d so the order of every "
-                + "event is kept and the events written from now on come after them; %d Workflow entry watch(es) take "
-                + "their baseline again. Nothing is lost or delivered twice (#2277).",
-                done.shifted(), done.by(), done.watches());
-        }
+        said(done).ifPresent(LOG::warn);
         return done;
+    }
+
+    /**
+     * Moves {@link #SENT} past the highest numbers known outside the dump, which restore.sh writes on the database it restored
+     * ({@code ALTER DATABASE … SET lumnik.sent_up_to = '<event>,<generation>'}): whether the hub sees a move or not, and never
+     * back. The last number of each when one moved; empty when none did.
+     */
+    private static List<Long> goOnPastTheBound(Connection c) {
+        Optional<String> bound = Jdbc.queryOne(c, LABEL, "SELECT split_part(v, '=', 2) FROM pg_db_role_setting s "
+            + "JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) v WHERE d.datname = current_database() "
+            + "AND s.setrole = 0 AND v LIKE 'lumnik.sent\\_up\\_to=%'", ps -> { }, rs -> rs.getString(1));
+        if (bound.isEmpty()) return List.of();
+        if (!BOUND.matcher(bound.get()).matches())
+            throw new IllegalStateException("lumnik.sent_up_to, set on this database, is not <event>,<generation>: two whole "
+                + "numbers, the highest already sent (docs/operations/backup-restore.md#restore)");
+        String[] highest = bound.get().split(",");
+        boolean moved = false;
+        List<Long> last = new ArrayList<>();
+        for (int i = 0; i < SENT.size(); i++) {
+            Column sent = SENT.get(i);
+            long to = Long.parseLong(highest[i]);
+            moved |= to > 0 && Jdbc.exists(c, LABEL, "SELECT setval(q.s, ?) FROM (SELECT pg_get_serial_sequence(?, ?)::regclass) "
+                + "q(s) WHERE coalesce(pg_sequence_last_value(q.s), 0) < ?", ps -> {
+                    ps.setLong(1, to);
+                    ps.setString(2, sent.table());
+                    ps.setString(3, sent.name());
+                    ps.setLong(4, to);
+                });
+            last.add(Jdbc.queryOne(c, LABEL, "SELECT coalesce(pg_sequence_last_value(pg_get_serial_sequence(?, ?)::regclass), 0)",
+                ps -> {
+                    ps.setString(1, sent.table());
+                    ps.setString(2, sent.name());
+                }, rs -> rs.getLong(1)).orElseThrow());
+        }
+        return moved ? List.copyOf(last) : List.of();
+    }
+
+    /** What the log says of a repair: whenever the numbers moved, whatever there was to shift; empty when they did not. */
+    static Optional<String> said(Repair done) {
+        if (done.sentAfter().isEmpty()) return Optional.empty();
+        return Optional.of(("This database was restored: %d stored transaction id(s) were shifted by -%d so the order of every "
+            + "event is kept and the events written from now on come after them; %d Workflow entry watch(es) take "
+            + "their baseline again (#2277). What was still to be sent when it was backed up is sent now, a second time "
+            + "if it left after the backup: see what to check after a restore, docs/operations/backup-restore.md. The "
+            + "numbers of events go on after %d and those of metric results after %d: one already sent is given again "
+            + "only if it is higher (#2845).").formatted(done.shifted(), done.by(), done.watches(),
+            done.sentAfter().getFirst(), done.sentAfter().getLast()));
     }
 
     /** Where the ids were given: the cluster (null when unreadable) and the database's OID inside it. */

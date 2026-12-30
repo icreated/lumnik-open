@@ -327,7 +327,7 @@ func (v *ViewPage) enterGenIssues(text, buffer string) {
 
 func (v *ViewPage) handleGenIssuesKey(ev *tcell.EventKey) *tcell.EventKey {
 	switch {
-	case ev.Rune() == 'e':
+	case Typed(ev) == 'e':
 		v.editGenerated(v.genBuffer)
 		return nil
 	case ev.Key() == tcell.KeyEscape:

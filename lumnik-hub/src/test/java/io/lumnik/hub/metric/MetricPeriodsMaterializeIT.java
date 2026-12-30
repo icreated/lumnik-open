@@ -69,6 +69,71 @@ class MetricPeriodsMaterializeIT extends MetricOverTimeITSupport {
         assertThat(generation()).as("a new generation").isNotEqualTo(before);
     }
 
+    /**
+     * #2840: an export of 6 October put back over the one of 25 November. The window stops at the 6th, as the file does:
+     * its later days were counted 0, and the quarter read as a collapse. The export of 25 November again, and the figure
+     * is back.
+     */
+    @Test
+    void anOlderExportPutBackStopsTheWindowAtItsDate() {
+        sql("DELETE FROM connector.connector_run WHERE connector_id = '" + writer + "'");
+        sql("UPDATE connector.connector SET type_id = 'csv-file', config = '{\"transport\": {\"kind\": \"local\", "
+            + "\"path\": \"invoices.csv\"}}' WHERE id = '" + writer + "'");
+        UUID file = endpoint(writer, "default", TABLE);
+        rows("'P2', 'STEADY', '2026-07-03', 4");
+        Instant sixth = Instant.parse("2026-10-06T10:00:00Z");
+        run(writer, file, "Completed", WEDNESDAY, WEDNESDAY);
+        built(spec("to_date"));
+        assertThat(published()).containsExactly("55", "2026-10-01", "2026-11-25", "2026-07-01", "2026-08-25", "15", "11");
+
+        sql("DELETE FROM connector." + TABLE + " WHERE ordered_on::date > '2026-10-06'");
+        run(writer, file, "Completed", WEDNESDAY_LATER, sixth);
+        assertThat(judge()).isEqualTo(Verdict.OWED);
+        build();
+        assertThat(published()).containsExactly("5", "2026-10-01", "2026-10-06", "2026-07-01", "2026-07-06", "10", "4");
+        assertThat(coverageUsed()).isEqualTo(sixth.toString());
+
+        rows("'C2', 'STEADY', '2026-11-24', 5", "'C3', 'STEADY', '2026-11-25', 100");
+        run(writer, file, "Completed", THURSDAY, WEDNESDAY);
+        assertThat(judge()).isEqualTo(Verdict.OWED);
+        build();
+        assertThat(published()).containsExactly("55", "2026-10-01", "2026-11-25", "2026-07-01", "2026-08-25", "15", "11");
+    }
+
+    /**
+     * #2840: the older export put back by a run that ends {@code Partial}, as a file read under a guessed encoding does: its
+     * rows are the table's, so the window stops at its date too. A run that attests no coverage says nothing of it, and one
+     * that ends {@code Partial} over a newer export moves nothing forward: it left rows out.
+     */
+    @Test
+    void anOlderExportPutBackByAPartialRunStopsTheWindowToo() {
+        sql("DELETE FROM connector.connector_run WHERE connector_id = '" + writer + "'");
+        sql("UPDATE connector.connector SET type_id = 'csv-file', config = '{\"transport\": {\"kind\": \"local\", "
+            + "\"path\": \"invoices.csv\"}}' WHERE id = '" + writer + "'");
+        UUID file = endpoint(writer, "default", TABLE);
+        rows("'P2', 'STEADY', '2026-07-03', 4");
+        Instant sixth = Instant.parse("2026-10-06T10:00:00Z");
+        run(writer, file, "Completed", WEDNESDAY, WEDNESDAY);
+        built(spec("to_date"));
+        assertThat(published()).containsExactly("55", "2026-10-01", "2026-11-25", "2026-07-01", "2026-08-25", "15", "11");
+        run(writer, file, "Partial", WEDNESDAY.plusSeconds(60), null);
+        assertThat(judge()).as("a run that attests nothing").isNotEqualTo(Verdict.OWED);
+
+        sql("DELETE FROM connector." + TABLE + " WHERE ordered_on::date > '2026-10-06'");
+        run(writer, file, "Partial", WEDNESDAY_LATER, sixth);
+        assertThat(judge()).isEqualTo(Verdict.OWED);
+        build();
+        assertThat(published()).containsExactly("5", "2026-10-01", "2026-10-06", "2026-07-01", "2026-07-06", "10", "4");
+        assertThat(coverageUsed()).isEqualTo(sixth.toString());
+
+        rows("'C2', 'STEADY', '2026-11-24', 5", "'C3', 'STEADY', '2026-11-25', 100");
+        run(writer, file, "Partial", THURSDAY, THURSDAY);
+        assertThat(judge()).as("the newer export is back").isEqualTo(Verdict.OWED);
+        build();
+        assertThat(published()).containsExactly("55", "2026-10-01", "2026-11-25", "2026-07-01", "2026-08-25", "15", "11");
+        assertThat(coverageUsed()).as("no further than a Completed run attested").isEqualTo(WEDNESDAY.toString());
+    }
+
     @Test
     void aToDateMetricDoesNotRebuildInsideTheSameDay() {
         built(spec("to_date"));

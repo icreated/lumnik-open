@@ -18,6 +18,8 @@ final class ReasonCodes {
     static final String DELIVERY_MISSED = "delivery.missed";
     static final String DELIVERY_UNCHECKED = "delivery.unchecked";
     static final String DELIVERY_SUSPENDED = "delivery.suspended";
+    /** #2840: an export older than one read before was put back. It lowers nothing: the figure and its date are its. */
+    static final String DELIVERY_STEPPED_BACK = "delivery.stepped-back";
     static final String EXPECTATION_NONE = "expectation.none";
     static final String RUN_FAILED = "run.failed";
     static final String RUN_PARTIAL = "run.partial";

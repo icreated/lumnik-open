@@ -7,6 +7,60 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.26.0 — 2026-12-30
+
+Fixes: we played the documentation on a real hub, and this release corrects the first part of what did not hold. A read goes to
+the source's last row. A decision or a delivery is no longer lost without a word. A figure is dated by the file it holds. The image
+runs on ARM. Two database migrations. `lm` 1.22.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Look for `YYYY`, `DD` and `hh` in the `format-date` of your exports.** They wrote wrong dates. Such an export now fails, and the
+  message gives the letter to write. The files already sent with them are wrong.
+- **Behind the TLS proxy, run `./deploy/selfhost/up.sh` once,** so that the app can sign in at your address.
+- **Stop applying manifests right after a run until each has been applied once.** The first apply after the upgrade still starts
+  the processes on a joined metric again.
+- **Read again the tables with `real` or `double precision` columns.** Their numbers were rounded, and stay so until then.
+- **Join the customers already cut in two** by two sources run together. The guide gives the three commands.
+- **If a REST source is read with `offset`,** look at its first run: one more request is sent, and a source that ignores the offset
+  now fails and says what to declare.
+- **If `parser.escape` is set,** quote the values that hold a separator: it escapes the quote and itself only.
+- **Expect some old due alerts** at the first sweep: they had been lost.
+- **Install the new `lm` with the hub.**
+
+### Added
+- **The image runs on ARM:** Macs with Apple silicon, Graviton, Raspberry Pi.
+- **`lm export list` and `lm status` count the documents that failed** and were not delivered since.
+- **`restore.sh --sent-up-to`,** to restore on another machine without giving a number twice.
+
+### Changed
+- **A connector pointed at another source reads it from the start,** and `lm apply` says so. It kept the position of the old one,
+  and read nothing.
+- **An older file put back is dated as what it is.** The figure, `lm status` and the app say that an older export is back.
+- **After a restore, the numbers of events and of metric results go on past those already sent.** They become 14 digits long.
+- **`parse-number` refuses `(-5)`.** It read 5.
+- **Several rows of one document with the same due date** raise one alert.
+
+### Fixed
+- **A file replaced while it is read** no longer loses its first rows.
+- **A second run of a large local file** no longer hangs, and can be cancelled.
+- **`real` and `double precision` values** land with all their digits.
+- **A REST source that caps its page size** is read to its last row. An error it answers with a `200` fails the run.
+- **Two sources run at the same time** no longer cut a customer in two.
+- **Applying the same manifests right after a run** loses no decision.
+- **A row removed from one source** can raise the decision that the other sources call for.
+- **No due alert is lost** past 1,000 late rows, or for a status with a tab around it.
+- **A delivery cut short by a restart of the hub** leaves again by itself.
+- **Behind https, the app signs in.**
+- **In `lm ui`, `^R` and `^D`** do their gesture again, and the header says when the hub is down.
+- **A database created by this edition** is opened by lumnik Pro.
+
+### Security
+- **A PostgreSQL address with a password in it** is no longer written in the hub's log when it cannot be read.
+
+### Documentation
+- Erasing a person's data: the order that works. The three keys to back up. What lumnik never writes, and what you choose.
+
 ## v1.25.0 — 2026-12-29
 
 A figure says what it leaves out: a row without a key, a unit nobody knows. A CSV loaded by hand can update its rows. A key that

@@ -170,14 +170,15 @@ public class LuxTrustReader {
         + "WHERE n.tenant_id = s.tenant) last ON true) "
         + "SELECT s.t, s.writer, s.writer_name, s.endpoint, s.endpoint_name, "
         + "CASE WHEN c.type_id = '" + CsvFileConnectorType.TYPE_ID + "' THEN c.config->'expects' END, h.attested, "
-        + "h.status, h.ended_at, h.lost, h.guessed, h.cells, s.covered_at "
+        + "h.status, h.ended_at, h.lost, h.guessed, h.cells, s.covered_at, s.whole_file, s.attested_at, s.stepped_back_from "
         + "FROM streams s JOIN heads h ON h.writer = s.writer AND h.endpoint IS NOT DISTINCT FROM s.endpoint "
         + "JOIN connector.connector c ON c.id = s.writer AND c.tenant_id = ?";
 
     /** One stream and one table it writes: an endpoint of a writer, or the writer itself when its runs carry none. */
     private record Stream(String table, UUID writer, String writerName, UUID endpoint, String endpointName,
                           String expects, boolean attested, String lastStatus, Instant lastEnded, boolean lost,
-                          boolean guessed, boolean cells, Instant coveredAt) {
+                          boolean guessed, boolean cells, Instant coveredAt, boolean wholeFile, Instant attestedAt,
+                          Instant steppedBackFrom) {
 
         String component() {
             return endpoint == null ? "connector:" + writerName : "endpoint:" + writerName + "/" + endpointName;
@@ -203,11 +204,11 @@ public class LuxTrustReader {
      * build from, both null when cut at none; and what the Entity left out of it, null from before V157 (#2720).
      */
     private record Row(String metric, int definitionVersion, Instant asOf, String mutations, String fingerprint,
-                       Instant rebuildAt, List<LeftOut> leftOut) {}
+                       Instant rebuildAt, List<LeftOut> leftOut, Instant coverage) {}
 
     /** Results by id, the tenant's only. Bound: the ids (a bigint array), the tenant. */
     private static final String ROWS = "SELECT id, metric, definition_version, as_of, mutations::text, "
-        + "coverage_fingerprint, coverage_rebuild_at, left_out::text FROM core.metric_generation "
+        + "coverage_fingerprint, coverage_rebuild_at, left_out::text, coverage_as_of FROM core.metric_generation "
         + "WHERE id = ANY (?) AND tenant_id = ?";
 
     @Inject DeliveryObservations deliveries;
@@ -232,11 +233,25 @@ public class LuxTrustReader {
         for (MetricTarget target : targets) {
             List<TrustReason> reasons = new ArrayList<>();
             int streams = result(snapshot, target, List.of(), reasons);
-            List<TrustReason> accepted = leftOut(snapshot, target, reasons);
+            List<TrustReason> accepted = new ArrayList<>(leftOut(snapshot, target, reasons));
+            accepted.addAll(steppedBack(snapshot, target));
             trusts.put(target.metric(), new TrustRead(TrustRules.state(reasons, streams), target.asOf(),
-                List.copyOf(reasons), accepted));
+                List.copyOf(reasons), List.copyOf(accepted)));
         }
         return trusts;
+    }
+
+    /**
+     * Each source of one file beneath {@code target}'s own tables that holds an export older than one it held before
+     * (#2840), with both dates: the figure and its date are that export's, so it lowers nothing, and a person is told.
+     */
+    private static List<TrustReason> steppedBack(Snapshot snapshot, MetricTarget target) {
+        List<String> entity = List.of("metric:" + target.metric(), "entity:" + target.entity());
+        return snapshot.digest(target.entity()).map(live -> snapshot.written(List.copyOf(live.counts().keySet()))).orElse(List.of())
+            .stream().filter(s -> s.steppedBackFrom() != null)
+            .collect(Collectors.toMap(Stream::component, s -> s, (first, _) -> first, LinkedHashMap::new)).values().stream()
+            .map(s -> TrustReason.steppedBack(s.writer(), with(with(entity, "table:" + s.table()), s.component()),
+                s.attestedAt(), s.steppedBackFrom())).toList();
     }
 
     /**
@@ -301,8 +316,20 @@ public class LuxTrustReader {
         Row r = row.orElse(null);
         TrustReason coverage = TrustReason.on(ReasonCodes.RESULT_BEHIND, TrustState.UNKNOWN, entity);
         if (r != null && r.fingerprint() != null && !reasons.contains(coverage)
-            && MetricCoverage.owes(snapshot.coverage(target.entity()), r.fingerprint(), r.rebuildAt())) {
+            && MetricCoverage.owes(snapshot.coverage(target.entity()), r.fingerprint(), r.rebuildAt(), r.coverage())) {
             reasons.add(coverage);   // once: the entity's content may have said it already (a joined result moved)
+        }
+        // #2840: a source stepped back to an export older than G's date, with the same rows: behind until G is dated by it
+        if (target.asOf() != null && !reasons.contains(coverage)
+            && snapshot.written(List.copyOf(live.get().counts().keySet())).stream()
+                .anyMatch(s -> s.steppedBackFrom() != null && s.attestedAt().isBefore(target.asOf()))) {
+            reasons.add(coverage);
+        }
+        // and a joined result dated before G stepped back since G read it (#2840): a date only moves on otherwise
+        if (target.asOf() != null && !reasons.contains(coverage) && joinedResults.entrySet().stream()
+                .flatMap(j -> snapshot.row(j.getKey(), j.getValue()).stream())
+                .anyMatch(j -> j.asOf() != null && j.asOf().isBefore(target.asOf()))) {
+            reasons.add(coverage);
         }
         for (Map.Entry<String, Long> j : joinedResults.entrySet()) {
             streams += joined(snapshot, j.getKey(), j.getValue(), entity, reasons);
@@ -478,7 +505,8 @@ public class LuxTrustReader {
             return coverages.computeIfAbsent(entity, e -> {
                 List<String> tables = MetricWatermark.sourceTables(admin, tenant, e);
                 return MetricCoverage.of(tables, written(tables).stream()
-                    .map(s -> new MetricCoverage.Covered(s.table(), s.writer(), s.endpoint(), s.coveredAt())).toList());
+                    .map(s -> new MetricCoverage.Covered(s.table(), s.writer(), s.endpoint(), s.coveredAt(),
+                        s.wholeFile())).toList());
             });
         }
 
@@ -544,7 +572,8 @@ public class LuxTrustReader {
                 ps.setArray(1, ps.getConnection().createArrayOf("bigint", ids.toArray()));
                 ps.setLong(2, tenant);
             }, rs -> Map.entry(rs.getLong(1), new Row(rs.getString(2), rs.getInt(3), Jdbc.instant(rs, 4),
-                rs.getString(5), rs.getString(6), Jdbc.instant(rs, 7), LeftOut.parse(rs.getString(8)))))
+                rs.getString(5), rs.getString(6), Jdbc.instant(rs, 7), LeftOut.parse(rs.getString(8)),
+                Jdbc.instant(rs, 9))))
                 .forEach(e -> rows.put(e.getKey(), Optional.of(e.getValue())));
         }
 
@@ -554,7 +583,8 @@ public class LuxTrustReader {
                 ps.setLong(next, tenant);   // the connectors
             }, rs -> new Stream(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
                 rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBoolean(7), rs.getString(8),
-                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11), rs.getBoolean(12), Jdbc.instant(rs, 13)));
+                Jdbc.instant(rs, 9), rs.getBoolean(10), rs.getBoolean(11), rs.getBoolean(12), Jdbc.instant(rs, 13),
+                rs.getBoolean(14), Jdbc.instant(rs, 15), Jdbc.instant(rs, 16)));
         }
     }
 

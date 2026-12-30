@@ -380,8 +380,13 @@ public class ProcessConsumer implements DeadLetterReplayer {
         return out;
     }
 
+    /** A row changed, or left its table (#2837): the two events a process is evaluated on. */
+    private static boolean heard(EventOutboxRow row) {
+        return RowEventGate.DATA_ROW_CHANGED.equals(row.getEventType()) || RowEventGate.ROW_LEFT.equals(row.getEventType());
+    }
+
     private void process(EventOutboxRow row, Map<TableOf, Listening> listeningOn) {
-        if (!RowEventGate.DATA_ROW_CHANGED.equals(row.getEventType())) return;
+        if (!heard(row)) return;
         TableOf t = new TableOf(row.getTenantId(), row.getEntity());
         Listening on = listeningOn.computeIfAbsent(t, this::listening);
         if (!on.unresolved().isEmpty()) listeningOn.remove(t);
@@ -393,11 +398,14 @@ public class ProcessConsumer implements DeadLetterReplayer {
      * @param sink {@link #toOutbox} swallows a process's failure into a dead letter; any other sink lets the first one
      *             through, once every part has run
      */
-    private void evaluate(EventOutboxRow row, Listening on, DecisionSink sink) {
+    private void evaluate(EventOutboxRow row, Listening listening, DecisionSink sink) {
+        // a row that left is no row of its table's own processes: RowSubjectSweep forgets it, and it counts as outside
+        boolean left = RowEventGate.ROW_LEFT.equals(row.getEventType());
+        Listening on = left ? listening.overEntities() : listening;
         if (on.none()) return;
 
         Long rowId = SourceRows.HYBRID_HASH.equals(on.hashColumn()) ? rowIdOf(row) : null;
-        if (SourceRows.HYBRID_HASH.equals(on.hashColumn()) && rowId == null) {
+        if (SourceRows.HYBRID_HASH.equals(on.hashColumn()) && rowId == null && !left) {
             LOG.debugf("process consumer: event %d on %s carries no row_id — skipped", row.getId(), row.getEntity());
             return;
         }
@@ -461,7 +469,7 @@ public class ProcessConsumer implements DeadLetterReplayer {
      */
     @Override
     public void replay(EventOutboxRow event, String targetKey) {
-        if (!RowEventGate.DATA_ROW_CHANGED.equals(event.getEventType())) return;
+        if (!heard(event)) return;
         Listening on = listening(new TableOf(event.getTenantId(), event.getEntity()));
         String name = targetKey.startsWith(TARGET_PREFIX) ? targetKey.substring(TARGET_PREFIX.length()) : null;
         if (name != null) on = on.narrowedTo(name);

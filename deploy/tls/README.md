@@ -13,6 +13,7 @@ no CORS, and **one token issuer for every device**.
 ```bash
 LUMNIK_TLS_HOST=erp.example.com \
   docker compose -f docker-compose.selfhost.yml -f docker-compose.tls.yml up -d
+deploy/selfhost/up.sh              # again: Keycloak learns the address the app signs in from
 # → https://erp.example.com        (hub + PWA)
 # → https://erp.example.com/realms/lumnik   (Keycloak)
 ```
@@ -69,8 +70,8 @@ warning, but the browser will not install the PWA.)
   with and applies them again, with the same `LUMNIK_TLS_HOST` and `LUMNIK_TLS_BIND`. A bare
   `docker compose up -d` on the base file alone still drops it: the hub then refuses every
   token minted through the https origin.
-- **Changing the public origin changes the token issuer — and orphans JIT-provisioned
-  identities.** They are keyed `(idp_issuer, idp_subject)`; after a move to https the
-  same human is a NEW identity, and that first login fails on the existing login name. Migrating an install to TLS means
-  migrating identities too: update `idp_issuer` on existing rows, or accept
-  re-provisioning by clearing the old-issuer users. Pick the origin once, early.
+- **Changing the public origin changes the token issuer — and refuses the
+  users already created at their first login.** They are keyed `(idp_issuer, idp_subject)`; after a move to https the
+  hub refuses that human until their row names the new issuer. Migrating an install to TLS means
+  migrating identities too: update `idp_issuer` on existing rows (docs/security/byo-idp.md, *Keep the same public
+  address*). Pick the origin once, early.

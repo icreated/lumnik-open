@@ -170,7 +170,7 @@ func (p *Tables) selectedRow() (client.EntityRow, bool) {
 }
 
 func (p *Tables) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	if ev.Rune() == 'r' {
+	if Typed(ev) == 'r' {
 		p.Refresh()
 		return nil
 	}
@@ -182,7 +182,7 @@ func (p *Tables) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		}
 		return ev
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'n':
 		if len(p.rows) == tablePage {
 			p.setView(p.mapping, p.offset+tablePage)

@@ -83,6 +83,7 @@ public class ConnectorAdminResource {
   @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
   @Inject OAuth2Tokens oauth2Tokens;
   @Inject SessionCookies sessionCookies;
+  @Inject MovedPositions positions;   // #2832
 
   @GET
   @Transactional
@@ -211,6 +212,7 @@ public class ConnectorAdminResource {
     if (bad == null && !Objects.equals(req.name(), c.getName()))
       bad = refuseTakenName(c.getTenantId(), req.name(), " — choose another name");
     if (bad != null) return bad;
+    positions.keep(c);
     c.setName(req.name());
     c.setSchedule(req.schedule());
     c.setRunWindow(req.window());

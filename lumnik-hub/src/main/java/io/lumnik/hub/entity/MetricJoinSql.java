@@ -13,6 +13,8 @@ import io.lumnik.hub.metric.PointKey;
 import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
+import io.lumnik.hub.sql.JsonbSql;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -22,8 +24,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Gatherers;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -35,9 +35,6 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  * drops. A row meets its point by the point's stored key ({@link PointKey}), looked up by index.
  */
 public final class MetricJoinSql {
-
-    /** The pairs one {@code jsonb_build_object} takes: a function takes 100 arguments at most. */
-    private static final int PAIRS = 50;
 
     private MetricJoinSql() {
     }
@@ -284,9 +281,7 @@ public final class MetricJoinSql {
             pairs.add(quoteLiteral(column) + ", " + (instant ? "(" + sql + ") AT TIME ZONE 'UTC'" : sql));
         });
         if (pairs.isEmpty()) return "NULL::jsonb";
-        return pairs.stream().gather(Gatherers.windowFixed(PAIRS))
-            .map(window -> "jsonb_build_object(" + String.join(", ", window) + ")")
-            .collect(Collectors.joining(" || "));
+        return JsonbSql.object(pairs);
     }
 
     private static String typeOf(JoinedMetric metric, String column) {

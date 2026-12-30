@@ -247,10 +247,10 @@ func doorGestures(doors []string) []string {
 
 func (a *Ask) tableKeys(ev *tcell.EventKey) *tcell.EventKey {
 	switch {
-	case ev.Rune() == 'e':
+	case Typed(ev) == 'e':
 		a.exportCSV()
 		return nil
-	case ev.Rune() == 'n':
+	case Typed(ev) == 'n':
 		a.previous = "" // a new question, not a follow-up
 		a.app.SetFocus(a.input)
 		return nil

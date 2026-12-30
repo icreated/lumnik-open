@@ -9,6 +9,7 @@ import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasToString;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,11 +37,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.lumnik.testkit.auth.TestIdentity;
 import jakarta.inject.Inject;
+import java.sql.Connection;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * #2288: a metric's publication re-evaluates the rows of an Entity joining it whose group changed, and only those,
@@ -335,7 +339,7 @@ class MetricJoinWatchIT {
         assertThat(decisions()).isEmpty();
         int letter = given().headers(TestIdentity.tenantAndUser(T)).get("/api/platform/events/dead-letters?open=true&consumer="
                 + LookupFanOut.CONSUMER_NAME)
-            .then().statusCode(200).body("target", contains("process:mjw-gros")).body("eventId", contains((int) event))
+            .then().statusCode(200).body("target", contains("process:mjw-gros")).body("eventId", contains(hasToString(String.valueOf(event))))
             .extract().path("[0].id");
 
         given().headers(TestIdentity.tenantAndUser(T)).post("/api/platform/events/dead-letters/" + letter + "/replay")
@@ -532,6 +536,89 @@ class MetricJoinWatchIT {
         publish(T);
 
         assertThat(work()).as("a new definition is a baseline, not a change").isZero();
+        assertThat(decisions()).isEmpty();
+        assertThat(baselineCause()).isEqualTo(MetricJoinWatch.NEW_DEFINITION);
+    }
+
+    /**
+     * #2839: the CI's gesture, everything applied again right after a run and before the metric is rebuilt. Nothing in it
+     * changed: what the run changed is a change, and decides once.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"entity", "metric", "both"})
+    void anUnchangedManifestAppliedAgainLosesNoDecisionAndRaisesNone(String applied) {
+        owes(T, "C-1", "500");
+        owes(T, "C-2", "1200");   // inside before the Process watched: no entry, now or after
+        publish(T);
+        owes(T, "C-1", "1300");
+
+        if (!applied.equals("metric")) apply(INVOICES);
+        if (!applied.equals("entity")) applyMetric(metric(""));
+        publish(T);
+
+        assertThat(decisions()).containsExactly("O-1");
+        apply(INVOICES);
+        publish(T);
+        assertThat(decisions()).as("applied again with nothing new").containsExactly("O-1");
+    }
+
+    /** The run widened a column first: the same version, over views PostgreSQL now prints otherwise. */
+    @Test
+    void anUnchangedManifestAppliedAfterAColumnWidenedLosesNoDecision() throws Exception {
+        owes(T, "C-1", "500");
+        publish(T);
+        owes(T, "C-1", "1300");
+        apply(INVOICES);
+        try (Connection c = adminDs.getConnection()) {
+            entities.reshape(c, "connector", "t_mjw_factures", List.of("facture"), tx -> Jdbc.update(tx, "widen",
+                "ALTER TABLE connector.t_mjw_factures ALTER COLUMN facture TYPE varchar(200)", ps -> { }));
+        }
+        apply(INVOICES);
+        publish(T);
+
+        assertThat(decisions()).containsExactly("O-1");
+    }
+
+    /** While it was invalid it served nothing: rows judged meanwhile were judged without it, so it starts again. */
+    @Test
+    void aMetricThatWasInvalidStartsAgainWithTheDefinitionItHad() {
+        owes(T, "C-1", "1300");
+        publish(T);
+        applyMetric(metric("  where: [solde>0]\n"));
+        publish(T);
+        assertThat(baselineCause()).isEqualTo(MetricJoinWatch.NEW_DEFINITION);
+
+        apply(INVOICES.replace(", solde: solde", ""));   // the metric is invalid: its generations go
+        apply(INVOICES);
+        publish(T);
+
+        assertThat(baselineCause()).isEqualTo(MetricJoinWatch.FIRST_RESULT);
+    }
+
+    /** The metric's words are the same, and its figures are not: its Entity reads another column. */
+    @Test
+    void anEntityThatReadsAnotherColumnIsANewDefinition() {
+        execSql(adminDs, "ALTER TABLE connector.t_mjw_factures ADD COLUMN brut numeric");
+        owes(T, "C-1", "500");
+        publish(T);
+        execSql(adminDs, "UPDATE connector.t_mjw_factures SET brut = 1300 WHERE tenant_id = " + T);
+        apply(INVOICES.replace("solde: solde", "brut: solde"));
+        publish(T);
+
+        assertThat(decisions()).isEmpty();
+        assertThat(baselineCause()).isEqualTo(MetricJoinWatch.NEW_DEFINITION);
+    }
+
+    /** Compiled by an earlier hub, a version says nothing of what it computed: it cannot be told unchanged. */
+    @Test
+    void aVersionThatDoesNotSayItsDefinitionIsANewOne() {
+        owes(T, "C-1", "500");
+        publish(T);
+        execSql(adminDs, "UPDATE core.metric_definition SET citation = citation - 'computes' WHERE name = '" + METRIC + "'");
+        apply(INVOICES);
+        owes(T, "C-1", "1300");
+        publish(T);
+
         assertThat(decisions()).isEmpty();
         assertThat(baselineCause()).isEqualTo(MetricJoinWatch.NEW_DEFINITION);
     }

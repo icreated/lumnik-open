@@ -210,7 +210,8 @@ JOINED     En cours par client · result 3 · as of 2026-12-10 23:58
   again; only those that enter the condition decide. Put the most selective column first: the
   customer before the date.
 - **The first result, or a new definition of the metric:** a starting point, read silently. So
-  is a change of the entity's join.
+  is a change of the entity's join. The same manifest applied again, the metric's or its entity's, is not a new
+  definition: no decision is lost, none is raised.
 - **What the decision keeps:** the result it read (its number, its date), each joined value its
   condition, its message or its `emit.fields` read, with its unit and its definition. A formula's
   definition names every measure it reads, as a decision on a metric cites it, with its `parts`

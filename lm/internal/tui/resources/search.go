@@ -260,13 +260,13 @@ func (p *Search) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	switch {
 	case !ok:
 		return ev
-	case ev.Rune() == 'R':
+	case Typed(ev) == 'R':
 		p.act("R", "rebuild "+s.Name, func() (string, error) {
 			id, err := p.client.SearchRebuildStart(context.Background(), s.Name)
 			return "rebuild " + output.ShortID(id) + " claimed", err
 		})
 		return nil
-	case ev.Rune() == 'c':
+	case Typed(ev) == 'c':
 		p.act("c", "cancel "+s.Name, func() (string, error) {
 			return "cancellation requested", p.client.SearchCancel(context.Background(), s.Name)
 		})

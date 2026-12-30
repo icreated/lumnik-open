@@ -473,6 +473,29 @@ class TenantContextFilterJwtTest {
     assertThat(cap.getValue().getStatus()).isEqualTo(403);
   }
 
+  /** #2849: refused with what is sure, the login is taken, and what an administrator does if the hub's address changed. */
+  @Test
+  void a_taken_login_aborts_403_and_says_why() {
+    JsonWebToken t = mock(JsonWebToken.class);
+    when(t.getClaim("tenant_id")).thenReturn(7L);
+    when(t.getClaim("user_id")).thenReturn(null);
+    when(t.getClaim("sub")).thenReturn("sub-MOVED");
+    when(t.getIssuer()).thenReturn("https://hub.test/realms/lumnik");
+    when(t.getGroups()).thenReturn(Set.of());
+    ExternalIdentityResolver resolver = mock(ExternalIdentityResolver.class);
+    when(resolver.findOrCreate(anyString(), anyString(), any(), any()))
+        .thenThrow(new LoginTakenException(null));
+    ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+
+    newFilter(t, resolver).filter(ctx);
+
+    ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
+    verify(ctx).abortWith(cap.capture());
+    assertThat(cap.getValue().getStatus()).isEqualTo(403);
+    assertThat(cap.getValue().getEntity().toString()).contains("another account of this tenant already has this login",
+        "If the hub's sign-in address changed", "docs/security/byo-idp.md");
+  }
+
   // ── code-review of #1615: one id rule on the production path too — positive, whole ──
 
   /** A plain-Number fractional claim (what some providers and the harness mint) is refused like a JsonNumber one. */

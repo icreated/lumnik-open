@@ -207,6 +207,12 @@ public class ExportManifestStore {
         return session().doReturningWork(conn -> ExportObligations.pendingByExport(conn, tenantId));
     }
 
+    /** How many documents failed and were not delivered since, by Export name (#2843). */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public Map<String, Integer> undeliveredByExport(long tenantId) {
+        return session().doReturningWork(conn -> ExportObligations.undeliveredByExport(conn, tenantId));
+    }
+
     /** How the deliveries of this Export that wait stand against the subscription just applied (#2233). */
     @Transactional(Transactional.TxType.MANDATORY)
     public ExportObligations.Waiting waiting(long tenantId, String name, ExportManifest.On on, String entityName,

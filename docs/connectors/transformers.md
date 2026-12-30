@@ -397,6 +397,7 @@ cell:
 |---|---|
 | `1 234,56 €` | `1234.56` |
 | `(123)` | `-123` |
+| `(-5)` | *(empty)*, +1 `cell_errors`: the parentheses and the sign say it twice |
 | `$1,234.50` with `decimal-separator: "."` | `1234.50` |
 | `1.234,56` | `1234.56`: the dot groups thousands |
 | `12.5` | *(empty)*, +1 `cell_errors`: the comma is declared, and this dot does not group thousands |

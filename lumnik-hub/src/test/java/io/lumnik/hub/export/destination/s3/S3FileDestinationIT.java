@@ -1,11 +1,13 @@
 package io.lumnik.hub.export.destination.s3;
 
 import io.lumnik.hub.connector.secret.SecretRefs;
+import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.export.destination.FileDestinationCollisionException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.PublishedArtifact;
 import io.lumnik.hub.testsupport.MinioTestImage;
 import io.lumnik.hub.testsupport.TestOutbound;
+import io.lumnik.hub.testsupport.TestServers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -280,6 +282,74 @@ class S3FileDestinationIT {
         assertThat(admin.headObject(b -> b.bucket(BUCKET).key("collide.csv")).eTag()).isEqualTo(etagBefore);
     }
 
+    /** #2843: after a run the hub lost, an object already there is compared by its bytes, never written over nor beside. */
+    @ParameterizedTest
+    @ValueSource(ints = {10, PART * 2 + 10})
+    void afterALostRunTheObjectThereIsComparedByItsBytes(int size) throws Exception {
+        String key = "lost-" + size + ".bin";
+        byte[] bytes = randomBytes(size, 9);
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        admin.putObject(b -> b.bucket(BUCKET).key(key), RequestBody.fromBytes(bytes));
+        String etag = admin.headObject(b -> b.bucket(BUCKET).key(key)).eTag();
+        try (var destination = factory().buildAfterLost(cfg(key))) {
+            destination.open().write(randomBytes(size, 10));
+            assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class);
+
+            assertThat(destination.existing(size, sha256)).get().satisfies(there -> {
+                assertThat(there.location()).isEqualTo("s3://" + BUCKET + "/" + key);
+                assertThat(there.etag()).isEqualTo(etag);
+            });
+            assertThat(destination.existing(size, "00")).as("other bytes").isEmpty();
+            assertThat(destination.existing(size + 1, sha256)).as("another size").isEmpty();
+        }
+        assertThat(get(BUCKET, key)).isEqualTo(bytes);
+        assertNoPendingUploads(key);
+    }
+
+    /** A store that does not answer says nothing of the object: tried again, never a collision. */
+    @Test
+    void aStoreThatDoesNotAnswerDoesNotAnswerForTheObject() throws Exception {
+        try (S3Client nobody = S3Client.builder().region(Region.US_EAST_1).forcePathStyle(true)
+                .endpointOverride(URI.create("http://127.0.0.1:" + TestServers.closedPort()))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCESS, SECRET)))
+                .httpClient(UrlConnectionHttpClient.builder().build()).build()) {
+            assertThatThrownBy(() -> S3FileDestination.existing(nobody, BUCKET, "x.csv", 1, "00"))
+                .isInstanceOfSatisfying(FileDestinationException.class,
+                    e -> assertThat(e.fault()).isEqualTo(FileDestinationException.Fault.UNREACHABLE));
+        }
+    }
+
+    /** Taken away between the pre-check and the reading: its key is free, so it is tried again, and then published. */
+    @Test
+    void anObjectGoneSinceThePrecheckIsTriedAgain() throws Exception {
+        admin.putObject(b -> b.bucket(BUCKET).key("gone.csv"), RequestBody.fromString("somebody else's"));
+        try (var destination = factory().buildAfterLost(cfg("gone.csv"))) {
+            admin.deleteObject(b -> b.bucket(BUCKET).key("gone.csv"));
+            destination.open().write("ours".getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class);
+
+            assertThatThrownBy(() -> destination.existing(4, AuditRecorder.sha256("ours")))
+                .isNotInstanceOf(FileDestinationCollisionException.class).hasMessageContaining("is gone")
+                .isInstanceOfSatisfying(FileDestinationException.class,
+                    e -> assertThat(e.fault()).isEqualTo(FileDestinationException.Fault.UNREACHABLE));
+        }
+        try (var again = factory().buildAfterLost(cfg("gone.csv"))) {
+            again.open().write("ours".getBytes(StandardCharsets.UTF_8));
+            again.commit();
+        }
+        assertThat(get(BUCKET, "gone.csv")).isEqualTo("ours".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** With nothing there, the run after a lost one publishes as any other. */
+    @Test
+    void afterALostRunAFreeNameIsPublished() throws Exception {
+        try (var destination = factory().buildAfterLost(cfg("lost-free.csv"))) {
+            destination.open().write("x".getBytes(StandardCharsets.UTF_8));
+            assertThat(destination.commit().location()).isEqualTo("s3://" + BUCKET + "/lost-free.csv");
+        }
+        assertThat(get(BUCKET, "lost-free.csv")).isEqualTo("x".getBytes(StandardCharsets.UTF_8));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {10, PART * 2 + 10})
     void a_collision_racing_past_the_precheck_is_refused_at_commit(int size) throws Exception {
@@ -401,6 +471,8 @@ class S3FileDestinationIT {
         try (var destination = (S3FileDestination) factory("writer", "writer-secret").build(cfg("write-only.csv"))) {
             destination.open().write("w".getBytes(StandardCharsets.UTF_8));
             destination.commit();
+
+            assertThat(destination.existing(1, AuditRecorder.sha256("w"))).as("it may not read it back").isEmpty();
         }
         assertThat(get(BUCKET, "write-only.csv")).isEqualTo("w".getBytes(StandardCharsets.UTF_8));
     }

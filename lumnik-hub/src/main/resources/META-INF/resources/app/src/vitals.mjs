@@ -65,6 +65,8 @@ const ACCEPTED = {
   'content.rows-without-key': (n) => (n === 1
     ? '1 ligne sans identifiant, acceptée. Le chiffre est calculé sans elle.'
     : `${figure(n)} lignes sans identifiant, acceptées. Le chiffre est calculé sans elles.`),
+  // an older export put back (#2840): the figure and its date are that export's
+  'delivery.stepped-back': () => 'Un export plus ancien a été remis en place. Le chiffre et sa date sont les siens.',
 };
 const UNKNOWN_ACCEPTED = 'Un écart a été accepté dans une source.';   // a newer hub's code: said, never hidden
 const MORE_DOUBTS = 'D’autres points restent à vérifier.';   // the hub cut its list, and says so

@@ -135,7 +135,7 @@ func (c *Conflicts) selected() (client.Conflict, bool) {
 }
 
 func (c *Conflicts) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 's':
 		c.sortCol.Next()
 		c.Refresh()

@@ -9,6 +9,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.common.unit.UnitRef;
 import io.lumnik.common.unit.Vocabulary;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
+import io.lumnik.hub.connector.mapping.writer.RelationWriters;
 import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
@@ -42,6 +43,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -271,7 +273,7 @@ public class MetricViewCompiler {
         FilterSql.pinForInlining(c);
         String name = v.m().name();
         String view = MetricCompiler.viewName(name);
-        String live = v.m().materialize() ? MetricCompiler.computeViewName(name) : view;
+        String live = liveView(v);
         try (Statement st = c.createStatement()) {
             for (String sql : MetricCompiler.buildStatements(v)) st.execute(sql);
             Map<String, String> types = EntityViewCompiler.columnTypesOf(c, live);
@@ -285,6 +287,57 @@ public class MetricViewCompiler {
         }
     }
 
+    /** The view a metric's figures are read from: its compute view when it is materialised, else its own. */
+    private static String liveView(Validated v) {
+        return v.m().materialize() ? MetricCompiler.computeViewName(v.m().name()) : MetricCompiler.viewName(v.m().name());
+    }
+
+    /**
+     * What the materialised metric just compiled computes, as a hash (#2839): the SQL PostgreSQL holds of its compute view
+     * and of every view beneath it. Two versions that share it give the same figures of the same rows: a manifest applied
+     * again unchanged, its own or its Entity's, is a version more and no other definition.
+     */
+    private static String computed(Connection c, Validated v) {
+        return Jdbc.queryOne(c, "MetricViewCompiler.computed", RelationWriters.BENEATH + " SELECT encode(sha256(convert_to("
+            + "string_agg(k.oid::regclass || E'\n' || pg_catalog.pg_get_viewdef(k.oid), E'\n' ORDER BY k.oid::regclass::text), "
+            + "'UTF8')), 'hex') FROM rel JOIN pg_catalog.pg_class k ON k.oid = rel.oid AND k.relkind = 'v'",
+            ps -> ps.setArray(1, c.createArrayOf("text", new String[] {MetricCompiler.computeViewName(v.m().name())})),
+            rs -> rs.getString(1)).orElseThrow();
+    }
+
+    /**
+     * Whether versions {@code a} and {@code b} of {@code metric} compute the same: false when either does not say, compiled
+     * by a hub that did not write it.
+     */
+    public static boolean sameDefinition(Connection c, String metric, int a, int b) {
+        if (a == b) return true;
+        return Jdbc.exists(c, "MetricViewCompiler.sameDefinition", "SELECT 1 FROM core.metric_definition x JOIN core.metric_definition y "
+            + "ON y.name = x.name AND y.citation ->> 'computes' = x.citation ->> 'computes' "
+            + "WHERE x.name = ? AND x.version = ? AND y.version = ?", ps -> {
+                ps.setString(1, metric);
+                ps.setInt(2, a);
+                ps.setInt(3, b);
+            });
+    }
+
+    /**
+     * The views of a recompilation that keeps {@code version}: a column widened, its figures the same. PostgreSQL may hold
+     * another SQL for them, so every version that computed what this one did now says the new one.
+     */
+    private void recompileSame(Connection c, Validated v, int version) throws SQLException {
+        compileViews(c, v, version);
+        if (!v.m().materialize()) return;
+        String computes = computed(c, v);
+        Jdbc.update(c, "MetricViewCompiler.recompileSame", "UPDATE core.metric_definition d "
+            + "SET citation = jsonb_set(d.citation, '{computes}', to_jsonb(?::text)) FROM core.metric_definition k "
+            + "WHERE k.name = ? AND k.version = ? AND d.name = k.name AND d.citation ->> 'computes' = k.citation ->> 'computes'",
+            ps -> {
+                ps.setString(1, computes);
+                ps.setString(2, v.m().name());
+                ps.setInt(3, version);
+            });
+    }
+
     /**
      * The view of a validated metric at {@code version}, on the caller's connection and in its transaction (required):
      * the readers' literal settings pinned first ({@link FilterSql#pinForInlining}), the statements run as plain
@@ -296,7 +349,9 @@ public class MetricViewCompiler {
         compileViews(c, v, version);
         String citation;
         try {
-            citation = JSON.writeValueAsString(MetricCompiler.citation(v));
+            Map<String, Object> cited = new LinkedHashMap<>(MetricCompiler.citation(v));
+            if (v.m().materialize()) cited.put("computes", computed(c, v));
+            citation = JSON.writeValueAsString(cited);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("a metric citation did not serialize", e);
         }
@@ -617,7 +672,7 @@ public class MetricViewCompiler {
                 || !CompiledRules.stored(c, reader(s), s.name(), s.definitionVersion()).equals(CompiledRules.of(v));
             int version = semantic ? s.definitionVersion() + 1 : s.definitionVersion();
             if (semantic) compileOn(c, v, version);
-            else compileViews(c, v, version);
+            else recompileSame(c, v, version);
             requireJoinsKept(c, s, v.m());
             // a new meaning of a materialised metric owes its universe a build; a representational recompile owes none
             if (semantic && v.m().materialize())

@@ -151,11 +151,15 @@ A real customer IdP is then an `issuerUrl` swap. Leave `tokenIssuer` empty in re
 **Pick the hub's public address once, before the first real login.**
 
 - lumnik knows a user by the issuer URL + the subject in the token.
-- Change the scheme (http → https), the hostname or the issuer path, and the issuer changes. The
-  same person then logs in as a **new** user, detached from their history.
+- Change the scheme (http → https), the hostname or the issuer path, and the issuer changes. The hub then refuses each
+  user it created at their first login: `403`, `another account of this tenant already has this login`. Nothing is lost.
+- A user [SCIM](scim.md) created is not refused: they get a second, empty account. The hub does not guess that they are the
+  same person: another provider may give the same subject to someone else. **That includes a user you had deactivated:**
+  until you move the accounts as below, they can come back with a new one, if your provider still lets them sign in.
 - This bites on a move to TLS, a new hostname, or a restore onto another address.
 
-Moved anyway? Point the old users at the new issuer, once, before they log in again:
+Moved anyway? Point the users at the new issuer, once, **before you create a SCIM token for it**: SCIM does not know they
+are the same people. They are in again at their next request, and those you had deactivated stay out:
 
 ```bash
 docker compose -f docker-compose.selfhost.yml exec postgres psql -U lumnik -d lumnik -c \
@@ -163,8 +167,18 @@ docker compose -f docker-compose.selfhost.yml exec postgres psql -U lumnik -d lu
    WHERE idp_issuer = 'http://localhost:8180/realms/lumnik'"
 ```
 
-Users who already logged in under the new issuer have a second row: archive it first, or accept
-that they start fresh.
+If it answers `uq_app_user_idp`, someone already has a second account at the new address. Give each of those another
+subject first, then run it again:
+
+```bash
+docker compose -f docker-compose.selfhost.yml exec postgres psql -U lumnik -d lumnik -c \
+  "UPDATE identity.app_user n SET idp_subject = 'second account ' || n.id, archived_at = now()
+   FROM identity.app_user o WHERE n.idp_issuer = 'https://new.example/realms/lumnik'
+     AND o.idp_issuer = 'http://localhost:8180/realms/lumnik'
+     AND o.tenant_id = n.tenant_id AND o.idp_subject = n.idp_subject"
+```
+
+The accounts the realm ships with (`integrator`, `hubadmin`) are not concerned: they sign in at any address.
 
 ## Troubleshooting
 

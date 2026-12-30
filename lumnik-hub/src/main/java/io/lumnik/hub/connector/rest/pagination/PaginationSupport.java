@@ -51,8 +51,18 @@ public final class PaginationSupport {
             return "pagination.response_path reads nothing on the first page — check it against the source's answer"
                 + " (or use the source's preset)";
         }
-        if (rows instanceof List<?>) return null;
+        return rows instanceof List<?> ? null : notAList(rows);
+    }
+
+    /** What is wrong with {@code rows}, read where {@code response_path} says, when it is no list: its type, never its value. */
+    public static String notAList(Object rows) {
         return "pagination.response_path must read a list, not " + JsonNodes.typeOf(rows);
+    }
+
+    /** What a page of {@code items} rows says when {@code asked} were; empty when it is a full or an empty one. */
+    static String shortPage(int items, int asked, String word) {
+        return items == 0 || items >= asked ? ""
+            : items + " items for a " + word + " of " + asked + ": the source has no more, or it caps the " + word;
     }
 
     /**

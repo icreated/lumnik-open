@@ -612,6 +612,11 @@ Run 1 has no mark: it reads all 2 400 rows. Run 2 asks only for what changed sin
 margin ([below](#a-change-during-a-run)): 2 rows come back and replace their earlier version. The
 table still holds 2 400 rows.
 
+**A mark belongs to one request and one table.** Change what the request asks for (`base_url`, `method`,
+`path`, `query`, `body`, a header), the list read in the answer (`response_path`), the mark itself (`param`,
+`watermark_path`) or `target.table`, and the next run asks for everything. `lm apply` says so and names what changed. A new
+credential, page size or `lookback` changes none of these: the mark stays.
+
 - The mark advances only when the run completes, never page by page.
 - `lm endpoint reset-cursor acme-incremental/partners` clears it; the next run is a full read.
   The command prints nothing and exits 0.
@@ -677,6 +682,14 @@ A new `promote` entry adds its column on the next run — see
 
 The connector retries what is worth retrying. It never reads an error body as data. Where the
 source publishes a count, it checks the run against it.
+
+Some sources answer an error with `200 OK` in the middle of a list. The run fails when a page after the first holds no
+list where `response_path` reads, and:
+
+- the source had announced one more page (a page count, a row count or a flag); or
+- the page carries a field no page before it had, `error` for one.
+
+Otherwise the list has ended: many sources drop the key on their last page.
 
 ### Retry, page cap, rate limit
 
@@ -793,8 +806,8 @@ pagination: { kind: link-header, response_path: $, total_header: X-Total-Count }
   `pagination.total_header must read a row count: a whole number from 0, or the total of a range
   (items 0-19/57)`. `lm source rest test` reads the header the way a run does.
 - `total_path` and `total_header` together are refused at `lm validate`: one witness per endpoint.
-- It checks the count only: the pages are read as without it. On `offset`, the read ends on its
-  first short page: one more request when the total is a multiple of the limit.
+- It checks the count only: the pages are read as without it. On `offset`, the read ends on an empty
+  page, so it costs one more request; `total_path` spares it.
 
 ## CLI
 
@@ -1083,11 +1096,12 @@ change, unless you `lm endpoint reset-cursor` first.
 |---|---|---|
 | Not sure the credential is valid | — | `lm source rest test <connector>` — one request per enabled endpoint, nothing written; an unresolved secret is named in `VERDICT` |
 | Run failed on `pagination.response_path reads nothing on the first page` | the first response arrived, but nothing matched `response_path` | `lm source rest test <connector>` shows the same message as its verdict; check `response_path` against the body, or use the source's preset |
+| Run failed on `a page after the first holds no list where pagination.response_path reads` | the source answered an error with `200 OK`; the message names the field | ask the source what it means, then run again: a new run reads from the first page. If it is only the last page, declare what says so: `has_more_path` or `total_path` |
 | Run failed on `pagination.response_path must read a list` | `response_path` points at an object or a value, not at the rows | point it at the list itself |
 | Run completed, `IN` is 0 | `response_path` reads a list, and the list is empty | nothing to fix: the source holds no rows (for an incremental read, none changed) |
 | Run failed on `the source declared N rows` | `total_path` points at a number the run did not match | check the source; if `total_path` points at a page count or an estimate, see [The declared total](#the-declared-total-a-witness-on-the-count) |
 | Run failed on `the list changed while it was read, and again` | rows are added or deleted faster than the list is read | run it at a quieter hour (`window:`), or raise the page size so the read is shorter |
-| Run failed on `the source answered the same page twice in a row` | the source ignores the paging parameter and answers page one again — PrestaShop, for one, ignores `offset=` | check the pagination's parameter names against the API's documentation, or use the source's preset |
+| Run failed on `the source answered the same page twice in a row` | the source ignores the paging parameter and answers page one again — PrestaShop, for one, ignores `offset=` | check the pagination's parameter names against the API's documentation, or use the source's preset. For a list the source answers whole, declare `total_path`, or `pagination: { kind: none, … }` |
 | Run failed on `reached the page cap` | 10 000 pages and the source still has more — often a page size too small, or a source that never says it is done | raise the page size; if the source really has more, split the endpoint (a filter in `path:`) |
 | `429 Too Many Requests` from the API | `default_rate_limit` exceeds what the API tolerates | lower it (`100/s` → `50/s`); it is one bucket for the whole connector |
 | Run failed on `the source answered HTTP 429 and asks to wait 24 hours before the next call` | the API's quota is spent; a run waits 5 minutes at most | run the connector again after that time; lower `default_rate_limit`, or schedule it less often |

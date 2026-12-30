@@ -15,14 +15,15 @@ import java.util.function.Supplier;
  */
 final class RunCancel {
 
-    /** Guarded by this, as {@link #waiting} is: an interrupt never lands after the wait it was meant for. */
+    /** Guarded by this, as {@link #stop} is: a stop never lands after the wait it was meant for. */
     private boolean requested;
-    private Thread waiting;
+    /** Ends what the run is doing now; null while nothing may be cut. */
+    private Runnable stop;
     private volatile Instant turnSince;
 
     synchronized void request() {
         requested = true;
-        if (waiting != null) waiting.interrupt();
+        if (stop != null) stop.run();
     }
 
     void waitsItsTurn(boolean waits) {
@@ -46,25 +47,41 @@ final class RunCancel {
      * @throws RunCancelledException when the cancel was asked before the call or during it
      */
     <T> T interruptibly(Supplier<T> call) {
+        return stoppable(Thread.currentThread()::interrupt, call);
+    }
+
+    /** {@link #interruptibly}, ended by {@code stop} rather than by an interrupt: a query of the hub's own (#2830). */
+    <T> T stoppable(Runnable stop, Supplier<T> call) {
+        T read;
+        try {
+            read = stoppableWrite(stop, call);
+        } catch (RuntimeException e) {
+            if (requested()) throw new RunCancelledException();
+            throw e;
+        }
+        if (requested()) throw new RunCancelledException();
+        return read;
+    }
+
+    /**
+     * {@link #stoppable}, for a write whose own answer is the last word: cancelled as it was going through, a commit is done
+     * or it is not, and only the database says which.
+     *
+     * @throws RunCancelledException when the cancel was asked before the call
+     */
+    <T> T stoppableWrite(Runnable stop, Supplier<T> call) {
         synchronized (this) {
             if (requested) throw new RunCancelledException();
-            waiting = Thread.currentThread();
+            this.stop = stop;
         }
-        T read = null;
-        RuntimeException failure = null;
         try {
-            read = call.get();
-        } catch (RuntimeException e) {
-            failure = e;
+            return call.get();
         } finally {
             synchronized (this) {
-                waiting = null;
+                this.stop = null;
                 // The interrupt was the cancel's: left on the thread, it would break the write that ends the run.
                 if (requested) Thread.interrupted();
             }
         }
-        if (requested()) throw new RunCancelledException();
-        if (failure != null) throw failure;
-        return read;
     }
 }

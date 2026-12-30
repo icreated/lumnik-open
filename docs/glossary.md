@@ -8,7 +8,8 @@ that owns the full story.
 
 **Hub** — the lumnik application itself, on `:8080`. It runs the connectors and serves the API
 and the PWA. The ingested data lands in its PostgreSQL database, which the stack starts beside it.
-Sources are never written to. [Deploy it](deploy.md).
+The hub writes no data back into a source; [two things are yours to choose](architecture.md#read-only-first).
+[Deploy it](deploy.md).
 
 **Connector** — a declared ingestion unit: CSV, JDBC or REST, plus Kafka (Pro) for inbound
 events. GraphQL and SOAP are REST endpoints of another shape.

@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,31 @@ public class RowHasher {
     } catch (Exception e) {
       throw new RuntimeException("RowHasher: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * {@link #hash} of a row its key finds again. A {@code real} or {@code double precision} used to land rounded to 6 or
+   * 15 digits (#2831): a value that has more, or that has not as many, a subnormal, hashes as its text, so that the row, read again, is written right. Every
+   * other row keeps the hash it was stored with. A row without a key is known by its hash alone: a second one would land
+   * beside the first.
+   */
+  public String hashOfKeyedRow(Map<String, Object> row) {
+    if (row.values().stream().noneMatch(RowHasher::wasRounded)) return hash(row);
+    Map<String, Object> exact = new HashMap<>(row);
+    exact.replaceAll((_, v) -> wasRounded(v) ? v.toString() : v);
+    return hash(exact);
+  }
+
+  private static boolean wasRounded(Object v) {
+    return switch (v) {
+      case Float f -> Float.isFinite(f) && (digits(f) > 6 || f != 0 && Math.abs(f) < Float.MIN_NORMAL);
+      case Double d -> Double.isFinite(d) && (digits(d) > 15 || d != 0 && Math.abs(d) < Double.MIN_NORMAL);
+      case null, default -> false;
+    };
+  }
+
+  private static int digits(Number n) {
+    return new BigDecimal(n.toString()).stripTrailingZeros().precision();
   }
 
   /** A wall-clock time read as UTC, as a UTC hub's pgJDBC built it, its sub-millisecond digits kept. */

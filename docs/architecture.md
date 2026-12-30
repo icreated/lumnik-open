@@ -5,8 +5,16 @@ hangs from — the page to read when evaluating lumnik.
 
 ## Read-only first
 
-Ingestion is one-way. There is no write path back to your source systems — not behind a flag,
-not for administrators.
+Ingestion is one-way. The hub has no function that writes data back into a source, not behind a flag, not for
+administrators. Two things are yours to choose:
+
+- **The requests sent to an API.** Some APIs are read with a `POST`; GraphQL and SOAP always are. The hub sends the one
+  you declare, on every run, and cannot know what it does at the other end. Declare
+  [one that only reads](connectors/rest.md#the-manifest).
+- **What becomes of a file once it is read.** [`after_process`](connectors/csv.md) leaves it in place, archives it, moves
+  it or deletes it, on the SFTP server or in the bucket you name.
+
+On the hub's side:
 
 - The hub lands the data in its own PostgreSQL.
 - Fusion, chat, apps and events work on that copy.

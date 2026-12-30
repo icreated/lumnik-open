@@ -502,7 +502,7 @@ class OpenApiImporterTest {
         assertTrue(manifest.contains("# pagination: not drafted") && manifest.contains("has_more"), manifest);
     }
 
-    /** offset stops on a short page: a limit above what the source serves would end the run after page one. */
+    /** The page size is the source's to say, never guessed. */
     @Test void offset_paging_is_drafted_only_with_a_limit_the_spec_declares() {
         String declared = "{ parameters: " + params("offset", "", "limit", "default: 100")
             + ", responses: " + rowsIn("data", "total: { type: integer }") + " }";

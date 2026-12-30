@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.runtime;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
@@ -9,12 +10,15 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -29,6 +33,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
@@ -713,6 +719,125 @@ class CsvFullRefreshIT {
         assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
 
         assertThat(labels("t_refresh_doubled")).isEqualTo(Map.of("v", 10L));
+    }
+
+    // ── #2830: the count of a refresh ─────────────────────────────────────────────────────────
+
+    /** Without statistics PostgreSQL takes both tables for empty, and joins them row by row: minutes on 20,000 rows. */
+    @Test
+    void a_refresh_is_counted_on_tables_that_have_statistics(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, rows(50).toArray(String[]::new));
+        UUID id = seed(file.toString(), "refresh_analysed", null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        write(file, rows(49).toArray(String[]::new));
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        for (String schema : List.of("connector", "connector_refresh")) {
+            assertThat(scalar(adminDs, "SELECT count(DISTINCT tablename) FROM pg_stats WHERE schemaname = '" + schema
+                + "' AND tablename = 't_refresh_analysed'")).as(schema).isEqualTo(1);
+        }
+    }
+
+    /** An index built beside the readers holds the table for minutes: the refresh is counted and published meanwhile. */
+    @Test
+    void a_refresh_does_not_wait_for_an_index_built_on_its_table(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, "A,old");
+        UUID id = seed(file.toString(), "refresh_beside_index", null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        write(file, "A,new");
+
+        Jdbc.transaction(adminDs, "beside", held -> {
+            // what CREATE INDEX CONCURRENTLY holds
+            Jdbc.update(held, "beside", "LOCK TABLE connector.t_refresh_beside_index IN SHARE UPDATE EXCLUSIVE MODE", ps -> { });
+            assertThat(engine.submitAsync(id, new RunTrigger.Manual(1L)).get(30, TimeUnit.SECONDS)).isInstanceOf(RunStatus.Completed.class);
+        });
+
+        assertThat(codes("t_refresh_beside_index")).containsExactly("A=new");
+    }
+
+    /**
+     * The count, then the publication, wait on a lock another session holds, as they would on a long query: a cancel ends
+     * the run there.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"LOCK TABLE connector_refresh.%s IN SHARE UPDATE EXCLUSIVE MODE",
+        "UPDATE connector.%s SET label = label"})
+    void a_cancel_stops_the_refresh_and_publishes_nothing(String obstacle, @TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, "A,old");
+        String name = "refresh_cancelled_" + (obstacle.startsWith("LOCK") ? "count" : "publish");
+        UUID id = seed(file.toString(), name, null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        write(file, "A,new");
+
+        try (Connection held = adminDs.getConnection()) {
+            held.setAutoCommit(false);
+            try {
+                Jdbc.update(held, "obstacle", obstacle.formatted("t_" + name), ps -> { });
+                Future<RunStatus> run = engine.submitAsync(id, new RunTrigger.Manual(1L));
+                int waiting = LockWaits.awaitBlockedBy(adminDs, held);
+                UUID live = Jdbc.queryOne(adminDs, "live", "SELECT id FROM connector.connector_run WHERE connector_id = ? AND status"
+                    + " = 'Running'", ps -> ps.setObject(1, id), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+
+                assertThat(engine.cancel(live)).isTrue();
+
+                assertThat(run.get(10, TimeUnit.SECONDS)).isInstanceOf(RunStatus.Cancelled.class);
+                assertThat(scalar(adminDs, "SELECT count(*) FROM pg_locks WHERE NOT granted AND pid = " + waiting))
+                    .as("the query itself is over").isZero();
+            } finally {
+                held.rollback();
+                held.setAutoCommit(true);
+            }
+        }
+        assertThat(codes("t_" + name)).containsExactly("A=old");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_" + name)).as("the next run publishes what the cancelled one had read").containsExactly("A=new");
+    }
+
+    /**
+     * The last moment a cancel is in time is the publication's COMMIT, held here by a deferred trigger: undone by the cancel,
+     * the run ends Cancelled and published nothing; gone through in spite of it, the rows are there and the run says so.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void a_cancel_that_meets_the_commit_leaves_the_status_of_what_the_commit_did(boolean undone, @TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, "A,old");
+        String name = "refresh_commit_" + (undone ? "undone" : "done");
+        UUID id = seed(file.toString(), name, null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        write(file, "A,new");
+        String waits = "PERFORM pg_advisory_xact_lock(hashtextextended('" + name + "', 0));";
+        execSql(adminDs, "CREATE FUNCTION connector." + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            + (undone ? waits : "BEGIN " + waits + " EXCEPTION WHEN query_canceled THEN NULL; END;") + " RETURN NULL; END $$");
+        execSql(adminDs, "CREATE CONSTRAINT TRIGGER " + name + " AFTER INSERT ON connector.t_" + name
+            + " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION connector." + name + "()");
+        try (Connection held = adminDs.getConnection()) {
+            held.setAutoCommit(false);
+            try {
+                Jdbc.queryOne(held, "obstacle", "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", ps -> ps.setString(1, name), rs -> 1);
+                Future<RunStatus> run = engine.submitAsync(id, new RunTrigger.Manual(1L));
+                int waiting = LockWaits.awaitBlockedBy(adminDs, held);
+                assertThat(Jdbc.queryOne(adminDs, "statement", "SELECT query FROM pg_stat_activity WHERE pid = ?",
+                    ps -> ps.setInt(1, waiting), rs -> rs.getString(1))).contains("COMMIT");
+                UUID live = Jdbc.queryOne(adminDs, "live", "SELECT id FROM connector.connector_run WHERE connector_id = ? AND status"
+                    + " = 'Running'", ps -> ps.setObject(1, id), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+
+                assertThat(engine.cancel(live)).isTrue();
+
+                assertThat(run.get(10, TimeUnit.SECONDS)).isInstanceOf(undone ? RunStatus.Cancelled.class : RunStatus.Completed.class);
+            } finally {
+                held.rollback();
+                held.setAutoCommit(true);
+            }
+        } finally {
+            execSql(adminDs, "DROP FUNCTION connector." + name + "() CASCADE");
+        }
+        assertThat(codes("t_" + name)).containsExactly(undone ? "A=old" : "A=new");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_" + name)).containsExactly("A=new");
     }
 
     /** A drop folder: the file a stopped run half read was replaced, and is read from its first row. */

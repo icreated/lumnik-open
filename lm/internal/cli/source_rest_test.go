@@ -222,6 +222,25 @@ func TestSourceRestTest_failsWhenAnEndpointDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// A page the run would read, with something to know about it: said, and the exit stays 0.
+func TestSourceRestTest_saysWhatAReadablePageLeavesOpen(t *testing.T) {
+	const a = "00000000-0000-0000-0000-0000000000a1"
+	srv, _ := preflightServer(t,
+		[]map[string]any{{"id": a, "name": "partners", "method": "GET", "enabled": true}},
+		func(eid string) map[string]any {
+			return map[string]any{"endpoint": "partners", "method": "GET", "status": 200,
+				"ok": true, "items": 50, "detail": "50 items for a limit of 100"}
+		})
+
+	out, _, err := runRestTest(t, srv)
+	if err != nil {
+		t.Fatalf("a readable page is a success: %v", err)
+	}
+	if !strings.Contains(out, "ok — 50 items for a limit of 100") {
+		t.Errorf("expected the detail beside the verdict, got %q", out)
+	}
+}
+
 func TestSourceRestTest_refusesAConnectorWithNothingEnabled(t *testing.T) {
 	srv, tested := preflightServer(t,
 		[]map[string]any{{"id": "00000000-0000-0000-0000-0000000000a1", "name": "partners", "enabled": false}},

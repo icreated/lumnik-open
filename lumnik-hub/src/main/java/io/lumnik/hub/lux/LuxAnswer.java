@@ -49,11 +49,13 @@ public record LuxAnswer(String lux, Instant observedAt, List<RuleVerdict> rules,
     public record Reason(String code, @JsonInclude(Include.NON_NULL) String component,
                          @JsonInclude(Include.NON_NULL) Instant since, @JsonInclude(Include.NON_NULL) String zone,
                          @JsonInclude(Include.NON_NULL) Instant judgedAt, List<String> path,
-                         @JsonInclude(Include.NON_NULL) String column, @JsonInclude(Include.NON_NULL) Long count) {
+                         @JsonInclude(Include.NON_NULL) String column, @JsonInclude(Include.NON_NULL) Long count,
+                         @JsonInclude(Include.NON_NULL) Instant holds, @JsonInclude(Include.NON_NULL) Instant held) {
 
         /** {@code r} on the wire, already narrowed to what the caller may know ({@link LuxVisibility}). */
         static Reason of(TrustReason r) {
-            return new Reason(r.code(), r.component(), r.since(), r.zone(), r.judgedAt(), r.path(), r.column(), r.count());
+            return new Reason(r.code(), r.component(), r.since(), r.zone(), r.judgedAt(), r.path(), r.column(), r.count(),
+                r.holds(), r.held());
         }
     }
 

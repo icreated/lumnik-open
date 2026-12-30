@@ -174,7 +174,7 @@ func (p *Manifests) selected() (ManifestRow, bool) {
 func (p *Manifests) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	it, ok := p.selected()
 	switch {
-	case ev.Rune() == 'r':
+	case Typed(ev) == 'r':
 		p.Refresh()
 		return nil
 	case !ok:
@@ -182,7 +182,7 @@ func (p *Manifests) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	case ev.Key() == tcell.KeyEnter && p.onOpen != nil && p.src.Get != nil:
 		p.fetch("Enter", it.Name, p.onOpen)
 		return nil
-	case ev.Rune() == 'e' && p.src.Get != nil && p.onEdit != nil:
+	case Typed(ev) == 'e' && p.src.Get != nil && p.onEdit != nil:
 		p.fetch("e", it.Name, func(_ string, yaml []byte) { p.onEdit(p.src.Kind, yaml) })
 		return nil
 	case ev.Key() == tcell.KeyCtrlP && p.src.Toggle != nil && it.Enabled != nil:

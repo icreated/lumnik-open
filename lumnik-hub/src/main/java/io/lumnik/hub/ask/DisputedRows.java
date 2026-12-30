@@ -61,9 +61,9 @@ final class DisputedRows {
     private static final Set<String> REFUSED = Set.of(
         "join", "union", "intersect", "except", "or", "not", "like", "ilike", "similar", "between", "is");
     private static final Set<String> CLAUSE_END = Set.of("group", "order", "limit", "offset", "having", "fetch");
-    private static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
+    static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
     /** Outside brackets, each makes an aggregate-only select list return other than its one row. */
-    private static final Set<String> NOT_ONE_ROW = Set.of("group", "having", "union", "intersect", "except");
+    static final Set<String> NOT_ONE_ROW = Set.of("group", "having", "union", "intersect", "except");
 
     static Optional<Plan> plan(String rawSql, String safeSql, SchemaCard card) {
         if (card == null || safeSql == null) return Optional.empty();

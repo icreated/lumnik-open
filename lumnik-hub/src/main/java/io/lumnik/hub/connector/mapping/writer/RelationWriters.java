@@ -30,8 +30,11 @@ public class RelationWriters {
     /** A connector that wrote the relation's rows. */
     public record Writer(UUID id, String name) {}
 
-    /** The relations of the names bound first, and every relation beneath them through {@code pg_depend}. */
-    private static final String BENEATH =
+    /**
+     * {@code rel(oid)}: the relations of the names bound first (a {@code text[]} of {@code schema.name}, unquoted), and
+     * every relation beneath them through {@code pg_depend}.
+     */
+    public static final String BENEATH =
         "WITH RECURSIVE rel(oid) AS ("
         + " SELECT c.oid FROM unnest(?::text[]) q"
         + " JOIN pg_catalog.pg_namespace n ON n.nspname = split_part(q, '.', 1)"

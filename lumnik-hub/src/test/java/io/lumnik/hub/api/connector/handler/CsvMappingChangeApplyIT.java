@@ -95,6 +95,19 @@ class CsvMappingChangeApplyIT {
     assertThat(cursors(name)).isEqualTo(1);
   }
 
+  /** #2832: the mapping drops the position by itself; the place that changed with it is still said. */
+  @Test
+  void aTransportChangedWithTheMappingIsSaid() throws Exception {
+    String name = "csv-moved-" + System.nanoTime();
+    apply(RAW, name, null);
+    seedTableAndCursor(name, "t_" + Identifiers.slug(name, "table"), false);
+
+    apply(TYPED.replace("export/deliveries.csv", "import/deliveries.csv"), name, "transport.path changed");
+    seedTableAndCursor(name, "t_" + Identifiers.slug(name, "table"), false);
+    // one local file is its table's whole state: the new file's run removes what it does not hold
+    apply(TYPED.replace("export/deliveries.csv", "import/other.csv"), name, "removes the rows its file does not hold");
+  }
+
   @Test
   void aMappingOverANewTableSaysNothing() throws Exception {
     String name = "csv-drift-new-" + System.nanoTime();

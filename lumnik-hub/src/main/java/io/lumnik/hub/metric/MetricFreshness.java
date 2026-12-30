@@ -90,6 +90,16 @@ public final class MetricFreshness {
     }
 
     /**
+     * Whether {@code now}, older than a result's date, is what {@code r} reads and not a stale reading (#2840): a source
+     * of one file beneath it holds an older export, or the current result of a metric it joins is dated so, which only
+     * the same step back does.
+     */
+    private static boolean steppedBack(Connection c, long tenant, Reads r, Instant now) {
+        return MetricCoverage.steppedBack(c, tenant, r.tables())
+            || joined(c, tenant, r).values().stream().anyMatch(j -> j != null && now.equals(j.asOf()));
+    }
+
+    /**
      * On the caller's admin transaction, in order: an obligation already pending, nothing (the build reads both in its
      * snapshot, and another path made the generation stale); no current generation at {@code definitionVersion}, or
      * one whose mutations are not {@code live}'s, owed; an {@code over_time} generation (#2248) whose sources' coverage
@@ -98,7 +108,7 @@ public final class MetricFreshness {
      * digests are compared as {@code jsonb}, never as Java trees, and a generation from before the ledger, its
      * mutations {@code NULL}, is owed; so is one that does not say what its Entity leaves out (#2720). The advance moves the generation's {@code watermark} and {@code as_of} (with the
      * source holding it, #2400) only, in one statement guarded on it still being current with the mutations read, and
-     * on its date never moving back:
+     * on its date never moving back, unless a source of one file stepped back to an older export (#2840):
      * when a newer generation won meanwhile, or {@code live} is older than what the generation already says (read
      * before another advance, or its newest writer is no longer live), it matches no row and the answer is nothing.
      */
@@ -109,27 +119,31 @@ public final class MetricFreshness {
                 ps.setString(2, metric);
             })) return Verdict.NOTHING;
         record Current(long id, int version, boolean sameMutations, boolean sameWatermark, String fingerprint,
-                       Instant rebuildAt, boolean counted) {}
+                       Instant rebuildAt, boolean counted, Instant coverage, Instant asOf) {}
         Optional<Current> current = Jdbc.queryOne(c, "MetricFreshness.current", "SELECT id, definition_version, "
             + "coalesce(mutations = ?::jsonb, false), watermark = ?::jsonb, coverage_fingerprint, coverage_rebuild_at, "
-            + "left_out IS NOT NULL FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current", ps -> {
+            + "left_out IS NOT NULL, coverage_as_of, as_of FROM core.metric_generation WHERE tenant_id = ? AND metric = ? AND current", ps -> {
                 ps.setString(1, live.mutations().json());
                 ps.setString(2, live.watermark().json());
                 ps.setLong(3, tenant);
                 ps.setString(4, metric);
             }, rs -> new Current(rs.getLong(1), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4), rs.getString(5),
-                Jdbc.instant(rs, 6), rs.getBoolean(7)));
+                Jdbc.instant(rs, 6), rs.getBoolean(7), Jdbc.instant(rs, 8), Jdbc.instant(rs, 9)));
         if (current.isEmpty() || current.get().version() != definitionVersion || !current.get().sameMutations()
             || !current.get().counted()) {
             return Verdict.OWED;
         }
         if (current.get().fingerprint() != null && MetricCoverage.owes(MetricCoverage.walk(c, tenant, live.entity()),
-            current.get().fingerprint(), current.get().rebuildAt())) return Verdict.OWED;
-        if (current.get().sameWatermark()) return Verdict.NOTHING;
+            current.get().fingerprint(), current.get().rebuildAt(), current.get().coverage())) return Verdict.OWED;
+        Instant now = live.watermark().asOf();
+        boolean back = now != null && current.get().asOf() != null && now.isBefore(current.get().asOf())
+            && MetricWatermark.reads(c, tenant, live.entity()).filter(r -> steppedBack(c, tenant, r, now)).isPresent();
+        // the same runs may date it back: a result from before the hub read a file's date so (V162), a source made one file
+        if (current.get().sameWatermark() && !back) return Verdict.NOTHING;
         int advanced = Jdbc.update(c, "MetricFreshness.advance", "UPDATE core.metric_generation SET watermark = ?::jsonb, "
             + "as_of = ?, as_of_held_by = ?::jsonb WHERE id = ? AND tenant_id = ? AND current AND mutations = ?::jsonb "
-            + "AND (as_of IS NULL OR as_of <= ?)", ps -> {
-                Timestamp asOf = live.watermark().asOf() == null ? null : Timestamp.from(live.watermark().asOf());
+            + "AND (as_of IS NULL OR as_of <= ? OR ?)", ps -> {
+                Timestamp asOf = now == null ? null : Timestamp.from(now);
                 ps.setString(1, live.watermark().json());
                 ps.setTimestamp(2, asOf);
                 ps.setString(3, HeldByNames.stored(live.watermark().heldBy()));   // #2400: moves with the date
@@ -137,6 +151,7 @@ public final class MetricFreshness {
                 ps.setLong(5, tenant);   // the admin pool bypasses RLS: the statement names its tenant
                 ps.setString(6, live.mutations().json());
                 ps.setTimestamp(7, asOf); // never back: a NULL one moves only a generation with no date either
+                ps.setBoolean(8, back);   // but with its file
             });
         return advanced == 1 ? Verdict.ADVANCED : Verdict.NOTHING;
     }

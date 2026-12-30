@@ -301,8 +301,7 @@ public class OpenApiImporter {
                 + "[-1:].id\", has_more_path: \"$.has_more\", response_path: \"" + rows.path() + "\" }");
         }
         if (offset) {
-            // offset stops on the first short page, so a limit above what the source serves ends the run
-            // after page one. The spec's own default is served whole; its maximum is the most it serves.
+            // The page size is the source's to say: its own default is served whole, its maximum is the most it serves.
             Integer limit = firstNonNull(declared(api, query.get("limit"), Schema::getDefault),
                 declared(api, query.get("limit"), Schema::getMaximum));
             if (limit == null || limit < 1) {

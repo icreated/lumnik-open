@@ -82,14 +82,14 @@ class ChunkCarryIT {
             seedCursor(run, STORED);
             Seen mid = new Seen();
             exec.executeChunk(run, type(rows(), false, new WriteOutcome.AllWritten(3), mid), endpointOf(run),
-                new ConnectorCursor(POSITION, Instant.now(), STORED), null);
+                new ConnectorCursor(POSITION, Instant.now(), STORED, null), null);
             assertThat(mid.carryIn).isEqualTo(STORED);
             assertThat(mid.startsAFile).isFalse();
 
             seedCursor(run, STORED);
             Seen start = new Seen();
             exec.executeChunk(run, type(rows(), true, new WriteOutcome.AllWritten(3), start), endpointOf(run),
-                new ConnectorCursor(POSITION, Instant.now(), STORED), null);
+                new ConnectorCursor(POSITION, Instant.now(), STORED, null), null);
             assertThat(start.startsAFile).isTrue();
         });
     }
@@ -101,7 +101,7 @@ class ChunkCarryIT {
             ConnectorRun run = fixture();
             seedCursor(run, STORED);
             exec.executeChunk(run, type(rows(), false, new WriteOutcome.AllFailed("boom", null), new Seen()),
-                endpointOf(run), new ConnectorCursor(POSITION, Instant.now(), STORED), null);
+                endpointOf(run), new ConnectorCursor(POSITION, Instant.now(), STORED, null), null);
 
             ConnectorCursorEntity stored = cursors.findByEndpoint(run.getEndpointId());
             assertThat(stored.getCursorValue()).isEqualTo(node("{\"pos\":0}"));
@@ -117,11 +117,11 @@ class ChunkCarryIT {
             ConnectorRun run = fixture();
             seedCursor(run, STORED);
             exec.executeChunk(run, type(List.of(), false, new WriteOutcome.AllWritten(0), new Seen()), endpointOf(run),
-                new ConnectorCursor(POSITION, Instant.now(), STORED), null);
+                new ConnectorCursor(POSITION, Instant.now(), STORED, null), null);
             assertThat(cursors.findByEndpoint(run.getEndpointId()).getMappingCarry()).isEqualTo(STORED);
 
             exec.executeChunk(run, type(List.of(), true, new WriteOutcome.AllWritten(0), new Seen()), endpointOf(run),
-                new ConnectorCursor(POSITION, Instant.now(), STORED), null);
+                new ConnectorCursor(POSITION, Instant.now(), STORED, null), null);
             JsonNode afterStart = cursors.findByEndpoint(run.getEndpointId()).getMappingCarry();
             assertThat(afterStart == null || afterStart.isNull()).as("a file start carries nothing over").isTrue();
         });

@@ -71,6 +71,170 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
 
+### Coming to v1.26.0 { #coming-to-v1-26-0 }
+
+**Install `lm` 1.22.0 with the hub.** Two gestures come **before** the upgrade: the dates of your exports, and the ingress of a
+Helm install.
+
+#### An export that wrote wrong dates now fails { #an-export-that-wrote-wrong-dates-now-fails }
+
+**Who is concerned:** an export whose `format-date` has `YYYY`, `DD` for the day, `hh` without `a`, `mm` for the month or `MM` for
+the minutes.
+
+**What you see:** the export's next run is `Failed`, `definition`, and the message gives the letter to write.
+
+**The gesture, before you upgrade:** look for these letters in your export manifests, correct them and apply them again. The files
+already sent with them hold wrong dates: tell whoever received them. The table of letters is in
+[Exports](../apps/exports.md).
+
+#### Helm: name your ingress { #helm-name-your-ingress }
+
+**Who is concerned:** a Helm install with `keycloak.hostname`, or whose values file puts `gateway.enabled`,
+`search.cluster.enabled` or `auth.verifyWithIdp` between quotes.
+
+**What you see:** `helm upgrade` is refused, and nothing changes.
+
+**The gesture, before you upgrade:** say who may reach Keycloak beside the hub, and take the quotes off.
+
+```yaml
+keycloak:
+  hostname: https://lumnik.example.com
+  proxyFrom:                                  # your ingress: here, the namespace it runs in
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+```
+
+Keycloak restarts once.
+
+#### Behind the TLS proxy, the app signs in { #behind-the-tls-proxy-the-app-signs-in }
+
+**Who is concerned:** a self-host stack with the TLS proxy.
+
+**The gesture:** run `./deploy/selfhost/up.sh` once. It adds your address to the ones the app may sign in from. Run it again when the
+address changes: it takes the old one back.
+
+#### Numbers that were rounded { #numbers-that-were-rounded }
+
+**Who is concerned:** a JDBC table with a `real` or `double precision` column, or a Kafka topic with numbers of more than 15 digits.
+
+**What you see:** rows that land from now on have every digit. The rows already there stay rounded.
+
+**The gesture:**
+
+- A JDBC table: `lm endpoint reset-cursor <connector>/<endpoint>`, then `lm connector run`. The rounded rows are corrected in place.
+- A JDBC table whose **key** is such a column, and a Kafka topic: `lm connector delete NAME`, apply it again, run it.
+
+#### Customers cut in two { #customers-cut-in-two }
+
+**Who is concerned:** an entity with `resolution:` whose sources ran at the same time.
+
+**What you see:** from now on, one customer stays one. A pair already cut stays cut.
+
+**The gesture:**
+
+1. `lm entity resolve NAME`: the two halves become ambiguous.
+2. `lm entity ambiguous NAME` lists them.
+3. `lm entity assert-same` on each pair, then `lm entity resolve NAME` again.
+
+#### Apply once, not right after a run { #apply-once-not-right-after-a-run }
+
+**Who is concerned:** a process on an entity that joins a metric, when your CI applies the manifests after each run.
+
+**What you see:** an unchanged manifest applied again no longer loses a decision. The **first** apply after the upgrade still does: a
+definition stored by an older hub does not say what it computes.
+
+**The gesture:** after the upgrade, apply your entities and metrics once **before** the next run.
+
+#### A REST source read with `offset` { #a-rest-source-read-with-offset }
+
+**Who is concerned:** a REST endpoint with `pagination.kind: offset`, or a source that answers its errors with a `200`.
+
+**What you see:** the read goes on to the last row. It sends one more request, unless `total_path` is declared. Two sources now fail
+where they ended `Completed`:
+
+- one that answers its whole list whatever the offset: `the source answered the same page twice in a row`;
+- one whose last page drops its list and adds a field no page had.
+
+**The gesture:** for the first, declare `total_path`, or `pagination: { kind: none }`. For the second, `has_more_path` or
+`total_path`. See [Pagination](../connectors/rest/pagination.md).
+
+#### A CSV with `parser.escape` { #a-csv-with-parser-escape }
+
+**Who is concerned:** a CSV connector that declares `parser.escape`.
+
+**What you see:** `C:\new\table` lands as written; it came with a line break and a tab. The escape character now escapes the quote and
+itself only. A line that holds `\,` outside quotes has one value too many, and goes to the dead letters.
+
+**The gesture:** quote the values that hold a separator. To repair the rows already there, run `lm endpoint reset-cursor <connector>/<endpoint>`, then the
+connector. For a drop folder, delete the connector and apply it again: a new read would add the right rows beside the wrong ones.
+
+#### A connector pointed at another source { #a-connector-pointed-at-another-source }
+
+**Who is concerned:** a connector you apply with another database, table, path, topic, request or hub table.
+
+**What you see:** its next run reads the new source from the start, and `lm apply` says so. It kept the position of the old source and
+read nothing.
+
+- A new host name for the same database reads everything once again. Nothing is doubled.
+- An address changed while a run reads ends that run, `Failed`, and it names what changed. A table, a schema or a path does not: the
+  run ends on the old one.
+- A new password or key keeps the position.
+
+**The gesture:** none.
+
+#### An older export put back { #an-older-export-put-back }
+
+**Who is concerned:** a connector that reads one file, local or declared `refresh.snapshot`.
+
+**What you see:** the figures are dated by the file the table holds, not by the newest one ever read. If an older export is in place,
+their date moves back at the next check, and `lm status` says `an older export is back`.
+
+**The gesture:** if it is a mistake, put the newer export again and run the connector.
+
+#### Alerts and documents that come back { #alerts-and-documents-that-come-back }
+
+**Who is concerned:** a workflow with due dates, and an export on a workflow entry.
+
+**What you see:**
+
+- Due alerts that had been lost are raised at the first sweep, some for old dates.
+- `lm export list` and `lm status` count the documents that failed and were never delivered. The upgrade sends none of them.
+
+**The gesture:** `lm export retry` for each document you still want to send.
+
+#### A run that now says `Failed` { #a-run-that-now-says-failed }
+
+**Who is concerned:** a drop folder whose files are replaced or completed while a run reads them.
+
+**What you see:** the run fails and names the file. It said `Completed`, and the first rows of the new file were missing. The next run
+reads it whole.
+
+**The gesture:** write the file under another name, then rename it.
+
+#### Kafka: rows that should not be there { #kafka-rows-that-should-not-be-there }
+
+**Who is concerned:** a Kafka connector (Pro) on a topic written in transactions.
+
+**What you see:** the messages of an aborted transaction no longer land. The rows they already made stay.
+
+**The gesture:** `lm connector delete NAME`, apply it again, run it.
+
+#### A password in the hub's old logs { #a-password-in-the-hubs-old-logs }
+
+**Who is concerned:** whoever once wrote a PostgreSQL address with the password in it, that the hub refused.
+
+**The gesture:** look for `JDBC URL` in the hub's old logs. If you find a password there, change it.
+
+#### After your next restore { #after-your-next-restore }
+
+**Who is concerned:** a receiver that keeps `X-Lumnik-Event-Id`, or the number in a file named with `${generation}`.
+
+**What you see:** after a restore, these numbers become 14 digits long, so that none is given twice.
+
+**The gesture:** the receiver must store them in a type large enough: 32 bits are not. To restore on another machine, read
+[Restore](backup-restore.md#restore) first.
+
 ### Coming to v1.25.0 { #coming-to-v1-25-0 }
 
 **Install `lm` 1.21.0 with the hub.** `lm csv ingest --key` needs both.

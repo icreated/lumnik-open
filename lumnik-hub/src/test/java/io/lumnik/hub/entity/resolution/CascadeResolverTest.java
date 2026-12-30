@@ -1595,6 +1595,27 @@ class CascadeResolverTest {
     }
   }
 
+  /** #2836: what the race left, the same key on two entities. The page's gesture joins them, and they stay joined. */
+  @Test
+  void a_pair_already_cut_in_two_is_shown_then_joined_for_good() {
+    long tenant = freshTenant();
+    EntityManifest.CascadeRule email = exactRule("email", List.of("email"), List.of("clean", "lower"));
+    Map<String, String> lea = Map.of("email", "lea@example.com");
+    UUID left = UUID.randomUUID();
+    seedResolvedRow(tenant, "erp", "cust-1", left, email, lea);
+    seedResolvedRow(tenant, "crm", "contact-9", UUID.randomUUID(), email, lea);
+
+    assertThat(resolver.resolve(tenant, ENTITY_TYPE, "crm", "contact-9", List.of(email), lea, null).state())
+        .isEqualTo(EntityResolutionState.AMBIGUOUS);
+    resolver.assertSame(tenant, ENTITY_TYPE, identityRefOf(tenant, "erp", "cust-1"),
+        identityRefOf(tenant, "crm", "contact-9"), "reviewer-1", "cut in two");
+
+    for (int pass = 0; pass < 2; pass++) {
+      assertThat(resolver.resolve(tenant, ENTITY_TYPE, "crm", "contact-9", List.of(email), lea, null).entityId()).isEqualTo(left);
+      assertThat(resolver.resolve(tenant, ENTITY_TYPE, "erp", "cust-1", List.of(email), lea, null).entityId()).isEqualTo(left);
+    }
+  }
+
   @Test
   void a_row_healed_from_ambiguous_by_a_same_assertion_is_the_moved_row_and_can_split_on_retraction() {
     // Final-review I1 (#739): R was resolved on E, then refused into AMBIGUOUS (live entity_id NULL, the

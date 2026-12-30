@@ -135,3 +135,19 @@ func TestRag_reindexAsksFirst(t *testing.T) {
 		}
 	}
 }
+
+// Ctrl+Shift+R is not R: it asks nothing, and goes on to whoever wants it (#2851).
+func TestRag_ctrlShiftRReindexesNothing(t *testing.T) {
+	h := &ragHub{modules: ragActive}
+	r := NewRag(nil, h.serve(t), nil, func(string) {})
+	asked := 0
+	r.SetConfirm(func(_, _ string, yes func()) { asked++; yes() })
+	r.Refresh()
+	ev := tcell.NewEventKey(tcell.KeyRune, 'R', tcell.ModCtrl|tcell.ModShift)
+	if r.handleKey(ev) != ev {
+		t.Error("the page took Ctrl+Shift+R")
+	}
+	if asked != 0 || h.asked("/api/platform/rag/reindex") {
+		t.Errorf("Ctrl+Shift+R asked %d question(s), calls %q", asked, h.calls)
+	}
+}

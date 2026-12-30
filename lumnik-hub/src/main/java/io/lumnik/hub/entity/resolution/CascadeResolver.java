@@ -3,6 +3,7 @@ package io.lumnik.hub.entity.resolution;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.entity.CandidateProvider;
 import io.lumnik.extraction.spi.entity.CandidateProviderException;
@@ -27,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * The native ordered cascade and decision policy (design doc §7, #613 lot #617). Runs the declared
@@ -100,8 +102,25 @@ public class CascadeResolver {
 
   public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
       List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues, UUID runId) {
-    return repository.inTransaction(c ->
+    return deciding(tenantId, entityType, c ->
         resolveWithin(c, tenantId, entityType, source, sourceId, cascade, rawFieldValues, runId));
+  }
+
+  /**
+   * {@code work} in one transaction, alone on this tenant's {@code entityType} (#2836). A decision reads the other rows'
+   * identities and writes its own: two at once, on the two halves of one customer, read neither and make two entities of
+   * it, both resolved. The second waits for the first to commit, then reads what it decided. The wait is one decision,
+   * a provider's answer included; two entities, or two tenants, never wait for each other.
+   */
+  private <T> T deciding(long tenantId, String entityType, Function<Connection, T> work) {
+    return repository.inTransaction(c -> {
+      Jdbc.advisoryXactLock(c, "CascadeResolver.deciding", decisionLock(tenantId, entityType));
+      return work.apply(c);
+    });
+  }
+
+  static String decisionLock(long tenantId, String entityType) {
+    return "core.entity_identity:" + tenantId + ":" + entityType;
   }
 
   /** The identity_ref of one source row, or empty when the crosswalk has never seen it (#1087). */
@@ -114,7 +133,7 @@ public class CascadeResolver {
   public void assertSame(long tenantId, String entityType, UUID leftRef, UUID rightRef,
       String assertedBy, String reason) {
     requireAssertionArgs(entityType, leftRef, rightRef, assertedBy);
-    repository.inTransaction(c -> {
+    deciding(tenantId, entityType, c -> {
       Optional<EntityIdentityRepository.Seat> left = repository.seatOf(c, tenantId, entityType, leftRef);
       Optional<EntityIdentityRepository.Seat> right = repository.seatOf(c, tenantId, entityType, rightRef);
       if (left.isPresent() && right.isPresent()) {
@@ -169,7 +188,7 @@ public class CascadeResolver {
   public void assertDistinct(long tenantId, String entityType, UUID leftRef, UUID rightRef,
       String assertedBy, String reason) {
     requireAssertionArgs(entityType, leftRef, rightRef, assertedBy);
-    repository.inTransaction(c -> {
+    deciding(tenantId, entityType, c -> {
       repository.assertDistinct(c, tenantId, entityType, leftRef, rightRef, assertedBy, reason);
       return null;
     });

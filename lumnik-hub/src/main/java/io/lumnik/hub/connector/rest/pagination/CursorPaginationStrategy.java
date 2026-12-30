@@ -46,6 +46,11 @@ public class CursorPaginationStrategy implements PaginationStrategy {
     }
 
     @Override
+    public boolean announcesNext(RestResponse resp, PagesRead before) {
+        return hasMorePath != null;
+    }
+
+    @Override
     public List<Map<String, Object>> items(RestResponse resp) {
         return PaginationSupport.items(resp.json(), responsePath);
     }

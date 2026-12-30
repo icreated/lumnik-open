@@ -81,7 +81,8 @@ class LuxTrustPlanIT {
                 letters(st, connector, broken, false);  // a broken mapping: every row of its runs waits
                 writer(st, bare);                       // its runs carry no endpoint
                 letters(st, bare, null, false);
-                marked(st, bare);
+                marked(st, bare, null);
+                marked(st, connector, quiet);
                 st.execute("ANALYZE connector.connector_dead_letter, connector.connector_run");
                 st.execute("SET LOCAL enable_seqscan = off");
                 // bound as LuxTrustReader binds it: the streams (V147), then the tenant of the connectors
@@ -133,13 +134,14 @@ class LuxTrustPlanIT {
     }
 
     /**
-     * Five thousand marked runs that carry no endpoint: with none, the index by endpoint costs as little as the one by
-     * connector, and the plan followed the statistics the other tests left.
+     * Five thousand runs, one in ten marked, of {@code endpoint} or, null, carrying none: with no such history, the
+     * indexes cost the same and the plan followed the statistics the other tests left.
      */
-    private static void marked(Statement st, UUID connector) throws SQLException {
-        st.execute("INSERT INTO connector.connector_run (id, tenant_id, connector_id, status, sync_mode, triggered_by, "
-            + "started_at, ended_at, content_encoding) SELECT gen_random_uuid(), 1, '" + connector + "', 'Completed', "
-            + "'Incremental', 'test', now() - g * interval '1 minute', now() - g * interval '1 minute', 'declared' "
+    private static void marked(Statement st, UUID connector, UUID endpoint) throws SQLException {
+        st.execute("INSERT INTO connector.connector_run (id, tenant_id, connector_id, endpoint_id, status, sync_mode, "
+            + "triggered_by, started_at, ended_at, content_encoding) SELECT gen_random_uuid(), 1, '" + connector + "', "
+            + (endpoint == null ? "NULL" : "'" + endpoint + "'") + "::uuid, 'Completed', 'Incremental', 'test', "
+            + "now() - g * interval '1 minute', now() - g * interval '1 minute', CASE WHEN g % 10 = 0 THEN 'declared' END "
             + "FROM generate_series(1, 5000) g");
     }
 

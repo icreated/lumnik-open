@@ -17,6 +17,7 @@ import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricStore.StoredMetric;
+import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.metric.PeriodColumns.PeriodColumn;
 import io.lumnik.hub.process.ProcessManifestStore.OfTenant;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
@@ -54,7 +55,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
  *
  * <p>On a publication, a group whose values changed, that appeared or that disappeared reaches its rows through the
  * fan-out ({@link MetricReach}), and only those; the memory then moves to the current generation, group by group. A
- * first result, or a new definition version, fills the memory whole and silently, and the row Processes on the Entity
+ * first result, or a new definition, fills the memory whole and silently, and the row Processes on the Entity
  * take a new baseline: what their rows were judged on read another result. Generations in quick succession merge: the
  * current one is compared and read.
  *
@@ -137,7 +138,9 @@ public class MetricJoinWatch {
             String points = pointsByKey(join.get(), manifest, "?");
             String absent = header(c, tenant, entity, metric, current.get(),
                 MetricJoinSql.absentObject(join.get(), manifest, "g.windows"));
-            if (memory.isEmpty() || memory.get().definitionVersion() != current.get().definitionVersion()) {
+            // #2839: by what the versions compute, not by their number
+            if (memory.isEmpty() || !MetricViewCompiler.sameDefinition(c, metric, memory.get().definitionVersion(),
+                    current.get().definitionVersion())) {
                 forgetGroups(c, tenant, entity, metric);
                 advance(c, tenant, entity, metric, current.get().id(), points, false);   // every group appears: a fill
                 String cause = memory.isEmpty() ? FIRST_RESULT : NEW_DEFINITION;
@@ -501,6 +504,15 @@ public class MetricJoinWatch {
 
     private static void lockMemory(Connection c, long tenant, String entity, String metric) {
         Jdbc.advisoryXactLock(c, "MetricJoinWatch.memory", "metric_join_memory:" + tenant + ":" + entity + ":" + metric);
+    }
+
+    /**
+     * {@code metric} serves no result any more, in any tenant (#2839): what the joins kept of the last one is forgotten. The
+     * rows judged meanwhile were judged without it, so its next result is a first one, whatever it computes.
+     */
+    public static void forgetMetric(Connection c, String metric) {
+        Jdbc.update(c, "MetricJoinWatch.forgetMetric", "DELETE FROM core.metric_join_memory WHERE metric = ?",
+            ps -> ps.setString(1, metric));
     }
 
     /**

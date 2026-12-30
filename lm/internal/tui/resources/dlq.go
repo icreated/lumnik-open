@@ -285,7 +285,7 @@ func (d *DLQ) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		d.discardAll()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 's':
 		d.sortCol.Next()
 		d.Refresh()

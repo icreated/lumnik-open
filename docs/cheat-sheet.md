@@ -10,7 +10,7 @@ The minimum that operates lumnik, on one page. Unknown word: [glossary](glossary
 ./deploy/selfhost/logs.sh hub     # follow the hub (see: Reading the logs)
 ```
 
-- On an ARM Linux server (Raspberry Pi, AWS Graviton): `up.sh --build`. The image is `linux/amd64` only.
+- On an ARM machine, with the Pro image: `up.sh --build`. That image is `linux/amd64` only; the Open one runs on both.
 
 Full walkthroughs: [Deploy](deploy.md) · [Reading the logs](recipes/logs.md).
 

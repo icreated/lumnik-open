@@ -145,7 +145,7 @@ func (i *Inbox) selected() (client.InboxEntry, bool) {
 }
 
 func (i *Inbox) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'a':
 		if e, ok := i.selected(); ok {
 			i.inFlight.background(i.app, "a", i.toast, func() func() {

@@ -220,6 +220,13 @@ abstract class ExportEntryITSupport {
         }
     }
 
+    /** A file somebody else left at {@code path}. */
+    static void put(String path, String content) throws Exception {
+        try (SftpTestHelper h = new SftpTestHelper("localhost", port, USER, PASS)) {
+            h.put(path, content);
+        }
+    }
+
     /** The files of this test on the server, temporary ones included. */
     List<String> files() throws Exception {
         try (SftpTestHelper h = new SftpTestHelper("localhost", port, USER, PASS)) {

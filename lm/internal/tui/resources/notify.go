@@ -116,7 +116,7 @@ func (p *Notify) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		p.remove()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'n':
 		p.create()
 		return nil

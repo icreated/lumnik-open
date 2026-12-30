@@ -148,4 +148,150 @@ class ExportQueueListIT extends ExportEntryITSupport {
         assertThat(listed()).containsEntry("waiting", "a run is writing a table of entity " + ENTITY_NAME)
             .containsEntry("waitingPasses", true);
     }
+
+    /** #2843: a failed document stays said once a later one leaves, and while its retry waits, until it is delivered. */
+    @Test
+    void aFailedDocumentIsCountedUntilItIsDelivered() throws Exception {
+        parcel("43", "P-2", "2.5");
+        enter("42", "43");
+        drainAll();
+        assertThat(((Map<?, ?>) listed().get("lastRun")).get("status")).isEqualTo("Completed");
+        assertThat(listed().get("undelivered")).as("failed").isEqualTo(1);
+
+        parcel("42", "P-1", "1.5");
+        given().headers(TestIdentity.tenantAndUser(TENANT))
+            .post("/api/exports/" + EXPORT + "/runs/" + runs().getFirst().id() + "/retry").then().statusCode(202);
+        assertThat(pending()).isEqualTo(1);
+        assertThat(listed().get("undelivered")).as("its retry waits for its turn").isEqualTo(1);
+        drainAll();
+
+        assertThat(listed().get("undelivered")).as("delivered").isNull();
+        assertThat(remote(path("loading-42-1.csv"))).isNotNull();
+    }
+
+    /** A document in its first run, or waiting for it, has not failed; one whose retry is running has. */
+    @Test
+    void aRunningRetryIsStillCountedAndAFirstRunIsNot() {
+        enter("42");
+        assertThat(listed().get("undelivered")).as("it waits for its first run").isNull();
+        UUID first = running(1);
+        assertThat(listed().get("undelivered")).as("its first run").isNull();
+
+        end(first, "publication");
+        running(2);
+
+        assertThat(listed().get("undelivered")).as("its second").isEqualTo(1);
+    }
+
+    /** The run the hub lost had published the file: the next attempt finds its own bytes there, and says it delivered. */
+    @Test
+    void theFileOfALostRunIsConfirmedByItsBytes() throws Exception {
+        parcel("42", "P-1", "1.5");
+        enter("42");
+        drainAll();
+        String published = remote(path("loading-42-1.csv"));
+        UUID lost = runs().getFirst().id();
+        lose(lost);
+        assertThat(listed().get("undelivered")).isEqualTo(1);
+
+        retry(lost);
+
+        ExportRunView confirmed = runs().getLast();
+        assertThat(confirmed.status()).isEqualTo(ExportRunStatus.COMPLETED);
+        assertThat(confirmed.location()).isEqualTo(path("loading-42-1.csv"));
+        assertThat(listed().get("undelivered")).isNull();
+        assertThat(remote(path("loading-42-1.csv"))).isEqualTo(published);
+        assertThat(files()).containsExactly(tag + "-loading-42-1.csv");
+    }
+
+    /** The hub stopped before it sent anything, and the partner has another file of that name: nothing was delivered. */
+    @Test
+    void anotherFileUnderTheNameOfALostRunDeliversNothing() throws Exception {
+        parcel("42", "P-1", "1.5");
+        put(path("loading-42-1.csv"), "somebody else's\n");
+        enter("42");
+        UUID lost = running(1);
+        end(lost, "interrupted");
+
+        retry(lost);
+
+        ExportRunView refused = runs().getLast();
+        assertThat(refused.failureCode()).isEqualTo(ExportFailureCode.COLLISION);
+        assertThat(listed().get("undelivered")).isEqualTo(1);
+        assertThat(remote(path("loading-42-1.csv"))).isEqualTo("somebody else's\n");
+    }
+
+    /** The same bytes with no lost run before: another gesture put them there, and the name is taken, as always. */
+    @Test
+    void theSameBytesAreACollisionWhenNoRunWasLost() throws Exception {
+        parcel("42", "P-1", "1.5");
+        enter("42");
+        drainAll();
+        UUID first = runs().getFirst().id();
+        undeliver(first, "publication");
+
+        retry(first);
+
+        assertThat(runs().getLast().failureCode()).isEqualTo(ExportFailureCode.COLLISION);
+        assertThat(listed().get("undelivered")).isEqualTo(1);
+    }
+
+    private void retry(UUID run) throws Exception {
+        given().headers(TestIdentity.tenantAndUser(TENANT))
+            .post("/api/exports/" + EXPORT + "/runs/" + run + "/retry").then().statusCode(202);
+        drainAll();
+    }
+
+    /** The waiting document taken by a run that is not over, its {@code attempt}th. */
+    private UUID running(int attempt) {
+        UUID run = Jdbc.queryOne(adminDs, "running", "INSERT INTO connector.export_run (tenant_id, export_id, export_name, "
+            + "scope, entity_name, destination_kind, manifest_sha256, trigger, artifact_time, status, started_at, event_id, "
+            + "doc_key, entry_seq, attempt, retry_of, root_run_id) SELECT tenant_id, export_id, export_name, scope, entity_name, "
+            + "'sftp', 'x', 'entry', observed_at, 'Running', now(), event_id, doc_key, entry_seq, ?, run_id, run_id "
+            + "FROM connector.export_obligation WHERE tenant_id = ? RETURNING id", ps -> {
+                ps.setInt(1, attempt);
+                ps.setLong(2, TENANT);
+            }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+        Jdbc.update(adminDs, "taken", "UPDATE connector.export_obligation SET status = 'Taken', run_id = ?, attempts = ? "
+            + "WHERE tenant_id = ?", ps -> {
+                ps.setObject(1, run);
+                ps.setInt(2, attempt);
+                ps.setLong(3, TENANT);
+            });
+        return run;
+    }
+
+    /** {@code run} ends as {@code code}. */
+    private void end(UUID run, String code) {
+        Jdbc.update(adminDs, "end", "UPDATE connector.export_run SET status = 'Failed', ended_at = now(), failure_code = ?, "
+            + "failure_reason = 'it' WHERE id = ?", ps -> {
+                ps.setString(1, code);
+                ps.setObject(2, run);
+            });
+    }
+
+    /** The hub died between the file's publication and its record. */
+    private void lose(UUID run) {
+        undeliver(run, "interrupted");
+    }
+
+    private void undeliver(UUID run, String code) {
+        Jdbc.update(adminDs, "no receipt", "UPDATE connector.export_run SET status = 'Failed', failure_code = ?, "
+            + "failure_reason = 'it', row_count = NULL, byte_count = NULL, sha256 = NULL, location = NULL WHERE id = ?", ps -> {
+                ps.setString(1, code);
+                ps.setObject(2, run);
+            });
+    }
+
+    /** One the Export no longer owes — its subscription changed since, so its retry is refused — needs no hand. */
+    @Test
+    void aFailedDocumentOfAnotherSubscriptionIsNotCounted() throws Exception {
+        enter("42");
+        drainAll();
+        assertThat(listed().get("undelivered")).isEqualTo(1);
+
+        applyExport(loadings(), "shipped").statusCode(200);
+
+        assertThat(listed().get("undelivered")).isNull();
+    }
 }

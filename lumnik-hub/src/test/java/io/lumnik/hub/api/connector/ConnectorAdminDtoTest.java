@@ -32,7 +32,7 @@ class ConnectorAdminDtoTest {
 
     @Test
     void a_queued_run_lists_without_a_start() {
-        RunAdminDto dto = RunAdminDto.from(queued(), null, 0, "c", "e", new RunEvaluation.Snapshot(table -> new ProcessManifestStore.ProcessSet(true, "f"), table -> false, Position.ORIGIN));
+        RunAdminDto dto = RunAdminDto.from(queued(), null, 0, "c", "e", null, new RunEvaluation.Snapshot(table -> new ProcessManifestStore.ProcessSet(true, "f"), table -> false, Position.ORIGIN));
         assertThat(dto.status()).isEqualTo("Queued");
         assertThat(dto.startedAt()).isNull();
         assertThat(dto.endedAt()).isNull();

@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.mapping.MappingState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -82,6 +83,16 @@ class ParseNumberAutoSeparatorTest {
     MappingState s = new MappingState();
 
     assertThat(parse("negatives-in-parens: true", "(1,234)", s)).isNull();
+    assertThat(s.counters().cellErrors().get()).isEqualTo(1);
+  }
+
+  /** #2835: parentheses and a sign say the sign twice; {@code (-5)} was read as 5. */
+  @ParameterizedTest
+  @ValueSource(strings = {"(-5)", "( -5 )", "(+5)", "(-1 234,50 €)", "(€-5)"})
+  void aSignInsideParenthesesIsRefusedAndCounted(String cell) throws Exception {
+    MappingState s = new MappingState();
+
+    assertThat(parse("negatives-in-parens: true", cell, s)).isNull();
     assertThat(s.counters().cellErrors().get()).isEqualTo(1);
   }
 

@@ -227,7 +227,9 @@ warning: This table has no declared key. Each changed version is observed as a n
 
 `on.table` can be the view of a `match:` Entity: `connector.v_<entity>`. A change in any of the
 Entity's source tables re-evaluates the **fused row** it belongs to. So `when` may read columns that no
-single source holds: a credit limit from the ERP and a segment from the CRM.
+single source holds: a credit limit from the ERP and a segment from the CRM. A row that leaves a source's file, or
+that takes another key, re-evaluates the fused row it was part of too: what the other sources say then shows.
+Deleting a connector or an endpoint re-evaluates nothing.
 
 ```yaml
 spec:

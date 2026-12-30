@@ -154,7 +154,7 @@ class CsvCheckpointFallbackMatrixTest {
     Path file = sixRows(tmp);
     var reader = GlobReaders.of(file.toString(), DEFAULTS);
     List<Map<String, Object>> all = runWithCursorMutation(reader, 2, c -> editNode(c, n ->
-        ((ObjectNode) n.get("version")).put("size", n.get("version").get("size").asLong() + 1)));
+        ((ObjectNode) n.get("version")).put("lastModified", "2020-01-01T00:00:00Z")));
     assertThat(ids(all)).containsExactly("1", "2", "3", "4", "5", "6");
   }
 
@@ -187,13 +187,15 @@ class CsvCheckpointFallbackMatrixTest {
   }
 
   @Test
-  void truncated_file_fails_the_version_token_and_falls_back(@TempDir Path tmp) throws Exception {
+  void a_truncated_file_whose_position_holds_no_fingerprint_falls_back(@TempDir Path tmp) throws Exception {
     Path file = sixRows(tmp);
     var reader = GlobReaders.of(file.toString(), DEFAULTS);
     ConnectorContext run = ReaderTestContexts.newRun();
     var r1 = reader.read(2, ConnectorCursor.empty(), run);
     List<Map<String, Object>> all = new ArrayList<>(((ReadResult.HasMore<Map<String, Object>>) r1).records());
-    ConnectorCursor c1 = ((ReadResult.HasMore<Map<String, Object>>) r1).nextCursor();
+    // as a build from before #2829 stored it; one that holds the content's fingerprint is refused (CsvReplacedWhileReadTest)
+    ConnectorCursor c1 = editNode(((ReadResult.HasMore<Map<String, Object>>) r1).nextCursor(),
+        n -> ((ObjectNode) n.get("version")).remove("sha256"));
 
     // The file is truncated between chunks: same prefix, rows 4..6 gone. The stored version
     // token no longer matches → the checkpoint must not be trusted; skip-parse re-reads the

@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasToString;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -282,7 +283,7 @@ class ExportMetricRunResourceIT extends ExportMetricITSupport {
         given().headers(TestIdentity.tenantAndUser(TENANT)).get("/api/exports/" + EXPORT + "/runs/" + same).then()
             .statusCode(200)
             .body("status", equalTo("Unchanged"))
-            .body("generation", equalTo((int) g2))
+            .body("generation", hasToString(String.valueOf(g2)))
             .body("sameAsRun", equalTo(first.toString()))
             .body("sameAsLocation", equalTo(path("coverage-" + g1 + ".csv")));
         retry(same).statusCode(409).body("error", equalTo("run " + same + " is Unchanged; only a Failed run can be retried"));

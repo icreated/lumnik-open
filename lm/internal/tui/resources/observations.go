@@ -147,7 +147,7 @@ func (o *Observations) selected() (client.Observation, bool) {
 }
 
 func (o *Observations) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	if ev.Rune() == 'r' {
+	if Typed(ev) == 'r' {
 		o.Refresh()
 		return nil
 	}

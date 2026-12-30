@@ -32,6 +32,8 @@ import java.util.stream.Stream;
  * predates it (unknown). A measure's {@code unit} is null for a count or a date. {@code across} is empty when the
  * metric declares none (the key is then absent, #2161); so is {@code overTime} (#2248), {@code periods} (#2304) and
  * {@code durations} (#2330). {@code rules}: what its compilation did that an earlier hub's did not ({@link CompiledRules}).
+ * The JSON of a materialised metric also holds {@code computes}, a hash of its SQL that only
+ * {@link MetricViewCompiler#sameDefinition} reads (#2839).
  */
 public record StoredCitation(String title, String description, Grain grain, Boolean grouped, List<Measure> measures,
                              List<AcrossEntry> across, List<OverTimeEntry> overTime, List<PeriodsEntry> periods,

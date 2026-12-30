@@ -7,7 +7,7 @@
 <div class="lm-meta-item" markdown>
 <strong>Read-only first</strong>
 
-Your source system is never written to. Ingest first, risk nothing.
+The hub reads your databases, APIs and files, and writes no data back. Ingest first, risk nothing.
 </div>
 <div class="lm-meta-item" markdown>
 <strong>Fuse, conflicts kept</strong>

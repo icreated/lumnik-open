@@ -145,7 +145,7 @@ func (o *Outputs) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		})
 		return nil
 	}
-	if ev.Rune() == 'r' {
+	if Typed(ev) == 'r' {
 		o.Refresh()
 		return nil
 	}

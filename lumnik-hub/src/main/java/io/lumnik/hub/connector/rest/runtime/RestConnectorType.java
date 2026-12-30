@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.rest.runtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
 import io.lumnik.hub.connector.api.ItemWriter;
@@ -12,6 +13,7 @@ import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.rest.RestHttpClient;
 import io.lumnik.hub.connector.rest.Urls;
+import io.lumnik.hub.connector.rest.auth.SecretRedactor;
 import io.lumnik.hub.connector.rest.auth.AuthProviderRegistry;
 import io.lumnik.hub.connector.rest.pagination.PaginationFactory;
 import io.lumnik.hub.connector.rest.reliability.RateLimiterRegistry;
@@ -19,8 +21,12 @@ import io.lumnik.hub.connector.secret.SecretRefs;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * ConnectorType registration for the REST connector.
@@ -78,6 +84,35 @@ public class RestConnectorType implements ConnectorType {
         requireBaseUrl(config);
         // auth is OPTIONAL — an omitted auth block means `none` at runtime (e.g. 10-offset-none.yaml).
         // When present, auth.kind is validated cross-field by RestConnectorValidator/AuthBlockValidator.
+    }
+
+    /** What the request asks for beside its method and path, a query or a body included: each names other rows. */
+    private static final List<String> REQUEST = List.of("base_url", "graphql_path", "query", "variables", "body", "header", "soap_action");
+
+    @Override
+    public Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+        Map<String, Object> place = new HashMap<>();
+        place.put("method", Text.blank(method) ? "GET" : method);
+        place.put("path", path);
+        for (String part : REQUEST) place.put(part, config.get(part));
+        place.put("headers", headers(config.get("headers")));
+        if (config.get("target") instanceof Map<?, ?> target) place.put("target.table", target.get("table"));
+        // one answer may hold several lists; how the pages follow each other, and how large they are, changes no row
+        if (config.get("pagination") instanceof Map<?, ?> pages) place.put("pagination.response_path", pages.get("response_path"));
+        // the stored mark is of one field, asked through one parameter; a full read has none
+        if (config.get("incremental") instanceof Map<?, ?> mark && "watermark".equals(mark.get("mode"))) {
+            for (String part : List.of("param", "watermark_path")) place.put("incremental." + part, mark.get(part));
+        }
+        return place;
+    }
+
+    /** The declared headers, sorted: one may choose a company. One that carries a credential chooses no rows. */
+    private static List<String> headers(Object declared) {
+        if (!(declared instanceof List<?> list)) return List.of();
+        return list.stream().filter(Map.class::isInstance).map(h -> (Map<?, ?>) h)
+            .filter(h -> !SecretRedactor.isSecretHeaderName(String.valueOf(h.get("name"))))
+            .map(h -> String.valueOf(h.get("name")).toLowerCase(Locale.ROOT) + ": " + h.get("value") + " " + h.get("value_env"))
+            .sorted().toList();
     }
 
     /**

@@ -44,6 +44,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 
 import java.util.*;
+import java.util.function.UnaryOperator;
 
 @ConnectorTypeId(JdbcConnectorType.TYPE_ID)
 @ApplicationScoped
@@ -96,6 +97,29 @@ public class JdbcConnectorType implements ConnectorType {
       throw new ConfigValidationException(
           "chunk_size is not a knob — jdbc chunking is fixed at 500 rows per read; remove it");
     validateRename(readRename(config));
+  }
+
+  /** The database, the table and the hub table; a user, a password or a driver setting reaches the same rows. */
+  @Override
+  public Map<String, Object> place(Map<String, Object> config, String method, String path, UnaryOperator<String> secrets) {
+    Map<String, Object> place = new HashMap<>();
+    if (config.get("url") instanceof String url) place.put("url", database(url));
+    place.put("schema", config.get("schema"));
+    place.put("name", config.get("name"));
+    place.put("target", hubName(config));
+    return place;
+  }
+
+  /**
+   * The url without its settings, nor the user Oracle's thin driver takes before the {@code @}, whose password may hold a
+   * {@code ?}: {@code jdbc:oracle:thin:u/p@…}. Elsewhere an {@code @} belongs to the address.
+   */
+  static String database(String url) {
+    String thin = "jdbc:oracle:thin:";
+    int at = url.startsWith(thin) ? url.indexOf('@') : -1;
+    String address = at < 0 ? url : thin + url.substring(at + 1);
+    int settings = address.indexOf('?');
+    return settings < 0 ? address : address.substring(0, settings);
   }
 
   private static void requirePlainIdentifier(String key, String value) {

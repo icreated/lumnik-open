@@ -259,6 +259,8 @@ class PaginationPresetEngineIT {
             .willReturn(okJson("{\"products\":[{\"id\":1,\"reference\":\"demo_1\"},{\"id\":2,\"reference\":\"demo_3\"}]}")));
         stubFor(get(urlPathEqualTo("/api/products")).withQueryParam("limit", equalTo("2,2"))
             .willReturn(okJson("{\"products\":[{\"id\":3,\"reference\":\"demo_6\"}]}")));
+        // past the last product, its JSON drops the resource's name
+        stubFor(get(urlPathEqualTo("/api/products")).withQueryParam("limit", equalTo("3,2")).willReturn(okJson("[]")));
 
         UUID id = apply("{\"metadata\":{\"name\":\"ps-" + Long.toUnsignedString(System.nanoTime()) + "\",\"connector_type\":\"rest-generic\"},"
             + "\"spec\":{\"base_url\":\"" + base + "/api\",\"endpoints\":[{"
@@ -270,7 +272,7 @@ class PaginationPresetEngineIT {
         RunStatus s = TenantContext.callAsSystem(() -> engine.runSync(id, new RunTrigger.Manual(1L)));
         assertInstanceOf(RunStatus.Completed.class, s);
         assertEquals(3L, count(table));
-        verify(2, getRequestedFor(urlPathEqualTo("/api/products")).withQueryParam("output_format", equalTo("JSON")));
+        verify(3, getRequestedFor(urlPathEqualTo("/api/products")).withQueryParam("output_format", equalTo("JSON")));
         verify(0, getRequestedFor(urlPathEqualTo("/api/products")).withQueryParam("offset", matching(".*")));
     }
 
@@ -288,6 +290,9 @@ class PaginationPresetEngineIT {
             .willReturn(aResponse().withHeader("Content-Type", "text/xml;charset=utf-8").withBody(
                 "<prestashop xmlns:xlink=\"http://www.w3.org/1999/xlink\"><products>" + psProduct(3, "demo_6", "Mug The best is yet to come")
                     + "</products></prestashop>")));
+        stubFor(get(urlPathEqualTo("/api/products")).withQueryParam("limit", equalTo("3,2"))
+            .willReturn(aResponse().withHeader("Content-Type", "text/xml;charset=utf-8").withBody(
+                "<prestashop xmlns:xlink=\"http://www.w3.org/1999/xlink\"><products></products></prestashop>")));
 
         UUID id = apply("{\"metadata\":{\"name\":\"psx-" + Long.toUnsignedString(System.nanoTime()) + "\",\"connector_type\":\"rest-generic\"},"
             + "\"spec\":{\"base_url\":\"" + base + "/api\",\"endpoints\":[{"

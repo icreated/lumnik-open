@@ -52,7 +52,48 @@ class EventStreamIdCursorIT {
     String markerA = "SSE-A-" + nonce;
     String markerB = "SSE-B-" + nonce;
 
-    HttpRequest request = HttpRequest.newBuilder(URI.create(streamUrl + "?topic=connector.run.*"))
+    tailing("?topic=connector.run.*", seen -> {
+      // The two events share this created_at; only their ids differ. (What the subscription cursors
+      // ON is the production question this fixes — id now; the value here just fabricates the tie.)
+      // Kept a moment ahead so it clears the tail's starting point regardless of the cursor's shape.
+      Timestamp tie = Timestamp.from(Instant.now().plusSeconds(2));
+
+      // A first — wait until it is actually delivered, which means a tick ran and advanced the cursor
+      // PAST A before B exists. Event-driven, not a fixed sleep, so a slow CI node cannot miss a tick.
+      seed(markerA, tie);
+      assertThat(waitFor(seen, markerA, 12_000))
+          .as("A (the first at this created_at) must be delivered, advancing the cursor").isTrue();
+
+      // B carries the SAME created_at as the already-delivered A, with a higher id.
+      seed(markerB, tie);
+      assertThat(waitFor(seen, markerB, 12_000))
+          .as("B shares A's created_at — a wall-clock cursor loses it; an id cursor must not")
+          .isTrue();
+    });
+  }
+
+  /** #2837: an event one part of the hub writes for another is nobody else's, asked for by its name or by none. */
+  @Test
+  void the_hubs_own_events_are_not_shown() throws Exception {
+    String nonce = Long.toString(System.nanoTime());
+    tailing("", seen -> {
+      Timestamp now = Timestamp.from(Instant.now().plusSeconds(2));
+      seed("SSE-OWN-" + nonce, now, "hub.row.left");
+      seed("SSE-NEXT-" + nonce, now);
+      assertThat(waitFor(seen, "SSE-NEXT-" + nonce, 12_000)).isTrue();
+      synchronized (seen) {
+        assertThat(seen.toString()).doesNotContain("SSE-OWN-" + nonce).doesNotContain("hub.row.left");
+      }
+    });
+  }
+
+  private interface Probe {
+    void on(StringBuilder seen) throws Exception;
+  }
+
+  /** The stream asked with {@code query}, read into a buffer while {@code probe} runs. */
+  private void tailing(String query, Probe probe) throws Exception {
+    HttpRequest request = HttpRequest.newBuilder(URI.create(streamUrl + query))
         .headers(TestIdentity.TENANT_HEADER, "1", TestIdentity.USER_HEADER, "1")
         .GET().build();
     HttpClient client = HttpClient.newHttpClient();
@@ -73,22 +114,7 @@ class EventStreamIdCursorIT {
     reader.start();
 
     try {
-      // The two events share this created_at; only their ids differ. (What the subscription cursors
-      // ON is the production question this fixes — id now; the value here just fabricates the tie.)
-      // Kept a moment ahead so it clears the tail's starting point regardless of the cursor's shape.
-      Timestamp tie = Timestamp.from(Instant.now().plusSeconds(2));
-
-      // A first — wait until it is actually delivered, which means a tick ran and advanced the cursor
-      // PAST A before B exists. Event-driven, not a fixed sleep, so a slow CI node cannot miss a tick.
-      seed(markerA, tie);
-      assertThat(waitFor(seen, markerA, 12_000))
-          .as("A (the first at this created_at) must be delivered, advancing the cursor").isTrue();
-
-      // B carries the SAME created_at as the already-delivered A, with a higher id.
-      seed(markerB, tie);
-      assertThat(waitFor(seen, markerB, 12_000))
-          .as("B shares A's created_at — a wall-clock cursor loses it; an id cursor must not")
-          .isTrue();
+      probe.on(seen);
     } finally {
       // Close the stream and join the reader even if an assertion fails, so the connection and the
       // daemon reader thread do not leak into the test JVM.
@@ -108,14 +134,19 @@ class EventStreamIdCursorIT {
   }
 
   private void seed(String marker, Timestamp createdAt) throws Exception {
+    seed(marker, createdAt, "connector.run.completed");
+  }
+
+  private void seed(String marker, Timestamp createdAt, String type) throws Exception {
     String sql = "INSERT INTO core.event_outbox "
         + "(tenant_id, event_type, source, payload, occurred_at, created_at) "
-        + "VALUES (1, 'connector.run.completed', 'system', ?::jsonb, ?, ?)";
+        + "VALUES (1, ?, 'system', ?::jsonb, ?, ?)";
     try (Connection c = adminDs.getConnection();
          PreparedStatement ps = c.prepareStatement(sql)) {
-      ps.setString(1, "{\"marker\":\"" + marker + "\"}");
-      ps.setTimestamp(2, createdAt);
+      ps.setString(1, type);
+      ps.setString(2, "{\"marker\":\"" + marker + "\"}");
       ps.setTimestamp(3, createdAt);
+      ps.setTimestamp(4, createdAt);
       ps.executeUpdate();
     }
   }

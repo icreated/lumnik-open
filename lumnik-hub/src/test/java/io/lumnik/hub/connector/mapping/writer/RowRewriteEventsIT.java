@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.mapping.writer;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.runtime.OwnedRunScope;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.event.RowEventGate;
 import io.quarkus.agroal.DataSource;
@@ -122,13 +123,13 @@ class RowRewriteEventsIT {
             List.of(), true);
         UUID first = run();
         write(spec, first, "h1", row("A", at(0), 1));
-        stage.publish(spec, TENANT, SOURCE, first, CONNECTOR, true);
+        stage.publish(spec, TENANT, SOURCE, first, CONNECTOR, true, new OwnedRunScope("test"));
         execSql(adminDs, "ALTER TABLE " + DynamicTableWriter.fqn(RefreshStage.of(spec))
             + " ADD COLUMN _row_hash_form_one text");
         UUID second = run();
         write(spec, second, "h2", row("A", at(0), 2));
 
-        stage.publish(spec, TENANT, SOURCE, second, CONNECTOR, true);
+        stage.publish(spec, TENANT, SOURCE, second, CONNECTOR, true, new OwnedRunScope("test"));
 
         assertThat(hashOf(table(spec), "A")).isEqualTo("h2");
         assertThat(scalar(adminDs, "SELECT count(*) FROM pg_attribute WHERE attrelid = '" + table(spec)

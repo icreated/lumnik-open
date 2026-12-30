@@ -364,7 +364,7 @@ public class MetricMaterializer {
             + "AND coverage_fingerprint IS NOT NULL", ps -> {
                 ps.setLong(1, due.tenant());
                 ps.setString(2, due.metric());
-            }, rs -> new Coverage(Jdbc.instant(rs, 1), rs.getString(2))).orElse(null);
+            }, rs -> new Coverage(Jdbc.instant(rs, 1), rs.getString(2), false)).orElse(null);
         Coverage coverage = MetricCoverage.floor(MetricCoverage.walk(c, due.tenant(), entity), current);
         Jdbc.queryOne(c, "MetricMaterializer.build coverage setting", "SELECT set_config(?, ?, true)", ps -> {
             ps.setString(1, OverTimeSql.SETTING);

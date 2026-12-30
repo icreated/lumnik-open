@@ -72,7 +72,7 @@ $ curl -s https://<hub>/scim/v2/Users -H "Authorization: Bearer <a user JWT>"
 
 | Verb | Path | Does |
 |---|---|---|
-| `POST` | `/Users` | find-or-create by `(issuer, externalId)`, then apply `active` + profile. `201`. `externalId` required. Revives a soft-deleted user (see below); with `active: true` it also re-activates a user archived through the users API |
+| `POST` | `/Users` | find-or-create by `(issuer, externalId)`, then apply `active` + profile. `201`. `externalId` required. Revives a soft-deleted user (see below); with `active: true` it also re-activates a user archived through the users API. For a new user, a `userName` another user of the tenant holds is `409`, `scimType: uniqueness`; a user already known by its `externalId` keeps the name it had |
 | `GET` | `/Users/{id}` | one user by lumnik id. `404` if absent, deleted, or keyed to another issuer |
 | `GET` | `/Users?filter=…` | **only** `externalId eq "x"` and `userName eq "x"`; 0 or 1 result. Any other filter answers an **empty list**. Soft-deleted excluded, deactivated included |
 | `PUT` | `/Users/{id}` | full replace: `active`, display name, primary email |

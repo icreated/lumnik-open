@@ -193,17 +193,22 @@ func exportCells(r exportRow) []string {
 }
 
 // exportState is why an export is not delivering: a unit moved under it (#2485), its queue held (#2234), or its
-// subscription unable to fire (#2233). Empty while it delivers: a failed run is LAST RUN's to say.
+// subscription unable to fire (#2233); then the documents that failed and never left (#2843), whatever holds it. Empty
+// while it delivers: a failed run is LAST RUN's to say.
 func exportState(r exportRow) string {
+	var why []string
 	switch {
 	case r.UnitSuspended != "":
-		return "suspended: " + r.UnitSuspended + " — apply it again"
+		why = append(why, "suspended: "+r.UnitSuspended+" — apply it again")
 	case r.Queue != nil:
-		return r.Queue.State
+		why = append(why, r.Queue.State)
 	case r.Waiting != "":
-		return "waiting: " + r.Waiting
+		why = append(why, "waiting: "+r.Waiting)
 	}
-	return ""
+	if r.Undelivered > 0 {
+		why = append(why, r.UndeliveredWords())
+	}
+	return strings.Join(why, "; ")
 }
 
 // queueLines is a held queue in a describe (#2234): its state, cause, next attempt and the deliveries waiting.
@@ -337,7 +342,7 @@ func (p *Exports) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 			p.Refresh()
 		}
 		return nil
-	case ev.Rune() == 'R':
+	case Typed(ev) == 'R':
 		name, on := p.export, p.exportOn
 		if it, ok := p.selectedExport(); ok {
 			name, on = it.Name, it.EntryOn()
@@ -368,7 +373,7 @@ func (p *Exports) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 			return client.ExportStarted{RunID: r.RunID, DeliveryID: r.DeliveryID}, err
 		})
 		return nil
-	case ev.Rune() == 'e':
+	case Typed(ev) == 'e':
 		if it, ok := p.selectedExport(); ok && p.onEdit != nil {
 			p.inFlight.background(p.app, "e", p.toast, func() func() {
 				yaml, err := p.client.ExportManifest(it.Name)

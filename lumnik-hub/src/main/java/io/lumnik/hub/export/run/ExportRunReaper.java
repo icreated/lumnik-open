@@ -14,6 +14,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,8 +36,11 @@ import java.util.UUID;
  * run that finished meanwhile is never overwritten.
  *
  * <p>The failure is {@code interrupted}: the hub cannot know whether the artifact was published,
- * so the ledger under-reports rather than over-reports. Runs at startup and on every
- * {@link ExportScheduler} tick.
+ * so the ledger under-reports rather than over-reports. The delivery such a run had taken — an entry's document, a
+ * metric's result — goes back to the head of its queue (#2843), or nothing would ever send it again; the queue pauses
+ * first, as for a destination that cannot be reached, so a document that takes the hub down does not do it in a loop.
+ * An artifact published just before the hub died makes the new attempt a {@code collision}: never a second file under
+ * its name. Runs at startup and on every {@link ExportScheduler} tick.
  */
 @ApplicationScoped
 public class ExportRunReaper {
@@ -48,7 +52,8 @@ public class ExportRunReaper {
 
     /** A status sweep, cross-tenant on the admin datasource: definitions only, never data. */
     private static final String SELECT_RUNNING =
-        "SELECT id, tenant_id, export_id, export_name FROM connector.export_run " +
+        "SELECT id, tenant_id, export_id, export_name, trigger, event_id, doc_key, entry_seq, artifact_time, metric, "
+        + "manifest_sha256 FROM connector.export_run " +
         "WHERE status = '" + ExportRunStatus.RUNNING.sqlValue() + "'";
 
     /** The same knob as {@code RunReaper}'s: zero in production, set by the test profile. */
@@ -61,7 +66,9 @@ public class ExportRunReaper {
     /** A run this reaper failed, and the export whose runs it was blocking. */
     public record Reaped(UUID runId, String export) {}
 
-    private record Candidate(UUID runId, long tenantId, UUID exportId, String export) {}
+    /** {@code end}: the delivery the run had taken, and what its loss does to the queue; null for a run that took none. */
+    private record Candidate(UUID runId, long tenantId, UUID exportId, String export,
+                             ExportRunLedger.DeliveryEnd end) {}
 
     /** After Flyway (@Priority(2)) — the run table must exist. */
     void onStart(@Observes @Priority(6) StartupEvent ev) {
@@ -105,7 +112,21 @@ public class ExportRunReaper {
 
     private boolean reapIfAbandoned(Candidate c, Instant endedAt) throws SQLException {
         return RunLock.runIfAbandoned(adminDs, c.exportId(), () -> TenantScope.get(c.tenantId(), () ->
-            QuarkusTransaction.requiringNew().call(() -> ledger.fail(c.runId(), endedAt, ExportFailureCode.INTERRUPTED, REASON))));
+            QuarkusTransaction.requiringNew().call(() ->
+                ledger.fail(c.runId(), endedAt, ExportFailureCode.INTERRUPTED, REASON, c.end()))));
+    }
+
+    private static Candidate candidate(ResultSet rs) throws SQLException {
+        long tenant = rs.getLong(2);
+        String export = rs.getString(4);
+        RunCause delivery = switch (ExportTrigger.fromSql(rs.getString(5))) {
+            case ENTRY -> new RunCause.Entered(rs.getLong(6), rs.getString(7), rs.getLong(8), Jdbc.instant(rs, 9));
+            case METRIC -> new RunCause.Published(rs.getString(10));
+            case MANUAL, SCHEDULE -> null;
+        };
+        return new Candidate(rs.getObject(1, UUID.class), tenant, rs.getObject(3, UUID.class), export,
+            delivery == null ? null
+                : new ExportRunLedger.DeliveryEnd(tenant, export, delivery, rs.getString(11), QueueReaction.PAUSE));
     }
 
     /** Every Running row, or only those started at or before {@code startedBy} when it is set. */
@@ -114,8 +135,7 @@ public class ExportRunReaper {
         try {
             return Jdbc.query(adminDs, "ExportRunReaper running runs", sql,
                     ps -> { if (startedBy != null) ps.setObject(1, startedBy.atOffset(ZoneOffset.UTC)); },
-                    rs -> new Candidate(rs.getObject(1, UUID.class), rs.getLong(2),
-                            rs.getObject(3, UUID.class), rs.getString(4)));
+                    ExportRunReaper::candidate);
         } catch (RuntimeException e) {
             // Fail open (a broken reaper must not block boot or the scheduler), but LOUDLY:
             // an unreaped zombie refuses every later run of its export.

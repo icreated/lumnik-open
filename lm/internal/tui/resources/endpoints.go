@@ -200,7 +200,7 @@ func (p *Endpoints) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		p.purge()
 		return nil
 	}
-	switch ev.Rune() {
+	switch Typed(ev) {
 	case 'r':
 		p.Refresh()
 		return nil

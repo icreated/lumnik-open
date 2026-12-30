@@ -7,6 +7,7 @@ import org.apache.commons.csv.CSVRecord;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -150,12 +151,13 @@ public final class DelimiterDetector {
 
   /** The last record of a cut sample is cut too, and does not count; a quote left open there says nothing either. */
   private static Split split(String sample, char delimiter, Character escape) {
-    CSVFormat format = CSVFormat.Builder.create(CSVFormat.DEFAULT).setDelimiter(delimiter).setEscape(escape).build();
+    CSVFormat format = CSVFormat.Builder.create(CSVFormat.DEFAULT).setDelimiter(delimiter)
+        .setEscape(LiteralEscapes.forParser(escape, delimiter)).build();
     boolean cut = sample.length() == SAMPLE_CHARS;
     List<Integer> widths = new ArrayList<>();
     int stray = 0;
     boolean stopped = false;
-    try (CSVParser parser = CSVParser.parse(sample, format)) {
+    try (CSVParser parser = CSVParser.parse(LiteralEscapes.over(new StringReader(sample), escape), format)) {
       for (CSVRecord r : parser) {
         widths.add(r.size());
         for (String value : r) if (holdsAnothersQuote(value)) stray++;

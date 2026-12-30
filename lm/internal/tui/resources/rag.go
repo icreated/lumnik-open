@@ -124,7 +124,7 @@ func ragTitle(st *client.RagStatus) string {
 }
 
 func (r *Rag) handleKey(ev *tcell.EventKey) *tcell.EventKey {
-	if ev.Rune() == 'R' {
+	if Typed(ev) == 'R' {
 		r.reindex()
 		return nil
 	}

@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
 # ── build: compile the multi-module reactor (hub + its module deps) ──
-FROM maven:3.9-eclipse-temurin-25 AS build
+# On the builder's own platform: the jars are the same for every one, so a build for another never compiles emulated.
+# The default is for a builder without BuildKit, which does not name its platform.
+FROM --platform=${BUILDPLATFORM:-linux/amd64} maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /src
 COPY . .
 # Extra Maven profiles, e.g. -Psearch-cluster. Empty in every published image: a Search provider is

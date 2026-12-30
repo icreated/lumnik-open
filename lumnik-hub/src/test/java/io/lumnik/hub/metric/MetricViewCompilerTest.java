@@ -73,12 +73,13 @@ class MetricViewCompilerTest {
         assertThat(outcomes).containsExactly(
             new MetricOutcome.Invalidated("was_valid", "sales", 1L, "entity deleted", true),
             new MetricOutcome.Invalidated("was_not", "sales", null, "entity deleted", false));
-        // each metric's generations and obligations, every tenant's, on the event's own connection; and the Processes
-        // watching it marked for a recheck, since nothing is published (#2212)
+        // each metric's generations and obligations, every tenant's, on the event's own connection; what the Entities joining
+        // it kept of its last result (#2839); and the Processes watching it marked for a recheck, since nothing is published (#2212)
         verify(c, times(2)).prepareStatement("DELETE FROM core.metric_generation WHERE metric = ?");
         verify(c, times(2)).prepareStatement("DELETE FROM core.metric_refresh WHERE metric = ?");
+        verify(c, times(2)).prepareStatement("DELETE FROM core.metric_join_memory WHERE metric = ?");
         verify(c, times(2)).prepareStatement(startsWith("UPDATE core.process_watch w SET recheck_due_at = now()"));
-        verify(ps, times(3)).setString(1, "was_valid");
-        verify(ps, times(3)).setString(1, "was_not");
+        verify(ps, times(4)).setString(1, "was_valid");
+        verify(ps, times(4)).setString(1, "was_not");
     }
 }

@@ -12,6 +12,11 @@ class EventPatternsTest {
     @Test
     void an_exact_type_matches_only_itself() {
         assertTrue(EventPatterns.matches("decision.raised", "decision.raised"));
+        // the hub's own event, written by one of its parts for another (#2837); an operator's hook may name its own hub.*
+        for (String pattern : new String[] {"hub.*", "hub.row.*", "hub.row.left"}) assertFalse(EventPatterns.matches(pattern, "hub.row.left"));
+        assertTrue(EventPatterns.refusal("hub.row.left").contains("the hub's own"));
+        assertNull(EventPatterns.refusal("hub.*"));
+        assertTrue(EventPatterns.matches("hub.*", "hub.order.checked"));
         assertFalse(EventPatterns.matches("decision.raised", "decision.raised.x"));
     }
 

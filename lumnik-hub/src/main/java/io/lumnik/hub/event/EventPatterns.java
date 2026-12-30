@@ -13,10 +13,13 @@ public final class EventPatterns {
 
     private static final String SUFFIX = ".*";
 
+    /** The hub's own event, written by one of its parts for another ({@link RowEventGate#ROW_LEFT}): no pattern reaches it. */
+    public static final String INTERNAL = "hub.row.left";
+
     private EventPatterns() {}
 
     public static boolean matches(String pattern, String eventType) {
-        if (pattern == null || eventType == null) return false;
+        if (pattern == null || eventType == null || eventType.equals(INTERNAL)) return false;
         if (pattern.equals(eventType)) return true;
         if (!pattern.endsWith(SUFFIX)) return false;
         int dotted = pattern.length() - 1;   // length of "prefix."
@@ -26,6 +29,7 @@ public final class EventPatterns {
     /** Why this pattern cannot be stored, or {@code null} when it is an accepted form. */
     public static String refusal(String pattern) {
         if (Text.blank(pattern)) return "an event pattern is empty";
+        if (pattern.equals(INTERNAL)) return "event pattern '" + pattern + "' is not accepted: that event is the hub's own";
         int star = pattern.indexOf('*');
         if (star < 0) return null;
         boolean finalDotStar = pattern.endsWith(SUFFIX) && star == pattern.length() - 1 && star > 1;

@@ -29,6 +29,11 @@ public class ConnectorTypeRegistry {
     }
   }
 
+  /** Whether this edition has the type. */
+  public boolean carries(String id) {
+    return byId.containsKey(id);
+  }
+
   public ConnectorType find(String id) {
     var t = byId.get(id);
     if (t == null) throw new UnknownConnectorTypeException(id);

@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.mapping.writer;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.runtime.OwnedRunScope;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.sql.SqlFailureText;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,7 @@ class WriterFailureTextTest {
         sweeper.adminDs = mock(AgroalDataSource.class);
         when(sweeper.adminDs.getConnection()).thenThrow(driver);
         return catchThrowableOfType(ConnectorException.class,
-            () -> sweeper.publish(mock(MappingTarget.Table.class), 1L, "src", UUID.randomUUID(), null, true));
+            () -> sweeper.publish(mock(MappingTarget.Table.class), 1L, "src", UUID.randomUUID(), null, true,
+                new OwnedRunScope("test")));
     }
 }

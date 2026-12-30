@@ -43,6 +43,7 @@ public class EndpointResource {
     @Inject ObjectMapper json;
     @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
     @Inject MetricRefreshStore metricRefreshes;
+    @Inject MovedPositions positions;   // #2832
 
     /**
      * The refusal for a non-hybrid endpoint, worded for the integrator (#1181): never the config key
@@ -88,6 +89,7 @@ public class EndpointResource {
             if (bad != null) return bad;
         }
 
+        positions.keep(connRepo.findById(cid));
         if (body.method() != null) ep.setMethod(body.method());
         if (body.path() != null) ep.setPath(InlineCredentials.restoredPath(body.path(), ep.getPath(), false));   // #2003
         if (body.schedule() != null) ep.setSchedule(body.schedule());

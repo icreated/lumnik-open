@@ -36,3 +36,14 @@ func TestHeaderCarriesTheName(t *testing.T) {
 		t.Errorf("and it must still say where you are, got %q", got)
 	}
 }
+
+// The state is drawn, not read as a colour tag (#2851): tview swallows a bare [RECONNECTING].
+func TestHeader_drawsTheStreamState(t *testing.T) {
+	h := NewHeader()
+	for _, state := range []string{"[CONNECTING]", "[RECONNECTING]", "[LIVE✓]"} {
+		h.SetLiveStatus(state)
+		if got := h.tv.GetText(true); !strings.Contains(got, state) {
+			t.Errorf("the header does not show %s: %q", state, got)
+		}
+	}
+}
