@@ -545,8 +545,12 @@ a new row, so it decides again — what the apply's warning announced.
   `lm process list` already says `observing`. A large one is read in the background
   (`baselining`, then `observing`), from where the apply stopped: a row that lands inside before the
   read reaches it is part of the starting point. A re-apply that changes the table or the condition reads again; one that
-  changes the message, the type, the key or the fields keeps what was seen. An Entity applied again
-  on another `match:` reads again too: each of its rows is another one.
+  changes the message, the type, the key or the fields keeps what was seen.
+- **You apply the Entity again.** The process takes a new starting point when the change can alter a value: `match:`, the
+  sources or their order, the column read, a join, `prefer:`, a formula, a unit. A new label, or a column added or removed,
+  changes nothing.
+- **You delete the connector that fills the table.** Its rows go, and the process waits
+  ([below](#the-connector-of-a-watched-table-is-deleted)).
 - **Off, then on.** `lm process enable` starts again from a new silent read: what changed while it
   was off was not seen ([Turn a process off](#turn-a-process-off)).
 - **An empty value is not « outside ».** When a column the condition reads is empty (a `NULL`, a
@@ -557,6 +561,36 @@ a new row, so it decides again — what the apply's warning announced.
   inside after that, it decides again. If it comes back sooner, it does not.
 - **While a large table is read**, the changes that arrive wait and are evaluated at the end: an
   order the read found outside that comes inside meanwhile decides, once.
+
+### The connector of a watched table is deleted
+
+`stock-ko` watches the table of the `stock-status` connector. The connector is deleted:
+
+```
+$ lm connector delete stock-status --force
+deleted: stock-status
+$ lm process list
+NAME      ON                        EMIT               ENABLED  STATE
+stock-ko  connector.t_stock_status  decision.stock-ko  true     baselining: the connector that filled its table was deleted: it starts again after the first run that fills it to the end
+```
+
+Apply the connector again, and run it:
+
+```
+$ lm apply -f stock-status.yaml
+Applied connector "stock-status" — 1 endpoint
+$ lm run get 64fc9cf4
+ID        CONNECTOR     ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE          EVALUATED
+64fc9cf4  stock-status  default   Completed  2   2    0        0             2026-12-31 10:44  2026-12-31 10:44  2026-12-31 10:44  no
+$ lm process list
+NAME      ON                        EMIT               ENABLED  STATE
+stock-ko  connector.t_stock_status  decision.stock-ko  true     observing
+```
+
+- **What the first run brings in decides nothing**: it is the new starting point. After it, a row that enters the condition
+  decides, as before.
+- **Several endpoints fill the table?** The process waits until each has read its source to the end.
+- **The table came from `lm csv ingest`?** Load the file again.
 
 ### Processes on REST tables
 
@@ -832,6 +866,7 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | a row already in the condition did not decide | it was inside when the process was applied (or enabled again, or its condition changed): it is the starting point | expected — it decides once it leaves the condition and enters again |
 | a row that stays in the condition decides nothing more | a decision is an entry, not a state | subscribe a webhook to `data.row.changed` to hear every change |
 | `lm process list` shows `baselining` for a while | the process is reading every row once, silently | wait; changes made meanwhile are evaluated when it ends |
+| `lm process list` shows `baselining: the connector that filled its table was deleted: …` | the table's rows went with their connector | apply a connector that fills it, and run each of its endpoints to its end; or remove the process (`lm process rm`) |
 | `lm process list` shows `baselining: the table it watches no longer exists` | the table was dropped since the apply | run its connector again, or remove the process (`lm process rm`); the hub tries the read again every two minutes |
 | `lm process list` shows `baselining: the Entity view it watches no longer exists — apply the Entity again` | the Entity's view was dropped with a table it read | apply the Entity again (`lm entity apply`); running a connector does not rebuild the view |
 | `lm process list` shows `baselining: a match column of its Entity no longer exists — apply the Entity again` | a column the Entity matches on is gone from its view | apply the Entity again |

@@ -338,8 +338,8 @@ filter:
 - Each entry is `column` plus `equals` (one value) or `in` (a list), never both. A row is kept only
   when **every** entry matches.
 - `column` can be any column of the entity, even one you do not export.
-- Values must match exactly what the entity holds: `Gold` is not `GOLD`. An empty cell never
-  matches.
+- Values must match exactly what the entity holds: `Gold` is not `GOLD`. An empty cell never matches. The blanks
+  at the end of a `CHAR` column do not count.
 - Quote a value that looks like a number: `equals: "2024"`.
 
 ### Formatters
@@ -621,6 +621,8 @@ It is a new run, `ATTEMPT 2`. It writes the whole file again, under the
 - The scheduler checks every minute and runs the export's **latest due slot, once**.
 - **There is no back-fill.** After an outage, only the latest slot runs. An export applied after
   today's slot waits for the next one.
+- **A changed schedule starts at its next slot.** Move 04:00 to 05:00 in the afternoon: the first file at 05:00
+  leaves tomorrow. The same when you remove a schedule, then put it back.
 - **There is no automatic retry.** A failed slot stays `Failed` until someone runs `lm export retry`.
   The next slot runs normally.
 - **Only one run is in flight per export.** A second trigger gets `409 … already has a run in flight`.

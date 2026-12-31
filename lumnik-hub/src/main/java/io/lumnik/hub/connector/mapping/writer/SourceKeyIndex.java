@@ -119,15 +119,27 @@ public class SourceKeyIndex {
    */
   private static void refuseRepeatedKeyInTable(Connection c, MappingTarget.Table spec, String source, long tenantId)
       throws SQLException {
-    try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM " + fqn(spec) + MINE
+    if (!HybridJsonbWriter.loadColumns(c, spec.schema() + "." + spec.name()).containsAll(spec.key())) throw rowsWithoutKey(spec);
+    // The rows with nothing in the key come last: a key that repeats is said first, whatever else the table holds.
+    String nothing = spec.key().stream().map(k -> quoteIdent(k) + " IS NULL").collect(Collectors.joining(" OR "));
+    try (PreparedStatement ps = c.prepareStatement("SELECT (" + nothing + ") FROM " + fqn(spec) + MINE
         + " AND _run_id IS NOT NULL GROUP BY _run_id, " + columns(spec)
-        + " HAVING count(DISTINCT _row_hash) > 1 LIMIT 1")) {
+        + " HAVING count(DISTINCT _row_hash) > 1 ORDER BY 1 LIMIT 1")) {
       ps.setLong(1, tenantId);
       ps.setString(2, source);
       try (ResultSet rs = ps.executeQuery()) {
-        if (rs.next()) throw repeatedKey(spec, "one earlier run read two different rows with the same key", true);
+        if (!rs.next()) return;
+        throw rs.getBoolean(1) ? rowsWithoutKey(spec)
+            : repeatedKey(spec, "one earlier run read two different rows with the same key", true);
       }
     }
+  }
+
+  /** The rows landed before the key had its name (#2859): not one key read twice, and the source is not at fault. */
+  private static ConfigValidationException rowsWithoutKey(MappingTarget.Table spec) {
+    return new ConfigValidationException(spec.schema() + "." + spec.name() + " holds rows with nothing in pk_columns ("
+        + String.join(", ", spec.key()) + "): they landed before the column had this name, or the source has no key there. "
+        + "After a new `rename`, " + TableAnew.recipe("<connector>") + "; nothing was removed");
   }
 
   /**

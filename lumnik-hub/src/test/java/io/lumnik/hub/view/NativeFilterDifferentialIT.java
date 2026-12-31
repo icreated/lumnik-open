@@ -18,9 +18,10 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * #2177: the native companion keeps exactly today's rows. For every typed column, operator and operand — fractional,
+ * #2177: the native companion keeps exactly the rows of the expression beside it. For every typed column, operator and operand — fractional,
  * out of range, scientific, dated, offset — over NULL, NaN, the infinities, a BC date and year 10000, the new rendering
- * and {@link ReferenceFilterSql} (today's, verbatim) keep the same ids, bound and inlined. Under four session zones,
+ * and its oracle keep the same ids, bound and inlined. The oracle is {@link ReferenceFilterSql}, but for a date or a
+ * timestamp column (#2867): there it is PostgreSQL's own comparison, infinity and the years a text shape refuses included. Under four session zones,
  * from UTC-11 to UTC+14: the companion of a date or a naive timestamp is a day wider than any of them.
  */
 @QuarkusTest
@@ -107,7 +108,7 @@ class NativeFilterDifferentialIT {
                         st.execute("CREATE VIEW connector." + name + " AS SELECT id FROM " + TABLE + " WHERE "
                             + FilterSql.inlined(f, col[1]));
                         st.execute("CREATE VIEW connector." + name + "_ref AS SELECT id FROM " + TABLE + " WHERE "
-                            + ReferenceFilterSql.inlined(f, col[1]));
+                            + oracle(f, col[1]));
                         views.add(new String[] {col[1] + " " + op + " " + operand, "connector." + name, "connector." + name + "_ref"});
                     }
                 }
@@ -119,11 +120,11 @@ class NativeFilterDifferentialIT {
                             ViewFilter f = filter(col[0], op, operand, col[1]);
                             if (f == null) continue;
                             String where = zone + " " + col[1] + " " + op + " " + operand;
-                            List<Integer> expected = ids(c, ReferenceFilterSql.bound(f, col[1]), List.of(ReferenceFilterSql.boundValue(f)));
+                            List<Integer> expected = ids(c, oracle(f, col[1]), List.of());
                             FilterSql.Bound bound = FilterSql.bound(f, col[1]);
                             assertThat(ids(c, bound.sql(), bound.values())).as("bound: %s", where).isEqualTo(expected);
                             assertThat(ids(c, FilterSql.inlined(f, col[1]), List.of()))
-                                .as("inlined: %s", where).isEqualTo(ids(c, ReferenceFilterSql.inlined(f, col[1]), List.of()));
+                                .as("inlined: %s", where).isEqualTo(expected);
                             compared++;
                             matched += expected.size();
                         }
@@ -139,6 +140,11 @@ class NativeFilterDifferentialIT {
         }
         assertThat(compared).as("filters compared").isGreaterThan(300);
         assertThat(matched).as("rows matched across them, so no comparison is vacuous").isGreaterThan(1000);
+    }
+
+    private static String oracle(ViewFilter f, String type) {
+        return temporal(type) && f.temporalOperand()
+            ? f.column() + "::timestamptz " + f.op() + " '" + f.value() + "'::timestamptz" : ReferenceFilterSql.inlined(f, type);
     }
 
     private static boolean temporal(String type) {

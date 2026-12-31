@@ -63,14 +63,14 @@ searched and the hits of several entities come back mixed (the first column says
 ```
 $ lm search query "hydraulique lyon" --entity AcmeCustomer
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.77   city=*Lyon* | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
-AcmeCustomer  code=P-1010  0.41   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1000  0.89   city=*Lyon* | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1010  0.56   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
 
 facets:
 city      Lyon (1)  Milano (1)
 segment   GOLD (1)  SILVER (1)
 
-2 hits shown · as of 2026-10-06 08:48
+2 hits shown · as of 2026-12-30 10:38
 ```
 
 ## Reading a hit
@@ -99,23 +99,23 @@ What a word does depends on the **match mode** the index gives the field it land
 
 | Mode | What you can type | Seen above |
 |---|---|---|
-| `fuzzy` | a name with a typo, a missing accent, a spelling variant | `Hydrolique` finds *Hydraulique*, `etancheite` finds *Étanchéité* |
-| `exact` | the whole code | `P-1008` — and the exact match scores highest |
+| `fuzzy` | a name with a typo, a missing accent, a spelling variant, or one word of a long name | `Hydrolique` finds *Hydraulique*, `etancheite` finds *Étanchéité* |
+| `exact` | the whole code. Blanks around it do not count | `P-1008` — and the exact match scores highest |
 | `text` | words, understood in the index's `language` (plurals, accents) | `Lyon` on the city, shown between stars |
-| `prefix` | the beginning of something typed | not used by this index |
+| `prefix` | the first characters of a code or of a word | not used by this index: [an example](#the-first-characters-of-a-code) |
 
 A typo is absorbed by a `fuzzy` field:
 
 ```
 $ lm search query Hydrolique --entity AcmeCustomer
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.32   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1000  0.43   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
 
 facets:
 city      Lyon (1)
 segment   GOLD (1)
 
-1 hit shown · as of 2026-10-06 08:48
+1 hit shown · as of 2026-12-30 10:38
 ```
 
 and so is a missing accent:
@@ -123,13 +123,13 @@ and so is a missing accent:
 ```
 $ lm search query etancheite --entity AcmeCustomer
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1004  0.48   city=Kraków | code=P-1004 | name=Étanchéité Kraków 1004 | segment=SILVER
+AcmeCustomer  code=P-1004  0.74   city=Kraków | code=P-1004 | name=Étanchéité Kraków 1004 | segment=SILVER
 
 facets:
 city      Kraków (1)
 segment   SILVER (1)
 
-1 hit shown · as of 2026-10-06 08:48
+1 hit shown · as of 2026-12-30 10:38
 ```
 
 A code that matches exactly comes first:
@@ -137,14 +137,44 @@ A code that matches exactly comes first:
 ```
 $ lm search query P-1008 --entity AcmeCustomer
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1008  1.23   city=Lyon | code=P-1008 | name=Filtration Lyon 1008 | segment=GOLD
+AcmeCustomer  code=P-1008  1.47   city=Lyon | code=P-1008 | name=Filtration Lyon 1008 | segment=GOLD
 
 facets:
 city      Lyon (1)
 segment   GOLD (1)
 
-1 hit shown · as of 2026-10-06 08:48
+1 hit shown · as of 2026-12-30 10:38
 ```
+
+### The first characters of a code
+
+A user often types the start of a code only. The index above answers `0 hits` to `P-101`: `code` is `exact`.
+Declare it with `match: prefix`, re-apply, rebuild, and ask again:
+
+```yaml
+    - name: code
+      match: prefix
+```
+
+```
+$ lm search query P-101 --entity AcmeCustomer
+ENTITY        KEY          SCORE  MATCH
+AcmeCustomer  code=P-1011  1.06   city=Porto | code=P-1011 | name=Roulements Porto 1011
+AcmeCustomer  code=P-1012  1.04   city=Aarhus | code=P-1012 | name=Levage Aarhus 1012
+AcmeCustomer  code=P-1010  1.03   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1013  1.03   city=Valencia | code=P-1013 | name=Filtration Valencia 1013
+
+facets:
+city      Aarhus (1)  Milano (1)  Porto (1)  Valencia (1)
+segment   SILVER (1)
+
+4 hits shown · as of 2026-12-31 11:26
+```
+
+On a name, `prefix` finds a word by its start: `hydrauliq` finds *Société Hydraulique*. When you type several words,
+each one must start a word of the name.
+
+### Several words
 
 **A `fuzzy` field ranks by resemblance; it does not demand every word.** The first screen of this page asked for
 `"hydraulique lyon"` and got two customers: the one that matches the name *and* the city first, and the
@@ -175,14 +205,14 @@ customers as above:
 ```
 $ lm search query "lyon -hydraulique" --entity AcmeCustomer
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.77   city=*Lyon* | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
-AcmeCustomer  code=P-1010  0.41   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1000  0.89   city=*Lyon* | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1010  0.56   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
 
 facets:
 city      Lyon (1)  Milano (1)
 segment   GOLD (1)  SILVER (1)
 
-2 hits shown · as of 2026-10-06 08:48
+2 hits shown · as of 2026-12-30 10:38
 ```
 
 ## Narrow with filters
@@ -193,13 +223,13 @@ declares `facet: true` (here `city` and `segment`) and can be repeated, one valu
 ```
 $ lm search query hydraulique --entity AcmeCustomer --facet segment=GOLD
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.55   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1000  0.77   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
 
 facets:
 city      Lyon (1)
 segment   GOLD (1)
 
-1 hit shown · as of 2026-10-06 08:48
+1 hit shown · as of 2026-12-30 10:38
 ```
 
 ```
@@ -230,14 +260,14 @@ When there is more, the answer ends with the exact command for the next page. He
 ```
 $ lm search query hydraulique --entity AcmeCustomer --limit 1
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.55   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1000  0.77   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
 
 facets:
 city      Lyon (1)  Milano (1)
 segment   GOLD (1)  SILVER (1)
 
-1 hit shown · as of 2026-10-06 08:48
-more: lm search query hydraulique --entity AcmeCustomer --limit 1 --cursor eyJzY29yZSI6MC41NDU0NTQ1NjE3MTAzNTc3LCJzZWFyY2hJbmRleCI6ImN1c3RvbWVycyIsImRvY3VtZW50SWQiOiIxfDY6UC0xMDAwIiwiZmluZ2VycHJpbnQiOiJzaGEyNTY6MzllODY0N2M5N2NjMzFkMDQyMGJmZjNmM2U1MDcwN2YxMTU4ODYyMDJjODY5MWJlMTBkOTk4ZTc1MmZkZTBiMSIsImVsaWdpYmxlIjp7ImN1c3RvbWVycyI6MTZ9fQ
+1 hit shown · as of 2026-12-30 10:38
+more: lm search query hydraulique --entity AcmeCustomer --limit 1 --cursor eyJzY29yZSI6MC43NzI3MjcyNTEwNTI4NTY0LCJzZWFyY2hJbmRleCI6ImN1c3RvbWVycyIsImRvY3VtZW50SWQiOiIxfDY6UC0xMDAwIiwiZmluZ2VycHJpbnQiOiJzaGEyNTY6NmE4OTk1ZDhkZDM0ZTkxNDU0MzYwYmJkMGMyNGI0Mzg4MzFhMjhhMTc1NTZlMjlmYWIzZGQxOThhYTFmN2NiMSIsImVsaWdpYmxlIjp7ImN1c3RvbWVycyI6MTB9fQ
 ```
 
 Paste that line — it carries the cursor — to get the next page:
@@ -245,13 +275,13 @@ Paste that line — it carries the cursor — to get the next page:
 ```
 $ lm search query hydraulique --entity AcmeCustomer --limit 1 --cursor <cursor>
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1010  0.50   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1010  0.75   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
 
 facets:
 city      Lyon (1)  Milano (1)
 segment   GOLD (1)  SILVER (1)
 
-1 hit shown · as of 2026-10-06 08:48
+1 hit shown · as of 2026-12-30 10:38
 ```
 
 (The cursor is long; it is shortened to `<cursor>` here, nothing else is changed.)
@@ -278,11 +308,11 @@ $ lm search query hydraulique --entity AcmeCustomer -o json | jq '{hits: [.hits[
   "hits": [
     {
       "code": "P-1000",
-      "score": 0.5454545617103577
+      "score": 0.7727272510528564
     },
     {
       "code": "P-1010",
-      "score": 0.5
+      "score": 0.75
     }
   ],
   "facets": {
@@ -307,7 +337,7 @@ $ lm search query hydraulique --entity AcmeCustomer -o json | jq '{hits: [.hits[
       }
     ]
   },
-  "asOf": "2026-10-06T06:49:07.399715Z"
+  "asOf": "2026-12-30T09:38:00.054889Z"
 }
 ```
 
@@ -398,7 +428,7 @@ $ curl -s -H "Authorization: Bearer $TOKEN" \
       "key": {
         "code": "P-1000"
       },
-      "score": 0.5454545617103577,
+      "score": 0.7727272510528564,
       "fields": {
         "city": "Lyon",
         "name": "Hydraulique Lyon 1000",
@@ -445,8 +475,8 @@ $ curl -s -H "Authorization: Bearer $TOKEN" \
       }
     ]
   },
-  "nextCursor": "eyJzY29yZSI6MC41NDU0NTQ1NjE3MTAzNTc3LCJzZWFyY2hJbmRleCI6ImN1c3RvbWVycyIsImRvY3VtZW50SWQiOiIxfDY6UC0xMDAwIiwiZmluZ2VycHJpbnQiOiJzaGEyNTY6MzllODY0N2M5N2NjMzFkMDQyMGJmZjNmM2U1MDcwN2YxMTU4ODYyMDJjODY5MWJlMTBkOTk4ZTc1MmZkZTBiMSIsImVsaWdpYmxlIjp7ImN1c3RvbWVycyI6MX19",
-  "asOf": "2026-10-24T22:15:38.030639Z"
+  "nextCursor": "eyJzY29yZSI6MC43NzI3MjcyNTEwNTI4NTY0LCJzZWFyY2hJbmRleCI6ImN1c3RvbWVycyIsImRvY3VtZW50SWQiOiIxfDY6UC0xMDAwIiwiZmluZ2VycHJpbnQiOiJzaGEyNTY6NmE4OTk1ZDhkZDM0ZTkxNDU0MzYwYmJkMGMyNGI0Mzg4MzFhMjhhMTc1NTZlMjlmYWIzZGQxOThhYTFmN2NiMSIsImVsaWdpYmxlIjp7ImN1c3RvbWVycyI6MTB9fQ",
+  "asOf": "2026-12-30T09:38:00.054889Z"
 }
 ```
 

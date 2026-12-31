@@ -44,8 +44,9 @@ Applied entity "AcmeCustomer" → connector."v_acmecustomer"
 ```
 
 There is no `lm entity validate`: apply refuses a manifest that would not compile, before
-anything is written. Read the result with `lm entity get`. The name works in any case;
-`--filter` is an exact match on a column:
+anything is written. Read the result with `lm entity get`. The name works in any case.
+`--filter` is an exact match on a column; the blanks at the end of a `CHAR` column do not count.
+The customers in Lyon:
 
 ```
 $ lm entity get acmecustomer --filter city=Lyon -o json
@@ -285,6 +286,9 @@ $ lm entity get acmecustomer --filter code=P-1002 -o json
   }
 ]
 ```
+
+A source that is a folder of files: the whole row of the most recent file is the one shown — see
+[Which row wins in a folder](connectors/csv.md#which-row-wins-in-a-folder).
 
 What happens to a row deleted at the source:
 
@@ -730,6 +734,9 @@ deleted: acme-desk-erp
 ```
 
 The `409` names one entity at a time: delete each entity that reads the table, then the connector.
+
+When another tenant ingests under the same table name, its entity never blocks you: the delete takes your
+rows, and the table stays for the other tenant. Your own entity still has to go first.
 
 - `lm entity delete` (`lm_admin`) drops the view, the manifest and every search index over the
   entity. Questions can no longer read it. The prompt names the search indexes when there are some.

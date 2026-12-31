@@ -268,4 +268,13 @@ class ProcessConditionTest {
     private static boolean inside(Map<String, Object> row, List<ViewFilter> when) {
         return ProcessRuleEvaluator.verdict(row, when) == ProcessRuleEvaluator.Verdict.TRUE;
     }
+
+    /** #2867: as a view's filter reads it, the blanks a CHAR column adds at the end are no part of the text. */
+    @Test
+    void aPaddedTextEqualsItsValue() {
+        ViewFilter f = ViewFilter.parseProcessCondition("status=TERMINE");
+        assertThat(ProcessRuleEvaluator.verdict(Map.of("status", "TERMINE   "), List.of(f))).isEqualTo(ProcessRuleEvaluator.Verdict.TRUE);
+        assertThat(ProcessRuleEvaluator.verdict(Map.of("status", " TERMINE"), List.of(f))).isEqualTo(ProcessRuleEvaluator.Verdict.FALSE);
+        assertThat(ProcessRuleEvaluator.verdict(Map.of("status", "TERMINE 2"), List.of(f))).isEqualTo(ProcessRuleEvaluator.Verdict.FALSE);
+    }
 }

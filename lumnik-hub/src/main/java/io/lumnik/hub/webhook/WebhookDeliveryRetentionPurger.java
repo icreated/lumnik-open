@@ -2,6 +2,7 @@ package io.lumnik.hub.webhook;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -35,7 +36,7 @@ public class WebhookDeliveryRetentionPurger {
     private static final Logger LOG = Logger.getLogger(WebhookDeliveryRetentionPurger.class);
     private static final int BATCH = 5_000;
 
-    /** Parameters: the window in days, then the batch size. Oldest first, through idx_webhook_delivery_attempted_at.
+    /** Parameters: the window in days, twice (#2869: a tenant's pause keeps what waits), then the batch size. Oldest first, through idx_webhook_delivery_attempted_at.
      * The batch is picked once, as a CTE: an {@code IN (subquery)} the planner reads again for each row, on the statistics of
      * a near-empty table, deleted more than the batch (#2323).
      */
@@ -44,11 +45,12 @@ public class WebhookDeliveryRetentionPurger {
              SELECT id FROM core.webhook_delivery
               WHERE attempted_at < NOW() - make_interval(days => ?)
                 AND (claimed_until IS NULL OR claimed_until < NOW())
+                AND {purgeable}
               ORDER BY attempted_at
               LIMIT ?
               FOR UPDATE SKIP LOCKED)
         DELETE FROM core.webhook_delivery WHERE id IN (SELECT id FROM pick)
-        """;
+        """.replace("{purgeable}", PausedTenants.purgeable("tenant_id", "?"));
 
     @Inject
     @DataSource("admin")
@@ -86,7 +88,8 @@ public class WebhookDeliveryRetentionPurger {
         do {
             purged = Jdbc.update(adminDs, "WebhookDeliveryRetentionPurger.purge", PURGE_BATCH_SQL, ps -> {
                 ps.setInt(1, days);
-                ps.setInt(2, batch);
+                ps.setInt(2, days);
+                ps.setInt(3, batch);
             });
             total += purged;
         } while (purged == batch);

@@ -3,6 +3,7 @@ package io.lumnik.hub.export.run;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -327,4 +328,20 @@ class ExportEntryDrainerIT extends ExportEntryITSupport {
         assertThat(docs(runs())).containsExactly("L-1:Completed");
     }
 
+    /** #2869: a paused tenant's deliveries wait, and leave once each, in the order of their facts, when it comes back. */
+    @Test
+    void a_paused_tenants_deliveries_wait_for_its_return() throws Exception {
+        for (String l : List.of("L-1", "L-2")) parcel(l, "P" + l, "1");
+        enter("L-1", "L-2");
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            drainAll();
+            assertThat(runs()).isEmpty();
+            TenantPause.resume(adminDs, TENANT);
+            drainAll();
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
+        assertThat(docs(runs())).containsExactly("L-1:Completed", "L-2:Completed");
+    }
 }

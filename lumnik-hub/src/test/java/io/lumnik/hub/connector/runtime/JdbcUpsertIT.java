@@ -11,12 +11,15 @@ import io.lumnik.hub.connector.registry.ConnectorTypeRegistry;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
+import io.lumnik.hub.testsupport.RegisteredTables;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -168,6 +171,43 @@ class JdbcUpsertIT {
             .contains("pk_columns").contains("src_up_id").contains("nothing was removed");
         assertThat(refused.getRecordsRemoved()).isZero();
         assertThat(scalar("SELECT count(*) FROM connector.t_src_up WHERE label LIKE 'line-%'")).isEqualTo(2);
+    }
+
+    /** #2859: the key renamed over rows that landed under its old name: said as that, never as a source read twice. */
+    @Test
+    void a_key_renamed_over_its_rows_says_the_gesture() {
+        run();
+        endpoint.setConfig(Map.of("schema", "public", "name", "src_up", "mode", "full", "pk_columns", List.of("src_up_id"),
+            "rename", Map.of("src_up_id", "up_key")));
+
+        AtomicReference<ChunkResult> result = new AtomicReference<>();
+        run(result);
+
+        assertThat(result.get()).isInstanceOf(ChunkResult.Failure.class);
+        assertThat(((ChunkResult.Failure) result.get()).message())
+            .contains("connector.t_src_up holds rows with nothing in pk_columns (up_key)", "lm connector delete", "nothing was removed")
+            .doesNotContain("two different rows");
+        assertThat(rows()).containsExactly("1=a", "2=b", "3=c");
+    }
+
+    /** #2859: a source column that turned from number to text no longer enters its column: every run fails, with the gesture. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void a_column_whose_source_changed_type_says_the_gesture(boolean shared) {
+        sql("ALTER TABLE public.src_up ADD COLUMN qty int DEFAULT 1");
+        run();
+        sql("ALTER TABLE public.src_up ALTER COLUMN qty DROP DEFAULT, ALTER COLUMN qty TYPE text USING 'A' || qty");
+        if (shared) RegisteredTables.register(adminDs, 2L, "t_src_up");
+
+        AtomicReference<ChunkResult> result = new AtomicReference<>();
+        run(result);
+
+        assertThat(result.get()).isInstanceOf(ChunkResult.Failure.class);
+        assertThat(((ChunkResult.Failure) result.get()).message())
+            .contains("connector.t_src_up keeps the types it was created with", "column \"qty\" is of type")
+            // #2932 review: deleting the connector takes no table another one writes too
+            .contains(shared ? "source.tables[].target" : "lm connector delete")
+            .doesNotContain(shared ? "lm connector delete" : "source.tables[].target");
     }
 
     @Test

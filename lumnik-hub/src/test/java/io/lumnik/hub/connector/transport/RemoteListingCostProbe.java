@@ -86,7 +86,7 @@ class RemoteListingCostProbe {
         try (GenericContainer<?> sftp = SftpTestImage.container(user + ":" + pass + ":1001::upload")) {
             sftp.start();
             int port = sftp.getMappedPort(22);
-            var factory = new SftpFileSourceFactory(SecretRefs.of(n -> null), TestOutbound.ADDRESSES);
+            var factory = new SftpFileSourceFactory(SecretRefs.of(n -> pass), TestOutbound.ADDRESSES);
             Map<String, Object> cfg = Map.of("host", "localhost", "port", port, "user", user,
                 "password_env", "UNSET", "path", "/upload/*.csv", "strict_host_key", false);
             try (var helper = new SftpTestHelper("localhost", port, user, pass)) {
@@ -94,7 +94,6 @@ class RemoteListingCostProbe {
                 for (int d : SIZES) {
                     for (; have < d; have++) helper.put(String.format("upload/f%06d.csv", have), "id,name\n1,a\n2,b\n");
                     var src = (SftpFileSource) factory.build(cfg);
-                    src.setPasswordOverrideForTest(pass);
                     try (src) {
                         report(out, "sftp", d, src, String.format("/upload/f%06d.csv", d / 2));
                     }

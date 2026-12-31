@@ -6,6 +6,7 @@ import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -25,6 +26,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -322,6 +324,29 @@ class EventRetentionPurgerIT {
         assertEquals(0, countRows(decision.id(), ack.id()), "an old ack takes its decision with it");
     }
 
+    /** #2869: a decision or its ack a consumer still has to read keeps the pair: without its ack, the decision would open again. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anAckedPairStaysWhileAConsumerHoldsOneOfTheTwo(boolean theDecision) {
+        Position decision = seedDecision("decision.purge.test.process", "400 days");
+        Position ack = seedAck(decision, "60 days");
+        Position other = seedDecision("decision.purge.test.process", "400 days");
+        Position otherAck = seedAck(other, "60 days");
+        seedConsumer("purge-any", otherAck);
+        long waiting = theDecision ? decision.id() : ack.id();
+        execSql(adminDs, "INSERT INTO core.event_held (consumer_name, tenant_id, event_id) VALUES ('purge-any', 1, " + waiting + ")");
+        try {
+            TenantContext.runAsSystem(purger::purge);
+            assertEquals(2, countRows(decision.id(), ack.id()), "one of the two still waits");
+            assertEquals(0, countRows(other.id(), otherAck.id()), "nothing waits of this pair");
+        } finally {
+            execSql(adminDs, "DELETE FROM core.event_held WHERE consumer_name = 'purge-any'");
+        }
+
+        TenantContext.runAsSystem(purger::purge);
+        assertEquals(0, countRows(decision.id(), ack.id()), "read, the pair goes");
+    }
+
     /**
      * An outbox id is a positive bigint: from 10^18 on it has 19 digits, and its ack still takes it. The decision is
      * written first, so its transaction stands below the ack's, and the floor (at the ack) above both.
@@ -510,5 +535,28 @@ class EventRetentionPurgerIT {
             VALUES (1, :t, '{}'::jsonb, NOW() - CAST(:a AS interval), NOW() - CAST(:a AS interval), :k)
             """).setParameter("t", type).setParameter("a", age).setParameter("k", dedupKey).executeUpdate();
         return position(type);
+    }
+
+    /** #2869: a paused tenant's events outlive the retention, and so for a while once it is back, time for them to be read. */
+    @Test
+    void aPausedTenantsEventsAreKept() {
+        Position old = seedOldEvent("purge.test.paused");
+        seedConsumer("purge-paused", new Position(old.xact(), old.id()));
+        seedDelivery("given-up@purge.local", false, 3, "60 days", null);
+        TenantPause.pause(adminDs, 1L);
+        try {
+            TenantContext.runAsSystem(purger::purge);
+            assertEquals(1, countTestEvents());
+            assertEquals(1, countDeliveries());
+            TenantPause.resume(adminDs, 1L);
+            TenantContext.runAsSystem(purger::purge);
+            assertEquals(1, countTestEvents());
+            assertEquals(1, countDeliveries());
+        } finally {
+            TenantPause.forget(adminDs, 1L);
+        }
+        TenantContext.runAsSystem(purger::purge);
+        assertEquals(0, countTestEvents());
+        assertEquals(0, countDeliveries());
     }
 }

@@ -18,8 +18,7 @@ import java.util.Set;
  * {@code timestamp}, an instant against a {@code timestamptz}. {@code numeric}'s operators are not, so it gets none.
  *
  * <p>The companion is a necessary condition: every row the expression keeps, it keeps. It may be wider, never
- * narrower, and the expression keeps the last word — so {@code NaN}, the infinities and the years the text shape
- * refuses stay out. A whole number rounds the operand the way the operator needs; a date or a naive timestamp is
+ * narrower, and the expression keeps the last word — so {@code NaN} stays out. A whole number rounds the operand the way the operator needs; a date or a naive timestamp is
  * widened by one day on each side, a deliberate over-approximation: the expression reads them in the session's zone,
  * and no zone is a whole day from UTC. A date's bound is also inclusive, since a day is the smallest step it has.
  */
@@ -41,7 +40,7 @@ sealed interface NativeFilter {
     Set<String> WHOLE = Set.of("smallint", "integer", "bigint", "int2", "int4", "int8");
     Set<String> NAIVE = Set.of("timestamp", "timestamp without time zone");
     Set<String> ZONED = Set.of("timestamptz", "timestamp with time zone");
-    /** The years today's text shape reads ({@code [0-9]{4}}, no era): a widened bound past them is dropped. */
+    /** The years an operand is written in ({@code [0-9]{4}}, no era): a widened bound past them is dropped. */
     LocalDate FIRST = LocalDate.of(1, 1, 1);
     LocalDate LAST = LocalDate.of(9999, 12, 31);
     BigDecimal MIN = BigDecimal.valueOf(Long.MIN_VALUE);
@@ -59,8 +58,8 @@ sealed interface NativeFilter {
     }
 
     private static NativeFilter whole(ViewFilter f) {
-        // = compares a number by value only through isNumeric (#1338); any other value stays the text comparison.
-        BigDecimal v = "=".equals(f.op()) ? (ViewFilter.isNumeric(f.value()) ? new BigDecimal(f.value().strip()) : null)
+        // = compares a number by value only through equalsAsNumber (#1338); any other value stays the text comparison.
+        BigDecimal v = "=".equals(f.op()) ? (ViewFilter.equalsAsNumber(f.value()) ? new BigDecimal(f.value().strip()) : null)
             : f.numericOperand();
         if (v == null) return new None();
         return switch (f.op()) {
@@ -95,7 +94,7 @@ sealed interface NativeFilter {
         };
     }
 
-    /** A widened bound as PostgreSQL reads it, or null past the years the expression reads: that side is dropped. */
+    /** A widened bound as PostgreSQL reads it, or null past the years it can be written in: that side is dropped. */
     private static String bound(LocalDateTime clock, boolean day) {
         LocalDate date = clock.toLocalDate();
         if (date.isBefore(FIRST) || date.isAfter(LAST)) return null;

@@ -78,8 +78,8 @@ sequenceDiagram
 - **Creates**, on first login without `user_id`: one user in the token's tenant. Login =
   subject, display name from `name` (fallback: subject), optional email.
 - **Resolves** the same row on every later login.
-- **Refuses** a deactivated identity with `403 {"error":"user is deactivated"}`. Only an admin,
-  or a SCIM re-activation you control, brings a user back.
+- **Refuses** a deactivated identity with `403 {"error":"user is deactivated"}`. Logging in again does not bring
+  the user back. An admin does ([how](identity-admin.md#offboard-someone)), or a SCIM re-activation you control.
 
 ## Keycloak walkthrough
 
@@ -192,7 +192,8 @@ The accounts the realm ships with (`integrator`, `hubadmin`) are not concerned: 
 | `401 {"error":"subject/issuer claim too long"}` | `iss` or subject exceeds 255 characters; never truncated, that would change the identity | Use a shorter stable claim (Entra `oid`) |
 | `404 {"error":"no user record on this hub for user_id N"}` on `lm scope` | The IdP emits a `user_id` that names no hub row | Point it at an existing row, or drop it so JIT resolves the user (Pro) |
 | First login 500, logs show `fk_user_tenant` | Tenant row not seeded | Seed the tenant, retry |
-| `403 {"error":"user is deactivated"}` | Identity exists but was deactivated (a SCIM departure) | Reactivate via admin or SCIM; JIT never resurrects |
+| `403 {"error":"user is deactivated"}` | Identity exists but was deactivated (a SCIM departure) | [Reactivate it](identity-admin.md#offboard-someone) as an admin, or by SCIM. A new login is not enough |
+| `403 {"error":"tenant is deactivated"}` | The whole tenant is paused | The hub's operator [brings it back](identity-admin.md#pause-a-tenant-and-bring-it-back) |
 | 403 on every endpoint despite a valid login | `groups` missing, or carrying IdP-native names | Map roles into `groups` as literal `lm_*` names |
 | Login error after moving to TLS or a new hostname | The issuer changed | [Keep the same public address](#keep-the-same-public-address) |
 

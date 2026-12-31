@@ -1,5 +1,6 @@
 package io.lumnik.hub.webhook;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import io.quarkus.panache.common.Sort;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -85,7 +86,9 @@ public class WebhookDeliveryRepository implements PanacheRepository<WebhookDeliv
         return keptDays > MOST_DAYS ? 0 : keptDays;
     }
 
-    private static final String KEPT = "(:kept <= 0 OR attempted_at >= now() - (:kept * INTERVAL '1 day'))";
+    /** Its age for the retention: the time its tenant was paused does not count (#2869). */
+    private static final String AGED_FROM = PausedTenants.since("attempted_at", "tenant_id");
+    private static final String KEPT = "(:kept <= 0 OR " + AGED_FROM + " >= now() - (:kept * INTERVAL '1 day'))";
 
     /** What waits for an integration: how many deliveries, since when the oldest, and when that one is dropped, null for never. */
     record Queue(long waiting, OffsetDateTime since, OffsetDateTime droppedAt) {
@@ -96,24 +99,25 @@ public class WebhookDeliveryRepository implements PanacheRepository<WebhookDeliv
     Map<Long, Queue> queues(Collection<Long> endpoints) {
         if (endpoints.isEmpty()) return Map.of();
         Map<Long, Queue> queues = new HashMap<>();
-        for (Object row : getEntityManager().createNativeQuery("SELECT endpoint_id, count(*), min(attempted_at) FROM core.webhook_delivery "
-                + "WHERE endpoint_id IN (:endpoints) AND " + UNSENT + " AND " + KEPT + " GROUP BY endpoint_id", Object[].class)
+        for (Object row : getEntityManager().createNativeQuery("SELECT endpoint_id, count(*), min(attempted_at), min(" + AGED_FROM
+                + ") FROM core.webhook_delivery WHERE endpoint_id IN (:endpoints) AND " + UNSENT + " AND " + KEPT + " GROUP BY endpoint_id", Object[].class)
                 .setParameter("endpoints", endpoints).setParameter("kept", keptDays()).getResultList()) {
             Object[] r = (Object[]) row;
-            OffsetDateTime since = ((Instant) r[2]).atOffset(ZoneOffset.UTC);
             queues.put(((Number) r[0]).longValue(),
-                new Queue(((Number) r[1]).longValue(), since, keptDays() <= 0 ? null : since.plusDays(keptDays())));
+                new Queue(((Number) r[1]).longValue(), ((Instant) r[2]).atOffset(ZoneOffset.UTC),
+                    keptDays() <= 0 ? null : ((Instant) r[3]).atOffset(ZoneOffset.UTC).plusDays(keptDays())));
         }
         return queues;
     }
 
-    /** Every target with a delivery to send, first or again, resting ones included: their lane judges. */
+    /** Every target with a delivery to send, first or again, resting ones included: their lane judges. None of a paused tenant (#2869). */
     List<Target> waiting() {
         // one step of the index for each target, not each of the thousands of rows one may have waiting
         String first = "SELECT tenant_id, endpoint_id FROM core.webhook_delivery WHERE " + UNSENT;
         List<?> rows = getEntityManager().createNativeQuery("WITH RECURSIVE target AS ((" + first + " ORDER BY endpoint_id, id LIMIT 1) "
             + "UNION ALL SELECT later.* FROM target, LATERAL (" + first + " AND endpoint_id > target.endpoint_id "
-            + "ORDER BY endpoint_id, id LIMIT 1) later) SELECT tenant_id, endpoint_id FROM target").getResultList();
+            + "ORDER BY endpoint_id, id LIMIT 1) later) SELECT tenant_id, endpoint_id FROM target WHERE "
+            + PausedTenants.active("tenant_id")).getResultList();
         return rows.stream().map(Object[].class::cast)
             .map(r -> new Target(((Number) r[0]).longValue(), ((Number) r[1]).longValue())).toList();
     }
@@ -136,7 +140,8 @@ public class WebhookDeliveryRepository implements PanacheRepository<WebhookDeliv
      * Claims the target's next delivery for {@code leaseSeconds}, by id above {@code afterId}: one never sent, or with
      * {@code retries} a failed one too. Null when there is none, when the target rests, or while another of its
      * deliveries is claimed: one at a time, on every instance. Of a target whose rest is over, the oldest whatever it is.
-     * An integration switched off keeps what waits: sent when it is switched on again, unless past its age by then.
+     * An integration switched off keeps what waits: sent when it is switched on again, unless past its age by then. So does
+     * a paused tenant (#2869), asked here too: a lane at work when the pause comes ends with the delivery it is sending.
      *
      * <p>The endpoint's row is locked first, so two claims for one target take turns, and the second statement sees what
      * the first claim wrote. {@code NO KEY}: an event being recorded for the target does not wait for it. An EXPIRED claim
@@ -144,7 +149,8 @@ public class WebhookDeliveryRepository implements PanacheRepository<WebhookDeliv
      */
     Claimed claimNext(long endpointId, long afterId, boolean retries, int leaseSeconds) {
         List<?> target = getEntityManager().createNativeQuery("SELECT timeouts_in_a_row >= " + TIMEOUTS_BEFORE_REST
-                + ", COALESCE(resting_until > now(), FALSE) OR (NOT enabled AND deleted_at IS NULL), COALESCE(asked_until > now(), FALSE) FROM core.webhook_endpoint WHERE id = :endpoint FOR NO KEY UPDATE")
+                + ", COALESCE(resting_until > now(), FALSE) OR (NOT enabled AND deleted_at IS NULL) OR NOT "
+                + PausedTenants.active("tenant_id") + ", COALESCE(asked_until > now(), FALSE) FROM core.webhook_endpoint WHERE id = :endpoint FOR NO KEY UPDATE")
             .setParameter("endpoint", endpointId).getResultList();
         boolean probe = false;
         if (!target.isEmpty()) {   // gone: its deliveries are given up by the caller

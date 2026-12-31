@@ -11,6 +11,7 @@ import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.testsupport.TestSecrets;
 import io.quarkus.agroal.DataSource;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
@@ -29,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +51,7 @@ class CsvS3ConnectorIT {
     static final String ACCESS = "c1b-s3-access";
     static final String SECRET = "c1b-s3-secret";
     static final String BUCKET = "c1b-s3-test";
+    static final String OTHER_BUCKET = "c1b-s3-other";
 
     @Inject ConnectorEngine engine;
     @Inject ConnectorRepository connectors;
@@ -85,6 +88,10 @@ class CsvS3ConnectorIT {
             admin.putObject(
                 b -> b.bucket(BUCKET).key("data/customers.csv"),
                 RequestBody.fromString("row_id,email\n1,a@x\n2,b@x\n", StandardCharsets.UTF_8));
+            admin.createBucket(b -> b.bucket(OTHER_BUCKET));
+            admin.putObject(
+                b -> b.bucket(OTHER_BUCKET).key("data/customers.csv"),   // the same key
+                RequestBody.fromString("row_id,email\n7,g@x\n8,h@x\n9,i@x\n", StandardCharsets.UTF_8));
         }
     }
 
@@ -108,37 +115,63 @@ class CsvS3ConnectorIT {
 
     @Test
     void s3_connector_run_ingests_remote_csv() {
-        Map<String, Object> transport = Map.of(
-            "kind",           "s3",
-            "region",         "us-east-1",
-            "endpoint",       endpoint,
-            "bucket",         BUCKET,
-            "prefix",         "data/",
-            "suffix",         ".csv",
-            "access_key_env", "__INLINE_S3_ACCESS",
-            "secret_key_env", "__INLINE_S3_SECRET"
-        );
+        UUID id = connector("c1b_s3");
 
-        UUID id = TenantContext.callAsSystem(() -> {
+        RunStatus status = engine.runSync(id, new RunTrigger.Manual(1L));
+        assertThat(status).isInstanceOf(RunStatus.Completed.class);
+        assertThat(scalar("SELECT count(*) FROM connector.t_c1b_s3")).isEqualTo(2L);
+    }
+
+    /**
+     * #2944 review: the endpoint reads one bucket, then another that holds a file of the same key, then the first again. Each
+     * file is read once: the second does not take the first's place among those read.
+     */
+    @Test
+    void a_bucket_left_and_come_back_to_is_not_read_again() {
+        UUID id = connector("c1b_s3_two");
+
+        assertThat(read(id, BUCKET)).isEqualTo(2L);
+        assertThat(read(id, OTHER_BUCKET)).isEqualTo(3L);
+        assertThat(read(id, BUCKET)).as("known since the first run").isZero();
+        assertThat(read(id, OTHER_BUCKET)).isZero();
+        assertThat(scalar("SELECT count(*) FROM connector.folder_file f JOIN connector.connector_endpoint e ON e.id = f.endpoint_id "
+            + "WHERE e.connector_id = '" + id + "' AND f.path = 'data/customers.csv'")).isEqualTo(2L);
+    }
+
+    /** How many rows a run reads once the connector is on {@code bucket}. */
+    private long read(UUID id, String bucket) {
+        TenantContext.runAsSystem(() -> QuarkusTransaction.requiringNew().run(() -> {
+            Connector c = connectors.findById(id);
+            Map<String, Object> config = new HashMap<>(c.getConfig());
+            config.put("transport", transport(bucket));
+            c.setConfig(config);
+        }));
+        assertThat(engine.runSync(id, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
+        return scalar("SELECT records_in FROM connector.connector_run WHERE connector_id = '" + id + "' ORDER BY started_at DESC LIMIT 1");
+    }
+
+    private static Map<String, Object> transport(String bucket) {
+        return Map.of("kind", "s3", "region", "us-east-1", "endpoint", endpoint, "bucket", bucket, "prefix", "data/", "suffix", ".csv",
+            "access_key_env", "__INLINE_S3_ACCESS", "secret_key_env", "__INLINE_S3_SECRET");
+    }
+
+    private UUID connector(String table) {
+        return TenantContext.callAsSystem(() -> {
             try {
                 utx.begin();
                 var c = new Connector();
                 c.setTenantId(1L); c.setName("c1b-s3-" + System.nanoTime()); c.setTypeId("csv-file");
-                c.setConfig(Map.of("kind", "csv-file", "transport", transport,
+                c.setConfig(Map.of("kind", "csv-file", "transport", transport(BUCKET),
                     "parser", Map.of("has_header", true)));
                 connectors.persist(c); connectors.flush();
                 var ep = new ConnectorEndpoint();
                 ep.setConnectorId(c.getId()); ep.setTenantId(1L); ep.setName("default");
                 ep.setMethod("GET"); ep.setPath("/data/*.csv"); ep.setEnabled(true);
-                ep.setConfig(Map.of("name", "c1b_s3"));
+                ep.setConfig(Map.of("name", table));
                 endpoints.persist(ep);
                 utx.commit();
                 return c.getId();
             } catch (Exception e) { throw new RuntimeException(e); }
         });
-
-        RunStatus status = engine.runSync(id, new RunTrigger.Manual(1L));
-        assertThat(status).isInstanceOf(RunStatus.Completed.class);
-        assertThat(scalar("SELECT count(*) FROM connector.t_c1b_s3")).isEqualTo(2L);
     }
 }

@@ -9,10 +9,12 @@ import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.process.watch.WatchTransition.Watch;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.common.sql.Jdbc;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.lumnik.hub.process.MetricWatchFixture.METRIC;
 import static io.lumnik.hub.process.MetricWatchFixture.PROCESS;
@@ -28,6 +31,9 @@ import static io.lumnik.hub.process.MetricWatchFixture.metric;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * #2212, spec §8, §9, §13: the consumer of {@code metric.published}, its per-Process dead letters and replay, and the
@@ -43,6 +49,7 @@ class MetricProcessConsumerIT {
     @Inject MetricViewCompiler compiler;
     @Inject ProcessManifestStore store;
     @Inject MetricProcessConsumer consumer;
+    @InjectSpy MetricWatchEvaluator evaluator;
     @Inject OutboxSweeper sweeper;
     @Inject EventDeadLetters deadLetters;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -185,6 +192,29 @@ class MetricProcessConsumerIT {
         consumer.sweep(Duration.ZERO);
         assertThat(dueIn(PROCESS)).isNull();
         assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.OBSERVING);
+    }
+
+    /** #2869: the pause comes between two obligations of one pass: the second waits for the tenant's return. */
+    @Test
+    void a_pause_between_two_obligations_leaves_the_second() {
+        f.publish(1, "A=18");
+        f.apply(1, PROCESS, "stock < 15", null);
+        f.apply(1, BROKEN, "stock < 15", null);
+        doAnswer(first -> {
+            Object done = first.callRealMethod();
+            TenantPause.pause(adminDs, 1);
+            return done;
+        }).when(evaluator).evaluate(eq(1L), any());
+        try {
+            consumer.sweep(Duration.ZERO);
+            assertThat(Stream.of(PROCESS, BROKEN).filter(p -> dueIn(p) != null)).hasSize(1);
+
+            TenantPause.resume(adminDs, 1);
+            consumer.sweep(Duration.ZERO);
+            assertThat(Stream.of(PROCESS, BROKEN).filter(p -> dueIn(p) != null)).isEmpty();
+        } finally {
+            TenantPause.forget(adminDs, 1);
+        }
     }
 
     @Test

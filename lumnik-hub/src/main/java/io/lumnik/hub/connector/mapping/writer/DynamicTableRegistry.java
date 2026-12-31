@@ -6,6 +6,9 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ExtractionSink;
+import io.lumnik.hub.metric.MetricRefreshStore;
+import io.lumnik.hub.process.RowWatchStore;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.sql.TableLock;
 import io.lumnik.hub.sql.TableLock.Ref;
@@ -26,10 +29,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.jboss.logging.Logger;
 
@@ -109,6 +115,10 @@ public class DynamicTableRegistry {
 
   @Inject RefreshStage stage;
 
+  @Inject MetricRefreshStore metricRefreshes;
+
+  @Inject SearchProjectionRunHook searchMarks;
+
   /**
    * Does a row written into this table emit {@code data.row.changed}? The positive form of the
    * question on purpose: both row writers stage the event, so the answer is "a registry row exists
@@ -171,6 +181,16 @@ public class DynamicTableRegistry {
    */
   public String writtenAtColumn(Long tenantId, String fqn) {
     return isHybrid(tenantId, fqn) ? HYBRID_WRITTEN_AT_COLUMN : DYNAMIC_WRITTEN_AT_COLUMN;
+  }
+
+  /**
+   * How a table's rows come one after the other, the last first: {@code ORDER BY} terms without their relation, the row's id
+   * aside. By the time each was written, and first by its file in a drop folder's table (#2856).
+   */
+  public List<String> lastFirst(Long tenantId, String fqn) {
+    String written = writtenAtColumn(tenantId, fqn) + " DESC";
+    boolean files = fqn.startsWith(DYNAMIC_SCHEMA + ".") && FileOrder.in(adminDs, fqn.substring(DYNAMIC_SCHEMA.length() + 1));
+    return files ? Stream.concat(FileOrder.newestFirst("").stream(), Stream.of(written)).toList() : List.of(written);
   }
 
   /**
@@ -260,24 +280,22 @@ public class DynamicTableRegistry {
     }, rs -> M.readValue(rs.getString(1), new TypeReference<Map<String, String>>() {})).orElse(null);
   }
 
+  /** One of a connector's tables and the views that read it ({@code schema.view}, by name). */
+  public record ViewedTable(Ref table, List<String> views) {}
+
   /**
-   * The views that block this connector's dynamic-table drops: {@code "schema.table" ->
-   * "schema.view"} (both sides schema-qualified), one entry per blocked table (empty when nothing
-   * depends on them). Asks Postgres's ACTUAL dependency graph ({@code pg_depend}) over exactly the
-   * tables {@code purgeForConnector} will drop (the connector's registry rows) — so the set is
-   * precisely the {@code DROP}s Postgres would refuse, no prediction from an in-memory manifest
-   * cache that a second hub instance may not have loaded (which would let the anonymous 500 back
-   * through). Both plain views ({@code relkind 'v'}) and materialized views ({@code 'm'}) block a
-   * {@code DROP TABLE}, so both are caught. Admin datasource (BYPASSRLS); keyed by the globally-
-   * unique connector UUID, tenant-safe exactly like purge.
+   * The tables of this connector that views read, but for one another connector of its tenant still writes: that one
+   * stays, and still feeds its views (#2855). Asks Postgres's ACTUAL dependency graph ({@code pg_depend}), so no
+   * in-memory manifest cache a second hub instance may not have loaded. Both plain views ({@code relkind 'v'}) and
+   * materialized views ({@code 'm'}) block a {@code DROP TABLE}, so both are read. Admin datasource (BYPASSRLS); keyed
+   * by the globally-unique connector UUID, tenant-safe exactly like purge.
    */
-  public Map<String, String> dependentViews(UUID connectorId) {
-    Map<String, String> byTable = new LinkedHashMap<>();
+  public static List<ViewedTable> viewedTables(Connection c, UUID connectorId) {
     // Canonical pg_depend form: OIDs are unique per catalog, not globally, so pin the catalogs
     // (refclassid = pg_class, classid = pg_rewrite) and take only NORMAL dependencies (deptype 'n',
-    // the edge a view's rule holds on the tables it reads).
+    // the edge a view's rule holds on the tables it reads: one per column, hence the DISTINCT).
     String sql =
-        "SELECT dt.table_schema, dt.table_name, vns.nspname AS view_schema, v.relname AS view_name "
+        "SELECT dt.table_schema, dt.table_name, array_agg(DISTINCT vns.nspname || '.' || v.relname) "
       + "FROM connector.dynamic_table dt "
       + "JOIN pg_catalog.pg_class tc ON tc.relname = dt.table_name "
       + "JOIN pg_catalog.pg_namespace tns ON tns.oid = tc.relnamespace AND tns.nspname = dt.table_schema "
@@ -288,20 +306,38 @@ public class DynamicTableRegistry {
       + "JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid "
       + "JOIN pg_catalog.pg_class v ON v.oid = rw.ev_class AND v.relkind IN ('v', 'm') AND v.oid <> tc.oid "
       + "JOIN pg_catalog.pg_namespace vns ON vns.oid = v.relnamespace "
-      + "WHERE dt.connector_id = ? "
-      + "ORDER BY dt.table_schema, dt.table_name, vns.nspname, v.relname";
-    for (String[] edge : Jdbc.query(adminDs, "DynamicTableRegistry.dependentViews", sql,
-        ps -> ps.setObject(1, connectorId),
-        rs -> new String[]{rs.getString(1) + "." + rs.getString(2), rs.getString(3) + "." + rs.getString(4)})) {
-      byTable.putIfAbsent(edge[0], edge[1]);
-    }
-    return byTable;
+      + "WHERE dt.connector_id = ? AND NOT EXISTS (SELECT 1 FROM connector.dynamic_table o "
+      + "  WHERE o.tenant_id = dt.tenant_id AND o.table_schema = dt.table_schema AND o.table_name = dt.table_name "
+      + "  AND o.connector_id <> dt.connector_id) "
+      + "GROUP BY dt.table_schema, dt.table_name ORDER BY dt.table_schema, dt.table_name";
+    return Jdbc.query(c, "DynamicTableRegistry.viewedTables", sql, ps -> ps.setObject(1, connectorId),
+        rs -> new ViewedTable(new Ref(rs.getString(1), rs.getString(2)),
+            Arrays.asList((String[]) rs.getArray(3).getArray())));
+  }
+
+  /**
+   * Whether deleting the connector drops the table, by the purge's own {@link #plan}: it may read the whole table. No
+   * lock: a writer gone since makes the drop itself fail under a view ({@code 2BP01}), nothing changed.
+   */
+  public static boolean dropsWith(Connection c, UUID connectorId, Ref t) throws SQLException {
+    return plan(c, connectorId, t.schema(), t.table()).drop();
+  }
+
+  /** What a delete may be refused for, asked on the connection given: see {@link #purgeForConnector(UUID, MayGo)}. */
+  @FunctionalInterface
+  public interface MayGo {
+    void ask(Connection c) throws SQLException;
   }
 
   /** Overload without a connector link (internal/test paths). */
   public void register(Long tenantId, String mappingId, String tableSchema, String tableName,
                        Map<String, String> schema) {
     register(tenantId, mappingId, tableSchema, tableName, schema, null);
+  }
+
+  /** {@link #purgeForConnector(UUID, MayGo)}, refusing nothing. */
+  public void purgeForConnector(UUID connectorId) {
+    purgeForConnector(connectorId, _ -> { });
   }
 
   /**
@@ -320,13 +356,21 @@ public class DynamicTableRegistry {
    * (idempotent). Only a {@code connector.t_*} table or one the hybrid writer recorded ({@link #ownsHybridTable}) is
    * dropped — a corrupted/foreign registry row is skipped (logged), bounding blast
    * radius. Any error propagates so the caller can abort the delete rather than half-clean.
+   *
+   * @param mayGo asked once the purge holds the first-write lock of every table, before it takes anything: no connector
+   *     registers on them, writes them or leaves them until it ends. It throws to refuse, and nothing has changed (#2855). It
+   *     reads on the connection it is given: purges that held one each and waited for a second would starve the pool.
    */
-  public void purgeForConnector(UUID connectorId) {
+  public void purgeForConnector(UUID connectorId, MayGo mayGo) {
     // One transaction: any failure rolls back, an Error included (#1649). Left open, the pool's reset would COMMIT
     // the registry delete without the drops, every table left behind with no row naming it.
+    Set<Ref> kept = new LinkedHashSet<>();
+    long[] tenant = {0};
     List<Dropped> dropped = Jdbc.transaction(adminDs, "DynamicTableRegistry.purgeForConnector", c -> {
       // First, by polling: no index build is running on any table of the connector, and none starts until this ends (#2337).
       TableLock.pollBuildsOver(c, polled -> tablesOf(polled, connectorId), buildWait);
+      for (Ref t : tablesOf(c, connectorId)) DynamicTableWriter.firstWriteLock(c, t.schema(), t.table());   // by name: two purges never cross
+      mayGo.ask(c);
       List<String[]> tables = new ArrayList<>();
       try (PreparedStatement del = c.prepareStatement(
           "DELETE FROM connector.dynamic_table WHERE connector_id = ? "
@@ -347,8 +391,22 @@ public class DynamicTableRegistry {
           continue;
         }
         long tenantId = Long.parseLong(t[2]);
+        // #2858: a table made again counts its ids from 1, and a new row would be read as an old one. The watches first, as
+        // every reader of the table under one takes them. Another connector of the tenant still writes it: nothing starts over
+        if (!Jdbc.exists(c, "DynamicTableRegistry.stillWritten", "SELECT 1 FROM connector.dynamic_table WHERE tenant_id = ? "
+            + "AND table_schema = ? AND table_name = ?", ps -> {
+              ps.setLong(1, tenantId);
+              ps.setString(2, t[0]);
+              ps.setString(3, t[1]);
+            })) RowWatchStore.emptied(c, tenantId, t[0] + "." + t[1]);
         if (dropIfLastWriter(c, connectorId, t[0], t[1])) drops.add(new Dropped(t[0], t[1], tenantId, hybrid));
+        else kept.add(new Ref(t[0], t[1]));
+        tenant[0] = tenantId;   // a connector's tables are its tenant's
         forgetWatermark(c, tenantId, t[0], t[1]);
+      }
+      if (!kept.isEmpty()) withdrawMetrics(c, connectorId, tenant[0], kept);
+      for (Ref t : kept) {   // here, not after the commit: an index over it that kept the rows would say nothing (#2855)
+        if (DYNAMIC_SCHEMA.equals(t.schema())) searchMarks.tableLosesRows(c, tenant[0], t.table());
       }
       return drops;
     });
@@ -376,6 +434,23 @@ public class DynamicTableRegistry {
               connectorId, t.schema(), t.table());
         }
       }
+    }
+  }
+
+  /**
+   * The rows left tables that stay, so what the tenant's materialised metrics summed over them is withdrawn, as an endpoint
+   * purge does (#2855). The connector's lines go from the mutation ledger here, not with its runs just after: a build in
+   * between would count them, and later runs could bring the count back to it, the metric then read as unchanged.
+   */
+  private void withdrawMetrics(Connection c, UUID connectorId, long tenantId, Set<Ref> kept) {
+    Jdbc.update(c, "DynamicTableRegistry.forgetMutations", "DELETE FROM connector.run_table_mutation WHERE tenant_id = ? "
+        + "AND run_id IN (SELECT id FROM connector.connector_run WHERE connector_id = ?)", ps -> {
+          ps.setLong(1, tenantId);
+          ps.setObject(2, connectorId);
+        });
+    Set<String> tables = kept.stream().map(t -> t.schema() + "." + t.table()).collect(Collectors.toSet());
+    for (MetricRefreshStore.Materialised m : metricRefreshes.materialisedOver(c, tenantId, tables)) {
+      metricRefreshes.withdraw(c, tenantId, m.metric(), m.definitionVersion(), "purge");
     }
   }
 
@@ -489,6 +564,20 @@ public class DynamicTableRegistry {
    * that is not this connector's.
    */
   private record Plan(boolean drop, String mine) {}
+
+  /**
+   * Whether deleting {@code connectorId} would drop the table, by the purge's own {@link #plan}: advice, not a promise.
+   * False when it cannot be told, so nobody is advised to delete for nothing.
+   */
+  public static boolean goesWith(AgroalDataSource admin, UUID connectorId, String schema, String table) {
+    try {
+      return Jdbc.transaction(admin, "DynamicTableRegistry.goesWith",
+          (Jdbc.TxFunction<Boolean>) c -> plan(c, connectorId, schema, table).drop());
+    } catch (RuntimeException unknown) {
+      LOG.warnf(unknown, "whether %s.%s goes with its connector could not be read", schema, table);
+      return false;
+    }
+  }
 
   private static Plan plan(Connection c, UUID connectorId, String schema, String table) throws SQLException {
     String rel = quoteIdent(schema) + "." + quoteIdent(table);

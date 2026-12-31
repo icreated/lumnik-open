@@ -9,12 +9,15 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.validator.ValidationError;
 import io.lumnik.hub.validator.jdbc.TableDefaultsMerger;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @ApplicationScoped
@@ -43,21 +46,24 @@ public class JdbcGenericConnectorApplyHandler implements ConnectorApplyHandler {
             c -> buildConnectorConfig(c, spec));
 
         int applied = 0;
+        List<ValidationError> said = new ArrayList<>();
         JsonNode defaults = spec.path(DEFAULTS);
         JsonNode tables = spec.path("source").path("tables");
         if (tables.isArray()) {
-            for (JsonNode tableNode : tables) {
+            for (int at = 0; at < tables.size(); at++) {
+                JsonNode tableNode = tables.get(at);
                 String tableName = tableNode.path("name").asText();
                 if (Text.blank(tableName)) continue;
 
                 JsonNode merged = TableDefaultsMerger.merge(defaults, tableNode);
                 Map<String, Object> epCfg = JSON.convertValue(merged, Map.class);
-                ApplyUpsert.endpoint(epRepo, conn, tenant, tableName, "GET", "/" + tableName, epCfg);
+                Map<String, Object> before = ApplyUpsert.endpoint(epRepo, conn, tenant, tableName, "GET", "/" + tableName, epCfg);
+                said.addAll(RowsUnderTheOldManifest.rename(adminDs, tenant, name, at, before, epCfg));
                 applied++;
             }
         }
 
-        return new ApplyResult(name, conn.getId(), applied);
+        return new ApplyResult(name, conn.getId(), applied, said);
     }
 
     @SuppressWarnings("unchecked") // JSON.convertValue(..., Map.class) — raw Map is the Jackson contract here

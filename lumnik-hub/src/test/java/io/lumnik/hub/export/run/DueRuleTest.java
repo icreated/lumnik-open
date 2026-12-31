@@ -35,4 +35,12 @@ class DueRuleTest {
     Instant slot = Instant.parse("2026-09-24T04:00:00Z");
     assertThat(DueRule.occurrence(DAILY_4AM, slot, Instant.parse("2026-09-24T04:00:30Z"))).contains(slot);
   }
+
+  @Test
+  void aSlotBelongsToTheScheduleThatHasItFromTheDayItWasGiven() {
+    Instant slot = Instant.parse("2026-09-24T04:00:00Z");
+    assertThat(DueRule.isSlot(DAILY_4AM, slot, slot)).isTrue();
+    assertThat(DueRule.isSlot("0 5 * * *", slot, slot)).as("another cron").isFalse();
+    assertThat(DueRule.isSlot("0 4 * * 1-5", slot.plusSeconds(1), slot)).as("a cron given after it").isFalse();
+  }
 }

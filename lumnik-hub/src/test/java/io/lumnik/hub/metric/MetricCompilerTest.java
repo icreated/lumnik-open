@@ -172,7 +172,7 @@ class MetricCompilerTest {
                 + "sum(\"amount\") AS \"open_amount\", count(*) AS \"open_orders\", "
                 + "(sum(\"amount\"))::numeric / nullif((count(*))::numeric, 0) AS \"avg_basket\", "
                 + "count(*) FILTER (WHERE \"_conflicts\" ?| ARRAY['amount', 'status', 'segment']) AS \"_disputed\" "
-                + "FROM connector.\"v_acmeorder\" WHERE \"status\" = 'A'::varchar GROUP BY \"segment\"",
+                + "FROM connector.\"v_acmeorder\" WHERE (rtrim(\"status\") = 'A'::varchar AND \"status\" BETWEEN 'A'::varchar AND 'A0'::varchar) GROUP BY \"segment\"",
             "GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_app",
             "DO $lumnik_metric$ BEGIN GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_readonly; "
                 + "EXCEPTION WHEN undefined_object THEN NULL; END $lumnik_metric$");
@@ -1745,7 +1745,7 @@ class MetricCompilerTest {
      */
     @Test
     void aMeasureIsComputedInTheUnitItDeclares() {
-        String filter = " FILTER (WHERE \"status\" = 'A'::varchar)";
+        String filter = " FILTER (WHERE (rtrim(\"status\") = 'A'::varchar AND \"status\" BETWEEN 'A'::varchar AND 'A0'::varchar))";
         Validated v = validated(weighed(), List.of(), List.of("segment"), null, measures(
             "tonnes", agg("sum", "amount", "t"),
             "kilos", agg("sum", "amount", "kg"),

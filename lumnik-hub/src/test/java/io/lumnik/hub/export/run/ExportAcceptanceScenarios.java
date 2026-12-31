@@ -134,7 +134,7 @@ abstract class ExportAcceptanceScenarios extends ExportAcceptanceITSupport {
         String orphan = unique("orphan");
         Jdbc.update(adminDs, "orphan " + orphan,
             "INSERT INTO connector.export_manifest (tenant_id, name, scope, entity_name, "
-          + "destination_kind, schedule, yaml_text, created_at) "
+          + "destination_kind, schedule, yaml_text, scheduled_since) "
           + "SELECT 0, ?, scope, entity_name, destination_kind, ?, "
           + "replace(yaml_text, name, ?), '2000-01-01T00:00:00Z' "
           + "FROM connector.export_manifest WHERE tenant_id = ? AND name = ?",

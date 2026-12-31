@@ -147,7 +147,8 @@ public final class ProcessRuleEvaluator {
 
     /** {@code =}: a native Number against a numeric operand is equal by VALUE (Double 5.0 = 5, BigDecimal
      *  5.00 = 5, 2.0E-5 = 0.00002); a DATE or timestamp column against a date is equal as an INSTANT, as
-     *  the view's SQL compares it (#1310); anything else is an exact text comparison, as before. NaN and
+     *  the view's SQL compares it (#1310); anything else is an exact text comparison, the blanks a CHAR column
+     *  adds at the end set aside, as the view's (#2867). NaN and
      *  ±Infinity against a number are incomparable: null. */
     private static Boolean equalsValue(Object v, ViewFilter f) {
         return switch (v) {
@@ -157,7 +158,7 @@ public final class ProcessRuleEvaluator {
                 BigDecimal left = nativeNumber(n);
                 yield left == null ? null : left.compareTo(f.numericOperand()) == 0;
             }
-            default -> String.valueOf(v).equals(f.value());
+            default -> ViewFilter.sameText(String.valueOf(v), f.value());
         };
     }
 

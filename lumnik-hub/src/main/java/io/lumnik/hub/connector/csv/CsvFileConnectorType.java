@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.csv;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ConnectorType;
@@ -17,10 +18,14 @@ import io.lumnik.hub.connector.mapping.carry.StaleCarryException;
 import io.lumnik.hub.connector.mapping.spec.HookInvocation;
 import io.lumnik.hub.connector.mapping.spec.MappingSpec;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.mapping.spec.SourceFile;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
+import io.lumnik.hub.connector.mapping.writer.FileOrder;
+import io.lumnik.hub.connector.mapping.writer.FolderRun;
 import io.lumnik.hub.connector.mapping.writer.RefreshStage;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.repository.ConnectorDeadLetterRepository;
+import io.lumnik.hub.connector.runtime.CursorPlace;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.connector.transport.FileSourceRegistry;
@@ -31,6 +36,7 @@ import io.lumnik.hub.connector.transport.SeekableSource;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -88,6 +94,8 @@ public class CsvFileConnectorType implements ConnectorType {
   @Inject LocalRoots localRoots = new LocalRoots(LocalRoot.of(Optional.empty()));
   @Inject EntityRegistry entities = new EntityRegistry();   // none but the container's own knows an Entity
   @Inject RefreshStage stage;
+  @Inject FolderRun folders;
+  @Inject @DataSource("admin") AgroalDataSource adminDs;
   @Inject ConnectorDeadLetterRepository deadLetters;
 
   @Override
@@ -324,7 +332,8 @@ public class CsvFileConnectorType implements ConnectorType {
     }
     // Pass the FULL config — the remote reader needs top-level after_process / archive_path
     // (the apply handler stores them as siblings of transport, not inside it).
-    return new FileSourceCursorReader(ctx.config(), overrides, fileSourceRegistry, () -> requiredColumns(ctx, overrides));
+    return new FileSourceCursorReader(ctx.config(), overrides, fileSourceRegistry,
+        FolderFiles.of(adminDs, ctx.tenantId(), ctx.endpointId(), () -> CursorPlace.ofRun(ctx.scope())), () -> requiredColumns(ctx, overrides));
   }
 
   /** The columns each file's header must hold (#2721), asked as a header is read: an Entity may come at any time. */
@@ -335,6 +344,7 @@ public class CsvFileConnectorType implements ConnectorType {
     Set<String> read = entities.columnsReadFrom(ctx.tenantId(), target.name());
     read.removeAll(DynamicTableWriter.SYSTEM_COLUMNS);   // the hub writes those itself
     if (target.marksSeen()) read.remove(DynamicTableWriter.SEEN_RUN);
+    else read.removeAll(FileOrder.COLUMNS);
     return new RequiredColumns(mappingEngine.sourceColumns(mappingOf(ctx.config())), read, overrides.optionalColumns());
   }
 
@@ -352,7 +362,9 @@ public class CsvFileConnectorType implements ConnectorType {
   @Override
   public ItemWriter<?> writer(ConnectorContext ctx) {
     String table = ctx.configValue("name", String.class);
-    MappingSpec spec = buildSpec(table, ctx.config());
+    // one file is its table's whole state; of a folder, each row says which file it comes from (#2856)
+    MappingSpec spec = buildSpec(table, ctx.config(),
+        CsvFullRefresh.isFullRefresh(ctx.config()) ? null : folderFile(ctx));
     // Built through MappingEngine.itemWriter — the seam that reaches the ItemWriter.prepare hook
     // (a bare write-only lambda cannot override it). buildSpec carries no rag target today, but a
     // mapping block that declares one hoists its embedding out of the write transaction for free
@@ -379,6 +391,7 @@ public class CsvFileConnectorType implements ConnectorType {
    */
   @Override
   public StreamEnd endOfStream(ConnectorContext ctx) {
+    if (!CsvFullRefresh.isFullRefresh(ctx.config())) judgeFolder(ctx);
     // A file skipped as unchanged was not read: nothing to sweep, only something to say (#1371).
     long unchanged = Unchanged.of(ctx.scope()).files;
     if (unchanged > 0) return new StreamEnd.Unchanged(unchanged);
@@ -457,8 +470,13 @@ public class CsvFileConnectorType implements ConnectorType {
 
   /** The hub table a csv connector writes; {@code marksSeen} when its source is one file (#1195). */
   static MappingTarget.Table tableOf(String table, Map<String, Object> config, boolean marksSeen) {
+    return tableOf(table, config, marksSeen, null);
+  }
+
+  private static MappingTarget.Table tableOf(String table, Map<String, Object> config, boolean marksSeen,
+                                             Supplier<SourceFile> file) {
     return new MappingTarget.Table("connector", "t_" + table, /* autoSchema */ true,
-        MappingTarget.OnConflict.SKIP, parseIndexes(config), marksSeen);
+        MappingTarget.OnConflict.SKIP, parseIndexes(config), marksSeen, null, file);
   }
 
   /**
@@ -485,8 +503,35 @@ public class CsvFileConnectorType implements ConnectorType {
     return config.get("mapping") instanceof Map<?, ?> mapping ? M.valueToTree(mapping) : null;
   }
 
-  @SuppressWarnings("unchecked")
+  /** #2856: the folder read to its end, what its files changed is known; nothing when none was read since the last time. */
+  private void judgeFolder(ConnectorContext ctx) {
+    ReadingFile reading = ReadingFile.of(ctx.scope());
+    UUID lot = lot(ctx);
+    if (!reading.read() && lot.equals(ctx.runId())) return;
+    try {
+      folders.end(tableOf(ctx.configValue("name", String.class), ctx.config(), false), ctx.tenantId(), ctx.connectorId(), ctx.runId(), lot,
+          reading.redated());
+    } catch (RuntimeException e) {
+      throw new FolderNotJudgedException(e);
+    }
+  }
+
+  /** The file of each chunk, with the lot of runs it is judged in, asked before the first one is written. */
+  private Supplier<SourceFile> folderFile(ConnectorContext ctx) {
+    lot(ctx);
+    return ReadingFile.of(ctx.scope())::file;
+  }
+
+  private UUID lot(ConnectorContext ctx) {
+    return ReadingFile.of(ctx.scope()).lot(() -> folders.lot(ctx.endpointId(), ctx.runId()));
+  }
+
   static MappingSpec buildSpec(String table, Map<String, Object> config) {
+    return buildSpec(table, config, null);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static MappingSpec buildSpec(String table, Map<String, Object> config, Supplier<SourceFile> file) {
     // DDL-injection boundary (layer 2, alongside the escaping fix in RlsDdl): `table` is prefixed
     // with `t_` and handed straight to DDL that DynamicTableWriter executes on the BYPASSRLS admin
     // datasource, so refuse anything that is not a plain identifier before that happens.
@@ -497,7 +542,7 @@ public class CsvFileConnectorType implements ConnectorType {
           "config key 'name' must be a plain identifier (letters, digits, underscore; not starting with a digit): " + table);
     }
     MappingTarget target = new MappingTarget(null,
-        tableOf(table, config, CsvFullRefresh.stateFile(config).isPresent()), null, null);
+        tableOf(table, config, CsvFullRefresh.stateFile(config).isPresent(), file), null, null);
     return MappingSpec.fromBlock(sourceOf(table), target, "dump of " + table, mappingOf(config));
   }
 
@@ -765,10 +810,9 @@ public class CsvFileConnectorType implements ConnectorType {
       String currentFile = start.file();
       long recordsConsumed = start.rowsProcessed();   // events consumed (good + malformed)
       WindowOutcome last = null;
-      long weighed = reader.charsDelivered();
       CsvCursor.Version read = null;   // taken BEFORE the file is read: a change during the read shows at the next look
 
-      while (chunk.size() < chunkSize && fileIndex < resolvedFiles.size()) {
+      while (fileIndex < resolvedFiles.size()) {   // the chunk is empty here: it stops at the first file that gave a row
         // listed inside the root, judged again now: a swap for a link since the listing is caught here (#2001)
         Path file = listed(fileIndex);
         FileDescriptor stat = describe(file);
@@ -777,23 +821,15 @@ public class CsvFileConnectorType implements ConnectorType {
         // elsewhere the changed file was refused above (a carrying mapping), or refuses the run at its end (a full refresh)
         read = skip == 0 ? fingerprinted(file) : plainDropFolder() ? stillTheFile(file, start.version(), skip) : start.version();
 
+        ReadingFile reading = ReadingFile.of(scope);
+        if (read != null) reading.at(root.named(file), Instant.parse(read.lastModified()), skip == 0);
+        else if (stat != null) reading.at(root.named(file), stat.lastModified(), skip == 0);
+
         // The cursor's checkpoint belongs to the cursor's own file: a later file of the walk starts
         // from byte 0 even when its size and modification time happen to equal the cursor file's.
         boolean startsFromCursor = file.toString().equals(start.file());
         int malformed = malformedBuffer.size();
-        int rows = chunk.size();
-        try {
-          last = readOneWindow(file, skip, chunkSize - chunk.size(), chunk,
-              startsFromCursor ? start : null);
-        } catch (CsvRowTooLongException atItsFirstRow) {
-          if (chunk.isEmpty()) throw atItsFirstRow;
-          // the rows of the files before it are written first: failing with it, they would never land (#2740)
-          malformedBuffer.subList(malformed, malformedBuffer.size()).clear();
-          currentFile = file.toString();
-          recordsConsumed = skip;
-          last = new WindowOutcome(0, false);
-          break;
-        }
+        last = readOneWindow(file, skip, chunkSize, chunk, startsFromCursor ? start : null);
 
         if (last.exhausted()) {
           // replaced during this window, its first one or not, it is met by no later one: the next file takes the position on
@@ -807,7 +843,7 @@ public class CsvFileConnectorType implements ConnectorType {
               if (!again && another) throw stillWritten(file);
               // the last file, a log that grows for ever, is left: the next run sees that it changed
               if (again) {
-                chunk.subList(rows, chunk.size()).clear();
+                chunk.clear();
                 malformedBuffer.subList(malformed, malformedBuffer.size()).clear();
                 currentFile = file.toString();
                 recordsConsumed = skip;
@@ -815,19 +851,18 @@ public class CsvFileConnectorType implements ConnectorType {
                 continue;
               }
             }
+            if (now != null) reading.ended(Instant.parse(now.lastModified()));
           }
           FilesRead.of(scope).readToItsEnd(stat);
           fileIndex++;
           if (fileIndex < resolvedFiles.size()) {
             currentFile = resolvedFiles.get(fileIndex).toString();
             recordsConsumed = 0;
-            // #1452: the next file starts the next chunk — unless this one gave no row: an empty chunk reads as the
-            // end of the run, so the chunk goes on into the next file, whose first row is then its first.
-            if (oneFilePerChunk) {
-              if (!chunk.isEmpty()) break;
-              startsAFile = true;
-            }
-            if (!chunk.isEmpty() && reader.heavySince(weighed)) break;   // #2740: few rows, but long ones
+            // A chunk holds the rows of one file: its writer says which (#2856), and a carrying mapping starts the next one
+            // empty (#1452). Unless this file gave no row: an empty chunk reads as the end of the run, so the chunk goes on
+            // into the next file, whose first row is then its first.
+            if (!chunk.isEmpty()) break;
+            startsAFile = true;
           } else {
             // the list is done: the walk reports the last file and its row count
             currentFile = file.toString();

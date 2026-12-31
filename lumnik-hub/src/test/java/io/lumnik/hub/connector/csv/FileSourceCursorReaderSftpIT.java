@@ -79,9 +79,8 @@ class FileSourceCursorReaderSftpIT {
         Consumer<CountingFileSource> onBuild = s -> { };
 
         @Override public FileSource build(Map<String, Object> transportCfg) {
-            SftpFileSource real = (SftpFileSource) new SftpFileSourceFactory(SecretRefs.of(n -> null), TestOutbound.ADDRESSES)
+            SftpFileSource real = (SftpFileSource) new SftpFileSourceFactory(SecretRefs.of(n -> PASS), TestOutbound.ADDRESSES)
                 .build(transportCfg);
-            real.setPasswordOverrideForTest(PASS);
             CountingFileSource counted = new CountingFileSource(real);
             built.add(counted);
             onBuild.accept(counted);
@@ -92,9 +91,9 @@ class FileSourceCursorReaderSftpIT {
     private FileSourceCursorReader reader(String afterProcess) {
         Map<String, Object> parser = Map.of("encoding", "UTF-8", "delimiter", ",", "has_header", true);
         Map<String, Object> transport = Map.of("kind", "sftp", "host", "localhost", "port", port, "user", USER,
-            "password_env", "SFTP_PASS_UNSET", "path", "/upload/*.csv", "strict_host_key", false);
+            "password_env", "SFTP_PASS", "path", "/upload/*.csv", "strict_host_key", false);
         Map<String, Object> config = Map.of("transport", transport, "after_process", afterProcess, "parser", parser);
-        return new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(parser), registry);
+        return new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(parser), registry, new FolderFilesInMemory());
     }
 
     private ConnectorContext ctx() {

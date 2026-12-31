@@ -436,44 +436,18 @@ func entityNoRows(st *scenarioState) error {
 // Happy-path coverage for all FIVE #623 CLI doors (lm entity resolve/ambiguous/history/
 // assert-same/assert-distinct — icreated's P1 review on PR #666 caught that the first version
 // of this scenario only drove four of the five, despite claiming all five): two independent
-// genuine ambiguities are manufactured via DB-truth (the same ghost-fingerprint-copy technique
-// steps_entity_resolution.go's "ambiguous-mailbox-never-merges" case uses — natural resolution
-// always auto-merges a second colliding row, so a real ambiguity requires two ALREADY-resolved
-// identities sharing one fingerprint), one cleared by assert-same, the other by assert-distinct,
+// genuine ambiguities are manufactured via DB-truth (the same known pair as
+// steps_entity_resolution.go's "ambiguous-mailbox-never-merges" case: two rows of one source on one
+// mailbox, met by a row of another), one cleared by assert-same, the other by assert-distinct,
 // both driven by the actual lm binary end-to-end. Reuses resEntityName/resTable/resTableB
 // (already applied once per TestOTK run by ensureEntityResolutionSeed) and
 // steps_entity_resolution.go's DB-truth helpers, with its own seed-suffixed "cli-" ids so it
 // never collides with that lane's own c1/c2/c3 fixtures. Both target rows live on resTableB
-// while every ghost lives on resTable — a different physical source, same reason the
+// while every known person lives on resTable — a different physical source, same reason the
 // entity-resolution lane's own case 2 splits its pair (see entityCliGiven).
 //
 // This is functional/happy-path coverage only — the adversarial battery over the REST doors
 // directly (ghost ids, malformed refs, cross-tenant probes) is #643's job, not this one's.
-
-// entityCliSeedGhostPair manufactures one genuine ambiguity precondition: two ALREADY-resolved
-// ghost identities sharing a real "email" fingerprint, via a throwaway row this harness resolves
-// once purely to compute that fingerprint (deleted right after, per resSeedGhost's doc comment —
-// it has no way to derive the HMAC itself).
-func entityCliSeedGhostPair(token, seedRow, ghostA, ghostB, email string) error {
-	if err := resResetIdentity(resTable, seedRow); err != nil {
-		return err
-	}
-	if err := resUpsertRow(resTable, seedRow, email); err != nil {
-		return err
-	}
-	if status, body, err := entityResolveHTTP(resEntityName, token); err != nil {
-		return err
-	} else if status != 200 {
-		return fmt.Errorf("entity CLI lane: fixture setup resolve returned %d: %s", status, body)
-	}
-	if err := resSeedGhost(ghostA, seedRow, "email"); err != nil {
-		return err
-	}
-	if err := resSeedGhost(ghostB, seedRow, "email"); err != nil {
-		return err
-	}
-	return resDeleteRow(resTable, seedRow)
-}
 
 func entityCliGiven(st *scenarioState, seedStr string) error {
 	if entityBaseURL() == "" {
@@ -488,7 +462,7 @@ func entityCliGiven(st *scenarioState, seedStr string) error {
 
 	if os.Getenv("OTK_DB_DSN") == "" {
 		recordDormant(caseID, "entity CLI lane: set OTK_DB_DSN + psql "+
-			"(drives DB-truth ghost seeding, like the entity-resolution lane)")
+			"(drives DB-truth fixture seeding, like the entity-resolution lane)")
 		st.entityCliDormant = true
 		return nil
 	}
@@ -502,31 +476,31 @@ func entityCliGiven(st *scenarioState, seedStr string) error {
 	// (icreated's P2 review on PR #664, the same lesson applied here from the start).
 
 	// Pair 1 (Alice/Bob) -> target: the assert-same happy path.
-	ghostAlice := fmt.Sprintf("cli-alice-ghost-%d", seed)
-	ghostBob := fmt.Sprintf("cli-bob-ghost-%d", seed)
+	knownAlice := fmt.Sprintf("cli-alice-%d", seed)
+	knownBob := fmt.Sprintf("cli-bob-%d", seed)
 	target := fmt.Sprintf("cli-target-%d", seed)
 	email1 := fmt.Sprintf("cli-sharedbox-%d@otk.test", seed)
-	if err := entityCliSeedGhostPair(token, fmt.Sprintf("cli-seed1-%d", seed), ghostAlice, ghostBob, email1); err != nil {
+	if err := resSeedKnownPair(token, knownAlice, knownBob, email1); err != nil {
 		return err
 	}
 
 	// Pair 2 (Carol/Dave) -> target2: the assert-distinct happy path. A wholly independent
 	// fingerprint (a different email) so it can never interact with pair 1's candidates.
-	ghostCarol := fmt.Sprintf("cli-carol-ghost-%d", seed)
-	ghostDave := fmt.Sprintf("cli-dave-ghost-%d", seed)
+	knownCarol := fmt.Sprintf("cli-carol-%d", seed)
+	knownDave := fmt.Sprintf("cli-dave-%d", seed)
 	target2 := fmt.Sprintf("cli-target2-%d", seed)
 	email2 := fmt.Sprintf("cli-distinctbox-%d@otk.test", seed)
-	if err := entityCliSeedGhostPair(token, fmt.Sprintf("cli-seed2-%d", seed), ghostCarol, ghostDave, email2); err != nil {
+	if err := resSeedKnownPair(token, knownCarol, knownDave, email2); err != nil {
 		return err
 	}
 
-	// target/target2 live on resTableB, a DIFFERENT physical source than every ghost (resTable) —
+	// target/target2 live on resTableB, a DIFFERENT physical source than every known person (resTable) —
 	// see resTableB's own doc comment (steps_entity_resolution.go): once an assertion moves a
-	// target's entity_id to one of its ghosts', two rows of the SAME source sharing one entity_id
+	// target's entity_id to one of theirs, two rows of the SAME source sharing one entity_id
 	// would violate uq_entity_identity_cardinality UNIQUE(tenant_id, entity_type, source,
 	// entity_id). Splitting across sources is exactly how the entity-resolution lane's own case 2
 	// avoids the identical collision. candidateEntityIds() has no source filter, so a target still
-	// sees its ghosts as candidates regardless of which source it lives on.
+	// sees both as candidates regardless of which source it lives on.
 	if err := resResetIdentity(resTableB, target); err != nil {
 		return err
 	}
@@ -541,10 +515,10 @@ func entityCliGiven(st *scenarioState, seedStr string) error {
 	}
 
 	st.entityCliTargetID = target
-	st.entityCliGhostID = ghostAlice
+	st.entityCliKnownID = knownAlice
 	st.entityCliTarget2ID = target2
-	st.entityCliGhostDave = ghostDave
-	st.entityCliGhostCarol = ghostCarol
+	st.entityCliKnownDave = knownDave
+	st.entityCliKnownCarol = knownCarol
 	return nil
 }
 
@@ -624,21 +598,21 @@ func entityCliWhen(st *scenarioState) error {
 		return nil
 	}
 
-	// Both doors need an identity_ref, not a raw entity_id — each ghost's own ref is known
-	// directly from the Given step (it was seeded there), so no round trip through either
+	// Both doors need an identity_ref, not a raw entity_id — each known person's ref is read
+	// by its source id, so no round trip through either
 	// candidate list is needed (#622's REST surface has no door that hands one back for a
 	// resolved, non-ambiguous row anyway).
-	ghostRef, err := resIdentityRef(resTable, st.entityCliGhostID)
+	knownRef, err := resIdentityRef(resTable, st.entityCliKnownID)
 	if err != nil {
 		return fmt.Errorf("entity CLI lane: %w", err)
 	}
-	ghostDistinctRef, err := resIdentityRef(resTable, st.entityCliGhostDave)
+	knownDistinctRef, err := resIdentityRef(resTable, st.entityCliKnownDave)
 	if err != nil {
 		return fmt.Errorf("entity CLI lane: %w", err)
 	}
 
 	r = runner.Run(lmEnv(), lmBinary(), "entity", "assert-same", resEntityName,
-		"--left", targetRef, "--right", ghostRef, "--reason", "OTK CLI happy path")
+		"--left", targetRef, "--right", knownRef, "--reason", "OTK CLI happy path")
 	if r.Exit != 0 {
 		return fmt.Errorf("entity CLI lane: lm entity assert-same failed (exit %d): %s%s", r.Exit, r.Stdout, r.Stderr)
 	}
@@ -648,7 +622,7 @@ func entityCliWhen(st *scenarioState) error {
 	}
 
 	r = runner.Run(lmEnv(), lmBinary(), "entity", "assert-distinct", resEntityName,
-		"--left", target2Ref, "--right", ghostDistinctRef, "--reason", "OTK CLI happy path")
+		"--left", target2Ref, "--right", knownDistinctRef, "--reason", "OTK CLI happy path")
 	if r.Exit != 0 {
 		return fmt.Errorf("entity CLI lane: lm entity assert-distinct failed (exit %d): %s%s", r.Exit, r.Stdout, r.Stderr)
 	}
@@ -735,11 +709,11 @@ func entityCliThenHistory(st *scenarioState) error {
 	if st.entityCliDormant {
 		return nil
 	}
-	aliceEntity, err := resEntityID(resTable, st.entityCliGhostID)
+	aliceEntity, err := resEntityID(resTable, st.entityCliKnownID)
 	if err != nil {
 		return fmt.Errorf("entity CLI lane: %w", err)
 	}
-	carolEntity, err := resEntityID(resTable, st.entityCliGhostCarol)
+	carolEntity, err := resEntityID(resTable, st.entityCliKnownCarol)
 	if err != nil {
 		return fmt.Errorf("entity CLI lane: %w", err)
 	}

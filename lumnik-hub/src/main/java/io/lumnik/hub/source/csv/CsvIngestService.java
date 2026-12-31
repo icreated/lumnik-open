@@ -2,6 +2,7 @@ package io.lumnik.hub.source.csv;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -17,7 +18,10 @@ import io.lumnik.hub.connector.csv.CsvFileReader;
 import io.lumnik.hub.connector.csv.CsvHeaderRefusedException;
 import io.lumnik.hub.connector.csv.CsvRowTooLongException;
 import io.lumnik.hub.connector.csv.EncodingDetector;
+import io.lumnik.hub.connector.csv.RemoteReadException;
+import io.lumnik.hub.connector.csv.TransportReadFailure;
 import io.lumnik.hub.connector.csv.CsvFileReader.Config;
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget.HybridJsonb;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
@@ -27,6 +31,7 @@ import io.lumnik.hub.connector.mapping.writer.HybridJsonbWriter;
 import io.lumnik.hub.ask.DiscoveryService;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.connector.mapping.writer.MultiTargetWriter;
+import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
@@ -44,10 +49,9 @@ import io.lumnik.hub.connector.transport.hook.HookSpec;
 import io.lumnik.hub.connector.transport.metrics.FileSourceMetrics;
 import io.lumnik.extraction.spi.ExtractedChunk;
 import io.lumnik.extraction.spi.ExtractionSink;
-import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.secret.SecretAudience;
-import io.lumnik.hub.secret.SecretNotServedException;
 import io.lumnik.hub.workflow.WorkflowIngestionCheck;
+import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.lumnik.hub.sql.SqlIdentifiers;
@@ -264,7 +268,11 @@ public class CsvIngestService {
         // Counted under the connector's hold, as a batch is written: a delete waits, or is found done and told (409).
         long tableRows = QuarkusTransaction.requiringNew().call(() -> {
             hold(owner.connectorId(), tenantId, name);
-            return tableRows(tableName, tenantId);
+            long rows = tableRows(tableName, tenantId);
+            // #2858: a process on it waits for its rows, no longer. Said under the hold too: said after a delete that came
+            // in between, it would be of a table that is gone, and the process start on the first rows of the next one.
+            RowWatchStore.loadedWhole(adminDs, tenantId, tableName);
+            return rows;
         });
 
         // The rows are committed: the descriptor follows (#2638 review), under the scopes the connector has now — another
@@ -322,6 +330,9 @@ public class CsvIngestService {
                     tenantId, owned.connectorId());
             } catch (HybridJsonbWriter.AnotherWriterException arrived) {
                 throw anotherArrived(name, true, !owned.breath());
+            } catch (ConfigValidationException outOfScope) {   // a writer recorded since the owner was (#2854)
+                throw new ConfigValidationException(outOfScope.getMessage() + " Nothing of the file was written"
+                    + (owned.breath() ? "." : ": delete the one-shot '" + name + "', left empty."), outOfScope);
             }
         });
         boolean same = Stream.concat(read.columns().stream(), owned.promoted().stream())
@@ -456,11 +467,14 @@ public class CsvIngestService {
         // Stored columns keep their names and order; genuinely new columns append — the writer's schema
         // evolution adds them. Their TYPES are the table's, which may not be those the endpoint holds:
         // another tenant that uses the name typed it (#2764 review).
-        List<PromotedColumn> stored = breath ? prior.storedPromote() : List.of();
+        List<PromotedColumn> stored = breath ? taken(prior.storedPromote(), types.table) : List.of();
+        refuseUnwritableNames(types.columns(), stored);
         List<PromotedColumn> recorded = mergePromote(stored, types.columns());
         List<PromotedColumn> promoted = types.asTheTable(recorded);
-
         UUID connectorId = breath ? prior.connectorId() : UUID.randomUUID();
+        List<String> connectorTags = connectorTags(form);
+        // Before the owner is written: refused by its first batch, the load would leave an empty one-shot (#2854).
+        NewWriterScopes.requireWithinWriters(adminDs, tenantId, tableName, connectorId, name, connectorTags);
         if (breath) {
             // A managed row has ONE writer: findPrior's entity lives in the persistence
             // context, and setTags below dirties it — a native upsert here was silently
@@ -474,7 +488,6 @@ public class CsvIngestService {
         // without them the one-shot has no scope to be askable under. Entity gesture, the
         // ConnectorTagsResource pattern. On a breath the command's scope WINS (re-ingesting
         // is a re-publication act) — and the old scopes get a rediscover so their cards let go.
-        List<String> connectorTags = connectorTags(form);
         connectors.findById(connectorId).setTags(connectorTags);
 
         UUID endpointId = breath ? prior.endpointId() : UUID.randomUUID();
@@ -495,6 +508,39 @@ public class CsvIngestService {
             "via", "csv-ingest", "table", tableName, "tags", connectorTags, "refreshed", breath));
         return new Owner(connectorId, endpointId, breath, connectorTags, breath ? prior.oldTags() : List.of(), stored, promoted,
             recorded, uniqueKey, declaredKey);
+    }
+
+    /**
+     * Refuses the columns the table cannot take (#2853), before anything is written. A long name is not quoted: without a
+     * header, the names are the first row's values.
+     */
+    private static void refuseUnwritableNames(List<PromotedColumn> ofTheFile, List<PromotedColumn> ofTheTable) {
+        Map<String, String> kept = new HashMap<>();
+        ofTheTable.forEach(column -> kept.put(SqlIdentifiers.keptName(column.name()), column.name()));
+        Set<String> file = new HashSet<>();
+        for (PromotedColumn column : ofTheFile) {
+            if (SqlIdentifiers.OF_EVERY_TABLE.contains(column.name())) {
+                throw new RefusedRow("the file has a column named '" + column.name() + "', a name PostgreSQL keeps for itself: "
+                    + "rename it in the file's header");
+            }
+            String name = SqlIdentifiers.keptName(column.name());
+            if (!file.add(name)) throw oneColumn("two columns of the file");
+            if (!kept.getOrDefault(name, column.name()).equals(column.name())) throw oneColumn("a column of the file and one of the table");
+        }
+    }
+
+    private static RefusedRow oneColumn(String which) {
+        return new RefusedRow(which + " begin with the same " + SqlIdentifiers.MAX_NAME_BYTES + " bytes, all PostgreSQL keeps of a "
+            + "name: they would be one column. Rename it in the file's header");
+    }
+
+    /**
+     * What the endpoint holds of the table's columns. A load that failed as its table was made left names no table took
+     * (#2853): kept, they would refuse the file corrected since.
+     */
+    private static List<PromotedColumn> taken(List<PromotedColumn> stored, Map<String, SqlType> table) {
+        return stored.stream().filter(c -> !SqlIdentifiers.OF_EVERY_TABLE.contains(c.name())
+            && (SqlIdentifiers.keptName(c.name()).equals(c.name()) || table.containsKey(SqlIdentifiers.keptName(c.name())))).toList();
     }
 
     /**
@@ -723,8 +769,8 @@ public class CsvIngestService {
                                        List<PromotedColumn> promoted) {
         em.createNativeQuery(
             "INSERT INTO connector.connector_endpoint" +
-            " (id, connector_id, tenant_id, org_id, name, path, config, enabled)" +
-            " VALUES (:id, :cid, :tid, 0, :name, :path, CAST(:cfg AS jsonb), false)" +
+            " (id, connector_id, tenant_id, org_id, name, path, config, enabled, scope_bound)" +
+            " VALUES (:id, :cid, :tid, 0, :name, :path, CAST(:cfg AS jsonb), false, :bound)" +
             // The WHERE is index INFERENCE, not a filter: since V45 the endpoint's name rule is a
             // partial unique index (a deleted endpoint stops holding its name), and PostgreSQL only
             // infers a partial index when the statement repeats its predicate. Without it every
@@ -732,13 +778,14 @@ public class CsvIngestService {
             // exclusion constraint matching the ON CONFLICT specification". Same form as
             // InboxResource's ON CONFLICT (tenant_id, dedup_key) WHERE dedup_key IS NOT NULL.
             " ON CONFLICT (connector_id, name) WHERE deleted_at IS NULL DO UPDATE" +
-            " SET path = EXCLUDED.path, config = EXCLUDED.config")
+            " SET path = EXCLUDED.path, config = EXCLUDED.config, scope_bound = EXCLUDED.scope_bound")
             .setParameter("id", endpointId)
             .setParameter("cid", connectorId)
             .setParameter("tid", tenantId)
             .setParameter("name", name)
             .setParameter("path", sourceFileName)
             .setParameter("cfg", buildEndpointConfig(tableName, uniqueKey, declaredKey, promoted))
+            .setParameter("bound", ScopeGrants.granted().isPresent())
             .executeUpdate();
     }
 
@@ -883,7 +930,11 @@ public class CsvIngestService {
                                                   Map<String, Object> transportCfg) {
         // The connector's tags are the scopes its transport's secrets must serve (#2015) — for the whole ingest, as a run
         // holds them for its whole endpoint, so a transport reading a secret after it is built meets the same rule.
-        return SecretAudience.get(connectorTags(form), () -> ingestViaFileSource(form, tenantId, transportCfg));
+        try {
+            return SecretAudience.get(connectorTags(form), () -> ingestViaFileSource(form, tenantId, transportCfg));
+        } catch (RuntimeException e) {
+            throw RemoteSourceFailure.of(e);   // the sentence a run would store, for the door to say (#2853)
+        }
     }
 
     private CsvIngestResult ingestViaFileSource(CsvIngestForm form, long tenantId, Map<String, Object> transportCfg) {
@@ -897,8 +948,10 @@ public class CsvIngestService {
             metrics.recordListed(plan.kind(), plan.connectorLabel(), files.size(),
                 System.currentTimeMillis() - listStart);
 
+            if (files.isEmpty()) throw nothingToRead(transportCfg, plan);
             refuseNamedBatch(form, files);
             refuseKeyedFilesOfOneTable(form, tenantId, files);
+            refuseFilesOutOfScope(form, tenantId, files);
 
             // Reads and writes only — the source is READ here (each file is downloaded), but never
             // MUTATED: no markProcessed until every file is written.
@@ -913,6 +966,15 @@ public class CsvIngestService {
         } catch (Exception e) {
             throw new ConnectorException("FileSource " + plan.kind() + " failed", e);   // the library's text to the log, never pasted (#2683)
         }
+    }
+
+    /** Nothing listed is no ingest (#2853): said as one, it named a table and a connector that do not exist. */
+    private static IllegalArgumentException nothingToRead(Map<String, Object> cfg, RemotePlan plan) {
+        String asked = "s3".equals(plan.kind())
+            ? "s3://" + cfg.get("bucket") + "/" + cfg.getOrDefault("prefix", "") + "*" + cfg.getOrDefault("suffix", "")
+            : String.valueOf(cfg.get("path"));
+        return new IllegalArgumentException("no file matches " + asked + ": nothing was ingested. An empty file is not read"
+            + (plan.fileFilter() == null ? "" : ", nor one the file_filter leaves out"));
     }
 
     /**
@@ -957,6 +1019,22 @@ public class CsvIngestService {
         }
     }
 
+    /** #2854: a folder is judged whole, before its first file is loaded: refused at the third, it would leave two behind. */
+    private void refuseFilesOutOfScope(CsvIngestForm form, long tenantId, List<FileDescriptor> files) {
+        if (files.size() < 2) return;   // one file is judged as it is loaded
+        for (FileDescriptor file : files) {
+            String name = slugify(stripExt(file.name()));
+            PriorOneShot prior = QuarkusTransaction.requiringNew().call(() -> findPrior(tenantId, name));
+            try {
+                NewWriterScopes.requireWithinWriters(adminDs, tenantId, "ext." + name, prior == null ? null : prior.connectorId(),
+                    name, connectorTags(form));
+            } catch (ConfigValidationException outOfScope) {
+                throw new ConfigValidationException(file.path() + ": " + outOfScope.getMessage()
+                    + " Nothing of the folder was loaded: load that file alone, with its --name", outOfScope);
+            }
+        }
+    }
+
     private boolean keyed(long tenantId, String table) {
         PriorOneShot prior = QuarkusTransaction.requiringNew().call(() -> findPrior(tenantId, table.substring("ext.".length())));
         return prior != null && prior.declaredKey() != null;
@@ -969,21 +1047,17 @@ public class CsvIngestService {
         int totalRowsWritten = 0;
         Map<String, Long> tables = new LinkedHashMap<>();   // two files of one name share a table: counted once
         List<String> warnings = new ArrayList<>();
-        UUID lastConnectorId = UUID.randomUUID();
-        UUID lastEndpointId  = UUID.randomUUID();
-        String tableName = "ext." + slugify(form.name != null ? form.name : "remote_ingest");
         List<PromoteColumn> promoteCols = new ArrayList<>();
         List<String> allScopes = new ArrayList<>();
         boolean anyRefreshed = false;
-        String key = form.key;   // of a folder with no file too: lm reads none as a hub that does not know the flag
         List<CsvIngestResult.FileResult> perFileSummaries = new ArrayList<>();
 
         for (FileDescriptor descriptor : files) {
             CsvIngestResult perFile;
             try {
                 perFile = ingestRemoteFile(descriptor, source, form, tenantId, plan);
-            } catch (IOException e) {
-                throw new ConnectorException("CSV ingest failed for " + descriptor.path(), e);   // never the library's text (#2683)
+            } catch (IOException e) {   // never the library's text (#2683)
+                throw new ConnectorException("CSV ingest failed for " + descriptor.path(), e);
             }
             ingested.add(new Ingested(descriptor, perFile));
             perFileSummaries.add(new CsvIngestResult.FileResult(descriptor.path(), perFile.tableName(),
@@ -998,18 +1072,15 @@ public class CsvIngestService {
             if (promoteCols.isEmpty() && perFile.promoteColumns() != null) {
                 promoteCols.addAll(perFile.promoteColumns());
             }
-            if (perFile.connectorId() != null) lastConnectorId = perFile.connectorId();
-            if (perFile.endpointId()  != null) lastEndpointId  = perFile.endpointId();
-            if (perFile.tableName()   != null) tableName        = perFile.tableName();
             for (String t : perFile.askableScopes()) if (!allScopes.contains(t)) allScopes.add(t);
             anyRefreshed |= perFile.refreshed();
-            key = perFile.key();
         }
 
-        return new CsvIngestResult(lastConnectorId, lastEndpointId, tableName,
+        CsvIngestResult last = ingested.getLast().result();   // one file at least: an empty listing is refused
+        return new CsvIngestResult(last.connectorId(), last.endpointId(), last.tableName(),
             totalRowsRead, totalRowsWritten, totalRowsRead - totalRowsWritten,
             tables.values().stream().mapToLong(Long::longValue).sum(), promoteCols, warnings,
-            allScopes, chatAvailable(), anyRefreshed, files.size() > 1 ? perFileSummaries : List.of(), key);
+            allScopes, chatAvailable(), anyRefreshed, files.size() > 1 ? perFileSummaries : List.of(), last.key());
     }
 
     /**
@@ -1048,7 +1119,7 @@ public class CsvIngestService {
                                              long tenantId, RemotePlan plan)
             throws IOException {
         if (descriptor.size() > plan.maxFileSize()) {
-            throw new RuntimeException(String.format(
+            throw new IllegalArgumentException(String.format(
                 "File %s exceeds max_file_size (%d > %d). Configure max_file_size or split the file producer-side.",
                 descriptor.path(), descriptor.size(), plan.maxFileSize()));
         }
@@ -1059,8 +1130,6 @@ public class CsvIngestService {
 
             CsvIngestForm sub = buildSubForm(form, descriptor, temp);
             return executeLocalFile(sub, tenantId, temp.toFile());
-        } catch (RefusedRow refused) {
-            throw new RefusedRow(descriptor.path() + ": " + refused.getMessage());   // one of the files of a folder
         } catch (HookScriptRefusedException | WebApplicationException | DuplicateIngestName
                  | RowEventGate.SubscriptionsUnread e) {
             // A refused pre_process script_ref, a re-ingest of another scope's one-shot (#1212), a one-shot
@@ -1068,9 +1137,10 @@ public class CsvIngestService {
             // subscriptions that could not be read (#2627) — preserve as-is so
             // it keeps mapping to its own answer at the HTTP boundary, instead of an unmapped 500 below.
             throw e;
+        } catch (RefusedRow refused) {
+            throw new RefusedRow(descriptor.path() + ": " + refused.getMessage());   // one of the files of a folder
         } catch (RuntimeException e) {
-            throw new RuntimeException(
-                "CSV ingest failed for " + descriptor.path() + ": " + e.getMessage(), e);
+            throw new ConnectorException("CSV ingest failed for " + descriptor.path(), e);   // its own words with its cause's (#2853)
         } finally {
             try { Files.deleteIfExists(temp); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
@@ -1079,9 +1149,12 @@ public class CsvIngestService {
     /** Download the remote file (applying the pre-process transform) into {@code temp}, recording open metrics. */
     private void bufferToTemp(FileSource source, FileDescriptor descriptor, RemotePlan plan, Path temp)
             throws IOException {
-        try (InputStream raw = source.open(descriptor);
+        try (InputStream raw = TransportReadFailure.marking(source.open(descriptor));
              InputStream stream = hooks.transform(plan.preProcess(), descriptor, raw)) {
             Files.copy(stream, temp, StandardCopyOption.REPLACE_EXISTING);
+        } catch (TransportReadFailure dropped) {
+            metrics.recordOpen(plan.kind(), plan.connectorLabel(), "error");
+            throw new RemoteReadException(descriptor.path(), dropped);
         } catch (RuntimeException e) {
             metrics.recordOpen(plan.kind(), plan.connectorLabel(), "error");
             throw e;
@@ -1124,11 +1197,11 @@ public class CsvIngestService {
     private FileSource buildSource(Map<String, Object> transportCfg, String kind) {
         try {
             return fileSourceRegistry.build(transportCfg);
-        } catch (SecretNotServedException | OutboundRefusedException e) {
+        } catch (ConfigValidationException e) {
             // a configuration problem the door answers 400 by name, not a transport that failed (#2015, #2002)
             throw e;
         } catch (RuntimeException e) {
-            throw new RuntimeException("FileSource " + kind + " failed: " + e.getMessage(), e);
+            throw new ConnectorException("FileSource " + kind + " failed", e);   // the library's text to the log (#2683)
         }
     }
 

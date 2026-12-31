@@ -284,6 +284,36 @@ class MetricTriggersIT {
         assertThat(currentGenerations()).isEqualTo(1);
     }
 
+    /** #2855: the table stays for its other writer, and the metric over it stops serving the rows that left. */
+    @Test
+    void deleting_one_of_two_connectors_withdraws_the_generation() {
+        seedEndpointWithRows();
+        sql("DELETE FROM connector.dynamic_table WHERE table_schema = 'connector' AND table_name = '" + TABLE + "'");
+        String second = "00000000-0000-0000-0000-000021560083";
+        sql("INSERT INTO connector.connector (id, tenant_id, name, type_id) VALUES ('" + second + "', 1, 'trg2-" + second
+            + "', 'rest-generic')");
+        try {
+            for (String writer : List.of(CONNECTOR.toString(), second)) {
+                sql("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
+                    + "connector_id) VALUES (1, 'hybrid:connector." + TABLE + "', 'connector', '" + TABLE + "', '{}'::jsonb, '"
+                    + writer + "')");
+            }
+            sql("UPDATE connector." + TABLE + " SET connector_id = '" + CONNECTOR + "'");
+            publishedGeneration();
+            assertThat(read()).isNotEmpty();
+
+            given().headers(TestIdentity.tenantAndUser(1L)).when().delete("/api/platform/connectors/" + CONNECTOR)
+                .then().statusCode(204);
+
+            assertThat(currentGenerations()).as("no read sees the rows that left").isZero();
+            assertThat(obligation()).isEqualTo("purge null");
+            assertThat(materializer.materialize(due())).isEqualTo(MaterializeOutcome.PUBLISHED);
+            assertThat(read()).isEmpty();
+        } finally {
+            sql("DELETE FROM connector.connector WHERE id = '" + second + "'");
+        }
+    }
+
     @Test
     void a_connector_delete_feeding_the_entity_is_still_refused() {
         sql("INSERT INTO connector.connector (id, tenant_id, name, type_id) VALUES ('" + CONNECTOR

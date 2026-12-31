@@ -7,6 +7,7 @@ import { createAuth, nextRenewalDelay, unavailableScreen, IDP_DOWN } from '../au
 import { createApi } from '../api.mjs';
 import { createViews } from '../views.mjs';
 import { setLocale } from '../locale.mjs';
+import { whileShown, MINUTE_MS, REFRESH_MS } from '../refresh.mjs';
 import { planTabs, applyProbes, landingTab, runBoots, has } from '../tabs.mjs';
 import { Login } from './login.mjs';
 import { TabBar } from './tabbar.mjs';
@@ -163,10 +164,7 @@ export function App() {
         setScreen('tabs');
         // Quiet start-up work of the tabs this app shows (the inbox's badge from the first frame);
         // a tab the app does not show never runs its own.
-        runBoots(plan.tabs, {
-          api: apiRef.current, views: viewsRef.current, scope: resolved.entry.scope,
-          can: id => has(plan.tabs, id), setBadge,
-        });
+        runBoots(plan.tabs, bootCtx(plan.tabs, resolved.entry.scope));
       } else {
         if (state === 'expired') setNote(EXPIRED_NOTE);
         setScreen('login');
@@ -174,6 +172,19 @@ export function App() {
     })();
     return () => clearTimeout(renewTimerRef.current);
   }, []);
+
+  // #2865: an app left open stays true. Every age on screen is drawn again each minute, and each tab's quiet work (the
+  // inbox's badge) is done again as often as the tabs read their data.
+  const [, setMinute] = useState(0);
+  useEffect(() => whileShown(MINUTE_MS, () => setMinute((n) => n + 1)), []);
+  useEffect(() => {
+    if (screen !== 'tabs') return undefined;
+    return whileShown(REFRESH_MS, () => runBoots(tabs, bootCtx(tabs, metier.scope)));
+  }, [screen, tabs, metier]);
+
+  const bootCtx = (shown, scope) => ({
+    api: apiRef.current, views: viewsRef.current, scope, can: id => has(shown, id), setBadge,
+  });
 
   async function onLogin() {
     location.href = await auth.loginUrl();

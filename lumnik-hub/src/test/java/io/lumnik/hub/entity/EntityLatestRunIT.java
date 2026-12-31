@@ -1,6 +1,7 @@
 package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.connector.mapping.writer.FileOrder;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
@@ -164,6 +165,85 @@ class EntityLatestRunIT {
     }
   }
 
+  /**
+   * #2856: two readings of one instant in a folder's table, the correction in the more recent file and read first. The row,
+   * its reading before and its spans all take the correction.
+   */
+  @Test
+  void readings_of_one_instant_are_told_apart_by_their_file_everywhere() throws Exception {
+    exec("CREATE TABLE connector.t_lr_erp (id bigserial PRIMARY KEY, _run_id uuid, tenant_id bigint NOT NULL, _file_at timestamptz, "
+            + "_file text, room text, at timestamptz, temp numeric)",
+        FileOrder.mark("connector.t_lr_erp"),
+        "CREATE TABLE connector.t_lr_crm (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, room text, since timestamptz, till timestamptz)",
+        "INSERT INTO connector.t_lr_crm (tenant_id, room, since, till) VALUES (1, 'R', '2026-01-01 10:00Z', '2026-01-01 10:20Z')",
+        reading("b.csv", 2, "10:00", 9), reading("a.csv", 1, "10:00", 1),
+        reading("b.csv", 2, "10:10", 8), reading("a.csv", 1, "10:10", 2));
+    apply("""
+        kind: Entity
+        name: LatestRun
+        match: [room]
+        sources:
+          - table: t_lr_erp
+            map: { room: room, at: at, temp: temp }
+            latest_by: at
+            previous: 10m
+          - table: t_lr_crm
+            map: { room: room, since: since, till: till }
+        spans:
+          hot:
+            readings: t_lr_erp
+            on: { room: room }
+            at: at
+            at_most: 10m
+            from: since
+            to: till
+            when: "temp>5"
+        """);
+
+    assertThat(row("v_latestrun", "temp || '|' || temp_before || '|' || hot_minutes", "room = 'R'")).startsWith("8|9|10");   // hot from 10:00 to 10:10: nothing says how long the last one holds
+  }
+
+  /** #2856: a table read only as a span's readings gets its files' columns too, and the view is compiled again with them. */
+  @Test
+  void a_table_of_readings_only_is_followed_when_it_learns_its_files() throws Exception {
+    exec("CREATE TABLE connector.t_lr_erp (id bigserial PRIMARY KEY, _run_id uuid, tenant_id bigint NOT NULL, room text, at timestamptz, temp numeric)",
+        "CREATE TABLE connector.t_lr_crm (id bigserial PRIMARY KEY, tenant_id bigint NOT NULL, room text, since timestamptz, till timestamptz)");
+    apply("""
+        kind: Entity
+        name: LatestRun
+        match: [room]
+        sources:
+          - table: t_lr_crm
+            map: { room: room, since: since, till: till }
+        spans:
+          hot:
+            readings: t_lr_erp
+            on: { room: room }
+            at: at
+            at_most: 10m
+            from: since
+            to: till
+            when: "temp>5"
+        """);
+    try (Connection c = adminDs.getConnection()) {
+      compiler.recompileOver(c, "connector", "t_lr_erp", tx -> {
+        try (Statement st = tx.createStatement()) {
+          st.execute("ALTER TABLE connector.t_lr_erp ADD COLUMN _file_at timestamptz, ADD COLUMN _file text");
+          st.execute(FileOrder.mark("connector.t_lr_erp"));
+        }
+      });
+      try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT pg_get_viewdef('connector.v_latestrun'::regclass)")) {
+        rs.next();
+        assertThat(rs.getString(1)).contains("_file_at");
+      }
+    }
+  }
+
+  private static String reading(String file, int day, String at, int temp) {
+    return "INSERT INTO connector.t_lr_erp (_run_id, tenant_id, _file_at, _file, room, at, temp) VALUES ('" + RUN1 + "', 1, '2026-02-0"
+        + day + "Z', '" + file + "', 'R', '2026-01-01 " + at + "Z', " + temp + ")";
+  }
+
   /** A table shaped like the ones {@code DynamicTableWriter} creates: its system prelude, then text columns. */
   private static String history(String table, String... cols) {
     StringBuilder ddl = new StringBuilder("CREATE TABLE connector.").append(table)
@@ -183,6 +263,7 @@ class EntityLatestRunIT {
   private void apply(String yaml) {
     EntityManifest m = new EntityManifestParser().parse(yaml);
     m.sources().forEach(s -> RegisteredTables.register(adminDs, 1L, s.table()));
+    m.spans().values().forEach(sp -> RegisteredTables.register(adminDs, 1L, sp.readings()));
     m.joins().forEach(j -> RegisteredTables.register(adminDs, 1L, j.table()));
     assertThat(compiler.apply(m, yaml, null, 1L)).isInstanceOf(ScopeGuardedUpsert.Applied.class);
   }

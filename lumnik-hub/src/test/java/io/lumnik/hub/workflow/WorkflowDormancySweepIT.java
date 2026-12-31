@@ -1,5 +1,6 @@
 package io.lumnik.hub.workflow;
 
+import io.lumnik.hub.testsupport.TenantPause;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.quarkus.agroal.DataSource;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @QuarkusTest
@@ -98,6 +100,58 @@ class WorkflowDormancySweepIT {
                     "key", rs.getString(2), "payload", rs.getString(3)));
                 return out;
             }
+        }
+    }
+
+    /** #2869: nothing is alerted while the tenant is paused, and the threshold counts from its return. */
+    @Test
+    void aPausedTenantsDocumentsDoNotSleep() throws Exception {
+        sweep.sweepNow();
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            ageAll();
+            sweep.sweepNow();
+            assertThat(dormantEvents()).as("paused").isEmpty();
+
+            TenantPause.resume(adminDs, TENANT);
+            sweep.sweepNow();
+            assertThat(dormantEvents()).as("just back").isEmpty();
+
+            try (Connection c = adminDs.getConnection(); Statement s = c.createStatement()) {
+                s.execute("UPDATE identity.tenant SET resumed_at = now() - INTERVAL '2 minutes' WHERE id = " + TENANT);
+            }
+            sweep.sweepNow();
+            assertThat(dormantEvents()).as("unmoved since, for the threshold").hasSize(2);
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
+    }
+
+    /** #2869: the pause comes while the first of two tenants is swept: the other, already listed, decides nothing. */
+    @Test
+    void aPauseBetweenTwoWorkflowsLeavesTheSecond() throws Exception {
+        long other = TENANT + 1;
+        execSql(adminDs, "DELETE FROM core.workflow_observation WHERE tenant_id = " + other);
+        execSql(adminDs, "DELETE FROM core.event_outbox WHERE tenant_id = " + other);
+        execSql(adminDs, "INSERT INTO " + TABLE + " (tenant_id, num, statut) VALUES (" + other + ", 'CMD-AUTRE', 'en cours')");
+        manifests.upsert(other, new WorkflowManifestParser().parse(YAML), YAML, null);
+        try {
+            sweep.sweepNow();
+            execSql(adminDs, "UPDATE core.workflow_observation SET since = now() - INTERVAL '2 minutes' WHERE tenant_id IN ("
+                + TENANT + ", " + other + ")");
+            sweep.beforeRead(() -> {
+                TenantPause.pause(adminDs, TENANT);
+                TenantPause.pause(adminDs, other);
+            });
+            sweep.sweepNow();
+
+            assertThat(List.of(dormantEvents().size(), (int) scalar(adminDs, "SELECT count(*) FROM core.event_outbox WHERE tenant_id = "
+                + other + " AND event_type LIKE 'decision.dormant.%'"))).contains(0);
+        } finally {
+            sweep.beforeRead(() -> {});
+            execSql(adminDs, "DELETE FROM core.workflow_manifest WHERE tenant_id = " + other);
+            TenantPause.forget(adminDs, TENANT);
+            TenantPause.forget(adminDs, other);
         }
     }
 

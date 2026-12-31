@@ -1,5 +1,6 @@
 package io.lumnik.hub.workflow;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
@@ -58,6 +59,7 @@ public class WorkflowIngestionCheck {
         + "VALUES (?, ?, ?, ?, ?, ?::jsonb, NOW(), NOW())";
 
     @Inject WorkflowRegistry registry;
+    @Inject PausedTenants pausedTenants;
     @Inject WorkflowDataTruth truth;
     @Inject EntityRegistry entities;
     @Inject ObjectMapper json;
@@ -67,6 +69,7 @@ public class WorkflowIngestionCheck {
     AgroalDataSource adminDs;
 
     void onRunCompleted(@ObservesAsync ConnectorRunCompleted ev) {
+        if (pausedTenants.isPaused(ev.tenantId())) return;   // #2869: the next run's check finds the same values
         try {
             checkAfter(ev);
         } catch (Exception e) {

@@ -211,6 +211,7 @@ The metric declares that number once:
   months of `by: [{ month: ordered_at }]` do.
   Without a `zone`, midnight is UTC. To name an instant yourself, write its offset:
   `ordered_at>=2026-08-01T00:00:00Z`.
+- `where: valid_to>2026-08-01` also counts a contract with no end, when the database writes it `infinity`.
 - `count: rows` counts the orders that pass `where`.
 - `sum: amount` adds their amounts. A sum always carries a `unit`. A count has none. When the
   column holds another unit of the same kind (`kg` for a sum in `t`), the hub converts the figure

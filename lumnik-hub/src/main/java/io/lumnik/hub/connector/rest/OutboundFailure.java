@@ -2,9 +2,12 @@ package io.lumnik.hub.connector.rest;
 
 import io.lumnik.common.error.Throwables;
 
+import org.apache.http.conn.ConnectTimeoutException;
+
 import javax.net.ssl.SSLException;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
@@ -37,6 +40,12 @@ public final class OutboundFailure {
      */
     public static boolean isCertificateRefusal(Throwable t) {
         return kind(t) == Kind.CERTIFICATE_REFUSED;
+    }
+
+    /** Whether {@code t} itself, not what it wraps, is a timeout: some libraries file theirs under InterruptedIOException. */
+    public static boolean isTimeout(Throwable t) {
+        Kind kind = kindOf(t);
+        return kind == Kind.CONNECT_TIMEOUT || kind == Kind.TIMEOUT;
     }
 
     /** A failure's kind, most specific first: the enum's order is the priority across the cause chain. */
@@ -73,6 +82,8 @@ public final class OutboundFailure {
             case IllegalArgumentException i -> Kind.INVALID_URL;   // URI.create, HttpRequest.newBuilder
             case HttpConnectTimeoutException c -> Kind.CONNECT_TIMEOUT;
             case HttpTimeoutException h -> Kind.TIMEOUT;
+            case ConnectTimeoutException c -> Kind.CONNECT_TIMEOUT;   // the S3 client's
+            case SocketTimeoutException s -> Kind.TIMEOUT;
             case CertificateException c -> Kind.CERTIFICATE_REFUSED;   // under a handshake the trust refused (#1609)
             case SSLException s -> Kind.TLS;
             case ConnectException c -> Kind.CONNECTION;

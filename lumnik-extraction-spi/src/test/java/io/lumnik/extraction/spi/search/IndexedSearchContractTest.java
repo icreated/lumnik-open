@@ -92,4 +92,16 @@ class IndexedSearchContractTest {
         assertThat(withVersion.version()).isEqualTo("7.2.1");
         assertThat(ProviderStatus.available().version()).isNull();
     }
+
+    @Test
+    void theBlanksAroundTheTextAreNoPartOfIt() {
+        assertThat(new IndexedSearchQuery(1, Set.of("customer"), "  B-1 \t", null, 1, null).text()).isEqualTo("B-1");
+    }
+
+    /** The documents lose theirs: a facet stored as Lyon answers ` Lyon ` too. */
+    @Test
+    void theBlanksAroundAFacetsValueAreNoPartOfIt() {
+        assertThat(new IndexedSearchQuery(1, Set.of("customer"), "B-1", Map.of("city", " Lyon\t"), 1, null).filters())
+            .containsExactly(Map.entry("city", "Lyon"));
+    }
 }

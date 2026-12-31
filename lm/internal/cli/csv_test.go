@@ -356,3 +356,19 @@ func TestCsvIngestCmd_failsWhenTheHubDidNotTakeTheKey(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// #2853: a load of no row makes no table. The summary must not send the reader to rows that are not there.
+func TestCsvIngestSummary_ofNoRowSaysNothingWasWritten(t *testing.T) {
+	none := int64(0)
+	var out strings.Builder
+	printCsvIngestSummary(&out, &client.CsvIngestResult{SourceFile: "./empty.csv", TableName: "ext.empty", TableRows: &none,
+		AskableScopes: []string{"demo"}, ChatAvailable: true})
+	if !strings.Contains(out.String(), "nothing was written to ext.empty") {
+		t.Fatalf("the summary does not say that nothing was written:\n%s", out.String())
+	}
+	for _, claim := range []string{"The rows are in", "try: lm ask"} {
+		if strings.Contains(out.String(), claim) {
+			t.Fatalf("the summary promises %q:\n%s", claim, out.String())
+		}
+	}
+}

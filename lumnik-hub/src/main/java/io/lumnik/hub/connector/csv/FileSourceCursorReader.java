@@ -5,11 +5,9 @@ import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.lumnik.common.error.Throwables;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.api.ItemReader;
-import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
@@ -31,7 +29,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.charset.Charset;
-import java.net.SocketTimeoutException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,6 +89,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
 
     private static final String AFTER_PROCESS = "after_process";
     private static final String IN_PROGRESS = "inProgress";
+    private static final String LATE = "late";
+    private static final String FLOOR = "floor";
 
     private static final ObjectMapper M = Mappers.reading().build();
     // Tolerant reads for the inProgress block: a build must never explode on fields added
@@ -108,6 +107,9 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private boolean startsAFile;
     /** The run's scope, where the files read to their end are recorded (#2248). */
     private RunScope scope;
+    /** The files this endpoint has read of the folder (#2861), and what the run knows of them; null for a snapshot. */
+    private final FolderFiles files;
+    private FolderRead folder;
     /** The run, as the positions it stores name it (#2716). */
     private String run;
     /** A declared snapshot (#2270): the run records its pass over the file, as the local full refresh does. */
@@ -126,16 +128,15 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      *   block — so we read them from {@code config}, with a transport-block fallback for the one-shot
      *   style. {@code transport} (for {@code FileSource} build) is resolved from the same config.
      */
-    FileSourceCursorReader(Map<String, Object> config,
-                           CsvFileConnectorType.ParserOverrides overrides,
-                           FileSourceRegistry registry) {
-        this(config, overrides, registry, () -> RequiredColumns.NONE);
+    FileSourceCursorReader(Map<String, Object> config, CsvFileConnectorType.ParserOverrides overrides,
+                           FileSourceRegistry registry, FolderFiles files) {
+        this(config, overrides, registry, files, () -> RequiredColumns.NONE);
     }
 
     /** @param required what the header of each file must hold (#2721) */
-    FileSourceCursorReader(Map<String, Object> config,
-                           CsvFileConnectorType.ParserOverrides overrides,
-                           FileSourceRegistry registry, Supplier<RequiredColumns> required) {
+    FileSourceCursorReader(Map<String, Object> config, CsvFileConnectorType.ParserOverrides overrides,
+                           FileSourceRegistry registry, FolderFiles files, Supplier<RequiredColumns> required) {
+        this.files = files;
         this.reader = new CsvFileReader(required);
         this.holdsTheSourceState = CsvFullRefresh.isFullRefresh(config);
         this.transport = CsvFileConnectorType.resolveTransport(config);
@@ -168,6 +169,13 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             ? FileProcessingCursor.defaultCursor()
             : FileProcessingCursor.fromJson(cursor.value().toString());
         InProgress ip = cursor.isEmpty() ? null : InProgress.fromCursor(cursor.value());
+        if (!holdsTheSourceState) {
+            // A hub that kept no list of the files left a watermark, and rows that say no file: one older would take over newer
+            // ones (FileOrder), and is not read.
+            JsonNode floor = cursor.isEmpty() ? null : cursor.value().get(FLOOR);
+            folder = FolderRead.of(scope, files, floor == null ? fpc.watermark() : Instant.parse(floor.asText()));
+            folder.committed(committed(cursor, fpc), afterProcess != AfterProcessAction.LEAVE);
+        }
 
         if (ip != null && holdsTheSourceState && !run.equals(ip.run())) {
             // #2716: a snapshot another run left half-read is read from its first row, as one local file is: whatever
@@ -181,13 +189,21 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             return continueFile(source, fpc, ip, chunkSize);
         }
 
-        archiveCommitted(source, fpc, ctx.scope());
-
+        if (!holdsTheSourceState) archiveCommitted(source);
         FileDescriptor next = nextFile(source, fpc, ctx.scope());
         if (next == null) return new ReadResult.EndOfStream<>(List.of());
 
         startsAFile = true;
         return startFile(source, fpc, next, chunkSize, ctx.scope());
+    }
+
+    /** The files the position says are read, their rows in the table: those of the watermark, and a late one. */
+    private static List<FileDescriptor> committed(ConnectorCursor cursor, FileProcessingCursor fpc) {
+        List<FileDescriptor> files = new ArrayList<>(fpc.lastBatch().stream().map(e -> e.descriptor(fpc.watermark())).toList());
+        JsonNode late = cursor.isEmpty() ? null : cursor.value().get(LATE);
+        if (late != null) files.add(new FileDescriptor(late.path("path").asText(), late.path("size").asLong(),
+            Instant.parse(late.path("lastModified").asText()), late.path("etag").isTextual() ? late.path("etag").asText() : null));
+        return files;
     }
 
     /** A snapshot's version once a window was read (null: gone); any other file is not asked again. */
@@ -199,11 +215,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private static final String SOURCE_KEY = "file-source";
     private static final String LISTING_KEY = "file-listing";
     /**
-     * How many files a listing is trusted for. A file that arrives while the run reads, with an mtime behind the
-     * watermark the run has reached, is passed by the watermark rule; the longer a list lives, the more such
-     * arrivals it hides from the listing that would have shown them in time. Bounding it keeps that window at this
-     * many files while a run over D files lists D / REFRESH_EVERY times instead of D (5 000 files: 50 listings, not
-     * 5 000).
+     * How many files a listing is trusted for: past them the source is listed again, which shows what arrived while the
+     * run was reading. A run over D files lists D / REFRESH_EVERY times instead of D (5 000 files: 50 listings, not 5 000).
      */
     static final int REFRESH_EVERY = 100;
 
@@ -227,8 +240,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      *   <li>changed (size, mtime, etag) → the list is dropped and rebuilt, because the file now belongs somewhere
      *       else in the mtime order and the watermark rule must see it there;</li>
      *   <li>list used up, or {@link #REFRESH_EVERY} files served → listed again, which finds what arrived while
-     *       the run was reading (when its mtime is not behind the watermark yet) and is the answer to "nothing
-     *       left", as before.</li>
+     *       the run was reading and is the answer to "nothing left", as before.</li>
      * </ul>
      * The run's scope is per endpoint run and a failing chunk fails the run, so a file taken from the list and
      * lost with its chunk is listed afresh by the next run; a chunk retried inside one run would not find it again.
@@ -259,7 +271,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             break;
         }
         listing.pending.clear();
-        try (var stream = source.listSince(fpc.watermark())) {
+        // whole, the files before the watermark too: one of them may never have been read (#2861)
+        try (var stream = source.listSince(Instant.EPOCH)) {
             stream.forEach(listing.pending::add);   // already ascending by lastModified: the FileSource contract
         }
         listing.served = 0;
@@ -269,10 +282,10 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     }
 
     /** The first queued file the cursor has not already seen; the ones it has are dropped on the way. */
-    private static FileDescriptor pollStartable(Listing listing, FileProcessingCursor fpc) {
+    private FileDescriptor pollStartable(Listing listing, FileProcessingCursor fpc) {
         FileDescriptor f;
         while ((f = listing.pending.poll()) != null) {
-            if (!f.lastModified().isBefore(fpc.watermark()) && !fpc.alreadyProcessed(f)) return f;
+            if (folder.unread(f) && !fpc.alreadyProcessed(f)) return f;
         }
         return null;
     }
@@ -306,6 +319,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     private ReadResult<Map<String, Object>> startFile(FileSource source, FileProcessingCursor fpc,
                                                       FileDescriptor next, int chunkSize,
                                                       RunScope scope) {
+        ReadingFile.of(scope).at(next.path(), next.lastModified(), true);
         List<Map<String, Object>> rows = new ArrayList<>(Math.min(chunkSize, 1024));
         Path temp;
         try {
@@ -320,7 +334,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 throw localCopyFailed(next.path(), local);
             } catch (IOException transport) {
                 // reading the remote, its close included
-                throw new RemoteReadException(next.path(), RemoteReadException.transferFailed(transport), transport);
+                throw new RemoteReadException(next.path(), TransportReadFailure.words(transport), transport);
             }
             CsvFileReader.Config cfg = CsvFileConnectorType.effectiveConfig(temp, overrides, scope, next.path());
             Windowed w = firstWindow(source, next, temp, cfg, chunkSize, rows);
@@ -377,12 +391,9 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
 
     private ReadResult<Map<String, Object>> continueFile(FileSource source, FileProcessingCursor fpc,
                                                          InProgress ip, int chunkSize) {
-        // One stat of this file, not a listing of the whole source (#898). In a drop folder, the watermark filter is
-        // listSince's inclusive boundary, so the answer is still the one the listing would give. A snapshot is in no
-        // listing: whatever its date, it is there (#2756).
-        FileDescriptor now = (holdsTheSourceState ? source.statExact(ip.path())
-            : source.stat(ip.path()).filter(f -> !f.lastModified().isBefore(fpc.watermark())))
-            .orElse(null);
+        // One stat of this file, not a listing of the whole source (#898). Whatever its date: a snapshot is in no listing
+        // (#2756), and a folder's file may be older than the last one read (#2861).
+        FileDescriptor now = (holdsTheSourceState ? source.statExact(ip.path()) : source.stat(ip.path())).orElse(null);
         // A partially-ingested file that mutated or vanished is NOT resumable: skip-parse over
         // different bytes would silently misalign with the committed rows, and a silent restart
         // would double-ingest. Fail loudly, naming the file — the one exception to fallback-not-fail.
@@ -405,6 +416,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
                 + " Reset the endpoint cursor to re-ingest it from scratch.");
         }
 
+        ReadingFile.of(scope).at(now.path(), now.lastModified(), false);   // its date cannot have moved: checked above
         Charset enc = Charset.forName(ip.encoding());
         char delim = ip.delimiter().charAt(0);
         List<Map<String, Object>> rows = new ArrayList<>(Math.min(chunkSize, 1024));
@@ -455,32 +467,6 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         }
     }
 
-    /**
-     * A remote read that failed, in the hub's words (#2680): the transport's own failure, else the file's CSV — never a
-     * library's message, which the run showed. Authored: the run stores it as
-     * written; the cause reaches the hub's log.
-     */
-    static final class RemoteReadException extends ConnectorException implements AuthoredRunFailure {
-        RemoteReadException(String path, String why, Exception cause) {
-            super("remote read failed for " + path + ": " + why, cause);
-        }
-
-        /** The transport's own failure, reading or closing its stream: a timeout, else a transfer that failed. */
-        static String transferFailed(Exception cause) {
-            return Throwables.causeChain(cause).stream().anyMatch(SocketTimeoutException.class::isInstance)
-                ? "the transfer timed out" : "the transfer failed";
-        }
-
-        /**
-         * A failure while reading the file's CSV: the transport's stream ({@link TransportReadFailure}), else the CSV. A
-         * header the parser refuses is not one: {@link CsvHeaderRefusedException} says it, for a local file too.
-         */
-        static String readFailed(Exception cause) {
-            return Throwables.causeChain(cause).stream().anyMatch(TransportReadFailure.class::isInstance)
-                ? transferFailed(cause) : "its CSV could not be parsed";
-        }
-    }
-
     /** The first window's local copy that failed (a full disk, say): the system's message is the copy's path on the server (#2656). */
     private static RuntimeException localCopyFailed(String path, IOException e) {
         return new CsvFileConnectorType.LocalFileFailure("csv-file: the hub could not keep a local copy of " + path, e);
@@ -500,8 +486,8 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             // A transport that dropped while the resume read its way to the anchor is not a seek the source cannot do:
             // the read fails and keeps its anchor, where the fallback would re-stream from byte 0 with no checkpoint
             // for any window left of the file (#2682).
-            if (Throwables.causeChain(seekOrResumeFailed).stream().anyMatch(TransportReadFailure.class::isInstance)) {
-                throw new RemoteReadException(now.path(), RemoteReadException.transferFailed(seekOrResumeFailed), seekOrResumeFailed);
+            if (TransportReadFailure.in(seekOrResumeFailed)) {
+                throw new RemoteReadException(now.path(), TransportReadFailure.words(seekOrResumeFailed), seekOrResumeFailed);
             }
             LOG.warnf(seekOrResumeFailed,
                 "csv checkpoint resume failed for %s at byte %d — using the streamed skip-parse fallback",
@@ -552,6 +538,14 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         }
         if (w.exhausted()) {
             FilesRead.of(scope).readToItsEnd(fd);
+            // #2861: a late file moves no watermark; it is said beside it until the next read records it
+            if (!holdsTheSourceState && fd.lastModified().isBefore(fpc.watermark())) {
+                ConnectorCursor cursor = encodeCursor(fpc, null);
+                ObjectNode late = ((ObjectNode) cursor.value()).putObject(LATE).put("path", fd.path()).put("size", fd.size())
+                    .put("lastModified", fd.lastModified().toString());
+                if (fd.etag() != null) late.put("etag", fd.etag());
+                return new ReadResult.HasMore<>(rows, cursor);
+            }
             List<FileProcessingCursor.Entry> batch = fd.lastModified().equals(fpc.watermark())
                 ? new ArrayList<>(fpc.lastBatch())
                 : new ArrayList<>();
@@ -574,6 +568,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
         try {
             ObjectNode n = (ObjectNode) M.readTree(FileProcessingCursor.toJson(fpc));
             if (ip != null) n.set(IN_PROGRESS, M.valueToTree(ip));
+            if (folder != null) n.put(FLOOR, folder.floor.toString());
             return new ConnectorCursor(n, Instant.now());
         } catch (Exception e) {
             throw new ConnectorException("the reader's cursor could not be written", e);   // the hub's own records: a defect, its cause for the log
@@ -674,39 +669,60 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
      * that fails on the version read leaves the file where it was, and the run says so (#1382). The check is not
      * atomic with the move — neither an sftp rename nor an s3 copy is conditional — so a file dropped in the
      * milliseconds between them is still moved: the window shrinks from "until the next run" to that.
+     *
+     * Those that stay to archive are kept ({@link FolderFiles}), and each run tries them once more, the least recently tried
+     * first (#2861).
      */
-    private void archiveCommitted(FileSource source, FileProcessingCursor fpc, RunScope scope) {
-        if (afterProcess == AfterProcessAction.LEAVE || fpc.lastBatch() == null) return;
-        for (FileProcessingCursor.Entry e : fpc.lastBatch()) {
+    private void archiveCommitted(FileSource source) {
+        if (afterProcess == AfterProcessAction.LEAVE) return;
+        for (FileDescriptor read : List.copyOf(folder.toArchive.values())) {
             if (scope.cancelRequested()) return;   // the next run archives the rest
-            FileDescriptor read = e.descriptor(fpc.watermark());
-            if (!stillThere(source, read)) continue;
-            try {
-                source.markProcessed(read, afterProcess, markCfg);
-            } catch (Exception ex) {
-                if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
-                // Asked again: gone or rewritten between the check and the move is not "stays in the folder".
-                if (stillThere(source, read)) {
-                    scope.resource(new NotArchivedKey(), NotArchived::new).paths.add(read.path());
-                    LOG.warnf(ex, "after_process %s failed for %s — the file stays in the source folder",
-                        afterProcess, read.path());
-                } else {
-                    LOG.debugf(ex, "after_process %s failed for %s, which is gone or rewritten since",
-                        afterProcess, read.path());
-                }
-            }
+            Boolean done = archived(source, read);
+            if (done != null) folder.tried(read, done);
+            else folder.toArchive.remove(read.path());   // not tried: first in the next run
         }
     }
 
-    /** True when the source still holds {@code read}'s bytes; a source that cannot say is taken as not. */
-    private static boolean stillThere(FileSource source, FileDescriptor read) {
+    /** How many files in a row are refused before the run stops trying: one cause, an archive folder it may not write in. */
+    private static final int ARCHIVE_FAILURES = 5;
+
+    /** Whether there is nothing more to archive of {@code read}: moved, gone, or another version now under its name; null when it was not tried. */
+    private Boolean archived(FileSource source, FileDescriptor read) {
+        Set<String> notArchived = scope.resource(new NotArchivedKey(), NotArchived::new).paths;
+        if (folder.archiveFailures == ARCHIVE_FAILURES) {
+            notArchived.add(read.path());
+            return null;
+        }
         try {
-            return source.stat(read.path()).map(read::sameVersion).orElse(false);
-        } catch (RuntimeException statFailed) {
-            // Not archived this time, never moved unread; the next read asks again.
-            LOG.debugf(statFailed, "stat failed for %s — not archived this time", read.path());
+            if (stillThere(source, read)) source.markProcessed(read, afterProcess, markCfg);
+            folder.archiveFailures = 0;
+            return true;
+        } catch (Exception ex) {
+            if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+            // Asked again: gone or rewritten between the check and the move is not "stays in the folder".
+            if (gone(source, read)) {
+                LOG.debugf(ex, "after_process %s failed for %s, which is gone or rewritten since", afterProcess, read.path());
+                return true;
+            }
+            LOG.warnf(folder.archiveFailures++ == 0 ? ex : null, "after_process %s failed for %s — the file stays in the source folder",
+                afterProcess, read.path());
+            notArchived.add(read.path());
             return false;
         }
+    }
+
+    /** False when the source cannot say. */
+    private static boolean gone(FileSource source, FileDescriptor read) {
+        try {
+            return !stillThere(source, read);
+        } catch (RuntimeException _) {
+            return false;
+        }
+    }
+
+    /** Whether the source still holds {@code read}'s bytes. */
+    private static boolean stillThere(FileSource source, FileDescriptor read) {
+        return source.stat(read.path()).map(read::sameVersion).orElse(false);
     }
 
     /** The run-scope key of {@link NotArchived}: one per run, the reads count and endOfStream reports. */

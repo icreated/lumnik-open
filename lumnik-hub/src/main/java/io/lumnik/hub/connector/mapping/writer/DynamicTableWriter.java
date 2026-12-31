@@ -8,10 +8,14 @@ import io.lumnik.hub.connector.event.RunTableStats;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.mapping.spec.SourceFile;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.entity.EntityViewCompiler.Rebuilt;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook.RowKeys;
 import io.lumnik.hub.sql.JsonbSql;
 import io.lumnik.hub.sql.TableLock;
 import io.quarkus.agroal.DataSource;
@@ -25,12 +29,14 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +45,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteLiteral;
@@ -70,6 +77,7 @@ public class DynamicTableWriter {
   @Inject SourceKeyIndex keyIndex;
   @Inject EntityViewCompiler viewCompiler;
   @Inject RefreshStage stage;
+  @Inject SearchProjectionRunHook searchMarks;
 
   @Inject
   @DataSource("admin")
@@ -113,9 +121,13 @@ public class DynamicTableWriter {
     String mappingId = (String) systemContexts.get(0).get("_mapping");
 
     Map<String, String> registered = registry.findSchema(tenantId, mappingId, connectorId);
+    refuseFileColumnCollisions(rows, spec.file() == null && registered != null ? registered.keySet() : Set.of());
+    SourceFile file = spec.file() == null ? null : spec.file().get();
+    if (file != null) sayTheFile(systemContexts, file);
     // A first write creates, then evolves: a widening is the evolve step's, in its own transaction (#1600).
     if (registered == null) registered = createSchema(spec, rows, sourceTypeHints, tenantId, mappingId, connectorId);
     registered = evolveSchema(spec, rows, registered, sourceTypeHints, tenantId, mappingId, connectorId);
+    if (spec.file() != null) addFileColumns(spec);
     if (spec.key() != null) {
       UUID runId = runIdOf(systemContexts);
       stats.recordRemoved(runId, keyIndex.ensure(spec, sourceOf(systemContexts), tenantId, runId));
@@ -124,17 +136,11 @@ public class DynamicTableWriter {
 
     // A full refresh stages its rows; the guards publish them whole at the end of the stream, or discard them (#2268).
     Written w;
-    if (spec.marksSeen()) {
-      stage.ensure(spec, registered);
-      try {
-        w = insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, systemContexts, tenantId,
-            registered);
-      } catch (ConnectorException e) {
-        stage.forget(spec);   // the next chunk checks the stage against the live table again
-        throw e;
-      }
-    } else {
-      w = insertRows(spec, rows, systemContexts, tenantId, registered, connectorId);
+    try {
+      w = land(spec, rows, systemContexts, tenantId, registered, connectorId);
+      if (file != null && !spec.marksSeen()) FolderRun.redate(adminDs, spec, tenantId, file.lot(), file.redated());
+    } catch (ConnectorException e) {
+      throw DATATYPE_MISMATCH.equals(Jdbc.sqlStateOf(e)) ? typesKept(spec, connectorId, e) : e;
     }
     // Recorded here, once, whatever insert path ran: the incremental resolution pass reads only the
     // tables a run recorded (#904), so a path stamping _run_id unrecorded would go unresolved. A full refresh's
@@ -142,6 +148,53 @@ public class DynamicTableWriter {
     if (!spec.marksSeen()) {
       stats.recordCounts(runIdOf(systemContexts), fqnUnquoted(spec), w.written(), w.skipped());
     }
+  }
+
+  private Written land(MappingTarget.Table spec, List<Map<String, Object>> rows, List<Map<String, Object>> systemContexts,
+                       Long tenantId, Map<String, String> registered, UUID connectorId) {
+    if (spec.marksSeen()) {
+      stage.ensure(spec, registered);
+      try {
+        return insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, systemContexts, tenantId,
+            registered);
+      } catch (ConnectorException e) {
+        stage.forget(spec);   // the next chunk checks the stage against the live table again
+        throw e;
+      }
+    }
+    return insertRows(spec, rows, systemContexts, tenantId, registered, connectorId);
+  }
+
+  /**
+   * A value of another type than its column's (42804) fails every run (#2859): the column was typed by the first rows, and
+   * a mapping or a source changed since. The database names the column and the two types, after these words. The live
+   * table's name: a full refresh writes its stage first (#2268), which nobody else knows.
+   */
+  private ConnectorException typesKept(MappingTarget.Table spec, UUID connectorId, ConnectorException e) {
+    return new ConnectorException(DynamicTableRegistry.DYNAMIC_SCHEMA + "." + spec.name() + " keeps the types it was created "
+        + "with, and a value read has another: " + TableAnew.retype("<connector>",
+            DynamicTableRegistry.goesWith(adminDs, connectorId, DynamicTableRegistry.DYNAMIC_SCHEMA, spec.name()), OWN_TABLE), e.getCause());
+  }
+
+  /** How a connector is given a hub table of its own, by its type. */
+  private static final String OWN_TABLE = "jdbc: source.tables[].target; csv: the table is named after the connector, rename it; "
+      + "kafka: the endpoint's name";
+
+  /**
+   * What tells which of {@code rows} the table cannot take from the connector's mapping (#2860). The mapping's own columns are
+   * known by its registry; the table itself is read only when a row brings another.
+   */
+  public RowFit fit(MappingTarget.Table spec, long tenantId, String mappingId, UUID connectorId, List<Map<String, Object>> rows) {
+    Map<String, String> registered = registry.findSchema(tenantId, mappingId, connectorId);
+    if (registered != null && registered.keySet().containsAll(columnsOf(rows))) return new RowFit(registered, registered.keySet(), 0);
+    Map<String, String> columns = driftDetector.actualSchema(spec.schema(), spec.name());
+    if (registered == null && columns != null) {   // another connector's table refuses this one, never its rows one by one
+      Jdbc.transaction(adminDs, "DynamicTableWriter.fit", (Jdbc.TxBody) c -> refuseSecondWriter(c, spec, tenantId, connectorId));
+    }
+    int used = columns == null ? SYSTEM_PRELUDE.size() + 1   // and the tenant's
+        : Jdbc.queryOne(adminDs, "DynamicTableWriter.fit columns", "SELECT relnatts::int FROM pg_catalog.pg_class WHERE oid = to_regclass(?)",
+            ps -> ps.setString(1, fqn(spec)), rs -> rs.getInt(1)).orElse(0);
+    return new RowFit(columns == null ? Map.of() : columns, registered == null ? Set.of() : registered.keySet(), RowFit.MOST_COLUMNS - used);
   }
 
   /**
@@ -187,6 +240,7 @@ public class DynamicTableWriter {
         Map<String, String> actual = driftDetector.actualSchema(c, spec.schema(), spec.name());
         actual.keySet().removeAll(SYSTEM_COLUMNS);
         if (spec.marksSeen()) actual.keySet().remove(SEEN_RUN);   // elsewhere a column of that name is the source's
+        if (spec.file() != null) actual.keySet().removeAll(FileOrder.COLUMNS);
         // Never widen here (#1600): enableRLS holds the table, and a widening may rebuild entity views, whose locks
         // come first. write() runs evolveSchema right after this commits; it widens in a transaction of its own.
         Map<String, String> reconciled = applyDrift(c, spec, rows, actual, sourceTypeHints, null, tenantId);
@@ -220,10 +274,7 @@ public class DynamicTableWriter {
     if (holder == null) return;
     throw new ConfigValidationException(
         fqnUnquoted(spec) + " is already written by connector '" + holder + "'; a second connector "
-        + "cannot write it — give this one its own hub table: "
-        + "jdbc: source.tables[].target; "
-        + "csv: the table is named after the connector, rename it; "
-        + "kafka: the endpoint's name");
+        + "cannot write it — give this one its own hub table: " + OWN_TABLE);
   }
 
   /** The lock a table's first write holds; a connector delete takes it too before dropping the table. */
@@ -319,7 +370,7 @@ public class DynamicTableWriter {
       Map<String, String> inferred = inferrer.infer(rows, sourceTypeHints);
       Set<String> added = new LinkedHashSet<>();
       for (String col : newCols) {
-        String made = actual == null ? null : actual.get(col);   // made by another tenant: its type is the table's
+        String made = physical(actual, col);   // made by another tenant: its type is the table's
         if (made == null) {
           alterAddColumn(c, spec, col, inferred.getOrDefault(col, "TEXT"));
           added.add(col);
@@ -329,7 +380,7 @@ public class DynamicTableWriter {
       if (!added.isEmpty()) {
         // ADD COLUMN IF NOT EXISTS does nothing when another tenant's writer added it meanwhile: its type is the table's.
         actual = driftDetector.actualSchema(c, spec.schema(), spec.name());
-        for (String col : added) if (actual != null && actual.containsKey(col)) updated.put(col, actual.get(col));
+        for (String col : added) if (physical(actual, col) != null) updated.put(col, physical(actual, col));
         // In the order they were ADDED, which is now the chunk's own order and therefore the
         // table's — the sort this line used to carry existed only to make an unordered set
         // deterministic, and it read as a different order from the one `\d` shows.
@@ -346,19 +397,24 @@ public class DynamicTableWriter {
     if (!tooNarrow.isEmpty()) {
       Set<String> narrow = new LinkedHashSet<>();
       for (String col : tooNarrow) {
-        String physical = actual == null ? null : actual.get(col);
+        String physical = physical(actual, col);
         if (BIGINT.equals(physical) || LEGACY_NUMERIC.equals(physical)) narrow.add(col);
         else if (physical != null) updated.put(col, physical);
       }
       if (!narrow.isEmpty()) {
         rebuilt.add(widenColumns(c, spec, narrow));
         for (String col : narrow) updated.put(col, NUMERIC);
-        LOG.infof("%s.%s: %d column(s) widened to %s by this chunk (a fraction, or a decimal past the old scale of 4): %s",
+        LOG.infof("%s.%s: %d column(s) widened to %s by this chunk (a fraction, a whole number past 2^63, or a decimal past the old scale of 4): %s",
             spec.schema(), spec.name(), narrow.size(), NUMERIC, String.join(", ", narrow));
       }
     }
 
     return updated;
+  }
+
+  /** The type of {@code col} in the catalog's columns, which holds 63 bytes of a name (#2860); null when it has none. */
+  private static String physical(Map<String, String> actual, String col) {
+    return actual == null ? null : actual.get(SqlIdentifiers.keptName(col));
   }
 
   /** The columns the chunk's rows carry. */
@@ -553,7 +609,9 @@ public class DynamicTableWriter {
   private void createTable(Connection c, MappingTarget.Table spec, Map<String, String> schema)
       throws SQLException {
     exec(c, "CREATE SCHEMA IF NOT EXISTS " + quoteIdent(spec.schema()));
+    boolean ofAFolder = spec.file() != null && !tableExists(c, fqn(spec));   // one there already has its own columns
     exec(c, createTableDdl(spec, schema));
+    if (ofAFolder) exec(c, FileOrder.mark(fqn(spec)));
   }
 
   /**
@@ -567,6 +625,7 @@ public class DynamicTableWriter {
     t.append("CREATE TABLE IF NOT EXISTS ").append(fqn(spec)).append(" (");
     SYSTEM_PRELUDE.forEach(col -> t.append(col.sql()).append(", "));
     if (spec.marksSeen()) t.append(SEEN_RUN).append(" UUID, ");
+    if (spec.file() != null) FileOrder.DECLARED.forEach(col -> t.append(col.sql()).append(", "));
     t.append(TENANT.sql());
     for (var e : schema.entrySet()) {
       t.append(", ").append(quoteIdent(e.getKey())).append(' ').append(e.getValue());
@@ -623,6 +682,54 @@ public class DynamicTableWriter {
     }
   }
 
+  /** Each row's file (#2856), beside its other system columns. */
+  private static void sayTheFile(List<Map<String, Object>> sys, SourceFile file) {
+    for (Map<String, Object> s : sys) {
+      s.put(FileOrder.FILE_AT, Timestamp.from(file.modified()));
+      s.put(FileOrder.FILE, file.path());
+      s.put(FileOrder.FILE_RUN, file.lot());
+    }
+  }
+
+  /**
+   * The columns that say a row's file, on a table made before them or by a connector that read one file (#2856): the views
+   * that read the table are compiled again with them, or they would keep telling the current row by its run.
+   */
+  private void addFileColumns(MappingTarget.Table spec) {
+    if (FileOrder.in(adminDs, spec.name())) return;
+    try (Connection c = adminDs.getConnection()) {
+      if (!Collections.disjoint(driftDetector.actualSchema(c, spec.schema(), spec.name()).keySet(), FileOrder.COLUMNS)) {
+        throw new ConfigValidationException(fqnUnquoted(spec) + " has a column " + columnList(FileOrder.COLUMNS).replace(", ", " or ")
+            + " that a source filled, and a folder's table keeps these names for the file of each row — give this connector "
+            + "another endpoint name");
+      }
+      viewCompiler.recompileOver(c, spec.schema(), spec.name(), conn -> {
+        exec(conn, "LOCK TABLE " + fqn(spec) + " IN ACCESS EXCLUSIVE MODE");   // the ALTER's own, taken before it is asked again
+        if (!FileOrder.among(conn, List.of(spec.name())).isEmpty()) return;    // another tenant's folder came first
+        exec(conn, "ALTER TABLE " + fqn(spec) + " " + FileOrder.DECLARED.stream().map(col -> "ADD COLUMN " + col.sql())
+            .collect(Collectors.joining(", ")));
+        exec(conn, FileOrder.mark(fqn(spec)));
+      });
+    } catch (SQLException e) {
+      throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.addFileColumns", e), e);
+    }
+  }
+
+  /**
+   * The columns that say a row's file (#2856), refused as new columns to every writer: the table is shared, and a source's
+   * column of that name would keep a folder from writing in it. {@code known}: the columns this mapping has already.
+   */
+  static void refuseFileColumnCollisions(List<Map<String, Object>> rows, Set<String> known) {
+    for (Map<String, Object> row : rows) {
+      for (String column : FileOrder.COLUMNS) {
+        if (row.containsKey(column) && !known.contains(column)) {
+          throw new ConfigValidationException("source column '" + column + "' is a name the hub keeps, for the file a folder's "
+              + "row comes from; " + UNDER_ANOTHER_NAME);
+        }
+      }
+    }
+  }
+
   private void enableRLS(Connection c, MappingTarget.Table spec) throws SQLException {
     String schema = spec.schema();
     String table = spec.name();
@@ -641,6 +748,11 @@ public class DynamicTableWriter {
   /** Fixed system columns, in bind order, always first in the INSERT. */
   private static final List<String> FIXED_COLS =
       List.of(ROW_HASH, SOURCE, RUN_ID, MAPPING_VERSION, TENANT_ID);
+
+  /** {@link #FIXED_COLS}, and the row's file in a folder's table (#2856). */
+  private static List<String> fixedCols(MappingTarget.Table spec) {
+    return spec.file() == null ? FIXED_COLS : Stream.concat(FIXED_COLS.stream(), Stream.of(FileOrder.FILE_AT, FileOrder.FILE, FileOrder.FILE_RUN)).toList();
+  }
 
   // Upper bound on rows per gated multi-row INSERT. The real per-statement size is clamped by
   // {@link #subBatchSize(int)} so that rows × colsPerRow never exceeds Postgres' 65535 bind-param
@@ -669,13 +781,19 @@ public class DynamicTableWriter {
     }
   }
 
-  /** Dispatcher: the returning path emits per-new-row events in the data tx; the plain batch, the default, cannot. */
+  /**
+   * Dispatcher: the returning path emits per-new-row events in the data tx, and hands Search the key a rewritten row was
+   * found by (#2863); the plain batch, the default, cannot.
+   */
   private Written insertRows(MappingTarget.Table spec, List<Map<String, Object>> rows,
                              List<Map<String, Object>> sys, Long tenantId,
                              Map<String, String> schema, UUID connectorId) {
     RowEventGate.Emission emission = gate.emission(tenantId, fqnUnquoted(spec));
-    return emission.emits()
-        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission)
+    // Only a keyed table rewrites a row's content in place, and never its key.
+    RowKeys indexed = spec.key() == null ? RowKeys.NONE : searchMarks.rowKeys(tenantId, spec.name(), spec.key());
+    // a folder's rows come back whoever listens: a new one is counted apart from one that only takes a more recent file
+    return emission.emits() || spec.file() != null || !indexed.columns().isEmpty()
+        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission, indexed)
         : insertRowsBatched(spec, rows, sys, tenantId, schema);
   }
 
@@ -705,7 +823,7 @@ public class DynamicTableWriter {
         int[] counts;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
           for (int r = 0; r < rows.size(); r++) {
-            bindRow(ps, 0, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
+            bindRow(ps, 0, spec, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
             ps.addBatch();
           }
           counts = ps.executeBatch();
@@ -735,10 +853,13 @@ public class DynamicTableWriter {
    * <p>A keyed row rewritten while no business column differs moved its hash alone: the hash is an internal
    * representation, the data did not change, so it is no event (decided with Sergey: a webhook, a decision or an audit
    * would say the source changed).
+   *
+   * @param indexed what Search knows the rows by: the values a rewritten row leaves are marked with it (#2863)
    */
   private Written insertRowsReturning(MappingTarget.Table spec, List<Map<String, Object>> rows,
                                       List<Map<String, Object>> sys, Long tenantId,
-                                      Map<String, String> schema, UUID connectorId, RowEventGate.Emission emission) {
+                                      Map<String, String> schema, UUID connectorId, RowEventGate.Emission emission,
+                                      RowKeys indexed) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
     String fqn = fqnUnquoted(spec);
     String source = connectorId != null ? connectorId.toString() : "ingest";
@@ -758,24 +879,26 @@ public class DynamicTableWriter {
     List<Integer> idx = hasConflictClause ? dedupIndices(sys) : allIndices(rows.size());
     int droppedDups = rows.size() - idx.size();
 
-    int colsPerRow = FIXED_COLS.size() + schemaCols.size();
+    int colsPerRow = fixedCols(spec).size() + schemaCols.size();
     int sub = subBatchSize(colsPerRow);
 
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
         // skipped = dropped intra-chunk dups + each sub-batch's conflicts (uniques that didn't come back).
         Written total = new Written(0, droppedDups);
+        List<String> left = new ArrayList<>();
         try (PreparedStatement outbox = c.prepareStatement(OUTBOX_SQL)) {
           for (int start = 0; start < idx.size(); start += sub) {
             int end = Math.min(start + sub, idx.size());
             total = total.plus(writeSubBatch(c, outbox, spec, rows, sys, tenantId, schemaCols, schema,
-                                             idx, start, end, fqn, source, runId, emission));
+                                             idx, start, end, fqn, source, runId, emission, indexed, left));
             // Flush the staged events per sub-batch so the outbox JDBC batch never grows past `sub`
             // rows — a 100k-row chunk would otherwise hold 100k addBatch() entries before one flush.
             // Still ONE transaction (commit once): data + events stay atomic.
             outbox.executeBatch();
           }
         }
+        searchMarks.markLeft(c, tenantId, spec.name(), indexed, left);
         RunMutations.record(c, tenantId, runId, spec.schema(), spec.name(), total.written(), 0);
         return total;
       });
@@ -783,6 +906,8 @@ public class DynamicTableWriter {
       throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.insertRows", e), e);
     }
   }
+
+  private static final String DATATYPE_MISMATCH = "42804";
 
   /** First-occurrence-wins ordered index list over the chunk, keyed by {@code _row_hash}. */
   private List<Integer> dedupIndices(List<Map<String, Object>> sys) {
@@ -802,8 +927,8 @@ public class DynamicTableWriter {
   }
 
   /**
-   * Executes one multi-row INSERT … RETURNING over the de-duped indices {@code idx[start,end)} and stages the outbox
-   * events. Written: the rows that came back; skipped: the conflicts that did not.
+   * Executes one multi-row INSERT … RETURNING over the de-duped indices {@code idx[start,end)}, stages the outbox
+   * events, and adds to {@code left} what Search knew each rewritten row by, when that changed. Written: the rows that came back; skipped: the conflicts that did not.
    */
   // S107: these are the row-binding coordinates for one INSERT … RETURNING sub-batch (statement,
   // spec, the parallel rows/sys lists, tenant, schema, the de-duped index window, run/source tags).
@@ -814,21 +939,23 @@ public class DynamicTableWriter {
                             List<Map<String, Object>> rows, List<Map<String, Object>> sys,
                             Long tenantId, List<String> schemaCols, Map<String, String> schema,
                             List<Integer> idx, int start, int end, String fqn, String source, UUID runId,
-                            RowEventGate.Emission emission)
+                            RowEventGate.Emission emission, RowKeys indexed, List<String> left)
                             throws SQLException, JsonProcessingException {
     int n = end - start;
     List<String> carried = emission.carried();
     // A carried column the table does not have is carried as null: a Workflow never fails a write (#2232).
     List<String> present = carried.stream().filter(schemaCols::contains).toList();
     String sql = buildInsertSql(spec, schemaCols, conflictClause(spec, schemaCols, sys, tenantId), true, n)
-        + returningCarried(null, present) + returningLeft(emission.leaving().stream().filter(schemaCols::contains).toList());
+        + returningCarried(null, present) + returningLeft(emission.leaving().stream().filter(schemaCols::contains).toList())
+        + returningLeft(indexed.columns().stream().filter(schemaCols::contains).toList());
+    int moved = 0;
     int written = 0;
     int returned = 0;
-    int colsPerRow = FIXED_COLS.size() + schemaCols.size();
+    int colsPerRow = fixedCols(spec).size() + schemaCols.size();
     try (PreparedStatement ps = c.prepareStatement(sql)) {
       for (int k = start; k < end; k++) {
         int r = idx.get(k);
-        bindRow(ps, (k - start) * colsPerRow, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
+        bindRow(ps, (k - start) * colsPerRow, spec, rows.get(r), sys.get(r), tenantId, schemaCols, schema);
       }
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
@@ -837,8 +964,14 @@ public class DynamicTableWriter {
           boolean inserted = rs.getBoolean(2);
           // UPDATE touches (inserted=false) count as written too, to match the un-gated path.
           written++;
+          if (spec.file() != null && !inserted) {   // it took another file: what that changes is judged at the run's end
+            moved++;
+            continue;
+          }
+          String unindexed = rs.getString(5 + present.size());
+          if (unindexed != null) left.add(unindexed);
           // No business column changed: no business event, whatever moved the hash.
-          if (rs.getBoolean(3)) continue;
+          if (!emission.emits() || rs.getBoolean(3)) continue;
           // A keyed table returns a row only when it changed (#1196): its new version is an event too.
           if (inserted || spec.key() != null) {
             stageEvent(outbox, mapper, tenantId, source, fqn, hash, runId, inserted ? "insert" : "update", null,
@@ -848,7 +981,7 @@ public class DynamicTableWriter {
         }
       }
     }
-    return new Written(written, n - returned);
+    return new Written(written - moved, n - returned + moved);
   }
 
   /**
@@ -934,6 +1067,7 @@ public class DynamicTableWriter {
   private String conflictClause(MappingTarget.Table spec, List<String> schemaCols, List<Map<String, Object>> sys,
                                 long tenantId) {
     if (spec.key() != null) return upsertClause(spec, schemaCols, tenantId, sourceOf(sys));
+    if (spec.file() != null) return FileOrder.upsert(quoteIdent(spec.name()), (UUID) sys.getFirst().get(FileOrder.FILE_RUN));   // #2856
     return switch (spec.onConflict()) {
       case SKIP   -> " ON CONFLICT (tenant_id, _row_hash) DO NOTHING";
       case UPDATE -> " ON CONFLICT (tenant_id, _row_hash) DO UPDATE SET _ingested_at = now()";
@@ -961,7 +1095,8 @@ public class DynamicTableWriter {
                                 String conflictClause, boolean returning, int rowCount) {
     StringBuilder sql = new StringBuilder("INSERT INTO ").append(fqn(spec)).append(" (");
     boolean first = true;
-    for (String col : FIXED_COLS) {
+    List<String> fixed = fixedCols(spec);
+    for (String col : fixed) {
       if (!first) sql.append(',');
       sql.append(quoteIdent(col));
       first = false;
@@ -970,7 +1105,7 @@ public class DynamicTableWriter {
       sql.append(',').append(quoteIdent(col));
     }
     sql.append(") VALUES ");
-    int totalCols = FIXED_COLS.size() + schemaCols.size();
+    int totalCols = fixed.size() + schemaCols.size();
     for (int row = 0; row < rowCount; row++) {
       if (row > 0) sql.append(',');
       sql.append('(');
@@ -1010,7 +1145,7 @@ public class DynamicTableWriter {
   }
 
   /** Binds one row's columns into ps starting at {@code base} (0-based offset; +1 for JDBC index). */
-  private void bindRow(PreparedStatement ps, int base, Map<String, Object> row,
+  private void bindRow(PreparedStatement ps, int base, MappingTarget.Table spec, Map<String, Object> row,
                        Map<String, Object> s, Long tenantId, List<String> schemaCols,
                        Map<String, String> schema) throws SQLException {
     ps.setString(base + 1, (String) s.get(ROW_HASH));
@@ -1018,9 +1153,15 @@ public class DynamicTableWriter {
     ps.setObject(base + 3, s.get(RUN_ID));
     ps.setInt(base + 4, (int) s.getOrDefault(MAPPING_VERSION, 1));
     ps.setLong(base + 5, tenantId);
+    if (spec.file() != null) {
+      ps.setTimestamp(base + 6, (Timestamp) s.get(FileOrder.FILE_AT));
+      ps.setString(base + 7, (String) s.get(FileOrder.FILE));
+      ps.setObject(base + 8, s.get(FileOrder.FILE_RUN));
+    }
+    int first = base + fixedCols(spec).size() + 1;
     for (int i = 0; i < schemaCols.size(); i++) {
       String col = schemaCols.get(i);
-      bindValue(ps, base + 6 + i, row.get(col), schema.get(col));
+      bindValue(ps, first + i, row.get(col), schema.get(col));
     }
   }
 
@@ -1038,7 +1179,7 @@ public class DynamicTableWriter {
     return sys == null || sys.isEmpty() ? null : (UUID) sys.get(0).get(RUN_ID);
   }
 
-  private String fqnUnquoted(MappingTarget.Table spec) {
+  static String fqnUnquoted(MappingTarget.Table spec) {
     return spec.schema() + "." + spec.name();
   }
 

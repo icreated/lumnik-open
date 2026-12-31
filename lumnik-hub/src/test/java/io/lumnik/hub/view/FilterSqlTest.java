@@ -26,21 +26,26 @@ class FilterSqlTest {
         return Stream.of(
             Arguments.of("~", "v", "text", "\"c\"::text ILIKE ? ESCAPE '\\'"),
             Arguments.of("~", "v", "numeric", "\"c\"::text ILIKE ? ESCAPE '\\'"),
-            Arguments.of("=", "v", "text", "\"c\" = ?"),
+            // #2867: the blanks a CHAR column adds do not count; the range is what the column's index serves.
+            Arguments.of("=", "v", "text", "(rtrim(\"c\") = ? AND \"c\" BETWEEN ? AND ?)"),
             Arguments.of("=", "v", "integer", "\"c\"::text = ?"),
             Arguments.of("=", "12", "numeric", "\"c\"::numeric = ?::numeric"),
             Arguments.of("=", "0.5", "double precision", "\"c\" = ?::float8"),
+            // #2867: as JavaScript writes a small number; one no double holds stays a text, and fails no cast.
+            Arguments.of("=", "1e-7", "numeric", "\"c\"::numeric = ?::numeric"),
+            Arguments.of("=", "1e-7", "double precision", "\"c\" = ?::float8"),
+            Arguments.of("=", "1e999", "double precision", "\"c\"::text = ?"),
             Arguments.of("=", "2026-08-01", "date",
-                "(" + guard("\"c\"", tmp, "timestamptz", "=", "?") + ") AND \"c\" BETWEEN ?::date AND ?::date"),
+                "((CASE WHEN \"c\" > DATE '294276-12-31' THEN DATE '294276-12-31' ELSE \"c\" END)::timestamptz = ?::timestamptz) AND \"c\" BETWEEN ?::date AND ?::date"),
             Arguments.of("=", "2026-08-01", "timestamptz",
-                "(" + guard("\"c\"", tmp, "timestamptz", "=", "?") + ") AND \"c\" = ?::timestamptz"),
+                "(\"c\"::timestamptz = ?::timestamptz) AND \"c\" = ?::timestamptz"),
             Arguments.of(">", "12", "text", guard("\"c\"", num, "numeric", ">", "?")),
             Arguments.of(">", "12", "numeric", guard("\"c\"", num, "numeric", ">", "?")),
             Arguments.of("<=", "0.5", "double precision", "\"c\" <= ?::float8"),
             Arguments.of("<=", "2026-08-01", "date",
-                "(" + guard("\"c\"", tmp, "timestamptz", "<=", "?") + ") AND \"c\" <= ?::date"),
+                "((CASE WHEN \"c\" > DATE '294276-12-31' THEN DATE '294276-12-31' ELSE \"c\" END)::timestamptz <= ?::timestamptz) AND \"c\" <= ?::date"),
             Arguments.of("<=", "2026-08-01", "timestamptz",
-                "(" + guard("\"c\"", tmp, "timestamptz", "<=", "?") + ") AND \"c\" <= ?::timestamptz"),
+                "(\"c\"::timestamptz <= ?::timestamptz) AND \"c\" <= ?::timestamptz"),
             // #2177: a whole number gets its native companion in bigint; a value it can never hold is FALSE.
             Arguments.of("<=", "1000.5", "bigint",
                 "(" + guard("\"c\"", num, "numeric", "<=", "?") + ") AND \"c\" <= ?::bigint"),
@@ -57,7 +62,7 @@ class FilterSqlTest {
 
     @Test void boundValuesAreThePatternForContainsAndTheValueOtherwise() {
         assertThat(FilterSql.bound(new ViewFilter("c", "~", "a_b"), "text").values()).containsExactly("%a\\_b%");
-        assertThat(FilterSql.bound(new ViewFilter("c", "=", "a_b"), "text").values()).containsExactly("a_b");
+        assertThat(FilterSql.bound(new ViewFilter("c", "=", "a_b"), "text").values()).containsExactly("a_b", "a_b", "a_b0");
     }
 
     /** #2177: today's value, then the native companion's, in placeholder order; none at all when the fragment is FALSE. */
@@ -75,6 +80,16 @@ class FilterSqlTest {
         assertThat(FilterSql.bound(f, "bigint", "numeric").sql()).isEqualTo("\"c\"::numeric = ?::numeric");
         assertThat(FilterSql.bound(f, "bigint", "numeric").values()).containsExactly("2.5");
         assertThat(FilterSql.bound(f, "bigint", null).sql()).isEqualTo("\"c\"::numeric = ?::numeric");
+    }
+
+    /** #2867: the card can be older than the table. A column that is a date no more keeps the guard its text needs. */
+    @Test void aDateIsComparedNativelyOnlyWhileTheColumnIsOne() {
+        ViewFilter f = new ViewFilter("c", ">", "2026-07-01");
+        String guarded = guard("\"c\"", ViewFilter.TEMPORAL_SHAPE, "timestamptz", ">", "?");
+        assertThat(FilterSql.bound(f, "date", "text").sql()).isEqualTo(guarded);
+        assertThat(FilterSql.bound(f, "date", null).sql()).isEqualTo(guarded);
+        assertThat(FilterSql.bound(f, "text", "date").sql()).startsWith("(" + guarded);
+        assertThat(FilterSql.bound(new ViewFilter("c", "=", "12"), "text", "integer").sql()).startsWith("(\"c\"::text = ?)");
     }
 
     static Stream<Arguments> everyTypedFilter() {
@@ -110,7 +125,8 @@ class FilterSqlTest {
     @Test void inlinedCarriesTheLiteral() {
         assertThat(FilterSql.inlined(new ViewFilter("status", "~", "cours"), "text"))
             .isEqualTo("\"status\"::text ILIKE '%cours%'::varchar ESCAPE '\\'");
-        assertThat(FilterSql.inlined(new ViewFilter("c", "=", "v"), "text")).isEqualTo("\"c\" = 'v'::varchar");
+        assertThat(FilterSql.inlined(new ViewFilter("c", "=", "v"), "text")).isEqualTo(
+            "(rtrim(\"c\") = 'v'::varchar AND \"c\" BETWEEN 'v'::varchar AND 'v0'::varchar)");
         assertThat(FilterSql.inlined(new ViewFilter("c", "=", "12"), "numeric")).isEqualTo("\"c\"::numeric = '12'::numeric");
         assertThat(FilterSql.inlined(new ViewFilter("c", "=", "0.5"), "double precision")).isEqualTo("\"c\" = '0.5'::float8");
     }

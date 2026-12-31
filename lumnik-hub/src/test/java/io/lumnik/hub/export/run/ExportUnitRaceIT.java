@@ -160,7 +160,7 @@ class ExportUnitRaceIT {
             held.setAutoCommit(false);
             EntityDefinitionLock.exclusive(held, "exportrace2485");   // an Entity's apply, holding its definition
             Instant now = Instant.now();
-            StartResult started = runner.start(new ExportRunRequest(1L, "eu-race", new RunCause.Scheduled(now), null,
+            StartResult started = runner.start(new ExportRunRequest(1L, "eu-race", new RunCause.Manual(), null,
                 now, 1, null));
             assertThat(started).isInstanceOf(StartResult.Started.class);
             LockWaits.awaitBlockedBy(adminDs, held);   // the run waits on it before it reads

@@ -59,6 +59,19 @@ export function createPager(load) {
     emit();
   }
 
+  // Reads the page on screen again, in silence (#2865): it never says it is loading, a failure leaves the page as it is
+  // (its age tells), and a gesture made meanwhile wins.
+  async function reread() {
+    const mine = ++seq;
+    let r;
+    try { r = await load(cursor); } catch { return; }
+    if (mine !== seq) return;
+    result = r;
+    next = r.nextCursor ?? null;
+    hasMore = !!r.hasMore;
+    emit();
+  }
+
   function reset() {
     return run(null, () => { pageNo = 1; trail = []; }, 'reset');
   }
@@ -67,6 +80,7 @@ export function createPager(load) {
     getState,
     reset,
     first: reset,
+    refresh() { return loading || !result ? undefined : reread(); },
     next() {
       if (loading || next === null) return;
       const from = cursor;

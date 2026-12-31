@@ -1,5 +1,8 @@
 package io.lumnik.hub.workflow;
 
+import java.time.Instant;
+import java.util.List;
+import io.lumnik.hub.tenant.PausedTenants;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
@@ -137,6 +140,26 @@ final class WorkflowConditions {
     /** One workflow of one tenant, as a sweep names what it swept. */
     static String workflowOf(long tenant, String workflow) {
         return tenant + ":" + workflow;
+    }
+
+    /** The tenants with enabled workflows, a paused one too: what was said of its workflows stays said (#2869). */
+    static List<Long> tenants(DataSource admin) {
+        return Jdbc.query(admin, "WorkflowConditions.tenants", "SELECT DISTINCT tenant_id FROM core.workflow_manifest WHERE enabled",
+            ps -> { }, rs -> rs.getLong(1));
+    }
+
+    /**
+     * How a tenant stands as one of its workflows is about to be swept (#2869): asked for each, the pause may come between two.
+     *
+     * @param paused  nothing is decided on its workflows
+     * @param resumed when it last came back, null when it was never paused
+     */
+    record Standing(boolean paused, Instant resumed) {}
+
+    static Standing standing(DataSource admin, long tenant) {
+        return Jdbc.queryOne(admin, "WorkflowConditions.standing", "SELECT NOT " + PausedTenants.active("t.id") + ", "
+            + PausedTenants.resumed("t.id") + " AS resumed_at FROM (SELECT ?::bigint AS id) t", ps -> ps.setLong(1, tenant),
+            rs -> new Standing(rs.getBoolean(1), Jdbc.instant(rs, "resumed_at"))).orElseThrow();
     }
 
     /**

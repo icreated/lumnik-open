@@ -47,7 +47,7 @@ class FileSourceCursorReaderFailureTest {
         return new FileSourceCursorReader(Map.of("transport", Map.of("kind", "sftp", "path", PATH), "parser", Map.of("has_header", true)),
             CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true)), new FileSourceRegistry() {
                 @Override public FileSource build(Map<String, Object> transportCfg) { return source; }
-            });
+            }, new FolderFilesInMemory());
     }
 
     @Test

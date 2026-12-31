@@ -13,6 +13,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -102,22 +103,28 @@ public class EntityIdentityRepository {
    * it used to be; the ledger is what keeps that refusal effective across every later replay, not
    * just the one call that made it.
    */
+  /** {@code leftSince}: the row was gone from its source after that decision (#2857). */
   public record LastResolvedEvidence(UUID entityId, String decidedBy, UUID assertedPartnerRef,
-      String ruleDeclaredId, String ruleVersion) {}
+      String ruleDeclaredId, String ruleVersion, boolean leftSince) {}
+
+  private static final String EVIDENCE = "SELECT e.candidates ->> 0, e.decided_by, e.asserted_partner_ref, e.rule_declared_id, "
+      + "e.rule_version, EXISTS (SELECT 1 FROM core.entity_resolution_evidence g WHERE g.tenant_id = e.tenant_id "
+      + "AND g.entity_type = e.entity_type AND g.source = e.source AND g.source_id = e.source_id AND g.outcome = 'gone' "
+      + "AND g.occurred_at > e.occurred_at) FROM core.entity_resolution_evidence e WHERE e.tenant_id = ? ";
 
   private static LastResolvedEvidence evidenceRow(ResultSet rs) throws SQLException {
     String idText = rs.getString(1);
     if (idText == null) return null;
     return new LastResolvedEvidence(
-        UUID.fromString(idText), rs.getString(2), (UUID) rs.getObject(3), rs.getString(4), rs.getString(5));
+        UUID.fromString(idText), rs.getString(2), (UUID) rs.getObject(3), rs.getString(4), rs.getString(5),
+        rs.getBoolean(6));
   }
 
   public Optional<LastResolvedEvidence> lastResolvedEvidence(
       Connection c, long tenantId, String entityType, String source, String sourceId) {
-    String sql = "SELECT candidates ->> 0, decided_by, asserted_partner_ref, rule_declared_id, rule_version "
-        + "FROM core.entity_resolution_evidence "
-        + "WHERE tenant_id = ? AND entity_type = ? AND source = ? AND source_id = ? "
-        + "AND outcome = 'resolved' ORDER BY occurred_at DESC, id DESC LIMIT 1";
+    String sql = EVIDENCE
+        + "AND e.entity_type = ? AND e.source = ? AND e.source_id = ? "
+        + "AND e.outcome = 'resolved' ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1";
     return Jdbc.queryOne(c, "EntityIdentityRepository.lastResolvedEvidence", sql, ps -> {
       ps.setLong(1, tenantId);
       ps.setString(2, entityType);
@@ -132,12 +139,11 @@ public class EntityIdentityRepository {
    */
   public Optional<LastResolvedEvidence> lastResolvedEvidenceOfRef(
       Connection c, long tenantId, String entityType, UUID identityRef) {
-    String sql = "SELECT candidates ->> 0, decided_by, asserted_partner_ref, rule_declared_id, rule_version "
-        + "FROM core.entity_resolution_evidence "
-        + "WHERE tenant_id = ? AND entity_type = ? AND (source, source_id) = "
+    String sql = EVIDENCE
+        + "AND e.entity_type = ? AND (e.source, e.source_id) = "
         + "(SELECT source, source_id FROM core.entity_identity WHERE tenant_id = ? AND entity_type = ? "
         + "AND identity_ref = ?) "
-        + "AND outcome = 'resolved' ORDER BY occurred_at DESC, id DESC LIMIT 1";
+        + "AND e.outcome = 'resolved' ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1";
     return Jdbc.queryOne(c, "EntityIdentityRepository.lastResolvedEvidenceOfRef", sql, ps -> {
       ps.setLong(1, tenantId);
       ps.setString(2, entityType);
@@ -218,6 +224,113 @@ public class EntityIdentityRepository {
       ps.setObject(6, entityId, Types.OTHER);
       ps.setString(7, decidedBy);
     }, rs -> (UUID) rs.getObject(1)).orElseThrow();
+  }
+
+  /** A source row's address. */
+  public record Address(String source, String sourceId) {}
+
+  /**
+   * The identities of {@code source} whose row is no longer in it (#2857): no row of the tenant's under their id in {@code
+   * relation}'s {@code column}, both quoted by the caller. Among {@code of}, or every one when it is null.
+   */
+  public List<Address> goneFrom(Connection c, long tenantId, String entityType, String source, String relation, String column,
+      List<Address> of) {
+    return Jdbc.query(c, "EntityIdentityRepository.goneFrom", "SELECT i.source, i.source_id FROM core.entity_identity i "
+        + "WHERE i.tenant_id = ? AND i.entity_type = ? AND i.source = ? AND i.state <> 'gone' "
+        + (of == null ? "" : "AND i.source_id = ANY (?) ") + "AND NOT EXISTS (SELECT 1 FROM " + relation
+        + " src WHERE src.tenant_id = i.tenant_id AND src." + column + "::text = i.source_id)", ps -> {
+          ps.setLong(1, tenantId);
+          ps.setString(2, entityType);
+          ps.setString(3, source);
+          if (of != null) Jdbc.textArray(ps, 4, of.stream().map(Address::sourceId).toList());
+        }, EntityIdentityRepository::address);
+  }
+
+  /** The identities of a source the entity no longer reads: none of {@code sources}. */
+  public List<Address> ofSourcesOtherThan(Connection c, long tenantId, String entityType, List<String> sources) {
+    return Jdbc.query(c, "EntityIdentityRepository.ofSourcesOtherThan", "SELECT source, source_id FROM core.entity_identity "
+        + "WHERE tenant_id = ? AND entity_type = ? AND source <> ALL (?) AND state <> 'gone'", ps -> {
+          ps.setLong(1, tenantId);
+          ps.setString(2, entityType);
+          Jdbc.textArray(ps, 3, sources);
+        }, EntityIdentityRepository::address);
+  }
+
+  private static Address address(ResultSet rs) throws SQLException {
+    return new Address(rs.getString(1), rs.getString(2));
+  }
+
+  /**
+   * Takes its entity from each identity of {@code gone} (#2857), and writes it to the ledger: {@code gone}, naming the
+   * entity it left. The identity stays, with the corrections made on it, and so do its keys, which no candidate query reads
+   * while it is gone: they tell whether a row that comes back is the one that left ({@link #keepsKey}).
+   *
+   * @return the entities that lost a row
+   */
+  public Set<UUID> release(Connection c, long tenantId, String entityType, UUID runId, List<Address> gone) {
+    Jdbc.update(c, "EntityIdentityRepository.release evidence", "INSERT INTO core.entity_resolution_evidence "
+        + "(tenant_id, entity_type, source, source_id, identity_ref, candidates, outcome, decided_by, run_id) "
+        + "SELECT i.tenant_id, i.entity_type, i.source, i.source_id, i.identity_ref, "
+        + "CASE WHEN i.entity_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(i.entity_id) END, 'gone', 'automatic', ?::uuid "
+        + "FROM unnest(?::text[], ?::text[]) AS g(source, source_id) JOIN core.entity_identity i "
+        + "ON i.tenant_id = ? AND i.entity_type = ? AND i.source = g.source AND i.source_id = g.source_id", ps -> {
+          ps.setObject(1, runId, Types.OTHER);
+          bindGone(ps, 2, tenantId, entityType, gone);
+        });
+    return new HashSet<>(Jdbc.query(c, "EntityIdentityRepository.release identities", "WITH freed AS (UPDATE "
+        + "core.entity_identity i SET state = 'gone', entity_id = NULL, decided_by = 'automatic', decided_at = now() "
+        + "FROM unnest(?::text[], ?::text[]) AS g(source, source_id) "
+        + "WHERE i.tenant_id = ? AND i.entity_type = ? AND i.source = g.source AND i.source_id = g.source_id RETURNING old.entity_id) SELECT DISTINCT entity_id FROM freed WHERE entity_id IS NOT NULL",
+        ps -> bindGone(ps, 1, tenantId, entityType, gone), rs -> (UUID) rs.getObject(1)));
+  }
+
+  private static void bindGone(PreparedStatement ps, int at, long tenantId, String entityType, List<Address> gone)
+      throws SQLException {
+    Jdbc.textArray(ps, at, gone.stream().map(Address::source).toList());
+    Jdbc.textArray(ps, at + 1, gone.stream().map(Address::sourceId).toList());
+    ps.setLong(at + 2, tenantId);
+    ps.setString(at + 3, entityType);
+  }
+
+  /**
+   * The rows a freed place may decide otherwise: they share a key with a row that left, were decided before it did, and it
+   * stood in their way — they are ambiguous, or were kept off an entity that held a row of their source. Any other keeps the
+   * decision it has. Read from what is stored, so a pass that stopped before it came to them leaves them to a later one.
+   */
+  public List<Address> toDecideAgain(Connection c, long tenantId, String entityType) {
+    return Jdbc.query(c, "EntityIdentityRepository.toDecideAgain", "SELECT DISTINCT o.source, o.source_id "
+        + "FROM core.entity_identity g JOIN core.entity_identity_key gk ON gk.tenant_id = g.tenant_id "
+        + "  AND gk.entity_type = g.entity_type AND gk.source = g.source AND gk.source_id = g.source_id "
+        + "JOIN core.entity_identity_key k ON k.tenant_id = gk.tenant_id AND k.entity_type = gk.entity_type "
+        + "  AND k.rule_declared_id = gk.rule_declared_id AND k.rule_version = gk.rule_version "
+        + "  AND k.key_fingerprint = gk.key_fingerprint "
+        + "JOIN core.entity_identity o ON o.tenant_id = k.tenant_id AND o.entity_type = k.entity_type "
+        + "  AND o.source = k.source AND o.source_id = k.source_id "
+        + "WHERE g.tenant_id = ? AND g.entity_type = ? AND g.state = 'gone' AND o.decided_at <= g.decided_at "
+        // one decision writes its lines at its own instant, and one of them alone says what was set aside
+        + "AND (o.state = 'ambiguous' OR o.state <> 'gone' AND EXISTS (SELECT 1 FROM core.entity_resolution_evidence e "
+        + "  WHERE e.tenant_id = o.tenant_id AND e.entity_type = o.entity_type AND e.source = o.source "
+        + "  AND e.source_id = o.source_id AND e.occurred_at = o.decided_at AND e.set_aside <> '[]'::jsonb)) ORDER BY 1, 2",
+        ps -> {
+          ps.setLong(1, tenantId);
+          ps.setString(2, entityType);
+        }, EntityIdentityRepository::address);
+  }
+
+  /** Whether the row's key under a rule is still {@code fingerprint}: what it was when it was last decided. */
+  public boolean keepsKey(Connection c, long tenantId, String entityType, String source, String sourceId, RuleIdentity rule,
+      byte[] fingerprint) {
+    return Jdbc.exists(c, "EntityIdentityRepository.keepsKey", "SELECT 1 FROM core.entity_identity_key WHERE tenant_id = ? "
+        + "AND entity_type = ? AND source = ? AND source_id = ? AND rule_declared_id = ? AND rule_version = ? "
+        + "AND key_fingerprint = ?", ps -> {
+          ps.setLong(1, tenantId);
+          ps.setString(2, entityType);
+          ps.setString(3, source);
+          ps.setString(4, sourceId);
+          ps.setString(5, rule.ruleId());
+          ps.setString(6, rule.ruleVersion());
+          ps.setBytes(7, fingerprint);
+        });
   }
 
   /** Where an existing {@code identity_ref} sits: its source row and, when resolved, its entity. */

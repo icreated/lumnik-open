@@ -3,9 +3,10 @@ import { Refusal, lostAuth, failed } from './refusal.mjs';
 import { useMatchMedia } from '../media.mjs';
 import { WIDE_QUERY } from '../layout.mjs';
 import { dataAsOfLine } from '../format.mjs';
+import { whileShown, REFRESH_MS } from '../refresh.mjs';
 import {
   scopeMetrics, classQuery, bar, classSentence, capSentence, partitionLabel, groupLine, unclassifiedText, MAX_CHIPS,
-  windowSentence,
+  windowSentence, samePlace,
 } from '../metrics.mjs';
 
 // The Metrics tab (#2191): the app scope's metrics with a cut; one opened shows its distribution per
@@ -21,6 +22,7 @@ export function Metrics({ api, scope }) {
   const listTicket = useRef(0);                   // the list of the scope on screen wins
   const ticket = useRef(0);                       // the last metric asked for wins
   const classTicket = useRef(0);                  // the last class asked for wins
+  const rereadTicket = useRef(0);                 // the last reading again of the metric open wins
   const wide = useMatchMedia(WIDE_QUERY);
 
   useEffect(() => {
@@ -32,6 +34,36 @@ export function Metrics({ api, scope }) {
     // leaving the tab, or another scope, drops every answer still on its way
     return () => { listTicket.current += 1; ticket.current += 1; classTicket.current += 1; };
   }, [scope]);
+
+  // #2865: the list, or the metric open and its class, read again in silence while they stay on screen: a failure leaves
+  // them, with their age. The partition, the cut and the class open are the user's: found again by their names each time
+  // (the metric may be declared otherwise since), or closed.
+  async function reread() {
+    if (!metric) {
+      if (list.status === 'loading') return;
+      const mine = ++listTicket.current;
+      const all = await api.json('/api/metrics', { method: 'GET' }).catch(() => null);
+      if (all && mine === listTicket.current) setList({ status: 'ready', metrics: scopeMetrics(all, scope) });
+      return;
+    }
+    if (metric.status !== 'ready' || (open && open.status === 'loading')) return;
+    const [mine, mineClass, turn] = [ticket.current, classTicket.current, ++rereadTicket.current];
+    const data = await api.json('/api/metrics/' + encodeURIComponent(metric.name), { method: 'GET' }).catch(() => null);
+    if (!data || mine !== ticket.current || mineClass !== classTicket.current || turn !== rereadTicket.current) return;
+    const place = samePlace(metric.data.distributions || [], data.distributions || [], { partition, cut });
+    setMetric({ name: metric.name, status: 'ready', data });
+    setPartition(place.partition);
+    setCut(place.cut);
+    if (!open) return;
+    if (!place.kept) { closeClass(); return; }
+    const p = data.distributions[place.partition];
+    const c = p.cuts[place.cut];
+    const k = c.classes.find((x) => x.label === open.label);
+    openClass(c.entry, open.label, p.selector, open.label === null ? c.unclassified : k ? k.count : 0, true);
+  }
+  const rereadRef = useRef(null);
+  rereadRef.current = reread;   // the latest render's: the clock below is set once
+  useEffect(() => whileShown(REFRESH_MS, () => rereadRef.current()), []);
 
   async function choose(name) {
     const mine = ++ticket.current;
@@ -46,9 +78,10 @@ export function Metrics({ api, scope }) {
     }
   }
 
-  async function openClass(entry, label, selector, count) {
+  // `again`: the class is on screen already, and stays there until its new rows come
+  async function openClass(entry, label, selector, count, again = false) {
     const mine = ++classTicket.current;
-    setOpen({ label, count, status: 'loading' });
+    if (!again) setOpen({ label, count, status: 'loading' });
     try {
       const data = await api.json('/api/metrics/' + encodeURIComponent(metric.name) + '?'
         + classQuery({ entry, label, selector }), { method: 'GET' });
@@ -56,7 +89,7 @@ export function Metrics({ api, scope }) {
         setOpen({ label, count, status: 'ready', rows: data.rows || [], columns: data.columns || [], display: data.display });
       }
     } catch (e) {
-      if (mine === classTicket.current && !lostAuth(e)) setOpen({ label, count, ...failed(e) });
+      if (mine === classTicket.current && !again && !lostAuth(e)) setOpen({ label, count, ...failed(e) });
     }
   }
   function closeClass() { classTicket.current += 1; setOpen(null); }

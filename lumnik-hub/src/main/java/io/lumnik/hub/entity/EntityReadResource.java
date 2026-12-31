@@ -207,7 +207,7 @@ public class EntityReadResource {
       // A date against a date or a timestamp column is equal as an instant, a date-only one being its
       // midnight in the entity's zone, as the view stores a date source; a day against a plain date column
       // is that date (#1310, #1325, #1912). A number against a number column by value, 1500.00 being 1500
-      // (#1338); anything else is the exact text.
+      // (#1338); anything else is the text, but for the blanks a CHAR column adds at its end (#2867).
       ColumnKind kind = typed.getOrDefault(f.column(), ColumnKind.TEXT);
       if (kind.temporal() && ViewFilter.isTemporal(f.value())) {
         boolean day = ViewFilter.isDayOnly(f.value());
@@ -220,10 +220,10 @@ public class EntityReadResource {
         } else {
           sql.append(quoteIdent(f.column())).append("::timestamptz = CAST(?").append(i + 1).append(" AS timestamptz)");
         }
-      } else if (kind.number() && ViewFilter.isNumeric(f.value())) {
+      } else if (kind.number() && ViewFilter.equalsAsNumber(f.value())) {
         sql.append(quoteIdent(f.column())).append("::numeric = CAST(?").append(i + 1).append(" AS numeric)");
       } else {
-        sql.append(quoteIdent(f.column())).append("::text = ?").append(i + 1);
+        sql.append("rtrim(").append(quoteIdent(f.column())).append("::text) = rtrim(?").append(i + 1).append(")");
       }
     }
     for (int i = 0; i < cols.size(); i++) {

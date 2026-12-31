@@ -107,6 +107,7 @@ class EntityResolutionRunHookTablesIT {
     UUID a = csvConnector("res904-a-" + n, shared, "row_id,label\n1,alpha-" + n + "\n2,beta-" + n + "\n");
     UUID b = csvConnector("res904-b-" + n, shared, "row_id,label\n3,gamma-" + n + "\n4,delta-" + n + "\n");
     assertThat(engine.runSync(a, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
+    awaitResolved(entity, shared, "1", "2");
     // a sharing that predates #1199's refusal: b is registered for the table before its run
     Jdbc.update(adminDs, "shareTable", SharedTableFixture.registerAsWriter(b, "t_" + shared), ps -> {});
     assertThat(engine.runSync(b, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
@@ -121,10 +122,14 @@ class EntityResolutionRunHookTablesIT {
     await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
       assertThat(covered(entityType, runA)).as("run A covered: the source it did not write was not read").isTrue();
       assertThat(covered(entityType, runB)).as("run B covered: the source it did not write was not read").isTrue();
-      assertThat(resolvedIds(entityType, "t_" + shared))
-          .as("both connectors' rows of the shared table resolved")
-          .containsExactlyInAnyOrder("1", "2", "3", "4");
     });
+    // Each connector's file is the whole state of the name they share: B's run took A's rows out, and their place (#2857).
+    awaitResolved(entity, shared, "3", "4");
+  }
+
+  private void awaitResolved(String entity, String shared, String... ids) {
+    await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+        assertThat(resolvedIds(entity.toLowerCase(Locale.ROOT), "t_" + shared)).containsExactlyInAnyOrder(ids));
   }
 
   /**

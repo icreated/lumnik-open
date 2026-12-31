@@ -179,7 +179,7 @@ class FileSourceCursorReaderChunkingTest {
         "after_process", afterProcess,
         "parser", parser);
     return new FileSourceCursorReader(config,
-        CsvFileConnectorType.buildParserOverrides(parser), registry);
+        CsvFileConnectorType.buildParserOverrides(parser), registry, new FolderFilesInMemory());
   }
 
   /** One full drain: fresh reader per read() (mirrors the engine), collecting per-read sizes. */
@@ -336,7 +336,7 @@ class FileSourceCursorReaderChunkingTest {
   }
 
   @Test
-  void a_file_whose_mtime_falls_behind_the_watermark_has_disappeared_as_the_listing_said() {
+  void a_file_whose_mtime_falls_behind_the_watermark_mid_run_has_changed() {
     var source = new SeekableFakeSource();
     source.put("/in/first.csv", csv(1, 10), T1);
     source.put("/in/big.csv", csv(1, 300), T2);
@@ -345,13 +345,13 @@ class FileSourceCursorReaderChunkingTest {
     var r2 = (ReadResult.HasMore<Map<String, Object>>) reader(source, "leave").read(100, r1.nextCursor(), ctx());
     assertThat(r2.nextCursor().value().path("inProgress").path("path").asText()).isEqualTo("/in/big.csv");
 
-    // Same bytes, mtime pushed before the watermark: listSince(T1) no longer returns it.
+    // Same bytes, mtime pushed before the watermark: another version, as any other date would make it.
     source.put("/in/big.csv", csv(1, 300), T1.minusSeconds(60));
 
     assertThatThrownBy(() -> reader(source, "leave").read(100, r2.nextCursor(), ctx()))
         .isInstanceOf(ConnectorException.class)
         .hasMessageContaining("/in/big.csv")
-        .hasMessageContaining("disappeared mid-ingestion");
+        .hasMessageContaining("changed mid-ingestion");
   }
 
   /** The cursor after the first chunk of the only file in {@code source}: a file in progress. */

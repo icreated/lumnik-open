@@ -183,13 +183,14 @@ public class SchemaInferrer {
   }
 
   /**
-   * A number with no fractional part BY TYPE, never by value. A {@code Double} of 42.0 is not one:
-   * the type is what pgJDBC binds, and a producer that sent 42.0 once will send 42.5 next.
+   * A number a {@code bigint} column holds, with no fractional part BY TYPE, never by value. A {@code Double} of 42.0 is not
+   * one: the type is what pgJDBC binds, and a producer that sent 42.0 once will send 42.5 next. Nor is a whole number past
+   * 2^63 (#2860): it needs {@code numeric}, as a fraction does.
    * {@code BigDecimal} stays out too — JDBC returns it for a column the source DECLARED numeric,
    * scale included.
    */
   static boolean isIntegral(Object v) {
     return v instanceof Byte || v instanceof Short || v instanceof Integer
-        || v instanceof Long || v instanceof BigInteger;
+        || v instanceof Long || v instanceof BigInteger big && big.bitLength() < Long.SIZE;
   }
 }

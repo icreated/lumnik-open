@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.runtime;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.connector.api.types.RunTrigger;
@@ -17,6 +18,8 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 
 import java.nio.file.Files;
@@ -52,7 +55,7 @@ class EndpointRunConcurrencyBoundIT {
 
     private static final int ENDPOINTS = 6;
     private static final int PLACES = 2;
-    private static final RunTrigger SCHEDULE = new RunTrigger.Schedule("* * * * *");
+    private static final RunTrigger SCHEDULE = QueuedRunFixtures.SCHEDULE;
 
     public static class SmallAdminPool extends SchedulerPausedProfile {
         @Override
@@ -127,8 +130,11 @@ class EndpointRunConcurrencyBoundIT {
         assertThat(places.freePlaces()).isEqualTo(PLACES);
     }
 
-    @Test
-    void a_connector_paused_while_its_endpoint_waited_starts_nothing() throws Exception {
+    /** Paused, or its schedule removed, moved, or removed then put back (#2868): the slot it waited for is not owed any more. */
+    @ParameterizedTest
+    @ValueSource(strings = {"enabled = false", "schedule = NULL", "schedule = '5 5 5 5 *', scheduled_since = now()", "scheduled_since = now()",
+        "its tenant paused, then back"})
+    void a_connector_changed_while_its_endpoint_waited_starts_nothing(String change) throws Exception {
         UUID connectorId = csvConnectorWithEndpoints(1);
         RunPlaces places = engine.scheduledRunPlaces();
         HeldPlaces held = new HeldPlaces(places);
@@ -136,14 +142,21 @@ class EndpointRunConcurrencyBoundIT {
         try {
             fanOut = engine.submitAsync(connectorId, SCHEDULE);
             await().atMost(Duration.ofSeconds(30)).until(places::anyWaiting);   // the fan-out waits
-            Jdbc.update(adminDs, "pause connector", "UPDATE connector.connector SET enabled = false WHERE id = ?",
-                ps -> ps.setObject(1, connectorId));
+            if (change.startsWith("its tenant")) {   // a slot missed in a pause is not made up (#2869)
+                TenantPause.pause(adminDs, 1);
+                TenantPause.resume(adminDs, 1);
+            } else {
+                Jdbc.update(adminDs, "change connector", "UPDATE connector.connector SET " + change + " WHERE id = ?",
+                    ps -> ps.setObject(1, connectorId));
+            }
+            held.giveBack();
+            fanOut.get(1, TimeUnit.MINUTES);
         } finally {
             held.giveBack();
+            TenantPause.forget(adminDs, 1);
         }
 
-        fanOut.get(1, TimeUnit.MINUTES);
-        assertThat(outcomes(connectorId)).as("resolved before the pause, started after it: not at all").isEmpty();
+        assertThat(outcomes(connectorId)).as("resolved before the change, started after it: not at all").isEmpty();
         assertThat(places.freePlaces()).isEqualTo(PLACES);
     }
 
@@ -251,7 +264,7 @@ class EndpointRunConcurrencyBoundIT {
         String suffix = Long.toString(System.nanoTime(), 36);
         Path dir = Files.createTempDirectory("run_bound_it_");
         dir.toFile().deleteOnExit();
-        return runInTxAsSystem(utx, () -> {
+        return QueuedRunFixtures.scheduled(adminDs, runInTxAsSystem(utx, () -> {
             Connector c = new Connector();
             c.setTenantId(1L);
             c.setName("run-bound-" + suffix);
@@ -279,6 +292,6 @@ class EndpointRunConcurrencyBoundIT {
             }
             endpoints.flush();
             return c.getId();
-        });
+        }));
     }
 }

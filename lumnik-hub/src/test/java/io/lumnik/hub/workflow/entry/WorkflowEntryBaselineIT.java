@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableWriter;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.BatchProcessor;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.workflow.WorkflowGraph;
@@ -358,6 +359,24 @@ class WorkflowEntryBaselineIT {
         baseline.sweep(TENANT, stale);
 
         assertThat(watch("fingerprint")).contains("prep");
+    }
+
+    /** #2869: a sweep holding the graph of a tenant paused since takes no starting point; it is taken at the return. */
+    @Test
+    void a_sweep_leaves_a_tenant_paused_since_it_was_listed() {
+        apply(YAML);
+        WorkflowGraph listed = graph();
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            baseline.sweep(TENANT, listed);
+            assertThat(watch("state")).isNotEqualTo("OBSERVING");
+
+            TenantPause.resume(adminDs, TENANT);
+            baseline.sweep(TENANT, listed);
+            assertThat(watch("state")).isEqualTo("OBSERVING");
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
     }
 
     /** A sweep holding the graph of a Workflow removed since never brings its watch back. */

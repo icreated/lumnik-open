@@ -9,28 +9,53 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.extraction.spi.search.ProjectionSink;
+import io.lumnik.hub.search.ProjectionSinkGate;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook;
+import io.lumnik.hub.search.projection.ProjectionTickPaused;
+import io.lumnik.hub.sql.TableLock;
+import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.SharedEntities;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
+import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
+import static io.lumnik.hub.search.mark.SearchProjectionMarkItSupport.searchIndex;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
 import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * The WOW take-down: a connector whose dynamic table feeds a fused entity cannot be deleted
@@ -40,17 +65,21 @@ import static org.hamcrest.Matchers.not;
  * entity, then the connector deletes cleanly.
  *
  * <p>A bare {@code @QuarkusTest}, deliberately (not {@code RlsEnforcedProfile}): the refusal query
- * ({@code dependentViews}), purge and the compiler all run on the admin (BYPASSRLS) datasource, so
+ * ({@code viewedTables}), purge and the compiler all run on the admin (BYPASSRLS) datasource, so
  * the RLS posture is not what is under test here — the drop-ordering and the message are.
  */
 @QuarkusTest
+@ExtendWith(ProjectionTickPaused.class)
 class EntityBlocksConnectorDeleteIT {
+
+  private static final long OTHER = 2L;
 
   @Inject ConnectorEngine engine;
   @Inject ConnectorRepository connectors;
   @Inject ConnectorEndpointRepository endpoints;
   @Inject EntityRegistry registry;
   @Inject UserTransaction utx;
+  @InjectSpy SearchProjectionRunHook searchMarks;
 
   @Inject
   @DataSource("admin")
@@ -230,8 +259,226 @@ class EntityBlocksConnectorDeleteIT {
         .body("error", containsString("the shared entity " + entityName + " — the hub's operator removes it first"));
   }
 
+  /**
+   * #2855: two tenants ingest the same source name, one table holds both. The table stays while the other tenant writes
+   * it, so the other tenant's entity blocks nothing: this tenant's rows go, the entity keeps reading its own.
+   */
+  @Test
+  void a_tenant_deletes_its_connector_while_another_tenants_entity_reads_the_shared_table() throws Exception {
+    UUID mine = ingested(1L);
+    Files.writeString(csvFile, "code,cname\nD-9,Carol\n");
+    UUID theirs = ingested(OTHER);
+    applyEntity(OTHER);
+
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine + "?dryRun=true")
+        .then().statusCode(200).body("tables[0].rows", equalTo(2));
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine)
+        .then().statusCode(204);
+    assertThat(rowsOf(1L)).as("this tenant's rows go").isZero();
+    assertThat(rowsOf(OTHER)).as("the other tenant's row stays").isEqualTo(1L);
+    assertThat(scalar(adminDs, "SELECT count(*) FROM information_schema.views "
+        + "WHERE table_schema='connector' AND table_name='v_" + entityName + "'"))
+        .as("and its entity's view").isEqualTo(1L);
+
+    // The last writer: the table would go, so its own entity blocks it again.
+    given().headers(TestIdentity.tenantAndUser(OTHER))
+        .when().delete("/api/platform/connectors/" + theirs)
+        .then().statusCode(409).body("error", containsString("lm entity delete " + entityName));
+  }
+
+  /** #2855: the shared entity over a table another tenant writes: the table stays, the shared entity keeps its other rows. */
+  @Test
+  void a_shared_entity_does_not_block_a_delete_that_leaves_the_table() {
+    UUID mine = ingested(1L);
+    ingested(OTHER);
+    applyEntity(OTHER);
+    SharedEntities.share(entityName);
+
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine)
+        .then().statusCode(204);
+    assertThat(rowsOf(1L)).isZero();
+    assertThat(rowsOf(OTHER)).isEqualTo(2L);
+  }
+
+  /**
+   * #2855: this tenant's own entity still blocks the delete of the only connector that feeds it, whether or not another
+   * tenant keeps the table: the answer never tells one tenant that another writes the same name. It is found behind a
+   * view that comes first by name.
+   */
+  @Test
+  void a_tenants_own_entity_blocks_the_delete_though_another_tenant_keeps_the_table() {
+    UUID mine = ingested(1L);
+    ingested(OTHER);
+    applyEntity(1L);
+    String first = "a_reporting_" + suffix;
+    execSql(adminDs, "CREATE VIEW connector.\"" + first + "\" AS SELECT * FROM connector.\"" + csvTable + "\"");
+    try {
+      given().headers(TestIdentity.tenantAndUser(1))
+          .when().delete("/api/platform/connectors/" + mine)
+          .then().statusCode(409).body("error", containsString("lm entity delete " + entityName));
+      assertThat(rowsOf(1L)).as("refused: nothing goes").isEqualTo(2L);
+    } finally {
+      execSql(adminDs, "DROP VIEW IF EXISTS connector.\"" + first + "\"");
+    }
+  }
+
+  /** #2855: another connector of the tenant still writes the table: it stays, and still feeds the entity. */
+  @Test
+  void a_tenants_own_entity_does_not_block_while_another_of_its_connectors_writes_the_table() {
+    UUID mine = ingested(1L);
+    applyEntity(1L);
+    UUID second = alsoWrites(mine);
+
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine)
+        .then().statusCode(204);
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + second)
+        .then().statusCode(409).body("error", containsString("lm entity delete " + entityName));
+  }
+
+  /**
+   * #2855: the other writer goes between the check, which found the table kept, and the purge, which now drops it: the
+   * drop meets the view. The same 409 as if it had gone before, and nothing changed.
+   */
+  @Test
+  void a_table_that_loses_its_other_writer_during_the_delete_is_refused_by_name() throws Exception {
+    UUID mine = ingested(1L);
+    UUID theirs = ingested(OTHER);
+    String view = "reporting_" + suffix;
+    execSql(adminDs, "CREATE VIEW connector.\"" + view + "\" AS SELECT * FROM connector.\"" + csvTable + "\"");
+    try (Connection rival = adminDs.getConnection(); Statement st = rival.createStatement()) {
+      rival.setAutoCommit(false);
+      st.execute("SELECT 1 FROM connector.dynamic_table WHERE connector_id = '" + mine + "' FOR UPDATE");
+      CompletableFuture<Response> delete = CompletableFuture.supplyAsync(() ->
+          given().headers(TestIdentity.tenantAndUser(1)).when().delete("/api/platform/connectors/" + mine), TestThreads.OWN);
+      LockWaits.awaitBlockedBy(adminDs, rival);
+      st.execute("DELETE FROM connector.dynamic_table WHERE connector_id = '" + theirs + "'");
+      st.execute("DELETE FROM connector.\"" + csvTable + "\" WHERE tenant_id = " + OTHER);
+      rival.commit();
+
+      delete.get(30, TimeUnit.SECONDS).then().statusCode(409)
+          .body("error", containsString(view)).body("error", containsString("drop it first"));
+      assertThat(rowsOf(1L)).as("nothing changed").isEqualTo(2L);
+      assertThat(scalar(adminDs, "SELECT count(*) FROM connector.dynamic_table WHERE connector_id = '" + mine + "'"))
+          .isEqualTo(1L);
+    } finally {
+      execSql(adminDs, "DROP VIEW IF EXISTS connector.\"" + view + "\"");
+    }
+  }
+
+  /**
+   * #2855: the tenant's two connectors feed its entity and another tenant writes the table too. Deleted together, each check
+   * sees the other connector. The second asks again once it holds the table: it is the last that feeds the entity now, and
+   * no drop would say so, since the other tenant keeps the table.
+   */
+  @Test
+  void of_two_connectors_deleted_together_the_last_that_feeds_the_entity_is_refused() throws Exception {
+    UUID last = ingested(1L);
+    UUID first = alsoWrites(last);
+    ingested(OTHER);
+    applyEntity(1L);
+    try (Connection rival = adminDs.getConnection(); Statement st = rival.createStatement()) {
+      rival.setAutoCommit(false);   // the first delete's purge, holding the table, its registration gone and not committed
+      TableLock.exclusive(rival, "connector", csvTable);
+      st.execute("DELETE FROM connector.dynamic_table WHERE connector_id = '" + first + "'");
+      CompletableFuture<Response> delete = CompletableFuture.supplyAsync(() ->
+          given().headers(TestIdentity.tenantAndUser(1)).when().delete("/api/platform/connectors/" + last), TestThreads.OWN);
+      LockWaits.awaitBlockedBy(adminDs, rival);
+      rival.commit();
+
+      delete.get(30, TimeUnit.SECONDS).then().statusCode(409).body("error", containsString("lm entity delete " + entityName));
+    }
+    assertThat(rowsOf(1L)).as("nothing changed").isEqualTo(2L);
+    assertThat(registrations(last)).isEqualTo(1L);
+    assertThat(scalar(adminDs, "SELECT count(*) FROM connector.connector WHERE id = '" + last + "'")).isEqualTo(1L);
+  }
+
+  /** #2855: the rows leave a table that stays, so an index over it is marked whole, a {@code resolution:} entity's too. */
+  @ParameterizedTest
+  @ValueSource(strings = {"match: [customer_code]", "resolution: { identity: { %s: customer_code }, cascade: [{ id: name, exact: { fields: [name] } }] }"})
+  void a_delete_that_leaves_the_table_marks_the_indexes_over_it(String keyed) {
+    aSearchProvider();
+    UUID mine = ingested(1L);
+    alsoWrites(mine);
+    apply("entities", 1L, "kind: Entity\nname: " + entityName + "\nscopes: [bcd]\n" + keyed.formatted(csvTable) + "\nsources:\n  - table: "
+        + csvTable + "\n    map: { code: customer_code, cname: name }\n");
+    apply("search-indexes", 1L, searchIndex("bcd-" + suffix, entityName, "name"));
+    execSql(adminDs, "DELETE FROM core.search_projection_mark WHERE search_index = 'bcd-" + suffix + "'");   // the apply's own
+
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine)
+        .then().statusCode(204);
+
+    assertThat(rowsOf(1L)).isZero();
+    assertThat(scalar(adminDs, "SELECT count(*) FROM core.search_projection_mark WHERE tenant_id = 1 AND search_index = 'bcd-" + suffix
+        + "' AND mark_kind = 'ALL' AND reason = 'source-rows-removed'")).isEqualTo(1L);
+  }
+
+  /** The mark is the purge's own: one that cannot be written leaves the rows where they are, with the index that shows them. */
+  @Test
+  void a_mark_that_cannot_be_written_undoes_the_purge() throws Exception {
+    UUID mine = ingested(1L);
+    ingested(OTHER);
+    doThrow(new IllegalStateException("no mark")).when(searchMarks).tableLosesRows(any(), eq(1L), eq(csvTable));
+
+    given().headers(TestIdentity.tenantAndUser(1))
+        .when().delete("/api/platform/connectors/" + mine)
+        .then().statusCode(500);
+
+    assertThat(rowsOf(1L)).isEqualTo(2L);
+    assertThat(registrations(mine)).isEqualTo(1L);
+  }
+
+  /** The standard build carries no Search provider, and without one nothing is marked. */
+  private static void aSearchProvider() {
+    ProjectionSink sink = mock(ProjectionSink.class);
+    QuarkusMock.installMockForType(new ProjectionSinkGate() {
+      @Override public Optional<ProjectionSink> resolve() { return Optional.of(sink); }
+    }, ProjectionSinkGate.class);
+  }
+
+  private static void apply(String door, long tenant, String manifest) {
+    given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(tenant)).contentType("application/yaml").body(manifest)
+        .post("/api/" + door + "/apply").then().log().ifValidationFails().statusCode(200);
+  }
+
+  private long registrations(UUID connector) {
+    return scalar(adminDs, "SELECT count(*) FROM connector.dynamic_table WHERE connector_id = '" + connector + "'");
+  }
+
+  /** A second connector of tenant 1 that writes the same table, without a row of its own there. */
+  private UUID alsoWrites(UUID connector) {
+    UUID second = UUID.randomUUID();
+    execSql(adminDs, "INSERT INTO connector.connector (id, tenant_id, name, type_id) VALUES ('" + second + "', 1, 'bcd2-"
+        + suffix + "', 'csv-file')");
+    execSql(adminDs, "INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
+        + "connector_id) SELECT tenant_id, mapping_id, table_schema, table_name, schema_inferred, '" + second
+        + "' FROM connector.dynamic_table WHERE connector_id = '" + connector + "'");
+    return second;
+  }
+
+  /** A CSV connector of the tenant, run once: its rows are in the table. */
+  private UUID ingested(long tenant) {
+    UUID connector = seedCsvConnector(tenant);
+    RunStatus run = TenantContext.callAsSystem(() -> engine.runSync(connector, new RunTrigger.Manual(1L)));
+    assertThat(run).as("CSV run: %s", run).isInstanceOf(RunStatus.Completed.class);
+    return connector;
+  }
+
+  private long rowsOf(long tenant) {
+    return scalar(adminDs, "SELECT count(*) FROM connector.\"" + csvTable + "\" WHERE tenant_id = " + tenant);
+  }
+
   private void applyEntity() {
-    String manifest = """
+    applyEntity(1L);
+  }
+
+  private void applyEntity(long tenant) {
+    apply("entities", tenant, """
         kind: Entity
         name: %s
         match: [customer_code]
@@ -240,17 +487,18 @@ class EntityBlocksConnectorDeleteIT {
             map:
               code: customer_code
               cname: name
-        """.formatted(entityName, csvTable);
-    given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(1))
-        .contentType("application/yaml").body(manifest)
-        .post("/api/entities/apply").then().statusCode(200);
+        """.formatted(entityName, csvTable));
   }
 
   private UUID seedCsvConnector() {
+    return seedCsvConnector(1L);
+  }
+
+  private UUID seedCsvConnector(long tenant) {
     String filePath = csvFile.toAbsolutePath().toString();
     return runInTxAsSystem(utx, () -> {
       Connector c = new Connector();
-      c.setTenantId(1L);
+      c.setTenantId(tenant);
       c.setName("bcd-" + suffix);
       c.setTypeId("csv-file");
       c.setConfig(Map.of(
@@ -261,7 +509,7 @@ class EntityBlocksConnectorDeleteIT {
       connectors.flush();
 
       ConnectorEndpoint ep = new ConnectorEndpoint();
-      ep.setTenantId(1L);
+      ep.setTenantId(tenant);
       ep.setConnectorId(c.getId());
       ep.setName("default");
       ep.setMethod("GET");

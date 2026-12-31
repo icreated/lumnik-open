@@ -13,26 +13,39 @@ export const MAX_CHIPS = 12;
 // statistic with no unit (a cv) to the 4 decimals the hub classes it at (#2249)
 const PERCENT = () => numberFormat({ style: 'unit', unit: 'percent', maximumFractionDigits: 1 });
 const COUNT = () => numberFormat();
-const RATIO = () => numberFormat({ maximumFractionDigits: 4 });
 // The ISO 4217 codes the runtime knows (none where Intl.supportedValuesOf is missing: amounts print as before)
 const CURRENCIES = new Set(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : []);
 
+// #2865: at most 2 decimals for a share in %, 4 for anything else, as lm writes a decision's figures; under three
+// significant digits that way, a small figure keeps three: 0,00025 mg/L read as 0, then as 0,0003, would be another one
+function cut(n, unit) {
+  const most = unit === '%' ? 2 : 4;
+  return n !== 0 && Math.abs(n) < 10 ** (2 - most) ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: most };
+}
+
+/** The number `n` reads as once cut for `unit`: what a caller compares before it shows the cut. */
+export function cutTo(n, unit) {
+  return Number(new Intl.NumberFormat('en-US', { useGrouping: false, ...cut(n, unit) }).format(n));
+}
+
 /**
  * A measure's number. In a currency, at least that currency's decimals (#2199: "315 383,70 EUR", "1 200 JPY"), and
- * never fewer digits than any other number: an average price of 1,859 EUR stays 1,859.
+ * never fewer digits than any other number: an average price of 1,859 EUR stays 1,859. `whole` cuts nothing.
  */
-export function amount(n, unit) {
-  if (!CURRENCIES.has(unit)) return isExact(n) ? exactFigure(n, COUNT()) : COUNT().format(n);
-  const digits = numberFormat({ style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits;
+export function amount(n, unit, whole = false) {
+  if (whole) return figure(n);
+  const digits = CURRENCIES.has(unit)
+    ? numberFormat({ style: 'currency', currency: unit }).resolvedOptions().minimumFractionDigits : 0;
   if (isExact(n)) return exactFigure(n, COUNT(), digits);
-  const most = COUNT().resolvedOptions().maximumFractionDigits;
-  return numberFormat({ minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, most) }).format(n);
+  const shown = cut(n, unit);
+  return numberFormat(shown.maximumSignificantDigits ? shown
+    : { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, shown.maximumFractionDigits) }).format(n);
 }
 
 /** A measure as the app writes it: its number and its unit, "—" when it has none (the Métriques card, a decision's detail). */
-export function measure(n, unit) {
+export function measure(n, unit, whole = false) {
   if (!Number.isFinite(n) && !isExact(n)) return '—';
-  return unit ? `${amount(n, unit)} ${unit}` : amount(n);
+  return unit ? `${amount(n, unit, whole)} ${unit}` : amount(n, unit, whole);
 }
 
 /** The app scope's metrics that have a cut, in the hub's order; an invalid one is kept, the screen greys it. */
@@ -90,6 +103,24 @@ export function capSentence(shown, count) {
   return shown < count ? `${COUNT().format(shown)} premiers sur ${COUNT().format(count)}` : null;
 }
 
+/** Where the partition of `selector` stands in `parts`, read again since (#2865); -1 when it is gone. */
+export function sameSelector(parts, selector) {
+  const wanted = JSON.stringify(selector || {});
+  return parts.findIndex((p) => JSON.stringify(p.selector || {}) === wanted);
+}
+
+/**
+ * Where the partition and the cut on screen, `before[partition]` and its cut `cut`, stand in `after`, read again since
+ * (#2865): each found by its name, the first in the place of one that is gone; `kept` when both are still there.
+ */
+export function samePlace(before, after, { partition, cut }) {
+  const was = before[partition];
+  const at = was ? sameSelector(after, was.selector) : -1;
+  const now = after[Math.max(at, 0)];
+  const c = was && now && was.cuts[cut] ? now.cuts.findIndex((k) => k.entry === was.cuts[cut].entry) : -1;
+  return { partition: Math.max(at, 0), cut: Math.max(c, 0), kept: at >= 0 && c >= 0 };
+}
+
 /** A partition's name on its chip: its keys' values joined, null as a dash, the empty string named. */
 export function partitionLabel(within) {
   return Object.values(within || {})
@@ -139,7 +170,7 @@ export function groupLine(row, columns, definition, omit = [], first = null, dis
     const shownAs = m.role === 'class' ? null : moved(display, m.column);
     const stored = m.role === 'class'
       ? (row[m.column] == null ? 'non classé' : cell(row[m.column]))
-      : m.role === 'statistic' && !m.unit && Number.isFinite(n) ? RATIO().format(n) : measure(n, m.unit);
+      : measure(n, m.unit);
     const text = shownAs ? `${figure(shownAs.value)} ${shownAs.unit}` : stored;
     titles.push(shownAs ? storedTitle(stored) : null);
     // one piece: name, number and unit held together by no-break spaces, so a value never wraps inside

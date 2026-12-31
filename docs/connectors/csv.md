@@ -78,7 +78,17 @@ b2198671  csv-local-simple  default   Completed  2   2    0        0            
   says `IN 3`. This holds even when the new copy kept the file's size and date.
 - **Every file is read again after you apply a changed `mapping:`** or a changed place in `transport:` (host, path,
   bucket…). `lm apply` names the place that changed.
-- **The table deduplicates**: after three runs it holds 3 rows, not 5.
+- **The table deduplicates**: after three runs it holds 3 rows, not 5. Two lines with the same values are one row.
+- **A changed `mapping:` on a folder leaves the old rows in the table.** The next run adds the new version of each row beside
+  the old one. `lm apply` warns you. To keep one of each:
+    1. delete the entities that read the table;
+    2. `lm connector delete NAME --force`: its rows go with it;
+    3. put back in the folder the files a run moved or deleted;
+    4. `lm apply -f` the manifest, then `lm connector run NAME`.
+
+    For one local file, or an SFTP file with `refresh.snapshot: true`, there is nothing to do: the next run replaces
+    the rows.
+
 - `SKIPPED` and `DEAD-LETTERS` are explained [below](#malformed-rows-the-per-row-dlq).
 
 A file that arrives with a renamed column would fill the table with empty values. So say which columns it must
@@ -101,7 +111,7 @@ The manifest's `transport:` block picks one:
 |---|---|---|---|
 | files are on | the **hub's** filesystem | a remote server | a bucket |
 | selected by | path or glob | path or glob | `prefix` + `suffix` |
-| a new run reads | one file: when it changed. A glob: new names sorting after the last one read | files modified since the last run | files modified since the last run |
+| a new run reads | one file: when it changed. A glob: new names sorting after the last one read | new and rewritten files, whatever their date | new and rewritten files, whatever their date |
 | `after_process` | `none` only | all four | all four |
 | credentials | — | `key_env` or `password_env` | `access_key_env` / `secret_key_env` |
 
@@ -169,8 +179,8 @@ cb56d3ce  orders-drop  default   Completed  0     0     0        0             2
 
 !!! warning "Drop-folder contract: names must grow lexically"
     A run resumes after the last file it read, in name order. Name incoming files
-    monotonically (date-prefixed: `2026-07-25-orders.csv`), or use sftp/s3, which track
-    modification time instead.
+    monotonically (date-prefixed: `2026-07-25-orders.csv`), or use sftp/s3, which read a new
+    file whatever its name and its date.
 
     - Have the producer write under a name the glob does not match (`.tmp`), then rename it.
     - Archive a file only after its run is `Completed`.
@@ -181,6 +191,38 @@ cb56d3ce  orders-drop  default   Completed  0     0     0        0             2
       are never read: write the file whole first. Under a mapping that uses
       [`fill-down`](transformers.md#fill-down-a-value-written-once-for-the-rows-that-follow), any change to the file
       asks for `lm endpoint reset-cursor`.
+
+### Which row wins in a folder
+
+The same product is often in several files. **The row of the most recent file wins.** The supplier sends its price list on
+1 September. An entity shows it:
+
+```
+$ lm entity get SupplierPrice
+SKU       PRICE   _CONFLICTS
+FILT-A1   129.50  {}
+PUMP-075  349.00  {}
+```
+
+On 2 September a second file arrives, with one line: `PUMP-075` at 359. After the run:
+
+```
+$ lm entity get SupplierPrice
+SKU       PRICE   _CONFLICTS
+FILT-A1   129.50  {}
+PUMP-075  359.00  {}
+```
+
+`PUMP-075` has the new price. `FILT-A1` is not in the second file, and stays: a folder never removes a row.
+
+- **The most recent file is the one modified last**, on `local`, `sftp` and `s3`. Same date: the path that sorts last.
+- **Copy files with their date**: `cp -p`, `rsync -t` or `scp -p`. A plain `cp` gives an old export today's date, and its
+  prices win.
+- **An older file that arrives late** never replaces the row of a more recent one.
+- **The whole row is taken**, never one column from each file. When one file holds the key twice, `_conflicts` shows both.
+- **The same rows sent again are silent**: no event, no decision.
+- **A row from a file wins** over a row that another kind of source writes in the same table.
+- **To see which file a row comes from**, read the columns `_file` and `_file_at` of the table.
 
 ### SFTP — a remote folder, a secret, a fingerprint
 
@@ -264,10 +306,12 @@ ID        CONNECTOR  ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED  
 
 **Which files a run reads:**
 
-- **A file is read once while it is unchanged.**
+- **A file is read once.** Archived, then put back unchanged, it is not read again.
 - **A file rewritten later** (newer modification time) is read again, even under the same name
   and at the same size.
 - Files are read oldest first. A run that finds nothing new reads nothing.
+- **A file that arrives late is read too**, even when it is older than the last one read. The most recent file still
+  [wins](#which-row-wins-in-a-folder).
 - **Zero-byte files are never listed** — never ingested, never archived.
 
 ```
@@ -800,6 +844,8 @@ A removed row also leaves the entities fused from it, `lm ask`, and any Search i
 • 1 file(s) read but not archived — still in the source folder (after_process failed; see the hub log)
 ```
 
+  Give the user the right to write in the archive folder. The next run moves the files.
+
 **A misspelled key is flagged**, and the manifest still applies. Inside `mapping`, a misspelt tier is [refused](transformers.md#how-a-mapping-reads).
 
 ```
@@ -815,7 +861,7 @@ $ lm validate -f typo.yaml
 
 - One table per connector, `connector.t_<name>`, columns from the header (or `parser.columns`).
 - **Reserved column names:** `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`,
-  `_mapping_version`, `tenant_id`, and `_seen_run` on
+  `_mapping_version`, `tenant_id`, `_file`, `_file_at`, `_file_run`, `_file_before`, and `_seen_run` on
   a one-file table. A source column with one of these names is refused: rename it with
   [`map-columns`](transformers.md#map-columns-legacy-column-names-cust_nm).
 - **Two identical lines are one row.** `OUT` counts the lines; the table holds distinct rows.
@@ -908,7 +954,7 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 | `SFTP connect failed: the server refused the credentials` | wrong password or key | `lm secret list`, then `lm secret set <NAME>` (a private key is many lines — pipe it with `<NAME> -`) |
 | `SFTP list failed for /erp-export: permission denied` (or `no such file or folder`; `SFTP open failed for …` for one file) | the user cannot read the folder of `path`, or a file in it, or it is not there | check the folder, the file and their rights on the server |
 | `at least one of key_env, password_env is required when kind is sftp` | neither credential declared | `lm secret set <NAME>`, then `password_env: <NAME>` or `key_env: <NAME>` |
-| run `Failed`: `S3 credentials unavailable (access_key_env=…, secret_key_env=…)` | no `lm secret` holds one of those names — the hub's own AWS variables are not read | `lm secret set <NAME>` for each name the message gives |
+| run `Failed`: `no secret named …` | no `lm secret` holds one of those names — the hub's own AWS variables are not read | `lm secret set <NAME>` for each name the message gives |
 | run `Failed`: `the local transport is off on this hub` | `LUMNIK_CSV_LOCAL_ROOT` is not set | the operator sets it to the folder the files land in, then recreates the hub: `deploy/selfhost/up.sh` (add `--build` for a stack run from source), or on Helm `helm upgrade` with it in `hub.extraEnv`. A plain restart keeps the old environment |
 | `lm apply` refused, or run `Failed`: `a local path is relative to its tenant's folder of the root` | `path` starts with `/` | write it relative to `<root>/<tenant id>`: `orders/*.csv`, not `/tmp/drop/1/orders/*.csv` |
 | run `Failed`: `a local path must lie inside its tenant's folder of the root` | `path` reaches out of `<root>/<tenant id>` through `..` or a link | move the files into the tenant's folder, and write `path` relative to it |

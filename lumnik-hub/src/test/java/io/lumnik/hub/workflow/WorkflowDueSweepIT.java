@@ -9,6 +9,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -390,6 +391,30 @@ class WorkflowDueSweepIT {
         assertThat(stampAlerts()).as("another column is another deadline (#2743), told once").containsExactly("L-1", "L-1");
         sweep.sweepAt(NOW.plusSeconds(120));
         assertThat(stampAlerts()).containsExactly("L-1", "L-1", "L-2");
+    }
+
+    /** #2869: the pause comes while the first of the two tenants is swept: the other, already listed, decides nothing. */
+    @Test
+    void a_pause_between_two_workflows_leaves_the_second() throws Exception {
+        sweep.beforeRead(() -> {
+            TenantPause.pause(adminDs, 1);
+            TenantPause.pause(adminDs, 2);
+        });
+        try {
+            sweep.sweepAt(NOW);
+            assertThat(List.of(overdue(1), overdue(2))).anyMatch(List::isEmpty);
+
+            sweep.beforeRead(() -> {});
+            TenantPause.resume(adminDs, 1);
+            TenantPause.resume(adminDs, 2);
+            sweep.sweepAt(NOW);
+            assertThat(overdue(1)).as("back, each once").containsExactlyInAnyOrder("L-1", "L-2");
+            assertThat(overdue(2)).containsExactly("L-9");
+        } finally {
+            sweep.beforeRead(() -> {});
+            TenantPause.forget(adminDs, 1);
+            TenantPause.forget(adminDs, 2);
+        }
     }
 
     /** #2761 review: the table leaves the scope once the sweep has begun; its deadlines are news when it is back. */

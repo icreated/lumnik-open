@@ -71,6 +71,7 @@ public final class SftpConnectionFactory {
                 throw new SftpHostKeyRefusedException(hostKeyRefusal(host, port, hostKeyFingerprint, refused.get()),
                     refused.get(), e);
             }
+            if (e instanceof SftpKeyUnreadableException unreadable) throw unreadable;
             // The server answered that no method it accepts is left (RFC 4252 §5.1: MINA ends the future with that
             // disconnect code). A timeout, or a session that closed under it, is the network's (#2234).
             if (authenticated != null && authenticated.getException() instanceof SshException answered
@@ -148,11 +149,16 @@ public final class SftpConnectionFactory {
                               k.pemContent());
         } catch (Exception e) {
             // never the SSH library's text, which can quote the key's lines (#2683)
-            throw new SftpKeyUnreadableException("SFTP key auth: the private key could not be read", e);
+            throw new SftpKeyUnreadableException(unreadable(k), e);
         }
         if (pairs == null || pairs.isEmpty()) {
-            throw new SftpKeyUnreadableException("SFTP key auth: no key pair parsed from key_env PEM", null);
+            throw new SftpKeyUnreadableException(unreadable(k), null);
         }
         return pairs;
+    }
+
+    private static String unreadable(SftpAuthMethod.Key k) {
+        return "SFTP key auth: the secret " + k.secret() + " holds no private key the hub can "
+            + "read — store a PEM or OpenSSH private key with no passphrase (lm secret set " + k.secret() + ")";
     }
 }

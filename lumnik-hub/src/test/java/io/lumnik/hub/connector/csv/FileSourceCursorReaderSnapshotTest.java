@@ -87,7 +87,7 @@ class FileSourceCursorReaderSnapshotTest {
             "refresh", Map.of("snapshot", true),
             "parser", Map.of("has_header", true));
         return new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true)),
-            registry);
+            registry, new FolderFilesInMemory());
     }
 
     private static CsvFullRefresh.Pass pass(OwnedRunScope scope) {
@@ -279,7 +279,7 @@ class FileSourceCursorReaderSnapshotTest {
         source.listed = new FileDescriptor(PATH, 20, T1, null);
         source.content = "invoice,days_late\nF1,3\n";
         Map<String, Object> config = Map.of("transport", Map.of("kind", "sftp", "path", PATH));
-        var reader = new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(Map.of()), registry,
+        var reader = new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(Map.of()), registry, new FolderFilesInMemory(),
             () -> new RequiredColumns(new SourceColumns(Set.of("days_overdue"), List.of(), Set.of(), Set.of(), false), Set.of(),
                 Set.of()));
 

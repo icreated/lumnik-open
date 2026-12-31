@@ -32,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * declarations left) is still discovered and drained — purge-drain reads core.search_index_purge
  * directly, never gated behind "has a valid index". A tenant deleting two of three indices drains
  * exactly those two and leaves the third's documents/marks untouched (D-tenant-purge-async: no
- * row-count inference). TenantArchivedSearchPurgeListener itself never calls the sink.
+ * row-count inference).
  *
  * <p>Fixtures are seeded with direct SQL against the tables purge-drain itself reads/writes
  * ({@code core.search_index}, {@code core.search_index_purge}, {@code core.search_projection_mark},

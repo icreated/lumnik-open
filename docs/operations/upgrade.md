@@ -71,6 +71,109 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
 
+### Coming to v1.27.0 { #coming-to-v1-27-0 }
+
+**Install `lm` 1.23.0 with the hub.** One check comes **before** the upgrade: the names of your models.
+
+#### The model names take effect { #the-model-names-take-effect }
+
+**Who is concerned:** a hub with the AI, whose settings name a model: `RAG_CHAT_MODEL`, `ASK_SQL_MODEL`, `RAG_EMBEDDING_MODEL` or
+`JUDGE_MODEL`.
+
+**What you see:** the hub asks for the model you name. Until now a published image ignored the name and used the default one.
+
+**The gesture, before you upgrade:** read these names in your settings, and pull each model on your Ollama. If `RAG_EMBEDDING_MODEL`
+is not `nomic-embed-text`, follow [Embeddings: model and dimension](../rag/models.md#embeddings-model-and-dimension-travel-together) after the
+upgrade.
+
+#### A tenant deactivated in the past is really paused { #a-deactivated-tenant-is-really-paused }
+
+**Who is concerned:** a hub with several tenants, one of them deactivated.
+
+**What you see:** its users are refused, and its connectors, exports and mails stop. They went on until now.
+
+**The gesture:** list the tenants after the upgrade. Bring back those still in use, as `lm_superadmin`:
+
+```bash
+curl -s "http://localhost:8080/api/tenants?all=true" -H "Authorization: Bearer $TOKEN"     # "active":false
+curl -s -X POST http://localhost:8080/api/tenants/12/reactivate -H "Authorization: Bearer $TOKEN"
+```
+
+See [Pause a tenant, and bring it back](../security/identity-admin.md#pause-a-tenant-and-bring-it-back).
+
+#### A folder: the most recent file wins { #a-folder-the-most-recent-file-wins }
+
+**Who is concerned:** a `csv-file` connector on a folder, local, SFTP or S3, when one key is in several files.
+
+**What you see:** the entity shows the row of the file modified last. Some values may change at the next run. Rows read before the
+upgrade carry no file: any file read after it wins over them.
+
+**The gesture:** copy files with their own date, `cp -p`, `rsync -t` or `scp -p`. A plain `cp` makes an old file the most recent one.
+See [Which row wins in a folder](../connectors/csv.md#which-row-wins-in-a-folder).
+
+#### Files a remote folder never read { #files-a-remote-folder-never-read }
+
+**Who is concerned:** an SFTP or S3 folder that receives files with an old date.
+
+**What you see:** from now on, a new file is read whatever its date. A file missed before the upgrade is still not read.
+
+**The gesture:** `lm endpoint reset-cursor <connector>/<endpoint>`, then `lm connector run`. The whole folder is read again.
+
+#### Rows deleted from their source { #rows-deleted-from-their-source }
+
+**Who is concerned:** an entity with `resolution:`.
+
+**What you see:** a contact deleted in the CRM no longer holds a place on its customer. The rows deleted before the upgrade still do.
+
+**The gesture:** `lm entity resolve NAME` once, for each of these entities.
+
+#### Clean each search index once { #clean-each-search-index-once }
+
+**Who is concerned:** a hub built with Search.
+
+**What you see:** a record that changes key or leaves its source leaves the index. What an index kept from before stays in it.
+
+**The gesture:** `lm search rebuild INDEX --wait`, once for each index. With OpenSearch, do it right after the upgrade: until then, a
+filter on a code padded by a `CHAR` column finds nothing. With PostgreSQL Search, the first start is longer: it writes the
+documents again.
+
+#### A metric that filters { #a-metric-that-filters }
+
+**Who is concerned:** a metric with a `where` on a padded code, a date or a decimal.
+
+**What you see:** views, processes and exports find these rows at once. The metric keeps its old comparison.
+
+**The gesture:** apply it again: `lm metric apply -f FILE`.
+
+#### A Kafka topic that was blocked { #a-kafka-topic-that-was-blocked }
+
+**Who is concerned:** a Kafka connector (Pro) whose runs failed on one message.
+
+**What you see:** the next run sets the message aside and reads the others.
+
+**The gesture:** read `lm dlq list`. [What each message says](../connectors/kafka/when-the-topic-misbehaves.md#a-value-that-does-not-enter-its-column)
+gives what to correct.
+
+#### A connector that is now refused { #a-connector-that-is-now-refused }
+
+**Who is concerned:**
+
+- a new REST connector or CSV load on a table that a connector of another scope writes;
+- a new source column named `_file`, `_file_at`, `_file_run` or `_file_before`.
+
+**What you see:** `lm apply`, `lm csv ingest` or the run refuses it, and says why. Connectors that already share a table go on.
+
+**The gesture:** give the connector a table of its own, or the scopes of the other one. Rename the column.
+
+#### Scripts around `lm csv ingest` { #scripts-around-lm-csv-ingest }
+
+**Who is concerned:** a script that calls `lm csv ingest`, or an alert that reads the messages of a run.
+
+**What you see:** the command ends in error when no file matches; it ended well. A missing S3 secret now says `no secret named …`, no
+longer `S3 credentials unavailable`.
+
+**The gesture:** correct the script or the alert.
+
 ### Coming to v1.26.0 { #coming-to-v1-26-0 }
 
 **Install `lm` 1.22.0 with the hub.** Two gestures come **before** the upgrade: the dates of your exports, and the ingress of a

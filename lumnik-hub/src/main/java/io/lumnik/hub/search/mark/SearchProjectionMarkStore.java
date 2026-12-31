@@ -3,6 +3,7 @@ package io.lumnik.hub.search.mark;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -246,7 +247,7 @@ public class SearchProjectionMarkStore {
     }
 
     /**
-     * Every tenant that currently owns &ge;1 {@code valid} SearchIndex — {@link SearchProjectionReconciler}'s
+     * Every tenant, but the paused ones (#2869), that currently owns &ge;1 {@code valid} SearchIndex — {@link SearchProjectionReconciler}'s
      * (#701 phase 6) cross-tenant fan-out point: the sweep then reuses {@link SearchProjectionRunHook}'s
      * own per-tenant discovery ({@code targetsByTable}) for each id returned here, so table discovery
      * itself starts from {@code core.search_index} exactly once, not duplicated between this store and
@@ -254,12 +255,17 @@ public class SearchProjectionMarkStore {
      */
     public List<Long> tenantsWithValidIndex(Connection c) {
         return Jdbc.query(c, "SearchProjectionMarkStore.tenantsWithValidIndex",
-            "SELECT DISTINCT tenant_id FROM core.search_index WHERE status = 'valid'", ps -> {},
+            "SELECT DISTINCT tenant_id FROM core.search_index WHERE status = 'valid' AND " + PausedTenants.active("tenant_id"), ps -> {},
             rs -> rs.getLong(1));
     }
 
+    /** Whether {@code tenantId} is paused now (#2869): asked before each piece of work of a list read a while ago. */
+    public boolean tenantPausedAdmin(long tenantId) {
+        return PausedTenants.pausedNow(ds, tenantId);
+    }
+
     /**
-     * Every tenant's valid SearchIndex names grouped by entity, for {@link
+     * Every tenant's valid SearchIndex names grouped by entity, a paused tenant's left out (#2869), for {@link
      * io.lumnik.hub.search.projection.SearchProjectionWorker}'s discovery tick — one admin query for
      * the whole deployment rather than one to list tenants plus one more per tenant returned: at a few
      * hundred tenants with a valid index, the per-tenant shape meant hundreds of extra connection
@@ -269,7 +275,8 @@ public class SearchProjectionMarkStore {
 
     public Map<Long, Map<String, List<String>>> validIndexNamesByEntityAndTenantAdmin() {
         List<ValidIndexRow> rows = Jdbc.query(ds, "SearchProjectionMarkStore.validIndexNamesByEntityAndTenantAdmin",
-            "SELECT tenant_id, lower(entity), name FROM core.search_index WHERE status = 'valid' ORDER BY tenant_id",
+            "SELECT tenant_id, lower(entity), name FROM core.search_index WHERE status = 'valid' AND "
+                + PausedTenants.active("tenant_id") + " ORDER BY tenant_id",
             ps -> {},
             rs -> new ValidIndexRow(rs.getLong(1), rs.getString(2), rs.getString(3)));
 
@@ -364,13 +371,13 @@ public class SearchProjectionMarkStore {
 
     /** Every (tenant, index) pair's oldest undrained mark's own marked_at, deployment-wide — #703's own
      *  lag computation (design doc §1: "lag is computed live from the oldest undrained mark's marked_at,
-     *  zero when none remain"). A pair absent here has zero lag. */
+     *  zero when none remain"). A pair absent here has zero lag; so has a paused tenant's, whose marks wait on purpose (#2869). */
     private record OldestMarkRow(long tenantId, String searchIndex, Instant oldest) {}
 
     public Map<Long, Map<String, Instant>> oldestPendingMarkedAtAdmin() {
         List<OldestMarkRow> rows = Jdbc.query(ds, "SearchProjectionMarkStore.oldestPendingMarkedAtAdmin",
             "SELECT tenant_id, search_index, MIN(marked_at) FROM core.search_projection_mark "
-          + "GROUP BY tenant_id, search_index",
+          + "WHERE " + PausedTenants.active("tenant_id") + " GROUP BY tenant_id, search_index",
             ps -> {},
             rs -> new OldestMarkRow(rs.getLong(1), rs.getString(2), Jdbc.instant(rs, 3)));
 

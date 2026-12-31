@@ -30,7 +30,7 @@ public class NulCharacterRefusal {
      */
     private static final Map<String, String> NUL = Map.of("22021", "0x00", "22P05", "\\u0000");
 
-    static final String REFUSAL = "the request holds a NUL character (\\u0000), which the hub cannot store: remove it";
+    public static final String REFUSAL = "the request holds a NUL character (\\u0000), which the hub cannot store: remove it";
 
     void on(@Observes Router router) {
         // before Quarkus' failure handler, which answers every failure and passes none on

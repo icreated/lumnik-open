@@ -283,7 +283,22 @@ public class ProcessConsumer implements DeadLetterReplayer {
      */
     public BatchProcessor batchProcessor() {
         Map<TableOf, Listening> listeningOn = new HashMap<>();
-        return row -> process(row, listeningOn);
+        return new BatchProcessor() {
+            @Override
+            public boolean waitsForAPausedTenant() {
+                return true;
+            }
+
+            @Override
+            public boolean wants(EventOutboxRow row) {
+                return heard(row);
+            }
+
+            @Override
+            public void accept(EventOutboxRow row) {
+                process(row, listeningOn);
+            }
+        };
     }
 
     private Listening listening(TableOf t) {

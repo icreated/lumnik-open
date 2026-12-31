@@ -19,6 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class FilesReadTest {
 
+    private final FolderFilesInMemory files = new FolderFilesInMemory();
+
     private static final Instant T1 = Instant.parse("2026-11-29T23:00:00Z");
     private static final Instant T2 = Instant.parse("2026-11-30T23:00:00Z");
 
@@ -38,7 +40,7 @@ class FilesReadTest {
     private record Drained(ConnectorCursor cursor, Instant newest) {}
 
     /** One run: a fresh scope, a fresh reader per chunk as the engine builds them, until the stream ends. */
-    private static Drained drain(FakeSource source, ConnectorCursor from) {
+    private Drained drain(FakeSource source, ConnectorCursor from) {
         try (OwnedRunScope scope = new OwnedRunScope("test")) {
             ConnectorCursor cursor = from;
             while (true) {
@@ -52,11 +54,11 @@ class FilesReadTest {
         }
     }
 
-    private static FileSourceCursorReader reader(FakeSource source) {
+    private FileSourceCursorReader reader(FakeSource source) {
         Map<String, Object> parser = Map.of("encoding", "UTF-8", "delimiter", ",", "has_header", true);
         return new FileSourceCursorReader(Map.of("transport", Map.of("kind", "sftp"), "after_process", "leave",
             "parser", parser), CsvFileConnectorType.buildParserOverrides(parser), new FileSourceRegistry() {
                 @Override public FileSource build(Map<String, Object> transportCfg) { return source; }
-            });
+            }, files);
     }
 }

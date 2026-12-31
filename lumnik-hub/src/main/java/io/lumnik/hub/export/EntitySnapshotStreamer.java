@@ -100,7 +100,8 @@ public class EntitySnapshotStreamer {
             typed);
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < shape.filter().size(); i++)
-                ps.setArray(i + 1, c.createArrayOf("text", shape.filter().get(i).values().toArray()));
+                ps.setArray(i + 1, c.createArrayOf("text", 
+                    shape.filter().get(i).values().stream().map(ViewFilter::withoutTrailingBlanks).toArray()));
             ps.setFetchSize(FETCH_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 ResultsRead results = new ResultsRead(read, columns.size());
@@ -194,15 +195,16 @@ public class EntitySnapshotStreamer {
         // spec.filter (#1090): one bound text[] per entry, AND-ed; an equals is a one-value list.
         // A NULL never matches, as in the manifest's own wording. Dates against a date or timestamp
         // column are equal as instants, as in a view (#1310, #1325); numbers against a number column are
-        // equal by value, 7 being 7.0 (#1338); anything else is the exact text.
+        // equal by value, 7 being 7.0 (#1338); anything else is the text, but for the blanks a CHAR column adds at its
+        // end (#2867).
         for (int i = 0; i < filter.size(); i++) {
             ExportManifest.Filter f = filter.get(i);
             ColumnKind kind = typed.getOrDefault(f.column(), ColumnKind.TEXT);
             boolean instants = kind.temporal() && f.values().stream().allMatch(ViewFilter::isTemporal);
-            boolean numbers = kind.number() && f.values().stream().allMatch(ViewFilter::isNumeric);
-            sql.append(i == 0 ? " WHERE " : " AND ").append(quoteIdent(f.column()))
-                .append(instants ? "::timestamptz = ANY(?::timestamptz[])"
-                    : numbers ? "::numeric = ANY(?::numeric[])" : "::text = ANY(?::text[])");
+            boolean numbers = kind.number() && f.values().stream().allMatch(ViewFilter::equalsAsNumber);
+            String column = quoteIdent(f.column());
+            sql.append(i == 0 ? " WHERE " : " AND ").append(instants ? column + "::timestamptz = ANY(?::timestamptz[])"
+                : numbers ? column + "::numeric = ANY(?::numeric[])" : "rtrim(" + column + "::text) = ANY(?::text[])");
         }
 
         // #2242: a metric's keys come after the declared order and before the other columns. A key is unique per

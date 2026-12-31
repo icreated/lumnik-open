@@ -158,6 +158,10 @@ public class ExportManifestStore {
               + "THEN connector.export_manifest.on_xact ELSE excluded.on_xact END, "
               + "source_metric = excluded.source_metric, on_metric = excluded.on_metric, "
               + "source_decisions = excluded.source_decisions, updated_at = now(), "
+              // #2868: a schedule changed or put back owes nothing before this row is written: now() is the start of the
+              // transaction, and an apply may wait for a lock past a slot
+              + "scheduled_since = CASE WHEN connector.export_manifest.schedule IS NOT DISTINCT FROM excluded.schedule "
+              + "THEN connector.export_manifest.scheduled_since ELSE clock_timestamp() END, "
               // #2485: applied again, it acknowledges the units it now delivers
               + "unit_suspended = NULL "
               + "WHERE (?::text[] IS NULL OR connector.export_manifest.scope = ANY (?::text[]))",

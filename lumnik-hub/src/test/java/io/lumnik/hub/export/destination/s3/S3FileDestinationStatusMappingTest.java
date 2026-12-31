@@ -316,7 +316,7 @@ class S3FileDestinationStatusMappingTest {
         Throwable thrown = catchThrowable(() -> factory.build(Map.of("bucket", "b", "filename", "x.csv")));
 
         assertThat(thrown).isInstanceOf(FileDestinationException.class)
-            .hasMessageContaining("access_key_env=AWS_ACCESS_KEY_ID");
+            .hasMessage("S3 destination: no secret named AWS_ACCESS_KEY_ID: lm secret set AWS_ACCESS_KEY_ID creates it");
         assertThat(((FileDestinationException) thrown).fault()).isEqualTo(Fault.REFUSED);
     }
 

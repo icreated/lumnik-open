@@ -190,16 +190,14 @@ class CsvIngestServiceNamedBatchTest {
         assertTrue(ex.getMessage().contains("ext." + stem + "_1"), ex.getMessage());
     }
 
-    /** {@code lm} reads no key in the answer as a hub that does not know the flag. */
+    /** #2853: told as a load done, it named a table and a connector that do not exist. */
     @Test
-    void a_folder_with_no_file_still_answers_the_key() throws Exception {
+    void a_folder_with_no_file_is_refused() throws Exception {
         CsvIngestForm form = remoteForm(Files.createTempDirectory("r2755e_"));
-        form.key = "code";
 
-        CsvIngestResult result = TenantContext.callAsSystem(() -> service.execute(form, 1L));
+        var refused = assertThrows(IllegalArgumentException.class, () -> TenantContext.callAsSystem(() -> service.execute(form, 1L)));
 
-        assertEquals(0, result.rowsRead());
-        assertEquals("code", result.key());
+        assertTrue(refused.getMessage().startsWith("no file matches "), refused.getMessage());
     }
 
     /** A local-transport form with an explicit glob path — the one-shot remote (FileSource) pipeline. */

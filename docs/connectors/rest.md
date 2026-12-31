@@ -93,6 +93,9 @@ lumnik->   FROM ext.acme_partners ORDER BY external_id LIMIT 4;
   [Run hooks over the promoted columns](#run-hooks-over-the-promoted-columns).
 - **`unique_key` makes a re-run safe.** It becomes `external_id`, unique per tenant, and every
   write is an upsert — see [Storage layout](#storage-layout).
+- **Choose `unique_key` before the first run.** Changed later, every row is written a second time, beside the old one.
+  `lm apply` warns you. To keep one of each, run `lm endpoint purge CONNECTOR/ENDPOINT`, then
+  `lm endpoint reset-cursor CONNECTOR/ENDPOINT`, then the connector.
 - **The password is never in the manifest.** `password_env` names an `lm secret` entry.
 
 ## The manifest
@@ -1052,6 +1055,15 @@ A creates the row `k1`. Then B sends `k1`:
 - **You deleted B, and A still sends the row?** It comes back when A reads it again. If A reads only what is new, run
   `lm endpoint reset-cursor` on A's endpoint, then run A.
 - **An endpoint that no longer exists cannot be purged.** The rows it changed last go with `lm connector delete`.
+- **The scopes have to agree.** To write a table that another connector already writes, yours must carry all its scopes.
+  Otherwise `lm apply` refuses it:
+
+    ```
+    Error: API error 400: ext.partners is already written by a connector outside the scopes of 'desk-partners', which would write among its rows and replace some. Give this one a table of its own: target.table in a manifest, --name for lm csv ingest.
+    ```
+
+    Give the connector a table of its own, or the missing scopes. If your account is bound to scopes, you cannot join a
+    table that a connector without scopes writes. Connectors that already share a table keep writing it.
 
 ### Add a typed column later
 
@@ -1113,6 +1125,7 @@ change, unless you `lm endpoint reset-cursor` first.
 | `column 'x' is not in the row here` at `…mapping…` | a hook reads a field the endpoint does not promote | promote it: a hook sees the promoted columns only |
 | `path is required … this endpoint has none` | a `promote` entry without `path`, and no `mapping` to fill it | give the entry a `path`, or the endpoint a `mapping` |
 | Run failed on `the mapping writes column 'x', which no promote entry declares` | a script writes a column the table does not have | add `{ name: x, type: … }` to `promote`, without `path` |
+| `… is already written by a connector outside the scopes of '…'` | another connector of the tenant writes that table, in a scope this one does not carry | give the endpoint another `target.table`, or the connector the same scopes: [Who a shared row belongs to](#who-a-shared-row-belongs-to) |
 | A process on an `ext.*` table is refused with `is not in the '…' scope` | no run has created the table yet, so the scope's card does not carry it | run the connector once and let it complete (the hub refreshes the card); if the table is still missing, `lm source rediscover --scope <tag>`, then apply |
 | Need to wipe an endpoint's rows | — | `lm endpoint purge <connector>/<endpoint>` — see [Empty one endpoint's rows](#empty-one-endpoints-rows) |
 

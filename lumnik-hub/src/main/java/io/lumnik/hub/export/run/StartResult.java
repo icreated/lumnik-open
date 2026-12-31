@@ -20,7 +20,8 @@ public sealed interface StartResult {
 
     /**
      * The export was removed and applied again since the caller read it (#2394): another Export now holds the name.
-     * Nothing was claimed; the gesture is to start it again.
+     * Nothing was claimed; the gesture is to start it again. To the scheduler, also: its schedule has no such slot any
+     * more (#2868), or its tenant was paused (#2869).
      */
     record Changed() implements StartResult {}
 

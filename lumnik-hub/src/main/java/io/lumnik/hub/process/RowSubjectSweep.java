@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -56,7 +57,7 @@ public class RowSubjectSweep {
     /** The observing watches of every tenant, or of one Process. */
     private List<Watched> observing(UUID process) {
         return Jdbc.query(adminDs, "RowSubjectSweep.observing", "SELECT tenant_id, process_id FROM core.process_row_watch "
-                + "WHERE phase = 'OBSERVING' AND (?::uuid IS NULL OR process_id = ?::uuid)",
+                + "WHERE phase = 'OBSERVING' AND " + PausedTenants.active("core.process_row_watch.tenant_id") + " AND (?::uuid IS NULL OR process_id = ?::uuid)",
             ps -> {
                 ps.setObject(1, process);
                 ps.setObject(2, process);

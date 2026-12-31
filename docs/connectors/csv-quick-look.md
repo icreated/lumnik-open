@@ -137,6 +137,13 @@ To make it recurring, write a `csv-file` connector under **the registered name**
 | `Error: API error 413 (request too large): the hub accepts a request body up to 10 MB …` | Put the file on SFTP or S3, and load it from there. |
 | `Error: no answer within 30m: the hub may still be loading the file …` | `lm data tables` shows the rows landed so far. Run the same command again later: it writes only the rows still missing. |
 | `Error: API error 409: the name 'articles' belongs to a configured connector …` | Pass another `--name`. |
+| `Error: API error 400: no file matches /export/clients.csv …` | Check the path, or `--pattern`. An empty file is not read. Nothing was loaded. |
+| `Error: API error 400: SFTP host key refused for sftp.acme.io:22 — the server presented SHA256:… …` | Check that fingerprint with whoever runs the server, then pass it: `--host-key-fingerprint "SHA256:…"`. |
+| `Error: API error 400: no secret named ACME_SFTP_KEY …` | Create it: `lm secret set ACME_SFTP_KEY -`. Then give it the scope of the load: `lm secret scope ACME_SFTP_KEY billing`. |
+| `Error: API error 400: SFTP key auth: the secret ACME_SFTP_KEY holds no private key the hub can read …` | Store the private key itself, not the `.pub` file, and without a passphrase. |
+| `Error: API error 400: the file has a column named 'ctid' …`, or `two columns of the file begin with the same 63 bytes …` | Rename the column in the file's header. |
+| `Error: API error 502: SFTP connect failed: …`, `SFTP list failed for …`, `S3 failed: …` | The source did not answer, or refused. The end of the message says why: check the host, the credentials, the rights on the file, or the bucket's name. |
+| `Error: API error 400: ext.clients is already written by a connector outside the scopes of …` | A connector of another scope writes that table. Pass another `--name`. In a folder, load that file alone, with its `--name`. |
 | `Error: API error 400: the file cannot be loaded: its header row gives columns 1 and 3 the same name …` | Rename one of the two columns in the file. |
 | `column 'cp' of the table is bigint since its first load, and the file holds other values in it …` | The first load read `cp` as a number. Load the file under another `--name`, or delete the load with `lm connector delete NAME` and load it again. If the message comes back, another tenant uses the table: take another `--name`. |
 | `name 'clients' would ingest 3 files into one dataset …` | Drop `--name` (one table per file), point at one file, or write a connector with a glob. |

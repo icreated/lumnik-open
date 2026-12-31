@@ -83,6 +83,8 @@ class SearchProjectionCommitOrderRaceIT {
             ps.executeUpdate();
         }
 
+        Thread.sleep(1_200);   // past the bound's 1 s margin, which would hide a bound that forgot the older transaction
+
         // The "newer" transaction: starts after, commits immediately -- first to become visible.
         try (Connection newer = adminDs.getConnection();
              PreparedStatement ps = newer.prepareStatement(

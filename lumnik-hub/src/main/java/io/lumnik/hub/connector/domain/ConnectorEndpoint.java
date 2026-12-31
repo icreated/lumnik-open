@@ -39,6 +39,13 @@ public class ConnectorEndpoint extends TenantedEntity {
     @Column(name = "config", columnDefinition = "jsonb", nullable = false)
     private Map<String, Object> config = new HashMap<>();
 
+    /**
+     * Whether the last caller who wrote {@code config}, and the table it names, was bound to scopes (#2854). They never reach
+     * a connector without any, so the first write joins no table such a one writes, as their apply did not.
+     */
+    @Column(name = "scope_bound", nullable = false)
+    private boolean scopeBound;
+
     @Column(name = "schedule")
     private String schedule;
 

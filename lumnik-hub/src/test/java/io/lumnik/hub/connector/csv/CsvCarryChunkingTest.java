@@ -29,9 +29,9 @@ class CsvCarryChunkingTest {
     return CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true, "delimiter", ","));
   }
 
-  /** With a carrying mapping, two small files make two chunks, each starting its file; without one, one chunk. */
+  /** Two small files make two chunks, each starting its file: a mapping starts empty (#1452), and each row says its file (#2856). */
   @Test
-  void a_carrying_mapping_reads_one_file_per_chunk(@TempDir Path dir) throws Exception {
+  void a_chunk_holds_the_rows_of_one_file(@TempDir Path dir) throws Exception {
     Files.writeString(dir.resolve("a.csv"), "row_no,f\n1,a\n2,a\n");
     Files.writeString(dir.resolve("b.csv"), "row_no,f\n1,b\n");
     String glob = dir.resolve("*.csv").toString();
@@ -48,7 +48,8 @@ class CsvCarryChunkingTest {
     assertThat(next.startsAFile()).isTrue();
 
     var plain = GlobReaders.of(glob, overrides(), false, false);
-    assertThat(records(plain.read(500, ConnectorCursor.empty(), ReaderTestContexts.newRun()))).hasSize(3);
+    assertThat(records(plain.read(500, ConnectorCursor.empty(), ReaderTestContexts.newRun()))).extracting(r -> r.get("f"))
+        .containsOnly("a");
   }
 
   /**

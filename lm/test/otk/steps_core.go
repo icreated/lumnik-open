@@ -65,10 +65,10 @@ type scenarioState struct {
 	// HTTP — distinct from steps_entity_resolution.go's REST-door adversarial battery (#643).
 	entityCliDormant    bool
 	entityCliTargetID   string // pair 1's fixture row — cleared by assert-same
-	entityCliGhostID    string // pair 1: asserted same as the target
+	entityCliKnownID    string // pair 1: asserted same as the target
 	entityCliTarget2ID  string // pair 2's fixture row — cleared by assert-distinct
-	entityCliGhostDave  string // pair 2: asserted distinct from target2 (excluded)
-	entityCliGhostCarol string // pair 2: target2's expected surviving candidate
+	entityCliKnownDave  string // pair 2: asserted distinct from target2 (excluded)
+	entityCliKnownCarol string // pair 2: target2's expected surviving candidate
 
 	// process lane (kind:Process apply governance + inbox attention surface)
 	processScen        generator.ProcessScenario

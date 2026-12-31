@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.secret;
 
+import io.lumnik.hub.secret.SecretMissingException;
 import io.lumnik.hub.secret.SecretResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -50,5 +51,12 @@ public class SecretRefs {
     public String lookup(String name) {
         if (name == null) return null;
         return registry.resolve(name).orElse(null);
+    }
+
+    /** {@link #lookup}, refused by its name when the registry does not hold it: left to the source, it is "wrong credentials". */
+    public String required(String name) {
+        String value = lookup(name);
+        if (value == null) throw new SecretMissingException(name);
+        return value;
     }
 }

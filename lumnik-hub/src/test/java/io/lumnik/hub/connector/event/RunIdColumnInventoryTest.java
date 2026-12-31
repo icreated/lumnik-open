@@ -27,15 +27,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class RunIdColumnInventoryTest {
 
-  private static final Map<String, String> KNOWN = Map.of(
-      "DynamicTableWriter", "the one writer: creates the column and stamps it; write() records the table",
-      "MultiTargetWriter", "puts the run id into the system context DynamicTableWriter stamps; writes no table",
-      "EntityResolutionPass", "reads it: the incremental selection",
-      "EntityViewCompiler", "reads it: an entity view keeps each key's newest run (#1185); writes no table",
-      "DynamicTableRegistry", "reads it: a connector delete removes its own rows from a shared table (#1186); writes no table",
-      "RefreshStage", "a full refresh stages per run, counts the run's rows (#1195) and publishes them under the run "
-          + "(#2268); DynamicTableWriter.write recorded the table for every staged chunk",
-      "SourceKeyIndex", "reads it: a key one run read twice is not a key (#1196); stamps it on no row");
+  private static final Map<String, String> KNOWN = Map.ofEntries(
+      Map.entry("DynamicTableWriter", "the one writer: creates the column and stamps it; write() records the table"),
+      Map.entry("MultiTargetWriter", "puts the run id into the system context DynamicTableWriter stamps; writes no table"),
+      Map.entry("EntityResolutionPass", "reads it: the incremental selection"),
+      Map.entry("EntityViewCompiler", "reads it: an entity view keeps each key's newest run (#1185); writes no table"),
+      Map.entry("DynamicTableRegistry", "reads it: a connector delete removes its own rows from a shared table (#1186); writes no table"),
+      Map.entry("RefreshStage", "a full refresh stages per run, counts the run's rows (#1195) and publishes them under the run "
+          + "(#2268); DynamicTableWriter.write recorded the table for every staged chunk"),
+      Map.entry("SourceKeyIndex", "reads it: a key one run read twice is not a key (#1196); stamps it on no row"),
+      Map.entry("FolderRun", "a row met again that a folder's end makes current becomes the run's (#2856); records the table itself, "
+          + "recordCounts"),
+      Map.entry("FileOrder", "reads it: rows without a file rank by their run, as before (#2856); writes no table"));
 
   /** The column itself — not {@code active_run_id}, {@code last_rebuild_run_id} or any other {@code *_run_id}. */
   private static final Pattern RUN_ID_COLUMN = Pattern.compile("(?<![\\w])_run_id(?![\\w])");

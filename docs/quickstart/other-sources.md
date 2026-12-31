@@ -76,7 +76,8 @@ lm csv ingest sftp://lumnik@sftp.acme.io/export/billing-latest.csv \
     --scope billing --name acme-billing
 ```
 
-- Without `--host-key-fingerprint`, the hub refuses to connect.
+- Without `--host-key-fingerprint`, the hub refuses to connect, and shows the fingerprint of the server. Compare it with the
+  one its owner gives you, then pass it.
 - A server reached by password takes `--password-secret NAME` instead of `--key-secret`.
 
 ### Make it nightly

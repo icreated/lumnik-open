@@ -22,7 +22,7 @@ class ViewDataReaderPageSqlTest {
 
     private static final ResolvedView ORDERS = view("connector.t_orders", "order_no", "status");
     private static final ResolvedView ENTITY = view("connector.v_orders", "order_no", "status", "city");
-    private static final ViewFilter OPEN = new ViewFilter("status", "=", "open");
+    private static final ViewFilter OPEN = new ViewFilter("status", "~", "open");
 
     private static long placeholders(String sql) {
         return sql.chars().filter(ch -> ch == '?').count();
@@ -37,43 +37,44 @@ class ViewDataReaderPageSqlTest {
 
     @Test void idRelation_firstPage_ordersByFirstColumnNullsLastThenId_andSelectsTheId() {
         String sql = page(ORDERS, true, List.of(), null).sql();
-        assertTrue(sql.contains("ORDER BY \"order_no\" NULLS LAST, \"id\""), sql);
-        assertTrue(sql.contains(", \"id\" FROM"), "the last row's id must come back: " + sql);
+        assertTrue(sql.contains("ORDER BY t.\"order_no\" NULLS LAST, t.\"id\""), sql);
+        assertTrue(sql.contains(", t.\"id\", t.\"order_no\"::text FROM"),
+            "the last row's id and the text of its first column must come back: " + sql);
         assertTrue(sql.endsWith("LIMIT ?"), sql);
         assertFalse(sql.contains("OFFSET"), sql);
         assertEquals(1, placeholders(sql));
     }
 
-    @Test void idRelation_afterABoundary_bindsTheIdThreeTimes_andReadsTheBoundaryByIdInSql() {
-        ViewDataReader.PageSql p = page(ORDERS, true, List.of(OPEN), new ViewCursor.Boundary(List.of("42")));
-        assertEquals(List.of(42L, 42L, 42L), p.boundaryParams());
-        assertEquals(1 + 3 + 1, placeholders(p.sql()), p.sql());
+    @Test void idRelation_afterABoundary_bindsTheIdOnce_andReadsTheBoundaryByIdInSql() {
+        ViewDataReader.PageSql p = page(ORDERS, true, List.of(OPEN), ViewCursor.Boundary.row(42, "m"));
+        assertEquals(List.of(42L), p.boundaryParams());
+        assertEquals(1 + 1 + 1, placeholders(p.sql()), p.sql());
         assertTrue(p.sql().contains("WHERE \"id\" = ?"), p.sql());
         assertFalse(p.sql().contains("42"), "the boundary must be bound, not concatenated: " + p.sql());
     }
 
     @Test void idRelation_nullFirstColumnOfTheBoundary_isHandledInSql() {
-        String sql = page(ORDERS, true, List.of(), new ViewCursor.Boundary(List.of("7"))).sql();
+        String sql = page(ORDERS, true, List.of(), ViewCursor.Boundary.row(7, "m")).sql();
         assertTrue(sql.contains("IS NULL"), sql);   // nulls sort last: the tail of the key walks id alone
     }
 
     @Test void idRelation_firstColumnIsId_ordersByIdAlone() {
         ViewDataReader.PageSql p = page(view("connector.t_x", "id", "name"), true, List.of(),
-            new ViewCursor.Boundary(List.of("9")));
-        assertTrue(p.sql().contains("ORDER BY \"id\" LIMIT ?"), p.sql());
-        assertTrue(p.sql().contains("\"id\" > ?"), p.sql());
+            ViewCursor.Boundary.row(9, "m"));
+        assertTrue(p.sql().contains("ORDER BY t.\"id\" LIMIT ?"), p.sql());
+        assertTrue(p.sql().contains("t.\"id\" > (SELECT id FROM b)"), p.sql());
         assertEquals(List.of(9L), p.boundaryParams());
     }
 
     @Test void idRelation_aBoundaryThatIsNotAnInteger_isTheOneRefusal() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-            () -> page(ORDERS, true, List.of(), new ViewCursor.Boundary(List.of("not-a-number"))));
+            () -> page(ORDERS, true, List.of(), new ViewCursor.Boundary(List.of("not-a-number", "m"))));
         assertEquals(ViewCursor.REFUSAL, e.getMessage());
     }
 
     @Test void idRelation_aBoundaryOfTheWrongArity_isTheOneRefusal() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-            () -> page(ORDERS, true, List.of(), new ViewCursor.Boundary(List.of("1", "2"))));
+            () -> page(ORDERS, true, List.of(), new ViewCursor.Boundary(List.of("1"))));
         assertEquals(ViewCursor.REFUSAL, e.getMessage());
     }
 
@@ -81,7 +82,7 @@ class ViewDataReaderPageSqlTest {
 
     @Test void noIdRelation_ordersByEveryDeclaredColumnNullsLast() {
         String sql = page(ENTITY, false, List.of(), null).sql();
-        assertTrue(sql.contains("ORDER BY \"order_no\" NULLS LAST, \"status\" NULLS LAST, \"city\" NULLS LAST"), sql);
+        assertTrue(sql.contains("ORDER BY t.\"order_no\" NULLS LAST, t.\"status\" NULLS LAST, t.\"city\" NULLS LAST"), sql);
         assertFalse(sql.contains("\"id\""), sql);
     }
 
@@ -117,11 +118,11 @@ class ViewDataReaderPageSqlTest {
     // ── both ────────────────────────────────────────────────────────────────────
 
     @Test void filtersStayBound_andTheBoundaryIsBoundBeforeThem() {
-        // Placeholders are numbered by their position in the text, and the boundary's sub-select
-        // sits in FROM: the reader binds the boundary first, then the filters.
-        String sql = page(ORDERS, true, List.of(OPEN), new ViewCursor.Boundary(List.of("5"))).sql();
+        // Placeholders are numbered by their position in the text, and the boundary is read
+        // ahead of the page: the reader binds it first, then the filters.
+        String sql = page(ORDERS, true, List.of(OPEN), ViewCursor.Boundary.row(5, "m")).sql();
         assertFalse(sql.contains("open"), sql);
-        int filter = sql.indexOf("\"status\" = ?");
+        int filter = sql.indexOf("\"status\"::text ILIKE ?");
         assertTrue(filter > 0 && sql.indexOf("\"id\" = ?") < filter, sql);
         assertTrue(sql.indexOf("CASE WHEN") < filter, sql);
     }

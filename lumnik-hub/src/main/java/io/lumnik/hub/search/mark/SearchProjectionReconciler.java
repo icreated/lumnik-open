@@ -2,6 +2,7 @@ package io.lumnik.hub.search.mark;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.search.ProjectionSinkGate;
+import io.lumnik.hub.search.projection.SearchProjectionCountCheck;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,6 +59,7 @@ public class SearchProjectionReconciler {
     @Inject SearchProjectionRunHook runHook;
     @Inject IngestedAtIndex ingestedAtIndex;
     @Inject ProjectionSinkGate sinkGate;
+    @Inject SearchProjectionCountCheck countCheck;
 
     @Scheduled(every = "1m", concurrentExecution = SKIP)
     void scheduledTick() {
@@ -66,6 +68,16 @@ public class SearchProjectionReconciler {
             sweep();
         } catch (Exception e) {
             LOG.error("SearchProjectionReconciler.sweep() failed; will retry in 1m", e);
+        }
+    }
+
+    /** #2863: what no scan can find, a row that left. A tick of its own: counting a big view must not hold the sweep back. */
+    @Scheduled(every = "1m", concurrentExecution = SKIP)
+    void countTick() {
+        try {
+            sinkGate.resolve().ifPresent(countCheck::tick);
+        } catch (Exception e) {
+            LOG.error("SearchProjectionReconciler.countTick() failed; will retry in 1m", e);
         }
     }
 
@@ -83,6 +95,7 @@ public class SearchProjectionReconciler {
     private void sweepTenant(long tenantId) {
         Map<String, List<SearchProjectionRunHook.TableTarget>> targetsByTable;
         try {
+            if (markStore.tenantPausedAdmin(tenantId)) return;   // since the list was read (#2869)
             targetsByTable = runHook.targetsByTable(tenantId);
         } catch (Exception e) {
             LOG.warnf(e, "SearchProjectionReconciler: discovery failed for tenant %s — "

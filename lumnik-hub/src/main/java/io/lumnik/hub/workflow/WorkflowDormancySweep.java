@@ -64,9 +64,6 @@ public class WorkflowDormancySweep {
     private volatile Runnable afterRead = () -> {};
     private volatile Runnable afterPage = () -> {};
 
-    private static final String TENANTS_SQL =
-        "SELECT DISTINCT tenant_id FROM core.workflow_manifest WHERE enabled";
-
     /**
      * The SQLSTATEs that mean <em>the declaration outran the data</em>: the trigger table is gone
      * (42P01), or the status/key column is (42703 — a dropped column, or a {@code spec.on.key}
@@ -105,17 +102,19 @@ public class WorkflowDormancySweep {
 
     public void sweepNow() {
         Set<String> swept = new HashSet<>();
-        for (long tenant : tenants()) {
+        for (long tenant : WorkflowConditions.tenants(adminDs)) {
             for (WorkflowRegistry.Watched w : registry.allParsable(tenant)) {
                 WorkflowGraph g = w.graph();
                 if (g.dormancy() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
+                    WorkflowConditions.Standing standing = WorkflowConditions.standing(adminDs, tenant);
+                    if (standing.paused()) continue;   // #2869: what was said stays said
                     if (conditions.leftItsScope(adminDs, tenant, g)) {
                         suspendAll(tenant, w);
                         continue;
                     }
-                    if (CitedColumns.rebuiltOnce(() -> sweepOne(tenant, w))) noteSweepSucceeded(tenant, g);
+                    if (CitedColumns.rebuiltOnce(() -> sweepOne(tenant, w, standing.resumed()))) noteSweepSucceeded(tenant, g);
                 } catch (RuntimeException e) {
                     // fail-closed per workflow: never let one broken declaration stop the rest
                     noteSweepFailed(tenant, g, e);
@@ -219,7 +218,7 @@ public class WorkflowDormancySweep {
      * One workflow's tick. False when its relation is not there, so the stand-down this says is not cleared at once
      * by {@link #noteSweepSucceeded}.
      */
-    private boolean sweepOne(long tenant, WorkflowRegistry.Watched w) {
+    private boolean sweepOne(long tenant, WorkflowRegistry.Watched w, Instant resumed) {
         WorkflowGraph g = w.graph();
         Instant now = Instant.now();
         OrderColumn order = null;
@@ -241,7 +240,7 @@ public class WorkflowDormancySweep {
         Supplier<Map<String, Object>> health = sourceHealth.once(tenant, g, now, conditions);
         beforeRead.run();
         if (g.onFusedView()) {
-            sweepView(tenant, w, order, context, now, health);
+            sweepView(tenant, w, order, context, now, resumed, health);
             return true;
         }
 
@@ -267,7 +266,7 @@ public class WorkflowDormancySweep {
                             read(tenant, g, context, rs, ledger).ifPresent(page::add);
                         }
                     }
-                    if (!write(tenant, w, page, now, health)) return true;
+                    if (!write(tenant, w, page, now, resumed, health)) return true;
                 } while (rows == pageRows);
             } finally {
                 closeStream(c, cursor);
@@ -289,7 +288,7 @@ public class WorkflowDormancySweep {
      * The page's share of the ledger is read and written on the admin datasource.
      */
     private void sweepView(long tenant, WorkflowRegistry.Watched w, OrderColumn order, CitedColumns context,
-                           Instant now, Supplier<Map<String, Object>> health) {
+                           Instant now, Instant resumed, Supplier<Map<String, Object>> health) {
         WorkflowGraph g = w.graph();
         KeySample unreadable = new KeySample();
         KeySample ambiguous = new KeySample();
@@ -314,7 +313,7 @@ public class WorkflowDormancySweep {
                     }
                 }
             }
-            write(tenant, w, seen, now, health);
+            write(tenant, w, seen, now, resumed, health);
         });
         conditions.noteKeys(tenant, g.name(), WorkflowConditions.UNREADABLE, unreadable,
             WorkflowConditions.UNREADABLE_WHY);
@@ -353,7 +352,7 @@ public class WorkflowDormancySweep {
     private record Todo(Seen seen, Step step, String state, String held) {}
 
     /** What {@code d} needs, empty when the ledger already says it. */
-    private static Optional<Todo> todo(WorkflowGraph g, Seen d, Instant now) {
+    private static Optional<Todo> todo(WorkflowGraph g, Seen d, Instant now, boolean watchedLongEnough) {
         WorkflowObservationStore.Observation obs = d.obs();
         if (!d.readable()) return obs == null ? Optional.empty() : Optional.of(new Todo(d, Step.SUSPENDED, null, null));
         String state = resolve(g, d.raw());
@@ -366,7 +365,7 @@ public class WorkflowDormancySweep {
         // since declared as an alias is a new meaning, not a movement — relabel, keep the clock.
         String held = resolve(g, obs.state());
         if (!norm(held).equals(norm(state))) return Optional.of(new Todo(d, Step.MOVED, state, held));
-        if (obs.alertedAt() == null && now.isAfter(obs.since().plus(g.dormancy().duration())) && !terminal(g, state))
+        if (watchedLongEnough && obs.alertedAt() == null && now.isAfter(obs.since().plus(g.dormancy().duration())) && !terminal(g, state))
             return Optional.of(new Todo(d, Step.DORMANT, state, held));
         return held.equals(obs.state()) ? Optional.empty() : Optional.of(new Todo(d, Step.RELABELLED, state, held));
     }
@@ -376,9 +375,11 @@ public class WorkflowDormancySweep {
     }
 
     /** Writes what the page needs, false when nothing more is to be written: see {@link #writeAll}. */
-    private boolean write(long tenant, WorkflowRegistry.Watched w, List<Seen> page, Instant now,
+    private boolean write(long tenant, WorkflowRegistry.Watched w, List<Seen> page, Instant now, Instant resumed,
                           Supplier<Map<String, Object>> health) {
-        List<Todo> todo = page.stream().map(d -> todo(w.graph(), d, now)).flatMap(Optional::stream).toList();
+        // #2869: not watched while its tenant was paused: the threshold counts from the return
+        boolean watchedLongEnough = resumed == null || now.isAfter(resumed.plus(w.graph().dormancy().duration()));
+        List<Todo> todo = page.stream().map(d -> todo(w.graph(), d, now, watchedLongEnough)).flatMap(Optional::stream).toList();
         if (!todo.isEmpty() && !writeAll(tenant, w, todo, now, health)) return false;
         afterPage.run();
         return true;
@@ -465,7 +466,7 @@ public class WorkflowDormancySweep {
         String column = quoteIdent(g.column());
         String current = OrderColumn.currentOnTable(order, order == null ? null : quoteIdent(g.order()), key,
             key + "::text AS k, " + column + "::text AS v" + context.projected(), g.table(),
-            tables.writtenAtColumn(tenant, g.table()),
+            tables.lastFirst(tenant, g.table()),
             " WHERE tenant_id = ? AND " + key + " IS NOT NULL AND btrim(" + key + "::text) <> '' AND " + column
                 + " IS NOT NULL AND " + trimmedSql(column + "::text") + " <> ''");
         String sql = "DECLARE " + cursor + " CURSOR WITH HOLD FOR "
@@ -525,7 +526,4 @@ public class WorkflowDormancySweep {
         DecisionOutbox.emit(c, "WorkflowDormancySweep.emit", decision);
     }
 
-    private List<Long> tenants() {
-        return Jdbc.query(adminDs, "WorkflowDormancySweep.tenants", TENANTS_SQL, ps -> {}, rs -> rs.getLong(1));
-    }
 }

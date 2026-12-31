@@ -85,7 +85,7 @@ class FileSourceCursorReaderArchiveTest {
             "after_process", "delete",
             "parser", Map.of("has_header", true));
         return new FileSourceCursorReader(config,
-            CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true)), registry);
+            CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true)), registry, new FolderFilesInMemory());
     }
 
     @Test
@@ -140,9 +140,9 @@ class FileSourceCursorReaderArchiveTest {
             "parser", Map.of("has_header", true));
         var overrides = CsvFileConnectorType.buildParserOverrides(Map.of("has_header", true));
 
-        var r1 = new FileSourceCursorReader(config, overrides, registry).read(500, ConnectorCursor.empty(), ctx());
+        var r1 = new FileSourceCursorReader(config, overrides, registry, new FolderFilesInMemory()).read(500, ConnectorCursor.empty(), ctx());
         var c1 = ((ReadResult.HasMore<Map<String, Object>>) r1).nextCursor();
-        new FileSourceCursorReader(config, overrides, registry).read(500, c1, ctx());
+        new FileSourceCursorReader(config, overrides, registry, new FolderFilesInMemory()).read(500, c1, ctx());
 
         assertThat(source.marked).isEmpty();
     }

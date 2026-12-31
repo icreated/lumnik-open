@@ -505,12 +505,24 @@ cell:
 
 A word in both lists is refused when the manifest is checked.
 
-**A column is typed when the table is created.** Two consequences:
+**A column is typed when the table is created.** Three consequences:
 
 - If the first rows leave the column empty, it is created as text, and stays text.
 - Adding `parse-date`, `parse-number`, `parse-boolean`, `parse-coordinates` or `parse-quantity` to a connector that already ran does not change its
   column. `lm apply` tells you, with a warning naming the column and its type. Create the table again:
   [the four steps](../entities-types.md#type-it-at-the-door-four-steps). The next run reads the files again.
+- Removing one of them does not change the column either. The column stays a date, or a number, and the file sends text:
+  every run ends `Failed`. `lm apply` tells you. Create the table again, by the same four steps.
+
+!!! warning "Another connector writes the same table?"
+    Deleting yours then removes your rows only. The table stays, with its types. `lm apply` and the failed run tell you.
+    Give your connector a table of its own:
+
+    - `csv-file`: another `metadata.name`;
+    - `jdbc-generic`: a `target:` on the table;
+    - `kafka`: another `name` in `spec`.
+
+    Run it, then point your entities at the new table.
 
 ## Codes and labels
 

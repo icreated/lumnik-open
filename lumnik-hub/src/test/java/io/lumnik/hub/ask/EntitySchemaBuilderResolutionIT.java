@@ -105,7 +105,7 @@ class EntitySchemaBuilderResolutionIT {
     SchemaCard.Column resolution = column(table, "_resolution").orElseThrow();
     assertThat(resolution.pgType()).isEqualTo("text");
     assertThat(resolution.allowedValues())
-        .containsExactlyInAnyOrder("resolved", "ambiguous", "unresolved_no_rule", "unresolved_provider");
+        .containsExactlyInAnyOrder("resolved", "ambiguous", "unresolved_no_rule", "unresolved_provider", "gone");
     assertThat(resolution.description().toLowerCase())
         .as("must say NULL is a real, frequent state (before the first pass), not an edge case")
         .contains("null");

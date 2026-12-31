@@ -6,6 +6,7 @@ import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.quarkus.agroal.DataSource;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.connector.handler.CsvFileConnectorApplyHandler;
@@ -41,6 +42,7 @@ import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -51,6 +53,8 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.DELETE;
 import jakarta.transaction.Transactional;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +69,8 @@ import java.util.UUID;
 @Consumes(MediaType.APPLICATION_JSON)
 public class ConnectorAdminResource {
 
+  /** PostgreSQL: a relation others depend on cannot be dropped. */
+  private static final String DEPENDENT_OBJECTS = "2BP01";
   private static final String CSV_FILE = "csv-file";
   private static final Set<String> FLAT_CREATABLE = Set.of(CSV_FILE, "hello-world");
 
@@ -77,7 +83,6 @@ public class ConnectorAdminResource {
   @Inject ConnectorRunRepository runs;
   @Inject DynamicTableRegistry dynamicTables;
   @Inject SchemaCardRefresher cardRefresher;
-  @Inject EntityRegistry entities;
   @Inject ObjectMapper json;
   @Inject AuditRecorder audit;
   @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
@@ -261,9 +266,18 @@ public class ConnectorAdminResource {
     }
     List<String> scopes = dynamicTables.scopesOfTablesWrittenBy(c.getTenantId(), id);
     try {
-      dynamicTables.purgeForConnector(id);
+      // Asked again under the tables' locks: of two connectors that feed an entity, deleted together, the second is refused.
+      dynamicTables.purgeForConnector(id, held -> {
+        Response late = refuseIfFeedsEntity(held, id);
+        if (late != null) throw new WebApplicationException(late);
+      });
     } catch (TableLock.BuildRunning building) {
       return ApiErrors.conflict(building.getMessage());   // an index build outlasted the wait: nothing was changed (#2337)
+    } catch (RuntimeException e) {
+      // The table's other writer went since the check, so the drop met the view: nothing was changed, say which (#2855).
+      Response late = DEPENDENT_OBJECTS.equals(Jdbc.sqlStateOf(e)) ? refuseIfFeedsEntity(id) : null;
+      if (late == null) throw e;
+      return late;
     }
     ConnectorCredential credential = credentialGoingWith(c, LockModeType.PESSIMISTIC_WRITE);
     repo.delete(c);
@@ -305,27 +319,51 @@ public class ConnectorAdminResource {
    * audit's anonymous 500. Ask the physical dependency graph which view blocks the drop (drift-free —
    * never a stale in-memory guess), and refuse first with a named 409, rather than a silent CASCADE
    * that would take the view out from under a business app without warning. The registry is
-   * consulted only to word the message: a {@code v_<name>} that is one of ours points at the
+   * asked to word the message, and whose entity it is: a {@code v_<name>} that is one of ours points at the
    * resolution ({@code lm entity delete}); a foreign view (a DBA's own over the same table) is named
    * as a view to drop, not a dead-end entity gesture.
+   *
+   * <p>A table another tenant keeps is not dropped: only this tenant's own entity blocks then (#2855), as it does when no
+   * other tenant writes the name, so the answer never tells which of the two it is.
    */
   private Response refuseIfFeedsEntity(UUID id) {
-    Map<String, String> byTable = dynamicTables.dependentViews(id);
-    if (byTable.isEmpty()) return null;
-    var first = byTable.entrySet().iterator().next();
-    String table = first.getKey();          // schema.table
-    String view = first.getValue();         // schema.view
-    String entity = EntityViewCompiler.entityNameFromView(view);
-    Optional<EntityRegistry.Stored> stored = entity == null ? Optional.empty() : entities.storedHubwide(entity);
+    return Jdbc.transaction(adminDs, "ConnectorAdminResource.refuseIfFeedsEntity",
+        (Jdbc.TxFunction<Response>) c -> refuseIfFeedsEntity(c, id));
+  }
+
+  private static Response refuseIfFeedsEntity(Connection c, UUID id) throws SQLException {
     long tenant = RequireTenant.current();
+    for (DynamicTableRegistry.ViewedTable t : DynamicTableRegistry.viewedTables(c, id)) {
+      List<ViewRead> views = t.views().stream().map(v -> read(c, v)).toList();
+      Optional<ViewRead> blocks = views.stream().filter(v -> v.ownedBy(tenant)).findFirst();
+      if (blocks.isEmpty() && DynamicTableRegistry.dropsWith(c, id, t.table())) blocks = Optional.of(views.getFirst());
+      if (blocks.isPresent()) return feeds(tenant, t.table().schema() + "." + t.table().table(), blocks.get());
+    }
+    return null;
+  }
+
+  /** A view over a hub table ({@code schema.view}), and the entity it is, when it is one. */
+  private record ViewRead(String view, String entity, Optional<EntityRegistry.Stored> stored) {
+    boolean ownedBy(long tenant) {
+      return stored.isPresent() && ManifestOwner.ownedBy(tenant, stored.get().owner());
+    }
+  }
+
+  private static ViewRead read(Connection c, String view) {
+    String entity = EntityViewCompiler.entityNameFromView(view);
+    return new ViewRead(view, entity, entity == null ? Optional.empty() : EntityRegistry.storedHubwide(c, entity));
+  }
+
+  private static Response feeds(long tenant, String table, ViewRead read) {
+    String entity = read.entity();
     String detail;
-    if (stored.isEmpty()) {
-      detail = "table " + table + " has a dependent view " + view + " — drop it first";
-    } else if (!ManifestOwner.reads(tenant, stored.get().owner())) {
+    if (read.stored().isEmpty()) {
+      detail = "table " + table + " has a dependent view " + read.view() + " — drop it first";
+    } else if (!ManifestOwner.reads(tenant, read.stored().get().owner())) {
       // #2050: another tenant's Entity reads the table; its name is not this tenant's to read
       detail = "table " + table + " feeds an entity of another tenant — the hub's operator removes it first, "
           + "acting as that tenant";
-    } else if (!ManifestOwner.ownedBy(tenant, stored.get().owner())) {
+    } else if (!read.ownedBy(tenant)) {
       detail = "table " + table + " feeds the shared entity " + entity
           + " — the hub's operator removes it first, from the hub's own tenant";
     } else {

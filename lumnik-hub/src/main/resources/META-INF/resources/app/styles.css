@@ -53,6 +53,14 @@ button.primary {
   color: var(--lumen); font-size: 14px; cursor: pointer;
 }
 .door:active { transform: scale(.98); }
+/* decisions that came since (#2865): over the list, never in it, so no card moves under a finger */
+.news {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 6;
+  bottom: calc(env(safe-area-inset-bottom) + 68px); padding: 10px 16px; white-space: nowrap;
+  background: var(--card); border: 1px solid var(--accent); border-radius: 20px;
+  color: var(--ink); font-size: 14px; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.4);
+}
+@media (min-width: 900px) { .news { bottom: 20px; } }
 /* ---- cards (voir) ---- */
 .card {
   background: var(--card); border: 1px solid var(--edge); border-radius: 14px;

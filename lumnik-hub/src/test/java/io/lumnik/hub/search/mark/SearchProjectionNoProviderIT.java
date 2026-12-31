@@ -5,6 +5,7 @@ import io.lumnik.extraction.spi.search.ProjectionSink;
 import io.lumnik.hub.connector.event.ConnectorRunCompleted;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.search.ProjectionSinkGate;
+import io.lumnik.hub.search.projection.SearchProjectionCountCheck;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -131,9 +132,11 @@ class SearchProjectionNoProviderIT {
         r.ds = adminDs;
         r.markStore = new SearchProjectionMarkStore() {
             @Override public List<Long> tenantsWithValidIndex(Connection c) { return List.of(tenant); }
+            @Override public boolean tenantPausedAdmin(long asked) { return markStore.tenantPausedAdmin(asked); }
         };
         r.runHook = hook;
         r.sinkGate = INSTALLED;
+        r.countCheck = Mockito.mock(SearchProjectionCountCheck.class);
         return r;
     }
 }

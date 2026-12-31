@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The native ordered cascade and decision policy (design doc §7, #613 lot #617). Runs the declared
@@ -102,8 +103,17 @@ public class CascadeResolver {
 
   public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
       List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues, UUID runId) {
+    return resolve(tenantId, entityType, source, sourceId, cascade, rawFieldValues, runId, c -> true);
+  }
+
+  /**
+   * The same for a row read a moment ago: {@code there} asks, once the decision's turn has come, whether it is still the
+   * source's. A row removed since is given no place (#2857): the run that removed it has looked for it already.
+   */
+  public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
+      List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues, UUID runId, Predicate<Connection> there) {
     return deciding(tenantId, entityType, c ->
-        resolveWithin(c, tenantId, entityType, source, sourceId, cascade, rawFieldValues, runId));
+        resolveWithin(c, tenantId, entityType, source, sourceId, cascade, rawFieldValues, runId, there));
   }
 
   /**
@@ -116,6 +126,23 @@ public class CascadeResolver {
     return repository.inTransaction(c -> {
       Jdbc.advisoryXactLock(c, "CascadeResolver.deciding", decisionLock(tenantId, entityType));
       return work.apply(c);
+    });
+  }
+
+  /**
+   * Takes their place from the identities {@code gone} finds (#2857), a decision like another: alone on the entity, its
+   * marks and its ledger line in one transaction.
+   *
+   * @return how many it found
+   */
+  public int release(long tenantId, String entityType, UUID runId,
+      Function<Connection, List<EntityIdentityRepository.Address>> gone) {
+    return deciding(tenantId, entityType, c -> {
+      List<EntityIdentityRepository.Address> found = gone.apply(c);
+      if (found.isEmpty()) return 0;
+      markResolutionKeys(c, tenantId, entityType, repository.release(c, tenantId, entityType, runId, found));
+      requestMetrics(c, tenantId, entityType);
+      return found.size();
     });
   }
 
@@ -269,7 +296,7 @@ public class CascadeResolver {
 
   private ResolutionResult resolveWithin(Connection c, long tenantId, String entityType, String source,
       String sourceId, List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues,
-      UUID runId) {
+      UUID runId, Predicate<Connection> there) {
 
     List<RuleEvent> events = new ArrayList<>();
 
@@ -278,6 +305,10 @@ public class CascadeResolver {
     // to assert about, and every assertion check below is a no-op.
     Optional<EntityIdentityRepository.ExistingIdentity> existing =
         repository.find(c, tenantId, entityType, source, sourceId);
+    boolean returning = existing.isPresent() && EntityResolutionState.GONE.sqlValue().equals(existing.get().state());
+    if ((existing.isEmpty() || returning) && !there.test(c)) {
+      return new ResolutionResult(EntityResolutionState.GONE, null, false, 0, 0, List.of());
+    }
     // Already without the partners whose entity holds another row of this source (#889) — the side
     // that moves is then the partner; see assertedSameEntityIds and refuseImpossibleMerge.
     EntityIdentityRepository.SamePartners samePartners = existing.isPresent()
@@ -339,6 +370,12 @@ public class CascadeResolver {
         : repository.lastResolvedEvidence(c, tenantId, entityType, source, sourceId).orElse(null);
     UUID priorResolvedEntityId = liveResolved ? liveEntityId
         : lastEvidence != null ? lastEvidence.entityId() : null;
+    // A row that left its source since (#2857) keeps no claim on that entity once another row of the source is there: it is
+    // decided as a new one, by this pass and by every later one.
+    if (priorResolvedEntityId != null && !liveResolved && lastEvidence.leftSince() && !repository.holdingSourceElsewhere(
+        c, tenantId, entityType, source, sourceId, List.of(priorResolvedEntityId)).isEmpty()) {
+      priorResolvedEntityId = null;
+    }
     // Defense-in-depth: the ledger's own recorded entity must agree with the prior entity before it is
     // trusted — they agree by construction today, but this keeps every reader self-contained rather
     // than relying on that invariant implicitly.
@@ -430,12 +467,23 @@ public class CascadeResolver {
     int providerCalls = 0;
     int providerFailures = 0;
 
+    // A row back in its source finds its entity again by the first rule that knows it as it left (#2857), whoever came back
+    // before it: while it was gone, another row on the same key may have made that entity look like a second candidate. In
+    // the order of the rules: a key that changed since, under a rule before that one, decides first, as for a row that stayed.
+    UUID leftEntityId = returning && !effectiveDistinctVeto.contains(priorResolvedEntityId) ? priorResolvedEntityId : null;
+
     if (assertedSameEntityIds.isEmpty()) {
       for (EntityManifest.CascadeRule rule : cascade) {
         if (rule.exact() != null) {
           RuleIdentity identity = keysComputed.get(rule.id());
           if (identity == null) continue; // this rule's fields aren't usable for this row.
           byte[] fp = fingerprintsComputed.get(rule.id());
+
+          if (leftEntityId != null && repository.keepsKey(c, tenantId, entityType, source, sourceId, identity, fp)) {
+            acceptedEvent = new RuleEvent(rule.id(), identity.ruleVersion(), null, List.of(leftEntityId),
+                EntityResolutionState.RESOLVED);
+            break;
+          }
 
           // Already without the entities holding another row of this source (#889), so the attribution
           // below stays about the human veto alone.
@@ -648,13 +696,16 @@ public class CascadeResolver {
         c, tenantId, entityType, source, sourceId, finalState, finalEntityId, decidedBy);
 
     // #701 phase 5 (design doc §1's correction, §2, §4 trigger row 3): the resolution-driven KEY
-    // mark producer. This is the ONLY place entity_id is ever computed or written for a
+    // mark producer. entity_id is written here and in release() only, and each marks what it changed. This is the ONLY place it is computed for a
     // resolution: entity (assertSame/assertDistinct write only a crosswalk assertion fact, no
     // mark of their own — the corrected design doc is explicit on this), so it is also the sole
     // mark point for that mode; row 1' (raw ingestion) produces nothing directly. Runs inside the
     // SAME transaction (connection c) as the entity_identity upsert above and the evidence append
     // below — marking and the identity decision it reflects commit or roll back together.
-    markResolutionKeys(c, tenantId, entityType, finalEntityId, priorResolvedEntityId);
+    Set<UUID> changed = new LinkedHashSet<>();
+    if (finalEntityId != null) changed.add(finalEntityId);
+    if (priorResolvedEntityId != null) changed.add(priorResolvedEntityId);
+    markResolutionKeys(c, tenantId, entityType, changed);
 
     for (Map.Entry<String, RuleIdentity> entry : keysComputed.entrySet()) {
       String ruleId = entry.getKey();
@@ -688,9 +739,7 @@ public class CascadeResolver {
 
     // #2156: a decision changes what a materialised metric over this entity sums; owed in the same transaction, as its
     // last write, so the obligation's row lock is held for the shortest time a concurrent pass can wait on it
-    for (MetricRefreshStore.Materialised m : metricRefreshes.materialisedOverEntity(c, tenantId, entityType)) {
-      metricRefreshes.request(c, tenantId, m.metric(), m.definitionVersion(), "resolution", null);
-    }
+    requestMetrics(c, tenantId, entityType);
 
     boolean newlyMinted = freshMintCandidate && finalState == EntityResolutionState.RESOLVED;
     // "entityType:ruleId", not a bare rule id (icreated's review on PR #645, #622): a whole-tenant
@@ -713,12 +762,17 @@ public class CascadeResolver {
         finalState, finalEntityId, newlyMinted, providerCalls, providerFailures, ruleIdsInvolved);
   }
 
+  private void requestMetrics(Connection c, long tenantId, String entityType) {
+    for (MetricRefreshStore.Materialised m : metricRefreshes.materialisedOverEntity(c, tenantId, entityType)) {
+      metricRefreshes.request(c, tenantId, m.metric(), m.definitionVersion(), "resolution", null);
+    }
+  }
+
   /**
-   * Marks the resulting {@code finalEntityId} (when this call resolved to one) and, separately,
-   * {@code priorResolvedEntityId} whenever the identity moved away from it — a merge, a split, or a
-   * plain loss of resolution back to ambiguous/unresolved all count, since in every one of those
-   * cases the old document's contribution is now stale and must be retracted, not only the new one
-   * projected. The canonical key for a {@code resolution:} entity is the {@code
+   * Marks the {@code entities} a decision touched: the one it resolved to and, separately, the one the
+   * identity moved away from — a merge, a split, a row gone, or a plain loss of resolution back to
+   * ambiguous/unresolved all count, since in every one of those cases the old document's contribution
+   * is now stale and must be retracted, not only the new one projected. The canonical key for a {@code resolution:} entity is the {@code
    * entity_identity.entity_id} UUID as text (design doc §3) — no {@code
    * io.lumnik.hub.search.mark.MatchKeyEncoding} here, that scheme is {@code match:}-only.
    *
@@ -731,21 +785,14 @@ public class CascadeResolver {
    * <p>A tenant with no {@code valid} SearchIndex over this entity produces zero marks — marking is
    * purely additive, never a gate on resolution itself (design doc §7 test 4's zero-marks case).
    */
-  private void markResolutionKeys(Connection c, long tenantId, String entityType, UUID finalEntityId,
-      UUID priorResolvedEntityId) {
+  private void markResolutionKeys(Connection c, long tenantId, String entityType, Set<UUID> entities) {
+    if (entities.isEmpty()) return;
     List<String> indexNames = markStore.validIndexNamesForEntity(c, tenantId, entityType);
     if (indexNames.isEmpty()) return;
 
     // Both the new and (on a merge/split/lost-resolution) the retracted key belong to the same
     // index, so one batched multi-row INSERT per index covers both — not one INSERT per key.
-    List<String> keys = new ArrayList<>(2);
-    if (finalEntityId != null) keys.add(finalEntityId.toString());
-    if (priorResolvedEntityId != null
-        && (finalEntityId == null || !priorResolvedEntityId.equals(finalEntityId))) {
-      keys.add(priorResolvedEntityId.toString());
-    }
-    if (keys.isEmpty()) return;
-
+    List<String> keys = entities.stream().map(UUID::toString).toList();
     for (String indexName : indexNames) {
       markStore.markKeys(c, tenantId, indexName, entityType, keys, "resolution-decision");
     }

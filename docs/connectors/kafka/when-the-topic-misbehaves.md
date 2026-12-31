@@ -42,6 +42,38 @@ Resolution: open
 - The producer sent a fixed message? Once a run has read it, close the old entry:
   `lm dlq replayed <id> --new-run-id <run>`. Otherwise: `lm dlq discard <id>`.
 
+## A value that does not enter its column
+
+`credit_limit` holds numbers. One partner arrives with `"on request"`. That message is set aside, and the others land:
+
+```
+$ lm run get 99ab35ae
+ID        CONNECTOR       ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+99ab35ae  acme-customers  default   Completed  2   1    1        1             2026-12-31 10:45  2026-12-31 10:45  2026-12-31 10:45
+⚠ 1 rows quarantined — see: lm dlq list --run 99ab35ae-aeaf-4679-93df-cc95be17d040
+$ lm dlq get 4b7110e5-0978-441a-a16a-1fdb27e0a981
+ID:        4b7110e5-0978-441a-a16a-1fdb27e0a981
+Connector: acme-customers (0d95abca-f0e6-4f52-9a52-4778c957ea79)
+Run:       99ab35ae-aeaf-4679-93df-cc95be17d040
+Reason:    ValidationFailed
+Attempts:  1
+Message:   field 'credit_limit' holds a string, and its column takes numbers
+Detail:    {"violations":["field 'credit_limit' holds a string, and its column takes numbers"]}
+Payload:   {"name":"Fixations Milano","partner_id":3,"credit_limit":"on request"}
+Resolution: open
+```
+
+The message names the field. The payload shows what the producer sent.
+
+| The dead letter says | Do this |
+|---|---|
+| `field 'credit_limit' holds a string, and its column takes numbers` | correct the producer. If the change is meant to stay, delete the connector, apply it again, run it |
+| `a field has no name` | the message has an empty key, `"": …`. Correct the producer |
+| `field 'ctid' has a name PostgreSQL keeps for itself`, `field 'id' has a name the hub keeps` | rename the field in the producer |
+| `field '…' begins with the same 63 bytes as another` | the two names are too long to tell apart. Shorten one in the producer |
+| `it brings 900 new fields, and its table can take 700 more columns …` | a table takes 1,600 columns at most. Codes or dates sent as field names fill it: send them as a list of values |
+| `its table cannot take it (SQLSTATE 54000)` | the message fills too many fields for one row, about a thousand numbers. Send fewer fields, or a list |
+
 ## Tombstones — a deletion is not garbage
 
 On a compacted topic, a record with a **null value** is how a producer says *"this key is

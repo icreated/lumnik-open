@@ -3,6 +3,7 @@ package io.lumnik.hub.export.run;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.run.RunLock;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.awaitility.Awaitility;
@@ -239,5 +240,23 @@ class ExportRunDispatcherIT extends ExportQueuedRunITSupport {
         assertThat(settled(run).status()).isEqualTo("Completed");
         assertThat(remote(accepted)).as("the definition that was accepted ran").isNotNull();
         assertThat(remote(reappliedTo)).as("not the one re-applied after the commit").isNull();
+    }
+
+    /** #2869: a paused tenant's queued run waits, and is not too old for the time the pause took. */
+    @Test
+    void a_paused_tenants_queued_run_waits_and_does_not_expire() throws Exception {
+        String name = applyExport(unique("paused") + ".csv", false);
+        UUID run = queue(name, Instant.now().minus(Duration.ofDays(3)));
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            assertThat(dispatcher.dispatch()).isZero();
+            assertThat(dispatcher.sweepExpired(Instant.now(), Duration.ofDays(1))).isZero();
+            TenantPause.resume(adminDs, TENANT);
+            assertThat(dispatcher.sweepExpired(Instant.now(), Duration.ofDays(1))).isZero();
+            assertThat(dispatcher.dispatch()).isEqualTo(1);
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
+        assertThat(settled(run).status()).isEqualTo("Completed");
     }
 }

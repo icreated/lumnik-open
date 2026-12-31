@@ -7,6 +7,7 @@ import io.lumnik.hub.api.connector.InlineCredentials;
 import io.lumnik.hub.audit.CanonicalHash;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
+import io.lumnik.hub.connector.api.types.RunScope;
 import io.lumnik.hub.json.JsonNodes;
 
 import java.util.ArrayList;
@@ -36,6 +37,19 @@ public final class CursorPlace {
     new TreeMap<>(type.place(InlineCredentials.redacted(config), method, InlineCredentials.redactedUrl(path), secrets))
         .forEach((part, value) -> place.put(part, CanonicalHash.of(value).substring(0, LENGTH)));
     return place;
+  }
+
+  /** The place the run works between, from the moment it measures its target: held by its scope. */
+  record RunPlace(JsonNode place) implements AutoCloseable {
+    @Override
+    public void close() {
+      // holds no resource
+    }
+  }
+
+  /** The place of the run of {@code scope}, naming no part outside a run. */
+  public static JsonNode ofRun(RunScope scope) {
+    return scope.resource(RunPlace.class, () -> new RunPlace(JsonNodeFactory.instance.objectNode())).place();
   }
 
   /** {@code stored}, or no position when it belongs to another place than {@code now}: the one rule of every reader of it. */

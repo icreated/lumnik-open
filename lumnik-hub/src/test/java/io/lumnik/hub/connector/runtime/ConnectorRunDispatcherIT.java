@@ -1,5 +1,11 @@
 package io.lumnik.hub.connector.runtime;
 
+import java.util.stream.IntStream;
+import java.util.stream.Collectors;
+import org.mockito.Mockito;
+import io.quarkus.test.junit.QuarkusMock;
+import io.lumnik.hub.tenant.PausedTenants;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.api.types.RunTrigger;
@@ -27,6 +33,8 @@ import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +49,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.lumnik.hub.testsupport.EventItSupport.execSql;
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -116,6 +126,53 @@ class ConnectorRunDispatcherIT {
             .as("the start records the tables reading the run's, and their processes as the run starts under them (#1351, #2391)")
             .containsExactly("{" + tableOf(s, 0) + "}", evaluation.processSet(1L, List.of(tableOf(s, 0))).fingerprint());
         await().atMost(Duration.ofSeconds(30)).until(() -> lockIsFree(s.endpointIds().get(0)));
+    }
+
+    /** #2869: a paused tenant's queued run neither starts nor grows old: it starts when the tenant is back. */
+    @Test
+    void a_paused_tenants_queued_run_waits_for_its_return() throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        UUID run = queueFor(s, 0, Instant.now().minus(Duration.ofDays(3)));
+        TenantPause.pause(adminDs, 1);
+        try {
+            assertThat(dispatcher.dispatch()).isZero();
+            assertThat(dispatcher.sweepExpired(Instant.now(), Duration.ofDays(1))).as("older than the queue keeps").isZero();
+            TenantPause.resume(adminDs, 1);
+            assertThat(dispatcher.sweepExpired(Instant.now(), Duration.ofDays(1))).as("its age counts from the return").isZero();
+
+            assertThat(dispatcher.dispatch()).isEqualTo(1);
+            assertThat(settled(run).status()).isEqualTo("Completed");
+        } finally {
+            TenantPause.forget(adminDs, 1);
+        }
+    }
+
+    /**
+     * #2869: a run in flight ends between two batches, each whole with its position, and the next one goes on from there.
+     * A single file replaces the rows of its table once read to its end: stopped before, it leaves the table as it was.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, 500", "false, 0"})
+    void a_run_in_flight_stops_at_its_next_batch_and_the_next_goes_on(boolean folder, int landed) throws Exception {
+        Seeded s = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 1);
+        Path file = s.files().get(0);
+        Files.writeString(file, "row_id,label\n" + IntStream.rangeClosed(1, 1200).mapToObj(i -> i + ",a\n").collect(Collectors.joining()));
+        if (folder) execSql(adminDs, "UPDATE connector.connector_endpoint SET config = jsonb_set(config, '{transport,path}', to_jsonb('"
+            + file.resolveSibling("*.csv") + "'::text)) WHERE id = '" + s.endpointIds().get(0) + "'");
+        String batches = "SELECT coalesce(max(chunk_count), 0) FROM connector.connector_run WHERE connector_id = '" + s.connectorId() + "'";
+        PausedTenants tenants = Mockito.mock(PausedTenants.class);
+        Mockito.when(tenants.isPaused(1L)).thenAnswer(asked -> scalar(adminDs, batches) > 0);
+        QuarkusMock.installMockForType(tenants, PausedTenants.class);
+
+        assertThat(engine.runSync(s.connectorId(), new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Cancelled.class);
+        assertThat(scalar(adminDs, batches)).isEqualTo(1);
+        assertThat(scalar(adminDs, "SELECT count(*) FROM " + tableOf(s, 0))).isEqualTo(landed);
+        assertThat(scalar(adminDs, "SELECT count(*) FROM connector.connector_run WHERE connector_id = '" + s.connectorId()
+            + "' AND error_message LIKE 'the tenant was deactivated%'")).isEqualTo(1);
+
+        Mockito.doReturn(false).when(tenants).isPaused(1L);
+        assertThat(engine.runSync(s.connectorId(), new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
+        assertThat(scalar(adminDs, "SELECT count(*) FROM " + tableOf(s, 0))).as("nothing lost, nothing doubled").isEqualTo(1200);
     }
 
     /**

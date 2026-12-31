@@ -1,7 +1,7 @@
 // The Décisions tab's reads: the open app's decisions (#2220), for its list and its badge alike, and one decision's
 // detail (#2222). The hub narrows to the scope; this client never widens.
 import { isExact } from './exact.mjs';
-import { amount, measure } from './metrics.mjs';
+import { amount, cutTo, measure } from './metrics.mjs';
 import { cell, when, withHeldBy } from './format.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 import { WORDS } from './filters.mjs';
@@ -56,10 +56,13 @@ export function openCount({ entries, more }) {
 /**
  * The Décisions tab's list, apart from its screen (#2708): a tab switch unmounts the screen while a « Traiter » is on its
  * way, and its answer is for the screen come back to, and for the badge, whichever tab is shown.
- *   onList({entries, more})   onError(e): the list did not come   onBadge(count)
+ *   onList({entries, more})   onError(e): the list did not come   onBadge(count)   onNews(n): decisions not on screen
  */
 export function createDesk() {
-  let known = null; // the last list read, as the hub gave it: the badge counts it still once the screen is left
+  let known = null; // the last list the screen read, as the hub gave it
+  let waiting = null; // the one asked for last, by the screen or in the background (#2865): the badge counts it
+  let asked = 0; // each read of what waits takes the next number: two may cross
+  let landed = 0; // the number of `waiting`: an answer asked for before it is out of date
   let knownScope = null;
   let screen = null; // the one mounted; `read` once its own list has landed
   let onBadge = null;
@@ -79,24 +82,55 @@ export function createDesk() {
       screen.onList(list);
       for (const id of refused.keys()) said.add(id);
     }
-    onBadge(openCount(list));
+    onBadge(openCount(marked(waiting)));
+  }
+
+  /** Keeps `list`, asked for as number `turn`, as what waits; false when one asked for later is here already. */
+  function newest(turn, list) {
+    if (turn < landed) return false;
+    landed = turn;
+    waiting = list;
+    return true;
+  }
+
+  /** Tells the screen how many decisions wait that it does not show. */
+  function tellNews() {
+    if (!known || !screen || !screen.read) return;
+    // later than any shown: past 200 open, one treated lets an older one into the list, which is no news
+    const last = Math.max(0, ...known.entries.map((e) => e.id));
+    screen.onNews(waiting.entries.filter((e) => e.id > last).length);
   }
 
   /** Reads the list for a screen just mounted; returns what it calls when it leaves. */
   function open(next) {
-    const mine = { onList: next.onList, read: false };
+    const mine = { onList: next.onList, onNews: next.onNews, read: false };
     screen = mine;
     onBadge = next.onBadge;
     for (const id of said) refused.delete(id);
     said.clear();
-    if (next.scope !== knownScope) { known = null; knownScope = next.scope; }
+    if (next.scope !== knownScope) { known = null; waiting = null; knownScope = next.scope; }
+    const turn = ++asked;
     listInbox(next.api, next.scope).then((list) => {
       if (screen !== mine) return;
       known = list;
+      newest(turn, list);
       mine.read = true;
+      tellNews();
       tell();
     }, (e) => { if (screen === mine) next.onError(e); });
     return () => { if (screen === mine) screen = null; };
+  }
+
+  /**
+   * What waits, read in the background (#2865): the badge counts it, and the screen hears how many decisions it does not
+   * show. Its cards stay as they are: one added above would put another decision's button under the finger (#2708).
+   */
+  async function look(api, scope, badge) {
+    const turn = ++asked;
+    const list = await listOpen(api, scope);
+    if (!newest(turn, list)) return;
+    badge(openCount(marked(list)));
+    tellNews();
   }
 
   async function treatIt(api, id) {
@@ -113,7 +147,7 @@ export function createDesk() {
     tell();
   }
 
-  return { open, treat: treatIt, marked };
+  return { open, treat: treatIt, look };
 }
 
 /** The page's one desk: the tab's screen and its start-up count share it. */
@@ -263,7 +297,7 @@ function because(reading, margin) {
 
 function why(conditions, margin, said) {
   return conditions.flatMap((c) => {
-    let line = `${c.column} ${WORDS[c.operator] ?? c.operator} ${operand(c.operand)} : ${observed(c.value, c.unit)}`;
+    let line = `${c.column} ${WORDS[c.operator] ?? c.operator} ${operand(c.operand)} : ${observed(c.value, c.unit, cutHides(c))}`;
     if (isObject(margin) && margin.column === c.column && (Number.isFinite(margin.distance_inside) || isExact(margin.distance_inside))) {
       const side = String(margin.operator).startsWith('<') ? 'en dessous du seuil' : 'au-dessus du seuil';
       line += `, ${amount(margin.distance_inside, c.unit)} ${side}`;
@@ -334,9 +368,23 @@ function heldByANumber(literal) {
   return Number.isFinite(Number(literal)) && digits.length <= 15;
 }
 
+const HOLDS = {
+  '>': (a, b) => a > b, '>=': (a, b) => a >= b, '<': (a, b) => a < b, '<=': (a, b) => a <= b,
+  '=': (a, b) => a === b,
+};
+
+// #2865: whether the condition holds for the value and no longer for the value cut to its decimals (25.004 > 25 read as
+// 25 > 25): the line then shows every digit, as lm's does.
+function cutHides(c) {
+  const holds = Object.hasOwn(HOLDS, c.operator) ? HOLDS[c.operator] : null;
+  if (!holds || typeof c.value !== 'number' || c.operand.kind !== 'numeric') return false;
+  const limit = Number(c.operand.value);
+  return holds(c.value, limit) && !holds(cutTo(c.value, c.unit), limit);
+}
+
 // A value that is not a number keeps its unit too, as lm writes it (#2411: a column landed as text, "0.3" mg/L).
-function observed(value, unit) {
-  if (typeof value === 'number' || isExact(value)) return measure(value, unit);
+function observed(value, unit, whole = false) {
+  if (typeof value === 'number' || isExact(value)) return measure(value, unit, whole);
   return typeof unit === 'string' && unit.trim() !== '' ? `${cell(value)} ${unit}` : cell(value);
 }
 

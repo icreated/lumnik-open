@@ -120,11 +120,11 @@ class ExportRunDoorQueuedIT extends ExportQueuedRunITSupport {
     /** A due scheduled slot that meets a queued manual run is refused, not thrown, and holds no lock. */
     @Test
     void a_scheduled_launch_meeting_a_queued_run_is_already_running() throws Exception {
-        String name = applyExport(unique("ds") + ".csv", false);
+        String name = applyExport(unique("ds") + ".csv", false, "", "  schedule: \"0 4 1 1 *\"");
         runner.start(ExportRunRequest.manual(TENANT, name, 7L), row(name));
 
         var launch = runner.launch(new ExportRunRequest(TENANT, name, ExportTrigger.SCHEDULE, null,
-            Instant.parse("2026-10-12T04:00:00Z"), Instant.parse("2026-10-12T04:00:00Z"), 1, null));
+            Instant.parse("2099-01-01T04:00:00Z"), Instant.parse("2099-01-01T04:00:00Z"), 1, null));
 
         assertThat(launch.result()).isInstanceOf(StartResult.AlreadyRunning.class);
         assertThat(lockIsFree(exportId(name))).isTrue();

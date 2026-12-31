@@ -53,7 +53,7 @@ class RunFailureFamilyWordsTest {
      */
     private static final Set<String> WORDING = Set.of("OutboundFailure.describe", "JsonFailures.words",
         "JsonFailures.wordsWithLine", "CsvFileReader.headerRefusal", "RemoteReadException.readFailed",
-        "RemoteReadException.transferFailed", "ScriptFailures.kindAndLine", "ScriptFailures.doesNotCompile", "Jdbc.failureText",
+        "TransportReadFailure.words", "ScriptFailures.kindAndLine", "ScriptFailures.doesNotCompile", "Jdbc.failureText",
         "Jdbc.failureTextForReader");
 
     /** Accessors that hold no text: a position, a status, a code. */

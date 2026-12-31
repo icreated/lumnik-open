@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.sql.Array;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -335,10 +337,21 @@ public class EntityRegistry {
   /** {@link #stored(long, String)}, whoever owns it: the hub's own work only (see the class). */
   public Optional<Stored> storedHubwide(String name) {
     if (name == null) return Optional.empty();
-    return Jdbc.queryOne(adminDsInstance.get(), "EntityRegistry.storedHubwide",
-        "SELECT yaml_text, scopes, owner_tenant_id FROM connector.entity_manifest WHERE name = ?",
-        ps -> ps.setString(1, name.toLowerCase(Locale.ROOT)),
-        rs -> new Stored(rs.getString(1), scopes(rs.getArray(2)), rs.getObject(3, Long.class)));
+    return Jdbc.queryOne(adminDsInstance.get(), "EntityRegistry.storedHubwide", STORED, ps -> ps.setString(1, name.toLowerCase(Locale.ROOT)),
+        EntityRegistry::stored);
+  }
+
+  /** {@link #storedHubwide(String)} on a connection the caller holds: one that waits for a second starves its pool (#2855). */
+  public static Optional<Stored> storedHubwide(Connection c, String name) {
+    if (name == null) return Optional.empty();
+    return Jdbc.queryOne(c, "EntityRegistry.storedHubwide", STORED, ps -> ps.setString(1, name.toLowerCase(Locale.ROOT)),
+        EntityRegistry::stored);
+  }
+
+  private static final String STORED = "SELECT yaml_text, scopes, owner_tenant_id FROM connector.entity_manifest WHERE name = ?";
+
+  private static Stored stored(ResultSet rs) throws SQLException {
+    return new Stored(rs.getString(1), scopes(rs.getArray(2)), rs.getObject(3, Long.class));
   }
 
   /**

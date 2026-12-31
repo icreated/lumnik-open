@@ -184,6 +184,7 @@ class SchemaTypingInventoryTest {
         Arguments.of("a long", 42L, "BIGINT"),
         Arguments.of("a short", (short) 42, "BIGINT"),
         Arguments.of("a BigInteger", BigInteger.valueOf(42), "BIGINT"),
+        Arguments.of("a BigInteger past 2^63", new BigInteger("99999999999999999999"), "NUMERIC"),
         Arguments.of("a double that happens to be whole", 42.0d, "NUMERIC"),
         Arguments.of("a java.sql.Timestamp", Timestamp.valueOf("2026-05-23 14:30:00"), "TIMESTAMPTZ"),
         Arguments.of("a java.sql.Date", Date.valueOf("2026-05-23"), "DATE"),

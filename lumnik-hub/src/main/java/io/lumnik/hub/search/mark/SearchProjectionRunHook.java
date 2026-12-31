@@ -24,6 +24,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 
@@ -70,6 +72,8 @@ public class SearchProjectionRunHook {
     private static final String SCHEMA = "connector";
     private static final String REASON = "ingestion-run";
     private static final String LOOKUP_REASON = "lookup-change";
+    private static final String ROWS_REMOVED = "source-rows-removed";
+    static final String LEFT_REASON = "key-left";
 
     // _ingested_at is DEFAULT now() at transaction START, not commit (DynamicTableWriter): a longer
     // transaction that started earlier can commit its rows AFTER a shorter one that started later
@@ -108,7 +112,8 @@ public class SearchProjectionRunHook {
      * A source table lost rows (#1195: a csv full refresh removed what its file no longer holds). The
      * run path marks the KEY of a row it finds, and a removed row is not there to be found, so every
      * valid SearchIndex over an entity observing the table is marked ALL instead: it rebuilds, and the
-     * documents of the rows that left go with it. Best-effort, as the run path is: a failure is logged,
+     * documents of the rows that left go with it. A {@code resolution:} entity observes its sources here too
+     * (#2863): its marks come from decisions, and a row that leaves is decided by nobody. Best-effort, as the run path is: a failure is logged,
      * and the documents stay until the index's next rebuild. Nothing to do without a Search provider —
      * its first build reads the table as it then stands.
      *
@@ -117,14 +122,96 @@ public class SearchProjectionRunHook {
     public void tableLostRows(long tenantId, String table) {
         try {
             if (sinkGate.resolve().isEmpty()) return;
-            for (TableTarget target : targetsByTable(tenantId).getOrDefault(table, List.of())) {
-                for (String index : target.indexNames()) {
-                    markStore.markAll(tenantId, index, target.entity(), "source-rows-removed");
-                }
-            }
+            indexesReading(indexNamesByEntity(tenantId), registry::storedHubwide, table)
+                .forEach((index, entity) -> markStore.markAll(tenantId, index, entity, ROWS_REMOVED));
         } catch (Exception e) {
             LOG.warnf(e, "SearchProjectionRunHook: rows removed from %s.%s for tenant %s could not be marked "
                 + "— the indexes over it keep their documents until their next rebuild", SCHEMA, table, tenantId);
+        }
+    }
+
+    /**
+     * {@link #tableLostRows} for rows deleted in {@code c}'s transaction, still open (#2863: an endpoint's purge): the marks
+     * land with the delete, so no rebuild reads the rows as they were. A failure is the caller's, and undoes the delete.
+     * Everything is read on {@code c}: a purge holds it, and its tables, while it asks (#2855).
+     */
+    public void tableLosesRows(Connection c, long tenantId, String table) throws SQLException {
+        if (sinkGate.resolve().isEmpty()) return;
+        indexesReading(markStore.validIndexNamesByEntity(c, tenantId), name -> EntityRegistry.storedHubwide(c, name), table)
+            .forEach((index, entity) -> markStore.markAll(c, tenantId, index, entity, ROWS_REMOVED));
+    }
+
+    /** Of the valid indexes, by entity, those over one that reads {@code table}, each with that entity. */
+    private Map<String, String> indexesReading(Map<String, List<String>> indexNames,
+                                               Function<String, Optional<EntityRegistry.Stored>> stored, String table) {
+        Map<String, String> entities = new LinkedHashMap<>();
+        indexNames.forEach((name, indexes) -> stored.apply(name).map(s -> parser.parse(s.yaml())).filter(m -> reads(m, table))
+            .ifPresent(m -> indexes.forEach(index -> entities.put(index, m.name()))));
+        return entities;
+    }
+
+    private static boolean reads(EntityManifest m, String table) {
+        return List.of(EntityViewCompiler.tables(m)).contains(table);
+    }
+
+    /**
+     * What the tenant's indexes know the rows of one table by (#2863): the columns of a match key it is a source of, or of
+     * a lookup key. A row rewritten in place under another value leaves documents behind that no scan of the table finds:
+     * the row holds its new key only. A writer returns the old values, and hands them to {@link #markLeft}.
+     */
+    public record RowKeys(List<String> columns, List<TableTarget> targets) {
+        public static final RowKeys NONE = new RowKeys(List.of(), List.of());
+    }
+
+    /**
+     * {@link RowKeys} of {@code table}, a bare {@code t_*} name; {@link RowKeys#NONE} without a Search provider, or when no
+     * row can change them. Asked before the write's transaction, since it takes connections of its own. Best-effort, as
+     * {@link #tableLostRows}: Search never fails a write.
+     *
+     * @param fixed the columns the writer never rewrites
+     */
+    public RowKeys rowKeys(long tenantId, String table, Collection<String> fixed) {
+        try {
+            if (sinkGate.resolve().isEmpty()) return RowKeys.NONE;
+            List<TableTarget> targets = targets(tenantId, m -> reads(m, table)).getOrDefault(table, List.of());
+            Set<String> columns = new LinkedHashSet<>();
+            for (TableTarget target : targets) {
+                switch (target) {
+                    case SourceTarget s -> columns.addAll(s.physicalMatchCols());
+                    case LookupTarget l -> columns.add(l.lookupToCol());
+                    case ResolvedLookupTarget r -> columns.add(r.lookupToCol());
+                }
+            }
+            return fixed.containsAll(columns) ? RowKeys.NONE : new RowKeys(List.copyOf(columns), targets);
+        } catch (Exception e) {
+            LOG.warnf(e, "SearchProjectionRunHook: what the indexes know the rows of %s.%s by could not be read for tenant %s "
+                + "— a row that changes key keeps its old document until the index's next rebuild", SCHEMA, table, tenantId);
+            return RowKeys.NONE;
+        }
+    }
+
+    /**
+     * Marks what the rows of {@code table} were known by before {@code c}'s transaction rewrote them, in that transaction:
+     * the marks land with the rows. Best-effort all the same: marks another transaction holds, or a deadlock with it, fail
+     * the marks alone, and the rows stay. The count check then finds a document without a row, not a joined value that
+     * is no longer true: only a rebuild corrects that one.
+     *
+     * @param left each row's old values, a JSON object of {@link RowKeys#columns} as text
+     */
+    public void markLeft(Connection c, long tenantId, String table, RowKeys keys, List<String> left) throws SQLException {
+        if (left.isEmpty()) return;
+        // Read as rows of the table, each value in its column's type: the keys are then written as a scan writes them.
+        Scanned old = new Scanned("jsonb_populate_recordset(NULL::" + SCHEMA + "." + quoteIdent(table) + ", ?::jsonb) WHERE TRUE",
+            List.of("[" + String.join(",", left) + "]"));
+        try {
+            Jdbc.underSavepoint(c, "SearchProjectionRunHook.markLeft", cx -> {
+                TemporalText.utcSession(cx);
+                for (TableTarget target : keys.targets()) mark(cx, tenantId, target, old, LEFT_REASON);
+                return null;
+            });
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "SearchProjectionRunHook: the keys rows of %s.%s left could not be marked for tenant %s — their "
+                + "documents may be out of date until the indexes over it are rebuilt", SCHEMA, table, tenantId);
         }
     }
 
@@ -182,6 +269,11 @@ public class SearchProjectionRunHook {
      * (design doc §5): same predicate, same table discovery, only the trigger differs.
      */
     Map<String, List<TableTarget>> targetsByTable(long tenantId) throws SQLException {
+        return targets(tenantId, m -> true);
+    }
+
+    /** {@link #targetsByTable(long)}, of the entities {@code wanted} keeps. */
+    private Map<String, List<TableTarget>> targets(long tenantId, Predicate<EntityManifest> wanted) throws SQLException {
         // Group by physical table FIRST, entity second -- not the other way around. Two match:
         // entities can source the same t_* table; if each ran its own scan-then-advance transaction
         // independently, the second one to commit would read a watermark the first one already moved
@@ -190,17 +282,15 @@ public class SearchProjectionRunHook {
         // (tenant, table), by design). One scan per table, shared by every entity sourcing it, avoids
         // the race entirely: the watermark advances only once ALL of that table's entities have been
         // marked from the exact same scanned range.
-        Map<String, List<String>> indexNamesByEntity;
-        try (Connection c = ds.getConnection()) {
-            indexNamesByEntity = markStore.validIndexNamesByEntity(c, tenantId);
-        }
-
         Map<String, List<TableTarget>> targetsByTable = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> e : indexNamesByEntity.entrySet()) {
+        for (Map.Entry<String, List<String>> e : indexNamesByEntity(tenantId).entrySet()) {
             String entityName = e.getKey();
             List<String> indexNames = e.getValue();
 
-            Optional<EntityManifest> stored = storedManifest(entityName);
+            // The copy in memory first: a write asks this for each batch, and most tables are read by few entities.
+            EntityManifest known = registry.findHubwide(entityName);
+            if (known != null && !wanted.test(known)) continue;
+            Optional<EntityManifest> stored = storedManifest(entityName).filter(wanted);
             if (stored.isEmpty()) continue; // no longer stored (a resolution entity's own sources are CascadeResolver's job, row 1')
 
             EntityManifest m = stored.get();
@@ -231,6 +321,12 @@ public class SearchProjectionRunHook {
             }
         }
         return targetsByTable;
+    }
+
+    private Map<String, List<String>> indexNamesByEntity(long tenantId) throws SQLException {
+        try (Connection c = ds.getConnection()) {
+            return markStore.validIndexNamesByEntity(c, tenantId);
+        }
     }
 
     /**
@@ -283,14 +379,8 @@ public class SearchProjectionRunHook {
                 // watermark moves — the fix for the shared-table race: none of them can see the
                 // watermark already advanced past rows they had not yet been marked for.
                 // Every distinct key in range is marked when this loop ends, uncommitted until the advance below.
-                for (TableTarget target : targets) {
-                    // #847: a lookup's targets mark through its sources, in the same transaction as the advance below.
-                    switch (target) {
-                        case SourceTarget s -> markMatchKeys(c, s, table, tenantId, watermark);
-                        case LookupTarget l -> markLookupKeys(c, l, table, tenantId, watermark);
-                        case ResolvedLookupTarget r -> markResolvedLookupKeys(c, r, table, tenantId, watermark);
-                    }
-                }
+                Scanned changed = changedRows(table, tenantId, watermark);
+                for (TableTarget target : targets) mark(c, tenantId, target, changed, target.reason());
                 // Advance to the max _ingested_at actually observed, never to now(): advancing to
                 // now() risks missing a row committed between this scan and now() under a
                 // concurrent write to the SAME table from a DIFFERENT run. Design doc §3. Also never
@@ -340,6 +430,11 @@ public class SearchProjectionRunHook {
      * {@code xact_start} at or before the clock reading — the margin keeps it behind the bound. Any
      * transaction that started at or before the returned instant has committed by the time it is read.
      *
+     * <p>A session whose state is {@code idle} is left out: it has no transaction of its own, and nothing to commit. It
+     * shows an {@code xact_start} only while it catches up on what another session's DDL invalidated, in a transaction
+     * PostgreSQL dates from the session's last statement, minutes ago perhaps. {@code idle in transaction} is another
+     * state, and counts.
+     *
      * <p>Scoped to {@code current_database()} ({@code pg_stat_activity} is cluster-wide). {@code
      * xact_start} of another role's session is only visible to a role that may read it: it works here
      * because every {@code connector.t_*} writer runs as the same {@code lumnik_admin} role as this
@@ -349,7 +444,7 @@ public class SearchProjectionRunHook {
         return Jdbc.queryOne(ds, "SearchProjectionRunHook.safeBoundAdmin",
                 "SELECT least(clock_timestamp(), coalesce(min(xact_start), clock_timestamp())) "
               + "- make_interval(secs => ?) "
-              + "FROM pg_stat_activity WHERE xact_start IS NOT NULL "
+              + "FROM pg_stat_activity WHERE xact_start IS NOT NULL AND state IS DISTINCT FROM 'idle' "
               + "AND pid <> pg_backend_pid() AND datname = current_database()",
                 ps -> ps.setDouble(1, COMMIT_ORDER_SAFETY_MARGIN.toMillis() / 1000.0),
                 rs -> Jdbc.instant(rs, 1))
@@ -496,57 +591,59 @@ public class SearchProjectionRunHook {
             .orElse(null);
     }
 
-    private void markMatchKeys(Connection c, SourceTarget target, String table, long tenantId,
-                               Optional<Instant> watermark) throws SQLException {
-        String fromWhere = " FROM " + table + " WHERE tenant_id = ?" + watermarkPredicate(watermark);
-        markKeys(c, tenantId, target, target.matchKeyExprs(), fromWhere, leadingBinds(watermark, tenantId),
-            MatchKeyEncoding::encode);
+    /** Rows of a target's table, what follows FROM (a WHERE included) and its binds: those a scan found, or those a write left. */
+    private record Scanned(String from, List<Object> binds) {
+        List<Object> bindsAfter(Object... leading) {
+            List<Object> all = new ArrayList<>(List.of(leading));
+            all.addAll(binds);
+            return all;
+        }
+    }
+
+    /** The rows of {@code table} changed since the watermark ({@code _ingested_at > watermark}, absent = -infinity). */
+    private static Scanned changedRows(String table, long tenantId, Optional<Instant> watermark) {
+        return watermark
+            .map(w -> new Scanned(table + " WHERE tenant_id = ? AND _ingested_at > ?", List.of(tenantId, Timestamp.from(w))))
+            .orElseGet(() -> new Scanned(table + " WHERE tenant_id = ?", List.of(tenantId)));
+    }
+
+    /** #847: a lookup's targets mark through its sources, in the caller's transaction. */
+    private void mark(Connection c, long tenantId, TableTarget target, Scanned rows, String reason) throws SQLException {
+        switch (target) {
+            case SourceTarget s -> markKeys(c, tenantId, s, reason, s.matchKeyExprs(), " FROM " + rows.from(), rows.binds(),
+                MatchKeyEncoding::encode);
+            case LookupTarget l -> markLookupKeys(c, l, rows, tenantId, reason);
+            case ResolvedLookupTarget r -> markResolvedLookupKeys(c, r, rows, tenantId, reason);
+        }
     }
 
     /**
      * #847: marks the encoded match keys of every row of the lookup's source whose {@code from} value is a lookup
-     * key changed since the watermark ({@code _ingested_at > watermark}, absent = -infinity). The changed
-     * keys are never materialised: they stay a sub-select, so a first load of a big lookup costs one
+     * key of {@code lookupRows}. The keys are never materialised: they stay a sub-select, so a first load of a big lookup costs one
      * semi-join, not a key list. Marking a superset is safe (marks are idempotent); missing a
      * key is not.
      */
-    private void markLookupKeys(Connection c, LookupTarget target, String lookupTable, long tenantId,
-                                Optional<Instant> watermark) throws SQLException {
+    private void markLookupKeys(Connection c, LookupTarget target, Scanned lookupRows, long tenantId, String reason) throws SQLException {
         String fromWhere = " FROM " + SCHEMA + "." + quoteIdent(target.sourceTable())
-            + " WHERE tenant_id = ? AND " + target.fromKey() + " IN (SELECT " + target.toKey() + " FROM " + lookupTable
-            + " WHERE tenant_id = ?" + watermarkPredicate(watermark) + ")";
-        markKeys(c, tenantId, target, target.matchKeyExprs(), fromWhere,
-            leadingBinds(watermark, tenantId, tenantId), MatchKeyEncoding::encode);
+            + " WHERE tenant_id = ? AND " + target.fromKey() + " IN (SELECT " + target.toKey() + " FROM " + lookupRows.from() + ")";
+        markKeys(c, tenantId, target, reason, target.matchKeyExprs(), fromWhere, lookupRows.bindsAfter(tenantId),
+            MatchKeyEncoding::encode);
     }
 
     /**
      * #850: marks the {@code entity_id} of every resolved identity of the lookup's source whose {@code from} value is
-     * a lookup key changed since the watermark. Admin pool: the SQL is the only isolation — the tenant is bound on the
-     * source, {@code core.entity_identity} is correlated to it, the lookup sub-select binds it again. The changed
+     * a lookup key of {@code lookupRows}. Admin pool: the SQL is the only isolation — the tenant is bound on the
+     * source, {@code core.entity_identity} is correlated to it, the lookup sub-select binds it again. The
      * keys stay a sub-select (never materialised); {@code DISTINCT} marks an identity once when several rows reach it.
      */
-    private void markResolvedLookupKeys(Connection c, ResolvedLookupTarget target, String lookupTable,
-                                        long tenantId, Optional<Instant> watermark) throws SQLException {
+    private void markResolvedLookupKeys(Connection c, ResolvedLookupTarget target, Scanned lookupRows,
+                                        long tenantId, String reason) throws SQLException {
         String fromWhere = " FROM " + SCHEMA + "." + quoteIdent(target.sourceTable()) + " s"
             + " JOIN core.entity_identity ei ON ei.tenant_id = s.tenant_id AND ei.entity_type = ? AND ei.source = ?"
             + " AND ei.source_id = s." + quoteIdent(target.physicalIdentityCol()) + "::text AND ei.state = 'resolved'"
-            + " WHERE s.tenant_id = ? AND " + target.fromKey() + " IN (SELECT " + target.toKey() + " FROM " + lookupTable
-            + " WHERE tenant_id = ?" + watermarkPredicate(watermark) + ")";
-        List<Object> binds = new ArrayList<>(List.of(target.entityType(), target.sourceTable(), tenantId, tenantId));
-        watermark.ifPresent(w -> binds.add(Timestamp.from(w)));
-        markKeys(c, tenantId, target, List.of("ei.entity_id"), fromWhere, binds, row -> row.get(0));
-    }
-
-    private static String watermarkPredicate(Optional<Instant> watermark) {
-        return watermark.isPresent() ? " AND _ingested_at > ?" : "";
-    }
-
-    /** The binds of {@code fromWhere}'s own placeholders, in order: each tenant, then the watermark if any. */
-    private static List<Object> leadingBinds(Optional<Instant> watermark, long... tenants) {
-        List<Object> binds = new ArrayList<>();
-        for (long t : tenants) binds.add(t);
-        watermark.ifPresent(w -> binds.add(Timestamp.from(w)));
-        return binds;
+            + " WHERE s.tenant_id = ? AND " + target.fromKey() + " IN (SELECT " + target.toKey() + " FROM " + lookupRows.from() + ")";
+        markKeys(c, tenantId, target, reason, List.of("ei.entity_id"), fromWhere,
+            lookupRows.bindsAfter(target.entityType(), target.sourceTable(), tenantId), row -> row.get(0));
     }
 
     /**
@@ -557,7 +654,7 @@ public class SearchProjectionRunHook {
      * queue behind each other instead of deadlocking. Every column is cast to {@code ::text}, matching {@code
      * EntityViewCompiler}'s own {@code _canonical_key} cast (code review).
      */
-    private void markKeys(Connection c, long tenantId, TableTarget target, List<String> keyExprs, String fromWhere,
+    private void markKeys(Connection c, long tenantId, TableTarget target, String reason, List<String> keyExprs, String fromWhere,
                           List<Object> binds, Function<List<String>, String> encode) throws SQLException {
         StringBuilder sql = new StringBuilder("SELECT DISTINCT ");
         appendCastedCols(sql, keyExprs);
@@ -577,18 +674,18 @@ public class SearchProjectionRunHook {
                     for (int i = 1; i <= keyExprs.size(); i++) values.add(rs.getString(i));
                     slice.add(encode.apply(values));
                     if (slice.size() == matchKeysBatchSize) {
-                        markSlice(c, tenantId, target, slice);
+                        markSlice(c, tenantId, target, slice, reason);
                         slice = new ArrayList<>(matchKeysBatchSize);
                     }
                 }
-                if (!slice.isEmpty()) markSlice(c, tenantId, target, slice);
+                if (!slice.isEmpty()) markSlice(c, tenantId, target, slice, reason);
             }
         }
     }
 
-    private void markSlice(Connection c, long tenantId, TableTarget target, List<String> slice) {
+    private void markSlice(Connection c, long tenantId, TableTarget target, List<String> slice, String reason) {
         for (String indexName : target.indexNames()) {
-            markStore.markKeysAsAdmin(c, tenantId, indexName, target.entity(), slice, target.reason());
+            markStore.markKeysAsAdmin(c, tenantId, indexName, target.entity(), slice, reason);
         }
     }
 

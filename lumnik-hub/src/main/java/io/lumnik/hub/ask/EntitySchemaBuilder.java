@@ -6,6 +6,7 @@ import io.lumnik.common.text.Text;
 import io.lumnik.extraction.spi.ask.MetricCitation.CitedMeasure;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.entity.EntityFormulaCitation;
+import io.lumnik.hub.entity.resolution.EntityResolutionState;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
@@ -21,6 +22,7 @@ import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -249,8 +251,8 @@ public class EntitySchemaBuilder {
      * DomainGuard} checks literal filters, and {@code NULL} is never a literal one writes on the
      * right of {@code =}. The caveat instead lives in the description text, where a model reads it
      * before deciding how to phrase a count: the LEFT JOIN means a row with no resolution pass yet
-     * carries {@code _resolution IS NULL}, not one of the four states — a query that only branches
-     * on those four would silently omit exactly the rows the "how many were not resolved" question
+     * carries {@code _resolution IS NULL}, not one of the states — a query that only branches
+     * on those would silently omit exactly the rows the "how many were not resolved" question
      * is asking about.
      */
     private static void addResolutionColumns(List<SchemaCard.Column> cols) {
@@ -263,6 +265,6 @@ public class EntitySchemaBuilder {
                 + "has processed this row yet — treat NULL together with the non-resolved states "
                 + "when counting rows that are not resolved, or the count will silently omit rows "
                 + "still waiting for a pass.",
-            "resolved", List.of("resolved", "ambiguous", "unresolved_no_rule", "unresolved_provider")));
+            "resolved", Arrays.stream(EntityResolutionState.values()).map(EntityResolutionState::sqlValue).toList()));
     }
 }

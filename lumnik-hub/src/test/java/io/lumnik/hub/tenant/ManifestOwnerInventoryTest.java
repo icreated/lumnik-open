@@ -34,7 +34,7 @@ class ManifestOwnerInventoryTest {
       Map.entry("EntityRegistry.loadFromDb", "the registry's hub-wide load; EntityRegistry filters per tenant on read"),
       Map.entry("EntityRegistry.fingerprint", "the registry's change check over every row"),
       Map.entry("EntityRegistry.readRow", "the registry's reload of one name, filtered per tenant on read"),
-      Map.entry("EntityRegistry.storedHubwide", "the hub's own work, through a binding an apply checked"),
+      Map.entry("EntityRegistry#STORED", "the hub's own work, through a binding an apply checked"),
       Map.entry("EntityViewCompiler.storedYaml", "names a view's SQL already joins: compiling it, not reading for a tenant"),
       Map.entry("EntityViewCompiler.holdReader", "locks the rows of the Entities whose views read one applied: names "
           + "the catalogue gave, whoever owns them (#2728)"),

@@ -103,6 +103,37 @@ C-004  Levage Lyon          compta@groupe-rhone.example               {}
 customer (the data changed, or so did a rule), the row becomes *ambiguous* and waits for you. Only
 a [correction](#correct-it) moves it.
 
+## When a row leaves its source
+
+The CRM deletes contact `9001` and creates it again as `9101`, with the same email. After the next run, `9101` has taken
+its place on the customer:
+
+```
+$ lm entity get Customer --filter code=C-001
+CODE   NAME              EMAIL                             CRM_ID  _CONFLICTS
+C-001  Hydraulique Lyon  contact@hydraulique-lyon.example  9101    {"name": [{"src": "t_res_erp", "value": "Hydraulique Lyon"}, {"src": "t_res_crm", "value": "HYDRAULIQUE LYON"}], "email": [{"src": "t_res_erp", "value": "contact@hydraulique-lyon.example"}, {"src": "t_res_crm", "value": "Contact@Hydraulique-Lyon.example"}]}
+```
+
+The history of `9001` ends with `GONE`:
+
+```
+$ lm entity history Customer t_res_crm 9001
+OCCURRED_AT          OUTCOME   RULE   PROVIDER  CANDIDATES                            SET_ASIDE  DECIDED_BY  RUN_ID                                ASSERTED_BY  REASON
+2026-12-31 10:44:24  RESOLVED  email            88826444-46c3-4970-8951-1c344ddd4b74             automatic
+2026-12-31 10:44:25  GONE                       88826444-46c3-4970-8951-1c344ddd4b74             automatic   f1b464d0-66b3-4b6c-b835-d03574727369
+```
+
+- **The row comes back as it was?** It finds its customer again, and the corrections you made on it.
+- **It comes back changed?** The rules decide again. If its external id now names another customer, it becomes *ambiguous* and
+  waits for you.
+- **Two contacts share one email, and the one on the customer is deleted?** The other one becomes *ambiguous*, because it
+  already has an identity of its own. It waits for you.
+- **The table kept the row?** Then nothing is freed. A one-file connector removes the rows its file no longer holds; a
+  folder never does ([full refresh](connectors/csv.md#one-file-is-the-table-full-refresh)).
+- **The row left the table another way?** Run `lm entity resolve NAME`: it checks every source.
+- **You delete the entity, then apply it again under the same name?** Its identities, corrections and history are still
+  there. Run `lm entity resolve NAME` after the apply.
+
 ## Review what it could not decide
 
 ```

@@ -127,9 +127,6 @@ class AdminDatasourceTenantGuardTest {
           "recovery of stale Running rows, all tenants; the join reads each run's connector NAME "
           + "for the operator's warning, keyed by that run's own connector_id — it reads one more "
           + "table, not one more tenant. The failing write goes through ConnectorEngine.finalizeRun"),
-      e("ExportScheduler:select:connector.export_manifest",
-          "cross-tenant due-export scan over definitions only (tenant, name, schedule, created_at); "
-          + "the run it starts binds its own tenant and reads rows under RLS"),
       e("SearchIndexRevalidator:select:core.search_index",
           "an Entity is deployment-global, so its re-apply re-checks every tenant's SearchIndex over it "
           + "(#669); it reads definitions only (tenant, name, manifest) and each invalidating UPDATE "
@@ -215,16 +212,12 @@ class AdminDatasourceTenantGuardTest {
       e("DynamicTableRegistry:delete:connector.dynamic_table",
           "purge keyed by a tenant-unique connector UUID; the SELECT and INSERT here ARE scoped"),
       e("DynamicTableRegistry:select:connector.dynamic_table",
-          "dependentViews enumerates a connector's tables (keyed by tenant-unique connector UUID, "
+          "viewedTables enumerates a connector's tables (keyed by tenant-unique connector UUID, "
           + "like purge) to ask pg_depend which views block the drop — the same tenant-safe key; and "
           + "purge asks whether ANY tenant still registers a table before dropping it (#1186)"),
       e("DynamicTableRegistry:select:connector.connector_run",
           "purge picks a connector's rows in a shared table by its runs, keyed by the tenant-unique "
           + "connector UUID (#1186)"),
-      e("WorkflowDormancySweep:select:core.workflow_manifest",
-          "the dormancy sweep's cross-tenant scan for which tenants have a workflow to check"),
-      e("WorkflowDueSweep:select:core.workflow_manifest",
-          "the due sweep's cross-tenant scan for which tenants have a workflow to check"),
       e("EntryBaseline:select:core.workflow_manifest",
           "the entry sweep's cross-tenant scan for which tenants have a workflow with entries (#2232)"),
       e("TenantListResource:select:identity.app_user,identity.org",

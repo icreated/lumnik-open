@@ -105,7 +105,7 @@ public class MultiTargetWriter {
   /** {@link HybridJsonbWriter#prepare} of a target. */
   public Map<String, SqlType> prepareHybrid(MappingTarget.HybridJsonb hj, long tenantId, UUID connectorId) {
     return hybridJsonbWriter.prepare(new HybridJsonbSpec(hj.table(), hj.uniqueKeyPath(), hj.promote(), hj.uniqueKeyTransform()),
-        tenantId, connectorId);
+        tenantId, connectorId, hj.endpointId());
   }
 
   private HybridJsonbWriter.Written writeHybrid(MappingTarget.HybridJsonb hj, List<Map<String, Object>> items,

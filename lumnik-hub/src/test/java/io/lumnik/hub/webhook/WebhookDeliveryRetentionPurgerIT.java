@@ -131,7 +131,8 @@ class WebhookDeliveryRetentionPurgerIT {
         int deleted = Jdbc.update(adminDs, "WebhookDeliveryRetentionPurgerIT.batch",
             WebhookDeliveryRetentionPurger.PURGE_BATCH_SQL, ps -> {
                 ps.setInt(1, 90);
-                ps.setInt(2, 5);
+                ps.setInt(2, 90);
+                ps.setInt(3, 5);
             });
 
         assertThat(deleted).isEqualTo(5);
@@ -154,7 +155,8 @@ class WebhookDeliveryRetentionPurgerIT {
                 try (PreparedStatement ps = c.prepareStatement(
                         "EXPLAIN (FORMAT JSON) " + WebhookDeliveryRetentionPurger.PURGE_BATCH_SQL)) {
                     ps.setInt(1, 90);
-                    ps.setInt(2, 1000);
+                    ps.setInt(2, 90);
+                    ps.setInt(3, 1000);
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
                         collect(MAPPER.readTree(rs.getString(1)).get(0).path("Plan"), nodes);

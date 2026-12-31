@@ -91,23 +91,32 @@ public enum ColumnKind {
         return of(pgType, null);
     }
 
+    /** The last day a timestamp holds. A date goes further, and its cast then fails: one mistyped year, no view. */
+    private static final String LAST_INSTANTS_DAY = "DATE '294276-12-31'";
+
     /**
      * The SQL fragment ordering a column of this kind against a validated operand. Ordering rides a
      * CASE guard: PG does not guarantee WHERE predicate order, so a bare AND shape-check could cast a
      * dirty row first and 500 — CASE fixes the evaluation order, and a row whose text is not of the
      * operand's shape (the incomparable) falls to ELSE false. A {@link #FLOAT} is the exception: it is
      * already numeric, and its text form can be scientific ({@code 1e-05}, {@code 1e+20}), which the
-     * shape would reject, so it compares natively. The operator and shape come from closed internal
+     * shape would reject, so it compares natively. So does a date or a timestamp, once the catalog says the column
+     * still is one (#2867): {@code infinity}, the end of what has none, is after every date
+     * — its text has no date's shape, and it was on neither side of any. The operator and shape come from closed internal
      * sets; {@code operandSql} is {@code ?} or a literal {@link FilterSql} quoted, never caller text.
      * Throws for a kind that cannot order — the filter gate refuses
-     * those first, so reaching here is a bug, never user input.
+     * those first, so reaching here is a bug, never user input. {@code liveType} is the column's type in the catalog,
+     * null when unknown: a card can be older than its table.
      *
      * <p>It stays the semantic authority: {@link NativeFilter} only adds a necessary condition beside it (#2177).
      */
-    String orderingSql(String quotedColumn, String op, ViewFilter.OperandType operand, String operandSql) {
+    String orderingSql(String quotedColumn, String op, ViewFilter.OperandType operand, String operandSql, String liveType) {
         if (!orders) throw new IllegalStateException(this + " cannot be ordered: " + quotedColumn + " " + op);
         boolean numeric = operand == ViewFilter.OperandType.NUMERIC;
         if (numeric && this == FLOAT) return quotedColumn + " " + op + " " + operandSql + "::float8";
+        if (!numeric && temporal() && liveType != null && ofType(liveType).temporal())
+            return (ofType(liveType) != DATE ? quotedColumn : "(CASE WHEN " + quotedColumn + " > " + LAST_INSTANTS_DAY + " THEN "
+                + LAST_INSTANTS_DAY + " ELSE " + quotedColumn + " END)") + "::timestamptz " + op + " " + operandSql + "::timestamptz";
         String shape = numeric ? ViewFilter.NUMERIC_SHAPE : ViewFilter.TEMPORAL_SHAPE;
         String cast = numeric ? "numeric" : "timestamptz";
         return "CASE WHEN " + quotedColumn + "::text ~ '" + shape + "' "

@@ -15,7 +15,7 @@
 import { html } from './html.mjs';
 import { Fiches } from './components/fiches.mjs';
 import { Inbox } from './components/inbox.mjs';
-import { desk, listOpen, openCount } from './inbox.mjs';
+import { desk } from './inbox.mjs';
 import { Chat } from './components/chat.mjs';
 import { Search } from './components/search.mjs';
 import { probeSearch } from './search.mjs';
@@ -41,11 +41,9 @@ export const TABS = [
     id: 'inbox', label: 'Décisions', icon: '⚡',
     screen: (ctx) => html`<${Inbox} api=${ctx.api} scope=${ctx.scope} onBadge=${(n) => ctx.setBadge('inbox', n)}
       explains=${ctx.explains} />`,
-    // C3: the badge shows what waits from the first frame, without visiting the tab. Quiet: a
-    // failure leaves the badge as it was.
-    boot: (ctx) => listOpen(ctx.api, ctx.scope)
-      .then((list) => ctx.setBadge('inbox', openCount(desk.marked(list))))
-      .catch(() => {}),
+    // C3: the badge shows what waits from the first frame, without visiting the tab, and as long as the app is
+    // open (#2865). Quiet: a failure leaves the badge as it was.
+    boot: (ctx) => desk.look(ctx.api, ctx.scope, (n) => ctx.setBadge('inbox', n)).catch(() => {}),
   },
   {
     id: 'chat', label: 'Chat', icon: '✶',
@@ -126,7 +124,7 @@ export function has(effective, id) {
 }
 
 /**
- * Runs each effective entry's quiet start-up work, once. One failing boot never stops the others
+ * Runs each effective entry's quiet work: at start-up, then each time the app reads again (#2865). One failing boot never stops the others
  * or the app: this is a convenience (a badge), not a precondition.
  */
 export async function runBoots(effective, ctx) {

@@ -7,6 +7,7 @@ import io.lumnik.hub.export.ExportManifestStore;
 import io.lumnik.hub.export.MetricRead;
 import io.lumnik.hub.export.SnapshotStats;
 import io.lumnik.hub.export.destination.PublishedArtifact;
+import io.lumnik.hub.tenant.PausedTenants;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -103,7 +104,10 @@ public class ExportRunLedger {
     /** The export was removed since the caller read it (#2394): nothing was claimed. */
     public record Gone() implements Claim {}
 
-    /** The export was removed and applied again since the caller read it (#2394): another id holds its name. */
+    /**
+     * The export is not the one the caller read any more: removed and applied again (#2394), another id holds its name; or
+     * its schedule was changed or removed (#2868), or its tenant paused (#2869), and the slot asked for is not owed.
+     */
     public record Changed() implements Claim {}
 
     /** #2485: a unit moved under the Export, {@code cause} says which; nothing runs it until it is applied again. */
@@ -132,7 +136,9 @@ public class ExportRunLedger {
      * its export is still the one the caller read (#2394): the id stored under its name, read under the share lock a
      * removal's exclusive lock excludes. A claim during a removal waits for it, then claims nothing — {@link Gone}, or
      * {@link Changed} when the name was applied again meanwhile; a removal after the claim waits for its commit, then
-     * sees the run in flight. No start path can skip it: it is the claim.
+     * sees the run in flight. No start path can skip it: it is the claim. Under that same lock, the first run of a cron
+     * slot asks the schedule stored now (#2868): the scheduler lists the slots first and starts them after, and an apply
+     * may land in between.
      */
     public static Claim claim(Connection conn, NewRun run, boolean queued) {
         return switch (ExportManifestStore.standing(conn, run.tenantId(), run.exportName(), run.exportId())) {
@@ -140,8 +146,22 @@ public class ExportRunLedger {
             case CHANGED -> new Changed();
             case SUSPENDED -> new Suspended(
                 ExportManifestStore.unitSuspended(conn, run.tenantId(), run.exportName()).orElseThrow());
-            case STORED -> insert(conn, run, queued);
+            case STORED -> stillOwed(conn, run) ? insert(conn, run, queued) : new Changed();
         };
+    }
+
+    /**
+     * Whether the stored schedule still owes the slot {@code run} is for: its tenant is not paused, nor came back after the
+     * slot (#2869). A run of no slot, and a retry of one, need none.
+     */
+    private static boolean stillOwed(Connection conn, NewRun run) {
+        if (!(run.cause() instanceof RunCause.Scheduled slot) || run.attempt() > 1) return true;
+        return Jdbc.queryOne(conn, "ExportRunLedger.stillOwed", "SELECT schedule, "
+                + PausedTenants.since("scheduled_since", "tenant_id") + " FROM connector.export_manifest WHERE tenant_id = ? "
+                + "AND id = ? AND schedule IS NOT NULL AND " + PausedTenants.active("tenant_id"), ps -> {
+                ps.setLong(1, run.tenantId());
+                ps.setObject(2, run.exportId());
+            }, rs -> DueRule.isSlot(rs.getString(1), Jdbc.instant(rs, 2), slot.occurrence())).orElse(false);
     }
 
     private static Claim insert(Connection conn, NewRun run, boolean queued) {

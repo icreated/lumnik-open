@@ -251,6 +251,18 @@ public record ViewFilter(String column, String op, String value, String operandC
         return null;
     }
 
+    /** Whether a cell and a filter's value are one text, the blanks at the end set aside: a CHAR column adds them (#2867). */
+    public static boolean sameText(String cell, String value) {
+        return withoutTrailingBlanks(cell).equals(withoutTrailingBlanks(value));
+    }
+
+    /** {@code text} without the spaces it ends with, and no other blank: PostgreSQL's {@code rtrim}. */
+    public static String withoutTrailingBlanks(String text) {
+        int end = text.length();
+        while (end > 0 && text.charAt(end - 1) == ' ') end--;
+        return text.substring(0, end);
+    }
+
     /** Whether the value is a date or date-time, whatever the operator. */
     public boolean temporalOperand() {
         return isTemporal(value);
@@ -260,13 +272,26 @@ public record ViewFilter(String column, String op, String value, String operandC
     private static final Pattern NUMERIC = Pattern.compile("^\\s*-?[0-9]{1,38}([.][0-9]{1,38})?\\s*$");
 
     /**
-     * The one rule by which {@code =} compares a number by value (#1338) — a view, an entity read, an export, and
+     * The plain numbers {@code =} compares by value (#1338), {@link #equalsAsNumber} adding the scientific ones — and
      * Ask's canonical text ({@code SqlFilters.canonicalNumber}): a plain decimal of at most 38 digits each side of
      * the point. A longer value would cost the database a cast and, past numeric's own range, fail the read instead of
      * matching nothing; it keeps the exact-text comparison.
      */
     public static boolean isNumeric(String value) {
         return value != null && NUMERIC.matcher(value).matches();
+    }
+
+    /** {@link #NUMERIC} with an exponent of three digits at most, which a double needs. */
+    private static final Pattern SCIENTIFIC =
+        Pattern.compile("^\\s*-?[0-9]{1,38}([.][0-9]{1,38})?[eE][+-]?[0-9]{1,3}\\s*$");
+
+    /**
+     * Whether {@code =} on a number column compares {@code value} by value: {@link #isNumeric}, or a number in scientific
+     * notation a double can hold — the app sends back {@code 0.0000001} as JavaScript writes it, {@code 1e-7} (#2867). No
+     * cast of either can fail. Ask reads the model's literals by {@link #isNumeric} alone.
+     */
+    public static boolean equalsAsNumber(String value) {
+        return isNumeric(value) || value != null && SCIENTIFIC.matcher(value).matches() && fitsADouble(value);
     }
 
     /** The shape first, so nothing absurd reaches the parser, then the parser: a date or a date-time. */

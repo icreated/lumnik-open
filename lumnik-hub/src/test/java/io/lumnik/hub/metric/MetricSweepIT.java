@@ -13,6 +13,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantPause;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
 /**
@@ -213,8 +215,9 @@ class MetricSweepIT {
             ps -> ps.setString(1, METRIC), rs -> rs.getString(1))).contains("0 -");
     }
 
+    /** #2869: a deactivated tenant is paused, its results are there when it comes back. */
     @Test
-    void an_archived_tenant_is_dropped_from_the_sweep_with_its_rows() {
+    void a_paused_tenant_keeps_its_rows_through_the_sweep() {
         sql("INSERT INTO identity.tenant (id, code, name, created_at, updated_at) VALUES (" + NEW_TENANT
             + ", 't2156sweep', 'Sweep', now(), now())");
         applied(SHARED, DeploymentTenancy.HUBADMIN_TENANT);
@@ -228,8 +231,8 @@ class MetricSweepIT {
         sql("UPDATE identity.tenant SET archived_at = now() WHERE id = " + NEW_TENANT);
 
         scheduler.sweep();
-        assertThat(generations(SHARED, NEW_TENANT)).isZero();
-        assertThat(obligation(SHARED, NEW_TENANT)).isNull();
+        assertThat(generations(SHARED, NEW_TENANT)).isEqualTo(1);
+        assertThat(obligation(SHARED, NEW_TENANT)).isNotNull();
         assertThat(generations(SHARED, 1L)).as("a live tenant keeps its own").isEqualTo(1);
     }
 
@@ -264,6 +267,27 @@ class MetricSweepIT {
 
         assertThat(generations(SHARED, NEW_TENANT)).as("the next obligation was served").isEqualTo(1);
         assertThat(obligation(SHARED, 1L)).as("the failed one stays due").isEqualTo("apply");
+    }
+
+    /** #2869: the batch is read once; a tenant paused while another's metric is built keeps its obligation. */
+    @Test
+    void a_tenant_paused_during_the_batch_waits_for_its_return() {
+        TenantPause.pause(adminDs, NEW_TENANT);
+        TenantPause.resume(adminDs, NEW_TENANT);
+        applied(SHARED, DeploymentTenancy.HUBADMIN_TENANT);
+        doAnswer(build -> {
+            TenantPause.pause(adminDs, NEW_TENANT);
+            return build.callRealMethod();
+        }).when(materializer).materialize(argThat(d -> d != null && d.tenant() == 1L && SHARED.equals(d.metric())));
+
+        scheduler.drain();
+
+        assertThat(generations(SHARED, 1L)).isEqualTo(1);
+        assertThat(generations(SHARED, NEW_TENANT)).as("not built in the pause").isZero();
+        assertThat(obligation(SHARED, NEW_TENANT)).isEqualTo("apply");
+        TenantPause.resume(adminDs, NEW_TENANT);
+        scheduler.drain();
+        assertThat(generations(SHARED, NEW_TENANT)).isEqualTo(1);
     }
 
     // --- a run that changed nothing moves the date, a mutation owes a build (#2168) ---

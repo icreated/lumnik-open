@@ -47,6 +47,18 @@ test('a number with its margin, in French', () => {
   assert.deepEqual(s['Groupe'], ['code P-1003']);
 });
 
+// #2865: the value a condition holds for never reads as its limit, nor as zero
+test('the value read keeps every digit that proves the condition', () => {
+  const why = (...c) => sections(withReading({}, cond(...c)))['Pourquoi'][0];
+  const limit = (value) => ({ kind: 'numeric', value });
+  assert.equal(why('ratio', '>', 0.05004, limit('0.05'), '<='), 'ratio > 0,05 : 0,05004');
+  assert.equal(why('conc', '>', 0.00025, limit('0.0001'), '<=', 'mg/L'), 'conc > 0,0001 : 0,00025 mg/L');
+  assert.equal(why('ph', '<', 6.99996, limit('7'), '>='), 'ph < 7 : 6,99996');
+  assert.equal(why('share', '>', 25.004, limit('25'), '<=', '%'), 'share > 25 : 25,004 %');
+  assert.equal(why('share', '>', 25.016, limit('25'), '<=', '%'), 'share > 25 : 25,02 %', 'the cut still proves it');
+  assert.equal(why('x', '>', 1.23456, { kind: 'column', column: 'y' }, '<='), 'x > y : 1,2346');
+});
+
 // #2400: the source holding the result's date, as the door names it beside the evidence, follows the date; none named,
 // the line is as before. A joined metric's head is never given the decision's source: it is the head result's.
 test('the source holding the result\'s date follows it', () => {
@@ -870,8 +882,8 @@ function slowHub() {
   const calls = [];
   return {
     json: (url) => new Promise((resolve, reject) => { calls.push({ url, resolve, reject }); }),
-    async answer(part, value) {
-      const at = calls.findIndex((c) => c.url.includes(part));
+    answerLast(part, value) { return this.answer(part, value, calls.findLastIndex((c) => c.url.includes(part))); },
+    async answer(part, value, at = calls.findIndex((c) => c.url.includes(part))) {
       assert.notEqual(at, -1, `no call to ${part}`);
       const [call] = calls.splice(at, 1);
       if (value instanceof Error) call.reject(value); else call.resolve(value);
@@ -886,9 +898,13 @@ function slowHub() {
 function tab(desk, api, seen) {
   const screen = { list: null, error: null };
   screen.leave = desk.open({ api, scope: 'desk', onList: (l) => { screen.list = l; }, onError: (e) => { screen.error = e; },
-    onBadge: (n) => { seen.badge = n; } });
+    onBadge: (n) => { seen.badge = n; }, onNews: (n) => { screen.news = n; } });
   return screen;
 }
+
+const OPEN = 'limit=200&scope';   // the read of what waits
+/** One read in the background, answered with `entries`. */
+async function look(desk, api, badge, entries) { desk.look(api, 'desk', badge); await api.answer(OPEN, entries); }
 
 const two = () => [{ id: 1, acked: false }, { id: 2, acked: false }];
 const drawn = (screen) => screen.list.entries.map((e) => (e.acked ? `${e.id} treated` : `${e.id} open`));
@@ -933,8 +949,11 @@ test('the tab left for good: the badge still goes down', async () => {
 
 test('a start-up count read before the 200 does not count the decision again', async () => {
   const { api, desk } = await pressedThenLeft();
+  let badge = null;
+  desk.look(api, 'desk', (count) => { badge = count; });
   await api.answer('/1/ack', {});
-  assert.equal(openCount(desk.marked({ entries: two(), more: false })), 1);
+  await api.answer(OPEN, two());
+  assert.equal(badge, 1);
 });
 
 test('a failure landing on the screen come back to is said on its card, and moves no badge', async () => {
@@ -985,4 +1004,88 @@ test('a list landing once its screen is left writes nothing, nor does its failur
   second.leave();
   await api.answer('limit=200&scope', new Error('down'));
   assert.equal(second.error, null);
+});
+
+// ── #2865: the app left open reads what waits again; the cards drawn never move under a finger (#2708) ──
+
+test('decisions that came since are counted on the badge and announced, the cards on screen left alone', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const screen = tab(desk, api, seen);
+  const badge = (n) => { seen.badge = n; };
+  await api.list(two());
+  await look(desk, api, badge, two());
+  assert.deepEqual([seen.badge, screen.news], [2, 0], 'nothing new');
+  await look(desk, api, badge, [{ id: 4, acked: false }, { id: 3, acked: false }, { id: 2, acked: false }]);
+  assert.equal(seen.badge, 3, 'what waits now: 1 was treated elsewhere');
+  assert.equal(screen.news, 2);
+  assert.deepEqual(drawn(screen), ['1 open', '2 open'], 'the cards stay where they are');
+  desk.treat(api, 2);
+  await api.answer('/2/ack', {});
+  assert.equal(seen.badge, 2, 'the new ones still count');
+  assert.deepEqual(drawn(screen), ['1 open', '2 treated']);
+});
+
+test('past 200 open, a decision treated lets an older one in: no news', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const screen = tab(desk, api, seen);
+  await api.list([{ id: 9, acked: false }, { id: 8, acked: false }]);
+  await look(desk, api, () => {}, [{ id: 8, acked: false }, { id: 3, acked: false }]);
+  assert.equal(screen.news, 0);
+});
+
+test('with the tab not shown, or its list still on its way, the count goes to the badge alone', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const badge = (n) => { seen.badge = n; };
+  await look(desk, api, badge, Array.from({ length: 200 }, (_, i) => ({ id: i + 1, acked: false })));
+  assert.equal(seen.badge, '200+');
+  desk.look(api, 'desk', badge);
+  const screen = tab(desk, api, seen);
+  await api.answer(OPEN, two());
+  assert.deepEqual([seen.badge, screen.news], [2, undefined]);
+});
+
+// ── two reads may cross: the clock's and the one made when the app comes back (#2938 review) ──
+
+test('an answer overtaken by a later one changes neither the badge nor the news', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const screen = tab(desk, api, seen);
+  const badge = (n) => { seen.badge = n; };
+  await api.list(two());
+  desk.look(api, 'desk', badge);
+  desk.look(api, 'desk', badge);
+  await api.answerLast(OPEN, [{ id: 3, acked: false }, ...two()]);
+  assert.deepEqual([seen.badge, screen.news], [3, 1]);
+  await api.answer(OPEN, two());
+  assert.deepEqual([seen.badge, screen.news], [3, 1], 'asked first, landed last');
+});
+
+test('a later read that fails leaves the earlier one its say', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const badge = (n) => { seen.badge = n; };
+  desk.look(api, 'desk', badge);
+  desk.look(api, 'desk', badge).catch(() => {});
+  await api.answerLast(OPEN, new Error('down'));
+  await api.answer(OPEN, two());
+  assert.equal(seen.badge, 2);
+});
+
+test('the list of the screen, overtaken by a background read, is drawn; the badge and the news stay the later ones', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  const screen = tab(desk, api, seen);
+  desk.look(api, 'desk', (n) => { seen.badge = n; });
+  await api.answerLast(OPEN, [{ id: 3, acked: false }, ...two()]);
+  await api.list(two());
+  assert.deepEqual(drawn(screen), ['1 open', '2 open']);
+  assert.deepEqual([seen.badge, screen.news], [3, 1]);
+});
+
+test('a background read overtaken by the list of the screen says nothing', async () => {
+  const api = slowHub(), desk = createDesk(), seen = {};
+  desk.look(api, 'desk', (n) => { seen.badge = n; });
+  const screen = tab(desk, api, seen);
+  await api.answerLast(OPEN, [{ id: 3, acked: false }, ...two()]);
+  await api.answer('all=true', []);
+  assert.deepEqual([seen.badge, screen.news], [3, 0]);
+  await api.answer(OPEN, two());
+  assert.deepEqual([seen.badge, screen.news], [3, 0]);
 });

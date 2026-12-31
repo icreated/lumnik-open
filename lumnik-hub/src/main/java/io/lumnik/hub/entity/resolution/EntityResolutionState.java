@@ -15,7 +15,9 @@ public enum EntityResolutionState {
   /** No rule in the cascade could produce a key at all — the row carries no usable identity data. */
   UNRESOLVED_NO_RULE,
   /** A {@code propose:} rule was reached and no candidate provider is available to answer it. */
-  UNRESOLVED_PROVIDER;
+  UNRESOLVED_PROVIDER,
+  /** Its row is no longer in its source (#2857): it holds no entity, is nobody's candidate, and is not to review. */
+  GONE;
 
   public String sqlValue() {
     return name().toLowerCase(Locale.ROOT);

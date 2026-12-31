@@ -3,9 +3,11 @@ package io.lumnik.hub.connector.csv;
 import io.lumnik.hub.validator.ValidationError;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * A mapping that types a column the table already holds as another type (#1882). A table keeps the types it was
@@ -36,31 +38,48 @@ public final class MappingTypeDrift {
   private static final List<String> ONE_COLUMN = List.of("column");
 
   /**
-   * One warning per column a typing hook of the mapping names and that {@code held} (column → {@code udt_name}, what
+   * One warning per column a typing hook of {@code after} names and that {@code held} (column → {@code udt_name}, what
    * the table has) holds as another type; a column typed by two hooks is told twice. A column the table does not hold yet is
-   * not drift: its first write creates it typed.
+   * not drift: its first write creates it typed. And the other way round (#2859), one per column {@code before} typed, that
+   * the table holds so, and that {@code after} types no more: the file's text does not enter it, and every run fails.
+   *
+   * @param retype what to do about it ({@code TableAnew.retype})
    */
-  public static List<ValidationError> warnings(String table, Map<String, Object> mapping, Map<String, String> held) {
+  public static List<ValidationError> warnings(String table, Map<String, Object> before, Map<String, Object> after,
+                                               Map<String, String> held, String retype) {
     List<ValidationError> out = new ArrayList<>();
-    if (mapping == null || !(mapping.get("cell") instanceof List<?> cell)) return out;
+    Set<String> said = new HashSet<>();
+    typed(after, (name, column) -> {
+      said.add(column);
+      String type = held.get(column);
+      if (type == null || TYPED_BY.get(name).contains(type)) return;
+      out.add(warning("column \"" + column + "\" is " + type + " in " + table + ", and `" + name + "` types it: a table keeps"
+          + " the types it was created with, so the next run writes the values into a " + type + " column", retype));
+    });
+    typed(before, (name, column) -> {
+      String type = held.get(column);
+      if (type == null || !TYPED_BY.get(name).contains(type) || !said.add(column)) return;
+      out.add(warning("column \"" + column + "\" is " + type + " in " + table + ", and `" + name + "` types it no more: a table"
+          + " keeps the types it was created with, so a run that writes the file's text into it fails", retype));
+    });
+    return out;
+  }
+
+  private static ValidationError warning(String message, String retype) {
+    return new ValidationError("spec.mapping.cell", ValidationError.Severity.WARNING, message, List.of(retype));
+  }
+
+  /** Each typing hook of the mapping, by its name, with each column it types. */
+  private static void typed(Map<String, Object> mapping, BiConsumer<String, String> column) {
+    if (mapping == null || !(mapping.get("cell") instanceof List<?> cell)) return;
     for (Object entry : cell) {
       if (!(entry instanceof Map<?, ?> hook)) continue;
       hook.forEach((name, params) -> {
-        Set<String> types = TYPED_BY.get(String.valueOf(name));
-        if (types == null || !(params instanceof Map<?, ?> p)) return;
+        if (!TYPED_BY.containsKey(String.valueOf(name)) || !(params instanceof Map<?, ?> p)) return;
         for (String key : COLUMN_KEYS.getOrDefault(String.valueOf(name), ONE_COLUMN)) {
-          if (p.get(key) == null) continue;
-          String column = String.valueOf(p.get(key));
-          String type = held.get(column);
-          if (type == null || types.contains(type)) continue;
-          out.add(new ValidationError("spec.mapping.cell", ValidationError.Severity.WARNING,
-              "column \"" + column + "\" is " + type + " in " + table + ", and `" + name + "` types it: a table keeps"
-                  + " the types it was created with, so the next run writes the values into a " + type + " column",
-              List.of("to retype it, delete the entities over this table, then `lm connector delete <connector>"
-                  + " --force` (drops the table and its rows), apply the connector again and run it")));
+          if (p.get(key) != null) column.accept(String.valueOf(name), String.valueOf(p.get(key)));
         }
       });
     }
-    return out;
   }
 }

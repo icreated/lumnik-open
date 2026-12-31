@@ -414,30 +414,6 @@ public class SearchIndexStore {
         setActor(ps, 3, actor);
     }
 
-    /**
-     * Trigger 7 (design §4, row 7): purges every SearchIndex this tenant owns, across every entity,
-     * in one statement — the same CTE shape as {@link #purgeAllForEntity(String, Long)}, widened
-     * from {@code entity} to {@code tenant_id}. Runs on the ADMIN datasource: called from
-     * {@code TenantArchivedSearchPurgeListener}, which has no RLS-scoped request connection of its
-     * own to run on (the firing request is identity's, a different module's transaction). The
-     * {@code tenant_id} predicate is what makes "a purge that cannot touch another tenant" true by
-     * construction, the same guarantee RLS gives every other write in this class.
-     *
-     * @return the number of declarations purged (0 when the tenant held none)
-     */
-    public int purgeAllForTenant(long tenantId, Long actor) {
-        return Jdbc.update(adminDs, "SearchIndexStore.purgeAllForTenant",
-            "WITH gone AS ("
-          + "  DELETE FROM core.search_index WHERE tenant_id = ? "
-          + "  RETURNING tenant_id, name, entity) "
-          + "INSERT INTO core.search_index_purge (tenant_id, name, entity, requested_by) "
-          + "SELECT tenant_id, name, entity, ? FROM gone",
-            ps -> {
-                ps.setLong(1, tenantId);
-                setActor(ps, 2, actor);
-            });
-    }
-
     private static void setActor(PreparedStatement ps, int index, Long actor) throws SQLException {
         if (actor == null) ps.setNull(index, Types.BIGINT); else ps.setLong(index, actor);
     }

@@ -17,6 +17,8 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -24,6 +26,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -31,6 +34,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -92,6 +96,16 @@ class SearchResourceIT {
     @Test
     void qOverTwoHundredCharsIsRejected() {
         as(1).get("/api/search?q=" + "a".repeat(201)).then().statusCode(400);
+    }
+
+    /** #2866: the provider refused it as a failure of its own, and the caller read « degraded », come back in a minute. */
+    @ParameterizedTest
+    @ValueSource(strings = {"q=a%00b", "q=acme&facet.city=%00", "q=acme&facet.ci%00ty=Lyon", "q=acme&cursor=%00"})
+    void aNulAnywhereIsTheCallersToCorrect(String query) {
+        SearchGate gate = mockGate(new SearchOutcome.Hits(IndexedSearchResult.empty()));
+        given().urlEncodingEnabled(false).headers(TestIdentity.tenantAndUser(1)).get("/api/search?" + query)
+            .then().statusCode(400).body("error", containsString("NUL character"));
+        verify(gate, never()).search(any());
     }
 
     @Test

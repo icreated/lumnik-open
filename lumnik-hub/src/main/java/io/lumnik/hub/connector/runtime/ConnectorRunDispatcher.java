@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.runtime;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -64,6 +65,7 @@ public class ConnectorRunDispatcher {
     private static final String NEXT =
         "SELECT id, tenant_id, endpoint_id, definition_sha256 FROM connector.connector_run "
       + "WHERE status = 'Queued' AND endpoint_id IS NOT NULL AND NOT (id = ANY (?)) AND NOT (tenant_id = ANY (?)) "
+      + "AND " + PausedTenants.active("connector.connector_run.tenant_id") + " "
       + "ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
 
     // The start re-reads what the run was queued before: the cursor it resumes from and the fence of its first write.
@@ -90,15 +92,17 @@ public class ConnectorRunDispatcher {
         "UPDATE connector.connector_endpoint SET last_run_status = 'Cancelled', last_run_at = ? "
       + "WHERE id = ? AND tenant_id = ?";
 
+    // A paused tenant's run is not older for the pause (#2869).
     // One statement, so a run and its endpoint end together: `ended` and `stamped` both execute to completion,
     // the final SELECT only reports which runs ended. Cross-tenant by design (age alone); the endpoint join binds tenant_id.
     private static final String EXPIRE =
-        "WITH ended AS (UPDATE connector.connector_run SET status = 'Cancelled', started_at = ?, ended_at = ?, "
-      + "error_message = ?, resolution_exempt = true WHERE status = 'Queued' AND queued_at < ? "
+        ("WITH ended AS (UPDATE connector.connector_run SET status = 'Cancelled', started_at = ?, ended_at = ?, "
+      + "error_message = ?, resolution_exempt = true WHERE status = 'Queued' AND greatest(queued_at, %s) < ? AND %s "
       + "RETURNING id, tenant_id, endpoint_id), "
       + "stamped AS (UPDATE connector.connector_endpoint e SET last_run_status = 'Cancelled', last_run_at = ? "
       + "FROM ended WHERE e.id = ended.endpoint_id AND e.tenant_id = ended.tenant_id RETURNING e.id) "
-      + "SELECT id FROM ended";
+      + "SELECT id FROM ended")
+          .formatted(PausedTenants.resumed("connector.connector_run.tenant_id"), PausedTenants.active("connector.connector_run.tenant_id"));
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ConnectorEngine engine;

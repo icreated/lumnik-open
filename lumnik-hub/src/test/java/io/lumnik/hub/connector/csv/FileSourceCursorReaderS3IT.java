@@ -150,7 +150,7 @@ class FileSourceCursorReaderS3IT {
             "after_process", afterProcess,
             "parser", parser);
         return new FileSourceCursorReader(config,
-            CsvFileConnectorType.buildParserOverrides(parser), registry(prefix));
+            CsvFileConnectorType.buildParserOverrides(parser), registry(prefix), new FolderFilesInMemory());
     }
 
     /**

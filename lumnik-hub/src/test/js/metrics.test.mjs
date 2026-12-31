@@ -2,7 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   scopeMetrics, probeMetrics, classQuery, bar, shareText, classSentence, capSentence, partitionLabel, MAX_CHIPS,
-  groupLine, unclassifiedText, windowSentence, amount, measure,
+  groupLine, unclassifiedText, windowSentence, amount, measure, sameSelector, samePlace,
 } from '../../main/resources/META-INF/resources/app/src/metrics.mjs';
 import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
 
@@ -148,6 +148,42 @@ test('groupLine: a currency\'s amount keeps its decimals, any other unit is as b
   assert.equal(value('EUR', null), '—');
 });
 
+// #2865: « 0 mg/L » stood in a decision that said the limit was exceeded; the rule is lm's (output.readable)
+test('a measure is never cut to zero: 4 decimals, 2 for a share, three significant digits for a small one', () => {
+  assert.equal(measure(0.00025, 'mg/L'), '0,00025 mg/L');
+  assert.equal(measure(-0.00025, 'mg/L'), '-0,00025 mg/L');
+  assert.equal(measure(0.00004, null), '0,00004');
+  assert.equal(measure(0.00005, null), '0,00005');
+  assert.equal(measure(0.00123456, null), '0,00123', 'three significant digits at least');
+  assert.equal(measure(0.0123456, null), '0,0123');
+  assert.equal(measure(1.23456, 'kg'), '1,2346 kg');
+  assert.equal(measure(36.3636, '%'), '36,36 %');
+  assert.equal(measure(0.004, '%'), '0,004 %');
+  assert.equal(measure(0.00001, 'EUR'), '0,00001 EUR');
+  assert.equal(measure(1e-30, 'mol'), `0,${'0'.repeat(29)}1 mol`);
+  assert.equal(measure(0, 'mg/L'), '0 mg/L');
+  assert.equal(measure(0, 'EUR'), '0,00 EUR');
+});
+
+test('a partition read again is found by its keys, not by its place', () => {
+  const parts = [{ selector: { city: 'Lyon' } }, { selector: { city: null } }, {}];
+  assert.equal(sameSelector(parts, { city: null }), 1);
+  assert.equal(sameSelector(parts, { city: 'Paris' }), -1);
+  assert.equal(sameSelector(parts, undefined), 2);
+});
+
+test('the partition and the cut on screen are found again by their names, each on its own (#2938 review)', () => {
+  const part = (city, ...entries) => ({ selector: { city }, cuts: entries.map((entry) => ({ entry })) });
+  const before = [part('Lyon', 'A', 'B'), part('Nice', 'A', 'B')];
+  const place = { partition: 1, cut: 1 };   // Nice, B
+  assert.deepEqual(samePlace(before, [part('Lyon', 'B', 'A'), part('Nice', 'B', 'A')], place), { partition: 1, cut: 0, kept: true });
+  assert.deepEqual(samePlace(before, [part('Nice', 'B')], place), { partition: 0, cut: 0, kept: true });
+  assert.deepEqual(samePlace(before, [part('Lyon', 'A', 'B')], place), { partition: 0, cut: 1, kept: false }, 'Nice is gone');
+  assert.deepEqual(samePlace(before, [part('Lyon', 'A'), part('Nice', 'A')], place), { partition: 1, cut: 0, kept: false }, 'B is gone');
+  assert.deepEqual(samePlace(before, [], place), { partition: 0, cut: 0, kept: false });
+  assert.deepEqual(samePlace([], before, { partition: 0, cut: 0 }), { partition: 0, cut: 0, kept: false }, 'nothing was on screen');
+});
+
 test('unclassifiedText: the groups left out of the cut, counted', () => {
   assert.equal(unclassifiedText(0), '0 non classé');
   assert.equal(unclassifiedText(1), '1 non classé');
@@ -244,6 +280,12 @@ test('groupLine: an empty class reads the proofs its preset marks, whatever they
   const row = { k: 'A', q: 3, sb: null, sb_active_periods: 2, sb_period_count: 12 };
   assert.deepEqual(groupLine(row, Object.keys(row), series).values,
     [`q${NBSP}3`, `sb${NBSP}non${NBSP}classé`, `sb_active_periods${NBSP}2`]);
+});
+
+test('groupLine: a small statistic without a unit is no zero (#2865)', () => {
+  const series = { measures: [], overTime: [{ entry: 'sb', labels: ['SMOOTH'], columns: [
+    { column: 'sb_rate', unit: null, role: 'statistic' }] }] };
+  assert.deepEqual(groupLine({ sb_rate: 0.00003 }, ['sb_rate'], series).values, ['0,00003']);
 });
 
 test('groupLine: a marked statistic, or a class marked by mistake, shows once, beside the empty class (#2249)', () => {

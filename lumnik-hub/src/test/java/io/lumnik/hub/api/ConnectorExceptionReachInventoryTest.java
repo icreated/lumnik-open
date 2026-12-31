@@ -99,18 +99,16 @@ class ConnectorExceptionReachInventoryTest {
       // a complete-looking vestige: declared, never raised. Not dead weight this guard may remove on
       // its own, but weight a reader should be told about
       Map.entry("MappingException", Verdict.NEVER_THROWN),
-      // SftpConnectionFactory.connect raises them (#2234 typed the ConnectorException they were): only runs
-      // connect — a connector run's SftpFileSource, where ChunkExecutor turns them into the run's failure text, and
-      // an export run's destination, which wraps them in a FileDestinationException. No door opens an SFTP session
-      Map.entry("SftpHostKeyRefusedException", Verdict.NO_GLOBAL_MAPPER),
-      Map.entry("SftpKeyUnreadableException", Verdict.NO_GLOBAL_MAPPER),
       // FileSourceCursorReader raises it (#2680), and only a connector run builds that reader (CsvFileConnectorType):
-      // ChunkExecutor stores its authored words as the run's failure text. No door reads a remote CSV through it
+      // ChunkExecutor stores its authored words as the run's failure text; the one-shot remote ingest raises it too, and
+      // its door answers a 502 in the same words (RemoteSourceFailure, #2853)
       Map.entry("RemoteReadException", Verdict.NO_GLOBAL_MAPPER),
       // SftpFileSource raises it on a connected session (#2683): a connector run, where ChunkExecutor stores its authored
-      // words, and the one-shot remote ingest, which lets it out unwrapped — no mapper answers it, a 500 with its body
-      // withheld, as for the RuntimeException this was
-      Map.entry("SftpReadFailedException", Verdict.NO_GLOBAL_MAPPER));
+      // words, and the one-shot remote ingest, whose door answers a 502 in the same words (RemoteSourceFailure, #2853)
+      Map.entry("SftpReadFailedException", Verdict.NO_GLOBAL_MAPPER),
+      // CsvFileConnectorType raises it at the end of a folder (#2856), and only a connector run gets there: ChunkExecutor
+      // stores its authored words as the run's failure text. The one-shot door loads a folder without judging it
+      Map.entry("FolderNotJudgedException", Verdict.NO_GLOBAL_MAPPER));
 
   /** {@code class X extends ConnectorException} — any modifiers, the name captured. */
   private static final Pattern SUBTYPE = Pattern.compile(

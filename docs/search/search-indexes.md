@@ -32,14 +32,14 @@ NAME       STATUS  LAG(s)  DOCUMENTS  LAST REBUILD
 customers  ready   20      14         ready
 $ lm search query hydraulique
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.55   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
-AcmeCustomer  code=P-1010  0.50   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1000  0.77   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1010  0.75   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
 
 facets:
 city      Lyon (1)  Milano (1)
 segment   GOLD (1)  SILVER (1)
 
-2 hits shown · as of 2026-10-25 00:14
+2 hits shown · as of 2026-12-30 10:41
 ```
 
 Fourteen customers indexed; two match *hydraulique*. `city` and `segment` are facets: counted
@@ -195,6 +195,7 @@ that declares `resolution:`. The index follows the lookup table as it follows th
 - the first lookup row for a key makes the rows holding that key appear with the joined value;
 - one more row of **different content** for the same key makes the key ambiguous: the joined value goes
   empty on those rows, it is never one of the two;
+- when a lookup row changes key, the joined value goes empty on the rows of its old key;
 - ingesting the same lookup row again changes nothing.
 
 On an entity with `resolution:`, one result is one resolved customer. A row still undecided is not
@@ -242,11 +243,47 @@ search index customers deleted
 
 ## Rows deleted directly in the database
 
-A row deleted outside ingestion (a `DELETE` in the database, `lm endpoint purge`) stays searchable
-until the index is rebuilt. Rebuild, and wait for the end:
+| What happened | What the search does |
+|---|---|
+| The row left its source, changed key, or went with `lm endpoint purge` | It follows by itself, within a minute or two |
+| You typed a `DELETE` or an `UPDATE` in the database | It can show the old row for an hour or more. **Rebuild the index** |
 
-```bash
-lm search rebuild customers --wait
+Here customer `P-1010` was deleted in the database. The entity no longer has it, the search still does:
+
+```
+$ lm entity get AcmeCustomer --filter code=P-1010
+no rows
+$ lm search query hydraulique
+ENTITY        KEY          SCORE  MATCH
+AcmeCustomer  code=P-1000  0.77   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1010  0.75   city=Milano | code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+
+facets:
+city      Lyon (1)  Milano (1)
+segment   GOLD (1)  SILVER (1)
+
+2 hits shown · as of 2026-12-31 11:25
+```
+
+Rebuild, and wait for the end. For an erasure request, do it at once:
+
+```
+$ lm search rebuild customers --wait
+Name              customers
+Status            ready
+Live generation   2
+Documents         13
+Lag               0s
+Last rebuild      94b952d7-bd33-44c0-93df-621bc94f4c8f (ready)
+$ lm search query hydraulique
+ENTITY        KEY          SCORE  MATCH
+AcmeCustomer  code=P-1000  0.77   city=Lyon | code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+
+facets:
+city      Lyon (1)
+segment   GOLD (1)
+
+1 hit shown · as of 2026-12-31 11:25
 ```
 
 Without `--wait` the command returns once the run is claimed, and a search right away can still return
@@ -327,13 +364,13 @@ Lag               0s
 Last rebuild      fe72138f-9a9c-4ae7-8a3c-7c274fe5e559 (ready)
 $ lm search query hydraulique
 ENTITY        KEY          SCORE  MATCH
-AcmeCustomer  code=P-1000  0.55   code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
-AcmeCustomer  code=P-1010  0.50   code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
+AcmeCustomer  code=P-1000  0.77   code=P-1000 | name=Hydraulique Lyon 1000 | segment=GOLD
+AcmeCustomer  code=P-1010  0.75   code=P-1010 | name=Hydraulique Milano 1010 | segment=SILVER
 
 facets:
 segment   GOLD (1)  SILVER (1)
 
-2 hits shown · as of 2026-10-18 22:13
+2 hits shown · as of 2026-12-30 10:41
 ```
 
 Here `customers.yaml` is the quickstart manifest without its `city` field.

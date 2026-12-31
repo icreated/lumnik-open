@@ -7,6 +7,48 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.27.0 — 2026-12-31
+
+Fixes: the second part of what we found by playing the documentation on a real hub. In a folder, the most recent file wins. What left
+its source leaves the figures. A filter finds what you type. A tenant can be paused, and comes back. Seven database migrations, and
+one for identity. `lm` 1.23.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Look for the tenants you deactivated in the past.** They are really paused after the upgrade. The guide gives the two commands to
+  list them and bring one back.
+- **If a connector reads a folder,** copy its files with their own date (`cp -p`, `rsync -t`, `scp -p`). The file modified last wins.
+- **Run `lm entity resolve NAME` once** for each entity with a `resolution:`. It frees the rows deleted from their source.
+- **If an SFTP or S3 folder missed files with an old date,** run `lm endpoint reset-cursor` on it.
+- **Apply again a metric with a `where`** on a padded code, a date or a decimal.
+- **If a script calls `lm csv ingest`,** know that it now ends in error when no file matches.
+- **Install the new `lm` with the hub.**
+
+### Added
+- **A tenant can be paused and brought back.** Nothing runs, nothing leaves and nothing is lost meanwhile.
+- **A user archived by mistake** can be brought back.
+
+### Changed
+- **In a folder of files, the row of the most recent file wins,** whole. Each row says which file it comes from.
+- **`lm apply` warns** when a changed mapping, key or name meets a table that already holds rows, and gives the gesture.
+- **A connector may write another one's table** only if it carries all its scopes.
+- **A whole number too big for its column** widens it, as a decimal does.
+- **"Next" refuses,** instead of skipping rows, when the last row of the page has moved.
+- **The app** writes small figures as they are, keeps its ages true, and announces new decisions without moving the list.
+
+### Fixed
+- **A remote folder** reads a new file whatever its date, and tries again every file it could not archive.
+- **`lm csv ingest` from SFTP or S3** says why the source failed.
+- **A tenant can delete its connector** while another tenant uses a table of the same name.
+- **A row deleted from its source** no longer holds a place among the resolved identities.
+- **A process starts from a new reference** when its entity reads other columns, or when the connector of its table is deleted.
+- **Filters** compare padded codes, dates and `infinity` by value. A record opens by a date or a decimal.
+- **A schedule moved to an hour already past** waits for its next time, for a connector and for an export.
+- **No scheduled job starts** before the hub has finished starting.
+
+### Documentation
+- The pages on folders, identities and processes show each case with a real terminal.
+
 ## v1.26.0 — 2026-12-30
 
 Fixes: we played the documentation on a real hub, and this release corrects the first part of what did not hold. A read goes to

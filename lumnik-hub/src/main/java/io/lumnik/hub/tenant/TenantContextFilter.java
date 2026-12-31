@@ -80,6 +80,9 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
     UserLoginGuard loginGuard;
 
     @Inject
+    PausedTenants pausedTenants;
+
+    @Inject
     RequestCaller requestCaller;
 
     @Override
@@ -155,7 +158,8 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
         }
 
         // Dev: grant all roles to simplify local development
-        return new Caller(tenant, user, Set.of("lm_admin", "lm_user", "lm_superadmin"));
+        Caller caller = new Caller(tenant, user, Set.of("lm_admin", "lm_user", "lm_superadmin"));
+        return paused(ctx, caller) ? null : caller;
     }
 
     /**
@@ -189,6 +193,8 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
      * is resolved as the tenant and the roles, bound for that span alone. {@code null} when refused,
      * or when no token is there to read.
      *
+     * <p>A paused tenant (#2869) is asked before the user is resolved: a first login creates no account in it.
+     *
      * <p>Each step answers "may the request continue?". Every refusal below is pinned:
      * TenantContextFilterJwtTest covers seven of them, TenantImpersonationAuthIT the eighth.
      */
@@ -203,6 +209,7 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
         }
         Set<String> groups = token.getGroups();
         Caller claimed = new Caller(tenant.get(), null, groups != null ? groups : Set.of());
+        if (paused(ctx, claimed)) return null;
         Optional<Long> user;
         try {
             user = claimed.call(() -> resolveUser(ctx, token));
@@ -319,7 +326,16 @@ public class TenantContextFilter implements ContainerRequestFilter, ContainerRes
         }
         Long v = actingAsTenant.get();
         MDC.put(MDC_IMPERSONATED_TENANT, v);
-        return new Caller(v, caller.user(), caller.roles());
+        Caller acting = new Caller(v, caller.user(), caller.roles());
+        return paused(ctx, acting) ? null : acting;
+    }
+
+    /** Refuses every caller of a paused tenant (#2869), one acting for it included, a token issued before the pause too. */
+    private boolean paused(ContainerRequestContext ctx, Caller caller) {
+        if (pausedTenants == null || caller.tenant() == null
+            || !pausedTenants.isPaused(caller.tenant())) return false;
+        ctx.abortWith(ApiErrors.forbidden(PausedTenants.REFUSAL));
+        return true;
     }
 
     /** The same 403 for both deactivation paths — the caller cannot tell which one denied it, by design. */

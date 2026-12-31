@@ -7,9 +7,12 @@ import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,5 +103,64 @@ class ViewDetailReaderIT {
     void unknownKeyReturnsNoRows() {
         ViewDetailReader.DetailRead r = reader.read(1L, view("connector.t_view_detail_raw"), "GHOST");
         assertThat(r.rows()).isEmpty();
+    }
+
+    /**
+     * #2867: a record opens by the value its row was served with. PostgreSQL writes a timestamp and a decimal otherwise, and
+     * a CHAR column pads its codes: compared as texts, no row was found, for a row on the screen.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "timestamptz, 2026-07-01 00:00:00+00, 2026-07-01T00:00:00Z",
+        "timestamptz, 2026-07-01 12:30:15.123456+00, 2026-07-01T12:30:15.123456Z",
+        "date, 2026-07-01, 2026-07-01",
+        "'numeric(12,2)', 1500.00, 1500",
+        "'numeric(12,2)', 1500.00, 1500.00",
+        "bigint, 123456789012345678, 123456789012345678",
+        "'double precision', 0.1, 0.1",
+        // the last value of each is the key Fiches sends, as fiches-key.test.mjs reads it from the hub's answer
+        "numeric, 0.0000001, 1e-7",
+        "'numeric(20,10)', -0.0000001500, -1.5e-7",
+        "'double precision', 0.0000001, 1e-7",
+        "'double precision', 1e300, 1e+300",
+        "'double precision', 1e21, 1e+21",
+        "text, 'P-1       ', P-1",
+        "text, 'P-1       ', 'P-1       '",
+        "text, ' P-1', ' P-1'",
+        "char(10), P-1, P-1",
+        "boolean, true, true",
+        "timestamptz, infinity, infinity",
+        "text, 2026-07-01 10:00, 2026-07-01 10:00",
+    })
+    @Transactional
+    void aRecordOpensByTheValueItsRowWasServedWith(String type, String stored, String key) {
+        exec("DROP TABLE IF EXISTS connector.t_view_detail_typed");
+        exec("CREATE TABLE connector.t_view_detail_typed (k " + type + ", name text)");
+        exec("INSERT INTO connector.t_view_detail_typed VALUES ('" + stored + "', 'the one'), (NULL, 'no key')");
+        String card = type.replaceAll("\\(.*", "");
+        ViewDetailReader.DetailRead r = reader.read(1L, new ResolvedView("Typed", "connector.t_view_detail_typed", List.of(
+            new ResolvedView.Column("k", "K", card), new ResolvedView.Column("name", "Name", "text"))), key);
+        assertThat(r.rows()).singleElement().satisfies(row -> assertThat(row.values().get(1)).isEqualTo("the one"));
+    }
+
+    /** Two records whose keys differ by a blank only, each opened by its own. */
+    @ParameterizedTest
+    @CsvSource({"'A', bare", "'A ', padded"})
+    @Transactional
+    void aKeyThatIsTheTextItselfWins(String key, String name) {
+        exec("DROP TABLE IF EXISTS connector.t_view_detail_typed");
+        exec("CREATE TABLE connector.t_view_detail_typed (k text, name text)");
+        exec("INSERT INTO connector.t_view_detail_typed VALUES ('A  ', 'other'), ('A ', 'padded'), ('A', 'bare')");
+        ViewDetailReader.DetailRead r = reader.read(1L, new ResolvedView("Typed", "connector.t_view_detail_typed", List.of(
+            new ResolvedView.Column("k", "K", "text"), new ResolvedView.Column("name", "Name", "text"))), key);
+        assertThat(r.rows()).singleElement().satisfies(row -> assertThat(row.values().get(1)).isEqualTo(name));
+    }
+
+    @Test
+    @Transactional
+    void aRecordOpensByATimestampWithoutAZone() {
+        // served as an instant, read in the JVM's zone, which is the session's too
+        aRecordOpensByTheValueItsRowWasServedWith("timestamp", "2026-07-01 08:00:00",
+            Timestamp.valueOf("2026-07-01 08:00:00").toInstant().toString());
     }
 }

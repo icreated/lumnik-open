@@ -347,15 +347,16 @@ ID        CONNECTOR         ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTE
 - **The new column takes its type from the first messages that carry it.** If they all hold
   `null`, it lands as text.
 - **A column keeps its type**, with one exception: [a whole number that receives a
-  decimal](#a-whole-number-column-that-receives-a-decimal). To change it otherwise once the producer
-  has settled, delete the connector, apply it again, run. The table is created again, with the messages the topic still
-  holds: those past its retention are lost.
+  decimal](#a-whole-number-column-that-receives-a-decimal). A message that brings another type is
+  [set aside](kafka/when-the-topic-misbehaves.md#a-value-that-does-not-enter-its-column), and the others land.
+- **To change the type**, delete the connector, apply it again, run it. The table is created again from the messages the
+  topic still holds. Those past its retention are lost.
 - The chat knows the new column after the run (Pro).
 
 ### A whole-number column that receives a decimal
 
 A column whose first messages held whole numbers is `bigint`. The first message with a decimal
-value widens it to `numeric`:
+value, or a whole number too big for `bigint`, widens it to `numeric`:
 
 - Earlier values do not change: `1000` stays `1000`.
 - The column then reads `NUMERIC` in the schema cards, as a decimal column from the start does.
@@ -507,7 +508,7 @@ Error: validation failed: 2 error(s)
 ### Seven column names are reserved
 
 `id`, `_row_hash`, `_ingested_at`, `_source`, `_run_id`, `_mapping_version`, `tenant_id` are the
-hub's. A top-level JSON field with one of these names fails the run. `id` is the usual one:
+hub's. A topic whose messages all carry one of these names fails the run. `id` is the usual one:
 
 ```yaml
 --8<-- "docs/connectors/kafka/demo/58-reserved.yaml"
@@ -521,6 +522,11 @@ ID        CONNECTOR            ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS 
 ```
 
 There is **no rename on kafka**: the producer must send the field under another name.
+
+If only some messages carry the name, they are
+[set aside](kafka/when-the-topic-misbehaves.md#a-value-that-does-not-enter-its-column), and the others land.
+
+`_file`, `_file_at`, `_file_run` and `_file_before` are reserved too.
 
 ## When the topic misbehaves
 

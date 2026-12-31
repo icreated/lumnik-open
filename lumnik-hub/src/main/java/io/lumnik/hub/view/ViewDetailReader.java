@@ -11,6 +11,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
@@ -20,7 +21,8 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteTable;
  * tenant-isolated — the same boundary as the list (SET LOCAL app.current_tenant + empty search_path).
  * Appends the fused-entity `_conflicts` ledger column when the table has one (probed via
  * information_schema). LIMIT 2 so an ambiguous key (first column not unique) is detectable without
- * over-reading. Must run inside the caller's transaction. Key is a bound parameter; identifiers are quoted.
+ * over-reading. The key is what the list served, so it is compared as a filter's {@code =} compares (#2867): a timestamp
+ * by instant, a number by value, whose texts PostgreSQL writes otherwise. Must run inside the caller's transaction. Key is a bound parameter; identifiers are quoted.
  */
 @ApplicationScoped
 public class ViewDetailReader {
@@ -36,10 +38,10 @@ public class ViewDetailReader {
 
     public DetailRead read(long tenantId, ResolvedView rv, String key) {
         List<ResolvedView.Column> cols = rv.columns();
-        String firstCol = cols.get(0).name();
+        ViewFilter first = new ViewFilter(cols.get(0).name(), "=", key);
         try (Connection c = readonlyDs.getConnection()) {
             TenantRlsScope.applyTo(c, tenantId);
-            ViewDataReader.liveColumnTypes(c, rv, rv.columns().stream().map(ResolvedView.Column::name).toList());
+            Map<String, String> liveTypes = ViewDataReader.liveColumnTypes(c, rv, rv.columns().stream().map(ResolvedView.Column::name).toList());
             boolean ledgerPresent = hasConflictsColumn(c, rv.table());
 
             StringBuilder sql = new StringBuilder("SELECT ");
@@ -48,18 +50,21 @@ public class ViewDetailReader {
                 sql.append(quoteIdent(cols.get(i).name()));
             }
             if (ledgerPresent) sql.append(", ").append(quoteIdent("_conflicts")).append("::text");
-            sql.append(" FROM ").append(quoteTable(rv.table()))
-               .append(" WHERE ").append(quoteIdent(firstCol)).append("::text = ? LIMIT 2");
+            sql.append(" FROM ").append(quoteTable(rv.table())).append(" WHERE ")
+                .append(ViewDataReader.bound(rv, first, liveTypes).sql())
+                // the row whose text is the key itself first: "A" and "A " are two records
+                .append(" ORDER BY ").append(quoteIdent(first.column())).append("::text = ? DESC LIMIT 2");
 
             List<DetailRow> rows = Jdbc.query(c, "ViewDetailReader.read", sql.toString(), ps -> {
                 ps.setQueryTimeout(TIMEOUT_S);
-                ps.setString(1, key);
+                ps.setString(ViewDataReader.bindFilters(ps, rv, List.of(first), liveTypes, 0) + 1, key);
             }, rs -> {
                 List<Object> values = new ArrayList<>(cols.size());
                 for (int i = 1; i <= cols.size(); i++) values.add(Jdbc.cell(rs.getObject(i)));
                 return new DetailRow(values, ledgerPresent ? rs.getString(cols.size() + 1) : null);
             });
-            return new DetailRead(ledgerPresent, rows);
+            boolean one = rows.size() == 2 && key.equals(rows.get(0).values().get(0)) && !key.equals(rows.get(1).values().get(0));
+            return new DetailRead(ledgerPresent, one ? rows.subList(0, 1) : rows);
         } catch (SQLException e) {
             throw new RuntimeException(Jdbc.failureText("ViewDetailReader.read", e), e);
         }

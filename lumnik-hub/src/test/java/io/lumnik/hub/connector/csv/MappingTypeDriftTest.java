@@ -12,6 +12,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** #1882: a mapping that types a column the table already holds as another type is said at the apply. */
 class MappingTypeDriftTest {
 
+  private static final String RETYPE = "the gesture";
+
   private static Map<String, Object> mapping(String hook, String column) {
     return Map.of("cell", List.of(Map.of(hook, Map.of("column", column))));
   }
@@ -29,13 +31,13 @@ class MappingTypeDriftTest {
       "parse-boolean, text,        true",
       "parse-boolean, bool,        false"})
   void aTypedColumnHeldAsAnotherFamilyIsSaid(String hook, String held, boolean said) {
-    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", mapping(hook, "delivered"),
-        Map.of("delivered", held));
+    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping(hook, "delivered"),
+        Map.of("delivered", held), RETYPE);
     assertThat(w).hasSize(said ? 1 : 0);
     if (said) {
       assertThat(w.get(0).severity()).isEqualTo(ValidationError.Severity.WARNING);
       assertThat(w.get(0).message()).contains("delivered", held, hook, "connector.t_probe");
-      assertThat(w.get(0).recommendations()).isNotEmpty();
+      assertThat(w.get(0).recommendations()).containsExactly(RETYPE);
     }
   }
 
@@ -49,8 +51,8 @@ class MappingTypeDriftTest {
   void aPairIsTypedColumnByColumn(String lat, String lon, int said) {
     Map<String, Object> mapping = Map.of("cell",
         List.of(Map.of("parse-coordinates", Map.of("lat", "latitude", "lon", "longitude", "reason", "why"))));
-    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", mapping,
-        Map.of("latitude", lat, "longitude", lon, "why", "text"));
+    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping,
+        Map.of("latitude", lat, "longitude", lon, "why", "text"), RETYPE);
     assertThat(w).hasSize(said);
     assertThat(w).allSatisfy(e -> assertThat(e.message()).contains("parse-coordinates", "text", "connector.t_probe"));
     if (said == 1) assertThat(w.get(0).message()).contains("text".equals(lat) ? "\"latitude\"" : "\"longitude\"");
@@ -61,27 +63,42 @@ class MappingTypeDriftTest {
   void aQuantityTypesItsValueColumnOnly() {
     Map<String, Object> mapping = Map.of("cell",
         List.of(Map.of("parse-quantity", Map.of("column", "quantity", "value", "qty", "unit", "unit"))));
-    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", mapping,
-        Map.of("quantity", "text", "qty", "text", "unit", "text"));
+    List<ValidationError> w = MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping,
+        Map.of("quantity", "text", "qty", "text", "unit", "text"), RETYPE);
     assertThat(w).singleElement().satisfies(e -> assertThat(e.message()).contains("\"qty\"", "parse-quantity"));
-    assertThat(MappingTypeDrift.warnings("connector.t_probe", mapping, Map.of("quantity", "text", "qty", "numeric",
-        "unit", "text"))).isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping, Map.of("quantity", "text", "qty", "numeric",
+        "unit", "text"), RETYPE)).isEmpty();
   }
 
   @Test
   void aColumnTheTableDoesNotHoldYetIsNotDrift() {
-    assertThat(MappingTypeDrift.warnings("connector.t_probe", mapping("parse-date", "delivered"), Map.of())).isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping("parse-date", "delivered"), Map.of(), RETYPE)).isEmpty();
   }
 
   @Test
   void aHookThatDoesNotTypeAColumnSaysNothing() {
-    assertThat(MappingTypeDrift.warnings("connector.t_probe", mapping("lower", "delivered"),
-        Map.of("delivered", "text"))).isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), mapping("lower", "delivered"),
+        Map.of("delivered", "text"), RETYPE)).isEmpty();
   }
 
   @Test
   void noMappingSaysNothing() {
-    assertThat(MappingTypeDrift.warnings("connector.t_probe", null, Map.of("delivered", "text"))).isEmpty();
-    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), Map.of("delivered", "text"))).isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), null, Map.of("delivered", "text"), RETYPE)).isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", Map.of(), Map.of(), Map.of("delivered", "text"), RETYPE)).isEmpty();
+  }
+
+  /** #2859: the other way round. The column stays typed, and the file's text no longer enters it. */
+  @Test
+  void aColumnTypedNoMoreIsSaid() {
+    Map<String, Object> dated = mapping("parse-date", "due");
+    Map<String, String> held = Map.of("due", "date");
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", dated, Map.of(), held, RETYPE)).singleElement()
+        .satisfies(e -> assertThat(e.message()).contains("\"due\" is date", "parse-date", "types it no more"));
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", dated, dated, held, RETYPE)).as("still typed").isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", dated, Map.of(), Map.of("due", "text"), RETYPE))
+        .as("the table never took the type").isEmpty();
+    assertThat(MappingTypeDrift.warnings("connector.t_probe", dated, mapping("parse-number", "due"), held, RETYPE))
+        .as("typed as something else: said once, as that").singleElement()
+        .satisfies(e -> assertThat(e.message()).contains("parse-number"));
   }
 }

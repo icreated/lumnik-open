@@ -66,16 +66,15 @@ class SftpFileSourceIT {
 
     @Test
     void list_open_delete_round_trip() throws Exception {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
             "host", "localhost",
             "port", port,
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", "/upload/*.csv",
             "strict_host_key", false
         ));
-        source.setPasswordOverrideForTest(PASS);
 
         var listed = source.listSince(Instant.EPOCH).toList();
         assertEquals(2, listed.size(), "should list both csv files, skip .tmp");
@@ -94,16 +93,15 @@ class SftpFileSourceIT {
 
     @Test
     void stat_returns_exactly_what_the_listing_returns_for_that_path() throws Exception {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
             "host", "localhost",
             "port", port,
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", "/upload/stat/*.csv",
             "strict_host_key", false
         ));
-        source.setPasswordOverrideForTest(PASS);
 
         Map<String, FileDescriptor> listed = source.listSince(Instant.EPOCH)
             .collect(Collectors.toMap(FileDescriptor::path, d -> d));
@@ -124,11 +122,10 @@ class SftpFileSourceIT {
     /** #2275 review: a snapshot asked by its name is found even empty; what is not one regular file never is. */
     @Test
     void statExact_keeps_an_empty_file_and_nothing_else_the_listing_leaves_out() throws Exception {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
-            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS_UNSET",
+            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS",
             "path", "/upload/stat/empty.csv", "strict_host_key", false));
-        source.setPasswordOverrideForTest(PASS);
 
         Optional<FileDescriptor> empty = source.statExact("/upload/stat/empty.csv");
         assertEquals(Optional.empty(), source.stat("/upload/stat/empty.csv"), "the listing's stat skips it");
@@ -141,11 +138,10 @@ class SftpFileSourceIT {
     /** #2276: a name with regex metacharacters is the file it names, in the listing and in stat. */
     @Test
     void a_name_with_regex_metacharacters_lists_its_own_file() throws Exception {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
-            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS_UNSET",
+            "host", "localhost", "port", port, "user", USER, "password_env", "SFTP_PASS",
             "path", "/upload/meta/open-items(eu)+[1].csv", "strict_host_key", false));
-        source.setPasswordOverrideForTest(PASS);
 
         assertEquals(List.of("/upload/meta/open-items(eu)+[1].csv"),
             source.listSince(Instant.EPOCH).map(FileDescriptor::path).toList());
@@ -155,16 +151,15 @@ class SftpFileSourceIT {
 
     @Test
     void openAt_uses_a_positioned_handle_read_to_start_exactly_at_the_requested_byte_offset() throws Exception {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
             "host", "localhost",
             "port", port,
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", "/upload/seek.dat",
             "strict_host_key", false
         ));
-        source.setPasswordOverrideForTest(PASS);
 
         var desc = source.listSince(Instant.EPOCH).findFirst().orElseThrow();
 
@@ -192,16 +187,15 @@ class SftpFileSourceIT {
     }
 
     private static SftpFileSource newSource(GenericContainer<?> server, String glob) {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(Map.of(
             "host", "localhost",
             "port", server.getMappedPort(22),
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", glob,
             "strict_host_key", false
         ));
-        source.setPasswordOverrideForTest(PASS);
         return source;
     }
 

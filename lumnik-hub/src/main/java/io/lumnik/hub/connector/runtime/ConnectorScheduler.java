@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.runtime;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import com.cronutils.model.CronType;
 import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.model.time.ExecutionTime;
@@ -52,17 +53,18 @@ public class ConnectorScheduler {
 
   /**
    * Enabled, scheduled, live connectors that have NO run currently in flight, with the cron,
-   * the connector's creation time, and the start time of its most recent run (NULL if never run).
+   * and the time its next slot counts from.
    * The in-flight exclusion is a fast pre-filter; {@code ConnectorEngine}'s per-connector advisory
-   * lock is the authoritative guard against overlap.
+   * lock is the authoritative guard against overlap. The next slot counts from the last run, or later: from when the connector
+   * was given its schedule, or its tenant came back. A slot already past then is not owed (#2868, #2869).
    */
   private static final String SELECT_DUE =
-      "SELECT c.id, c.schedule, c.run_window, c.created_at, " +
-      "       (SELECT MAX(r.started_at) FROM connector.connector_run r WHERE r.connector_id = c.id) AS last_started " +
-      "FROM connector.connector c " +
-      "WHERE c.enabled = true AND c.schedule IS NOT NULL AND c.deleted_at IS NULL " +
-      "  AND NOT EXISTS (SELECT 1 FROM connector.connector_run r2 " +
-      "                  WHERE r2.connector_id = c.id AND r2.status IN ('" + ConnectorRunStatus.QUEUED.sqlValue() + "', '" + ConnectorRunStatus.RUNNING.sqlValue() + "'))";
+      ("SELECT c.id, c.schedule, c.run_window, greatest(c.scheduled_since, "
+      + "(SELECT MAX(r.started_at) FROM connector.connector_run r WHERE r.connector_id = c.id), %s) AS since "
+      + "FROM connector.connector c WHERE c.enabled = true AND c.schedule IS NOT NULL AND c.deleted_at IS NULL AND %s "
+      + "AND NOT EXISTS (SELECT 1 FROM connector.connector_run r2 WHERE r2.connector_id = c.id AND r2.status IN ('%s', '%s'))")
+          .formatted(PausedTenants.resumed("c.tenant_id"), PausedTenants.active("c.tenant_id"),
+              ConnectorRunStatus.QUEUED.sqlValue(), ConnectorRunStatus.RUNNING.sqlValue());
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;
   @Inject ConnectorEngine engine;
@@ -109,8 +111,7 @@ public class ConnectorScheduler {
     int submitted = 0;
     engine.sharePlaces();
     for (DueConnector c : listDueConnectors()) {
-      Instant reference = c.lastStarted() != null ? c.lastStarted() : c.createdAt();
-      if (!isCronDue(c.schedule(), reference, now)) continue;
+      if (!isCronDue(c.schedule(), c.since(), now)) continue;
       // P10: the execution window — a slot that fell outside it is SKIPPED, never queued
       // (the next in-window cron slot runs), and nothing starts while the tick is outside it.
       // Manual runs bypass this gate entirely.
@@ -136,8 +137,8 @@ public class ConnectorScheduler {
 
   /**
    * A connector is due when its cron has a scheduled firing instant at or before {@code now}
-   * that is strictly after the {@code reference} (its last run, or its creation time if it has
-   * never run). This fires each cron slot exactly once and never back-fills missed slots.
+   * that is strictly after the {@code reference} (its last run, or the day it was given this
+   * schedule when that is later). This fires each cron slot exactly once and never back-fills missed slots.
    * An unparseable cron is logged and treated as not-due (never silently spun).
    */
   static boolean isCronDue(String cron, Instant reference, ZonedDateTime now) {
@@ -169,9 +170,8 @@ public class ConnectorScheduler {
             UUID.fromString(rs.getString("id")),
             rs.getString("schedule"),
             rs.getString("run_window"),
-            Jdbc.instant(rs, "created_at"),
-            Jdbc.instant(rs, "last_started")));
+            Jdbc.instant(rs, "since")));
   }
 
-  record DueConnector(UUID id, String schedule, String window, Instant createdAt, Instant lastStarted) {}
+  record DueConnector(UUID id, String schedule, String window, Instant since) {}
 }

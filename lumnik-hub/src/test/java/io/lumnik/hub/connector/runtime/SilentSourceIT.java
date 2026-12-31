@@ -4,7 +4,6 @@ import com.sun.net.httpserver.HttpServer;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
-import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.api.types.RunStatus;
 import io.lumnik.hub.testsupport.GatedRelay;
 import io.quarkus.agroal.DataSource;
@@ -41,8 +40,6 @@ import static org.awaitility.Awaitility.await;
 @Timeout(120)
 class SilentSourceIT {
 
-    private static final RunTrigger SCHEDULE = new RunTrigger.Schedule("* * * * *");
-
     private static final String SILENT_QUERY = "state = 'active' AND query LIKE '%src\\_never%' AND pid <> pg_backend_pid()";
 
     @Inject ConnectorEngine engine;
@@ -71,7 +68,7 @@ class SilentSourceIT {
                 + "\",\"user\":\"lumnik_app\",\"password\":\"lumnik_app_dev_password\",\"dialect\":\"postgres\","
                 + "\"schema\":\"public\",\"name\":\"src_silent\",\"mode\":\"full\",\"pk_columns\":[\"src_id\"]}", null);
             int places = places().freePlaces();
-            Future<RunStatus> run = engine.submitAsync(connector, SCHEDULE);
+            Future<RunStatus> run = engine.submitAsync(QueuedRunFixtures.scheduled(adminDs, connector), QueuedRunFixtures.SCHEDULE);
             await().atMost(Duration.ofSeconds(30)).until(() -> chunks(connector) >= 2);
 
             network.holdAfter(1);
@@ -104,7 +101,7 @@ class SilentSourceIT {
                     + api.getAddress().getPort() + "\"}", "{\"pagination\":{\"kind\":\"link-header\",\"response_path\":\"$\"},\"target\":{\"kind\":\"hybrid\",\"table\":\"ext.silent_items\","
                     + "\"unique_key\":\"$.id\"}}");
                 int places = places().freePlaces();
-                Future<RunStatus> run = engine.submitAsync(connector, SCHEDULE);
+                Future<RunStatus> run = engine.submitAsync(QueuedRunFixtures.scheduled(adminDs, connector), QueuedRunFixtures.SCHEDULE);
                 assertThat(answering.await(30, TimeUnit.SECONDS)).isTrue();
                 Thread.sleep(300);   // the hub has the first bytes, and waits for the rest
 
@@ -187,7 +184,7 @@ class SilentSourceIT {
     }
 
     private UUID due(UUID connector) {
-        execSql(adminDs, "UPDATE connector.connector SET schedule = '* * * * *', created_at = now() - interval '5 minutes' "
+        execSql(adminDs, "UPDATE connector.connector SET schedule = '* * * * *', scheduled_since = now() - interval '5 minutes' "
             + "WHERE id = '" + connector + "'");
         return connector;
     }

@@ -29,7 +29,7 @@ class DynamicTableRegistryFailureTextTest {
         return Stream.of(
             door("emitsRowEvents", r -> () -> r.emitsRowEvents(1L, "connector.t_x")),
             door("findSchema", r -> () -> r.findSchema(1L, "m", null)),
-            door("dependentViews", r -> () -> r.dependentViews(UUID.randomUUID())),
+            door("purgeForConnector", r -> () -> r.purgeForConnector(UUID.randomUUID())),
             door("register", r -> () -> r.register(1L, "m", "connector", "t_x", Map.of("a", "TEXT"))));
     }
 

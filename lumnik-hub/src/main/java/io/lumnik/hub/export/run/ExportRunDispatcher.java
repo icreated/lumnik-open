@@ -9,6 +9,7 @@ import io.lumnik.hub.run.RunLock;
 import io.lumnik.hub.run.RunQueueClaim;
 import io.lumnik.hub.run.RunQueueSettings;
 import io.lumnik.hub.scheduler.TenantScope;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.scheduler.Scheduled;
@@ -64,7 +65,7 @@ public class ExportRunDispatcher {
     private static final String NEXT =
         "SELECT id, tenant_id, export_id, export_name, trigger, triggered_by, occurrence, artifact_time, attempt, "
       + "retry_of, manifest_sha256 FROM connector.export_run WHERE status = 'Queued' AND NOT (id = ANY (?)) "
-      + "ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
+      + "AND " + PausedTenants.active("tenant_id") + " ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
 
     private static final String START =
         "UPDATE connector.export_run SET status = 'Running', started_at = ? "
@@ -75,10 +76,11 @@ public class ExportRunDispatcher {
         "UPDATE connector.export_run SET status = 'Failed', started_at = ?, ended_at = ?, failure_code = ?, "
       + "failure_reason = ? WHERE id = ? AND tenant_id = ? AND status = 'Queued'";
 
-    // Cross-tenant by design (age alone), like the connector sweep.
+    // Cross-tenant by design (age alone, a pause of the tenant set aside, #2869), like the connector sweep.
     private static final String EXPIRE =
         "UPDATE connector.export_run SET status = 'Failed', started_at = ?, ended_at = ?, failure_code = ?, "
-      + "failure_reason = ? WHERE status = 'Queued' AND queued_at < ? RETURNING id";
+      + "failure_reason = ? WHERE status = 'Queued' AND " + PausedTenants.since("queued_at", "tenant_id") + " < ? "
+      + "AND " + PausedTenants.active("tenant_id") + " RETURNING id";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ExportRunner runner;

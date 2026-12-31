@@ -69,6 +69,12 @@ An unknown `?m=`, or an app of a scope the user does not hold:
 
 ## What the business user sees
 
+**A screen left open refreshes itself**, every 5 minutes and when the user comes back to the app. Nobody has to
+reload.
+
+- Without the network, the last page stays on screen and its age grows.
+- A map does not refresh itself: go back to the list, or change a filter.
+
 The screens below are the desk app on a phone, against the demo desk.
 
 ### Records — the saved views
@@ -101,6 +107,8 @@ The screens below are the desk app on a phone, against the demo desk.
 - The **Décisions** tab, newest first. **✓ Traiter** is the same ack as `lm inbox ack`: a treated
   decision is dimmed and reads « ✓ traité ».
 - The badge on the tab counts the open decisions.
+- **New decisions wait behind a button.** The list does not move under the user's finger: they tap
+  « 2 nouvelles décisions — afficher » to see them (the picture below).
 - It shows the open app's scope only, even to a user who holds more. `lm inbox` lists every scope
   the user holds ([who sees which decision](inbox.md#who-sees-which-decision)).
 - **Tap a decision:** its detail opens. A decision of a process on a metric says why, from which
@@ -108,12 +116,13 @@ The screens below are the desk app on a phone, against the demo desk.
   A decision on a row says each value it read, with its unit and when it was measured (« Valeurs
   lues »), then how recent its data was (« Données »):
   [What a decision on a row cites](processes.md#what-a-decision-on-a-row-cites).
-  **✓ Traiter** is there too.
+  A value just over its limit keeps its digits: *0,05004* for a limit of *0,05*. **✓ Traiter** is there too.
 - **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
   detail and marked as the model's. Shown when the hub has a model and says the decision is explainable: a
   decision of a process on a metric, a descent of a table of bands included ([what it may
   say](processes-metrics.md#the-models-explanation)).
 
+![Two new decisions came: a button above the tabs shows them](img/pwa-12-new-decisions.png){ width="260" }
 ![A decision's detail: why, the result, the group, since when, what would end it](img/pwa-08-decision.png){ width="260" }
 
 The detail says why and what would end it (« Pourquoi », « Prendrait fin »); the model's sentence
@@ -168,6 +177,8 @@ groups (violet) and the share of the value (amber).
   its measure's name. An amount whose unit is a currency code (`EUR`, `USD`, `JPY`) shows at least
   that currency's decimals: *315 383,70 EUR*, *1 200 JPY*. An average keeps its third decimal:
   *1,859 EUR*.
+- Any other number shows at most 4 decimals, a share in `%` at most 2. A very small one is still
+  readable: *0,00025 mg/L*, never *0*.
 - A metric with `within` shows one chip per population (a warehouse, a status). A metric with
   several classifications shows a switch.
 - Every figure is the hub's, read in one pass with the groups. A class of more than 1,000 groups
@@ -197,7 +208,6 @@ The example is [the one of Lux](lux.md#the-example), its deadline moved to the e
 - When a source [accepts rows without a key](lux-repairs.md#what-lux-does-not-see), a grey sentence gives their number:
   « 3 lignes sans identifiant, acceptées. Le chiffre est calculé sans elles. » It is not a doubt: the card
   stays green.
-- A screen left open reads the state again every 5 minutes.
 - « Dans le vert » is green only when the data is up to date. Otherwise it stays grey.
 - A source without an [expected delivery](../connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery)
   is grey: nobody declared when its data must come.

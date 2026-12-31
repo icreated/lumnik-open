@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import io.lumnik.hub.connector.mapping.writer.FileOrder;
 import io.lumnik.hub.view.ClockOperand;
 import io.lumnik.hub.view.ColumnKind;
 
@@ -91,7 +92,8 @@ final class EntityPreviousSql {
     String span = span(ClockOperand.ago(s.previous()), window);
     // unqualified, a physical column is the innermost relation's: the row read, then the latest of its key
     return "\nLEFT JOIN LATERAL (SELECT " + columns + " FROM " + rel + " WHERE " + key + " AND " + by + " <= (SELECT max("
-        + by + ") FROM " + rel + " WHERE " + key + ") - " + span + only + " ORDER BY " + by + " DESC NULLS LAST, id DESC LIMIT 1) "
+        + by + ") FROM " + rel + " WHERE " + key + ") - " + span + only + " ORDER BY " + by + " DESC NULLS LAST, "
+        + FileOrder.lastFirst(sources.files().contains(s.table()), "") + " LIMIT 1) "
         + alias + " ON true";
   }
 

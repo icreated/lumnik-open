@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.runtime;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
@@ -95,6 +96,7 @@ public class ConnectorEngine {
     @Inject ChunkExecutor chunkExecutor;
     @Inject ConnectorTypeRegistry registry;
     @Inject ConnectorEvents events;
+    @Inject PausedTenants pausedTenants;
     @Inject RunTableStats stats;
     @Inject Event<ConnectorRunCompleted> runCompleted;
     @Inject ObjectMapper mapper;
@@ -639,7 +641,7 @@ public class ConnectorEngine {
                         if (endpoint == null) return null;
                         Connector c = connectors.findById(endpoint.getConnectorId());
                         if (c == null) return null;
-                        String notDue = scheduledAt == null ? null : noLongerDue(c, endpoint, scheduledAt);
+                        String notDue = scheduledAt == null ? null : noLongerDue(c, endpoint, trigger, scheduledAt);
                         if (notDue != null) {
                             LOG.infof("scheduled run of endpoint %s (connector %s) not started: %s",
                                     endpoint.getName(), c.getName(), notDue);
@@ -735,13 +737,19 @@ public class ConnectorEngine {
     /**
      * Why a scheduled endpoint must not start after all, or {@code null} (#897). It was resolved when
      * its fan-out was submitted, and waiting for a place can take hours: meanwhile the connector may
-     * have been paused or deleted, the endpoint disabled, the run window closed, or the endpoint run
+     * have been paused or deleted, its schedule changed, the endpoint disabled, the run window closed, or the endpoint run
      * for this slot already — by a manual run, or by another replica's fan-out that saw no row yet.
      * Read under the endpoint's lock when it is held, so a run that ended just before still counts.
      */
-    private String noLongerDue(Connector c, ConnectorEndpoint endpoint, Instant scheduledAt) {
+    private String noLongerDue(Connector c, ConnectorEndpoint endpoint, RunTrigger trigger, Instant scheduledAt) {
+        if (pausedTenants.isPaused(c.getTenantId())) return "its tenant was deactivated while it waited for a run slot";
         if (!c.isEnabled() || c.isDeleted()) return "the connector was paused or deleted while it waited for a run slot";
         if (!endpoint.isEnabled() || endpoint.isDeleted()) return "the endpoint was disabled or deleted while it waited";
+        // The schedule stored now, not the one the tick read: the slot of one removed, moved or put back since is not owed (#2868).
+        if (trigger instanceof RunTrigger.Schedule && (c.getSchedule() == null
+                || !ConnectorScheduler.isCronDue(c.getSchedule(), owedSince(c), scheduledAt.atZone(ZoneOffset.UTC)))) {
+            return "its schedule was changed or removed, or its tenant was paused, while it waited for a run slot";
+        }
         if (!RunWindow.contains(c.getRunWindow(), LocalTime.now(ZoneOffset.UTC))) return "its run window closed while it waited";
         // A run that never executed (skipped at birth, refused by the queue: resolution_exempt) is not this slot having
         // run, or concurrent fan-outs would each find the others' skips and none would run (#2107).
@@ -749,6 +757,12 @@ public class ConnectorEngine {
             return "it already ran since this slot was submitted";
         }
         return null;
+    }
+
+    /** From when a slot of the connector's schedule is owed: the day it was given, or its tenant's return when that is later (#2869). */
+    private Instant owedSince(Connector c) {
+        return (Instant) connectors.getEntityManager().createNativeQuery("SELECT " + PausedTenants.since("c.scheduled_since", "c.tenant_id")
+            + " FROM connector.connector c WHERE c.id = :id", Instant.class).setParameter("id", c.getId()).getSingleResult();
     }
 
     /**
@@ -1174,6 +1188,10 @@ public class ConnectorEngine {
                 if (cancel.requested()) {
                     return cancelRun(runId);
                 }
+                // #2869: between two batches, each whole with its position: the next run goes on from here
+                if (pausedTenants.isPaused(c.getTenantId())) {
+                    return cancelRun(runId, "the tenant was deactivated: the next run goes on from here");
+                }
 
                 ConnectorCursor before = cursor;
                 ChunkResult result = TenantContext.callAsSystem(() ->
@@ -1321,8 +1339,12 @@ public class ConnectorEngine {
     }
 
     private RunStatus cancelRun(UUID runId) {
+        return cancelRun(runId, "cancelled by user");
+    }
+
+    private RunStatus cancelRun(UUID runId, String why) {
         Instant endedAt = Instant.now();
-        boolean ended = TenantContext.callAsSystem(() -> finalizeRun(runId, CANCELLED, "cancelled by user", null, endedAt));
+        boolean ended = TenantContext.callAsSystem(() -> finalizeRun(runId, CANCELLED, why, null, endedAt));
         stats.drain(runId); // drain-and-discard: prevent the in-JVM map leaking on a non-complete ending
         // An ending that lost the race to another announces nothing: the winner already emitted the
         // event that matches the row. A row that is gone had no winner, so this ending still speaks.

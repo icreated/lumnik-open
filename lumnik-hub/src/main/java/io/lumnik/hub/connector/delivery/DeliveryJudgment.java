@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.delivery;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
@@ -107,7 +108,7 @@ public class DeliveryJudgment {
 
     /** The connector's and the endpoint's facts an observation was reconciled with, read under their row lock. */
     private record Facts(String connectorName, String type, boolean enabled, String expects, long connectorEpoch,
-                         String endpointName, boolean endpointEnabled, long endpointEpoch, List<String> tags) {}
+                         String endpointName, boolean endpointEnabled, long endpointEpoch, List<String> tags, Instant resumed) {}
 
     /**
      * One endpoint: replay, publish, save — returns the decisions published. The connector's and the endpoint's rows are
@@ -123,8 +124,9 @@ public class DeliveryJudgment {
 
     /** As above; {@code now}, when given, tells a deadline no completed run has judged yet from a delivery. */
     Judgment judge(Connection c, long tenant, UUID connector, UUID endpoint, Instant now) {
-        Optional<Facts> facts = Jdbc.queryOne(c, LABEL, "SELECT c.name, c.type_id, c.enabled, c.config->'expects', "
-                + "c.delivery_epoch, e.name, e.enabled, e.delivery_epoch, c.tags FROM connector.connector c "
+        Optional<Facts> facts = Jdbc.queryOne(c, LABEL, "SELECT c.name, c.type_id, c.enabled AND "
+                + PausedTenants.active("c.tenant_id") + ", c.config->'expects', "
+                + "c.delivery_epoch, e.name, e.enabled, e.delivery_epoch, c.tags, " + PausedTenants.resumed("c.tenant_id") + " AS resumed_at FROM connector.connector c "
                 + "JOIN connector.connector_endpoint e ON e.connector_id = c.id "
                 + "WHERE c.id = ? AND c.tenant_id = ? AND e.id = ? AND e.deleted_at IS NULL FOR SHARE OF c, e",
             ps -> {
@@ -133,7 +135,7 @@ public class DeliveryJudgment {
                 ps.setObject(3, endpoint);
             },
             rs -> new Facts(rs.getString(1), rs.getString(2), rs.getBoolean(3), rs.getString(4), rs.getLong(5),
-                rs.getString(6), rs.getBoolean(7), rs.getLong(8), Jdbc.textArray(rs, 9)));
+                rs.getString(6), rs.getBoolean(7), rs.getLong(8), Jdbc.textArray(rs, 9), Jdbc.instant(rs, "resumed_at")));
         if (facts.isEmpty()) return Judgment.NOTHING;   // the endpoint is gone: it expects nothing
         Facts f = facts.get();
         Optional<Expects> declared = CsvFileConnectorType.TYPE_ID.equals(f.type()) ? Expects.stored(f.expects())
@@ -141,7 +143,7 @@ public class DeliveryJudgment {
         Optional<DeliveryObservationStore.Stored> stored = DeliveryObservationStore.lock(c, connector, endpoint);
         if (stored.isEmpty()) return declared.isEmpty() ? Judgment.NOTHING : Judgment.STALE;
         if (declared.isEmpty() || !DeliveryObservations.reconciled(stored.get(), f.enabled() && f.endpointEnabled(),
-                declared.get(), f.connectorEpoch(), f.endpointEpoch())) {
+                declared.get(), f.connectorEpoch(), f.endpointEpoch(), f.resumed())) {
             return Judgment.STALE;
         }
         Observation before = stored.get().observation();

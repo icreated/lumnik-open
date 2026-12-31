@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.runtime;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.api.types.RunTrigger;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
@@ -32,6 +33,9 @@ final class QueuedRunFixtures {
 
     /** What the endpoint shows of its last run (stamped with the run's ending, by finalizeRun or by the queue). */
     record Stamp(String status, Instant at) {}
+
+    /** Yearly: once run, a connector left behind is not due again among the tests that follow. */
+    static final RunTrigger.Schedule SCHEDULE = new RunTrigger.Schedule("0 0 1 1 *");
 
     private QueuedRunFixtures() {}
 
@@ -101,6 +105,13 @@ final class QueuedRunFixtures {
         return Jdbc.queryOne(adminDs, "claims waiting", "SELECT count(*)::int FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
             + "AND query LIKE 'SELECT id, tenant_id, endpoint_id, definition_sha256 FROM connector.connector_run%'",
             ps -> {}, rs -> rs.getInt(1)).orElseThrow();
+    }
+
+    /** Gives a connector a schedule with one slot owed: a scheduled run starts only for a slot its stored schedule has. */
+    static UUID scheduled(AgroalDataSource adminDs, UUID connectorId) {
+        Jdbc.update(adminDs, "give a schedule", "UPDATE connector.connector SET schedule = ?, scheduled_since = now() - INTERVAL '2 years' WHERE id = ?",
+            ps -> { ps.setString(1, SCHEDULE.cronExpression()); ps.setObject(2, connectorId); });
+        return connectorId;
     }
 
     /** The witness a door would store: the hash of the definition as the dispatcher will read it. */

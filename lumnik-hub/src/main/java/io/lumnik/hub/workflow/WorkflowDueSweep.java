@@ -68,8 +68,6 @@ public class WorkflowDueSweep {
     private static final Logger LOG = Logger.getLogger(WorkflowDueSweep.class);
     private static final int PAGE = 1_000;
 
-    private static final String TENANTS_SQL =
-        "SELECT DISTINCT tenant_id FROM core.workflow_manifest WHERE enabled";
     /** A page's deadlines into the ledger at once; what comes back is what had not been alerted yet. */
     private static final String REMEMBER_SQL =
         "INSERT INTO core.workflow_due_alert (tenant_id, workflow_name, doc_key, due_at) "
@@ -132,12 +130,13 @@ public class WorkflowDueSweep {
 
     void sweepAt(Instant now) {
         Set<String> swept = new HashSet<>();
-        for (long tenant : tenants()) {
+        for (long tenant : WorkflowConditions.tenants(adminDs)) {
             for (WorkflowRegistry.Watched w : registry.allParsable(tenant)) {
                 WorkflowGraph g = w.graph();
                 if (g.due() == null || g.key() == null) continue;
                 swept.add(WorkflowConditions.workflowOf(tenant, g.name()));
                 try {
+                    if (WorkflowConditions.standing(adminDs, tenant).paused()) continue;   // #2869: what was said stays said
                     if (conditions.leftItsScope(adminDs, tenant, g)) continue;
                     CitedColumns.rebuiltOnce(() -> {
                         sweepOne(tenant, w, now);
@@ -182,7 +181,7 @@ public class WorkflowDueSweep {
         }
         String[] values = dueValues(g);
         // A fused view without order follows the row-by-row path below and never uses this column.
-        String writtenAt = g.onFusedView() ? null : tables.writtenAtColumn(tenant, g.table());
+        List<String> ingested = g.onFusedView() ? null : tables.lastFirst(tenant, g.table());
         OrderColumn ordered = order;
         KeySample unreadable = new KeySample();
         Place after = Place.START;
@@ -190,7 +189,7 @@ public class WorkflowDueSweep {
         do {
             Place from = after;
             page = QuarkusTransaction.requiringNew().call(
-                () -> readPage(tenant, g, kind, ordered, context, values, writtenAt, zone, now, from));
+                () -> readPage(tenant, g, kind, ordered, context, values, ingested, zone, now, from));
             alert(tenant, w, page.overdue(), health);
             page.unreadable().forEach(unreadable::add);
             after = page.last();
@@ -260,7 +259,7 @@ public class WorkflowDueSweep {
      * state and the date are filtered on that current version, never before.
      */
     private Page readPage(long tenant, WorkflowGraph g, DueColumn kind, OrderColumn order, CitedColumns context,
-                          String[] values, String writtenAt, ZoneId zone, Instant now, Place after) throws SQLException {
+                          String[] values, List<String> ingested, ZoneId zone, Instant now, Place after) throws SQLException {
         String key = quoteIdent(g.key());
         // Built from its parts, never by rewriting its own text: a column name is the source's, free, and may hold
         // " FROM " inside its quotes — a String.replace on the statement would rewrite the name, or break out of it.
@@ -272,7 +271,7 @@ public class WorkflowDueSweep {
         String documents = g.onFusedView()
             ? "SELECT " + columns + ", false AS unreadable FROM " + quoteTable(g.table()) + where
             : OrderColumn.currentOnTable(order, order == null ? null : quoteIdent(g.order()), key, columns, g.table(),
-                writtenAt, where);
+                ingested, where);
         String sql = "SELECT s.k, s.v, s.d, s.unreadable" + context.carried() + " FROM (" + documents + ") s "
             + "WHERE (s.k > ?" + (after.due() == null ? "" : " OR s.d > ?") + ") AND (s.unreadable OR lower(" + trimmedSql("s.v")
             + ") = ANY (?) AND s.d " + (kind == DueColumn.DATE ? "<" : "<=") + " ?) ORDER BY s.k, s.d FETCH FIRST " + PAGE + " ROWS WITH TIES";
@@ -426,7 +425,4 @@ public class WorkflowDueSweep {
         }
     }
 
-    private List<Long> tenants() {
-        return Jdbc.query(adminDs, "WorkflowDueSweep.tenants", TENANTS_SQL, ps -> {}, rs -> rs.getLong(1));
-    }
 }

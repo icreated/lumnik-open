@@ -1,9 +1,13 @@
 package io.lumnik.hub.notify;
 
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventOutboxRow;
 import io.lumnik.hub.event.consumer.OutboxSweeper;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.EventItSupport;
+import io.lumnik.hub.testsupport.TenantPause;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.mailer.Mail;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.InjectMock;
@@ -39,6 +43,7 @@ class EmailDeliveryRetryIT {
     @Inject OutboxSweeper sweeper;
     @Inject EmailConsumer consumer;
     @Inject EntityManager em;
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     @BeforeEach
     @Transactional
@@ -154,5 +159,27 @@ class EmailDeliveryRetryIT {
             em.createNativeQuery("SET LOCAL app.current_tenant = '0'").executeUpdate();
             return deliveries.finish(c.id(), c.lease(), failure);
         });
+    }
+
+    /** #2869: a paused tenant's mails wait, the one just recorded and the one to send again alike; no attempt is counted. */
+    @Test
+    void aPausedTenantsMailLeavesWhenItComesBack() {
+        doNothing().when(transport).send(any(Mail.class));
+        TenantPause.pause(adminDs, 1L);
+        try {
+            sweepOneBatch();
+            EventItSupport.execSql(adminDs, "UPDATE core.notification_delivery SET claimed_until = NULL WHERE recipient = 'ops@retry.local'");
+            TenantContext.runAsSystem(consumer::retryBatch);
+            verify(transport, times(0)).send(any(Mail.class));
+            assertEquals(0, ((Number) delivery()[1]).intValue());
+
+            TenantPause.resume(adminDs, 1L);
+            TenantContext.runAsSystem(consumer::retryBatch);
+            TenantContext.runAsSystem(consumer::retryBatch);
+        } finally {
+            TenantPause.forget(adminDs, 1L);
+        }
+        verify(transport, times(1)).send(any(Mail.class));
+        assertTrue((Boolean) delivery()[0]);
     }
 }

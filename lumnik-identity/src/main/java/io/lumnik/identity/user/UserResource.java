@@ -97,6 +97,17 @@ public class UserResource {
         return UserDto.from(u);
     }
 
+    @POST
+    @Path("/{id}/reactivate")
+    @Transactional
+    @Consumes(MediaType.WILDCARD)
+    @Operation(summary = "Reactivate a deactivated user")
+    public UserDto reactivate(@PathParam("tenantId") Long tenantId, @PathParam("id") Long id) {
+        User u = requireUser(tenantId, id);
+        u.unarchive();
+        return UserDto.from(u);
+    }
+
     @DELETE
     @Path("/{id}")
     @Transactional

@@ -1,5 +1,6 @@
 package io.lumnik.hub.search.projection;
 
+import io.agroal.api.AgroalDataSource;
 import io.lumnik.extraction.spi.search.ProjectionDefinition;
 import io.lumnik.extraction.spi.search.ProjectionDocument;
 import io.lumnik.extraction.spi.search.ProjectionSink;
@@ -8,6 +9,8 @@ import io.lumnik.hub.search.ProjectionSinkGate;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -20,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,6 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -254,6 +260,58 @@ class SearchProjectionWorkerTest {
         worker.discoveryTick();
 
         assertThat(order(worker)).containsExactly("a", "b", "a", "b", "a", "b", "a");
+    }
+
+    /** #2942 review: the list is read once, and the pause may come while the first index is worked on. */
+    @Test
+    void aTenantPausedWhileOneIndexIsCaughtUpStartsNoOther() {
+        RecordingWorker worker = twoPairs(Duration.ofSeconds(30), List.of(P, P, IDLE), List.of(P, IDLE));
+        worker.paused = tenant -> !worker.catchUpCalls.isEmpty();
+
+        worker.discoveryTick();
+
+        assertThat(order(worker)).as("neither the next index, nor another batch of this one").containsExactly("a");
+    }
+
+    @Test
+    void aTenantPausedWhileOneIndexIsRebuiltStartsNoOther() {
+        RecordingWorker worker = new RecordingWorker(new FakeGate(new FakeSink("postgres")),
+            new FakeMarkStore(List.of(1L), Map.of("widget", List.of("a", "b")), false), new FakeStateStore(1L, Map.of()));
+        worker.paused = tenant -> !worker.rebuildCalls.isEmpty();
+
+        worker.discoveryTick();
+
+        assertThat(worker.rebuildCalls).containsExactly(new Dispatch(1L, "a"));
+    }
+
+    /**
+     * #2942 review: a batch may end by asking for a rebuild, and the pause come while it ran. On the first pass as on an
+     * extra round, the rebuild asks for itself: it does not even try the index's lock.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void aTenantPausedDuringTheBatchThatAsksForARebuildStartsNone(int batchesBefore) {
+        AtomicInteger batches = new AtomicInteger();
+        AtomicBoolean pausedMeanwhile = new AtomicBoolean();
+        SearchProjectionWorker worker = new SearchProjectionWorker(new FakeGate(new FakeSink("postgres")),
+                new FakeMarkStore(List.of(1L), Map.of("widget", List.of("a")), true),
+                new FakeStateStore(1L, Map.of("a", ready("a")))) {
+            @Override CatchUpResult catchUp(long tenantId, String index) {
+                if (batches.getAndIncrement() < batchesBefore) return P;
+                pausedMeanwhile.set(true);
+                return CatchUpResult.REBUILD;
+            }
+        };
+        worker.metrics = new SearchProjectionMetrics();
+        worker.metrics.registry = new SimpleMeterRegistry();
+        worker.catchupBudget = Duration.ofSeconds(30);
+        worker.adminDs = mock(AgroalDataSource.class);
+        worker.paused = tenant -> pausedMeanwhile.get();
+
+        worker.discoveryTick();
+
+        assertThat(batches).hasValue(batchesBefore + 1);
+        verifyNoInteractions(worker.adminDs);
     }
 
     @Test

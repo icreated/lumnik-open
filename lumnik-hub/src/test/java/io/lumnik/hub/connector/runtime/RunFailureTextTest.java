@@ -4,9 +4,13 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
+import java.util.List;
+import org.apache.http.conn.ConnectTimeoutException;
+import org.apache.http.conn.ConnectionPoolTimeoutException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -191,5 +195,15 @@ class RunFailureTextTest {
     void aSocketTimeoutIsNoInterrupt() {
         assertThat(RunFailureText.of(new IllegalStateException("read", new SocketTimeoutException("Read timed out"))))
             .isEqualTo(Jdbc.INTERNAL_STEP);
+    }
+
+    /** #2853: the S3 client's connect timeout is an InterruptedIOException too, and said as what it is. */
+    @Test
+    void theS3ClientsConnectTimeoutIsNoInterrupt() {
+        for (IOException timeout : List.of(new ConnectTimeoutException("SENTINEL-7f3"), new ConnectionPoolTimeoutException("SENTINEL-7f3"))) {
+            SdkClientException sdk = SdkClientException.create("SENTINEL-7f3", timeout);
+            assertThat(RunFailureText.interrupted(sdk)).isFalse();
+            assertThat(RunFailureText.of(sdk)).isEqualTo("S3 failed: connect timeout");
+        }
     }
 }

@@ -45,6 +45,13 @@ class EntityReadSelectSqlTest {
         List.of(new EntityReadResource.ColumnFilter("due", value)), Map.of("due", kind));
   }
 
+  /** #2867: JavaScript writes 0.0000001 this way; past a double, it is a text no number equals. */
+  @Test
+  void a_number_in_scientific_notation_is_equal_by_value() {
+    assertThat(filterSql(M, "1e-7", ColumnKind.NUMBER)).contains("\"due\"::numeric = CAST(?1 AS numeric)");
+    assertThat(filterSql(M, "1e999", ColumnKind.NUMBER)).contains("rtrim(\"due\"::text) = rtrim(?1)");
+  }
+
   @Test
   void a_day_filter_is_that_day_s_midnight_in_the_entity_zone() {
     assertThat(filterSql(inZone("Europe/Paris"), "2026-07-01"))

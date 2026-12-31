@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -77,7 +78,7 @@ public class LookupFanOut implements DeadLetterReplayer {
         + "f.started_at IS NOT NULL, f.processed_count, p.yaml_text, p.enabled, p.on_table, p.revision "
         + "FROM core.process_fanout f JOIN core.process_manifest p ON p.id = f.process_id "
         + "WHERE f.status IN ('pending', 'waiting-index', 'running') AND f.attempts < " + MAX_ATTEMPTS
-        + " AND p.enabled AND f.updated_at <= now() - make_interval(secs => f.attempts * 10) AND f.id <> ALL (?) ORDER BY f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED";
+        + " AND p.enabled AND " + PausedTenants.active("f.tenant_id") + " AND f.updated_at <= now() - make_interval(secs => f.attempts * 10) AND f.id <> ALL (?) ORDER BY f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ProcessConsumer consumer;

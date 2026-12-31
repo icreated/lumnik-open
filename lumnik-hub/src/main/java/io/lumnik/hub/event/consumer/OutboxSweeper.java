@@ -1,5 +1,6 @@
 package io.lumnik.hub.event.consumer;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.event.EventDeadLetters;
 import io.lumnik.hub.event.EventOutboxRow;
@@ -7,7 +8,9 @@ import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.FlushModeType;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.Query;
 import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
@@ -15,6 +18,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Shared sweep mechanics for outbox cursor consumers: RLS sentinel, per-tenant
@@ -107,6 +111,10 @@ public class OutboxSweeper {
             pos = em.find(EventConsumerPosition.class, consumerName, LockModeType.PESSIMISTIC_WRITE);
         }
 
+        boolean waits = processor instanceof BatchProcessor b && b.waitsForAPausedTenant();
+        // what a tenant that is back left waiting goes before anything newer of its own, and holds no other tenant up
+        int back = waits ? released(consumerName, batchSize, processor) : 0;
+
         // Only what is decided, in (xact_id, id) order (#1570): an id cursor alone moved past a lower id
         // a long transaction committed later, and the event was never read — no webhook, no email, no
         // decision. Below the horizon no row can still appear, so nothing behind the cursor is lost.
@@ -121,33 +129,76 @@ public class OutboxSweeper {
             .getResultList();
 
         for (EventOutboxRow row : batch) {
-            if (processor instanceof BatchProcessor b && !b.wants(row)) {
-                pos.advanceTo(row.getXactId(), row.getId());   // nothing to do, nothing to open
-                continue;
-            }
-            // The event's tenant, bound from before its transaction opens until its dead letter is kept. A sweep runs
-            // in system mode, where the pool interceptor sets '0' at acquire whatever tenant is bound: binding it
-            // before the transaction changes no statement.
-            TenantContext.runAs(row.getTenantId(), () -> {
-                try {
-                    // The event's database work runs in a transaction of its own (#943): a failed
-                    // statement aborts a PostgreSQL transaction, and on the batch's own one that would
-                    // roll the cursor back with it and replay the batch every tick, forever.
-                    QuarkusTransaction.requiringNew().run(() -> {
-                        em.createNativeQuery("SET LOCAL app.current_tenant = '" + row.getTenantId() + "'")
-                          .executeUpdate();
-                        processor.accept(row);
-                    });
-                } catch (RuntimeException e) {
-                    LOG.errorf(e, "Consumer %s failed on event %d (%s) — kept as a dead letter, advancing past it",
-                               consumerName, row.getId(), row.getEventType());
-                    // In the batch's transaction, which also moves the cursor: if this write fails the batch fails and
-                    // the next tick reads the event again, so a failure is never both unkept and passed.
-                    deadLetters.record(consumerName, row.getId(), EventDeadLetters.WHOLE_EVENT, e);
-                }
-            });
+            // one it does not want has nothing to do, nothing to open
+            boolean wanted = !(processor instanceof BatchProcessor b) || b.wants(row);
+            if (wanted && waits && waiting(consumerName, row.getTenantId())) hold(consumerName, row);
+            else if (wanted) process(consumerName, processor, row);
             pos.advanceTo(row.getXactId(), row.getId());
         }
-        return batch.size();
+        return Math.max(batch.size(), back);
+    }
+
+    /**
+     * Whether the tenant's events wait: it is paused, or back with some still waiting, its newer ones after them. Asked for
+     * each event: the pause may come between two of a batch.
+     */
+    private boolean waiting(String consumerName, long tenant) {
+        return ask("SELECT NOT " + PausedTenants.active("t.id") + " OR EXISTS (SELECT 1 FROM core.event_held h "
+            + "WHERE h.consumer_name = :name AND h.tenant_id = t.id) FROM (SELECT CAST(:tenant AS bigint) AS id) t",
+            q -> q.setParameter("name", consumerName).setParameter("tenant", tenant));
+    }
+
+    /** A yes or no that reads nothing this transaction wrote through the entity manager: the position is not flushed for it. */
+    private boolean ask(String sql, UnaryOperator<Query> bind) {
+        return (Boolean) bind.apply(em.createNativeQuery(sql, Boolean.class).setFlushMode(FlushModeType.COMMIT)).getSingleResult();
+    }
+
+    private void hold(String consumerName, EventOutboxRow row) {
+        em.createNativeQuery("INSERT INTO core.event_held (consumer_name, tenant_id, event_id) VALUES (:name, :tenant, :id) "
+                + "ON CONFLICT DO NOTHING")
+            .setParameter("name", consumerName).setParameter("tenant", row.getTenantId()).setParameter("id", row.getId())
+            .executeUpdate();
+    }
+
+    /** Reads again, in their order, the events kept for tenants that are back (#2869); how many. */
+    private int released(String consumerName, int batchSize, Consumer<EventOutboxRow> processor) {
+        @SuppressWarnings("unchecked")
+        List<EventOutboxRow> back = em.createNativeQuery("SELECT o.* FROM core.event_held h JOIN core.event_outbox o ON o.id = h.event_id "
+                + "WHERE h.consumer_name = :name AND " + PausedTenants.active("h.tenant_id") + " ORDER BY o.xact_id, o.id", EventOutboxRow.class)
+            .setParameter("name", consumerName).setMaxResults(batchSize).getResultList();
+        for (EventOutboxRow row : back) {
+            if (ask("SELECT NOT " + PausedTenants.active("t.id") + " FROM (SELECT CAST(:tenant AS bigint) AS id) t",
+                q -> q.setParameter("tenant", row.getTenantId()))) continue;   // paused again since the list was read
+            process(consumerName, processor, row);
+            em.createNativeQuery("DELETE FROM core.event_held WHERE consumer_name = :name AND tenant_id = :tenant AND event_id = :id")
+                .setParameter("name", consumerName).setParameter("tenant", row.getTenantId()).setParameter("id", row.getId())
+                .executeUpdate();
+        }
+        return back.size();
+    }
+
+    /** One event, in a transaction of its own; one that fails is kept as a dead letter. */
+    private void process(String consumerName, Consumer<EventOutboxRow> processor, EventOutboxRow row) {
+        // The event's tenant, bound from before its transaction opens until its dead letter is kept. A sweep runs
+        // in system mode, where the pool interceptor sets '0' at acquire whatever tenant is bound: binding it
+        // before the transaction changes no statement.
+        TenantContext.runAs(row.getTenantId(), () -> {
+            try {
+                // The event's database work runs in a transaction of its own (#943): a failed
+                // statement aborts a PostgreSQL transaction, and on the batch's own one that would
+                // roll the cursor back with it and replay the batch every tick, forever.
+                QuarkusTransaction.requiringNew().run(() -> {
+                    em.createNativeQuery("SET LOCAL app.current_tenant = '" + row.getTenantId() + "'")
+                      .executeUpdate();
+                    processor.accept(row);
+                });
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Consumer %s failed on event %d (%s) — kept as a dead letter, advancing past it",
+                           consumerName, row.getId(), row.getEventType());
+                // In the batch's transaction, which also moves the cursor: if this write fails the batch fails and
+                // the next tick reads the event again, so a failure is never both unkept and passed.
+                deadLetters.record(consumerName, row.getId(), EventDeadLetters.WHOLE_EVENT, e);
+            }
+        });
     }
 }

@@ -262,7 +262,11 @@ whose `spec.scope` you do not hold answers `Error: access refused (403): scope n
 - `lm view` shows at most 1 000 rows. Past that it says `first 1000 rows shown; more match —
   narrow with --filter`.
 - A render that takes more than 5 seconds is refused, and says so. Narrow it with filters.
-- The PWA reads a view 50 rows at a time.
+- The PWA shows a view 50 rows at a time.
+- **`this page link is no longer valid — reload the view from its first page`:** the last row of your page
+  was deleted or moved. Go back to the first page.
+- **A view of an entity:** when rows come or go while you turn the pages, a row can be missing or shown twice.
+  To be sure, read again from the first page.
 
 In the TUI, `:view` opens the same file interactively:
 
@@ -280,9 +284,37 @@ In the TUI, `:view` opens the same file interactively:
 
 | Form | Meaning |
 |---|---|
-| `col=value` | exact match; a date against a date or timestamp column is equal as an instant (`due=2026-07-01` is midnight UTC); a number against a number column by value (`amount=1500.00` finds `1500`); on a column with declared `values`, an out-of-domain value is **refused** |
-| `col~text` | substring, case-insensitive |
-| `col>v` `col<v` `col>=v` `col<=v` | ordering — `v` must be a number or an ISO-8601 date; a row whose value has neither shape is not matched |
+| `col=value` | exact match |
+| `col~text` | contains the text, in any case |
+| `col>v` `col<v` `col>=v` `col<=v` | after or before `v`, a number or an ISO-8601 date (`2026-08-10`). A row whose value is neither is not matched |
+
+What `=` finds depends on the column:
+
+| Column | What `=` finds |
+|---|---|
+| a number | the same number: `amount=77` finds `77.00` |
+| text, as a CSV lands it | the same characters: `amount=77` does not find `77.00` |
+| a date | that day |
+| a date with a time | that instant: `due=2026-07-01` is midnight UTC. For the whole day, use two filters: `due>=2026-07-01` and `due<2026-07-02` |
+| `CHAR`, padded by the database | the text without the blanks at its end |
+| a column with declared `values` | one of these values. Any other is **refused** |
+
+The order book is a CSV, so its amounts are text:
+
+```
+$ lm view -f docs/apps/demo/views/20-orders.yaml --filter amount=77
+Commandes · amount=77
+
+order_no  code  status  amount  ordered_on
+$ lm view -f docs/apps/demo/views/20-orders.yaml --filter amount=77.00
+Commandes · amount=77.00
+
+order_no   code    status     amount  ordered_on
+SO-000010  P-1004  EN LITIGE  77.00   2026-08-12
+```
+
+To make it a number, declare [`parse-number`](../connectors/transformers.md#parse-number-numbers-are-1-23456-or-123)
+in the connector. Both filters then find the order.
 
 There is no other operator. There is no "not equal": `!=` and `<>` are refused, and the refusal
 names the operator:
@@ -307,6 +339,7 @@ SO-000012  P-1011  En cours   55.00    2026-08-13
 ```
 
 ??? note "Filter details"
+    - A date of `infinity` (a contract with no end) comes after every date.
     - Ordering works on numbers and dates, and on text that holds them. `money`, `time`,
       `interval`, `boolean` and `uuid` columns refuse it, naming the column: use `=` or `~`.
     - A date without an offset is read as UTC: `ordered_on>2026-08-10` starts at midnight UTC. A

@@ -33,13 +33,17 @@ public final class ViewCursor {
 
     /**
      * Where the next page starts, as short identifiers only — never row text, so a token stays far
-     * below {@link #MAX_TOKEN_CHARS} whatever the rows hold. For a relation with an {@code id}: its
-     * one value is the last served row's id. Without one: its one value is the position (rows
-     * already served) the next page starts at.
+     * below {@link #MAX_TOKEN_CHARS} whatever the rows hold. For a relation with an {@code id}: the
+     * last served row's id, then the mark of its first column (#2864), which says where it stood.
+     * Without one: its one value is the position (rows already served) the next page starts at.
      */
     public record Boundary(List<String> values) {
         public Boundary {
             values = Collections.unmodifiableList(new ArrayList<>(values));
+        }
+
+        static Boundary row(long id, String mark) {
+            return new Boundary(List.of(Long.toString(id), mark));
         }
     }
 

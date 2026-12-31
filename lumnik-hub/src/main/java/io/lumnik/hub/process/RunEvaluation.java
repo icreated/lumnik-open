@@ -29,7 +29,7 @@ import java.util.function.Function;
  * and every read compares over the same ones: a Process on another table is none of them, and an
  * Entity applied later does not turn a final answer into another. A row the cursor passed but a Process holds parked
  * (its watch baselining: a reset, a clock's run, #2409) is not decided yet, so the run is not evaluated while a Process
- * on its readers holds any (#2422): late again, never early. Only the boolean leaves the hub, never an outbox id.
+ * on its readers holds any (#2422), nor while one it passed waits since the tenant's pause (#2869): late again, never early. Only the boolean leaves the hub, never an outbox id.
  */
 @ApplicationScoped
 public class RunEvaluation {
@@ -66,8 +66,17 @@ public class RunEvaluation {
         // One read of each per distinct list of readers on the page, kept for the request; a null key: every row process.
         Map<List<String>, ProcessManifestStore.ProcessSet> byReaders = new HashMap<>();
         Map<List<String>, Boolean> parkedByReaders = new HashMap<>();
+        boolean held = held(tenantId);
         return new Snapshot(readers -> byReaders.computeIfAbsent(readers, r -> processSet(tenantId, r)),
-            readers -> parkedByReaders.computeIfAbsent(readers, r -> processes.anyParked(tenantId, r)), cursor);
+            readers -> parkedByReaders.computeIfAbsent(readers, r -> held || processes.anyParked(tenantId, r)), cursor);
+    }
+
+    /** Whether events of the tenant still wait since its pause (#2869): the cursor has passed them, and no process read them. */
+    private boolean held(long tenantId) {
+        return Jdbc.exists(adminDs, "RunEvaluation.held", "SELECT 1 FROM core.event_held WHERE consumer_name = ? AND tenant_id = ?", ps -> {
+            ps.setString(1, ProcessConsumer.CONSUMER_NAME);
+            ps.setLong(2, tenantId);
+        });
     }
 
     /**

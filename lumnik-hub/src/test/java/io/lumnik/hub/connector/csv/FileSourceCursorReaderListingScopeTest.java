@@ -43,7 +43,7 @@ class FileSourceCursorReaderListingScopeTest {
     FileSourceRegistry registry = new FileSourceRegistry() {
       @Override public FileSource build(Map<String, Object> transportCfg) { return source; }
     };
-    return new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(parser), registry);
+    return new FileSourceCursorReader(config, CsvFileConnectorType.buildParserOverrides(parser), registry, new FolderFilesInMemory());
   }
 
   /** One run: one scope, a fresh reader per chunk. Returns the ids of the files read, in order. */

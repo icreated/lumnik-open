@@ -463,10 +463,12 @@ class EntityResolutionPassIT {
     long tenant = freshTenant();
     // A DIFFERENT source than TABLE: v1 cardinality (design doc §3) allows a canonical entity at
     // most one identity per source, so this anchor and "flip-1" (same source table) could never
-    // legitimately share an entity_id otherwise.
-    UUID anchorEntity = UUID.randomUUID();
-    seedResolvedAnchor(ENTITY_TYPE, tenant, "resit620-anchor-src", "anchor-flip", anchorEntity,
-        "correct@example.com");
+    // legitimately share an entity_id otherwise. One the entity reads, first: a replay releases the
+    // identities of any other (#2857).
+    registry.put(new EntityManifestParser().parse(MANIFEST.replace("sources:\n", "sources:\n  - table: " + TABLE_PROVIDER
+        + "\n    map:\n      CUSTOMER_ID: customer_id\n      EMAIL_COL: email\n")
+        .replace("identity:\n", "identity:\n    " + TABLE_PROVIDER + ": customer_id\n")), null);
+    insertRow(TABLE_PROVIDER, tenant, null, "anchor-flip", "correct@example.com");
 
     // "flip-1" is first ingested with a throwaway email (no match anywhere — would fresh-mint if
     // ever resolved), then immediately corrected to the anchor's email — a NEW physical row, same
@@ -478,7 +480,7 @@ class EntityResolutionPassIT {
     CrosswalkRow flip = readIdentity(tenant, "flip-1");
     assertThat(flip.state())
         .as("only the latest row's data should ever have been resolved").isEqualTo("resolved");
-    assertThat(flip.entityId()).isEqualTo(anchorEntity);
+    assertThat(flip.entityId()).isEqualTo(readIdentity(ENTITY_TYPE, TABLE_PROVIDER, tenant, "anchor-flip").entityId());
   }
 
   @Test

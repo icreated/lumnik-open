@@ -1,5 +1,6 @@
 package io.lumnik.hub.workflow.entry;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -79,7 +80,8 @@ public class EntryBaseline {
         TenantContext.runAsSystem(() -> {
             // the tables a Workflow with entries watches, by tenant: only those manifests are parsed
             Map<Long, Set<String>> watched = Jdbc.query(adminDs, "EntryBaseline.tenants", "SELECT DISTINCT tenant_id, "
-                    + "on_table FROM core.workflow_manifest WHERE enabled AND entries_key IS NOT NULL", ps -> { },
+                    + "on_table FROM core.workflow_manifest WHERE enabled AND entries_key IS NOT NULL AND "
+                    + PausedTenants.active("core.workflow_manifest.tenant_id"), ps -> { },
                     rs -> new Watched(rs.getLong(1), rs.getString(2))).stream()
                 .collect(Collectors.groupingBy(Watched::tenant, Collectors.mapping(Watched::table, Collectors.toSet())));
             watched.forEach((tenant, onTables) -> {
@@ -90,14 +92,15 @@ public class EntryBaseline {
 
     /**
      * One Workflow listed by the tick. The listing is read before the sweep of every Workflow ahead of it: an apply or a
-     * {@code lm workflow rm} may have committed since. So the manifest is read again, under its row lock, and the sweep
+     * {@code lm workflow rm} may have committed since, or its tenant been paused. So the manifest is read again, under its row lock, and the sweep
      * goes on with the graph as it is now — or not at all.
      */
     void sweep(long tenant, WorkflowGraph listed) {
         try {
             Optional<WorkflowGraph> current = Jdbc.transaction(adminDs, "EntryBaseline.reconcile", c -> {
                 Optional<WorkflowGraph> now = Jdbc.queryOne(c, "EntryBaseline.manifest", "SELECT yaml_text FROM "
-                        + "core.workflow_manifest WHERE tenant_id = ? AND name = ? AND enabled FOR SHARE", ps -> {
+                        + "core.workflow_manifest WHERE tenant_id = ? AND name = ? AND enabled AND "
+                        + PausedTenants.active("core.workflow_manifest.tenant_id") + " FOR SHARE", ps -> {
                         ps.setLong(1, tenant);
                         ps.setString(2, listed.name());
                     }, rs -> rs.getString(1))
@@ -183,7 +186,7 @@ public class EntryBaseline {
         String key = quoteIdent(g.key());
         String current = OrderColumn.currentOnTable(null, null, key,
             key + "::text AS k, " + quoteIdent(g.column()) + "::text AS v", g.table(),
-            tables.writtenAtColumn(tenant, g.table()),
+            tables.lastFirst(tenant, g.table()),
             " WHERE tenant_id = ? AND " + key + " IS NOT NULL AND btrim(" + key + "::text) <> ''");
         String cursor = "lumnik_entry_baseline_" + Long.toHexString(System.nanoTime());
         try (PreparedStatement declare = c.prepareStatement("DECLARE " + cursor + " NO SCROLL CURSOR FOR " + current);

@@ -57,7 +57,7 @@ Each tenant sees only the entities, views, apps, metrics, vitals and units appli
 With one tenant, the table above holds.
 
 - **Several tenants** means two tenants besides `hubadmin`. The bundled `default` tenant is one, so the first tenant
-  you create turns the rule on, at the next write. An archived tenant still counts. You have nothing to do while a tenant is created: a
+  you create turns the rule on, at the next write. A paused tenant still counts. You have nothing to do while a tenant is created: a
   write running then finishes first, under the old rule.
 - **`LUMNIK_TENANCY=multi`** turns it on from the start, before a second tenant exists. The Helm chart sets it
   (`tenancy: multi`). The default is `auto`, the count above; any other value stops the hub at startup.

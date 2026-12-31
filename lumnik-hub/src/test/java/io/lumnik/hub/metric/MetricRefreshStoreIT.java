@@ -114,9 +114,9 @@ class MetricRefreshStoreIT {
     }
 
     @Test
-    void a_shared_metric_universe_is_every_live_tenant_but_hubadmin() {
+    void a_shared_metric_universe_is_every_tenant_but_hubadmin() {
         try (Connection c = connection()) {
-            assertThat(store.universe(c, null)).contains(LIVE).doesNotContain(ARCHIVED, DeploymentTenancy.HUBADMIN_TENANT);
+            assertThat(store.universe(c, null)).contains(LIVE, ARCHIVED).doesNotContain(DeploymentTenancy.HUBADMIN_TENANT);
             Jdbc.transaction(c, "test", cc -> {
                 store.requestUniverse(cc, METRIC, null, 3, "apply");
                 return null;
@@ -124,7 +124,7 @@ class MetricRefreshStoreIT {
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
-        assertThat(tenantsWithObligation()).contains(LIVE).doesNotContain(ARCHIVED, DeploymentTenancy.HUBADMIN_TENANT);
+        assertThat(tenantsWithObligation()).contains(LIVE, ARCHIVED).doesNotContain(DeploymentTenancy.HUBADMIN_TENANT);
         assertThat(row(LIVE, "definition_version")).isEqualTo("3");
         assertThat(row(LIVE, "reason")).isEqualTo("apply");
     }
@@ -138,21 +138,30 @@ class MetricRefreshStoreIT {
         assertThat(tenantsWithObligation()).containsExactly(LIVE);
     }
 
+    /** #2869: a deactivated tenant is paused. It keeps its results and what it is owed; nothing is built until it returns. */
     @Test
-    void an_owned_metric_of_an_archived_owner_has_an_empty_universe() throws Exception {
+    void a_paused_owner_keeps_its_metric_and_is_built_nothing() throws Exception {
         materialised(OWNED_ARCHIVED, ARCHIVED);
         try (Connection c = connection()) {
-            assertThat(store.universe(c, ARCHIVED)).isEmpty();
-            assertThat(store.materialisedOver(c, ARCHIVED, null)).as("nor does its owner read it")
-                .extracting(MetricRefreshStore.Materialised::metric).doesNotContain(OWNED_ARCHIVED);
+            assertThat(store.universe(c, ARCHIVED)).containsExactly(ARCHIVED);
+            assertThat(store.materialisedOver(c, ARCHIVED, null))
+                .extracting(MetricRefreshStore.Materialised::metric).contains(OWNED_ARCHIVED);
             store.requestUniverse(c, METRIC, ARCHIVED, 1, "apply");
         }
-        assertThat(tenantsWithObligation()).isEmpty();
+        assertThat(tenantsWithObligation()).containsExactly(ARCHIVED);
+        assertThat(due()).as("owed, and waiting").doesNotContain(ARCHIVED);
+
+        sql("UPDATE identity.tenant SET archived_at = NULL, resumed_at = now() WHERE id = " + ARCHIVED);
+        assertThat(due()).contains(ARCHIVED);
+    }
+
+    private List<Long> due() {
+        return store.due(1000).stream().filter(d -> d.metric().equals(METRIC)).map(MetricRefreshStore.Due::tenant).toList();
     }
 
     /**
-     * universe() and READS_UNIVERSE state one rule from either side: for an owned, an archived-owned and a shared metric,
-     * the tenants of its universe are the tenants whose reads select it, hubadmin and an archived tenant included.
+     * universe() and READS_UNIVERSE state one rule from either side: for an owned, a paused tenant's and a shared metric,
+     * the tenants of its universe are the tenants whose reads select it, hubadmin and a paused tenant included.
      */
     @Test
     void the_universe_of_a_metric_is_the_tenants_whose_reads_select_it() throws Exception {

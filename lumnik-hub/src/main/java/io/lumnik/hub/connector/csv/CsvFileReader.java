@@ -36,9 +36,6 @@ public class CsvFileReader {
    */
   private long rowsTokenized;
 
-  /** Characters of the rows delivered by this instance, across all calls: what the windows of one chunk weigh together. */
-  private long charsDelivered;
-
   private final Supplier<RequiredColumns> required;
 
   public CsvFileReader() {
@@ -48,15 +45,6 @@ public class CsvFileReader {
   /** @param required what each file's header must hold, asked only when a header is read: most windows resume past it */
   CsvFileReader(Supplier<RequiredColumns> required) {
     this.required = required;
-  }
-
-  /** Whether the rows delivered since {@code from}, an earlier {@link #charsDelivered}, make a full chunk by their weight. */
-  boolean heavySince(long from) {
-    return charsDelivered - from > WINDOW_CHARS;
-  }
-
-  long charsDelivered() {
-    return charsDelivered;
   }
 
   /** Records tokenized by this instance so far (delivered + skipped + peeked). */
@@ -278,10 +266,7 @@ public class CsvFileReader {
         CSVRecord rec;
         long startsAt = lineBase + parser.getCurrentLineNumber() + 1;
         long weighed = bound.nextRecord();
-        if (seen > skip) {
-          delivered += weighed;
-          charsDelivered += weighed;
-        }
+        if (seen > skip) delivered += weighed;
         // rows this long make a full window by their weight; a whole read hands its rows on one by one
         boolean heavy = delivered > WINDOW_CHARS;
         // never without a row: a reader that gives none has read its source to the end

@@ -415,6 +415,9 @@ The hub types each column from the source's declared type:
 
 - **A table the hub already created keeps the types it was created with.** To retype it, delete
   the connector (which drops its tables) and re-ingest, or `ALTER` the columns yourself.
+    - A source column turns from number to text: the run fails, and says what to do.
+    - Another connector writes the same table: deleting yours leaves the table, with its types. Give yours a table of its
+      own, with `target:`.
 
 ### Seven reserved column names
 
@@ -453,8 +456,11 @@ b6ab5d53  demo-price-list  price_list  Failed     0   0    0        0           
 ```
 
 - The rename applies **in the hub table only**. Nothing is renamed on the source.
+- **Choose the name before the first run.** Later, the rows already in the table stay empty under the new name, and every
+  run fails if the column is a key. `lm apply` warns you. Delete the connector (its rows go with it), apply it again, run it.
 - `lm validate` refuses a rename *into* one of the seven, and two source columns renamed onto the
   same hub column.
+- `_file`, `_file_at`, `_file_run` and `_file_before` are refused too. Rename them the same way.
 
 ### A JSON column — one key in a column of its own
 

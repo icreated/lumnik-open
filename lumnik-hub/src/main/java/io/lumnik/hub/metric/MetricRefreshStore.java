@@ -10,6 +10,7 @@ import io.lumnik.hub.process.MetricJoinWatch;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.run.Backoff;
 import io.lumnik.hub.tenant.DeploymentTenancy;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -124,32 +125,27 @@ public class MetricRefreshStore {
 
     /**
      * The tenants that get a generation for a metric: its owner, or for a shared one (owner {@code null}) every tenant
-     * but the hub's own {@code hubadmin}, which reads nothing of a customer's; an archived tenant never, owner or not.
+     * but the hub's own {@code hubadmin}, which reads nothing of a customer's. A paused tenant is one of them (#2869): it
+     * keeps its results and what it is owed, and {@link #due} builds nothing for it meanwhile.
      */
     public List<Long> universe(Connection c, Long owner) {
-        if (owner != null) {
-            boolean archived = Jdbc.exists(c, "MetricRefreshStore.universe owner", "SELECT 1 FROM identity.tenant "
-                + "WHERE id = ? AND archived_at IS NOT NULL", ps -> ps.setLong(1, owner));
-            return archived ? List.of() : List.of(owner);
-        }
+        if (owner != null) return List.of(owner);
         return Jdbc.query(c, "MetricRefreshStore.universe",
-            "SELECT id FROM identity.tenant WHERE archived_at IS NULL AND id <> ? ORDER BY id",
+            "SELECT id FROM identity.tenant WHERE id <> ? ORDER BY id",
             ps -> ps.setLong(1, DeploymentTenancy.HUBADMIN_TENANT), rs -> rs.getLong(1));
     }
 
     /**
      * {@link #universe}'s rule as a filter on {@code core.metric_manifest}, for one tenant ({@link #bindUniverse}): its
-     * own metrics, and the shared ones unless it is the hub's own; none when the tenant is archived.
+     * own metrics, and the shared ones unless it is the hub's own.
      */
-    private static final String READS_UNIVERSE = "((owner_tenant_id = ? OR (owner_tenant_id IS NULL AND ? <> "
-        + DeploymentTenancy.HUBADMIN_TENANT + ")) AND NOT EXISTS (SELECT 1 FROM identity.tenant t WHERE t.id = ? "
-        + "AND t.archived_at IS NOT NULL))";
+    private static final String READS_UNIVERSE = "(owner_tenant_id = ? OR (owner_tenant_id IS NULL AND ? <> "
+        + DeploymentTenancy.HUBADMIN_TENANT + "))";
 
-    /** Binds {@link #READS_UNIVERSE}'s three parameters, the first three of the statement. */
+    /** Binds {@link #READS_UNIVERSE}'s two parameters, the first two of the statement. */
     private static void bindUniverse(PreparedStatement ps, long tenant) throws SQLException {
         ps.setLong(1, tenant);
         ps.setLong(2, tenant);
-        ps.setLong(3, tenant);
     }
 
     /**
@@ -181,8 +177,8 @@ public class MetricRefreshStore {
     }
 
     /**
-     * {@link #forget}, but only for the tenants outside {@code universe}: a tenant that left it (archived, or the metric
-     * changed owner) keeps no generation and no obligation.
+     * {@link #forget}, but only for the tenants outside {@code universe}: a tenant that left it (the metric changed
+     * owner) keeps no generation and no obligation.
      */
     public void forgetOutside(Connection c, String metric, List<Long> universe) {
         Jdbc.update(c, "MetricRefreshStore.forgetOutside generations", "DELETE FROM core.metric_generation "
@@ -295,11 +291,12 @@ public class MetricRefreshStore {
             .orElse(decided);
     }
 
-    /** The obligations whose time has come, the longest-waiting first. */
+    /** The obligations whose time has come, the longest-waiting first; a paused tenant's wait (#2869). */
     public List<Due> due(int limit) {
         return Jdbc.query(adminDs, "MetricRefreshStore.due",
             "SELECT tenant_id, metric, request_seq, definition_version, attempts FROM core.metric_refresh "
-            + "WHERE next_attempt_at <= now() ORDER BY next_attempt_at, tenant_id, metric LIMIT ?",
+            + "WHERE next_attempt_at <= now() AND " + PausedTenants.active("tenant_id")
+            + " ORDER BY next_attempt_at, tenant_id, metric LIMIT ?",
             ps -> ps.setInt(1, limit),
             rs -> new Due(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getInt(4), rs.getInt(5)));
     }
@@ -362,8 +359,8 @@ public class MetricRefreshStore {
         return Jdbc.exists(c, "MetricRefreshStore.materialisedFor", "SELECT 1 FROM core.metric_manifest WHERE "
             + READS_UNIVERSE + " AND name = ? AND definition_version = ? AND status = 'valid' AND materialize", ps -> {
                 bindUniverse(ps, tenant);
-                ps.setString(4, metric);
-                ps.setInt(5, definitionVersion);
+                ps.setString(3, metric);
+                ps.setInt(4, definitionVersion);
             });
     }
 

@@ -26,7 +26,7 @@ class ConnectorSchedulerPendingFanOutTest {
         @Override
         List<DueConnector> listDueConnectors() {
             // Created at the epoch, never run: due on every-minute cron, no window.
-            return List.of(new DueConnector(connectorId, "* * * * *", null, Instant.EPOCH, null));
+            return List.of(new DueConnector(connectorId, "* * * * *", null, Instant.EPOCH));
         }
     };
 

@@ -6,6 +6,7 @@ import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.api.connector.ConnectorScope;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.source.csv.CsvIngestService;
+import io.lumnik.hub.source.csv.RemoteSourceFailure;
 import io.lumnik.hub.tenant.RequireTenant;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -75,6 +76,13 @@ public class CsvIngestResource {
         // ApiErrors answers a message-less one with its status's words; the log keeps what it was (#2658)
         if (Text.blank(e.getMessage())) LOG.warnf(e, "one-shot CSV ingest refused with no reason");
         return ApiErrors.badRequest(e.getMessage());
+    }
+
+    /** A remote source that failed, in the words a connector's run stores (#2853); the whole of it to the log. */
+    @ServerExceptionMapper
+    public Response source(RemoteSourceFailure e) {
+        LOG.warnf(e, "one-shot CSV ingest stopped by its source: %s", e.getMessage());
+        return ApiErrors.status(e.status(), e.getMessage()).build();
     }
 
     /**

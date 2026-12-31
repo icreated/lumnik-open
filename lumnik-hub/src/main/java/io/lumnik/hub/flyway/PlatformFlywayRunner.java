@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static jakarta.interceptor.Interceptor.Priority.PLATFORM_AFTER;
+
 @ApplicationScoped
 public class PlatformFlywayRunner {
 
@@ -69,9 +71,14 @@ public class PlatformFlywayRunner {
         // #2277: a database restored into another PostgreSQL cluster keeps that cluster's transaction ids; renumbered
         // before any consumer reads the outbox.
         clusterMoveRepair.repair();
-        // quarkus.scheduler.start-mode=halted keeps every @Scheduled bean off until this line:
-        // a scheduled job's first tick otherwise races this very loop on a fresh database
-        // (its own executor thread starts independently of the StartupEvent ordering above).
+    }
+
+    /**
+     * {@code quarkus.scheduler.start-mode=halted} keeps every {@code @Scheduled} bean off until this line, the last
+     * startup step: a first tick runs on its own thread, and otherwise meets a table not migrated yet, or a bean whose
+     * own startup step has not run (#2950).
+     */
+    void startScheduler(@Observes @Priority(PLATFORM_AFTER) StartupEvent ev) {
         // quarkus.scheduler.enabled=false (SchedulerPausedProfile and friends, IT-only) swaps in
         // a no-op Scheduler that throws on resume() — nothing to un-halt, not a boot failure.
         try {

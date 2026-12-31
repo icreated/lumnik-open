@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.testsupport.TenantPause;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
@@ -123,6 +124,23 @@ class ProcessConsumerIT {
         long maxId = maxEventId();
         pollUntil(() -> consumerCursor() >= maxId, 12_000);
         assertThat(countDecisions("decision.gold-e2e")).isEqualTo(1L);
+    }
+
+    /** #2869: a decision of a paused tenant waits for its return, and is taken once. */
+    @Test
+    void aPausedTenantsRowDecidesOnceItIsBack() {
+        TenantPause.pause(adminDs, 4300);
+        try {
+            insertRowChanged("connector.t_proc_e2e", "hash-gold");
+            long id = maxEventId();
+            await().atMost(20, SECONDS).untilAsserted(() -> assertThat(consumerCursor()).isGreaterThanOrEqualTo(id));
+            assertThat(countDecisions("decision.gold-e2e")).isZero();
+
+            TenantPause.resume(adminDs, 4300);
+            await().atMost(20, SECONDS).untilAsserted(() -> assertThat(countDecisions("decision.gold-e2e")).isEqualTo(1L));
+        } finally {
+            TenantPause.forget(adminDs, 4300);
+        }
     }
 
     /** #2294: a decision is born with the scope that makes it visible, its Process's. */

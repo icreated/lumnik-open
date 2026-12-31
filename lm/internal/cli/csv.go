@@ -186,6 +186,14 @@ func printCsvIngestSummary(w io.Writer, r *client.CsvIngestResult) {
 			fmt.Fprintf(w, "      - %s\n", msg)
 		}
 	}
+	if r.TableRows != nil && *r.TableRows == 0 { // a first load of no row makes no table (#2853)
+		nothing := "The file has no row: nothing was written to " + r.TableName
+		if len(r.Files) > 1 {
+			nothing = "The files have no row: nothing was written to the tables above"
+		}
+		fmt.Fprintf(w, "\n%s. See `lm connector list`: each load registers a dormant connector.\n", nothing)
+		return
+	}
 	// The hub reports which scopes the ingest made askable (spec 2026-09-02: schema card +
 	// descriptor chunk ride the ingest itself) AND whether this build carries the chat door.
 	// Both must be true before promising: an older hub reports no scopes, and a doorless

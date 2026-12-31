@@ -37,7 +37,7 @@ import java.util.Collection;
 public class DeploymentTenancy {
 
   /** The tenant the shipped realm's hubadmin claims (identity V17): the hub's own, not a customer's. */
-  public static final long HUBADMIN_TENANT = 11;
+  public static final long HUBADMIN_TENANT = Tenant.HUBADMIN;
 
   private static final Logger LOG = Logger.getLogger(DeploymentTenancy.class);
 

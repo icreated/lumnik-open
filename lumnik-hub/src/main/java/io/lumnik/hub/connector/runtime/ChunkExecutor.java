@@ -13,6 +13,7 @@ import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.domain.EffectiveConfig;
 import io.lumnik.hub.connector.event.RunTableStats;
+import io.lumnik.hub.connector.exceptions.KeepsPosition;
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
@@ -115,7 +116,7 @@ public class ChunkExecutor {
     // The connector is read again at every chunk, and what a type keeps in the scope (its target, an sftp session) is the first
     // source's: applied toward another one meanwhile, the run ends rather than mix them. The endpoint is the one the run was
     // accepted with, to its end: a table's or a path's change is the next run's.
-    List<String> under = CursorPlace.moved(scope.resource(RunPlace.class, () -> new RunPlace(place)).place(), place);
+    List<String> under = CursorPlace.moved(scope.resource(CursorPlace.RunPlace.class, () -> new CursorPlace.RunPlace(place)).place(), place);
     if (!under.isEmpty()) {
       return new ChunkResult.Failure(String.join(", ", under) + " changed while this run was reading: the connector was"
           + " applied toward another source. The next run reads that one from its start.", null, false);
@@ -254,7 +255,7 @@ public class ChunkExecutor {
     } catch (RunCancelledException cancelled) {
       return new ChunkResult.Cancelled();
     } catch (Throwable e) {
-      return endFailed(c, endpoint, e);
+      return e instanceof KeepsPosition ? failure(c, e) : endFailed(c, endpoint, e);
     }
     AtomicReference<EndCounts> before = new AtomicReference<>();
     Supplier<ChunkResult> store = () -> QuarkusTransaction.joiningExisting()
@@ -522,16 +523,8 @@ public class ChunkExecutor {
                            ConnectorEndpoint endpoint, ConnectorCursor cursor, RunScope scope) {
     ConnectorContext ctx = buildContext(run, c, endpoint, null, scope);
     JsonNode place = CursorPlace.of(type, ctx.config(), endpoint.getMethod(), endpoint.getPath(), secrets::lookup);
-    scope.resource(RunPlace.class, () -> new RunPlace(place));   // the target measured below is this place's
+    scope.resource(CursorPlace.RunPlace.class, () -> new CursorPlace.RunPlace(place));   // the target measured below is this place's
     return type.runStart(ctx, CursorPlace.resumable(cursor, place));
-  }
-
-  /** The place the run works between, from the moment it measures its target. */
-  private record RunPlace(JsonNode place) implements AutoCloseable {
-    @Override
-    public void close() {
-      // holds no resource
-    }
   }
 
   /** No stored position: the next run reads the source from its start. */

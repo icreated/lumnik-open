@@ -16,17 +16,19 @@ import { desk, getDecision, decisionSections, settle, explainDecision, explanati
 // the hub (`explains`), the sheet offers the model's sentence beside the detail, never in place of it (#2223).
 export function Inbox({ api, scope, onBadge, explains }) {
   const [list, setList] = useState(null); // {entries, more}, null = loading
-  const [error, setError] = useState(null); // {kind, message} — blocks the tab
+  const [error, setError] = useState(null); // {kind, message} — in place of the list, or above the one already read
   const [acking, setAcking] = useState(null); // id currently in flight — guards double-submit
   const [opened, setOpened] = useState(null); // {id, token, status: 'loading'|'ready'|'error', payload | kind, message}
+  const [news, setNews] = useState(0); // how many decisions wait that the list does not show (#2865)
+  const [reading, setReading] = useState(0); // one more each time the user asks for them
   const openings = useRef(0);
   const wide = useMatchMedia(WIDE_QUERY);
 
   useEffect(() => {
     setOpened(null);
-    return desk.open({ api, scope, onList: setList, onBadge,
+    return desk.open({ api, scope, onList: (l) => { setError(null); setList(l); }, onBadge, onNews: setNews,
       onError: (e) => setError({ kind: e.kind || 'error', message: e.message || String(e) }) });
-  }, [scope]);
+  }, [scope, reading]);
 
   async function open(id) {
     const token = ++openings.current; // one per opening: the same decision opened twice is two openings
@@ -58,8 +60,8 @@ export function Inbox({ api, scope, onBadge, explains }) {
     setAcking(null);
   }
 
-  if (error) return html`<${Refusal} kind=${error.kind} message=${error.message} />`;
-  if (list === null) return html`<div class="center">…</div>`;
+  const refusal = error ? html`<${Refusal} kind=${error.kind} message=${error.message} />` : null;
+  if (list === null) return refusal || html`<div class="center">…</div>`;
 
   const entryOf = (id) => list.entries.find((e) => e.id === id) || {};
 
@@ -112,6 +114,9 @@ export function Inbox({ api, scope, onBadge, explains }) {
 
   return html`
     <${Fragment}>
+      ${news > 0 ? html`<button class="news" onClick=${() => { setReading(reading + 1); window.scrollTo(0, 0); }}>
+        ${news === 1 ? '1 nouvelle décision' : `${news} nouvelles décisions`} — afficher</button>` : null}
+      ${refusal}
       ${list.entries.length === 0
         ? html`<div class="center">Aucune décision — rien ne t’attend.</div>`
         : list.entries.map(d => html`

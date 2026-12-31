@@ -1,7 +1,9 @@
 package io.lumnik.hub.connector.transport.s3;
 
+import io.lumnik.hub.connector.rest.Urls;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.outbound.OutboundAddress;
+import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.outbound.OutboundUnresolvedException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -51,14 +53,12 @@ public final class S3Clients {
         String accessEnv = (String) cfg.getOrDefault("access_key_env", "AWS_ACCESS_KEY_ID");
         String secretEnv = (String) cfg.getOrDefault("secret_key_env", "AWS_SECRET_ACCESS_KEY");
 
-        String accessKey = secrets.lookup(accessEnv);
-        String secretKey = secrets.lookup(secretEnv);
-        // Names the secrets, never their values.
-        if (accessKey == null || secretKey == null) {
-            throw new S3CredentialsUnavailableException(
-                "S3 credentials unavailable (access_key_env=" + accessEnv + ", secret_key_env=" + secretEnv + ")");
-        }
+        String accessKey = secrets.required(accessEnv);
+        String secretKey = secrets.required(secretEnv);
 
+        if (endpoint != null) Urls.whyNotAbsolute(endpoint).ifPresent(why -> {
+            throw new OutboundRefusedException("the S3 endpoint " + why);
+        });
         URI override = endpoint == null ? null : URI.create(endpoint);
         // Judged before anything is built, and resolved: the client looks the name up again on each new connection.
         if (override != null) addresses.requireResolved(override);

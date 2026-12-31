@@ -1,17 +1,25 @@
 package io.lumnik.hub.view;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -127,6 +135,96 @@ class ViewDataReaderPageIT {
         exec("DELETE FROM connector.t_page_id WHERE id = " + first.next().values().get(0));
         assertThatThrownBy(() -> reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(3, first.next())))
             .isInstanceOf(IllegalArgumentException.class).hasMessage(ViewCursor.REFUSAL);
+    }
+
+    /**
+     * #2864: the page starts after the boundary row's first column as it reads now. Moved to the end of the order, it took
+     * the start of the next page with it: the rows between were never shown, and the page said it was the last.
+     */
+    @Transactional
+    @ParameterizedTest
+    @CsvSource(nullValues = "null", value = {"A,Z", "A,null", "null,A", "null,''", "'',null", "A,'A '"})
+    void idRelation_aBoundaryRowWhoseFirstColumnChanged_isTheOneRefusal(String was, String now) {
+        seedIdTable();
+        exec("UPDATE connector.t_page_id SET code = " + literal(was));
+        ResolvedView rv = view("connector.t_page_id", "code", "text");
+        ViewDataReader.PageResult first = reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(3, null));
+        exec("UPDATE connector.t_page_id SET code = " + literal(now) + " WHERE id = " + first.next().values().get(0));
+        assertThatThrownBy(() -> reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(3, first.next())))
+            .isInstanceOf(IllegalArgumentException.class).hasMessage(ViewCursor.REFUSAL);
+    }
+
+    /** #2864: only what orders the page counts: another column of the row may change, and any other row. */
+    @Transactional
+    @Test void idRelation_aBoundaryRowChangedElsewhere_goesOn() {
+        seedIdTable();
+        ResolvedView rv = view("connector.t_page_id", "n", "int4", "code", "text");
+        ViewDataReader.PageResult first = reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(3, null));
+        exec("UPDATE connector.t_page_id SET code = 'moved' WHERE id = " + first.next().values().get(0));
+        assertThat(reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(3, first.next())).rows()).hasSize(3);
+    }
+
+    /**
+     * The page and the check of its boundary read one snapshot (#2937 review). The view waits, its statement begun while the
+     * row stands elsewhere; the row comes back before the statement ends. Read apart, the check found it where it was served
+     * and let through a page read from the other place: rows skipped, or none at all.
+     */
+    @Transactional
+    @ParameterizedTest
+    @CsvSource({"D5, some rows after it", "Z, none"})
+    void idRelation_aBoundaryRowThatMovesAndComesBackWhileThePageIsRead_isTheOneRefusal(String elsewhere, String then)
+        throws Exception {
+        String gate = "view-page-gate";
+        exec("DROP VIEW IF EXISTS connector.t_page_gated");
+        exec("DROP TABLE IF EXISTS connector.t_page_back");
+        exec("CREATE TABLE connector.t_page_back (id BIGSERIAL PRIMARY KEY, code text)");
+        exec("INSERT INTO connector.t_page_back (code) VALUES ('A'), ('B'), ('C'), ('D'), ('E')");
+        exec("CREATE OR REPLACE FUNCTION connector.page_gate() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN "
+            + "PERFORM pg_catalog.pg_advisory_lock_shared(pg_catalog.hashtextextended('" + gate + "', 0)); "
+            + "PERFORM pg_catalog.pg_advisory_unlock_shared(pg_catalog.hashtextextended('" + gate + "', 0)); RETURN true; END $$");
+        exec("CREATE VIEW connector.t_page_gated AS SELECT id, code FROM connector.t_page_back WHERE connector.page_gate()");
+        ResolvedView rv = view("connector.t_page_gated", "code", "text");
+        ViewDataReader.PageResult first = reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(2, null));
+        assertThat(col(first.rows(), "code")).containsExactly("A", "B");
+        exec("UPDATE connector.t_page_back SET code = '" + elsewhere + "' WHERE code = 'B'");
+        try (Connection holder = adminDs.getConnection(); Statement st = holder.createStatement()) {
+            st.execute("SELECT pg_advisory_lock(hashtextextended('" + gate + "', 0))");
+            CompletableFuture<Void> back = CompletableFuture.runAsync(() -> {
+                try {
+                    LockWaits.awaitAdvisoryWaiters(adminDs, gate, 1);
+                    exec("UPDATE connector.t_page_back SET code = 'B' WHERE code = '" + elsewhere + "'");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    try { st.execute("SELECT pg_advisory_unlock_all()"); } catch (SQLException e) { throw new IllegalStateException(e); }
+                }
+            }, TestThreads.OWN);
+            assertThatThrownBy(() -> reader.readPage(1L, rv, List.of(), true, new ViewDataReader.Page(2, first.next())))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ViewCursor.REFUSAL);
+            back.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** #2937 review: no name of the view's columns meets one the page gives to its own. */
+    @Transactional
+    @ParameterizedTest
+    @ValueSource(strings = {"_mark", "mark", "v", "c0", "c1", "t", "b", "p", "bc"})
+    void idRelation_anyColumnName_pagesInItsOwnOrder(String name) {
+        exec("DROP TABLE IF EXISTS connector.t_page_named");
+        exec("CREATE TABLE connector.t_page_named (id BIGSERIAL PRIMARY KEY, \"" + name + "\" int, label text)");
+        exec("INSERT INTO connector.t_page_named (\"" + name + "\", label) SELECT CASE WHEN g = 7 THEN NULL ELSE g END, 'x' "
+            + "FROM generate_series(1, 12) g ORDER BY g DESC");
+        List<ViewFilter> kept = List.of(new ViewFilter(name, ">", "1"));
+        ResolvedView sorted = view("connector.t_page_named", name, "int4", "label", "text");
+        assertThat(col(walk(sorted, List.of(), true, 4), name)).containsExactly(1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, null);
+        assertThat(col(walk(sorted, kept, true, 4), name)).containsExactly(2, 3, 4, 5, 6, 8, 9, 10, 11, 12);
+        ResolvedView shown = view("connector.t_page_named", "label", "text", name, "int4");
+        assertThat(col(walk(shown, kept, true, 4), name)).as("shown beside the column that sorts")
+            .containsExactly(12, 11, 10, 9, 8, 6, 5, 4, 3, 2);
+    }
+
+    private static String literal(String v) {
+        return v == null ? "NULL" : "'" + v + "'";
     }
 
     @Transactional

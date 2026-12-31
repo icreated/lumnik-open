@@ -74,10 +74,10 @@ public final class FilterSql {
      *  domain narrows what {@code =} accepts, not how the type orders) both gates the filter
      *  ({@link ColumnKind#orders(String)}) and builds the SQL, so the two cannot drift.
      *
-     *  <p>A cast on the LEFT-hand side makes any btree index on that column unusable, so equality
-     *  drops it when the column is ALREADY text — same semantics, index preserved. A number against a
+     *  <p>A cast on the LEFT-hand side makes any btree index on that column unusable: equality on a text column has
+     *  its own form, {@link #sameText}. A number against a
      *  number column (#1338) is equal by value, natively ({@code col::numeric = {operand}::numeric}, a float
-     *  {@code col = {operand}::float8}): the numeric form is chosen only for a value {@link ViewFilter#isNumeric} reads —
+     *  {@code col = {operand}::float8}): the numeric form is chosen only for a value {@link ViewFilter#equalsAsNumber} reads —
      *  the rule every reader's {@code =} shares — and the column is already a number, so no cast can fail;
      *  any other value keeps the exact-text comparison and matches nothing, no 22P02.
      *  ILIKE keeps its cast because it genuinely needs text semantics — and a
@@ -88,8 +88,10 @@ public final class FilterSql {
         String col = quoteIdent(f.column());
         NativeFilter companion = NativeFilter.of(f, liveType);
         if (companion instanceof NativeFilter.Never) return "FALSE";
+        if ("=".equals(f.op()) && ColumnKind.isTextual(cardType) && (liveType == null || ColumnKind.isTextual(liveType)))
+            return sameText(col, value, textOperandOf, values);
         values.add(value);
-        String today = today(f, cardType, col, operandOf.apply(value), textOperandOf.apply(value));
+        String today = today(f, cardType, liveType, col, operandOf.apply(value), textOperandOf.apply(value));
         return switch (companion) {
             case NativeFilter.Compare c -> "(" + today + ") AND " + col + " " + c.op() + " " + typed(c.value(), c.type(), operandOf, values);
             case NativeFilter.Between b -> "(" + today + ") AND " + col + " BETWEEN " + typed(b.low(), b.type(), operandOf, values)
@@ -98,28 +100,42 @@ public final class FilterSql {
         };
     }
 
+    /**
+     * A text equal to the value but for the blanks at its end (#2867): a CHAR column pads its codes, and nobody types the
+     * blanks — {@link ViewFilter#sameText}, in SQL. The range beside it is what the column's index serves, since no index
+     * holds the trimmed text: in any collation the value followed by blanks sorts after the value alone and before the
+     * value followed by a digit. Never against a run of blanks: the C library compares two of them in quadratic time.
+     */
+    private static String sameText(String col, String value, Function<String, String> textOperandOf, List<String> values) {
+        String wanted = ViewFilter.withoutTrailingBlanks(value);
+        String past = wanted + "0";
+        values.addAll(List.of(wanted, wanted, past));
+        return "(rtrim(" + col + ") = " + textOperandOf.apply(wanted) + " AND " + col + " BETWEEN "
+            + textOperandOf.apply(wanted) + " AND " + textOperandOf.apply(past) + ")";
+    }
+
     /** One companion value: its placeholder or literal, cast to the column's own type, and recorded in order. */
     private static String typed(String value, String type, Function<String, String> operandOf, List<String> values) {
         values.add(value);
         return operandOf.apply(value) + "::" + type;
     }
 
-    private static String today(ViewFilter f, String pgType, String col, String operand, String textOperand) {
+    private static String today(ViewFilter f, String pgType, String liveType, String col, String operand, String textOperand) {
         if ("~".equals(f.op())) return col + "::text ILIKE " + textOperand + " ESCAPE '\\'";
         if ("=".equals(f.op())) {
             // A date against a date or timestamp column is equal as an instant, as a process compares it (#1310).
             ColumnKind kind = ColumnKind.ofType(pgType);
             if (f.temporalOperand() && kind.temporal())
-                return kind.orderingSql(col, "=", ViewFilter.OperandType.TEMPORAL, operand);
+                return kind.orderingSql(col, "=", ViewFilter.OperandType.TEMPORAL, operand, liveType);
             // A number against a number column is equal by value, natively: 12.0 finds 12 (#1338).
-            if (kind.number() && ViewFilter.isNumeric(f.value()))
+            if (kind.number() && ViewFilter.equalsAsNumber(f.value()))
                 return kind == ColumnKind.FLOAT ? col + " = " + operand + "::float8"
                                                 : col + "::numeric = " + operand + "::numeric";
-            return ColumnKind.isTextual(pgType) ? col + " = " + textOperand : col + "::text = " + textOperand;
+            return col + "::text = " + textOperand;
         }
         if (!f.ordering() || f.operandType() == null)
             throw new IllegalStateException("not a valid ordering filter: " + f.op() + " " + f.value());
-        return ColumnKind.ofType(pgType).orderingSql(col, f.op(), f.operandType(), operand);
+        return ColumnKind.ofType(pgType).orderingSql(col, f.op(), f.operandType(), operand, liveType);
     }
 
     /** %value% with user \, %, _ escaped so they match literally. */

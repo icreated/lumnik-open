@@ -42,9 +42,6 @@ public class SftpFileSource implements FileSource, SeekableSource {
     private SftpConnection connection;
     private SftpClient sftp;
 
-    /** Test-only password override. */
-    private String passwordOverride;
-
     public SftpFileSource(OutboundAddress addresses, String host, int port, String user, SftpAuthMethod auth,
                           String pathGlob, boolean strictHostKey, String hostKeyFingerprint) {
         this.addresses = addresses;
@@ -56,10 +53,6 @@ public class SftpFileSource implements FileSource, SeekableSource {
         this.nameRegex = Globs.toPattern(pathGlob.substring(pathGlob.lastIndexOf('/') + 1));
         this.strictHostKey = strictHostKey;
         this.hostKeyFingerprint = hostKeyFingerprint;
-    }
-
-    public void setPasswordOverrideForTest(String pwd) {
-        this.passwordOverride = pwd;
     }
 
     /**
@@ -120,7 +113,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
             && e.getStatus() != SftpConstants.SSH_FX_CONNECTION_LOST;
     }
 
-    /** Test hook, like {@link #setPasswordOverrideForTest}: the session dies under the source, which still believes it is connected. */
+    /** Test hook: the session dies under the source, which still believes it is connected. */
     public synchronized void dropConnectionForTest() {
         if (connection != null) connection.close();
     }
@@ -131,10 +124,7 @@ public class SftpFileSource implements FileSource, SeekableSource {
 
     private synchronized void ensureConnected() {
         if (sftp != null) return;
-        SftpAuthMethod effectiveAuth = passwordOverride != null
-            ? new SftpAuthMethod.Password(passwordOverride)
-            : auth;
-        connection = SftpConnectionFactory.connect(addresses, host, port, user, effectiveAuth, strictHostKey, hostKeyFingerprint);
+        connection = SftpConnectionFactory.connect(addresses, host, port, user, auth, strictHostKey, hostKeyFingerprint);
         sftp = connection.sftp();
     }
 

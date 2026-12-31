@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/cucumber/godog"
-	"github.com/google/uuid"
 	"github.com/icreated/lumnik-open/lm/test/otk/generator"
 	"github.com/icreated/lumnik-open/lm/test/otk/oracle"
 )
@@ -190,59 +189,6 @@ func resEntityID(table, sourceID string) (string, error) {
 	return lastLine(out), nil
 }
 
-// resSeedGhost copies sourceOfTruth's OWN (rule_version, key_fingerprint) for ruleID onto a
-// synthetic "already resolved" identity naming a brand-new random entity — a legacy/pre-existing
-// record this harness cannot otherwise construct, since it has no way to compute the real HMAC
-// fingerprint itself. Copying real bytes (rather than forging them) is what keeps this a DB-truth
-// fixture rather than a guess: whatever EntityFingerprintService actually produced for
-// sourceOfTruth is exactly what the ghost now shares, byte for byte. ON CONFLICT DO UPDATE so a
-// rerun re-derives it fresh from the current real fingerprint rather than trusting a stale copy.
-//
-// sourceOfTruth must be a row this harness deletes (resDeleteRow) once its fingerprint is copied,
-// never one that stays real and resolved: candidateEntityIds() does not exclude the row being
-// re-resolved from its own candidate query, so a REAL row that keeps sharing a ghost's exact key
-// would see itself + the ghost as two distinct entities on every later full-entity-type replay
-// (every /resolve call, from ANY case) and flip itself to ambiguous — which then orphans the
-// ghost as some OTHER row's sole remaining candidate, silently merging it (or, worse, violating
-// uq_entity_identity_cardinality when that other row shares the ghost's `source`). Two ghosts
-// sharing ONE throwaway row's fingerprint, with the throwaway itself deleted right after, means no
-// real row ever again shares that key except the row under test — which is SUPPOSED to end up
-// ambiguous/excluded, making it self-stabilizing rather than cascading.
-func resSeedGhost(ghostSourceID, sourceOfTruth, ruleID string) error {
-	sql := fmt.Sprintf(
-		"SET app.current_tenant = '1'; "+
-			"SELECT rule_version, key_fingerprint FROM core.entity_identity_key "+
-			"WHERE tenant_id = 1 AND entity_type = %s AND source = %s AND source_id = %s AND rule_declared_id = %s",
-		sqlQuote(resEntityName), sqlQuote(resTable), sqlQuote(sourceOfTruth), sqlQuote(ruleID))
-	out, err := resPsql(sql)
-	if err != nil {
-		return err
-	}
-	line := lastLine(out)
-	parts := strings.Split(line, "|")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return fmt.Errorf("entity-resolution lane: %q has no %q key yet to copy (resolve it first): %q",
-			sourceOfTruth, ruleID, out)
-	}
-	ruleVersion, fingerprintHex := parts[0], strings.TrimPrefix(parts[1], "\\x")
-	ghostEntity := uuid.New().String()
-
-	insertSQL := fmt.Sprintf(
-		"INSERT INTO core.entity_identity (tenant_id, entity_type, source, source_id, entity_id, state, decided_by) "+
-			"VALUES (1, %s, %s, %s, %s, 'resolved', 'automatic') "+
-			"ON CONFLICT (tenant_id, entity_type, source, source_id) DO UPDATE SET "+
-			"entity_id = EXCLUDED.entity_id, state = EXCLUDED.state, decided_by = EXCLUDED.decided_by; "+
-			"INSERT INTO core.entity_identity_key (tenant_id, entity_type, source, source_id, rule_declared_id, rule_version, key_fingerprint) "+
-			"VALUES (1, %s, %s, %s, %s, %s, decode(%s, 'hex')) "+
-			"ON CONFLICT (tenant_id, entity_type, source, source_id, rule_declared_id) DO UPDATE SET "+
-			"rule_version = EXCLUDED.rule_version, key_fingerprint = EXCLUDED.key_fingerprint",
-		sqlQuote(resEntityName), sqlQuote(resTable), sqlQuote(ghostSourceID), sqlQuote(ghostEntity),
-		sqlQuote(resEntityName), sqlQuote(resTable), sqlQuote(ghostSourceID), sqlQuote(ruleID),
-		sqlQuote(ruleVersion), sqlQuote(fingerprintHex))
-	_, err = resPsql(insertSQL)
-	return err
-}
-
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
@@ -278,16 +224,30 @@ func resResetIdentity(table, sourceID string) error {
 	return err
 }
 
-// resDeleteRow removes a throwaway source row completely — its whole resolution footprint
-// (resResetIdentity) plus the physical row itself — see resSeedGhost's doc comment for why a
-// fingerprint-copy source must not stay real and resolved.
-func resDeleteRow(table, sourceID string) error {
-	if err := resResetIdentity(table, sourceID); err != nil {
+// resSeedKnownPair makes two already-known people who share one mailbox: two rows of resTable,
+// resolved. An entity holds one row of a source at most, so each has its own (#889), and keeps it
+// on every later pass; a row of the OTHER source on that mailbox then meets both. They used to be
+// identities written by hand with no source row: a pass takes the place of such a one (#2857).
+//
+// resResetIdentity first: a rerun against the same persistent DB must never inherit a prior run's
+// history — see its doc comment.
+func resSeedKnownPair(token, a, b, email string) error {
+	for _, known := range []string{a, b} {
+		if err := resResetIdentity(resTable, known); err != nil {
+			return err
+		}
+		if err := resUpsertRow(resTable, known, email); err != nil {
+			return err
+		}
+	}
+	status, body, err := entityResolveHTTP(resEntityName, token)
+	if err != nil {
 		return err
 	}
-	sql := fmt.Sprintf("DELETE FROM connector.%s WHERE tenant_id = 1 AND src_id = %s", table, sqlQuote(sourceID))
-	_, err := resPsql(sql)
-	return err
+	if status != 200 {
+		return fmt.Errorf("entity-resolution lane: fixture setup resolve returned %d: %s", status, body)
+	}
+	return nil
 }
 
 // ---- Given ----
@@ -319,44 +279,16 @@ func resFixtureSeeded(st *scenarioState, name, seedStr string) error {
 	// rows nothing else ever touches.
 	switch name {
 	case "ambiguous-mailbox-never-merges":
-		seedRow := fmt.Sprintf("c1-seed-%d", seed)
-		ghostAlice := fmt.Sprintf("c1-alice-ghost-%d", seed)
-		ghostBob := fmt.Sprintf("c1-bob-ghost-%d", seed)
+		alice := fmt.Sprintf("c1-alice-%d", seed)
+		bob := fmt.Sprintf("c1-bob-%d", seed)
 		charlie := fmt.Sprintf("c1-charlie-%d", seed)
 		email := fmt.Sprintf("sharedbox1-%d@otk.test", seed)
-		// seedRow exists only to make EntityFingerprintService compute a REAL "email" fingerprint
-		// this harness can copy (it has no way to derive the HMAC itself) — deleted immediately
-		// after, per resSeedGhost's doc comment, so it never becomes a second real row destabilized
-		// by sharing a ghost's key. Both "already-known people" charlie is compared against are
-		// synthetic ghosts, not one real + one synthetic — otherwise the real one would flip to
-		// ambiguous on the very next full-entity-type replay (any case's /resolve call), orphaning
-		// the ghost it shares a key with.
-		//
-		// resResetIdentity before every seed (here and for charlie below): a rerun against the same
-		// persistent DB must never inherit a prior run's ambiguous/refused-swap history — see
-		// resResetIdentity's doc comment.
-		if err := resResetIdentity(resTable, seedRow); err != nil {
-			return err
-		}
-		if err := resUpsertRow(resTable, seedRow, email); err != nil {
-			return err
-		}
-		if status, body, err := entityResolveHTTP(resEntityName, token); err != nil {
-			return err
-		} else if status != 200 {
-			return fmt.Errorf("entity-resolution lane: fixture setup resolve returned %d: %s", status, body)
-		}
-		if err := resSeedGhost(ghostAlice, seedRow, "email"); err != nil {
-			return err
-		}
-		if err := resSeedGhost(ghostBob, seedRow, "email"); err != nil {
-			return err
-		}
-		if err := resDeleteRow(resTable, seedRow); err != nil {
+		// charlie's identity is reset before every seed too — see resResetIdentity's doc comment.
+		if err := resSeedKnownPair(token, alice, bob, email); err != nil {
 			return err
 		}
 		// charlie lives in the OTHER source: an entity that already holds a row of a source is never
-		// chosen for another row of that same source (#889), so a charlie beside the ghosts would
+		// chosen for another row of that same source (#889), so a charlie beside them would
 		// mint its own entity — correctly never merged, but not ambiguous either. Ambiguity needs a
 		// row of a different source meeting both candidates.
 		if err := resResetIdentity(resTableB, charlie); err != nil {

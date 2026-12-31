@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Discriminated union of write targets for a mapping.
@@ -34,6 +35,8 @@ public record MappingTarget(
    * @param key       the columns that identify one source row (#1196): the table then holds one row per
    *                  key, and a changed row replaces its previous version. {@code null}: one row per
    *                  content, every version kept. Set by the connector type from the source's declared key.
+   * @param file      the file each chunk comes from, for a source that is a folder of them (#2856): the table then says the
+   *                  most recent file of each row. {@code null} for any other source.
    */
   public record Table(
       String schema,
@@ -42,7 +45,8 @@ public record MappingTarget(
       OnConflict onConflict,
       List<Index> indexes,
       boolean marksSeen,
-      List<String> key
+      List<String> key,
+      Supplier<SourceFile> file
   ) {
     public Table {
       // A key upserts on it: no other conflict rule applies, and none may be read as one.
@@ -53,6 +57,11 @@ public record MappingTarget(
 
     public Table(String schema, String name, boolean autoSchema, OnConflict onConflict, List<Index> indexes) {
       this(schema, name, autoSchema, onConflict, indexes, false, null);
+    }
+
+    public Table(String schema, String name, boolean autoSchema, OnConflict onConflict, List<Index> indexes,
+                 boolean marksSeen, List<String> key) {
+      this(schema, name, autoSchema, onConflict, indexes, marksSeen, key, null);
     }
 
     public Table(String schema, String name, boolean autoSchema, OnConflict onConflict, List<Index> indexes,

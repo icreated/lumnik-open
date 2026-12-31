@@ -6,13 +6,13 @@ import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
+import io.lumnik.hub.connector.rest.OutboundFailure;
 import io.lumnik.hub.connector.rest.auth.AuthConfigException;
 import io.lumnik.hub.connector.transport.s3.S3Failure;
 import io.lumnik.hub.sql.SqlFailureText;
 import software.amazon.awssdk.core.exception.SdkException;
 
 import java.io.InterruptedIOException;
-import java.net.SocketTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
 import java.sql.SQLException;
 import java.util.List;
@@ -76,7 +76,8 @@ public final class RunFailureText {
 
     /**
      * An interrupt anywhere in {@code failure}'s chain — the JDK's, NIO's, or an I/O library's own kind of it, which may
-     * have absorbed the thread's flag — never a socket timeout, which the JDK files under InterruptedIOException.
+     * have absorbed the thread's flag — never a timeout: the JDK files a socket's under InterruptedIOException, and the
+     * S3 client's HTTP library a connect's (#2853).
      */
     public static boolean interrupted(Throwable failure) {
         return interrupted(Throwables.causeChain(failure));
@@ -85,7 +86,7 @@ public final class RunFailureText {
     private static boolean interrupted(List<Throwable> chain) {
         for (Throwable t : chain) {
             if (t instanceof InterruptedException || t instanceof ClosedByInterruptException
-                    || (t instanceof InterruptedIOException && !(t instanceof SocketTimeoutException))) return true;
+                    || (t instanceof InterruptedIOException && !OutboundFailure.isTimeout(t))) return true;
         }
         return false;
     }

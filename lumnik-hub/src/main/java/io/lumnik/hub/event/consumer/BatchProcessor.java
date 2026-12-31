@@ -1,5 +1,6 @@
 package io.lumnik.hub.event.consumer;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.lumnik.hub.event.EventOutboxRow;
 
 import java.util.function.Consumer;
@@ -24,5 +25,13 @@ public interface BatchProcessor extends Consumer<EventOutboxRow> {
      */
     default boolean wants(EventOutboxRow row) {
         return true;
+    }
+
+    /**
+     * Whether a paused tenant's event waits for its return (#2869): a consumer that decides on it does. One that only writes
+     * down what is owed, sent by a class that asks {@link PausedTenants} itself, does not.
+     */
+    default boolean waitsForAPausedTenant() {
+        return false;
     }
 }

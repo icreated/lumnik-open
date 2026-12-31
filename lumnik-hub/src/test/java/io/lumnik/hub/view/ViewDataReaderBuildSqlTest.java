@@ -33,7 +33,7 @@ class ViewDataReaderBuildSqlTest {
 
     @Test void twoFilters_theLimitPlaceholderComesAfterBothFilterPlaceholders() {
         ViewFilter f1 = new ViewFilter("name", "~", "ali");
-        ViewFilter f2 = new ViewFilter("customer_code", "=", "C-2");
+        ViewFilter f2 = new ViewFilter("customer_code", "~", "C-2");
         String sql = ViewDataReader.buildSql(demoView(), List.of(f1, f2), Map.of());
 
         // three "?" total: one per filter, plus the LIMIT — and in exactly that order, so that
@@ -58,7 +58,7 @@ class ViewDataReaderBuildSqlTest {
         String sql = ViewDataReader.buildSql(demoView(),
                 List.of(new ViewFilter("customer_code", "=", "C-2")), Map.of());
 
-        assertTrue(sql.contains("\"customer_code\" = ?"),
+        assertTrue(sql.contains("\"customer_code\" BETWEEN ? AND ?"),
             () -> "a text column must be compared without a cast so its index stays usable: " + sql);
         assertFalse(sql.contains("\"customer_code\"::text = ?"),
             () -> "the left-hand cast defeats the index: " + sql);
@@ -74,16 +74,18 @@ class ViewDataReaderBuildSqlTest {
                 new ResolvedView.Column("amount", "Amount", "numeric")));
 
         String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "12.5")), Map.of());
+        String scientific = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", "1e-7")), Map.of());
+        assertEquals(sql, scientific);
 
         assertTrue(sql.contains("\"amount\"::numeric = ?::numeric") && !sql.contains("CASE WHEN"),
             () -> "a number operand compares by value, natively — no per-row text and regex: " + sql);
     }
 
-    /** One rule for every reader's {@code =} (ViewFilter.isNumeric): a scientific or overlong value stays text. */
+    /** One rule for every reader's {@code =} (ViewFilter.equalsAsNumber): a value past a double, or overlong, stays text. */
     @Test void equality_onANumberColumn_withAValueOutsideTheRule_keepsTheTextComparison() {
         ResolvedView typed = new ResolvedView("Demo", "connector.t_view_demo", List.of(
                 new ResolvedView.Column("amount", "Amount", "numeric")));
-        for (String value : List.of("1e3", "1".repeat(39))) {
+        for (String value : List.of("1e999", "1".repeat(39))) {
             String sql = ViewDataReader.buildSql(typed, List.of(new ViewFilter("amount", "=", value)), Map.of());
             assertTrue(sql.contains("\"amount\"::text = ?") && !sql.contains("::numeric = "), () -> value + ": " + sql);
         }

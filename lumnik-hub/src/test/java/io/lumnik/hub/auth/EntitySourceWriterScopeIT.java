@@ -1,5 +1,15 @@
 package io.lumnik.hub.auth;
 
+import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.PromotedColumn;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec.SqlType;
+import io.lumnik.hub.connector.mapping.writer.HybridJsonbWriter;
+import jakarta.transaction.UserTransaction;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
@@ -7,6 +17,7 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +28,9 @@ import java.sql.Statement;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -39,6 +53,9 @@ class EntitySourceWriterScopeIT {
   @Inject
   @DataSource("admin")
   AgroalDataSource adminDs;
+
+  @Inject HybridJsonbWriter writer;
+  @Inject UserTransaction utx;
 
   @BeforeEach
   void seed() throws Exception {
@@ -139,6 +156,119 @@ class EntitySourceWriterScopeIT {
   void a_tenant_wide_caller_is_unchanged() {
     apply(Set.of("lm_admin"), source("t_w2048_hr")).statusCode(200);
     apply(Set.of("lm_admin"), source("t_w2048_none")).statusCode(200);
+  }
+
+  /**
+   * #2854: a connector without scopes is out of a bound integrator's reach, and so is the hybrid table it writes. An unbound
+   * one chooses who shares a table.
+   */
+  @Test
+  void a_bound_integrator_does_not_join_a_table_written_without_scopes() throws Exception {
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("UPDATE connector.connector SET tags = '{}' WHERE id = '" + HR + "'");
+      st.execute("INSERT INTO connector.dynamic_table (tenant_id, mapping_id, table_schema, table_name, schema_inferred, "
+          + "connector_id) VALUES (1, 'hybrid:ext.w2854', 'ext', 'w2854', '{}'::jsonb, '" + HR + "')");
+    }
+    try {
+      applyConnector(Set.of("lm_integrator", "scope:magasin")).statusCode(400)
+          .body("error", equalTo("ext.w2854 is already written by a connector outside the scopes of 'w2854', which would write among "
+              + "its rows and replace some. Give this one a table of its own: target.table in a manifest, --name for lm csv ingest."));
+      applyConnector(Set.of("lm_integrator")).statusCode(200);
+    } finally {
+      try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+        st.execute("DELETE FROM connector.dynamic_table WHERE table_name = 'w2854'");
+        st.execute("DELETE FROM connector.connector WHERE name = 'w2854'");
+      }
+    }
+  }
+
+  /**
+   * #2931 review: the connector without scopes comes between the apply and the first write, which has no caller. It asks what
+   * the last one to say what this endpoint writes could, whatever a tenant-wide one says meanwhile of another endpoint. One
+   * who applies the connector again says it of every endpoint, and lets it join.
+   */
+  @Test
+  void a_writer_without_scopes_that_comes_after_the_apply_is_not_joined_either() throws Exception {
+    applyConnector(Set.of("lm_integrator", "scope:magasin")).statusCode(200);
+    UUID applied = id("SELECT id FROM connector.connector WHERE name = 'w2854'");
+    UUID rows = id("SELECT id FROM connector.connector_endpoint WHERE name = 'rows' AND connector_id = '" + applied + "'");
+    UUID other = id("SELECT id FROM connector.connector_endpoint WHERE name = 'other' AND connector_id = '" + applied + "'");
+    try {
+      try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+        st.execute("UPDATE connector.connector SET tags = '{}' WHERE id = '" + HR + "'");
+      }
+      write(HR, UUID.randomUUID(), "k1", "theirs");
+      String door = "/api/platform/connectors/" + applied + "/endpoints/" + other;
+      Map<String, Object> config = as(Set.of("lm_integrator")).get(door).then().statusCode(200).extract().path("config");
+      as(Set.of("lm_integrator")).contentType("application/json").body(Map.of("enabled", true, "config", config)).put(door)
+          .then().statusCode(200);
+
+      assertThatThrownBy(() -> write(applied, rows, "k1", "mine")).hasMessageContaining("ext.w2854 is already written by a connector");
+      assertThat(label("k1")).isEqualTo("theirs");
+
+      applyConnector(Set.of("lm_integrator")).statusCode(200);
+      write(applied, rows, "k2", "mine");
+      assertThat(label("k2")).isEqualTo("mine");
+      applyConnector(Set.of("lm_integrator", "scope:magasin")).statusCode(200);
+      write(applied, rows, "k2", "mine again");
+      assertThat(label("k2")).as("one of its writers by then").isEqualTo("mine again");
+    } finally {
+      try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+        st.execute("DELETE FROM connector.dynamic_table WHERE table_name = 'w2854'");
+        st.execute("DELETE FROM connector.connector WHERE name = 'w2854'");
+        st.execute("DROP TABLE IF EXISTS ext.w2854");
+        st.execute("DELETE FROM connector.hybrid_table WHERE table_name = 'w2854'");
+      }
+    }
+  }
+
+  private UUID id(String sql) {
+    return Jdbc.queryOne(adminDs, "id", sql, ps -> { }, rs -> rs.getObject(1, UUID.class)).orElseThrow();
+  }
+
+  private static RequestSpecification as(Set<String> roles) {
+    return given().header("Authorization", "Bearer " + NoBypassOidcProfile.token(roles, null));
+  }
+
+  private void write(UUID connector, UUID endpoint, String key, String label) throws Exception {
+    HybridJsonbSpec spec = new HybridJsonbSpec("ext.w2854", "$.id",
+        List.of(new PromotedColumn("label", "$.label", SqlType.TEXT, Optional.empty())));
+    runInTxAsSystem(utx, () -> writer.write(spec, List.of(Map.of("id", key, "label", label)), List.of(new HashMap<>(Map.of(
+        "_row_hash", key + label, "_run_id", UUID.randomUUID()))), 1L, connector, endpoint));
+  }
+
+  private String label(String key) {
+    return Jdbc.queryOne(adminDs, "label", "SELECT label FROM ext.w2854 WHERE external_id = ?", ps -> ps.setString(1, key),
+        rs -> rs.getString(1)).orElseThrow();
+  }
+
+  private static ValidatableResponse applyConnector(Set<String> roles) {
+    return given().config(YamlBody.CONFIG)
+        .header("Authorization", "Bearer " + NoBypassOidcProfile.token(roles, null)).contentType("application/yaml").body("""
+            apiVersion: connectors.lumnik.io/v1
+            kind: Connector
+            metadata: { name: w2854, connector_type: rest-generic, scopes: [magasin] }
+            spec:
+              base_url: "http://127.0.0.1:9"
+              endpoints:
+                - id: rows
+                  method: GET
+                  path: /rows
+                  pagination: { kind: none, response_path: "$.items" }
+                  target:
+                    table: ext.w2854
+                    unique_key: "$.id"
+                    promote: [ { name: label, path: "$.label", type: text } ]
+                - id: other
+                  method: GET
+                  path: /other
+                  pagination: { kind: none, response_path: "$.items" }
+                  target:
+                    table: ext.w2854_other
+                    unique_key: "$.id"
+                    promote: [ { name: label, path: "$.label", type: text } ]
+            """)
+        .post("/api/platform/connectors/apply").then();
   }
 
   private static String source(String table) {

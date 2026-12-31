@@ -2,6 +2,7 @@ package io.lumnik.hub.export.run;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.runtime.Startup;
 import io.quarkus.scheduler.Scheduled;
@@ -38,10 +39,11 @@ public class ExportScheduler {
 
     private static final Logger LOG = Logger.getLogger(ExportScheduler.class);
 
+    // A schedule counts from its tenant's return too: a slot missed in a pause is not made up (#2869).
     // #2485: one a unit moved under is due nothing until it is applied again (its claim would refuse it anyway)
     private static final String SELECT_SCHEDULED =
-        "SELECT tenant_id, name, schedule, created_at, id FROM connector.export_manifest " +
-        "WHERE schedule IS NOT NULL AND unit_suspended IS NULL";
+        "SELECT tenant_id, name, schedule, " + PausedTenants.since("scheduled_since", "tenant_id") + ", id FROM connector.export_manifest " +
+        "WHERE schedule IS NOT NULL AND unit_suspended IS NULL AND " + PausedTenants.active("tenant_id");
 
     // #2394: this Export's runs, never its name's: one applied again after a removal owes again a slot the removed one ran
     private static final String OCCURRENCE_EXISTS =
@@ -88,7 +90,7 @@ public class ExportScheduler {
         return runPermits;
     }
 
-    record ScheduledExport(long tenantId, String name, String schedule, Instant createdAt, UUID id) {}
+    record ScheduledExport(long tenantId, String name, String schedule, Instant since, UUID id) {}
 
     private record DueSlot(ScheduledExport export, Instant occurrence) {}
 
@@ -113,7 +115,7 @@ public class ExportScheduler {
         List<DueSlot> due = new ArrayList<>();
         for (ScheduledExport e : scheduled()) {
             try {
-                DueRule.occurrence(e.schedule(), e.createdAt(), now).ifPresent(o -> due.add(new DueSlot(e, o)));
+                DueRule.occurrence(e.schedule(), e.since(), now).ifPresent(o -> due.add(new DueSlot(e, o)));
             } catch (Exception ex) {
                 // One bad export (an unparseable cron) never stops the tick.
                 LOG.warnf(ex, "ExportScheduler: export %s (tenant %d) not started", e.name(), e.tenantId());
@@ -154,7 +156,7 @@ public class ExportScheduler {
             LOG.debugf("ExportScheduler: export %s occurrence %s started as run %s", e.name(), occurrence, s.runId());
             return true;
         }
-        // AlreadyRunning / OccurrenceTaken: another replica or a manual run got there first.
+        // AlreadyRunning / OccurrenceTaken: another replica or a manual run got there first. Changed: an apply did.
         LOG.debugf("ExportScheduler: export %s occurrence %s not started: %s", e.name(), occurrence, result);
         return false;
     }

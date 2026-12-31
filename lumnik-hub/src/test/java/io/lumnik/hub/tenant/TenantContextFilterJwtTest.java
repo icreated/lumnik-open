@@ -88,6 +88,30 @@ class TenantContextFilterJwtTest {
     verify(ctx, never()).abortWith(any());
   }
 
+  /** #2869: a paused tenant is refused before its user is resolved, so a first login creates no account in it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void a_paused_tenant_is_denied_403_whoever_asks(boolean known) {
+    JsonWebToken t = mock(JsonWebToken.class);
+    when(t.getClaim("tenant_id")).thenReturn(7L);
+    when(t.getClaim("user_id")).thenReturn(known ? 99L : null);
+    when(t.getGroups()).thenReturn(Set.of("lm_user"));
+    ExternalIdentityResolver resolver = mock(ExternalIdentityResolver.class);
+    ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+    TenantContextFilter f = newFilter(t, resolver);
+    f.pausedTenants = mock(PausedTenants.class);
+    when(f.pausedTenants.isPaused(7L)).thenReturn(true);
+
+    f.filter(ctx);
+
+    ArgumentCaptor<Response> cap = ArgumentCaptor.forClass(Response.class);
+    verify(ctx).abortWith(cap.capture());
+    assertThat(cap.getValue().getStatus()).isEqualTo(403);
+    assertThat(cap.getValue().getEntity()).isEqualTo(Map.of("error", "tenant is deactivated"));
+    assertThat(claimedUser()).isNull();
+    verifyNoInteractions(resolver);
+  }
+
   @Test
   void user_id_of_deactivated_user_is_denied_403() {
     // The SCIM promise: archiving a user denies the very next request — even a still-valid

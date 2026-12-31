@@ -3,6 +3,7 @@ package io.lumnik.hub.entity.resolution;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.connector.mapping.writer.FileOrder;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
@@ -28,6 +29,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Gatherers;
 import java.util.stream.LongStream;
 
 import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
@@ -74,10 +77,12 @@ public class EntityResolutionPass {
   private static final String SCHEMA = "connector";
   private static final String UNRESOLVED_PROVIDER = "unresolved_provider";
   private static final int WINNERS_FETCH_SIZE = 10_000;
+  private static final int RELEASE_BATCH = 5_000;
   private static final Logger LOG = Logger.getLogger(EntityResolutionPass.class);
 
   @Inject EntityRegistry registry;
   @Inject CascadeResolver resolver;
+  @Inject EntityIdentityRepository identities;
   @Inject ResolutionCoverageStore coverage;
   @Inject CrosswalkStatistics statistics;
 
@@ -226,12 +231,66 @@ public class EntityResolutionPass {
 
   PassSummary resolveEntityIncremental(long tenantId, EntityManifest m, UUID runId, Set<String> tablesWritten) {
     PassSummary total = PassSummary.EMPTY;
-    for (EntityManifest.Source s : m.sources()) {
-      if (tablesWritten != null && !tablesWritten.contains(SCHEMA + "." + s.table())) continue;
+    List<EntityManifest.Source> written = m.sources().stream()
+        .filter(s -> tablesWritten == null || tablesWritten.contains(SCHEMA + "." + s.table())).toList();
+    // The places left empty first (#2857): the row created in the place of another joins its customer in this pass.
+    boolean freed = false;
+    for (EntityManifest.Source s : written) {
+      if (removedRows(tenantId, runId, s.table())) {
+        releaseGone(tenantId, m, s, runId);
+        freed = true;   // or an earlier pass did, and stopped before it decided the others again
+      }
+    }
+    for (EntityManifest.Source s : written) {
       String runColumn = runColumn(s.table());
       if (runColumn != null) total = total.plus(resolveByRunId(tenantId, m, s, runId, runColumn));
     }
+    return freed ? total.plus(decideAgain(tenantId, m, runId)) : total;
+  }
+
+  /** The rows a place left empty may decide otherwise, in every source of the entity. */
+  private PassSummary decideAgain(long tenantId, EntityManifest m, UUID runId) {
+    PassSummary total = PassSummary.EMPTY;
+    List<EntityIdentityRepository.Address> again = identities.inTransaction(c ->
+        identities.toDecideAgain(c, tenantId, m.name().toLowerCase(Locale.ROOT)));
+    for (EntityManifest.Source s : m.sources()) {
+      List<String> ids = again.stream().filter(a -> a.source().equals(s.table()))
+          .map(EntityIdentityRepository.Address::sourceId).toList();
+      if (!ids.isEmpty()) total = total.plus(resolveThese(tenantId, m, s, runId, ids));
+    }
     return total;
+  }
+
+  /** Whether the run took rows out of a source, by its own ledger: a source that only gains rows is not searched for gone ones. */
+  private boolean removedRows(long tenantId, UUID runId, String table) {
+    return Jdbc.exists(adminDs, "EntityResolutionPass.removedRows " + SCHEMA + "." + table, "SELECT 1 FROM connector.run_table_mutation "
+        + "WHERE run_id = ? AND tenant_id = ? AND table_schema = ? AND table_name = ? AND rows_removed > 0", ps -> {
+          ps.setObject(1, runId);
+          ps.setLong(2, tenantId);
+          ps.setString(3, SCHEMA);
+          ps.setString(4, table);
+        });
+  }
+
+  /** Takes their place from the identities whose row is no longer in {@code s}. */
+  private void releaseGone(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId) {
+    String entityType = m.name().toLowerCase(Locale.ROOT);
+    String relation = SCHEMA + "." + quoteIdent(s.table());
+    String column = quoteIdent(m.resolution().physicalIdentityColumn(s));
+    List<EntityIdentityRepository.Address> gone = identities.inTransaction(c ->
+        identities.goneFrom(c, tenantId, entityType, s.table(), relation, column, null));
+    // asked again of each slice in its turn: a row may have come back since
+    release(tenantId, m, runId, "source " + s.table(), gone, slice -> c ->
+        identities.goneFrom(c, tenantId, entityType, s.table(), relation, column, slice));
+  }
+
+  /** {@link #RELEASE_BATCH} at a time, each in a transaction of its own: the decisions of the entity wait for a slice only. */
+  private void release(long tenantId, EntityManifest m, UUID runId, String from, List<EntityIdentityRepository.Address> gone,
+      Function<List<EntityIdentityRepository.Address>, Function<Connection, List<EntityIdentityRepository.Address>>> still) {
+    long rows = gone.stream().gather(Gatherers.windowFixed(RELEASE_BATCH))
+        .mapToLong(slice -> resolver.release(tenantId, m.name().toLowerCase(Locale.ROOT), runId, still.apply(slice))).sum();
+    if (rows > 0) LOG.infof("resolution pass tenant=%d entity=%s run=%s: %d row(s) gone from %s left their place", tenantId,
+        m.name(), runId, rows, from);
   }
 
   /**
@@ -274,7 +333,8 @@ public class EntityResolutionPass {
   }
 
   /**
-   * Every row of one entity's sources, latest content per identity — the replay selection. Covers, for
+   * Every row of one entity's sources, latest content per identity — the replay selection, after the
+   * identities whose row is gone, or whose source the entity no longer reads, left their place (#2857). Covers, for
    * this entity only, exactly the runs that were already finished when the replay STARTED (#748).
    */
   public PassSummary runReplay(long tenantId, String entityName) {
@@ -289,9 +349,17 @@ public class EntityResolutionPass {
   }
 
   PassSummary resolveEntityReplay(long tenantId, EntityManifest m) {
+    for (EntityManifest.Source s : m.sources()) releaseGone(tenantId, m, s, null);
     PassSummary total = PassSummary.EMPTY;
     for (EntityManifest.Source s : m.sources()) total = total.plus(resolveAllLatest(tenantId, m, s));
-    return total;
+    // Last, those of a source the entity reads no more: the rows of the one that replaces it have joined their entities.
+    String entityType = m.name().toLowerCase(Locale.ROOT);
+    List<String> sources = m.sources().stream().map(EntityManifest.Source::table).toList();
+    List<EntityIdentityRepository.Address> others = identities.inTransaction(c ->
+        identities.ofSourcesOtherThan(c, tenantId, entityType, sources));
+    if (others.isEmpty()) return total;
+    release(tenantId, m, null, "a source it no longer reads", others, slice -> c -> slice);
+    return total.plus(decideAgain(tenantId, m, null));
   }
 
   /**
@@ -347,14 +415,12 @@ public class EntityResolutionPass {
    * {@link #paginateByPk} into {@link #resolveOne} for every row of one pagination run.
    */
   record ResolveTarget(long tenantId, EntityManifest manifest, EntityManifest.Source source,
-      String identitySrcCol, String entityType, UUID runId, List<String> physicalCols) {
+      String identitySrcCol, String entityType, UUID runId, List<String> physicalCols, boolean files) {}
 
-    static ResolveTarget of(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId) {
-      String identitySrcCol = m.resolution().physicalIdentityColumn(s);
-      List<String> physicalCols = new ArrayList<>(s.map().keySet());
-      return new ResolveTarget(tenantId, m, s, identitySrcCol, m.name().toLowerCase(Locale.ROOT),
-          runId, physicalCols);
-    }
+  /** What one pagination of {@code s} needs, {@code files} when the table says the file of each row (#2856). */
+  private ResolveTarget target(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId) {
+    return new ResolveTarget(tenantId, m, s, m.resolution().physicalIdentityColumn(s), m.name().toLowerCase(Locale.ROOT), runId,
+        new ArrayList<>(s.map().keySet()), FileOrder.in(adminDs, s.table()));
   }
 
   /**
@@ -370,13 +436,29 @@ public class EntityResolutionPass {
    */
   private PassSummary resolveByRunId(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId,
                                      String runColumn) {
-    ResolveTarget t = ResolveTarget.of(tenantId, m, s, runId);
+    ResolveTarget t = target(tenantId, m, s, runId);
+    if (t.files()) {
+      // a folder (#2856): the run may have read an older file, whose row is not the identity's current one
+      String identity = quoteIdent(t.identitySrcCol());
+      String ofTheRun = latestPerIdentity(t, "", " AND src." + identity + " IN (SELECT x." + identity + " FROM " + SCHEMA + "."
+          + quoteIdent(s.table()) + " x WHERE x.tenant_id = ? AND x." + quoteIdent(runColumn) + " = ?)").winners();
+      // a page is read by its keys: asking the run's identities again would read the whole table for each
+      return paginateByPk(new LatestPerIdentity(ofTheRun, latestPerIdentity(t, "", "").page()), t,
+          List.of(tenantId, tenantId, runId), List.of(tenantId));
+    }
     LatestPerIdentity q = latestPerIdentity(t, "", " AND src." + quoteIdent(runColumn) + " = ?");
     return paginateByPk(q, t, List.of(tenantId, runId));
   }
 
+  /** The latest content of the rows of {@code ids} that are still in the source. */
+  private PassSummary resolveThese(long tenantId, EntityManifest m, EntityManifest.Source s, UUID runId, List<String> ids) {
+    ResolveTarget t = target(tenantId, m, s, runId);
+    LatestPerIdentity q = latestPerIdentity(t, "", " AND src." + quoteIdent(t.identitySrcCol()) + "::text = ANY (?)");
+    return paginateByPk(q, t, List.of(tenantId, ids.toArray(String[]::new)));
+  }
+
   private PassSummary resolveRetryEligible(long tenantId, EntityManifest m, EntityManifest.Source s) {
-    ResolveTarget t = ResolveTarget.of(tenantId, m, s, null);
+    ResolveTarget t = target(tenantId, m, s, null);
     String join = " JOIN core.entity_identity ei ON ei.tenant_id = src.tenant_id AND ei.entity_type = ?"
         + " AND ei.source = ? AND ei.source_id = src." + quoteIdent(t.identitySrcCol()) + "::text";
     LatestPerIdentity q = latestPerIdentity(t, join, " AND ei.state = '" + UNRESOLVED_PROVIDER + "'");
@@ -384,7 +466,7 @@ public class EntityResolutionPass {
   }
 
   private PassSummary resolveAllLatest(long tenantId, EntityManifest m, EntityManifest.Source s) {
-    ResolveTarget t = ResolveTarget.of(tenantId, m, s, null);
+    ResolveTarget t = target(tenantId, m, s, null);
     LatestPerIdentity q = latestPerIdentity(t, "", "");
     return paginateByPk(q, t, List.of(tenantId));
   }
@@ -410,9 +492,14 @@ public class EntityResolutionPass {
     String from = " FROM " + SCHEMA + "." + quoteIdent(t.source().table()) + " src"
         + joinClause
         + " WHERE src.tenant_id = ?" + extraWhere;
-    String winners = "SELECT DISTINCT ON (" + identity + ") src.id"
-        + from + " AND src.id > ? AND " + EntityViewCompiler.keyed(identity)
-        + " ORDER BY " + identity + ", src.id DESC";
+    // In a folder's table the highest id is the last read, not the most recent (#2856): each identity's row is chosen among all
+    // of them, and only then is it asked whether a round before this one has met it.
+    String winners = t.files()
+        ? "SELECT w.id FROM (SELECT DISTINCT ON (" + identity + ") src.id" + from + " AND " + EntityViewCompiler.keyed(identity)
+            + " ORDER BY " + identity + ", " + FileOrder.lastFirst(true, "src.") + ") w WHERE w.id > ?"
+        : "SELECT DISTINCT ON (" + identity + ") src.id"
+            + from + " AND src.id > ? AND " + EntityViewCompiler.keyed(identity)
+            + " ORDER BY " + identity + ", src.id DESC";
     String page = "SELECT src.id" + selectList(t.physicalCols(), "src.")
         + from + " AND src.id = ANY(?) ORDER BY src.id";
     return new LatestPerIdentity(winners, page);
@@ -439,13 +526,17 @@ public class EntityResolutionPass {
    * pool is ever sized down to one connection.
    */
   private PassSummary paginateByPk(LatestPerIdentity q, ResolveTarget t, List<Object> fixedParams) {
+    return paginateByPk(q, t, fixedParams, fixedParams);
+  }
+
+  private PassSummary paginateByPk(LatestPerIdentity q, ResolveTarget t, List<Object> fixedParams, List<Object> pageParams) {
     PassSummary total = PassSummary.EMPTY;
     long afterPk = 0;
     long[] winners;
     while ((winners = winnersPast(q.winners(), t, fixedParams, afterPk)).length > 0) {
       for (int from = 0; from < winners.length; from += batchSize) {
         long[] keys = Arrays.copyOfRange(winners, from, Math.min(from + batchSize, winners.length));
-        for (Map<String, String> row : page(q.page(), t, fixedParams, keys)) {
+        for (Row row : page(q.page(), t, pageParams, keys)) {
           total = total.counting(resolveOne(t, row));
         }
         statistics.analyseIfNeverAnalysed();
@@ -492,7 +583,7 @@ public class EntityResolutionPass {
     }
   }
 
-  private List<Map<String, String>> page(String sql, ResolveTarget t, List<Object> fixedParams, long[] keys) {
+  private List<Row> page(String sql, ResolveTarget t, List<Object> fixedParams, long[] keys) {
     return Jdbc.query(adminDs, "EntityResolutionPass: pagination query for source '" + t.source().table() + "'", sql,
         ps -> {
           int n = bind(ps, fixedParams);
@@ -517,14 +608,19 @@ public class EntityResolutionPass {
         + t.source().table() + "'", e);
   }
 
-  private ResolutionResult resolveOne(ResolveTarget t, Map<String, String> row) {
+  /** A source row as a page read it: its primary key, and its mapped columns as text. */
+  private record Row(long id, Map<String, String> values) {}
+
+  private ResolutionResult resolveOne(ResolveTarget t, Row read) {
+    Map<String, String> row = read.values();
     Map<String, String> raw = new LinkedHashMap<>();
     for (Map.Entry<String, String> e : t.source().map().entrySet()) {
       raw.put(e.getValue(), row.get(e.getKey()));
     }
     String sourceId = row.get(t.identitySrcCol());
     return resolver.resolve(t.tenantId(), t.entityType(), t.source().table(), sourceId,
-        t.manifest().resolution().cascade(), raw, t.runId());
+        t.manifest().resolution().cascade(), raw, t.runId(), c -> Jdbc.exists(c, "EntityResolutionPass.stillThere",
+            "SELECT 1 FROM " + SCHEMA + "." + quoteIdent(t.source().table()) + " WHERE id = ?", ps -> ps.setLong(1, read.id())));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -550,9 +646,9 @@ public class EntityResolutionPass {
    * them — so a name-based lookup per column per row would only pay for a label search this fixed
    * layout never needs.
    */
-  private static Map<String, String> row(ResultSet rs, List<String> physicalCols) throws SQLException {
+  private static Row row(ResultSet rs, List<String> physicalCols) throws SQLException {
     Map<String, String> values = new LinkedHashMap<>();
     for (int i = 0; i < physicalCols.size(); i++) values.put(physicalCols.get(i), rs.getString(i + 2));
-    return values;
+    return new Row(rs.getLong(1), values);
   }
 }

@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.delivery;
 
+import io.lumnik.hub.testsupport.TenantPause;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
@@ -138,6 +139,46 @@ class ExpectedDeliverySweepIT {
         assertThat(d.get(0).payload().get("message").asText())
             .isEqualTo("the file expected by 07:00 (UTC) on 2026-12-01 did not come; last file: none read");
         assertThat(key()).isEqualTo(d.get(0).dedupKey());
+    }
+
+    /** #2869: a file that could not be read because the tenant was paused did not miss its hour. */
+    @Test
+    void a_paused_tenant_misses_no_delivery() {
+        TenantPause.pause(admin, 1);
+        try {
+            sweep.sweep(NOW);
+            assertThat(state()).isEqualTo("SUSPENDED the tenant is paused");
+            TenantPause.resume(admin, 1);
+            sweep.sweep(NOW);
+            assertThat(state()).startsWith("HEALTHY");
+            assertThat(decisions()).isEmpty();
+        } finally {
+            TenantPause.forget(admin, 1);
+        }
+    }
+
+    /** #2869: the whole pause between two sweeps, a file due in it: not missed. One due after the return is. */
+    @Test
+    void a_short_pause_no_sweep_saw_misses_nothing_and_what_is_due_after_it_does() {
+        TenantPause.pause(admin, 1);
+        try {
+            Jdbc.update(admin, "it", "UPDATE identity.tenant SET archived_at = NULL, resumed_at = '2026-12-01T07:03Z' WHERE id = 1", ps -> { });
+            run("2026-12-01T07:10", null);
+            sweep.sweep(NOW);
+            assertThat(decisions()).as("due at 07:00, in the pause").isEmpty();
+
+            run("2026-12-02T07:10", null);
+            sweep.sweep(NOW);
+            assertThat(decisions()).hasSize(1);
+            assertThat(decisions().getFirst().payload().get("evidence").get("occurrence").asText()).isEqualTo("2026-12-02T07:00:00Z");
+        } finally {
+            TenantPause.forget(admin, 1);
+        }
+    }
+
+    private String state() {
+        return Jdbc.queryOne(admin, "it", "SELECT concat_ws(' ', state, reason) FROM connector.delivery_observation WHERE endpoint_id = ?",
+            ps -> ps.setObject(1, endpoint), rs -> rs.getString(1)).orElseThrow();
     }
 
     /** #2374: a file a Partial run read to its end is a file read, whatever its encoding. */

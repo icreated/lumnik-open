@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
@@ -63,6 +64,11 @@ public class MetricProcessConsumer implements DeadLetterReplayer {
      */
     public BatchProcessor batchProcessor() {
         return new BatchProcessor() {
+            @Override
+            public boolean waitsForAPausedTenant() {
+                return true;
+            }
+
             @Override
             public boolean wants(EventOutboxRow row) {
                 return MetricPublishedEvent.TYPE.equals(row.getEventType());
@@ -133,12 +139,13 @@ public class MetricProcessConsumer implements DeadLetterReplayer {
         List<Owed> owed = Jdbc.query(adminDs, "MetricProcessConsumer.sweep", "SELECT w.tenant_id, w.process_id, m.name "
                 + "FROM core.process_watch w JOIN core.process_manifest m "
                 + "ON m.id = w.process_id AND m.tenant_id = w.tenant_id AND m.enabled AND m.on_metric IS NOT NULL "
-                + "WHERE w.recheck_due_at <= now() - ? * interval '1 millisecond' "
+                + "WHERE w.recheck_due_at <= now() - ? * interval '1 millisecond' AND " + PausedTenants.active("w.tenant_id") + " "
                 + "ORDER BY w.recheck_due_at LIMIT " + SWEEP_BATCH,
             ps -> ps.setLong(1, grace.toMillis()),
             rs -> new Owed(rs.getLong(1), rs.getObject(2, UUID.class), rs.getString(3)));
         for (Owed o : owed) {
             try {
+                if (PausedTenants.pausedNow(adminDs, o.tenant())) continue;   // since the list was read (#2869)
                 evaluator.evaluate(o.tenant(), o.process());
             } catch (RuntimeException e) {
                 LOG.errorf(e, "the recheck of process '%s' failed — due again in 5 minutes", o.name());

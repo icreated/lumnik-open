@@ -90,6 +90,7 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 
 ### Several runs at once
 
+- A schedule changed to an hour already past today runs tomorrow, not at once.
 - A hub runs at most **4** scheduled endpoints at once. The others wait; a waiting endpoint has
   no run in `lm run list` yet.
 - **When several tenants have scheduled connectors, one tenant takes at most 3 of the 4.** The last place is kept for the

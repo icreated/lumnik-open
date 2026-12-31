@@ -5,9 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.csv.CsvFullRefresh;
 import io.lumnik.hub.connector.csv.MappingTypeDrift;
 import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.json.JsonNodes;
+import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.connector.mapping.writer.TableAnew;
 import io.lumnik.hub.connector.naming.Identifiers;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.repository.ConnectorCursorEntityRepository;
@@ -18,10 +21,12 @@ import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 @ApplicationScoped
 @ConnectorTypeId("csv-file")
@@ -52,7 +57,8 @@ public class CsvFileConnectorApplyHandler implements ConnectorApplyHandler {
         String name = meta.path("name").asText();
         JsonNode spec = doc.path("spec");
 
-        Object mappingBefore = connRepo.byAddressForUpdate(tenant, name).map(c -> mappingOf(c)).orElse(null);
+        Optional<Connector> existing = connRepo.byAddressForUpdate(tenant, name);
+        Object mappingBefore = existing.map(c -> mappingOf(c)).orElse(null);
         Connector conn = ApplyUpsert.connector(adminDs, connRepo, tenant, name, KIND_CSV_FILE, meta, spec,
             c -> buildConnectorConfig(c, spec));
         defaultEndpoint(epRepo, conn);
@@ -65,28 +71,38 @@ public class CsvFileConnectorApplyHandler implements ConnectorApplyHandler {
                 if (cursor != null) cursorRepo.delete(cursor);
             });
         }
-        return new ApplyResult(name, conn.getId(), 1, typeDrift(conn));
+        return new ApplyResult(name, conn.getId(), 1, overItsRows(conn, mappingBefore, existing.isPresent()));
     }
 
     private static Object mappingOf(Connector c) {
         return c.getConfig() == null ? null : c.getConfig().get(MAPPING);
     }
 
-    /** What the mapping types that the table, already born, holds as another type (#1882). */
-    @SuppressWarnings("unchecked")
-    private List<ValidationError> typeDrift(Connector conn) {
-        if (!(mappingOf(conn) instanceof Map<?, ?> mapping)) return List.of();
+    /** What the mapping means for the rows the table already holds: another type (#1882), rows written twice (#2859). */
+    private List<ValidationError> overItsRows(Connector conn, Object mappingBefore, boolean existed) {
+        if (mappingBefore == null && mappingOf(conn) == null) return List.of();
         String table = "t_" + Identifiers.slug(conn.getName(), "table");
+        if (!RowsUnderTheOldManifest.holds(adminDs, "connector." + table, conn.getTenantId())) return List.of();
+        List<ValidationError> said = new ArrayList<>(typeDrift(conn, table, mapping(mappingBefore), mapping(mappingOf(conn))));
+        // a new connector changed nothing: the rows there are another one's, which its first run is refused beside (#1199)
+        if (existed && !Objects.equals(mappingBefore, mappingOf(conn)) && !CsvFullRefresh.isFullRefresh(conn.getConfig()))
+            said.add(RowsUnderTheOldManifest.mapping(conn.getName(), "connector." + table));
+        return said;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mapping(Object stored) {
+        return stored instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+    }
+
+    private List<ValidationError> typeDrift(Connector conn, String table, Map<String, Object> before, Map<String, Object> after) {
         Map<String, String> held = new HashMap<>();
         Jdbc.query(adminDs, "CsvFileConnectorApplyHandler.typeDrift",
             "SELECT column_name, udt_name FROM information_schema.columns WHERE table_schema = 'connector'"
                 + " AND table_name = ?",
             ps -> ps.setString(1, table), rs -> held.put(rs.getString(1), rs.getString(2)));
-        // t_* is shared between tenants: its types are this caller's to read only once the table holds their rows.
-        if (held.isEmpty() || !Jdbc.queryOne(adminDs, "CsvFileConnectorApplyHandler.typeDrift.rows",
-                "SELECT 1 FROM connector.\"" + table + "\" WHERE tenant_id = ? LIMIT 1",
-                ps -> ps.setLong(1, conn.getTenantId()), rs -> 1).isPresent()) return List.of();
-        return MappingTypeDrift.warnings("connector." + table, (Map<String, Object>) mapping, held);
+        return MappingTypeDrift.warnings("connector." + table, before, after, held, TableAnew.retype(conn.getName(),
+            DynamicTableRegistry.goesWith(adminDs, conn.getId(), "connector", table), "apply the manifest under another metadata.name"));
     }
 
     /**

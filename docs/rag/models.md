@@ -50,7 +50,10 @@ A misspelt variable is ignored without a word, and the old model keeps answering
 docker compose -f docker-compose.selfhost.yml exec hub env | grep RAG_CHAT_MODEL
 ```
 
-The same for `ASK_SQL_MODEL`. For `RAG_EMBEDDING_MODEL`, see the dimension below.
+The same for `ASK_SQL_MODEL`.
+
+`RAG_EMBEDDING_MODEL` needs more: the data must be indexed again. Follow
+[these steps](#embeddings-model-and-dimension-travel-together), then check with `lm rag status`.
 
 ## Switching the AI off
 
@@ -112,6 +115,8 @@ setting.
 
 `nomic-embed-text` writes 768-number vectors, and the index stores 768. **A model with another
 dimension is a migration, not a variable flip.** No `lm` command does it. Try it on a copy first.
+
+The new model writes 768 numbers too? Follow the same steps. In step 2, run the `DELETE` only.
 
 1. Back up: `./deploy/selfhost/backup.sh`.
 2. As the database owner, empty the index and give it the new size `<n>`:

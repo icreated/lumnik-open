@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.delivery;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.csv.CsvFileConnectorType;
@@ -38,7 +39,9 @@ public class DeliveryObservations {
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject TransactionSynchronizationRegistry txSync;
 
-    private record ConnectorFacts(String type, boolean enabled, String expects, long epoch) {}
+    static final String TENANT_PAUSED = "the tenant is paused";
+
+    private record ConnectorFacts(String type, boolean enabled, String expects, long epoch, boolean active, Instant resumed) {}
 
     private record EndpointFacts(UUID id, boolean enabled, long epoch) {}
 
@@ -71,12 +74,14 @@ public class DeliveryObservations {
     void reconcile(long tenant, UUID connectorId, Instant now) {
         Jdbc.transaction(adminDs, LABEL, c -> {
             Optional<ConnectorFacts> conn = Jdbc.queryOne(c, LABEL, "SELECT type_id, enabled, config->'expects', "
-                    + "delivery_epoch FROM connector.connector WHERE id = ? AND tenant_id = ?",
+                    + "delivery_epoch, " + PausedTenants.active("connector.connector.tenant_id") + ", "
+                    + PausedTenants.resumed("connector.connector.tenant_id") + " AS resumed_at FROM connector.connector WHERE id = ? AND tenant_id = ?",
                 ps -> {
                     ps.setObject(1, connectorId);
                     ps.setLong(2, tenant);
                 },
-                rs -> new ConnectorFacts(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getLong(4)));
+                rs -> new ConnectorFacts(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getLong(4), rs.getBoolean(5),
+                    Jdbc.instant(rs, "resumed_at")));
             Optional<Expects> expects = conn.filter(f -> CsvFileConnectorType.TYPE_ID.equals(f.type()))
                 .flatMap(f -> Expects.stored(f.expects()));
             if (expects.isEmpty()) {
@@ -99,8 +104,8 @@ public class DeliveryObservations {
     private void reconcile(Connection c, long tenant, UUID connectorId, ConnectorFacts conn, EndpointFacts ep,
                            Expects expects, Instant now) {
         Optional<DeliveryObservationStore.Stored> stored = DeliveryObservationStore.lock(c, connectorId, ep.id());
-        String reason = !conn.enabled() ? "the connector is disabled" : !ep.enabled() ? "the endpoint is disabled" : null;
-        if (stored.isPresent() && reconciled(stored.get(), reason == null, expects, conn.epoch(), ep.epoch())) return;
+        String reason = !conn.active() ? TENANT_PAUSED : !conn.enabled() ? "the connector is disabled" : !ep.enabled() ? "the endpoint is disabled" : null;
+        if (stored.isPresent() && reconciled(stored.get(), reason == null, expects, conn.epoch(), ep.epoch(), conn.resumed())) return;
         Observation before = stored.map(DeliveryObservationStore.Stored::observation).orElse(Observation.NONE);
         // a streak opened under this very expectation: a pause keeps it, a resume gives it back — a miss judged before
         // the pause is still one after (#2574); a changed expectation drops it, as it does while running, and carries only
@@ -112,9 +117,13 @@ public class DeliveryObservations {
                 expects.fingerprint(), null, before.lastJudged(), null, before.consumedAt(), before.streakSince(),
                 before.streakFloor(), null);
         } else {
-            Instant passed = expects.lastDeadlineAtOrBefore(now);
-            next = streak ? before.resumed(now, passed) : new Observation(DeliveryState.HEALTHY, null,
-                expects.fingerprint(), now, passed, DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), now),
+            // #2869: seen now, the tenant came back before: a deadline since its return is judged, one of the pause is not
+            boolean back = conn.resumed() != null && (before.state() == DeliveryState.SUSPENDED ? TENANT_PAUSED.equals(before.reason())
+                : before.baselineAt() != null && before.baselineAt().isBefore(conn.resumed()));
+            Instant at = back ? conn.resumed() : now;
+            Instant passed = expects.lastDeadlineAtOrBefore(at);
+            next = streak ? before.resumed(at, passed) : new Observation(DeliveryState.HEALTHY, null,
+                expects.fingerprint(), at, passed, DeliveryObservationStore.lastRunAtOrBefore(c, ep.id(), at),
                 before.consumedAt(), before.streakSince(), before.floorOfBaseline(expects, passed), null);
             // its file may be there already, read and not judged: credited here, the next file is the next deadline's
             if (!streak) next = next.credited(expects, DeliveryObservationStore.lastFile(c, connectorId, ep.id()));
@@ -128,9 +137,11 @@ public class DeliveryObservations {
      * keeps and the judge trusts (#2284): a judgment acts, and says where an endpoint stands, only when it holds.
      */
     static boolean reconciled(DeliveryObservationStore.Stored stored, boolean enabled, Expects expects,
-                              long connectorEpoch, long endpointEpoch) {
+                              long connectorEpoch, long endpointEpoch, Instant resumed) {
         if (stored.connectorEpoch() != connectorEpoch || stored.endpointEpoch() != endpointEpoch) return false;
         Observation o = stored.observation();
+        // a pause begun and ended between two looks (#2869): the baseline is of before it
+        if (enabled && resumed != null && o.baselineAt() != null && o.baselineAt().isBefore(resumed)) return false;
         return enabled ? o.state() != DeliveryState.SUSPENDED && expects.fingerprint().equals(o.fingerprint())
             : o.state() == DeliveryState.SUSPENDED;
     }

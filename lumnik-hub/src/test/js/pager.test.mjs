@@ -294,3 +294,56 @@ test('a rejection with undefined/null still ends as a structured error and clear
     assert.equal(typeof s.error.message, 'string');
   }
 });
+
+// ── #2865: a page left on screen is read again, in silence ──
+
+test('refresh reads the page on screen again and moves nothing', async () => {
+  const { load, calls } = fakeLoad(3);
+  const p = createPager(load);
+  await p.reset();
+  await p.next();
+  const states = [];
+  p.subscribe((s) => states.push(s));
+  await p.refresh();
+  assert.deepEqual(calls, [null, 'c1', 'c1']);
+  assert.equal(p.getState().pageNo, 2);
+  assert.equal(p.getState().canPrev, true);
+  assert.deepEqual(states.map((s) => s.loading), [false], 'the page never says it is loading');
+});
+
+test('a refresh that fails says nothing and keeps the page', async () => {
+  const fail = {};
+  const p = createPager(fakeLoad(2, { fail }).load);
+  await p.reset();
+  fail[1] = Object.assign(new Error('down'), { kind: 'error' });
+  await p.refresh();
+  assert.equal(p.getState().error, null);
+  assert.deepEqual(p.getState().result.rows, [['row-1']]);
+});
+
+test('a refresh never holds a gesture back, and loses to it', async () => {
+  const { load, pending } = manualLoad();
+  const p = createPager(load);
+  const first = p.reset();
+  assert.equal(p.refresh(), undefined, 'a page is on its way: nothing to refresh');
+  pending[0].resolve(page(1));
+  await first;
+  const quiet = p.refresh();
+  const move = p.next();
+  pending[2].resolve(page(2));
+  await move;
+  pending[1].resolve(page(1));
+  await quiet;
+  assert.equal(p.getState().pageNo, 2);
+  assert.deepEqual(p.getState().result.rows, [['row-2']]);
+});
+
+test('a refresh keeps the refusal of the last gesture on screen', async () => {
+  const fail = {};
+  const p = createPager(fakeLoad(3, { fail }).load);
+  await p.reset();
+  fail[2] = Object.assign(new Error('refused'), { kind: 'error' });
+  await p.next();
+  await p.refresh();
+  assert.equal(p.getState().error.message, 'refused');
+});

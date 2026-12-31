@@ -3,6 +3,7 @@ package io.lumnik.hub.sql;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.Set;
 
 /**
  * PostgreSQL identifier quoting for the raw-JDBC layer (the readers/consumers that
@@ -114,11 +115,15 @@ public final class SqlIdentifiers {
     /** NAMEDATALEN - 1: the most bytes Postgres keeps of a name. */
     public static final int MAX_NAME_BYTES = 63;
 
+    /** The columns PostgreSQL keeps in every table for itself: no table can have one of its own by that name. */
+    public static final Set<String> OF_EVERY_TABLE = Set.of("tableoid", "xmin", "cmin", "xmax", "cmax", "ctid");
+
     /**
      * The name Postgres keeps of {@code name}: its first {@link #MAX_NAME_BYTES} bytes, never half a character. A
      * longer name given to Postgres names that one, which the catalog then shows.
      */
     public static String keptName(String name) {
+        if (name.length() <= MAX_NAME_BYTES / 3) return name;   // a char is three bytes at most
         int bytes = 0;
         for (int i = 0; i < name.length(); ) {
             int codePoint = name.codePointAt(i);

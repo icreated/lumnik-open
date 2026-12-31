@@ -2,7 +2,11 @@ package io.lumnik.hub.export.run;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.transport.sftp.SftpTestHelper;
+import io.lumnik.hub.entity.EntityDefinitionLock;
 import io.lumnik.hub.run.RunLock;
+import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TenantPause;
+import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -10,21 +14,30 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,12 +49,14 @@ import static org.hamcrest.Matchers.equalTo;
  * <p>The real {@code @Scheduled} tick is live during these tests, so every schedule here is
  * {@code 0 4 1 1 *} (04:00 on 1 January): on the real clock its latest slot is before the export
  * was applied, so the live tick never finds it due. The tests drive {@code tick} at a fixed
- * {@link #NEW_YEAR} instead, whose slot is after {@code created_at}.
+ * {@link #NEW_YEAR} instead, whose slot is after the apply.
  */
 @QuarkusTest
 class ExportRunSchedulingIT extends ExportRunITSupport {
 
     static final String CRON = "0 4 1 1 *";
+    /** One day after {@link #CRON}. */
+    static final String NEXT_DAY = "0 4 2 1 *";
     static final Instant SLOT = Instant.parse("2099-01-01T04:00:00Z");
     static final Instant NEW_YEAR = SLOT.plusSeconds(90);
 
@@ -235,10 +250,166 @@ class ExportRunSchedulingIT extends ExportRunITSupport {
     void aSlotBeforeTheExportExistedStartsNothing() throws Exception {
         String name = applyScheduled(unique("late") + ".csv", false);
 
-        // On the real clock the latest 1-January slot predates this export's created_at.
+        // On the real clock the latest 1-January slot predates this export's schedule.
         scheduler.tick(Instant.now());
 
         assertThat(runRows(name)).isZero();
+    }
+
+    /**
+     * #2868: a schedule given to an Export that had none, or changed, starts from the apply. The slot already past is not
+     * owed: moved from 04:00 to 05:00 in the afternoon, the partner must not get a second file of the day.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "  schedule: \"" + CRON + "\""})
+    void aScheduleChangedOrPutBackWaitsForItsNextSlot(String before) throws Exception {
+        String target = unique("moved") + ".csv";
+        String name = applyExport(target, false, "", before);
+        appliedLongAgo(name);
+
+        reapply(name, target, false, "  schedule: \"" + NEXT_DAY + "\"");
+        scheduler.tick(Instant.now());
+
+        assertThat(settledRuns(name)).as("the slot past when the schedule changed").isEmpty();
+        scheduler.tick(NEW_YEAR.plus(Duration.ofDays(1)));
+        assertThat(settledRuns(name)).as("the next slot").singleElement()
+            .satisfies(r -> assertThat(r[2]).isEqualTo(SLOT.plus(Duration.ofDays(1)).toString()));
+    }
+
+    /**
+     * #2940 review: the tick lists the slots, then starts them. An apply in between changes what is owed: the claim asks
+     * the schedule stored then, and the slot of the one before starts nothing.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "  schedule: \"" + NEXT_DAY + "\""})
+    void aSlotListedBeforeItsScheduleChangedStartsNothing(String after) throws Exception {
+        String target = unique("between") + ".csv";
+        String name = applyScheduled(target, false);
+
+        reapply(name, target, false, after);
+
+        assertThat(startListed(name)).isInstanceOf(StartResult.Changed.class);
+        assertThat(runRows(name)).isZero();
+        try (RunLock free = RunLock.tryAcquire(adminDs, exportId(name))) {
+            assertThat(free).as("nothing holds the Export").isNotNull();
+        }
+    }
+
+    /** The same slot in the new schedule too: given after it, the schedule does not owe it. */
+    @Test
+    void aSlotListedBeforeItsScheduleWasGivenAgainStartsNothing() throws Exception {
+        String name = applyScheduled(unique("given") + ".csv", false);
+        Jdbc.update(adminDs, "given again " + name, "UPDATE connector.export_manifest SET scheduled_since = ? WHERE name = ?",
+            ps -> {
+                ps.setObject(1, SLOT.plusSeconds(1).atOffset(ZoneOffset.UTC));
+                ps.setString(2, name);
+            });
+
+        assertThat(startListed(name)).isInstanceOf(StartResult.Changed.class);
+        assertThat(runRows(name)).isZero();
+    }
+
+    /** A retry sends again what its original sent: the schedule may be gone since. */
+    @Test
+    void aFailedSlotIsRetriedAfterItsScheduleIsRemoved() throws Exception {
+        String target = unique("retried") + ".csv";
+        String name = applyScheduled(target, true);
+        scheduler.tick(NEW_YEAR);
+        assertThat(settledRuns(name)).singleElement()
+            .satisfies(r -> assertThat(r[0]).isEqualTo(ExportRunStatus.FAILED.sqlValue()));
+        UUID failed = Jdbc.queryOne(adminDs, "failed " + name, "SELECT id FROM connector.export_run WHERE export_name = ?",
+            ps -> ps.setString(1, name), rs -> rs.getObject(1, UUID.class)).orElseThrow();
+
+        reapply(name, target, false, "");
+        given().headers(TestIdentity.tenantAndUser(TENANT)).post("/api/exports/" + name + "/runs/" + failed + "/retry")
+            .then().statusCode(202);
+
+        assertThat(settledRuns(name)).hasSize(2)
+            .anySatisfy(r -> assertThat(r[0]).isEqualTo(ExportRunStatus.COMPLETED.sqlValue()));
+    }
+
+    /**
+     * #2940 review: a schedule counts from the moment its row is written, not from the start of an apply that waited. Begun
+     * at 04:59:59 and served after 05:00, it owed the 05:00 slot.
+     */
+    @Test
+    void aSlotThatPassesWhileAnApplyWaitsForTheExportIsNotOwed() throws Exception {
+        String target = unique("waited") + ".csv";
+        String name = applyScheduled(target, false);
+
+        Instant slot = passedWhileWaiting(
+            held -> Jdbc.update(held, "hold " + name, "UPDATE connector.export_manifest SET updated_at = updated_at "
+                + "WHERE name = ?", ps -> ps.setString(1, name)),
+            () -> reapply(name, target, false, "  schedule: \"" + NEXT_DAY + "\""));
+
+        assertThat(since(name)).isAfter(slot);
+    }
+
+    /** The same for an Export applied for the first time, which waits on its Entity's own apply. */
+    @Test
+    void aSlotThatPassesWhileAFirstApplyWaitsIsNotOwed() throws Exception {
+        AtomicReference<String> name = new AtomicReference<>();
+
+        Instant slot = passedWhileWaiting(
+            held -> EntityDefinitionLock.exclusive(held, entity().toLowerCase(Locale.ROOT)),
+            () -> name.set(applyScheduled(unique("first") + ".csv", false)));
+
+        assertThat(since(name.get())).isAfter(slot);
+    }
+
+    /** An instant that passes while {@code apply} waits on what {@code hold} locks, on the database's clock. */
+    private Instant passedWhileWaiting(Jdbc.TxBody hold, Runnable apply) throws Exception {
+        try (Connection held = adminDs.getConnection()) {
+            held.setAutoCommit(false);
+            hold.run(held);
+            CompletableFuture<Void> applied = CompletableFuture.runAsync(apply, TestThreads.OWN);
+            LockWaits.awaitBlockedBy(adminDs, held);
+            Instant slot = Jdbc.queryOne(adminDs, "clock", "SELECT clock_timestamp()", ps -> { }, rs -> Jdbc.instant(rs, 1))
+                .orElseThrow();
+            held.commit();
+            applied.get(30, TimeUnit.SECONDS);
+            return slot;
+        }
+    }
+
+    private Instant since(String name) {
+        return Jdbc.queryOne(adminDs, "since " + name, "SELECT scheduled_since FROM connector.export_manifest WHERE name = ?",
+            ps -> ps.setString(1, name), rs -> Jdbc.instant(rs, 1)).orElseThrow();
+    }
+
+    /** What the tick asks for once it has listed {@link #SLOT}. */
+    private StartResult startListed(String name) {
+        return runner.launch(new ExportRunRequest(TENANT, name, new RunCause.Scheduled(SLOT), null, SLOT, 1, null)).result();
+    }
+
+    /** #2868: the same manifest applied again leaves a slot owed before the apply owed. */
+    @Test
+    void anIdenticalApplyKeepsTheSlotAlreadyOwed() throws Exception {
+        String target = unique("same") + ".csv";
+        String name = applyScheduled(target, false);
+        Instant past = appliedLongAgo(name);
+
+        reapply(name, target, false, "  schedule: \"" + CRON + "\"");
+
+        assertThat(scheduler.scheduled()).filteredOn(e -> e.name().equals(name)).singleElement()
+            .satisfies(e -> assertThat(e.since()).isEqualTo(past));
+    }
+
+    /**
+     * As if the Export had been applied one minute after {@link #CRON}'s latest slot: {@link #NEXT_DAY}'s latest slot came
+     * after that, and the live tick owes nothing meanwhile.
+     */
+    private Instant appliedLongAgo(String name) {
+        ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
+        ZonedDateTime slot = now.withMonth(1).withDayOfMonth(1).withHour(4).truncatedTo(ChronoUnit.HOURS);
+        Instant at = (slot.isAfter(now) ? slot.minusYears(1) : slot).plusMinutes(1).toInstant();
+        Jdbc.update(adminDs, "appliedLongAgo " + name,
+            "UPDATE connector.export_manifest SET created_at = ?, scheduled_since = ? WHERE name = ?", ps -> {
+                ps.setObject(1, at.atOffset(ZoneOffset.UTC));
+                ps.setObject(2, at.atOffset(ZoneOffset.UTC));
+                ps.setString(3, name);
+            });
+        return at;
     }
 
     @Test
@@ -287,5 +458,46 @@ class ExportRunSchedulingIT extends ExportRunITSupport {
             "SELECT status, failure_code FROM connector.export_run WHERE id = ?",
             ps -> ps.setObject(1, runId),
             rs -> new String[] {rs.getString(1), rs.getString(2)}).orElseThrow();
+    }
+
+    /** #2869: a paused tenant's schedule starts nothing, and the slot it missed is not made up when it comes back. */
+    @Test
+    void aPausedTenantsSlotIsNotStartedNorMadeUp() throws Exception {
+        String name = applyScheduled(unique("paused") + ".csv", false);
+        appliedLongAgo(name);
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            scheduler.tick(NEW_YEAR);
+            assertThat(runRows(name)).as("due, and paused").isZero();
+            TenantPause.resume(adminDs, TENANT);
+            assertThat(scheduler.scheduled()).filteredOn(e -> e.name().equals(name)).singleElement()
+                .satisfies(e -> assertThat(e.since()).as("counted from the return").isAfter(Instant.now().minusSeconds(60)));
+            scheduler.tick(NEW_YEAR);
+            assertThat(settledRuns(name)).as("the next slot").hasSize(1);
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
+    }
+
+    /** #2942 review: the pause may come after the tick listed the slot; and a quick return owes no slot from before it. */
+    @Test
+    void aSlotListedBeforeItsTenantWasPausedStartsNothing() throws Exception {
+        String name = applyScheduled(unique("pausing") + ".csv", false);
+        TenantPause.pause(adminDs, TENANT);
+        try {
+            assertThat(startListed(name)).as("paused").isInstanceOf(StartResult.Changed.class);
+            Jdbc.update(adminDs, "back after the slot", "UPDATE identity.tenant SET archived_at = NULL, resumed_at = ? WHERE id = ?",
+                ps -> {
+                    ps.setObject(1, SLOT.plusSeconds(1).atOffset(ZoneOffset.UTC));
+                    ps.setLong(2, TENANT);
+                });
+            assertThat(startListed(name)).as("back, after the slot").isInstanceOf(StartResult.Changed.class);
+            assertThat(runRows(name)).isZero();
+            TenantPause.resume(adminDs, TENANT);
+            assertThat(startListed(name)).as("back, before the slot").isInstanceOf(StartResult.Started.class);
+            assertThat(settledRuns(name)).hasSize(1);
+        } finally {
+            TenantPause.forget(adminDs, TENANT);
+        }
     }
 }

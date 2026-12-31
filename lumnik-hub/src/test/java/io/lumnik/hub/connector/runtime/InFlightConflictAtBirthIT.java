@@ -78,7 +78,7 @@ class InFlightConflictAtBirthIT {
         seeded = QueuedRunFixtures.csvConnector(connectors, endpoints, utx, 2);
         UUID queued = leftoverQueued(0);
 
-        RunStatus summary = engine.submitAsync(seeded.connectorId(), new RunTrigger.Schedule("0 * * * * ?"))
+        RunStatus summary = engine.submitAsync(QueuedRunFixtures.scheduled(adminDs, seeded.connectorId()), QueuedRunFixtures.SCHEDULE)
             .get(60, TimeUnit.SECONDS);   // an escaping violation would surface here as an ExecutionException
 
         assertThat(summary).isInstanceOf(RunStatus.Cancelled.class);   // the first non-Completed ending

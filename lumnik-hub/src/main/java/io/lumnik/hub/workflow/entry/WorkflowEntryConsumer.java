@@ -58,6 +58,11 @@ public class WorkflowEntryConsumer implements DeadLetterReplayer {
         Map<String, List<WorkflowGraph>> watching = new HashMap<>();
         return new BatchProcessor() {
             @Override
+            public boolean waitsForAPausedTenant() {
+                return true;
+            }
+
+            @Override
             public boolean wants(EventOutboxRow row) {
                 return RowEventGate.DATA_ROW_CHANGED.equals(row.getEventType()) && row.getCarried() != null;
             }

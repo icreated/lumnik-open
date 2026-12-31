@@ -43,7 +43,7 @@ Two more columns follow them:
 | `⚠ N cell(s) not delivered as declared (a hook, or a promoted value of the wrong type) — the rows were still written` | a value a hook could not read was emptied, or left as it was; or a promoted value did not read as its type and was emptied | [cell_errors](../connectors/transformers-reference.md#when-a-hook-cannot-deliver-cell_errors-and-on-error) |
 | `• N row(s) removed — the source no longer holds them` | a one-file `csv-file` connector followed its file | [Full refresh](../connectors/csv.md#one-file-is-the-table-full-refresh) |
 | `• N file(s) unchanged since they were last read — not read again` | the file did not change: `IN 0` is normal | to read it again: `lm endpoint reset-cursor <connector>/<endpoint>` |
-| `• N file(s) read but not archived — still in the source folder …` | the archive step failed; the rows are in | check the archive folder's rights |
+| `• N file(s) read but not archived — still in the source folder …` | the archive step failed; the rows are in | correct the archive folder's rights: the next run moves them |
 | `• script hooks:… sha256 …` | the Kotlin script version the run used | [Kotlin hooks](../connectors/kotlin-hooks.md#which-version-a-run-used) |
 | `✖ run failed: …`, `• run partial: …`, `• run cancelled: …` | why the run ended so | read the reason; it names the gesture |
 

@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import io.lumnik.hub.connector.mapping.writer.FileOrder;
 import io.lumnik.hub.view.ClockOperand;
 import io.lumnik.hub.view.ColumnKind;
 
@@ -96,7 +97,7 @@ public final class EntitySpanSql {
     // the readings that may cover the interval: from at_most before it, to the first one at or after its end — which
     // ends the one before it — each with the next one
     String readings = "SELECT " + at + " AS at, (" + hit + ") AS hit, lead(" + at + ") OVER (ORDER BY " + at
-        + ", id) AS nxt FROM " + rel + " WHERE " + key + " AND " + at + " >= " + from + " - " + atMost + " AND " + at
+        + ", " + FileOrder.lastLast(sources.files().contains(s.readings())) + ") AS nxt FROM " + rel + " WHERE " + key + " AND " + at + " >= " + from + " - " + atMost + " AND " + at
         + " <= coalesce((SELECT min(" + at + ") FROM " + rel + " WHERE " + key + " AND " + at + " >= " + to
         + "), 'infinity'::timestamptz)";
     // until when each holds: the next one, at most at_most, and never past what its stream attests (#2455); the

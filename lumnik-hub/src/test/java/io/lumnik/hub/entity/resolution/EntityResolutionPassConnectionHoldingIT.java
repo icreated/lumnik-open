@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
@@ -48,6 +49,7 @@ import static org.mockito.Mockito.mock;
 @QuarkusTest
 class EntityResolutionPassConnectionHoldingIT {
 
+  @Inject EntityIdentityRepository identities;
   @Inject EntityRegistry registry;
   @Inject ResolutionCoverageStore coverage;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -104,10 +106,12 @@ class EntityResolutionPassConnectionHoldingIT {
     testPass.statistics = mock(CrosswalkStatistics.class);
     testPass.batchSize = 500;
     testPass.adminDs = observingDataSource(adminDs, selectConnection);
-    testPass.resolver = new CascadeResolver() {
+    testPass.identities = identities;
+    testPass.resolver = new NothingGoneResolver() {
       @Override
       public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
-          List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues, UUID runId) {
+          List<EntityManifest.CascadeRule> cascade, Map<String, String> rawFieldValues, UUID runId,
+          Predicate<Connection> there) {
         Connection c = selectConnection.get();
         try {
           if (c != null && !c.isClosed()) connectionOpenDuringResolve.set(true);

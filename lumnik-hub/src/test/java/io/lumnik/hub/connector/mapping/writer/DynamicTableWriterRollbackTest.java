@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -73,6 +74,7 @@ class DynamicTableWriterRollbackTest {
         writer.gate = mock(RowEventGate.class);
         // the writer asks the gate what a write emits and carries (#2232): by default, nothing
         when(writer.gate.emission(any(), any())).thenReturn(new RowEventGate.Emission(false, List.of(), List.of()));
+        writer.searchMarks = mock(SearchProjectionRunHook.class);
         writer.driftDetector = mock(DriftDetector.class);
         writer.keyIndex = mock(SourceKeyIndex.class);
         writer.viewCompiler = mock(EntityViewCompiler.class);

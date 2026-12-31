@@ -43,7 +43,9 @@ import static org.assertj.core.api.Assertions.within;
 class ExportRunLedgerIT {
 
     static final long TENANT = 1L;
-    static final Instant OCCURRENCE = Instant.parse("2026-09-24T04:00:00Z");
+    /** Far off: the live tick owes no slot of {@link #CRON} from before the test. */
+    static final Instant OCCURRENCE = Instant.parse("2099-09-24T04:00:00Z");
+    static final String CRON = "0 4 24 9 *";
 
     @Inject ExportRunLedger ledger;
 
@@ -71,7 +73,12 @@ class ExportRunLedgerIT {
     }
 
     NewRun scheduled(String name, int attempt) {
-        return new NewRun(TENANT, StoredExports.stored(adminDs, TENANT, name).id(), name, "sales", "Customer", "sftp",
+        ExportManifestStore.Row stored = StoredExports.stored(adminDs, TENANT, name);
+        Jdbc.update(adminDs, "schedule " + name, "UPDATE connector.export_manifest SET schedule = ? WHERE id = ?", ps -> {
+            ps.setString(1, CRON);
+            ps.setObject(2, stored.id());
+        });
+        return new NewRun(TENANT, stored.id(), name, "sales", "Customer", "sftp",
             "ab".repeat(32), ExportTrigger.SCHEDULE, null, OCCURRENCE, OCCURRENCE, attempt, null);
     }
 

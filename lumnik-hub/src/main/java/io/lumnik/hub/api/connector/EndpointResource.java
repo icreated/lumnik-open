@@ -1,6 +1,10 @@
 package io.lumnik.hub.api.connector;
 
+import io.quarkus.agroal.DataSource;
+import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.connector.csv.FolderFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.hub.connector.delivery.DeliveryObservations;
@@ -13,6 +17,7 @@ import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.rest.runtime.RestPreflight;
 import io.lumnik.hub.metric.MetricRefreshStore;
+import io.lumnik.hub.search.mark.SearchProjectionRunHook;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -44,6 +49,8 @@ public class EndpointResource {
     @Inject DeliveryObservations deliveries;   // #2274: an expected delivery follows the connector's lifecycle
     @Inject MetricRefreshStore metricRefreshes;
     @Inject MovedPositions positions;   // #2832
+    @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @Inject SearchProjectionRunHook searchMarks;
 
     /**
      * The refusal for a non-hybrid endpoint, worded for the integrator (#1181): never the config key
@@ -95,7 +102,10 @@ public class EndpointResource {
         if (body.schedule() != null) ep.setSchedule(body.schedule());
         ep.setEnabled(body.enabled());
         deliveries.reconcileAfterCommit(ep.getTenantId(), cid);
-        if (body.config() != null) ep.setConfig(InlineCredentials.restored(body.config(), ep.getConfig()));   // #2003
+        if (body.config() != null) {
+            ep.setConfig(InlineCredentials.restored(body.config(), ep.getConfig()));   // #2003
+            ep.setScopeBound(ScopeGrants.granted().isPresent());
+        }
 
         return Response.ok(EndpointDto.from(ep)).build();
     }
@@ -149,6 +159,7 @@ public class EndpointResource {
             cursorRepo.delete(cursor);
             deleted = 1;
         }
+        FolderFiles.forget(adminDs, ep.getId());   // #2861: a remote folder is read again, whole
         return Response.ok(Map.of("deleted", deleted)).build();
     }
 
@@ -207,6 +218,10 @@ public class EndpointResource {
             : em.createNativeQuery("DELETE FROM " + fqn + " WHERE endpoint_id = ?")
                 .setParameter(1, ep.getId()).executeUpdate();
         if (!dryRun) withdrawMaterialised(ep.getTenantId(), table);
+        // the indexes hold a document per row, and no scan finds a row that left (#2863)
+        if (!dryRun && rows > 0 && "connector".equals(parts[0])) {
+            em.unwrap(Session.class).doWork(c -> searchMarks.tableLosesRows(c, ep.getTenantId(), parts[1]));
+        }
         return purged(rows, table, dryRun);
     }
 

@@ -108,8 +108,8 @@ class OneShotFirstLoadsIT {
         UUID connector = load(name, "code", "A1").connectorId();
         PromotedColumn code = column("code", SqlType.TEXT);
 
-        writer.prepare(oneShot(name, code, column("montant", SqlType.BIGINT)), SECOND, connector);
-        writer.prepare(oneShot(name, code), SECOND, connector);
+        writer.prepare(oneShot(name, code, column("montant", SqlType.BIGINT)), SECOND, connector, null);
+        writer.prepare(oneShot(name, code), SECOND, connector, null);
 
         assertThat(registeredType(name, "montant")).contains("BIGINT");
         assertThat(registeredType(name, "code")).contains("TEXT");
@@ -127,7 +127,7 @@ class OneShotFirstLoadsIT {
             holder.setAutoCommit(false);
             Jdbc.advisoryXactLock(holder, "it", DynamicTableRegistry.writersKey(SECOND, "ext." + name));
             newer = CompletableFuture.supplyAsync(() -> writer.prepare(oneShot(name, code, column("montant", SqlType.BIGINT)),
-                SECOND, first.connectorId()), TestThreads.OWN);
+                SECOND, first.connectorId(), null), TestThreads.OWN);
             LockWaits.awaitBlockedBy(adminDs, holder);   // the column is made, about to be recorded
 
             olderBatch = CompletableFuture.supplyAsync(() -> writer.write(oneShot(name, code), List.of(Map.of("code", "A2")),

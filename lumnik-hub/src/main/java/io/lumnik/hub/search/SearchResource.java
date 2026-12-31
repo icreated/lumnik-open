@@ -12,10 +12,12 @@ import io.lumnik.extraction.spi.search.IndexedSearchHit;
 import io.lumnik.extraction.spi.search.IndexedSearchQuery;
 import io.lumnik.extraction.spi.search.IndexedSearchResult;
 import io.lumnik.hub.api.ApiErrors;
+import io.lumnik.hub.api.NulCharacterRefusal;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.search.SearchIndexStore.HitPresentation;
+import io.lumnik.hub.sql.PgText;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.unit.DisplayUnits;
 import io.lumnik.hub.unit.UnitsManifest;
@@ -83,6 +85,10 @@ public class SearchResource {
                             @QueryParam("cursor") String cursor) {
         if (Text.blank(q) || q.length() > MAX_Q_LENGTH) {
             return ApiErrors.badRequest("q must be 1-" + MAX_Q_LENGTH + " characters");
+        }
+        // Refused here (#2866): a provider would refuse it as a failure of its own, and the caller read "degraded".
+        if (PgText.holdsNul(uriInfo.getQueryParameters())) {
+            return ApiErrors.badRequest(NulCharacterRefusal.REFUSAL);
         }
         int effectiveLimit = limit == null ? DEFAULT_LIMIT : limit;
         // Refused, not clamped — unlike EntityReadResource/RunAdminResource's silent

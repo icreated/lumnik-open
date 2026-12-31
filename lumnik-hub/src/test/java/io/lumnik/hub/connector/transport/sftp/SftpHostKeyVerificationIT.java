@@ -64,12 +64,11 @@ class SftpHostKeyVerificationIT {
             "host", "localhost",
             "port", port,
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", "/upload/*.csv"));
         cfg.putAll(extra);
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> PASS), TestOutbound.ADDRESSES);
         var source = (SftpFileSource) factory.build(cfg);
-        source.setPasswordOverrideForTest(PASS);
         return source;
     }
 
@@ -125,16 +124,15 @@ class SftpHostKeyVerificationIT {
 
     @Test
     void an_auth_failure_is_not_blamed_on_the_host_key() {
-        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> null), TestOutbound.ADDRESSES);
+        var factory = new SftpFileSourceFactory(SecretRefs.of(name -> "not-the-password"), TestOutbound.ADDRESSES);
         var cfg = new HashMap<String, Object>(Map.of(
             "host", "localhost",
             "port", port,
             "user", USER,
-            "password_env", "SFTP_PASS_UNSET",
+            "password_env", "SFTP_PASS",
             "path", "/upload/*.csv",
             "host_key_fingerprint", actualFingerprint));
         var source = (SftpFileSource) factory.build(cfg);
-        source.setPasswordOverrideForTest("not-the-password");
 
         // The host key is right; the password is not. Reporting this as a host-key refusal would
         // send the integrator to rotate a fingerprint that was never the problem.

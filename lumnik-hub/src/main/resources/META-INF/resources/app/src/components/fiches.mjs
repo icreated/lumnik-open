@@ -11,6 +11,7 @@ import { dataAsOfLine } from '../format.mjs';
 import { createDetailOpener } from '../views.mjs';
 import { createPager, truncationLabel, PAGE_SIZE } from '../pager.mjs';
 import { useMatchMedia } from '../media.mjs';
+import { whileShown, REFRESH_MS } from '../refresh.mjs';
 import { resolveLink, followView, settleProbe } from '../links.mjs';
 import { MapView } from './map.mjs';
 import { mapState, splitRows, unplacedLabel, capLabel, createMapReader } from '../map.mjs';
@@ -75,6 +76,11 @@ export function Fiches({ views, onCount, mapBackground }) {
   // and write the header count slot of whatever tab the user moved to.
   // A map read landing after the tab is left must not write another tab's count either.
   useEffect(() => () => { linkSeq.current += 1; mapReader.current.reset(); if (unsubRef.current) unsubRef.current(); }, []);
+
+  // #2865: the page on screen is read again as long as it stays there. A map on screen is not: drawn again, it would lose
+  // the place and the zoom the user chose; its age, drawn again each minute, stays true.
+  useEffect(() => (mode === 'list'
+    ? whileShown(REFRESH_MS, () => { if (pagerRef.current) pagerRef.current.refresh(); }) : undefined), [mode]);
 
   useEffect(() => {
     (async () => {

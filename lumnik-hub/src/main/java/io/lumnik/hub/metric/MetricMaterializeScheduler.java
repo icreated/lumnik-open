@@ -7,6 +7,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.metric.MetricFreshness.Live;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
 import io.lumnik.hub.metric.MetricRefreshStore.Due;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -64,6 +65,7 @@ public class MetricMaterializeScheduler {
     public void drain() {
         for (Due due : refreshes.due(BATCH)) {
             try {
+                if (PausedTenants.pausedNow(adminDs, due.tenant())) continue;   // since the batch was read (#2869)
                 materializer.materialize(due);
             } catch (RuntimeException e) {
                 LOG.warnf("metric %s tenant %d: the build failed: %s", due.metric(), due.tenant(),

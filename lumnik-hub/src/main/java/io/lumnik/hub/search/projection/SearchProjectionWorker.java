@@ -53,6 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiConsumer;
+import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 
 /**
@@ -119,6 +120,12 @@ public class SearchProjectionWorker {
      *  per mark. {@code 1} is the historical stop-at-the-first-failure. Validated {@code >= 1} in {@link #initExecutor}. */
     @ConfigProperty(name = "lumnik.search.projection.catchup-consecutive-failure-limit", defaultValue = "3")
     int catchupConsecutiveFailureLimit = 3;
+
+    /**
+     * Whether a tenant is paused now (#2869), asked before the work on each index: a tick reads its list once, and may
+     * last. None is, for a worker built outside CDI.
+     */
+    LongPredicate paused = _ -> false;
 
     /** Monotone clock for {@link #catchupBudget}; package-private so a test drives it. */
     LongSupplier nanoClock = System::nanoTime;
@@ -214,6 +221,7 @@ public class SearchProjectionWorker {
             throw new IllegalStateException("lumnik.search.projection.rebuild-backlog-threshold must be zero or positive, was "
                 + rebuildBacklogThreshold);
         }
+        paused = markStore::tenantPausedAdmin;
         rebuildExecutor = Executors.newVirtualThreadPerTaskExecutor();
         rebuildPermits = new Semaphore(maxConcurrentRebuilds);
     }
@@ -302,6 +310,7 @@ public class SearchProjectionWorker {
             }
             CatchUpResult result;
             try {
+                if (paused.test(pair.tenantId)) continue;
                 result = catchUp(pair.tenantId, pair.index);
             } catch (Exception ex) {
                 LOG.warnf(ex, "SearchProjectionWorker: extra catch-up failed for (%d, %s) — will retry next tick",
@@ -367,6 +376,7 @@ public class SearchProjectionWorker {
      *  Package-private: {@code SearchProjectionCatchupBacklogIT} drives one pair through it, the tick being cross-tenant. */
     CatchUpResult dispatch(long tenantId, String index, ProjectionSink sink,
                    Optional<SearchProjectionState> state, boolean hasPendingMark) {
+        if (paused.test(tenantId)) return CatchUpResult.IDLE;
         boolean needsRebuild = state.isEmpty()
             || state.get().liveGeneration() == null
             || !sink.name().equals(state.get().providerName())
@@ -446,6 +456,8 @@ public class SearchProjectionWorker {
      * only after the scan opened its snapshot is not in the rebuilt generation and must survive (#969).
      */
     void rebuild(long tenantId, String index) {
+        // Asked here for every way in (#2869): the pause may come during the batch, or the purge, that leads to it.
+        if (paused.test(tenantId)) return;
         Optional<RunLock> lockOpt = tryLock("rebuild", tenantId, index);
         if (lockOpt.isEmpty()) return; // could not attempt it, or another replica already owns this pair this tick
         RunLock lock = lockOpt.get();
@@ -864,11 +876,12 @@ public class SearchProjectionWorker {
      *  NULL} (Review Focus item 1 — an unresolved row is never projected). */
     private static String buildScanSql(String entity, SearchIndexManifest manifest, boolean resolutionMode,
                                         List<String> matchColumns, String keyCol) {
-        StringBuilder sql = new StringBuilder(selectColumnsSql(entity, manifest, resolutionMode, matchColumns, keyCol));
-        if (resolutionMode) {
-            sql.append(" WHERE ").append(SqlIdentifiers.quoteIdent("_entity_id")).append(" IS NOT NULL");
-        }
-        return sql.toString();
+        return selectColumnsSql(entity, manifest, resolutionMode, matchColumns, keyCol) + projectedRows(resolutionMode);
+    }
+
+    /** The WHERE of the view's rows that have a document: what a rebuild reads, and what the count check counts. */
+    static String projectedRows(boolean resolutionMode) {
+        return resolutionMode ? " WHERE " + SqlIdentifiers.quoteIdent("_entity_id") + " IS NOT NULL" : "";
     }
 
     /**
@@ -1213,7 +1226,7 @@ public class SearchProjectionWorker {
             try (lock) {
                 // core.search_index_purge only ever gains a row via a CTE that DELETEs the matching
                 // core.search_index row in the same statement (SearchIndexStore#deleteWithPurge /
-                // purgeAllForEntity / purgeAllForTenant) — so a row existing again for this exact
+                // purgeAllForEntity) — so a row existing again for this exact
                 // (tenant, name) NOW means it was reapplied after this purge was queued, and this
                 // request is superseded: the reapply's own rebuild fully replaces whatever the sink
                 // still holds via ProjectionSink#publish's atomic generation swap. Destructively purging

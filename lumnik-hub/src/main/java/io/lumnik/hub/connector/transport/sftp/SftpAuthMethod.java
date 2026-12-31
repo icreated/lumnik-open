@@ -9,8 +9,9 @@ public sealed interface SftpAuthMethod permits SftpAuthMethod.Password, SftpAuth
     record Password(String value) implements SftpAuthMethod {
         @Override public String toString() { return "Password[value=***]"; }
     }
-    record Key(String pemContent) implements SftpAuthMethod {
-        @Override public String toString() { return "Key[pemContent=***]"; }
+    /** {@code secret}: the name it is kept under, said when it cannot be read. */
+    record Key(String secret, String pemContent) implements SftpAuthMethod {
+        @Override public String toString() { return "Key[secret=" + secret + ", pemContent=***]"; }
     }
 
     /**
@@ -23,9 +24,9 @@ public sealed interface SftpAuthMethod permits SftpAuthMethod.Password, SftpAuth
         String keyEnv = (String) cfg.get("key_env");
         String pwdEnv = (String) cfg.get("password_env");
         if (keyEnv != null) {
-            return new Key(secrets.lookup(keyEnv));
+            return new Key(keyEnv, secrets.required(keyEnv));
         } else if (pwdEnv != null) {
-            return new Password(secrets.lookup(pwdEnv));
+            return new Password(secrets.required(pwdEnv));
         }
         return new Password(null);
     }

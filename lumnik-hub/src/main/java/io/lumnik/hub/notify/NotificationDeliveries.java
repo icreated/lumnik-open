@@ -1,6 +1,7 @@
 package io.lumnik.hub.notify;
 
 import io.lumnik.hub.event.EventOutboxRow;
+import io.lumnik.hub.tenant.PausedTenants;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -99,7 +100,8 @@ public class NotificationDeliveries {
      * Claims the next unresolved delivery with an id above {@code afterId} for {@code leaseSeconds}, or returns
      * {@code null}. The lease is a column, so it outlives this transaction: the send happens with nothing held, and an
      * expired lease is reclaimable — a sweep that dies mid-send must not strand its row. {@code SKIP LOCKED} keeps two
-     * sweeps (two nodes) from taking the same row. {@code afterId} gives one attempt per row per sweep.
+     * sweeps (two nodes) from taking the same row. {@code afterId} gives one attempt per row per sweep. A paused tenant's
+     * mails wait (#2869).
      */
     Claimed claimNext(long afterId, int leaseSeconds) {
         List<?> claimed = em.createNativeQuery("""
@@ -110,11 +112,12 @@ public class NotificationDeliveries {
                   WHERE id > :after
                     AND succeeded = FALSE AND attempts < 3
                     AND (claimed_until IS NULL OR claimed_until < now())
+                    AND {active}
                   ORDER BY id
                   LIMIT 1
                   FOR UPDATE SKIP LOCKED)
             RETURNING id, recipient, subject, body, claimed_until
-            """)
+            """.replace("{active}", PausedTenants.active("tenant_id")))
             .setParameter("lease", leaseSeconds)
             .setParameter("after", afterId)
             .getResultList();
@@ -126,7 +129,8 @@ public class NotificationDeliveries {
     /**
      * Renews the lease of a delivery the batch just recorded, if it is still exactly as the batch left it: never
      * attempted and leased until {@code leasedUntil}. A different lease means the retry sweep took it; no row means the
-     * event rolled back. Either way the caller does not send it.
+     * event rolled back. A tenant paused meanwhile keeps its mail for its return (#2869). Either way the caller does not
+     * send it.
      *
      * @return the renewed lease, the token {@link #finish} asks for, or {@code null} when the delivery is not the caller's
      */
@@ -134,9 +138,9 @@ public class NotificationDeliveries {
         List<?> renewed = em.createNativeQuery("""
             UPDATE core.notification_delivery
                SET claimed_until = now() + (:lease * INTERVAL '1 second')
-             WHERE id = :id AND attempts = 0 AND claimed_until = :expected
+             WHERE id = :id AND attempts = 0 AND claimed_until = :expected AND {active}
             RETURNING claimed_until
-            """)
+            """.replace("{active}", PausedTenants.active("tenant_id")))
             .setParameter("lease", leaseSeconds)
             .setParameter("id", id)
             .setParameter("expected", leasedUntil)

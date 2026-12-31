@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.connector.handler;
 
+import io.lumnik.common.security.ScopeGrants;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.hub.api.connector.InlineCredentials;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -127,8 +128,12 @@ public final class ApplyUpsert {
         }
     }
 
-    /** Find the connector's endpoint by name or create it, write the shared fields and persist when new. */
-    public static void endpoint(ConnectorEndpointRepository repo, Connector conn, long tenant,
+    /**
+     * Find the connector's endpoint by name or create it, write the shared fields and persist when new.
+     *
+     * @return the config it had, null for a new endpoint
+     */
+    public static Map<String, Object> endpoint(ConnectorEndpointRepository repo, Connector conn, long tenant,
                                 String epName, String method, String path, Map<String, Object> config) {
         ConnectorEndpoint ep = repo.findByName(conn.getId(), epName).orElseGet(() -> {
             var n = new ConnectorEndpoint();
@@ -137,13 +142,16 @@ public final class ApplyUpsert {
             n.setName(epName);
             return n;
         });
+        Map<String, Object> before = ep.getId() == null ? null : ep.getConfig();
         ep.setMethod(method);
         ep.setPath(InlineCredentials.restoredPath(path, ep.getPath(), conn.destinationChanged()));   // #2003
         ep.setEnabled(true);
         ep.setConfig(InlineCredentials.restored(config, ep.getConfig(), conn.destinationChanged()));   // #2003
+        ep.setScopeBound(ScopeGrants.granted().isPresent());
 
         if (ep.getId() == null) {
             repo.persist(ep);
         }
+        return before;
     }
 }

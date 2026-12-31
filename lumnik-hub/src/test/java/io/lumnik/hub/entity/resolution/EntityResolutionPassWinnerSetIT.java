@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +47,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class EntityResolutionPassWinnerSetIT {
 
+  @Inject EntityIdentityRepository identities;
   @Inject EntityRegistry registry;
   @Inject ResolutionCoverageStore coverage;
   CrosswalkStatistics statistics = mock(CrosswalkStatistics.class);
@@ -143,10 +145,11 @@ class EntityResolutionPassWinnerSetIT {
   void a_row_landing_during_the_pass_is_still_resolved_after_the_content_it_supersedes() {
     // While the first row is being resolved, c1 (in the first page) and c4 (a later page) change, and
     // c9 appears — a run committing into the table while a replay is half-way through it.
-    CascadeResolver landing = new CascadeResolver() {
+    CascadeResolver landing = new NothingGoneResolver() {
       @Override
       public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
-          List<EntityManifest.CascadeRule> cascade, Map<String, String> raw, UUID runId) {
+          List<EntityManifest.CascadeRule> cascade, Map<String, String> raw, UUID runId,
+          Predicate<Connection> there) {
         if (seen.isEmpty()) {
           try {
             insert(TENANT, RUN_2, "c1", "a4");
@@ -179,6 +182,7 @@ class EntityResolutionPassWinnerSetIT {
     p.coverage = coverage;   // runReplay snapshots and covers runs (#748): the real store, its own connections
     p.batchSize = batchSize;
     p.adminDs = adminDs;
+    p.identities = identities;
     p.statistics = statistics;
     p.resolver = resolver;
     return p;
@@ -186,10 +190,11 @@ class EntityResolutionPassWinnerSetIT {
 
   /** A resolver that records {@code customer_id/email} and decides nothing. */
   private CascadeResolver record() {
-    return new CascadeResolver() {
+    return new NothingGoneResolver() {
       @Override
       public ResolutionResult resolve(long tenantId, String entityType, String source, String sourceId,
-          List<EntityManifest.CascadeRule> cascade, Map<String, String> raw, UUID runId) {
+          List<EntityManifest.CascadeRule> cascade, Map<String, String> raw, UUID runId,
+          Predicate<Connection> there) {
         seen.add(sourceId + "/" + raw.get("email"));
         return new ResolutionResult(EntityResolutionState.RESOLVED, UUID.randomUUID(), true, 0, 0, List.of());
       }

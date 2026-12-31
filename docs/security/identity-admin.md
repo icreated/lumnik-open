@@ -150,12 +150,78 @@ The bundled realm maps no such claim.
 
 RLS fences every read and write of the new tenant's users to it from their first request.
 
+### Pause a tenant, and bring it back
+
+A customer stops for a while: pause their tenant. **Nothing is deleted**, and everything starts again when you
+bring it back.
+
+Do it as `lm_superadmin`, the bundled `hubadmin` account. The tenant here is `1000`:
+
+```bash
+curl -s -X DELETE http://localhost:8080/api/tenants/1000 -H "Authorization: Bearer $TOKEN"
+```
+
+Its users are out at once, those already signed in too. What one of them reads:
+
+```
+$ lm --context acme connector list
+Error: access refused (403): tenant is deactivated
+```
+
+A paused tenant is not in `GET /api/tenants`. Ask for all of them to see it:
+
+```
+$ curl -s "http://localhost:8080/api/tenants?all=true" -H "Authorization: Bearer $TOKEN" \
+    | jq -r '.[] | "\(.id)  \(.code)  active: \(.active)"'
+1000  ACME  active: false
+1  default  active: true
+11  hubadmin  active: true
+```
+
+Bring it back:
+
+```
+$ curl -s -X POST http://localhost:8080/api/tenants/1000/reactivate -H "Authorization: Bearer $TOKEN" \
+    | jq '{id, code, active}'
+{
+  "id": 1000,
+  "code": "ACME",
+  "active": true
+}
+```
+
+**While it is paused:**
+
+- Its SCIM calls are refused too. An open [event stream](../admin-console-guide.md#watch-ingestion-runs-dead-letters-live-events) ends within 5 minutes.
+- A person who logs in for the first time gets no account.
+- Its connectors do not run. A run under way stops, and `lm run get` says `Cancelled`:
+  `the tenant was deactivated: the next run goes on from here`. The rows already in the hub stay.
+- Its processes and its workflows decide nothing.
+- Its exports, its webhooks and its mails do not leave, those already waiting included. One that is leaving
+  at that moment is finished.
+- Its metrics are not computed.
+- Its data, its configuration, its search indexes and what waits are kept, however long the pause lasts.
+
+**When it comes back:**
+
+- What waited leaves, once, in order. Nothing expired during the pause.
+- Its connectors and its exports start again at their next scheduled hour. The hours missed are not made up.
+- Its processes decide on what waited, in order. The pause does not count as a delay, neither for a document a workflow
+  follows nor for an expected file.
+- Its search answers as before, and catches up within a minute or two.
+
+The tenant that operates the hub cannot be paused: `409`,
+`tenant 11 operates this hub: it cannot be deactivated`. Both calls leave a line in the audit trail.
+
 ### Offboard someone
 
 Archive the hub row, then disable the Keycloak account. The users API's
 `DELETE /api/tenants/{tid}/users/{id}` (as `lm_admin`) archives; the next request is refused:
 `403 {"error":"user is deactivated"}`. Why both, and how fast each acts:
 [The clock](offboarding.md#the-clock).
+
+Archived by mistake? `POST /api/tenants/{tid}/users/{id}/reactivate` (as `lm_admin`) brings the user back:
+the same account, the same login.
 
 ## See also
 

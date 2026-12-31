@@ -19,7 +19,7 @@ Each line is a decision, declared on the page of its surface and gathered here.
 | **Chat** | declared status aliases feed the dormancy watch and the chat's background knowledge, **not** the chat's SQL or a view's filters — the chat matches the literal values in the column | [How lumnik breathes](respiration.md) |
 | **Workflows** | the transition journal is kept until `lm workflow rm`. Each dormancy check (every 15 minutes by default) reads the whole watched table | [Workflows](apps/workflows.md) |
 | **Exports** | CSV only, one source per export, `mode: snapshot` only (no delta); SFTP and S3 only; four formatters, a row filter with `equals`/`in` only; no back-fill of missed slots, no automatic retry of a run by hand or on a cron | [Exports — Not in this version](apps/exports.md#not-in-this-version) |
-| **Search** | a row deleted outside ingestion (a `DELETE` in the database, `lm endpoint purge`) stays searchable until the index is rebuilt | [SearchIndex — Rows deleted directly in the database](search/search-indexes.md#rows-deleted-directly-in-the-database) |
+| **Search** | a row deleted by a `DELETE` in the database stays searchable until the index is rebuilt, by you or by the hourly check | [SearchIndex — Rows deleted directly in the database](search/search-indexes.md#rows-deleted-directly-in-the-database) |
 | **SCIM** (Pro) | no `/Groups`; no bulk, sorting, etags or `changePassword`; no pagination beyond the two `eq` filters; not the full PATCH path grammar; no `/Schemas` or `/ResourceTypes` | [SCIM — Not supported](security/scim.md#not-supported) |
 | **Geography** | a map of a view's points only — no background unless the operator names a tile server; no geocoding (a place name has no coordinates), no route, no zone or polygon, no Lambert 93. A distance is measured on a sphere, between two declared points or from coordinates typed in the question | [Ask by distance](entities-distance.md#ask-by-distance-points) |
 | **Identity** | SAML-only IdPs are not supported by direct trust — front them with a broker and point lumnik at the broker | [Bring your own IdP](security/byo-idp.md) |
@@ -29,7 +29,7 @@ Kafka and SCIM are in the Pro build only: see [The two editions](editions.md).
 
 ## What is not finished
 
-Known defect of v1.26.0. It stays here until it is fixed.
+Known defect of v1.27.0. It stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|

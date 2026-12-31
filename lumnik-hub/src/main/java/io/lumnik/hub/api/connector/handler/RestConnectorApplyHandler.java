@@ -11,12 +11,15 @@ import io.lumnik.hub.connector.rest.runtime.RestEndpointReader;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.rest.pagination.preset.PaginationPresetRegistry;
+import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.json.JsonNodes;
+import io.lumnik.hub.validator.ValidationError;
 import io.lumnik.hub.validator.rest.EndpointsBlockValidator;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,8 +56,9 @@ public class RestConnectorApplyHandler implements ConnectorApplyHandler {
         Connector conn = ApplyUpsert.connector(adminDs, connRepo, tenant, name, typeId, meta, spec,
             c -> buildConnectorConfig(c, meta, spec));
 
-        int applied = applyEndpoints(conn, tenant, spec.path("endpoints"));
-        return new ApplyResult(name, conn.getId(), applied);
+        List<ValidationError> said = new ArrayList<>();
+        int applied = applyEndpoints(conn, tenant, spec.path("endpoints"), said);
+        return new ApplyResult(name, conn.getId(), applied, said);
     }
 
     private Map<String, Object> buildConnectorConfig(Connector conn, JsonNode meta, JsonNode spec) {
@@ -92,20 +96,21 @@ public class RestConnectorApplyHandler implements ConnectorApplyHandler {
         return connCfg;
     }
 
-    private int applyEndpoints(Connector conn, long tenant, JsonNode endpoints) {
+    private int applyEndpoints(Connector conn, long tenant, JsonNode endpoints, List<ValidationError> said) {
         if (!endpoints.isArray()) return 0;
         int applied = 0;
-        for (JsonNode epNode : endpoints) {
+        for (int at = 0; at < endpoints.size(); at++) {
+            JsonNode epNode = endpoints.get(at);
             String epName = epNode.path("id").asText();
             if (Text.blank(epName)) continue;
-            upsertEndpoint(conn, tenant, epName, epNode);
+            said.addAll(upsertEndpoint(conn, tenant, epName, epNode, at));
             applied++;
         }
         return applied;
     }
 
     @SuppressWarnings("unchecked") // JSON.convertValue(..., Map.class) — raw Map is the Jackson contract here
-    private void upsertEndpoint(Connector conn, long tenant, String epName, JsonNode epNode) {
+    private List<ValidationError> upsertEndpoint(Connector conn, long tenant, String epName, JsonNode epNode, int at) {
         Map<String, Object> epCfg = new HashMap<>();
         epNode.fields().forEachRemaining(e -> {
             if (List.of("id", "method", "path").contains(e.getKey())) return;
@@ -122,11 +127,16 @@ public class RestConnectorApplyHandler implements ConnectorApplyHandler {
         // does not merely sit in the row, it ERASES the connector-level value of the same name.
         epCfg.values().removeIf(Objects::isNull);
 
+        // #2854: said here rather than by the first run
+        String table = epNode.path("target").path("table").asText(null);
+        if (table != null) NewWriterScopes.requireWithinWriters(adminDs, tenant, table, conn.getId(), conn.getName(), conn.getTags());
+
         // SOAP and GraphQL send POST whatever the row says; storing GET made a pre-flight that
         // composed nothing print METHOD GET for them. Recognised by the engine's own predicates.
         String defaultMethod = RestEndpointReader.isSoapEndpoint(epCfg) || RestEndpointReader.isGraphQlEndpoint(epCfg)
             ? "POST" : "GET";
-        ApplyUpsert.endpoint(epRepo, conn, tenant, epName,
+        Map<String, Object> before = ApplyUpsert.endpoint(epRepo, conn, tenant, epName,
             epNode.path("method").asText(defaultMethod), epNode.path("path").asText(), epCfg);
+        return RowsUnderTheOldManifest.uniqueKey(adminDs, tenant, conn.getName(), epName, at, before, epCfg);
     }
 }

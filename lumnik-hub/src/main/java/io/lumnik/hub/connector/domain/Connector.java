@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.domain;
 
+import java.time.Instant;
 import io.lumnik.common.domain.TenantedEntity;
 import io.lumnik.hub.connector.api.types.SkipPolicy;
 import io.lumnik.hub.connector.api.types.SyncMode;
@@ -53,8 +54,19 @@ public class Connector extends TenantedEntity {
   @Column(name = "credential_id")
   private UUID credentialId;
 
+  @Setter(AccessLevel.NONE)
   @Column(length = 60)
   private String schedule;
+
+  /** When it was given that schedule: a slot already past then is not owed (#2868). */
+  @Setter(AccessLevel.NONE)
+  @Column(name = "scheduled_since", nullable = false)
+  private Instant scheduledSince = Instant.now();
+
+  public void setSchedule(String schedule) {
+    if (!Objects.equals(schedule, this.schedule)) scheduledSince = Instant.now();
+    this.schedule = schedule;
+  }
 
   /** P10: execution window "HH:MM-HH:MM" (UTC); null = no fence. */
   @Column(name = "run_window", length = 11)

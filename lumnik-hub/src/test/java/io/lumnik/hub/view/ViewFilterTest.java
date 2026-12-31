@@ -353,6 +353,17 @@ class ViewFilterTest {
         assertThat(ViewFilter.isNumeric(null)).isFalse();
     }
 
+    /** #2867: what JavaScript writes of a small or a large number is that number; none a double cannot hold, whose cast fails. */
+    @Test
+    void anEqualityReadsANumberInScientificNotation() {
+        for (String number : List.of("1e-7", "-1.5e-7", "1E-7", "1e+21", "1e300", "5e-324", " 1e3 ", "7", "0e999"))
+            assertThat(ViewFilter.equalsAsNumber(number)).as(number).isTrue();
+        for (String notOne : List.of("1e999", "1e-999", "1e1000", "1e999999999", "1e", "e3", "1.e3", "1e3x", "abc", "",
+                "1".repeat(39) + "e1"))
+            assertThat(ViewFilter.equalsAsNumber(notOne)).as(notOne).isFalse();
+        assertThat(ViewFilter.equalsAsNumber(null)).isFalse();
+    }
+
     /** A filter built by hand is checked as {@link ViewFilter#parse} would have built it, each field by name. */
     @Test
     void resolveChecksAHandBuiltFilterAsParseWould() {

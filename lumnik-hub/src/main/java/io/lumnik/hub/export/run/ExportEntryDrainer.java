@@ -27,6 +27,7 @@ import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.run.RunLock;
 import io.lumnik.hub.run.RunQueueClaim;
 import io.lumnik.hub.tenant.ManifestOwner;
+import io.lumnik.hub.tenant.PausedTenants;
 import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.hub.workflow.WorkflowRegistry;
 import io.lumnik.hub.workflow.entry.EntryWriters;
@@ -86,7 +87,7 @@ public class ExportEntryDrainer {
     /**
      * The next delivery to take, of any tenant (cross-tenant by design, as the export dispatcher's: every write below binds the delivery's own tenant): the oldest waiting
      * one, in the order of the facts, of an Export with no run in flight, no older delivery waiting and no queue held
-     * (suspended, or paused until later) — one at a time per Export, in order. Its one parameter is the {@code uuid[]} already tried this pass;
+     * (suspended, or paused until later), of a tenant that is not paused (#2869) — one at a time per Export, in order. Its one parameter is the {@code uuid[]} already tried this pass;
      * {@code FOR UPDATE SKIP LOCKED}: two drainers never take one delivery, and neither waits for the other.
      */
     static final String NEXT = "SELECT " + ExportObligations.COLUMNS
@@ -101,6 +102,7 @@ public class ExportEntryDrainer {
         // #2485: nor of an Export a unit moved under (its claim would refuse it anyway)
         + "AND NOT EXISTS (SELECT 1 FROM connector.export_manifest m WHERE m.tenant_id = o.tenant_id "
         + "AND m.name = o.export_name AND m.unit_suspended IS NOT NULL) "
+        + "AND " + PausedTenants.active("o.tenant_id") + " "
         + "ORDER BY o.event_xact, o.event_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;

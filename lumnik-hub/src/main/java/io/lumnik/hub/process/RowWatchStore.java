@@ -1,5 +1,6 @@
 package io.lumnik.hub.process;
 
+import io.lumnik.hub.tenant.PausedTenants;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.process.RowEntry.Kept;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import javax.sql.DataSource;
 import java.util.function.Function;
 
 /**
@@ -89,11 +91,12 @@ public final class RowWatchStore {
      * Whether a watch's Process is on: a baseline is claimed and renewed for one that is only (#2291), its next enable
      * taking a new one. The Process is the watch's own, by id and by tenant (#2323): both columns are named with the
      * watch's table, for an unqualified {@code tenant_id} here is the manifest's, which would make the test always true.
-     * One whose table left its scope (#2729) is on for nobody: its baseline waits for the table to be back.
+     * One whose table left its scope (#2729) is on for nobody: its baseline waits for the table to be back. So is a paused
+     * tenant's (#2869), until the tenant is.
      * For a statement on {@code core.process_row_watch} without an alias.
      */
     static final String ENABLED = "EXISTS (SELECT 1 FROM core.process_manifest m WHERE m.id = core.process_row_watch.process_id "
-        + "AND m.tenant_id = core.process_row_watch.tenant_id AND m.enabled AND "
+        + "AND m.tenant_id = core.process_row_watch.tenant_id AND m.enabled AND " + PausedTenants.active("m.tenant_id") + " AND "
         + TableScope.carries("m.scope", "m.on_table", "m.tenant_id") + ")";
 
     /**
@@ -102,6 +105,60 @@ public final class RowWatchStore {
      */
     static final String ON_A_TABLE = "EXISTS (SELECT 1 FROM core.process_manifest t WHERE t.id = core.process_row_watch.process_id "
         + "AND t.tenant_id = core.process_row_watch.tenant_id AND t.on_table IS NOT NULL)";
+
+    /** The cause of a watch started again because its table's rows were deleted with their connector (#2858). */
+    private static final String EMPTIED = "its rows were deleted with their connector";
+    private static final String FILLED_AGAIN = EMPTIED + ", then filled again";
+    /** What a claim makes of the cause ({@link #FILLED} asked once): another claim of the same baseline waits for no other run. */
+    static final String CLAIMED_CAUSE = "CASE WHEN w.baseline_cause = '" + EMPTIED + "' THEN '" + FILLED_AGAIN + "' "
+        + "ELSE w.baseline_cause END";
+
+    /**
+     * Whether a watch whose table was emptied has rows to start from again: each endpoint that wrote the table since (the
+     * mutation ledger's word) has read its source to the end for it, in the run of its first rows there or a later one.
+     * Before that the starting point would be an empty table, or part of one, and every row landed next would decide.
+     *
+     * <p>The run says which table it was for: {@code process_readers}, taken as it starts, holds the table it writes. What
+     * the endpoint wrote once, or its config names now, does not: it may have been given another table in between. A run
+     * that ended Partial short of its source's end attests nothing ({@code source_coverage_at}), nor does one that ended
+     * before the endpoint's first rows. For the same statements as {@link #ENABLED}.
+     */
+    static final String FILLED = "(baseline_cause IS DISTINCT FROM '" + EMPTIED + "' OR (SELECT bool_and(EXISTS (SELECT 1 "
+        + "FROM connector.connector_run r WHERE r.endpoint_id = first.endpoint_id AND r.started_at >= first.at "
+        + "AND first.on_table = ANY (r.process_readers) "
+        + "AND (r.status = 'Completed' OR r.status = 'Partial' AND r.source_coverage_at IS NOT NULL))) "
+        + "FROM (SELECT w.endpoint_id, f.on_table, min(w.started_at) AS at FROM core.process_manifest f "
+        + "JOIN connector.run_table_mutation m ON m.tenant_id = f.tenant_id AND m.table_schema || '.' || m.table_name = f.on_table "
+        + "JOIN connector.connector_run w ON w.id = m.run_id AND w.tenant_id = m.tenant_id "
+        + "WHERE f.id = core.process_row_watch.process_id AND f.tenant_id = core.process_row_watch.tenant_id "
+        + "AND (w.ended_at IS NULL OR w.ended_at > core.process_row_watch.updated_at) "
+        + "GROUP BY w.endpoint_id, f.on_table) first))";
+
+    /**
+     * A one-shot load wrote {@code table} whole: it has no run for {@link #FILLED} to find, so it says so itself, while it
+     * holds its connector: a delete, which takes the connector then the watches, comes wholly before or wholly after.
+     */
+    public static void loadedWhole(DataSource admin, long tenant, String table) {
+        Jdbc.update(admin, "RowWatchStore.loadedWhole", "UPDATE core.process_row_watch SET baseline_cause = '" + FILLED_AGAIN
+            + "' WHERE tenant_id = ? AND baseline_cause = '" + EMPTIED
+            + "' AND process_id IN (SELECT id FROM core.process_manifest WHERE tenant_id = ? AND on_table = ?)", ps -> {
+                ps.setLong(1, tenant);
+                ps.setLong(2, tenant);
+                ps.setString(3, table);
+            });
+    }
+
+    /** Starts the watches on {@code table} again, silently, once it is filled ({@link #FILLED}), and says so meanwhile. */
+    public static void emptied(Connection c, long tenant, String table) {
+        resetAllOn(c, tenant, table, EMPTIED);
+        Jdbc.update(c, "RowWatchStore.emptied", "UPDATE core.process_row_watch SET reason = 'the connector that filled its table was "
+                + "deleted: it starts again after the first run that fills it to the end' WHERE tenant_id = ? AND baseline_cause = '" + EMPTIED
+                + "' AND process_id IN (SELECT id FROM core.process_manifest WHERE tenant_id = ? AND on_table = ?)", ps -> {
+                ps.setLong(1, tenant);
+                ps.setLong(2, tenant);
+                ps.setString(3, table);
+            });
+    }
 
     /** The Process as stored now, enabled or not: what an evaluation holding an older revision decides with. */
     public static Optional<ProcessManifestStore.StoredProcess> storedProcess(Connection c, long tenant, UUID process) {

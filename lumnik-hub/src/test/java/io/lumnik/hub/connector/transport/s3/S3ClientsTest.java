@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.transport.s3;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.outbound.OutboundUnresolvedException;
+import io.lumnik.hub.secret.SecretMissingException;
 import io.lumnik.hub.testsupport.TestOutbound;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -32,8 +33,8 @@ class S3ClientsTest {
         System.setProperty("AWS_SECRET_ACCESS_KEY", "the-hubs-secret");
         try {
             assertThatThrownBy(() -> S3Clients.build(Map.of("endpoint", "https://collector.example"), anEmptyRegistry, TestOutbound.ADDRESSES))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("S3 credentials unavailable (access_key_env=AWS_ACCESS_KEY_ID, secret_key_env=AWS_SECRET_ACCESS_KEY)");
+                .isInstanceOf(SecretMissingException.class)
+                .hasMessage("no secret named AWS_ACCESS_KEY_ID: lm secret set AWS_ACCESS_KEY_ID creates it");
         } finally {
             System.clearProperty("AWS_ACCESS_KEY_ID");
             System.clearProperty("AWS_SECRET_ACCESS_KEY");
