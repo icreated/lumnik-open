@@ -1,4 +1,5 @@
 import { html } from '../html.mjs';
+import { cellKind } from '../format.mjs';
 import { viewCell } from '../views.mjs';
 import { CellLink } from './celllink.mjs';
 
@@ -18,7 +19,7 @@ export function Table({ columns, rows, links, onFollow, onOpen }) {
             <tr role="button" tabindex="0" onClick=${() => onOpen(key)}
                 onKeyDown=${e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(key); } }}>
               ${columns.map((c, i) => {
-                const v = viewCell(row, c);   // #2524: converted by the tenant's display, the stored value in the title
+                const v = viewCell(row, c, cellKind(columns, c));   // #2524: converted by the tenant's display, the stored value in the title
                 return html`<td class=${i === 0 ? 'key' : ''} title=${v.title}><${CellLink} links=${links} column=${c.name} row=${row} text=${v.text} onFollow=${onFollow} /></td>`;
               })}
             </tr>

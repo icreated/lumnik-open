@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.mapping.writer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.event.RunTableStats;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
@@ -22,8 +23,11 @@ import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import org.postgresql.util.PGobject;
 
 import java.math.BigDecimal;
+import org.postgresql.util.PSQLException;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -127,6 +131,7 @@ public class DynamicTableWriter {
     // A first write creates, then evolves: a widening is the evolve step's, in its own transaction (#1600).
     if (registered == null) registered = createSchema(spec, rows, sourceTypeHints, tenantId, mappingId, connectorId);
     registered = evolveSchema(spec, rows, registered, sourceTypeHints, tenantId, mappingId, connectorId);
+    refuseALostTime(spec, rows, registered, connectorId);
     if (spec.file() != null) addFileColumns(spec);
     if (spec.key() != null) {
       UUID runId = runIdOf(systemContexts);
@@ -155,7 +160,7 @@ public class DynamicTableWriter {
     if (spec.marksSeen()) {
       stage.ensure(spec, registered);
       try {
-        return insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, false, rows, systemContexts, tenantId,
+        return insertRowsBatched(RefreshStage.of(spec), RefreshStage.CONFLICT, null, rows, systemContexts, tenantId,
             registered);
       } catch (ConnectorException e) {
         stage.forget(spec);   // the next chunk checks the stage against the live table again
@@ -172,8 +177,28 @@ public class DynamicTableWriter {
    */
   private ConnectorException typesKept(MappingTarget.Table spec, UUID connectorId, ConnectorException e) {
     return new ConnectorException(DynamicTableRegistry.DYNAMIC_SCHEMA + "." + spec.name() + " keeps the types it was created "
-        + "with, and a value read has another: " + TableAnew.retype("<connector>",
-            DynamicTableRegistry.goesWith(adminDs, connectorId, DynamicTableRegistry.DYNAMIC_SCHEMA, spec.name()), OWN_TABLE), e.getCause());
+        + "with, and a value read has another: " + retype(spec, connectorId), e.getCause());
+  }
+
+  /** How {@code spec}'s table, and every column's type with it, is made anew. */
+  private String retype(MappingTarget.Table spec, UUID connectorId) {
+    return TableAnew.retype("<connector>",
+        DynamicTableRegistry.goesWith(adminDs, connectorId, DynamicTableRegistry.DYNAMIC_SCHEMA, spec.name()), OWN_TABLE);
+  }
+
+  /**
+   * A value with a time for a {@code DATE} column (#2877): PostgreSQL takes it and drops its time in silence, on another day
+   * in some zones. The source's column, or its mapping's format, changed since the first rows typed the column.
+   */
+  private void refuseALostTime(MappingTarget.Table spec, List<Map<String, Object>> rows, Map<String, String> registered,
+                               UUID connectorId) {
+    for (Map.Entry<String, String> column : registered.entrySet()) {
+      if (!"date".equalsIgnoreCase(column.getValue())
+          || rows.stream().noneMatch(row -> SchemaInferrer.isTimestamp(row.get(column.getKey())))) continue;
+      throw new ConfigValidationException("column " + column.getKey() + " of " + DynamicTableRegistry.DYNAMIC_SCHEMA + "."
+          + spec.name() + " is a date since its first rows, and the source now gives it with a time, which would be lost: "
+          + retype(spec, connectorId));
+    }
   }
 
   /** How a connector is given a hub table of its own, by its type. */
@@ -255,7 +280,7 @@ public class DynamicTableWriter {
       throw e;   // refuseSecondWriter's refusal, rolled back
     } catch (RuntimeException e) {
       // The body's database failures arrive labelled by Jdbc.transaction: one text for all, as SourceKeyIndex.ensure.
-      throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.createSchema", e), e);
+      throw refused(spec, tenantId, "DynamicTableWriter.createSchema", e);
     }
   }
 
@@ -336,7 +361,7 @@ public class DynamicTableWriter {
       try (Connection c = adminDs.getConnection()) {
         drifted = applyDrift(c, spec, rows, base, sourceTypeHints, rebuilt, tenantId);
       } catch (SQLException e) {
-        throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.applyDrift", e), e);
+        throw refused(spec, tenantId, "DynamicTableWriter.applyDrift", e);
       }
     } finally {
       // Once c is back (the cards are read on the admin pool too), and even when a later step of this drift failed:
@@ -662,6 +687,32 @@ public class DynamicTableWriter {
     return SourceKeyIndex.fitted(spec.name() + "_uidx_" + String.join("_", columns), "_" + tenantId);
   }
 
+  /**
+   * {@code failure} of a write in {@code spec}, in words: a declared unique index that refuses a row names its columns
+   * and what the source's rows do (#2873), as PostgreSQL's own words would quote the row. Any other keeps its SQLSTATE.
+   */
+  static ConnectorException refused(MappingTarget.Table spec, long tenantId, String label, Throwable failure) {
+    String violated = "23505".equals(Jdbc.sqlStateOf(failure)) ? constraintOf(failure) : null;
+    if (violated != null && spec.indexes() != null) {
+      for (MappingTarget.Index index : spec.indexes()) {
+        List<String> columns = index.columns().stream().filter(col -> !col.equals(TENANT_ID)).toList();
+        if (!index.unique() || !violated.equals(declaredIndexName(spec, columns, tenantId))) continue;
+        String named = String.join(", ", columns);
+        return new ConnectorException("two rows hold the same " + named + ", which target.indexes declares unique (SQLSTATE "
+            + "23505)" + (spec.key() != null || spec.marksSeen() ? "" : ": a row of this source is added, it replaces none, so "
+            + "a corrected row is refused as well. Without unique, both are kept"), failure);
+      }
+    }
+    return new ConnectorException(Jdbc.failureText(label, failure), failure);
+  }
+
+  private static String constraintOf(Throwable failure) {
+    for (Throwable t : Throwables.causeChain(failure)) {
+      if (t instanceof PSQLException sql && sql.getServerErrorMessage() != null) return sql.getServerErrorMessage().getConstraint();
+    }
+    return null;
+  }
+
   /** {@code <table>_idx_<columns>}, the shared plain index, fitted to 63 bytes too (#2131): two names PostgreSQL would
    *  cut to the same 63 bytes would name one index, and the second declaration would be skipped. */
   static String plainIndexName(MappingTarget.Table spec, List<String> columns) {
@@ -788,31 +839,32 @@ public class DynamicTableWriter {
   private Written insertRows(MappingTarget.Table spec, List<Map<String, Object>> rows,
                              List<Map<String, Object>> sys, Long tenantId,
                              Map<String, String> schema, UUID connectorId) {
-    RowEventGate.Emission emission = gate.emission(tenantId, fqnUnquoted(spec));
     // Only a keyed table rewrites a row's content in place, and never its key.
     RowKeys indexed = spec.key() == null ? RowKeys.NONE : searchMarks.rowKeys(tenantId, spec.name(), spec.key());
     // a folder's rows come back whoever listens: a new one is counted apart from one that only takes a more recent file
-    return emission.emits() || spec.file() != null || !indexed.columns().isEmpty()
-        ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission, indexed)
-        : insertRowsBatched(spec, rows, sys, tenantId, schema);
+    return gate.told(tenantId, fqnUnquoted(spec), emission ->
+        emission.emits() || spec.file() != null || !indexed.columns().isEmpty()
+            ? insertRowsReturning(spec, rows, sys, tenantId, schema, connectorId, emission, indexed)
+            : insertRowsBatched(spec, emission, rows, sys, tenantId, schema));
   }
 
   /**
    * Un-gated path (default): pgjdbc batch + Task-1 written/skipped counts, in one transaction with what it records in
    * the run's mutation ledger (#2168).
    */
-  private Written insertRowsBatched(MappingTarget.Table spec, List<Map<String, Object>> rows,
+  private Written insertRowsBatched(MappingTarget.Table spec, RowEventGate.Emission emission, List<Map<String, Object>> rows,
                                     List<Map<String, Object>> sys, Long tenantId,
                                     Map<String, String> schema) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
-    return insertRowsBatched(spec, conflictClause(spec, schemaCols, sys, tenantId), true, rows, sys, tenantId, schema);
+    return insertRowsBatched(spec, conflictClause(spec, schemaCols, sys, tenantId), emission, rows, sys, tenantId, schema);
   }
 
   /**
-   * The batch into {@code spec} with its {@code conflict} clause; {@code ledger}: the run's mutation-ledger row too. A
-   * full refresh's stage (#2268) records none: nothing a reader sees has changed yet.
+   * The batch into {@code spec} with its {@code conflict} clause; {@code live}: what the write to a live table was told of
+   * who listens, held for it, and the run's mutation-ledger row too. A full refresh's stage (#2268) has none: nothing a
+   * reader sees has changed yet.
    */
-  private Written insertRowsBatched(MappingTarget.Table spec, String conflict, boolean ledger,
+  private Written insertRowsBatched(MappingTarget.Table spec, String conflict, RowEventGate.Emission live,
                                     List<Map<String, Object>> rows, List<Map<String, Object>> sys, Long tenantId,
                                     Map<String, String> schema) {
     List<String> schemaCols = new ArrayList<>(schema.keySet());
@@ -820,6 +872,7 @@ public class DynamicTableWriter {
 
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
+        if (live != null) gate.hold(c, tenantId, fqnUnquoted(spec), live);
         int[] counts;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
           for (int r = 0; r < rows.size(); r++) {
@@ -834,11 +887,11 @@ public class DynamicTableWriter {
           // pgjdbc returns 1 for a real insert, 0 for an ON CONFLICT DO NOTHING no-op, and -2 (SUCCESS_NO_INFO) when it can't report a per-row count; treat anything != 0 as written, 0 as skipped.
           if (n != 0) written++; else skipped++;
         }
-        if (ledger) RunMutations.record(c, tenantId, runIdOf(sys), spec.schema(), spec.name(), written, 0);
+        if (live != null) RunMutations.record(c, tenantId, runIdOf(sys), spec.schema(), spec.name(), written, 0);
         return new Written(written, skipped);
       });
     } catch (RuntimeException e) {
-      throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.insertRows", e), e);
+      throw refused(spec, tenantId, "DynamicTableWriter.insertRows", e);
     }
   }
 
@@ -884,6 +937,7 @@ public class DynamicTableWriter {
 
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
+        gate.hold(c, tenantId, fqn, emission);
         // skipped = dropped intra-chunk dups + each sub-batch's conflicts (uniques that didn't come back).
         Written total = new Written(0, droppedDups);
         List<String> left = new ArrayList<>();
@@ -903,7 +957,7 @@ public class DynamicTableWriter {
         return total;
       });
     } catch (RuntimeException e) {
-      throw new ConnectorException(Jdbc.failureText("DynamicTableWriter.insertRows", e), e);
+      throw refused(spec, tenantId, "DynamicTableWriter.insertRows", e);
     }
   }
 
@@ -1227,6 +1281,9 @@ public class DynamicTableWriter {
    *
    * <p>A finite {@code Float} or {@code Double} going into a NUMERIC column is bound as the decimal its text says
    * (#2831): cast by PostgreSQL, it kept 6 or 15 digits. NUMERIC takes the others, NaN and the infinities, as they are.
+   *
+   * <p>A value the PostgreSQL driver has no class for goes into a TEXT column as its text (#2877): bound as it is, the
+   * driver looks its type up in the hub's own database, which has none of the source's enums and extensions.
    */
   static Object bindable(Object v, String columnType) {
     boolean timestamptz = "TIMESTAMPTZ".equals(columnType);
@@ -1238,6 +1295,7 @@ public class DynamicTableWriter {
       case ZonedDateTime zdt -> zdt.toOffsetDateTime();
       case Float f when Float.isFinite(f) && isNumeric(columnType) -> decimal(f);
       case Double d when Double.isFinite(d) && isNumeric(columnType) -> decimal(d);
+      case PGobject read when read.getClass() == PGobject.class && "TEXT".equals(columnType) -> read.getValue();
       case null, default -> v;
     };
   }

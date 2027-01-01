@@ -48,38 +48,38 @@ class EntityReadSelectSqlTest {
   /** #2867: JavaScript writes 0.0000001 this way; past a double, it is a text no number equals. */
   @Test
   void a_number_in_scientific_notation_is_equal_by_value() {
-    assertThat(filterSql(M, "1e-7", ColumnKind.NUMBER)).contains("\"due\"::numeric = CAST(?1 AS numeric)");
-    assertThat(filterSql(M, "1e999", ColumnKind.NUMBER)).contains("rtrim(\"due\"::text) = rtrim(?1)");
+    assertThat(filterSql(M, "1e-7", ColumnKind.NUMBER)).contains("\"due\"::numeric = CAST(? AS numeric)");
+    assertThat(filterSql(M, "1e999", ColumnKind.NUMBER)).contains("rtrim(\"due\"::text) = rtrim(?)");
   }
 
   @Test
   void a_day_filter_is_that_day_s_midnight_in_the_entity_zone() {
     assertThat(filterSql(inZone("Europe/Paris"), "2026-07-01"))
-        .contains("\"due\"::timestamptz = (CAST(?1 AS date)::timestamp AT TIME ZONE 'Europe/Paris')");
+        .contains("\"due\"::timestamptz = (CAST(? AS date)::timestamp AT TIME ZONE 'Europe/Paris')");
   }
 
   @Test
   void a_day_filter_without_a_zone_stays_midnight_utc() {
     assertThat(filterSql(M, "2026-07-01"))
-        .contains("\"due\"::timestamptz = (CAST(?1 AS date)::timestamp AT TIME ZONE 'UTC')");
+        .contains("\"due\"::timestamptz = (CAST(? AS date)::timestamp AT TIME ZONE 'UTC')");
   }
 
   @Test
   void an_instant_filter_is_not_moved_by_the_zone() {
     assertThat(filterSql(inZone("Europe/Paris"), "2026-07-01T10:00:00Z"))
-        .contains("\"due\"::timestamptz = CAST(?1 AS timestamptz)");
+        .contains("\"due\"::timestamptz = CAST(? AS timestamptz)");
   }
 
   @Test
   void a_day_filter_on_a_date_column_is_that_date_whatever_the_zone() {
     assertThat(filterSql(inZone("Europe/Paris"), "2026-07-01", ColumnKind.DATE))
-        .contains("\"due\" = CAST(?1 AS date)")
+        .contains("\"due\" = CAST(? AS date)")
         .doesNotContain("AT TIME ZONE");
   }
 
   @Test
   void an_instant_filter_on_a_date_column_is_still_an_instant() {
     assertThat(filterSql(inZone("Europe/Paris"), "2026-07-01T10:00:00Z", ColumnKind.DATE))
-        .contains("\"due\"::timestamptz = CAST(?1 AS timestamptz)");
+        .contains("\"due\"::timestamptz = CAST(? AS timestamptz)");
   }
 }

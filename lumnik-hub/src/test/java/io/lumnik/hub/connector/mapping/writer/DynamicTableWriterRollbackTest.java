@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,7 +74,7 @@ class DynamicTableWriterRollbackTest {
         writer.stats = mock(RunTableStats.class);
         writer.gate = mock(RowEventGate.class);
         // the writer asks the gate what a write emits and carries (#2232): by default, nothing
-        when(writer.gate.emission(any(), any())).thenReturn(new RowEventGate.Emission(false, List.of(), List.of()));
+        told(new RowEventGate.Emission(false, List.of(), List.of()));
         writer.searchMarks = mock(SearchProjectionRunHook.class);
         writer.driftDetector = mock(DriftDetector.class);
         writer.keyIndex = mock(SourceKeyIndex.class);
@@ -81,6 +82,12 @@ class DynamicTableWriterRollbackTest {
         when(writer.inferrer.infer(any(), any())).thenReturn(schema());
         // A first write. Not the mock's default: Mockito's ReturnsEmptyValues answers a Map with an empty one.
         when(writer.registry.findSchema(any(), any(), any())).thenReturn(null);
+    }
+
+    /** What the gate tells the write it runs. */
+    private void told(RowEventGate.Emission emission) {
+        doAnswer(ask -> ask.<Function<RowEventGate.Emission, Object>>getArgument(2).apply(emission))
+            .when(writer.gate).told(any(), any(), any());
     }
 
     @Test
@@ -99,7 +106,7 @@ class DynamicTableWriterRollbackTest {
     @Test
     void an_error_after_a_gated_sub_batch_rolls_it_back() throws Exception {
         when(writer.registry.findSchema(TENANT, "m", null)).thenReturn(schema());
-        when(writer.gate.emission(TENANT, "connector.t_orders")).thenReturn(new RowEventGate.Emission(true, List.of(), List.of()));
+        told(new RowEventGate.Emission(true, List.of(), List.of()));
         ResultSet returning = mock(ResultSet.class);
         when(ps.executeQuery()).thenReturn(returning);
         when(returning.next()).thenThrow(error);   // the sub-batch is inserted; reading it back fails

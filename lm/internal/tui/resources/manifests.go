@@ -45,6 +45,7 @@ type Manifests struct {
 	items   []ManifestRow
 	all     []ManifestRow // every row the hub listed; items is what the / filter shows
 	textFilter
+	keeper[ManifestRow]
 	toast    func(string)
 	onError  func(string)
 	confirm  ConfirmAs
@@ -99,6 +100,7 @@ func (p *Manifests) Refresh() {
 			p.mu.Lock()
 			if err != nil {
 				// the rows are gone from the table: the error takes their place
+				p.hold(p.table, p.items, manifestKey)
 				p.all, p.items = nil, nil
 				p.table.Clear()
 				p.table.SetCell(0, 0, dataCell("error: "+err.Error()))
@@ -118,6 +120,7 @@ func (p *Manifests) Refresh() {
 // SetTextFilter narrows the table to the rows holding q (#1139); "" shows them all.
 func (p *Manifests) SetTextFilter(q string) {
 	p.mu.Lock()
+	p.drop(p.table, p.items, manifestKey)
 	p.q = q
 	p.show()
 	p.mu.Unlock()
@@ -125,10 +128,10 @@ func (p *Manifests) SetTextFilter(q string) {
 
 // show applies the / filter to every listed row and renders it, keeping the selection by name.
 func (p *Manifests) show() {
-	prev := selectedKey(p.table, p.items, manifestKey)
+	p.hold(p.table, p.items, manifestKey)
 	p.items = filterRows(p.all, p.q, p.cells)
 	p.render()
-	reselect(p.table, p.items, manifestKey, prev)
+	p.land(p.table, &p.items, manifestKey)
 }
 
 func manifestKey(r ManifestRow) string { return r.Name }

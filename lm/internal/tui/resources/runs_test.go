@@ -472,11 +472,11 @@ func TestDrillDownTitles_nameWhatTheyAreNarrowedTo(t *testing.T) {
 	if got := e.table.GetCell(1, 0).Text; !strings.Contains(got, "Enter on a :sources row") {
 		t.Errorf("empty :endpoints says %q", got)
 	}
-	e.SetFilter("2d80d457-1111", "erp-orders")
+	e.SetFilter("2d80d457-1111", "erp-orders", "")
 	if got := e.table.GetTitle(); got != " :endpoints › erp-orders " {
 		t.Errorf(":endpoints title = %q", got)
 	}
-	e.SetFilter("2d80d457-1111", "")
+	e.SetFilter("2d80d457-1111", "", "")
 	if got := e.table.GetTitle(); got != " :endpoints › 2d80d457 " {
 		t.Errorf(":endpoints title without a name = %q", got)
 	}

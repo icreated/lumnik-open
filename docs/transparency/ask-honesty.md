@@ -47,6 +47,8 @@ LIMIT 500
 | *I have no data declared for this scope yet…* | the scope exists, with no table | Same |
 | *I can't answer that from the data available for this scope — the question doesn't map to the declared schema.* | the question names nothing the scope holds | Rephrase with the words of the columns: `lm source schema --scope <tag>` lists them |
 | *… not a declared value of segment (known: GOLD, SILVER, BRONZE)* | you asked about a value the entity does not declare | A typo: ask again. A real value: add it to the entity's `values`, re-apply |
+| *… the query only keeps the rows whose statut is ANNULEE…* | you asked for what is *not* something, and the query kept one other value | Ask again with the value to leave out, as the message lists it ([what is not](ask-rules.md#asking-for-what-is-not)) |
+| *… the total may count some rows several times…* | a customer with two orders could count twice | Ask for the list with the figure, or declare the total as a [metric](../apps/metrics.md) ([why](ask-rules.md#asking-for-a-total-over-rows-that-have-others)) |
 | *… not a label of abc_class (known: A, B, C)* | you asked about a class the metric does not have | Ask again with a label it lists (`A`, not `a`). Another class: change the metric's `across` labels, re-apply the metric |
 | *… not a declared column of this scope* | the question needs a column nobody declared | Add it to the entity, or ask with an existing column |
 | *… not a table in this scope* | the answer would read a table outside the selected scope | Ask in that scope, or add this scope to the connector |

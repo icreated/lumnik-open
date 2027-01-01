@@ -30,6 +30,7 @@ type Search struct {
 	offLoop  offLoop
 	inFlight inFlight // the guard on R, c and Del (#1147)
 	textFilter
+	keeper[client.SearchIndexStatus]
 	capability *client.SearchCapability
 	capErr     error
 	indexes    []client.SearchIndexStatus
@@ -71,7 +72,11 @@ func (p *Search) Hints() string {
 }
 
 // SetTextFilter is / — it runs the query q, and "" goes back to the indexes.
-func (p *Search) SetTextFilter(q string) { p.q = q; p.Refresh() }
+func (p *Search) SetTextFilter(q string) {
+	p.indexes = nil // until they land again: the rows on the screen are the query's hits
+	p.q = q
+	p.Refresh()
+}
 
 func (p *Search) Refresh() {
 	p.offLoop.run(p.app, func() func() {
@@ -104,16 +109,22 @@ func (p *Search) Refresh() {
 			if q != p.q {
 				return // the query changed meanwhile: the dirty round brings its answer
 			}
+			p.view.SetTitle(" :search ")
 			if q == "" {
-				prev := selectedKey(p.table, p.indexes, searchIndexKey)
+				p.hold(p.table, p.indexes, searchIndexKey)
 				p.indexes, p.listErr = indexes, err
 				p.render()
-				reselect(p.table, p.indexes, searchIndexKey, prev)
+				if err == nil {
+					p.land(p.table, &p.indexes, searchIndexKey)
+				}
 				return
 			}
 			p.hits, p.queryErr = nil, err
 			if res != nil {
 				p.hits = res.Hits
+				if res.NextCursor != nil { // the hub's first page: more match
+					p.view.SetTitle(fmt.Sprintf(" :search · %d+ ", len(res.Hits)))
+				}
 			}
 			p.render()
 		}

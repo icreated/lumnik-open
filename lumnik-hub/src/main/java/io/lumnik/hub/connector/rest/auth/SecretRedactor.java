@@ -85,7 +85,7 @@ public final class SecretRedactor {
         headers.replaceAll((header, values) -> !"Link".equalsIgnoreCase(header) ? values
             : values.stream().map(links -> withoutQueryPairs(links, signed, REDACTED_ADDRESS)).toList());
         String body = received.body();
-        if (body == null || body.isEmpty()) return new RestResponse(received.status(), headers, body, received.json(), sent);
+        if (body == null || body.isEmpty()) return new RestResponse(received.status(), headers, body, received.json(), sent, received.unreadable());
         String marker = markerFor(body);
         String unschemed = replaced(body, schemed(signed), marker);
         String out = withoutQueryPairs(unschemed, signed, marker);
@@ -95,7 +95,8 @@ public final class SecretRedactor {
             String withoutBare = withoutQueryPairs(bared, signed, marker);
             if (!withoutBare.equals(out) && !ingestible.getAsBoolean()) out = withoutBare;
         }
-        return new RestResponse(received.status(), headers, out, out.equals(body) ? received.json() : RestResponse.asJson(out), sent);
+        return new RestResponse(received.status(), headers, out, out.equals(body) ? received.json() : RestResponse.asJson(out), sent,
+            received.unreadable());
     }
 
     /** Without the bare values either: for a body no row is read from. */

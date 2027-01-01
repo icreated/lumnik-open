@@ -214,11 +214,12 @@ public class RestHttpClient {
     /** {@code reserved}: what {@code held} counts already for this answer. */
     private RestResponse sent(HttpRequest request, AnswerMemory.Held held, long reserved, boolean repeatable)
         throws IOException, InterruptedException {
-        HttpResponse<String> r = null;
+        HttpResponse<AnswerText> r = null;
         AtomicReference<Capped> reading = new AtomicReference<>();
         try {
             r = await(EXCHANGES.submit(() -> client.send(request, info -> {
-                Capped capped = new Capped(HttpResponse.BodyHandlers.ofString().apply(info), maxResponseBytes,
+                Capped capped = new Capped(HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofByteArray(),
+                    bytes -> AnswerText.of(info.headers().map(), bytes)), maxResponseBytes,
                     declaredLength(info.headers()), held, reserved, repeatable);
                 reading.set(capped);
                 return capped;
@@ -257,7 +258,7 @@ public class RestHttpClient {
      * headers; one still arriving after {@link #answerAtMost} is refused, and never retried: it would take as long
      * again. An interrupt, a run's cancel, ends the exchange too.
      */
-    private HttpResponse<String> await(Future<HttpResponse<String>> sent, AtomicReference<Capped> reading)
+    private HttpResponse<AnswerText> await(Future<HttpResponse<AnswerText>> sent, AtomicReference<Capped> reading)
         throws IOException, InterruptedException {
         long started = System.nanoTime();
         long look = Math.max(10, Math.min(1000, bodyIdle.toMillis() / 4));
@@ -318,8 +319,8 @@ public class RestHttpClient {
      * for one piece at a time, so that an answer whose turn has not come ({@link AnswerMemory}) is read no further: given
      * up, or paused until {@link #resume}.
      */
-    private static final class Capped implements HttpResponse.BodySubscriber<String> {
-        private final HttpResponse.BodySubscriber<String> body;
+    private static final class Capped implements HttpResponse.BodySubscriber<AnswerText> {
+        private final HttpResponse.BodySubscriber<AnswerText> body;
         private final long max;
         private final long declared;
         /** The memory the run holds, null outside one, and what of it is counted for this answer. */
@@ -339,7 +340,7 @@ public class RestHttpClient {
         private boolean completed;
         private boolean ended;
 
-        Capped(HttpResponse.BodySubscriber<String> body, long max, long declared, AnswerMemory.Held held, long reserved,
+        Capped(HttpResponse.BodySubscriber<AnswerText> body, long max, long declared, AnswerMemory.Held held, long reserved,
                boolean givesUp) {
             this.body = body;
             this.max = max;
@@ -349,7 +350,7 @@ public class RestHttpClient {
             this.givesUp = givesUp;
         }
 
-        @Override public CompletionStage<String> getBody() { return body.getBody(); }
+        @Override public CompletionStage<AnswerText> getBody() { return body.getBody(); }
 
         @Override public void onSubscribe(Flow.Subscription subscription) {
             upstream = subscription;
@@ -407,7 +408,7 @@ public class RestHttpClient {
          * The exchange is over: the answer counts for what it weighed, or for nothing when {@code r} is null. No later
          * piece counts. A 401 keeps its turn: the credential renewed is sent at once, not after another wait.
          */
-        synchronized void end(HttpResponse<String> r) {
+        synchronized void end(HttpResponse<AnswerText> r) {
             ended = true;
             if (held == null) return;
             boolean refused = r != null && r.statusCode() == 401;   // its body is kept by nobody

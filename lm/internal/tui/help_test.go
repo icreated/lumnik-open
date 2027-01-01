@@ -141,6 +141,7 @@ func TestHelpCoversMutatingKeys(t *testing.T) {
 // when a genuinely new non-rune key (e.g. a new Ctrl-chord) is documented —
 // tcell's constant names don't change.
 var keyGoLiteral = map[string]string{
+	"Tab":   "tcell.KeyTab",
 	"Del":   "KeyDelete",
 	"Enter": "KeyEnter",
 	"Esc":   "KeyEscape",

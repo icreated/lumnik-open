@@ -42,7 +42,7 @@ that account: it can no longer read files that `sudo ./deploy/selfhost/backup.sh
     | Key | Without it |
     |---|---|
     | `LUMNIK_SECRET_MASTER_KEY`, `LUMNIK_CRYPTO_SECRET_KEY` | the secrets stored in the hub cannot be read: type them again ([the master key](../security/rls.md#secrets-at-rest-the-master-key)) |
-    | `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` | the records already matched to one customer no longer match the new ones ([changing it](../entities-resolution.md#operating-it)). Nothing repairs it |
+    | `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` | new records are not matched to the customers they belong to ([changing it](../entities-resolution.md#operating-it)). Put the old one back: until then the hub resolves nothing |
 
     Copy the file again each time you change a password in it.
 
@@ -50,6 +50,39 @@ that account: it can no longer read files that `sudo ./deploy/selfhost/backup.sh
 
 The dump grows with the [unpurged mirror](sizing.md#storage-the-sizing-question-this-page-does-not-answer);
 `--keep N` is the only retention on backups themselves.
+
+### Started with other keys { #started-with-other-keys }
+
+A hub started with a new `.env` on old data runs, and says which key is not the right one: in its log at startup, and to
+an `lm_integrator` who asks for its health.
+
+```
+ERROR LUMNIK_SECRET_MASTER_KEY is not the key 2 of the 2 values it protects were stored with: ERP_PW (tenant 1), SFTP_PW (tenant 1). Put the old key back, or enter them again. See docs/operations/backup-restore.md#started-with-other-keys
+```
+
+```
+$ curl -s https://your-hub.example.com/api/platform/health -H "Authorization: Bearer $(lm token)" | jq -c .keys
+{"status":"wrong","wrong":["LUMNIK_SECRET_MASTER_KEY"]}
+```
+
+A run or an export that needs the secret says it too:
+
+```
+✖ run failed: secret ERP_PW cannot be read with this hub's LUMNIK_SECRET_MASTER_KEY: put back the key it was stored with, or set it again (lm secret set ERP_PW -)
+```
+
+- **You have the old `.env`:** put it back at the repo root, then `deploy/selfhost/up.sh`.
+- **You lost it:** enter each secret again with `lm secret set`. Wait a minute, then ask again: `keys` is `ok`.
+- **`keys` says `unknown`:** the hub has not finished checking. Ask again.
+- **You restored a backup older than v1.28.0 with a new `.env`:** the hub has taken the new
+  `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` as the right one, and refuses the old one when you put it back. Put the old `.env`
+  back, stop every hub on that database, make it forget the other secret, then start again:
+
+    ```bash
+    docker compose -f docker-compose.selfhost.yml stop hub
+    docker compose -f docker-compose.selfhost.yml exec -T postgres psql -U lumnik -d lumnik -c 'DELETE FROM platform.key_witness'
+    deploy/selfhost/up.sh
+    ```
 
 ## Cron example
 
@@ -116,9 +149,8 @@ lm run list             # your last runs, as they were at the snapshot
 Restore onto the **same public address**: on another one, every user is refused until you move them
 ([why, and the fix](../security/byo-idp.md#keep-the-same-public-address)).
 
-**After a restore**, into this server or another one (a fresh machine, a new major version), the hub
-adapts the restored data at its first start, by itself. Every Process decision, webhook, email and export
-goes on, and an event not delivered before the backup is still delivered.
+**After a restore, the hub goes on by itself**: its decisions, webhooks, emails and exports. What was still to be sent at
+the time of the backup is sent. Its log says once `This database was restored`.
 
 **The hub does not know what happened after the backup.** Check three things:
 
@@ -128,50 +160,45 @@ goes on, and an event not delivered before the backup is still delivered.
   `lm export list` shows it.
 - **What was new after the backup is read again** from the sources, at each connector's next run.
 
-**The numbers go on past those already sent.** Two numbers stay with your receivers: an event's (`X-Lumnik-Event-Id`) and
-a metric result's (`${generation}`, in a file's name). The backup does not know those given after it. So, at its first start
-and before it gives a new one, the hub moves them past the highest of:
+### The numbers your receivers keep
 
-- the last ones the replaced database gave, which `restore.sh` reads and hands over;
-- the time of the restore in microseconds, on the database server's clock.
+After a restore, two numbers become 14 digits long: an event's (`X-Lumnik-Event-Id`) and a metric result's
+(`${generation}`, in a file's name). So none is given twice: after `total-3.csv` comes `total-31276800000001.csv`. A
+receiver that stores them needs a 64-bit type.
 
-They become 14 digits long: a file named `total-3.csv` may be followed by `total-31276800000001.csv`.
+| You restore | What to do |
+|---|---|
+| with `restore.sh`, on the same machine | nothing |
+| with `restore.sh`, on another machine | nothing, unless an earlier restore ran on a server whose clock was ahead. In doubt, [give the numbers](#give-the-numbers-yourself) |
+| with your own `pg_restore` | [give the numbers](#give-the-numbers-yourself) before you start the hub |
+| a volume snapshot | avoid it: the hub gives the same numbers a second time. Restore a `pg_dump` into a new database |
 
-**On another machine**, the replaced database knows nothing. The clock is then enough, unless an earlier restore ran on a
-server whose clock was ahead. In doubt, give `restore.sh` the highest numbers your receivers hold, the event's first:
+One number does start again from the backup: the count of a document's entries, `${entry_seq}`. An entry already delivered
+after the backup ends in `collision`.
+
+### Give the numbers yourself
+
+Take the highest numbers your receivers hold, the event's first:
 
 ```bash
 deploy/selfhost/restore.sh --sent-up-to 31276800000412,31276800000009 backups/<UTC-stamp>
 ```
 
-When the live database cannot be read, `restore.sh` stops, changes nothing and asks for these two numbers.
+`restore.sh` asks for them itself when it cannot read the live database. It stops there, and changes nothing.
 
-**Without `restore.sh`** (a `pg_restore` of your own), write them on the restored database yourself, as its superuser, before
-you start the hub:
+Without `restore.sh`, write them on the restored database, as its superuser:
 
 ```sql
 ALTER DATABASE lumnik SET lumnik.sent_up_to = '31276800000412,31276800000009';
 ```
 
-A **volume snapshot** put back is not seen as a restore: the hub cannot tell it from a plain restart, and gives again the
-numbers it gave after the snapshot. To avoid it, restore a `pg_dump` into a new database.
-
-One number does start again from the backup: the count of a document's entries, `${entry_seq}`. An entry already delivered
-after the backup ends in `collision`.
-
-The hub log says it once:
-
-```
-This database was restored: <n> stored transaction id(s) were shifted by -<m> so the order of every event is kept and the events written from now on come after them; <w> Workflow entry watch(es) take their baseline again (#2277). What was still to be sent when it was backed up is sent now, a second time if it left after the backup: see what to check after a restore, docs/operations/backup-restore.md. The numbers of events go on after <e> and those of metric results after <g>: one already sent is given again only if it is higher (#2845).
-```
-
-Restore while the hub is stopped, as `restore.sh` does.
+Keep the hub stopped while you restore, as `restore.sh` does.
 
 ## What this does NOT give you
 
 - Point-in-time recovery: it is a nightly snapshot, not WAL archiving.
 - Kubernetes (cloud edition): use your cluster's volume snapshots, with
-  [one limit](#restore); only the `pg_dump` part carries over. Dump both databases, `lumnik` and `keycloak`: the chart's Keycloak keeps its realm there.
+  [one limit](#the-numbers-your-receivers-keep); only the `pg_dump` part carries over. Dump both databases, `lumnik` and `keycloak`: the chart's Keycloak keeps its realm there.
 
 ## Troubleshooting
 

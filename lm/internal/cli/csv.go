@@ -24,7 +24,7 @@ func newCsvIngestCmd() *cobra.Command {
 	var name string
 	var scopes []string
 	var limit int
-	var key string
+	var key, encoding string
 
 	// Remote transport flags
 	var sftpKey, sftpPwd string
@@ -55,12 +55,14 @@ func newCsvIngestCmd() *cobra.Command {
 				scopeVal, tags = scopes[0], scopes[1:]
 			}
 
+			opts := client.CsvIngestOpts{Name: name, Scope: scopeVal, Tags: tags, Limit: limit, Key: key, Encoding: encoding}
+
 			if strings.HasPrefix(arg, "sftp://") || strings.HasPrefix(arg, "s3://") {
 				transport, err := buildTransport(arg, sftpKey, sftpPwd, s3Region, s3Endpoint, s3AccessKey, s3SecretKey, pattern, suffix, sftpPort, strictHostKey, hostKeyFingerprint)
 				if err != nil {
 					return err
 				}
-				result, err := cli.CsvIngestRemote(transport, name, scopeVal, key, tags, limit)
+				result, err := cli.CsvIngestRemote(transport, opts)
 				if err != nil {
 					return err
 				}
@@ -75,13 +77,7 @@ func newCsvIngestCmd() *cobra.Command {
 				return err
 			}
 			defer f.Close()
-			result, err := cli.CsvIngest(f, arg, client.CsvIngestOpts{
-				Name:  name,
-				Scope: scopeVal,
-				Tags:  tags,
-				Limit: limit,
-				Key:   key,
-			})
+			result, err := cli.CsvIngest(f, arg, opts)
 			if err != nil {
 				return err
 			}
@@ -94,6 +90,7 @@ func newCsvIngestCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&scopes, "scope", nil, "scope(s) the ingested table is askable in (repeatable; the first is the one the rows carry; default: system)")
 	cmd.Flags().IntVar(&limit, "limit", -1, "max rows (default: all)")
 	cmd.Flags().StringVar(&key, "key", "", "column that identifies a row: loading the name again then updates the row (default: a row is its whole content)")
+	cmd.Flags().StringVar(&encoding, "encoding", "", "the file's encoding, such as windows-1252 or IBM850 for a DOS export (default: guessed)")
 
 	// SFTP flags
 	cmd.Flags().StringVar(&sftpKey, "key-secret", "", "SFTP: secret name for private SSH key")

@@ -85,6 +85,7 @@ public class EntityResolutionPass {
   @Inject EntityIdentityRepository identities;
   @Inject ResolutionCoverageStore coverage;
   @Inject CrosswalkStatistics statistics;
+  @Inject ResolutionSecretWitness witness;
 
   @Inject
   @DataSource("admin")
@@ -214,6 +215,7 @@ public class EntityResolutionPass {
     for (EntityManifest m : registry.all(tenantId)) {
       if (m.resolution() == null) continue;
       try {
+        witness.require();   // another secret (#2884): nothing decided, the run stays uncovered for this entity
         total = total.plus(resolveEntityIncremental(tenantId, m, runId, tablesWritten));
         // After EVERY decision of this entity committed (each with its marks, same transaction): a visible
         // coverage row therefore implies its marks are queued or already applied (#748).
@@ -325,6 +327,7 @@ public class EntityResolutionPass {
   /** Crosswalk rows of one entity stuck in {@code unresolved_provider} — the retry selection. */
   public PassSummary runRetry(long tenantId, String entityName) {
     EntityManifest m = requireResolvable(tenantId, entityName);
+    witness.require();
     PassSummary total = PassSummary.EMPTY;
     for (EntityManifest.Source s : m.sources()) {
       total = total.plus(resolveRetryEligible(tenantId, m, s));
@@ -339,6 +342,7 @@ public class EntityResolutionPass {
    */
   public PassSummary runReplay(long tenantId, String entityName) {
     EntityManifest m = requireResolvable(tenantId, entityName);
+    witness.require();
     String entityType = m.name().toLowerCase(Locale.ROOT);
     // Frozen BEFORE the scan: a run still active may commit after the scan crossed its table, so it is not
     // in the set and keeps blocking. Finished runs with an unknown (NULL) fence are included.

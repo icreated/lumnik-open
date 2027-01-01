@@ -1,6 +1,7 @@
 package io.lumnik.hub.workflow;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 
 import javax.sql.DataSource;
@@ -103,7 +104,7 @@ final class ViewDocuments {
                     }
                     key = k;
                     List<Object> values = new ArrayList<>(extras);
-                    for (int i = 0; i < extras; i++) values.add(rs.getObject(4 + i));
+                    for (int i = 0; i < extras; i++) values.add(TemporalText.read(rs, 4 + i));
                     rows.add(new Row(rs.getString(2), rs.getBoolean(3), values));
                 }
             }

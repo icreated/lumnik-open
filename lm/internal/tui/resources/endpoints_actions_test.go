@@ -59,7 +59,7 @@ func TestEndpoints_controls(t *testing.T) {
 			yes()
 		}
 	})
-	p.SetFilter("c1", "")
+	p.SetFilter("c1", "", "")
 	p.renderList("c1", []types.Endpoint{{ID: "e1", Name: "orders", Enabled: true}}, nil)
 	p.table.Select(1, 0)
 	key := func(k tcell.Key, r rune) { p.handleKey(tcell.NewEventKey(k, r, tcell.ModNone)) }
@@ -126,7 +126,7 @@ func TestEndpoints_purgeAsksTheHubFirst(t *testing.T) {
 				func(m string) { toasts = append(toasts, m) }, func(m string) { errs = append(errs, m) })
 			p.SetFront(func() bool { return tc.front })
 			p.SetConfirm(func(q, _ string, yes func()) { questions = append(questions, q); yes() })
-			p.SetFilter("c1", "")
+			p.SetFilter("c1", "", "")
 			p.renderList("c1", []types.Endpoint{{ID: "e1", Name: "orders"}}, nil)
 			p.table.Select(1, 0)
 
@@ -174,7 +174,7 @@ func TestEndpoints_testAndProbe(t *testing.T) {
 	p := NewEndpoints(nil, client.New(config.Context{Server: srv.URL}), nil, nil)
 	p.SetShow(func(title, body string) { shown = append(shown, title+"\n"+body) })
 	p.SetAsk(func(_ string, _ bool, done func(string)) { done("/v1/customers") })
-	p.SetFilter("c1", "")
+	p.SetFilter("c1", "", "")
 	p.renderList("c1", []types.Endpoint{{ID: "e1", Name: "orders"}}, nil)
 	p.table.Select(1, 0)
 	p.handleKey(tcell.NewEventKey(tcell.KeyRune, 'T', tcell.ModNone))

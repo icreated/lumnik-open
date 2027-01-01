@@ -74,7 +74,7 @@ func TestStatusPrintsTheTable(t *testing.T) {
 	srv, requests := luxHub(t, 200, luxAnswer(luxRule("overdue-share", "healthy", "late", false, lateReason)))
 	out, _, code := runStatus(t, srv, "status")
 	assert.Equal(t, 0, code)
-	assert.Equal(t, []string{"GET /api/platform/lux", "GET /api/exports"}, *requests)
+	assert.Equal(t, []string{"GET /api/platform/lux", "GET /api/exports", "GET /api/processes"}, *requests)
 	assert.Contains(t, out, "RULE")
 	assert.Contains(t, out, "BUSINESS")
 	assert.Contains(t, out, "TRUST")
@@ -342,6 +342,9 @@ func rulesAndExportsHub(t *testing.T, exportsStatus int, exports string) (*httpt
 		if path == "/api/exports" {
 			return exportsStatus, exports
 		}
+		if path == "/api/processes" {
+			return 200, "[]"
+		}
 		return 200, luxAnswer(luxRule("overdue-share", "healthy", "attested", true, "[]"))
 	})
 }
@@ -461,5 +464,49 @@ func TestStatus_saysAnOlderExportIsBack(t *testing.T) {
 	// the hub gives neither its name nor its dates to who may not know the source
 	if got, want := acceptedWords(client.LuxReason{Code: r.Code}), "a source: an older export is back"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A process that decides nothing is told under the rules (#2870); the ones that work, or that somebody turned off, are not.
+// A role that may not list them reads the rules alone.
+func TestStatusShowsTheSuspendedProcesses(t *testing.T) {
+	const processes = `[{"name":"over-1000","table":"connector.v_cust","emit":"decision.o","enabled":true,"state":"suspended",` +
+		`"reason":"metric m_open, joined by its entity, is invalid: Ord has no column 'amt'"},` +
+		`{"name":"on-metric","metric":"m_open","emit":"decision.m","enabled":true,"state":"suspended","reason":"m_open is invalid"},` +
+		`{"name":"fine","table":"connector.t_a","emit":"decision.f","enabled":true,"state":"observing"},` +
+		`{"name":"off","metric":"m_open","emit":"decision.x","enabled":false,"state":"suspended","reason":"m_open is invalid"}]`
+	for _, c := range []struct {
+		status     int
+		body       string
+		out, stray string
+	}{
+		{200, processes, "PROCESS ON STATE\n" +
+			"over-1000 connector.v_cust suspended: metric m_open, joined by its entity, is invalid: Ord has no column 'amt'\n" +
+			"on-metric metric m_open suspended: m_open is invalid", ""},
+		{403, `{"error":"forbidden"}`, "", ""},
+		{503, `{"error":"no"}`, "", "the processes could not be read"},
+	} {
+		srv, _ := pathHub(t, func(path string) (int, string) {
+			switch path {
+			case "/api/processes":
+				return c.status, c.body
+			case "/api/exports":
+				return 200, "[]"
+			}
+			return 200, luxAnswer(luxRule("overdue-share", "healthy", "attested", true, "[]"))
+		})
+		out, errOut, code := runStatus(t, srv, "status")
+		assert.Equal(t, 0, code)
+		_, below, _ := strings.Cut(out, "\n\n")
+		var shown []string
+		for _, line := range strings.Split(strings.TrimSpace(below), "\n") {
+			shown = append(shown, strings.Join(strings.Fields(line), " "))
+		}
+		assert.Equal(t, c.out, strings.Join(shown, "\n"))
+		if c.stray == "" {
+			assert.Empty(t, errOut)
+		} else {
+			assert.Contains(t, errOut, c.stray)
+		}
 	}
 }

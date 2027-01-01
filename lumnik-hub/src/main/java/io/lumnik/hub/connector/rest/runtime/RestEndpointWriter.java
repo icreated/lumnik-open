@@ -56,6 +56,11 @@ public class RestEndpointWriter implements ItemWriter<Map<String, Object>> {
         List<Map<String, Object>> storable = new ArrayList<>(items.size());
         List<WriteOutcome.SkippedRecord> refused = new ArrayList<>();
         for (Map<String, Object> item : items) {
+            if (item == null) {
+                refused.add(new WriteOutcome.SkippedRecord(Map.of(), new SkipReason.MappingFailed("item",
+                    "the source sent null where a row belongs: a row it does not show this caller, or one it no longer has")));
+                continue;
+            }
             if (!PgText.holdsNul(item)) {
                 storable.add(item);
                 continue;

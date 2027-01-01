@@ -65,10 +65,12 @@ class MetricSchemaBuilderTest {
         assertThat(t.columns()).extracting(SchemaCard.Column::pgType).containsExactly("text", "date", "numeric", "bigint");
         assertThat(t.columns().get(0).description()).isEqualTo("Sales region");
         assertThat(t.columns().get(1).description()).isEqualTo("month of ordered_at (Europe/Paris)");
+        assertThat(t.columns().stream().filter(MetricSchemaBuilder::isPeriod)).as("#2882: its period, told by the card").containsExactly(t.columns().get(1));
         assertThat(t.columns().get(2).description()).isEqualTo("sum(amount) (EUR)");
         assertThat(t.columns().get(2).unit()).as("#2509: the guard reads it").isEqualTo("EUR");
         assertThat(t.columns().get(3).description()).isEqualTo("count(rows)");
         assertThat(t.oneRow()).as("grouped").isFalse();
+        assertThat(t.key()).as("#2882: one row per group").containsExactly("region", "month");
         assertThat(t.measures()).as("what an answer cites it for").containsExactly("revenue", "orders");
     }
 
@@ -299,6 +301,7 @@ class MetricSchemaBuilderTest {
         SchemaCard.Table table = oneMeasure(
             "{\"title\":\"N\",\"measures\":[{\"column\":\"n\",\"unit\":null,\"definition\":\"count(rows)\"}]}");
         assertThat(table.oneRow()).isFalse();
+        assertThat(table.key()).as("#2882: nor of what names one").isEmpty();
         assertThat(table.columns().getFirst().description()).isEqualTo("count(rows)");
     }
 

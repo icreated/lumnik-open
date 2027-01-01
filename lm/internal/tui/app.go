@@ -10,6 +10,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/tui/resources"
 	"github.com/rivo/tview"
 )
@@ -135,9 +136,9 @@ func newAppOn(tv *tview.Application, c *client.Client) *App {
 	a.pages.AddPage("sources", a.sourcesPage.View(), true, false)
 	a.endpointsPage = resources.NewEndpoints(a.tv, c, func(m string) { a.footer.SetToast(a.tv, m, 3*time.Second) }, a.showError)
 	a.pages.AddPage("endpoints", a.endpointsPage.View(), true, false)
-	a.sourcesPage.SetOnEnter(func(connectorID, name, kind string) {
-		if kind == "rest" || kind == "jdbc" { // one endpoint per spec.endpoints[] / per table
-			a.endpointsPage.SetFilter(connectorID, name)
+	a.sourcesPage.SetOnEnter(func(connectorID, name, typeID string) {
+		if typeID == output.RestConnectorType || typeID == "jdbc-generic" { // one endpoint per spec.endpoints[] / per table
+			a.endpointsPage.SetFilter(connectorID, name, typeID)
 			a.switchTo("endpoints")
 		} else {
 			a.runsPage.SetFilter(connectorID, name)
@@ -201,6 +202,7 @@ func newAppOn(tv *tview.Application, c *client.Client) *App {
 	a.askPage = resources.NewAsk(a.tv, c, a.frontIs("ask"), a.showError, func(m string) {
 		a.footer.SetToast(a.tv, m, 2*time.Second)
 	})
+	a.askPage.SetOnHints(a.footer.SetHints)
 	a.pages.AddPage("ask", a.askPage.View(), true, false)
 	a.ambiguousPage = resources.NewAmbiguous(a.tv, c, a.showError, func(m string) {
 		a.footer.SetToast(a.tv, m, 3*time.Second)
@@ -335,6 +337,9 @@ func newAppOn(tv *tview.Application, c *client.Client) *App {
 		}
 		if a.describeOpen {
 			a.closeDescribe()
+		}
+		if p, ok := a.pageByName(name).(interface{ LetGo() }); ok { // r, or arriving: a row that is gone goes
+			p.LetGo()
 		}
 		switch name {
 		case "modules":

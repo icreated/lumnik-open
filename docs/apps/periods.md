@@ -307,7 +307,7 @@ A refused close writes nothing.
 | `404` | `no period X`: the close to replace is absent, or of a scope you do not hold |
 | `409` | the name is taken (names are unique per tenant); the close to replace was already replaced |
 | `409` | a Process is disabled; a Process does not fit the metric it watches (its message names why) |
-| `409` | `not ready`: a metric the source reads has no result yet; its definition cannot be found; the Entity's view cannot be read |
+| `409` | `not ready`: a metric the source reads has no result yet, or is invalid (the message says why); its definition cannot be found; the Entity's view cannot be read |
 | `409` | the source has more than 50 000 subjects |
 | `400` | `lm period get` with a name outside the rule (lower-case letters, digits, `-` and `_`, up to 63) |
 

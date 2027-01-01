@@ -71,9 +71,10 @@ class QueueReactionTest {
     /** #2288: a joined metric not computed yet is a wait, not the document's failure: the queue pauses and tries again. */
     @Test
     void aJoinedMetricNotComputedYetPausesTheQueue() {
-        var failure = ExportRunFailure.joinedMetricNotComputed("open_by_customer");
+        var failure = ExportRunFailure.joinedMetricNotComputed("metric open_by_customer is invalid: no column amt");
         assertThat(failure.code()).isEqualTo(ExportFailureCode.GENERATION);
-        assertThat(failure.getMessage()).contains("open_by_customer");
+        assertThat(failure.getMessage()).isEqualTo("metric open_by_customer is invalid: no column amt: the columns joined from it "
+            + "would be empty — run the export again once it is computed");
         assertThat(QueueReaction.after(failure.code(), failure)).isEqualTo(QueueReaction.PAUSE);
     }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,7 +338,7 @@ func TestDLQ_filtersByRunOrConnector(t *testing.T) {
 func TestDLQ_aFullPageSaysItIsCapped(t *testing.T) {
 	d := NewDLQ(nil, client.New(config.Context{Server: "http://127.0.0.1:0"}), nil)
 	d.renderList(make([]types.DeadLetter, dlqPageCap), nil)
-	if !strings.Contains(d.table.GetTitle(), "first 200") {
+	if !strings.Contains(d.table.GetTitle(), "200+") {
 		t.Errorf("title %q does not say the list is capped", d.table.GetTitle())
 	}
 }
@@ -397,5 +398,66 @@ func TestDLQ_replayWithoutARunIsNotSent(t *testing.T) {
 	}
 	if !strings.Contains(said, "^D discards it") {
 		t.Errorf("said %q, want the pointer to ^D", said)
+	}
+}
+
+// #2886 review: source A answers after the user opened source B's page: A's letters are not listed there, where ^D would
+// have discarded one, and an error of A's is not said either.
+func TestDLQ_aLateAnswerOfAnotherDrillDownIsNotListed(t *testing.T) {
+	for _, tc := range []struct{ name, late string }{{"a page of letters", `[{"id":"A1","connectorId":"a"}]`}, {"an error", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked, release := make(chan string, 4), map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				source := r.URL.Query().Get("connector")
+				asked <- source
+				<-release[source]
+				switch {
+				case source == "b":
+					_, _ = w.Write([]byte(`[{"id":"B1","connectorId":"b"}]`))
+				case tc.late == "":
+					w.WriteHeader(http.StatusInternalServerError)
+				default:
+					_, _ = w.Write([]byte(tc.late))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			app := runningSimApp(t)
+			var d *DLQ
+			var said []string
+			onLoopWithin(app, func() {
+				d = NewDLQ(app, client.New(config.Context{Server: srv.URL}), func(m string) { said = append(said, m) })
+				d.SetConnectorFilter("a")
+			})
+			<-asked
+			onLoopWithin(app, func() { d.SetConnectorFilter("b") })
+			close(release["a"])
+			if source := <-asked; source != "b" { // A's answer has landed: its round is over
+				t.Fatalf("asked %q, want b", source)
+			}
+			listed := func() (ids []string) {
+				onLoopWithin(app, func() {
+					for _, it := range d.items {
+						ids = append(ids, it.ID)
+					}
+				})
+				return ids
+			}
+			if ids := listed(); len(ids) != 0 {
+				t.Errorf("under b's title, before b answered: %v", ids)
+			}
+			close(release["b"])
+			deadline := time.Now().Add(5 * time.Second)
+			for !slices.Contains(listed(), "B1") && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if ids := listed(); !slices.Equal(ids, []string{"B1"}) {
+				t.Errorf("listed %v, want B1 alone", ids)
+			}
+			onLoopWithin(app, func() {
+				if len(said) != 0 {
+					t.Errorf("said %v of a page no longer shown", said)
+				}
+			})
+		})
 	}
 }

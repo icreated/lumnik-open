@@ -93,7 +93,7 @@ func csvLoads(t *testing.T) map[string]func(*Client) error {
 			return err
 		},
 		"remote": func(c *Client) error {
-			_, err := c.CsvIngestRemote(map[string]any{"kind": "sftp"}, "big", "bigs", "", nil, 0)
+			_, err := c.CsvIngestRemote(map[string]any{"kind": "sftp"}, CsvIngestOpts{Name: "big", Scope: "bigs"})
 			return err
 		},
 	}

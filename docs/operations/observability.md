@@ -32,8 +32,8 @@ The `/q/*` endpoints answer on the hub's **management port, 9000**, and nowhere 
   the metrics, or `kubectl port-forward deploy/<release>-hub 9000` on a cluster. A hub in dev mode
   serves them on 9002.
 
-`GET /api/platform/health` returns the same module data plus the Search provider's state, for a
-monitoring probe. It needs an `lm_integrator` token. The exception is a Helm install set to
+`GET /api/platform/health` returns the same module data plus the Search provider's state, and
+[the keys that are not the right ones](backup-restore.md#started-with-other-keys), for a monitoring probe. It needs an `lm_integrator` token. The exception is a Helm install set to
 dev-bypass: there **every** endpoint answers without one
 ([Security](../security/index.md#before-you-expose-the-hub)).
 

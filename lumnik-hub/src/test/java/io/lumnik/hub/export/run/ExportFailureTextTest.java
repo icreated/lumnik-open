@@ -3,6 +3,7 @@ package io.lumnik.hub.export.run;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.outbound.OutboundUnresolvedException;
+import io.lumnik.hub.secret.SecretUnreadableException;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -97,5 +98,13 @@ class ExportFailureTextTest {
   void an_unresolved_address_is_said_as_written() {
     var unresolved = new OutboundUnresolvedException();
     assertThat(ExportFailureText.of(unresolved)).isEqualTo(unresolved.getMessage());
+  }
+
+  /** #2884: a secret the hub's key does not read is the definition's to fix, in the hub's own words. */
+  @Test
+  void aSecretTheHubsKeyDoesNotReadSaysSo() {
+    RuntimeException unread = new RuntimeException("connect", SecretUnreadableException.credential());
+    assertThat(ExportRunner.classify(unread, ExportFailureCode.PUBLICATION)).isEqualTo(ExportFailureCode.DEFINITION);
+    assertThat(ExportFailureText.of(unread)).contains("cannot be read with this hub's LUMNIK_CRYPTO_SECRET_KEY");
   }
 }

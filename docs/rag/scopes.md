@@ -72,6 +72,9 @@ LIMIT 500
 - The default is a preference, not a grant: a scope-bound user whose default names a scope they do
   not hold gets `Error: access refused (403): scope not granted`.
 
+`lm ask` and `lm chat` need `lm_user`. `lm scopes`, `lm scope` and `lm scope set` need `lm_integrator`: with
+`lm_user` alone, name the scope with `--scope`, or `:scope <tag>` in `lm chat`.
+
 In the TUI the header shows the session scope — seeded from your default ([TUI](../cli/tui.md)).
 
 ## What a scope guarantees — and what it doesn't
@@ -99,7 +102,7 @@ A grant is a Keycloak realm role named `scope:<name>` — nothing else to create
   - `lm ask` needs a scope they hold: named with `--scope`, or set as their default. `all` is
     refused;
   - search and chat without a scope read only their scopes;
-  - `lm scopes` lists only their granted scopes.
+  - `lm scopes` lists only their granted scopes (it needs `lm_integrator`).
 
 The boundary covers every read, not only the chat:
 

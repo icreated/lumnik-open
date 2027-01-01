@@ -57,6 +57,7 @@ type Inbox struct {
 	items  []client.InboxEntry
 	all    []client.InboxEntry // every entry the hub listed; items is what the / filter shows
 	textFilter
+	keeper[client.InboxEntry]
 	offLoop   offLoop
 	inFlight  inFlight    // the guard on a (#1147)
 	showAll   atomic.Bool // toggled on the loop, read by the off-loop fetch
@@ -92,12 +93,13 @@ func (i *Inbox) toggleAll() { i.showAll.Store(!i.showAll.Load()) }
 // (#891).
 func (i *Inbox) Refresh() {
 	i.offLoop.run(i.app, func() func() {
-		items, err := i.client.InboxList(client.InboxQuery{Limit: 50, All: i.showAll.Load()})
+		items, err := i.client.InboxList(client.InboxQuery{Limit: listLimit, All: i.showAll.Load()})
 		return func() { i.renderList(items, err) }
 	})
 }
 
 func (i *Inbox) renderList(items []client.InboxEntry, err error) {
+	i.hold(i.table, i.items, inboxKey)
 	if err != nil {
 		// Keep internal state consistent with the rendered error: a stale selection
 		// must never let `a` ack an entry the user can no longer see.
@@ -105,12 +107,12 @@ func (i *Inbox) renderList(items []client.InboxEntry, err error) {
 		i.table.Clear()
 		i.table.SetCell(0, 0, dataCell("error: "+err.Error()))
 	} else {
-		prev := selectedKey(i.table, i.items, inboxKey)
 		i.all = items
+		i.table.SetTitle(" :inbox " + cutNote(len(items), listLimit, i.q))
 		i.detail.retryFailed() // a refresh asks the hub again for a detail that failed
 		i.items = filterRows(items, i.q, func(e client.InboxEntry) []string { return inboxCells(e, time.Now()) })
 		i.render()
-		reselect(i.table, i.items, inboxKey, prev)
+		i.land(i.table, &i.items, inboxKey)
 	}
 	if i.onSelect != nil { // an open describe panel follows the fresh row, or its absence
 		i.onSelect()
@@ -132,7 +134,11 @@ func (i *Inbox) render() {
 }
 
 // SetTextFilter narrows the table to the entries holding q (#1120); "" shows them all.
-func (i *Inbox) SetTextFilter(q string) { i.q = q; i.renderList(i.all, nil) }
+func (i *Inbox) SetTextFilter(q string) {
+	i.drop(i.table, i.items, inboxKey)
+	i.q = q
+	i.renderList(i.all, nil)
+}
 
 func inboxKey(e client.InboxEntry) string { return strconv.FormatInt(e.ID, 10) }
 
@@ -144,10 +150,27 @@ func (i *Inbox) selected() (client.InboxEntry, bool) {
 	return i.items[row-1], true
 }
 
+// markAcked says on the decision's row that it is acked: the row stays under the cursor once the list drops it.
+func (i *Inbox) markAcked(id int64) {
+	for n := range i.items {
+		if i.items[n].ID == id {
+			i.items[n].Acked = true
+			i.table.GetCell(n+1, 3).SetText(tview.Escape(inboxCells(i.items[n], time.Now())[3]))
+		}
+	}
+}
+
 func (i *Inbox) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	switch Typed(ev) {
 	case 'a':
-		if e, ok := i.selected(); ok {
+		e, ok := i.selected()
+		switch {
+		case !ok:
+		case e.Acked:
+			say(i.toast, fmt.Sprintf("decision %d is already acked", e.ID))
+		case i.gone == inboxKey(e): // acked elsewhere, most often: nothing is left to do for it
+			say(i.toast, fmt.Sprintf("decision %d left the list: nothing sent — r clears it", e.ID))
+		default:
 			i.inFlight.background(i.app, "a", i.toast, func() func() {
 				err := i.client.InboxAck(e.ID)
 				return func() {
@@ -156,12 +179,14 @@ func (i *Inbox) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 						return
 					}
 					say(i.toast, "acked.")
+					i.markAcked(e.ID)
 					i.Refresh()
 				}
 			})
 		}
 		return nil
 	case 'A':
+		i.drop(i.table, i.items, inboxKey)
 		i.toggleAll()
 		i.Refresh()
 		return nil

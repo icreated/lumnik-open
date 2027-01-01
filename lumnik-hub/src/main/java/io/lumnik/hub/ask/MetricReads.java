@@ -8,6 +8,7 @@ import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.metric.MetricObservation;
 import io.lumnik.hub.metric.MetricReader;
 import io.lumnik.hub.sql.SqlIdentifiers;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.view.ColumnKind;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -198,7 +199,7 @@ final class MetricReads {
             case Character ch -> List.of(new Claim(Family.TEXT, ch.toString()));
             case Boolean b -> List.of(new Claim(Family.BOOLEAN, b.toString()));
             case UUID u -> List.of(new Claim(Family.UUID, u.toString().toLowerCase(Locale.ROOT)));
-            case Timestamp ts -> List.of(new Claim(Family.WALL_CLOCK, ts.toLocalDateTime().format(CLOCK_FORMAT)),
+            case Timestamp ts -> List.of(new Claim(Family.WALL_CLOCK, TemporalText.clock(ts).format(CLOCK_FORMAT)),
                 instant(ts.toInstant()));
             case Date d -> List.of(new Claim(Family.DATE, d.toLocalDate().toString()));
             case LocalDate d -> List.of(new Claim(Family.DATE, d.toString()));

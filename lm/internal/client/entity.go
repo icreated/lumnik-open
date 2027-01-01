@@ -23,7 +23,7 @@ func (c *Client) EntityWatchers(name string) ([]string, error) {
 	view := "connector.v_" + strings.ToLower(name)
 	var on []string
 	processes, err := c.ProcessList()
-	if forbidden(err) {
+	if Forbidden(err) {
 		on = append(on, "any process on it (your role does not list them)")
 	} else if err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func (c *Client) EntityWatchers(name string) ([]string, error) {
 		}
 	}
 	workflows, err := c.ListWorkflows()
-	if forbidden(err) {
+	if Forbidden(err) {
 		on = append(on, "any workflow on it (your role does not list them)")
 	} else if err != nil {
 		return nil, err
@@ -47,7 +47,8 @@ func (c *Client) EntityWatchers(name string) ([]string, error) {
 	return on, nil
 }
 
-func forbidden(err error) bool {
+// Forbidden says whether the hub refused for want of a role or a scope (403).
+func Forbidden(err error) bool {
 	var refused *APIError
 	return errors.As(err, &refused) && refused.Status == http.StatusForbidden
 }

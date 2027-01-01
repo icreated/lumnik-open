@@ -31,11 +31,21 @@ public final class PaginationSupport {
 
     private PaginationSupport() {}
 
-    /** The rows at {@code responsePath} as a list of maps; empty when the path is absent or not a list. */
+    /**
+     * The rows at {@code responsePath} as a list of maps; empty when the path is absent or not a list. A row that is no object
+     * is refused, by its type, never its value (#2871). A {@code null} stays one: GraphQL answers it for a row the caller may
+     * not see, the page's size counts it, and the writer keeps it as a dead letter.
+     */
     @SuppressWarnings("unchecked")
     public static List<Map<String, Object>> items(JsonNode json, String responsePath) {
         Object items = JsonPathExtractor.read(json, responsePath);
-        return items instanceof List<?> l ? (List<Map<String, Object>>) (List<?>) l : List.of();
+        if (!(items instanceof List<?> rows)) return List.of();
+        for (Object row : rows) {
+            if (row != null && !(row instanceof Map<?, ?>))
+                throw new ConnectorException("pagination.response_path must read a list of objects: one of its items is "
+                    + JsonNodes.typeOf(row));
+        }
+        return (List<Map<String, Object>>) (List<?>) rows;
     }
 
     /**

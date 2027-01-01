@@ -19,6 +19,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The stored metrics, {@code core.metric_manifest}. A tenant reads its own and the shared ones
@@ -42,6 +44,20 @@ public class MetricStore {
     /** {@link #find} on the caller's connection: a Process's fit is read in its evaluation's transaction (#2212). */
     public Optional<StoredMetric> find(Connection c, long tenant, String name) {
         return Jdbc.queryOne(c, "MetricStore.find", FIND, findBinder(tenant, name), MetricStore::stored);
+    }
+
+    /** Each materialised metric the tenant reads that is invalid, by name: nothing computes it until somebody repairs it. */
+    public static Map<String, StoredMetric> invalid(Connection c, long tenant) {
+        return Jdbc.query(c, "MetricStore.invalid", "SELECT " + COLUMNS + " FROM core.metric_manifest WHERE materialize AND "
+            + "status = 'invalid' AND " + ManifestOwner.READS, ps -> ps.setLong(1, tenant), MetricStore::stored).stream()
+            .collect(Collectors.toMap(StoredMetric::name, Function.identity()));
+    }
+
+    /** Why {@code metric} has no result {@code tenant} can read: invalid, with its reason, or not computed yet (#2870). */
+    public static String withoutResult(Connection c, long tenant, String metric) {
+        return "metric " + metric + Jdbc.queryOne(c, "MetricStore.withoutResult", FIND, findBinder(tenant, metric), MetricStore::stored)
+            .filter(m -> "invalid".equals(m.status()))
+            .map(m -> " is invalid: " + m.invalidReason()).orElse(" has no result yet");
     }
 
     /**

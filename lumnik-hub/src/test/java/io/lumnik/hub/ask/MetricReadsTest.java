@@ -16,6 +16,7 @@ import java.sql.Struct;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -215,7 +216,7 @@ class MetricReadsTest {
         return List.of(new MetricReads.Claim(family, value));
     }
 
-    /** A timestamp's two forms: its wall clock, and the instant it is in UTC, both to the microsecond. */
+    /** A timestamp's two forms: its wall clock, read in UTC as {@code TemporalText.read} gives it, and its instant, both to the microsecond. */
     private static List<MetricReads.Claim> timestamp(Timestamp ts, String wallClock) {
         String utc = LocalDateTime.ofInstant(ts.toInstant(), ZoneOffset.UTC)
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS"));
@@ -242,14 +243,14 @@ class MetricReadsTest {
                 forms(MetricReads.Family.UUID, "0a0b0c0d-0000-4000-8000-00000000000a")),
             Arguments.of(Date.valueOf("2026-03-01"), forms(MetricReads.Family.DATE, "2026-03-01")),
             Arguments.of(LocalDate.of(2026, 3, 1), forms(MetricReads.Family.DATE, "2026-03-01")),
-            Arguments.of(Timestamp.valueOf("2026-03-01 10:15:30.5"),
-                timestamp(Timestamp.valueOf("2026-03-01 10:15:30.5"), "2026-03-01T10:15:30.500000")),
+            Arguments.of(Timestamp.from(Instant.parse("2026-03-01T10:15:30.5Z")),
+                timestamp(Timestamp.from(Instant.parse("2026-03-01T10:15:30.5Z")), "2026-03-01T10:15:30.500000")),
             // PostgreSQL holds microseconds, which to_char(..., 'US') prints as they are
-            Arguments.of(Timestamp.valueOf("2026-03-01 10:15:30.123456"),
-                timestamp(Timestamp.valueOf("2026-03-01 10:15:30.123456"), "2026-03-01T10:15:30.123456")),
+            Arguments.of(Timestamp.from(Instant.parse("2026-03-01T10:15:30.123456Z")),
+                timestamp(Timestamp.from(Instant.parse("2026-03-01T10:15:30.123456Z")), "2026-03-01T10:15:30.123456")),
             // finer than any PostgreSQL value: cut at the microsecond, never rounded up to another one
-            Arguments.of(Timestamp.valueOf("2026-03-01 10:15:30.123456789"),
-                timestamp(Timestamp.valueOf("2026-03-01 10:15:30.123456"), "2026-03-01T10:15:30.123456")),
+            Arguments.of(Timestamp.from(Instant.parse("2026-03-01T10:15:30.123456789Z")),
+                timestamp(Timestamp.from(Instant.parse("2026-03-01T10:15:30.123456Z")), "2026-03-01T10:15:30.123456")),
             Arguments.of(OffsetDateTime.parse("2026-03-01T10:00+02:00"),
                 forms(MetricReads.Family.INSTANT, "2026-03-01T08:00:00.000000")),
             Arguments.of(LocalDateTime.of(2026, 3, 1, 10, 0),

@@ -115,16 +115,22 @@ public class PgcryptoSecretResolver implements SecretResolver {
         List<String> audience = SecretAudience.current();
         Key key = new Key(tenantId, name);
         Kept held = kept.getIfPresent(key);
-        // Named in the label: a wrong master key or a damaged row says which secret of which tenant.
-        Optional<Row> read = Jdbc.queryOne(adminDs, "reading secret " + name + " (tenant " + tenantId + ")",
-            READ_SQL, ps -> {
-                ps.setObject(1, held == null ? null : held.ciphertext(), Types.BINARY);
-                ps.setString(2, masterKey);
-                ps.setBoolean(3, audience.isEmpty());
-                ps.setArray(4, ps.getConnection().createArrayOf("text", audience.toArray()));
-                ps.setLong(5, tenantId);
-                ps.setString(6, name);
-            }, rs -> new Row(rs.getBytes(1), rs.getBoolean(2), rs.getString(3)));
+        // Named in the label: a failed read says which secret of which tenant; one the key does not read, in words (#2884).
+        Optional<Row> read;
+        try {
+            read = Jdbc.queryOne(adminDs, "reading secret " + name + " (tenant " + tenantId + ")",
+                READ_SQL, ps -> {
+                    ps.setObject(1, held == null ? null : held.ciphertext(), Types.BINARY);
+                    ps.setString(2, masterKey);
+                    ps.setBoolean(3, audience.isEmpty());
+                    ps.setArray(4, ps.getConnection().createArrayOf("text", audience.toArray()));
+                    ps.setLong(5, tenantId);
+                    ps.setString(6, name);
+                }, rs -> new Row(rs.getBytes(1), rs.getBoolean(2), rs.getString(3)));
+        } catch (RuntimeException e) {
+            if (SecretUnreadableException.causedBy(e)) throw SecretUnreadableException.named(name);
+            throw e;
+        }
         if (read.isEmpty()) {
             kept.invalidate(key);
             return Optional.empty();   // no secret was read, so there is nothing to audit

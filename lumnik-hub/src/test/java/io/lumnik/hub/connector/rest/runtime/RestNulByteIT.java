@@ -14,7 +14,10 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.charset.Charset;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,6 +25,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.configureFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -89,6 +93,47 @@ class RestNulByteIT {
             .containsExactly("1");
         assertThat(rows("SELECT records_in || '=' || records_out || '+' || records_skipped"
             + " FROM connector.connector_run WHERE connector_id = '" + id + "'")).containsExactly("3=2+1");
+    }
+
+    /** #2871: GraphQL answers null for a row the caller may not see: counted and kept apart, the others land. */
+    @Test
+    void aNullWhereARowBelongsIsDeadLetteredAlone() {
+        stubFor(get(urlPathEqualTo("/pods")).willReturn(okJson("{\"items\":[{\"id\":\"a\"},null,{\"id\":\"c\"}]}")));
+        String table = table("null");
+        UUID id = seed(endpoint(table, ""));
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(rows("SELECT external_id FROM " + table + " ORDER BY external_id")).containsExactly("a", "c");
+        assertThat(rows("SELECT error_message FROM connector.connector_dead_letter WHERE connector_id = '" + id + "'"))
+            .singleElement().asString().contains("the source sent null where a row belongs");
+        assertThat(rows("SELECT records_in || '=' || records_out || '+' || records_skipped"
+            + " FROM connector.connector_run WHERE connector_id = '" + id + "'")).containsExactly("3=2+1");
+    }
+
+    /** #2871: what a run says of an answer it would misread, and what it reads of one that names its encoding. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", value = {
+        "json | iso-8859-1   | application/json                      | -                                                                       | names no encoding",
+        "json | iso-8859-1   | application/json; charset=iso-8859-1  | -                                                                       | -",
+        "xml  | iso-8859-1   | text/xml                              | <?xml version='1.0' encoding='ISO-8859-1'?>                            | -",
+        "xml  | windows-1252 | text/xml                              | -                                                                       | names no encoding"})
+    void aRunReadsTheEncodingItIsTold(String format, String written, String contentType, String prologue, String refusal) {
+        String body = format.equals("json") ? "{\"items\":[{\"id\":\"a\",\"status\":{\"phase\":\"Orléans\"}}]}"
+            : (prologue == null ? "" : prologue) + "<r><items><id>a</id><status><phase>Orléans</phase></status></items></r>";
+        stubFor(get(urlPathEqualTo("/pods")).willReturn(aResponse().withStatus(200).withHeader("Content-Type", contentType)
+            .withBody(body.getBytes(Charset.forName(written)))));
+        String table = table("enc");
+        UUID id = seed(endpoint(table, format.equals("xml") ? ",\"response_format\":\"xml\"" : ""));
+
+        RunStatus ended = run(id);
+
+        if (refusal == null) {
+            assertThat(ended).isInstanceOf(RunStatus.Completed.class);
+            assertThat(rows("SELECT phase FROM " + table)).containsExactly("Orléans");
+        } else {
+            assertThat(ended).isInstanceOfSatisfying(RunStatus.Failed.class, f -> assertThat(f.message()).contains(refusal));
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

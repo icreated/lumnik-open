@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.text.Text;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.auth.Received;
 import java.util.*;
 import java.util.function.Function;
@@ -11,15 +12,32 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * @param body     the body, without the credential the source repeated in it ({@code SecretRedactor})
- * @param received the answer as the source sent it, which the pagination reads the next page's address from
+ * @param body       the body, without the credential the source repeated in it ({@code SecretRedactor})
+ * @param received   the answer as the source sent it, which the pagination reads the next page's address from
+ * @param unreadable why its bytes are no text to read rows from ({@link AnswerText}), null when they are
  */
-public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json, Received received) {
+public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json, Received received,
+                           String unreadable) {
 
-    private static final ObjectMapper M = Mappers.reading().build();
+    /** One JSON value, whole: a second one glued behind it was dropped with the rows it held (#2871). */
+    private static final ObjectMapper M = Mappers.strict().build();
 
     public static RestResponse of(int status, Map<String,List<String>> headers, String body) {
         return new RestResponse(status, headers == null ? Map.of() : headers, body, asJson(body));
+    }
+
+    /** What the wire brought. */
+    static RestResponse of(int status, Map<String, List<String>> headers, AnswerText answer) {
+        RestResponse read = of(status, headers, answer.text());
+        return new RestResponse(status, read.headers, read.body, read.json, read.received, answer.unreadable());
+    }
+
+    /**
+     * Refuses an answer whose text lost a letter, before a row is read off it. Asked once the status is a success
+     * ({@link ResponseStatusGuard}): an error page is told by its status, whatever it is written in.
+     */
+    public void requireReadable() {
+        if (unreadable != null) throw new ConnectorException(unreadable);
     }
 
     /** A body that is not JSON is an empty object: {@code JsonBodyParser} refuses it. */
@@ -30,12 +48,12 @@ public record RestResponse(int status, Map<String,List<String>> headers, String 
 
     /** One nothing was hidden in. */
     public RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json) {
-        this(status, headers, body, json, new Received(headers, body, RestResponse::asJson, null));
+        this(status, headers, body, json, new Received(headers, body, RestResponse::asJson, null), null);
     }
 
     /** This response, its body read by {@code reading}. */
     public RestResponse withJson(Function<String, JsonNode> reading) {
-        return new RestResponse(status, headers, body, reading.apply(body), received.readBy(reading));
+        return new RestResponse(status, headers, body, reading.apply(body), received.readBy(reading), unreadable);
     }
 
     public Optional<String> header(String name) { return header(headers, name); }
@@ -60,10 +78,14 @@ public record RestResponse(int status, Map<String,List<String>> headers, String 
         Matcher type = MEDIA_TYPE.matcher(header);
         if (!type.lookingAt() || !MEDIA_TYPES.contains(type.group(1).toLowerCase(Locale.ROOT))) return "an unrecognised Content-Type";
         String known = type.group(1).toLowerCase(Locale.ROOT);
-        Matcher charset = CHARSET.matcher(header);
-        if (!charset.find()) return "Content-Type " + known;
-        String cs = charset.group(1).toLowerCase(Locale.ROOT);
-        return "Content-Type " + known + (CHARSETS.contains(cs) ? ";charset=" + cs : " with an unrecognised charset");
+        return "Content-Type " + known + charsetIn(header).map(charset -> charset.toLowerCase(Locale.ROOT))
+            .map(cs -> CHARSETS.contains(cs) ? ";charset=" + cs : " with an unrecognised charset").orElse("");
+    }
+
+    /** The {@code charset} a Content-Type names, as written. */
+    static Optional<String> charsetIn(String contentType) {
+        Matcher charset = CHARSET.matcher(contentType);
+        return charset.find() ? Optional.of(charset.group(1)) : Optional.empty();
     }
 
     /** A media type, {@code type/subtype}, then the header's end or its parameters (RFC 9110 §8.3). */

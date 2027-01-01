@@ -1,6 +1,9 @@
 package io.lumnik.hub.ask;
 
+import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.SqlLexer;
+import java.util.List;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -51,5 +54,17 @@ class SqlRelationTest {
         "FROM"})
     void anythingElseIsNotRead(String from) {
         assertThat(read(from)).isNull();
+    }
+
+    /** Two tables under one alias are two tables: a star of each may give another column at one place. */
+    @Test
+    void aStarIsOfItsTableNotOfItsAlias() {
+        String orders = "connector.v_commande";
+        SchemaCard card = new SchemaCard("x", List.of(new SchemaCard.Table(orders, "Commande", List.of(new SchemaCard.Column("statut", "text", "statut")))));
+        for (String second : List.of("un a", "deux a")) {
+            List<SqlLexer.Token> t = SqlLexer.tokenize("SELECT 1 FROM (SELECT a.*, o.statut AS s FROM un a, " + orders + " o UNION SELECT a.*, o.statut FROM " + second + ", " + orders + " o) x WHERE x.s = 'A'");
+            SqlRelation.Source source = SqlRelation.sourceOf(t, t.size() - 3, card);
+            assertThat(source.column()).as(second).isEqualTo(second.equals("un a") ? "s" : null);
+        }
     }
 }

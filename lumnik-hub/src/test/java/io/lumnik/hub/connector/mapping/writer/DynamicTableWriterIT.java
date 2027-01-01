@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
+import io.lumnik.hub.connector.runtime.RunFailureText;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +12,8 @@ import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -371,6 +374,30 @@ class DynamicTableWriterIT {
         () -> writer.write(specWithUniqueIndex, List.of(Map.of("code", "OK")), List.of(sysB), 1L))))
         .as("a real duplicate-data constraint violation must not be swallowed as a lost creation race")
         .hasStackTraceContaining("duplicate");
+  }
+
+  /** #2873: the index a manifest declares is named by its columns; what the row holds is not said. */
+  @ParameterizedTest
+  @CsvSource({"false, 'a row of this source is added, it replaces none'", "true, ''"})
+  void aDeclaredUniqueIndexThatRefusesARowNamesItsColumns(boolean keyed, String rule) {
+    String table = "test_uidx2873_" + System.nanoTime();
+    MappingTarget.Table spec = new MappingTarget.Table("tenant_1_data", table, true, MappingTarget.OnConflict.SKIP,
+        List.of(new MappingTarget.Index(List.of("city"), false), new MappingTarget.Index(List.of("email", "site"), true)),
+        false, keyed ? List.of("code") : null);
+    writeOne(spec, table, "h1", Map.of("code", "1", "email", "a@x.fr", "site", "N", "city", "Lyon"));
+
+    assertThatThrownBy(() -> writeOne(spec, table, "h2", Map.of("code", "2", "email", "a@x.fr", "site", "N", "city", "Paris")))
+        .satisfies(e -> assertThat(RunFailureText.of(e))
+            .startsWith("two rows hold the same email, site, which target.indexes declares unique (SQLSTATE 23505)")
+            .contains(rule).doesNotContain("a@x.fr", "withheld")
+            .satisfies(said -> assertThat(said.contains("replaces none")).isEqualTo(!keyed)));
+  }
+
+  private void writeOne(MappingTarget.Table spec, String table, String hash, Map<String, Object> row) {
+    Map<String, Object> sys = Map.of("_row_hash", hash + "_" + table, "_tenant", 1L, "_mapping", table,
+        "_run_id", UUID.randomUUID(), "_mapping_version", 1, "_source", "test");
+    TenantContext.runAsSystem(() -> QuarkusTransaction.requiringNew().run(
+        () -> writer.write(spec, List.of(row), List.of(sys), 1L)));
   }
 
   /** Waits for both racers to be ready, then fires {@code writer.write} on the release signal. */

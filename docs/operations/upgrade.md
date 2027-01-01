@@ -71,6 +71,128 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
 
+### Coming to v1.28.0 { #coming-to-v1-28-0 }
+
+**Install `lm` 1.24.0 with the hub.** One thing to check **before** the upgrade: the `.env` you start the hub with.
+
+#### Upgrade with the keys you have { #upgrade-with-the-keys-you-have }
+
+**Who is concerned:** a hub with an entity that declares `resolution:`.
+
+**What you see:** the hub remembers the `LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET` of its first start. Under another one, it resolves nothing
+and says so.
+
+**The gesture, before you upgrade:** keep your `.env` as it is. After the upgrade, ask the hub for its keys as an `lm_integrator`:
+
+```bash
+curl -s http://localhost:8080/api/platform/health -H "Authorization: Bearer $(lm token)" | jq -c .keys     # {"status":"ok"…}
+```
+
+If a key is `wrong`, see [Started with other keys](backup-restore.md#started-with-other-keys).
+
+#### Ask refuses some totals { #ask-refuses-some-totals }
+
+**Who is concerned:** a hub with Ask.
+
+**What you see:** some totals and averages that came back are now refused, *"the total may count some rows several times"*. Some of them
+were wrong: a customer with two orders counted twice. Others were right, but nothing showed it. Two tables of a connector (`t_…`) joined
+together are the usual case.
+
+**The gesture:** ask your usual questions once. For a refused one, declare the key in the `match` of an
+[entity](../entities.md), or declare the total as a [metric](../apps/metrics.md). See
+[Asking for a total](../transparency/ask-rules.md#asking-for-a-total-over-rows-that-have-others).
+
+#### `lm ask` needs `lm_user` { #lm-ask-needs-lm-user }
+
+**Who is concerned:** an account that runs `lm ask` or `lm chat` with `lm_integrator` alone.
+
+**What you see:** the command is refused. An account with `lm_user` alone can now ask.
+
+**The gesture:** grant `lm_user` to that account in Keycloak, then sign in again with `lm login`.
+
+#### A table taken out of a manifest stops { #a-table-taken-out-of-a-manifest-stops }
+
+**Who is concerned:** a connector that has a table or an endpoint its manifest does not name.
+
+**What you see:** it was still read. The next `lm apply` stops it, keeps its rows and names it. A renamed table counts as one that left.
+
+**The gesture:** read the warnings of your next `lm apply`. To keep a table, write it in the manifest. See
+[Take a table out of the manifest](../connectors/index.md#take-a-table-out-of-the-manifest).
+
+#### A date that now comes with a time { #a-date-that-now-comes-with-a-time }
+
+**Who is concerned:** a JDBC or CSV column that is a date in the hub, and a date with a time at the source.
+
+**What you see:** the run stops and names the column. Until now the hours were lost without a word.
+
+**The gesture:** the message says how to change the table. See
+[A date that gains a time](../connectors/jdbc.md#a-date-that-gains-a-time).
+
+#### A source that does not name its encoding { #a-source-that-does-not-name-its-encoding }
+
+**Who is concerned:** a REST, XML or SOAP source that answers in another encoding than UTF-8 and does not say so, or prints a text after
+its JSON. A Kafka topic with such messages (Pro).
+
+**What you see:** the run fails. Until now, broken letters landed, and what came after the JSON was dropped without a word. On Kafka,
+the message goes to the dead letters and the topic goes on.
+
+**The gesture:** ask the owner of the source.
+
+- **Another encoding:** add the `charset` to its `Content-Type`. See [Accents](../connectors/rest.md#accents-the-encoding-of-an-answer).
+- **A text after the JSON:** answer the JSON alone.
+- **Kafka:** write the messages in UTF-8, then send them again.
+
+#### An entity that reads another's minutes { #an-entity-that-reads-anothers-minutes }
+
+**Who is concerned:** an entity that reads a [span](../entities-readings.md#time-in-a-condition-spans) of another entity, such as minutes
+out of range.
+
+**What you see:** it keeps working, and its metrics are computed again once in the first minutes. Its next `lm apply` is refused.
+
+**The gesture:** declare the span on the entity that needs it.
+
+#### `down.sh` stops everything { #down-sh-stops-everything }
+
+**Who is concerned:** a self-host stack with the TLS proxy, Search or services of your own override files.
+
+**What you see:** `deploy/selfhost/down.sh` stops them too. With `--volumes`, it also deletes the search index, and resets the project
+named in `.env`.
+
+**The gesture:** start them again the way you did the first time.
+
+#### Helm: another option to upgrade { #helm-another-option-to-upgrade }
+
+**Who is concerned:** a Helm install upgraded with `--reuse-values`.
+
+**What you see:** that option leaves out the chart's new defaults.
+
+**The gesture:** use `--reset-then-reuse-values` instead. It needs Helm 3.14 or later.
+
+#### A hub started in a time zone { #a-hub-started-in-a-time-zone }
+
+**Who is concerned:** a hub you start in another zone than UTC, with `timestamp` columns that have no zone.
+
+**What you see:** `lm entity get`, `lm view`, the metrics, the chat, the processes and the workflows show these times as the database holds
+them. They were shifted by the hub's zone.
+
+**The gesture:** read again the conditions of your processes on these columns. The filters of a view were already right.
+
+#### A PostgreSQL source that does not answer { #a-postgresql-source-that-does-not-answer }
+
+**Who is concerned:** an alert on the time a source takes to be reported down.
+
+**What you see:** a PostgreSQL source that goes down is reported after up to 12 seconds, where it was 5. Oracle keeps 5.
+
+**The gesture:** give the alert that time.
+
+#### A JDBC provider of your own { #a-jdbc-provider-of-your-own }
+
+**Who is concerned:** a hub built with a JDBC provider you wrote.
+
+**What you see:** it does not compile: `notPageable` is new.
+
+**The gesture:** implement it. See [Writing a provider](../connectors/jdbc/writing-a-provider.md).
+
 ### Coming to v1.27.0 { #coming-to-v1-27-0 }
 
 **Install `lm` 1.23.0 with the hub.** One check comes **before** the upgrade: the names of your models.

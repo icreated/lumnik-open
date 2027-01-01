@@ -576,6 +576,17 @@ public final class RowWatchStore {
             });
     }
 
+    /** A claim given back for {@code wait}: what the baseline reads is still being written (#2876). */
+    public static void postpone(Connection c, long tenant, UUID process, UUID token, Duration wait) {
+        Jdbc.update(c, "RowWatchStore.postpone", "UPDATE core.process_row_watch SET leased_until = now() + make_interval(secs => ?)"
+            + MINE + " AND baseline_token = ?", ps -> {
+                ps.setLong(1, wait.toSeconds());
+                ps.setLong(2, tenant);
+                ps.setObject(3, process);
+                ps.setObject(4, token);
+            });
+    }
+
     /**
      * Why the baseline failed — or why an Entity's apply disabled its Process, written on the baseline the apply
      * started ({@code RowRollFit#disable}, #2304) — kept on the watch until a reset or the flip: what

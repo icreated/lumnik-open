@@ -10,7 +10,7 @@
 | **Over** | any table of a scope's card: a raw `connector.t_*`, or a fused `connector.v_*` |
 | **Renders** | `lm view -f FILE` or `lm view NAME` (list, filters, one record's detail); the TUI's `:view`; the PWA's *Records* tab |
 | **Store** | `lm view apply` / `lm view rm` — `lm_integrator`, scope-bound; reads `lm_user` |
-| **Bounds** | 1 000 rows and a 5-second statement timeout per read, read-only, tenant-isolated; when more rows match, `lm view` ends with `first 1000 rows shown; more match — narrow with --filter` (`-o json`: `"truncated": true`) |
+| **Bounds** | 1 000 rows and a 5-second statement timeout per read, read-only, tenant-isolated; when more rows match, `lm view` ends with `first 1000 rows shown; more match — narrow with --filter` (`-o json`: `"truncated": true`), and the TUI's title with `1000+` |
 | **Edition** | Open |
 
 A view is a title, a table and the columns worth looking at. Over an [entity](../entities.md) it
@@ -315,6 +315,14 @@ SO-000010  P-1004  EN LITIGE  77.00   2026-08-12
 
 To make it a number, declare [`parse-number`](../connectors/transformers.md#parse-number-numbers-are-1-23456-or-123)
 in the connector. Both filters then find the order.
+
+**A column with a [unit](../units.md):** the filter compares the figure as stored, in its stored unit, even when
+the list shows pounds. For a weight stored in kg, `kg>3000` means 3 000 kg. The app writes that unit beside the value
+and on the filter's chip. `lm view` writes it under the table when the list shows another unit, or no row:
+
+```text
+filters compare the stored figures: kg in kg
+```
 
 There is no other operator. There is no "not equal": `!=` and `<>` are refused, and the refusal
 names the operator:

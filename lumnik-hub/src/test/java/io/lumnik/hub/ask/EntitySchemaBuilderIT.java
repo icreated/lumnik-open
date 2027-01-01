@@ -88,6 +88,7 @@ class EntitySchemaBuilderIT {
         assertThat(name.label()).isEqualTo("name");           // no label declared → canonical name
         assertThat(table.label()).as("the entity's own display name, for a view that declares no title")
                 .isEqualTo("Clients ACME");
+        assertThat(table.key()).as("#2882: one row per match key").containsExactly("customer_code");
     }
 
     @Test

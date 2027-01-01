@@ -10,8 +10,8 @@
 | `view-generate` | `POST /api/views/generate` | `lm view generate` | **10** | all |
 | `decision-explanation` | `POST /api/inbox/{id}/explanation` | `lm inbox get --explain`, the PWA's **Expliquer** | **10** | all |
 | `search` | `GET /api/search` | `lm search query`, the PWA Search tab | 60 | all |
-| `platform-chat` | `POST /api/platform/rag/chat` | `lm chat`, `lm ask` | 60 | Pro |
-| `user-chat` | `POST /api/rag/chat` | the PWA chat | 60 | Pro |
+| `user-chat` | `POST /api/rag/chat` | the PWA chat, `lm chat`, `lm ask` | 60 | Pro |
+| `platform-chat` | `POST /api/platform/rag/chat` | your scripts, and an `lm` older than 1.24.0 | 60 | Pro |
 | `platform-search` | `POST /api/platform/rag/search` | `lm rag search` | 60 | Pro |
 | `source-probe` | `POST /api/platform/sources/jdbc/test`, `/jdbc/discover`, `/jdbc/add`, `/sources/rest/probe`, `/sources/rest/from-openapi` | `lm source jdbc test`, `discover`, `add`, `lm source rest probe`, `from-openapi` | 60 | all |
 | `scim` | `/scim/v2/Users` | your IdP's provisioning | **600** | Pro |
@@ -110,7 +110,7 @@ $ docker compose -f docker-compose.selfhost.yml config hub | grep RATELIMIT
 On the kind cluster `up.sh` built:
 
 ```bash
-helm --kube-context kind-lumnik upgrade lumnik deploy/helm/lumnik --reuse-values \
+helm --kube-context kind-lumnik upgrade lumnik deploy/helm/lumnik --reset-then-reuse-values \
   --set 'hub.extraEnv[0].name=LUMNIK_RATELIMIT_DEFAULT_RPM' --set-string 'hub.extraEnv[0].value=120'
 kubectl --context kind-lumnik rollout restart deployment/lumnik-hub
 ```

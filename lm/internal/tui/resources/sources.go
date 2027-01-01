@@ -24,6 +24,7 @@ type Sources struct {
 	items  []types.Connector
 	all    []types.Connector // every connector the hub listed; items is what the / filter shows
 	textFilter
+	keeper[types.Connector]
 	app         *tview.Application
 	offLoop     offLoop
 	inFlight    inFlight // the guard on e, y, ^R, ^P, Del and t's scope sync (#1147, #1156, #1158)
@@ -32,7 +33,7 @@ type Sources struct {
 	toast       func(string)
 	sortCol     *style.ColumnSort
 	onSelect    func()
-	onEnter     func(connectorID, name, kind string) // wired by App: REST → :endpoints, others → :runs
+	onEnter     func(connectorID, name, typeID string) // wired by App: REST → :endpoints, others → :runs
 	onScopeEdit func(id string, current []string)
 	confirm     ConfirmAs                // wired by App: Del, and the scope sync offered after t (#1138)
 	onDead      func(connectorID string) // wired by App: D → :dlq filtered on the connector
@@ -65,7 +66,7 @@ func NewSources(app *tview.Application, c *client.Client, onError, toast func(st
 }
 
 // SetOnEnter is called by the App to wire Enter → :endpoints (rest) or :runs (others).
-func (c *Sources) SetOnEnter(fn func(connectorID, name, kind string)) { c.onEnter = fn }
+func (c *Sources) SetOnEnter(fn func(connectorID, name, typeID string)) { c.onEnter = fn }
 
 // SetOnScopeEdit is wired by the App so pressing `t` opens the scope-edit modal (the key
 // predates the rename; `s` is sort).
@@ -146,14 +147,14 @@ func (c *Sources) renderList(list []types.Connector, err error) {
 		return
 	}
 	c.mu.Lock()
-	prev := selectedKey(c.table, c.items, connectorKey)
+	c.hold(c.table, c.items, connectorKey)
 	c.all = list
 	c.items = filterRows(list, c.q, func(ct types.Connector) []string {
 		return []string{ct.Name, ct.TypeID, kindFor(ct.TypeID), ct.Schedule, ct.Status, strings.Join(ct.Tags, ",")}
 	})
 	c.applySort()
 	c.render()
-	reselect(c.table, c.items, connectorKey, prev)
+	c.land(c.table, &c.items, connectorKey)
 	c.mu.Unlock()
 	if c.onSelect != nil { // an open describe panel follows the fresh row
 		c.onSelect()
@@ -218,7 +219,11 @@ func (c *Sources) render() {
 }
 
 // SetTextFilter narrows the table to the connectors holding q (#1120); "" shows them all.
-func (c *Sources) SetTextFilter(q string) { c.q = q; c.renderList(c.all, nil) }
+func (c *Sources) SetTextFilter(q string) {
+	c.drop(c.table, c.items, connectorKey)
+	c.q = q
+	c.renderList(c.all, nil)
+}
 
 func connectorKey(ct types.Connector) string { return ct.ID }
 
@@ -297,7 +302,7 @@ func (c *Sources) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyEnter:
 		if c.onEnter != nil {
 			if sel, ok := c.selectedItem(); ok {
-				c.onEnter(sel.ID, sel.Name, kindFor(sel.TypeID))
+				c.onEnter(sel.ID, sel.Name, sel.TypeID)
 			}
 		}
 		return nil

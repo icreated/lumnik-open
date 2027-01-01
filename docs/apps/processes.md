@@ -227,8 +227,8 @@ warning: This table has no declared key. Each changed version is observed as a n
 
 `on.table` can be the view of a `match:` Entity: `connector.v_<entity>`. A change in any of the
 Entity's source tables re-evaluates the **fused row** it belongs to. So `when` may read columns that no
-single source holds: a credit limit from the ERP and a segment from the CRM. A row that leaves a source's file, or
-that takes another key, re-evaluates the fused row it was part of too: what the other sources say then shows.
+single source holds: a credit limit from the ERP and a segment from the CRM. When a row leaves a source's file, or takes
+another key, its fused row is evaluated again too, with what the other sources say.
 Deleting a connector or an endpoint re-evaluates nothing.
 
 ```yaml
@@ -544,7 +544,8 @@ a new row, so it decides again — what the apply's warning announced.
   the read finds inside is where it starts. A small table is read before the apply answers, and
   `lm process list` already says `observing`. A large one is read in the background
   (`baselining`, then `observing`), from where the apply stopped: a row that lands inside before the
-  read reaches it is part of the starting point. A re-apply that changes the table or the condition reads again; one that
+  read reaches it is part of the starting point. If a run is writing the table when you apply, its rows are part of it too:
+  `lm process list` says `baselining` meanwhile. A re-apply that changes the table or the condition reads again; one that
   changes the message, the type, the key or the fields keeps what was seen.
 - **You apply the Entity again.** The process takes a new starting point when the change can alter a value: `match:`, the
   sources or their order, the column read, a join, `prefer:`, a formula, a unit. A new label, or a column added or removed,
@@ -827,6 +828,7 @@ Each gesture is recorded in the [audit trail](../security/index.md#the-audit-tra
 | apply refused: `spec.on.table '…' is not in the '…' scope` | the scope's card does not carry that table: a misspelled name, or an `ext.*` table no run has created yet | `lm source schema --scope <tag>`, then fix the name. For an `ext.*` table, wait for the first run to complete (the hub refreshes the card itself); if the table is still missing, `lm source rediscover --scope <tag>` |
 | apply refused: `spec.on.table '…' is a resolution: Entity …` | a process on an Entity that has a `resolution:` is not supported yet | declare it on a `match:` Entity, or on one of the raw tables the message names |
 | apply refused: `spec.on.table '…' joins connector.t_…, which cannot fire` | no connector fills one of the Entity's lookup tables | run the connector that fills it, then apply again |
+| `lm process list` and `lm status` say `suspended: metric m_open, joined by its entity, is invalid: …` | the metric no longer computes, so the column the condition reads is empty | read the end of the message: it says what the metric misses, often a column its entity lost. Put it back. The process then goes on by itself |
 | apply refused: `an index on … cannot serve this key … join the two columns as text …` | a join compares a date or a timestamp with a text column | give both columns the same kind in the connector or the Entity |
 | a lookup change decided nothing yet | the work runs in the background, and waits for its index | wait; the decisions arrive in `lm inbox`. A process turned off waits too |
 | apply refused `409`: `Entity … was applied while this process was: apply the process again` | the Entity changed between the check and the write | apply the process again |

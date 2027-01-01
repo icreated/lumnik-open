@@ -123,9 +123,11 @@ type Runs struct {
 	items    []types.Run
 	all      []types.Run // every run the hub listed; items is what the / filter shows
 	textFilter
+	keeper[types.Run]
 	mu       sync.Mutex
 	app      *tview.Application
 	offLoop  offLoop
+	title    string    // the page and its drill-down; a full page adds its cutNote
 	inFlight inFlight // the guard on c (#1147)
 	sort     *style.ColumnSort
 	// The drill-downs, at most one of them set: :sources leads here by connector, :endpoints by
@@ -140,7 +142,7 @@ type Runs struct {
 
 func NewRuns(app *tview.Application, c *client.Client, toast func(string)) *Runs {
 	t := newListTable()
-	t.SetTitle(" :runs ").SetBorder(true)
+	t.SetTitle(drillTitle(":runs", "", "", "")).SetBorder(true)
 	style.ApplyChrome(t.Box)
 	style.ApplyTableSelection(t)
 	r := &Runs{
@@ -149,6 +151,7 @@ func NewRuns(app *tview.Application, c *client.Client, toast func(string)) *Runs
 		app:    app,
 		toast:  toast,
 		sort:   style.NewColumnSort(runSortColumns),
+		title:  t.GetTitle(),
 	}
 	r.setHeader(false)
 	t.SetInputCapture(r.handleKey)
@@ -200,8 +203,10 @@ func (r *Runs) setFilters(connectorID, endpointID, label, name string) {
 	r.mu.Lock()
 	r.filterID = connectorID
 	r.filterEndpointID = endpointID
+	r.drop(r.table, r.items, runKey)
 	r.mu.Unlock()
-	r.table.SetTitle(drillTitle(":runs", label, connectorID+endpointID, name))
+	r.title = drillTitle(":runs", label, connectorID+endpointID, name)
+	r.table.SetTitle(r.title)
 	r.Refresh()
 }
 
@@ -232,27 +237,34 @@ func (r *Runs) Refresh() {
 		// and the extra pass it buys must ask the question the user is now asking.
 		connectorID, endpointID := r.filters()
 		list, err := r.client.RunList(connectorID, endpointID, client.RunsPageCap)
-		return func() { r.renderList(list, err) }
+		return func() {
+			if c, e := r.filters(); c != connectorID || e != endpointID {
+				return // another drill-down landed meanwhile: its own round brings its runs
+			}
+			r.renderList(list, err)
+		}
 	})
 }
 
 func (r *Runs) renderList(list []types.Run, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.hold(r.table, r.items, runKey)
 	if err != nil {
+		r.items = nil // the runs are off the screen: c must not reach one
 		r.table.Clear()
 		r.setHeader(false)
 		r.table.SetCell(1, 0, dataCell(fmt.Sprintf("ERROR: %v", err)))
 		return
 	}
-	prev := selectedKey(r.table, r.items, runKey)
 	r.all = list
+	r.table.SetTitle(r.title + cutNote(len(list), client.RunsPageCap, r.q))
 	r.items = filterRows(list, r.q, func(run types.Run) []string {
 		return []string{run.ID, run.ConnectorLabel(), run.EndpointLabel(), run.StatusLabel(), run.TriggeredBy}
 	})
 	r.applySort()
 	r.render()
-	reselect(r.table, r.items, runKey, prev)
+	r.land(r.table, &r.items, runKey)
 }
 
 // SetTextFilter narrows the table to the runs holding q (#1120); "" shows them all.
@@ -260,6 +272,7 @@ func (r *Runs) SetTextFilter(q string) {
 	r.mu.Lock()
 	all := r.all
 	r.q = q
+	r.drop(r.table, r.items, runKey)
 	r.mu.Unlock()
 	r.renderList(all, nil)
 }

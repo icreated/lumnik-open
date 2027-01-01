@@ -32,3 +32,11 @@ test('fiches mounts one representation chosen by the viewport', () => {
   assert.equal((src.match(/<\$\{Table\}/g) || []).length, 1);
   assert.ok(/rowRepresentation\(/.test(src), 'fiches does not pick through rowRepresentation');
 });
+
+// #2885: on a phone a UUID left 38 pixels to the name, and a key of 300 characters widened the page
+test('a long key wraps wherever it is shown, and leaves the name more than half of the card', () => {
+  const css = read('styles.css');
+  assert.match(css, /\n\.card \.key \{[^}]*max-width: 45%;[^}]*overflow-wrap: anywhere/);
+  assert.match(css, /\n#sheet, \.panel \{ overflow-wrap: anywhere/);
+  assert.match(css, /\n\.chip \{[^}]*overflow-wrap: anywhere/);
+});

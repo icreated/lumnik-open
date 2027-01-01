@@ -85,7 +85,8 @@ P-1011  Roulements Porto 1011      2007          55           1            {}
 |---|---|
 | a group (P-1000, P-1005, P-1011) | that group's values |
 | no group: no order in progress (P-1001) | `0` for a sum or a count; empty for anything else (`min`, `max`, `avg`…) |
-| no stored result yet (just applied, invalid, or computed before this version: the entity's apply asks for a new one) | empty |
+| no result yet: it was just applied | empty, until it is computed |
+| an invalid metric: `lm metric list` says why | empty, until the metric is repaired |
 | two groups once the keys are compared (`1` and `1.0`) | empty: which one is not guessed |
 
 A row without its key (an empty `code`) meets no group: its values are empty, never 0.
@@ -210,8 +211,7 @@ JOINED     En cours par client · result 3 · as of 2026-12-10 23:58
   again; only those that enter the condition decide. Put the most selective column first: the
   customer before the date.
 - **The first result, or a new definition of the metric:** a starting point, read silently. So
-  is a change of the entity's join. The same manifest applied again, the metric's or its entity's, is not a new
-  definition: no decision is lost, none is raised.
+  is a change of the entity's join. Applying the same manifest again changes nothing: no decision is lost, none is raised.
 - **What the decision keeps:** the result it read (its number, its date), each joined value its
   condition, its message or its `emit.fields` read, with its unit and its definition. A formula's
   definition names every measure it reads, as a decision on a metric cites it, with its `parts`
@@ -303,6 +303,7 @@ The file on the sales desk's server:
 - **A metric with no result yet:** the run fails before it writes anything, with failure
   `generation`: `metric open_by_customer has no result yet: the columns joined from it would be
   empty — run the export again once it is computed`.
+- **An invalid metric:** the run fails the same way, and says why: `metric open_by_customer is invalid: …`.
 - `lm entity export` (the one-shot CSV of the entity) still writes the entity's own columns only.
 
 ## Ask about it

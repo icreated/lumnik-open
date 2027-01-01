@@ -57,16 +57,17 @@ public class FolderRun {
   public void end(MappingTarget.Table spec, long tenantId, UUID connectorId, UUID runId, UUID lot, Map<String, Instant> redated) {
     if (!FileOrder.in(adminDs, spec.name())) return;   // no row was ever written
     redate(adminDs, spec, tenantId, lot, redated);
-    boolean emits = gate.emission(tenantId, DynamicTableWriter.fqnUnquoted(spec)).emits();
     Set<RowKey> keys = keysOver(tenantId, spec.name());
-    long changed = Jdbc.transaction(adminDs, "FolderRun.end", (Jdbc.TxFunction<Long>) c -> {
+    String table = DynamicTableWriter.fqnUnquoted(spec);
+    long changed = gate.told(tenantId, table, told -> Jdbc.transaction(adminDs, "FolderRun.end", (Jdbc.TxFunction<Long>) c -> {
+      gate.hold(c, tenantId, table, told);
       long taken = 0;
-      for (RowKey key : keys) taken += take(c, spec, tenantId, connectorId, runId, lot, key, emits);
+      for (RowKey key : keys) taken += take(c, spec, tenantId, connectorId, runId, lot, key, told.emits());
       RunMutations.record(c, tenantId, runId, spec.schema(), spec.name(), taken, 0);
       Jdbc.update(c, "FolderRun.judged", "UPDATE connector.connector_run SET folder_judged = true WHERE id = ?", ps -> ps.setObject(1, runId));
       return taken;
-    });
-    if (changed > 0) stats.recordCounts(runId, DynamicTableWriter.fqnUnquoted(spec), (int) Math.min(changed, Integer.MAX_VALUE), 0);
+    }));
+    if (changed > 0) stats.recordCounts(runId, table, (int) Math.min(changed, Integer.MAX_VALUE), 0);
   }
 
   /** How the Entities this tenant reads know a row of the table; one whose definition or tables cannot be read is left out, said. */

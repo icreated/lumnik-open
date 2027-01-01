@@ -1,7 +1,9 @@
 package resources
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -22,8 +24,11 @@ type Endpoints struct {
 	endpoints []types.Endpoint
 	all       []types.Endpoint // every endpoint the hub listed; endpoints is what the / filter shows
 	textFilter
+	keeper[types.Endpoint]
 	mu          sync.Mutex
 	connectorID string
+	name        string // the connector's, "" when unknown
+	typeID      string // the connector's type, "" when unknown
 	onEnter     func(endpointID, name string)
 	onDead      func(connectorID, endpointID, name string) // wired by App: D → :dlq filtered on the endpoint
 	onSelect    func()
@@ -64,11 +69,32 @@ func NewEndpoints(app *tview.Application, c *client.Client, toast, onError func(
 func (p *Endpoints) View() tview.Primitive { return p.table }
 
 func (p *Endpoints) Hints() string {
-	return "Enter: → runs · D: dead letters · T: test · P: probe a path · ^P: enable/disable · C: reset cursor · Del: purge rows · d: describe · y: yank · r: refresh · Esc: ← sources"
+	rest := ""
+	if p.isRest() {
+		rest = "T: test · P: probe a path · "
+	}
+	return "Enter: → runs · D: dead letters · " + rest + "^P: enable/disable · C: reset cursor · Del: purge rows · d: describe · y: yank · r: refresh · Esc: ← sources"
 }
 
-// SetFilter narrows the page to one connector's endpoints; name, when known, titles it (#1175).
-func (p *Endpoints) SetFilter(connectorID, name string) {
+// isRest is true for an unknown type too: the hub judges.
+func (p *Endpoints) isRest() bool { return p.typeID == "" || p.typeID == output.RestConnectorType }
+
+// rest refuses gesture, a key only a REST source answers, on a source of another type (#2886) — in the words of
+// lm source rest test.
+func (p *Endpoints) rest(gesture string) error {
+	if p.isRest() {
+		return nil
+	}
+	return output.RequireRestConnector(p.typeID, cmp.Or(p.name, output.ShortID(p.filter())), gesture)
+}
+
+// SetFilter narrows the page to one connector's endpoints; name, when known, titles it (#1175). The type says which
+// columns and keys mean something for them.
+func (p *Endpoints) SetFilter(connectorID, name, typeID string) {
+	if connectorID != p.filter() { // none of the other connector's endpoints is under the cursor any more
+		p.endpoints, p.all, p.keeper = nil, nil, keeper[types.Endpoint]{}
+	}
+	p.name, p.typeID = name, typeID
 	p.mu.Lock()
 	p.connectorID = connectorID
 	p.mu.Unlock()
@@ -89,7 +115,12 @@ func (p *Endpoints) Refresh() {
 			return func() { p.renderList("", nil, nil) }
 		}
 		eps, err := p.client.Endpoints(connectorID)
-		return func() { p.renderList(connectorID, eps, err) }
+		return func() {
+			if connectorID != p.filter() {
+				return // another connector's page opened meanwhile: its own round brings its endpoints
+			}
+			p.renderList(connectorID, eps, err)
+		}
 	})
 }
 
@@ -101,6 +132,7 @@ func (p *Endpoints) filter() string {
 }
 
 func (p *Endpoints) renderList(connectorID string, eps []types.Endpoint, err error) {
+	p.hold(p.table, p.endpoints, endpointKey)
 	if connectorID == "" || err != nil {
 		p.endpoints = nil
 		p.table.Clear()
@@ -113,22 +145,28 @@ func (p *Endpoints) renderList(connectorID string, eps []types.Endpoint, err err
 		}
 		return
 	}
-	prev := selectedKey(p.table, p.endpoints, endpointKey)
 	p.all = eps
 	p.endpoints = filterRows(eps, p.q, func(e types.Endpoint) []string {
-		return []string{e.Name, e.Method, e.Path, e.Schedule, e.LastRunStatus}
+		return p.ofType([]string{e.Name, e.Method, e.Path, e.Schedule, e.LastRunStatus})
 	})
 	p.render()
-	if !reselect(p.table, p.endpoints, endpointKey, prev) && p.table.GetRowCount() > 1 {
-		p.table.Select(1, 0) // a new drill-down, or the endpoint is gone: start at the top
+	if !p.land(p.table, &p.endpoints, endpointKey) && p.table.GetRowCount() > 1 {
+		p.table.Select(1, 0) // a new drill-down: start at the top
 	}
 }
 
 func (p *Endpoints) renderHeader() {
-	headers := []string{"NAME", "METHOD", "PATH", "SCHEDULE", "LAST_RUN", "STATUS", "ENABLED"}
-	for c, h := range headers {
+	for c, h := range p.ofType([]string{"NAME", "METHOD", "PATH", "SCHEDULE", "LAST_RUN", "STATUS", "ENABLED"}) {
 		p.table.SetCell(0, c, tview.NewTableCell(h).SetSelectable(false).SetExpansion(1).SetTextColor(tcell.ColorYellow))
 	}
+}
+
+// ofType drops METHOD and PATH from a row's cells where the source has neither: a JDBC endpoint is a table.
+func (p *Endpoints) ofType(cells []string) []string {
+	if p.isRest() {
+		return cells
+	}
+	return slices.Delete(cells, 1, 3)
 }
 
 func (p *Endpoints) renderRows() [][]string {
@@ -142,7 +180,7 @@ func (p *Endpoints) renderRows() [][]string {
 		if !e.Enabled {
 			enabled = "no"
 		}
-		rows = append(rows, []string{e.Name, e.Method, e.Path, e.Schedule, lastRun, e.LastRunStatus, enabled})
+		rows = append(rows, p.ofType([]string{e.Name, e.Method, e.Path, e.Schedule, lastRun, e.LastRunStatus, enabled}))
 	}
 	return rows
 }
@@ -153,7 +191,7 @@ func (p *Endpoints) render() {
 	for r, row := range p.renderRows() {
 		for c, v := range row {
 			cell := dataCell(v).SetExpansion(1)
-			if c == 5 && style.ColorsEnabled() { // STATUS column
+			if c == len(row)-2 && style.ColorsEnabled() { // STATUS column
 				cell.SetTextColor(endpointStatusColor(v))
 			}
 			p.table.SetCell(r+1, c, cell)
@@ -162,7 +200,11 @@ func (p *Endpoints) render() {
 }
 
 // SetTextFilter narrows the table to the endpoints holding q (#1120); "" shows them all.
-func (p *Endpoints) SetTextFilter(q string) { p.q = q; p.renderList(p.filter(), p.all, nil) }
+func (p *Endpoints) SetTextFilter(q string) {
+	p.drop(p.table, p.endpoints, endpointKey)
+	p.q = q
+	p.renderList(p.filter(), p.all, nil)
+}
 
 func endpointKey(e types.Endpoint) string { return e.ID }
 
@@ -333,8 +375,12 @@ func (p *Endpoints) SelectedDescribe() (string, string, bool) {
 		enabled = "true"
 	}
 	esc := tview.Escape
-	body := fmt.Sprintf("id:              %s\nconnector:       %s\nname:            %s\nmethod:          %s\npath:            %s\nschedule:        %s\nenabled:         %s\nlast_run_at:     %s\nlast_run_status: %s\n",
-		esc(ep.ID), esc(ep.ConnectorID), esc(ep.Name), esc(ep.Method), esc(ep.Path),
+	call := ""
+	if p.isRest() {
+		call = fmt.Sprintf("method:          %s\npath:            %s\n", esc(ep.Method), esc(ep.Path))
+	}
+	body := fmt.Sprintf("id:              %s\nconnector:       %s\nname:            %s\n%sschedule:        %s\nenabled:         %s\nlast_run_at:     %s\nlast_run_status: %s\n",
+		esc(ep.ID), esc(ep.ConnectorID), esc(ep.Name), call,
 		esc(ep.Schedule), enabled, lastRun, esc(ep.LastRunStatus))
 	return "endpoint/" + ep.Name, body, true
 }
@@ -348,11 +394,19 @@ func (p *Endpoints) SelectedYank() (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return strings.TrimSpace(fmt.Sprintf("- name: %s\n  method: %s\n  path: %s\n  schedule: %s\n", ep.Name, ep.Method, ep.Path, ep.Schedule)), true
+	call := ""
+	if p.isRest() {
+		call = fmt.Sprintf("  method: %s\n  path: %s\n", ep.Method, ep.Path)
+	}
+	return strings.TrimSpace(fmt.Sprintf("- name: %s\n%s  schedule: %s\n", ep.Name, call, ep.Schedule)), true
 }
 
 // preflight is T: the one request a run of the endpoint would send, nothing written (#1117).
 func (p *Endpoints) preflight() {
+	if err := p.rest("T tests the endpoints of a REST source"); err != nil {
+		say(p.onError, err.Error())
+		return
+	}
 	ep, ok := p.selectedItem()
 	if !ok || p.show == nil {
 		return
@@ -383,6 +437,10 @@ func (p *Endpoints) preflight() {
 
 // probe is P: sample one path of the connector's API and draft its endpoint fragment (#1117).
 func (p *Endpoints) probe() {
+	if err := p.rest("P probes a path of a REST source"); err != nil {
+		say(p.onError, err.Error())
+		return
+	}
 	connectorID := p.filter()
 	if p.ask == nil || p.show == nil || connectorID == "" || p.inFlight.busy("P", p.toast) {
 		return

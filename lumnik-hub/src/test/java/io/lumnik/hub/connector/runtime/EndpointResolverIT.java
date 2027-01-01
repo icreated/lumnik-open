@@ -5,9 +5,13 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.testsupport.EventItSupport;
 import io.quarkus.arc.Arc;
+import io.lumnik.testkit.auth.TestIdentity;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
@@ -24,7 +28,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 @QuarkusTest
 class EndpointResolverIT {
@@ -32,6 +40,8 @@ class EndpointResolverIT {
     @Inject EndpointResolver resolver;
     @Inject ConnectorRepository connectors;
     @Inject ConnectorEndpointRepository endpoints;
+    @Inject ConnectorRunRepository runs;
+    @InjectSpy FlatConnectorEndpointMigration migration;
     @Inject UserTransaction utx;
 
     @Test
@@ -145,6 +155,53 @@ class EndpointResolverIT {
 
         ConnectorEndpoint ep = TenantContext.callAsSystem(() -> endpoints.findById(ids.get(0)));
         assertThat(ep.getConfig()).containsEntry("count", 1);
+    }
+
+    /** #2874: what left the manifest, or was turned off, is not read by a run asked by hand either. */
+    @Test
+    void a_connector_whose_endpoints_are_all_off_runs_none() {
+        UUID connectorId = EventItSupport.runInTxAsSystem(utx, () -> {
+            Connector c = new Connector();
+            c.setTenantId(1L);
+            c.setName("all-off-" + System.nanoTime());
+            c.setTypeId("jdbc-generic");
+            c.setConfig(Map.of("url", "jdbc:postgresql://x/y", "user", "u", "dialect", "postgres"));
+            connectors.persist(c);
+            connectors.flush();
+            persistEndpoint(c.getId(), "t_left");
+            persistEndpoint(c.getId(), "t_off");
+            endpoints.update("enabled = false where connectorId = ?1", c.getId());
+            return c.getId();
+        });
+
+        assertThat(TenantContext.callAsSystem(() -> resolver.resolveEnabled(connectorId))).isEmpty();
+        given().headers(TestIdentity.tenantAndUser(1)).post("/api/platform/connectors/" + connectorId + "/run")
+            .then().statusCode(422).body("error", containsString("no runnable endpoint"));
+        assertThat(TenantContext.callAsSystem(() -> runs.count("connectorId", connectorId))).as("no run was made").isZero();
+    }
+
+    /** #2874: an apply writes the first endpoint, and turns it off, between this run's count and its own insert. */
+    @Test
+    void an_endpoint_that_arrives_off_while_the_run_resolves_is_not_run() {
+        UUID connectorId = EventItSupport.runInTxAsSystem(utx, () -> {
+            Connector c = new Connector();
+            c.setTenantId(1L);
+            c.setName("off-meanwhile-" + System.nanoTime());
+            c.setTypeId("hello-world");
+            c.setConfig(Map.of("count", 1));
+            connectors.persist(c);
+            connectors.flush();
+            return c.getId();
+        });
+        doAnswer(ensure -> {
+            QuarkusTransaction.requiringNew().run(() -> {
+                persistEndpoint(connectorId, "t_meanwhile");
+                endpoints.update("enabled = false where connectorId = ?1", connectorId);
+            });
+            return ensure.callRealMethod();
+        }).when(migration).ensureSyntheticEndpoint(any());
+
+        assertThat(TenantContext.callAsSystem(() -> resolver.resolveEnabled(connectorId))).isEmpty();
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

@@ -168,7 +168,7 @@ func (a *Ambiguous) submit(name string) {
 	a.submitGen++
 	gen := a.submitGen
 	a.spawn(func() {
-		list, err := a.client.EntityAmbiguous(name, 200, 0)
+		list, err := a.client.EntityAmbiguous(name, listLimit, 0)
 		a.enqueue(func() {
 			if a.submitGen != gen {
 				return // superseded by a newer submit
@@ -180,6 +180,7 @@ func (a *Ambiguous) submit(name string) {
 				return
 			}
 			a.active = ambiguousActive{entity: name, items: list}
+			a.flex.SetTitle(" :ambiguous " + cutNote(len(list), listLimit, ""))
 			a.history.SetText(ambiguousHistoryPlaceholder)
 			a.applySort()
 			a.render()

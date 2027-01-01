@@ -20,4 +20,8 @@ public class SecretNotServedException extends ConfigValidationException implemen
         super("secret " + name + " does not serve scope " + String.join(", ", audience)
             + ": lm secret scope " + name + " SCOPES replaces the scopes it serves");
     }
+
+    SecretNotServedException(String message) {
+        super(message);
+    }
 }

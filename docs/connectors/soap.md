@@ -104,6 +104,8 @@ The same partners as the [REST quickstart](rest.md#quickstart), in the same
 - Write every path **without namespace prefixes**: `Customer`, not `ns1:Customer`.
 - `response_path` is a plain dotted path to the repeated element. A page holding a single element
   is still read.
+- Accents need nothing from you when the service names its encoding, as in `<?xml version="1.0" encoding="ISO-8859-1"?>`.
+  Without a name, the answer must be in UTF-8.
 - A body with neither `{{cursor}}` nor `{{page}}` is sent once: there is no next page to ask for.
 
 !!! warning "Nothing is written until the last page is read"

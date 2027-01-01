@@ -1,6 +1,8 @@
 package resources
 
 import (
+	"fmt"
+
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/rivo/tview"
@@ -20,6 +22,21 @@ func newListTable() *tview.Table {
 		return t.GetInnerRect() // the box's own: its layout set the rect just before this Draw
 	})
 	return t
+}
+
+// listLimit is the rows a list page asks the hub for.
+const listLimit = 200
+
+// cutNote ends the title of a page of n rows that came back full: the hub may hold more, and a / filter searched only
+// these (#2886). "" when the page is the whole list.
+func cutNote(n, limit int, q string) string {
+	if n < limit {
+		return ""
+	}
+	if q != "" {
+		return fmt.Sprintf("· %d+ · / searched only these %d ", n, n)
+	}
+	return fmt.Sprintf("· %d+ ", n)
 }
 
 // drillTitle is a drill-down page's title: what it is narrowed to, by name — or by the id's first

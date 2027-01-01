@@ -42,7 +42,7 @@ import java.util.Set;
 final class ReaggregationGuard {
 
     /** The words that end a {@code FROM} list at its own depth. */
-    private static final Set<String> FROM_END = Set.of("where", "group", "having", "order", "limit", "offset", "fetch",
+    static final Set<String> FROM_END = Set.of("where", "group", "having", "order", "limit", "offset", "fetch",
         "union", "intersect", "except", "window", "for");
 
     private ReaggregationGuard() {}

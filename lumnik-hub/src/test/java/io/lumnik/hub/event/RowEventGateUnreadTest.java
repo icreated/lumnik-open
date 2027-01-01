@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -59,7 +60,7 @@ class RowEventGateUnreadTest {
         when(c.prepareStatement(anyString())).thenReturn(ps);
         when(ps.executeQuery()).thenReturn(mock(ResultSet.class));   // no workflow, webhook, rule or process
         EntityProcessTargets targets = mock(EntityProcessTargets.class);
-        when(targets.keyColumns(1L, TABLE)).thenThrow(new IllegalStateException("registry reload failed"));
+        when(targets.keyColumns(1L, TABLE, List.of())).thenThrow(new IllegalStateException("registry reload failed"));
 
         assertThatThrownBy(() -> gate(ds, targets).emission(1L, TABLE))
             .hasMessage("the event subscriptions of connector.t_orders could not be read (an internal step failed):"

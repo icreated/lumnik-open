@@ -233,6 +233,9 @@ public class AskToSqlAgent implements AskPort {
             return new AskResult(abstention.answer(), "", List.of(), 0, null, abstention.otherDoors()).withAbstained();
         }
 
+        // the rules below read where a condition ends: a fence after the last one hid it from them (#2883)
+        rawSql = SqlGuard.bare(rawSql);
+
         // #1098: a value the question names as a category, a status or a code is an equality, whatever the model wrote.
         // Before any guard reads the SQL: the domain guard then checks the value, and the SQL shown is the SQL that ran.
         String exact = NamedValues.asEqualities(rawSql, question);
@@ -242,6 +245,10 @@ public class AskToSqlAgent implements AskPort {
         }
         // #2841: an empty value is never the highest, and a day that bounds an open date is whole on a timestamp too
         rawSql = OpenDateGuard.canonical(RankedValues.emptyLast(rawSql, question), question);
+        // #2883: what the question denies is left out, never another value kept; a negation keeps the rows whose cell is
+        // empty; a row that names nothing names nothing missing
+        rawSql = EmptyCells.kept(DeniedValue.leftOut(rawSql, question, card), question, card);
+        rawSql = OrphanReferences.given(rawSql, question, card);
 
         String safeSql;
         try {
@@ -295,6 +302,13 @@ public class AskToSqlAgent implements AskPort {
             return new AskResult(openDate.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
 
+        // #2883: « not delivered » is never one other status alone
+        var deniedValue = DeniedValue.check(tokens, question, card);
+        if (deniedValue.isPresent()) {
+            LOG.infof("DeniedValue refused a value kept where the question leaves one out (scope %s)", scope);
+            return new AskResult(deniedValue.get().message(lang), safeSql, List.of(), 0).withAbstained();
+        }
+
         // #2150: the metric views the model's SQL reads, found once for the guard below and for the citation. A metric
         // with no groups is one row, already aggregated: counting it answers 1 with the metric's authority, never its
         // number.
@@ -318,6 +332,12 @@ public class AskToSqlAgent implements AskPort {
             LOG.infof("JoinedSumGuard refused a joined metric column, an Entity formula or a period formula added over "
                 + "rows (scope %s)", scope);
             return new AskResult(joinedSum.get().message(lang), safeSql, List.of(), 0).withAbstained();
+        }
+        // #2882: a column added over the rows a join repeats counts its row once per row of the other table
+        var multipliedSum = MultipliedSumGuard.check(tokens, card);
+        if (multipliedSum.isPresent()) {
+            LOG.infof("MultipliedSumGuard refused a sum over the rows a join repeats (scope %s)", scope);
+            return new AskResult(multipliedSum.get().message(lang), safeSql, List.of(), 0).withAbstained();
         }
         // #2315: a figure an Entity declares as a formula is read from its column, never built again from its operands
         var declaredFormula = DeclaredFormulaGuard.check(tokens, card);
@@ -1221,7 +1241,7 @@ public class AskToSqlAgent implements AskPort {
                 List<String> labels = distinctLabels(named);
                 while (rs.next()) {
                     Map<String,Object> row = new LinkedHashMap<>();
-                    for (int i = 1; i <= n; i++) row.put(labels.get(i - 1), Jdbc.cell(rs.getObject(i)));
+                    for (int i = 1; i <= n; i++) row.put(labels.get(i - 1), Jdbc.cell(TemporalText.read(rs, i)));
                     out.add(row);
                 }
                 // the labels the SQL wrote, a repeated one too: the answer's keys number it (customer_id_2)

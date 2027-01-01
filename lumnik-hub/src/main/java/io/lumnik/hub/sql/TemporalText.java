@@ -1,5 +1,7 @@
 package io.lumnik.hub.sql;
 
+import com.fasterxml.jackson.annotation.JsonValue;
+import io.lumnik.hub.connector.mapping.Infinity;
 import org.postgresql.util.PGobject;
 
 import java.math.BigDecimal;
@@ -7,6 +9,7 @@ import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.Date;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -49,14 +52,86 @@ public final class TemporalText {
      * The text a row value is shown as, null staying null. A timestamp is its UTC instant
      * ({@code 2026-07-01T00:00:00Z}, microseconds kept): its own {@code toString()} is the wall
      * clock in the hub JVM's zone with no offset (#1303, #1310). A date keeps its {@code yyyy-MM-dd};
+     * {@code infinity} is itself, and a year before 1 or past 9999 is ISO's: {@code -4711} is 4712 BC (#2878);
      * anything else is {@code String.valueOf}.
      */
     public static String render(Object value) {
         return switch (value) {
             case null -> null;
+            case java.util.Date d when Infinity.is(d) -> Infinity.text(d);
             case Timestamp t -> t.toInstant().toString();
+            case Date d -> d.toLocalDate().toString();
             default -> String.valueOf(value);
         };
+    }
+
+    /**
+     * Cell {@code i} of {@code rs}'s row, a date or a time being what PostgreSQL holds (#2878). The driver's own reading builds
+     * it in the calendar and the zone of this JVM: a day of the ten Rome skipped in October 1582 comes out ten days later,
+     * and one its zone skipped, 30 December 2011 in Samoa, the day after. A {@code timestamp} is read in UTC, as the session
+     * compares it ({@link #utcSession}). {@code infinity} stays the driver's, which {@link Infinity} knows.
+     */
+    public static Object read(ResultSet rs, int i) throws SQLException {
+        Object held = switch (rs.getMetaData().getColumnTypeName(i)) {
+            case "date" -> {
+                LocalDate day = rs.getObject(i, LocalDate.class);
+                yield day == null || day.equals(LocalDate.MAX) || day.equals(LocalDate.MIN) ? null : date(day);
+            }
+            case "timestamptz" -> {
+                OffsetDateTime at = rs.getObject(i, OffsetDateTime.class);
+                yield at == null || at.equals(OffsetDateTime.MAX) || at.equals(OffsetDateTime.MIN) ? null : Timestamp.from(at.toInstant());
+            }
+            case "timestamp" -> {
+                LocalDateTime at = rs.getObject(i, LocalDateTime.class);
+                yield at == null || at.equals(LocalDateTime.MAX) || at.equals(LocalDateTime.MIN) ? null
+                    : Timestamp.from(at.toInstant(ZoneOffset.UTC));
+            }
+            case null, default -> null;
+        };
+        return held == null ? rs.getObject(i) : held;
+    }
+
+    /** The clock of a {@code timestamp} that {@link #read} gave: in UTC, never in this JVM's zone. */
+    public static LocalDateTime clock(Timestamp read) {
+        return LocalDateTime.ofInstant(read.toInstant(), ZoneOffset.UTC);
+    }
+
+    private static Date date(LocalDate day) {
+        Date built = Date.valueOf(day);
+        return built.toLocalDate().equals(day) ? built : new HeldDate(built, day);
+    }
+
+    /** A day this JVM's calendar or zone does not have: its own, whatever {@code java.sql.Date} makes of it. */
+    private static final class HeldDate extends Date {
+
+        private final LocalDate day;
+
+        HeldDate(Date built, LocalDate day) {
+            super(built.getTime());
+            this.day = day;
+        }
+
+        @Override
+        public LocalDate toLocalDate() {
+            return day;
+        }
+
+        /** Jackson writes a {@code java.sql.Date}'s text for that exact class only. */
+        @JsonValue
+        @Override
+        public String toString() {
+            return day.toString();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Date date && day.equals(date.toLocalDate());
+        }
+
+        @Override
+        public int hashCode() {
+            return super.hashCode();
+        }
     }
 
     /**

@@ -13,7 +13,8 @@
 
 The connection is opened read-only, and every read is a `SELECT`. What the DBA sees:
 
-- **At most 5 connections per source.**
+- **At most 5 connections per source.** A cancelled run gives its connection back at once.
+- **A cancelled query stops on most servers.** See [When you cancel a run](#when-you-cancel-a-run).
 - **None while the hub is quiet**: an idle connection closes within a minute.
 - **A changed password needs no restart.** Once the hub can read the new one, the next
   connection opens with it.
@@ -354,8 +355,13 @@ The hub types each column from the source's declared type:
 | `timestamptz` | `TIMESTAMPTZ`, the same instant |
 | `date` | `DATE` |
 | `boolean`, `bit` | `BOOLEAN` |
-| everything else | `TEXT` |
+| `money` | `NUMERIC`: `$1,234.50` is `1234.5`. A currency without two decimals, a yen or a dinar, is `TEXT` |
+| everything else (`citext`, an `enum`, an array…) | `TEXT`, as PostgreSQL writes it |
 
+- **A `date` that becomes a `timestamp` at the source stops the run.** See
+  [A date that gains a time](#a-date-that-gains-a-time).
+- **A key or a watermark is a number, a text, a date, a time, a boolean or a `uuid`.** For another type, read a view: see
+  [A key of another type](#a-key-of-another-type).
 - **Oracle has its own list** and refuses a column outside it — see [Oracle](#oracle).
 - **A `NUMERIC` column keeps the value as the source holds it.** `195.08765` is stored
   `195.08765`; a `numeric(20,0)` id is stored whole.
@@ -642,14 +648,27 @@ break theirs.
   - To be sure of every row, fill the column or read the table in `mode: full`.
 - **Changing `mode`, `watermark_column` or `pk_columns` reads the table again once.** `IN` shows
   the full count; the table does not grow (run e9f1ce5b above).
-- **Changing the database in `url`, the `schema` or the `target` reads the table from the start too.** `lm apply` says
-  so and names what changed. The rows the old source landed stay in the hub table: to start from an empty one, run
-  `lm connector delete NAME` first, then apply again. A new host name for the same database also reads everything once;
-  nothing is doubled.
-  - Applied while a run is reading, a new `url` ends that run: it is `Failed`, names what changed, and the next run
-    reads the new source.
-  - A new `schema` or `target` of one table does not: the run finishes on the table it started with, and the next one reads
-    the new table from the start.
+- **Changing the `url`, the `schema` or the `target` reads the table from the start too.** See
+  [Point a connector at another database](#point-a-connector-at-another-database).
+
+### Point a connector at another database
+
+Change the `url` and apply. `lm apply` tells you what the next run does:
+
+```
+$ lm apply -f acme-invoices.yaml
+Applied connector "acme-invoices" — 1 endpoint
+! acme-invoices.yaml — 0 error(s), 1 warning(s)
+
+  WARN     spec
+          endpoint invoice: url changed since the last run — the next run reads the source from its start, and the rows already in the hub table stay
+          → To start from an empty table instead: lm connector delete acme-invoices, then apply again
+```
+
+- **Another database:** delete the connector first, as the message says. Otherwise the table holds the rows of both.
+- **The same database under a new host name:** just apply. Everything is read once more, and nothing is doubled.
+- **Another `schema` or `target`:** the same warning. With a new `target`, the old rows stay in the old hub table.
+- **Apply between two runs.** A new `url` ends the run in progress, `Failed`. A new `schema` or `target` waits for the next run.
 
 ### Restarting a table on purpose
 
@@ -718,6 +737,19 @@ Schemas  : connector, connector_refresh, core, demo, ext, identity, information_
 ```
 
 `Schemas` lists every schema of the database, granted or not.
+
+When there is no connection, the end of the message says what to correct:
+
+```
+$ printf '%s\n' "$DB_PASSWORD" | lm source jdbc test --password-stdin --url jdbc:postgresql://erp-db:5432/erp --user billing_reader
+Error: API error 502: JDBC test failed (SQLSTATE 28P01): the source refused the user or the password
+$ printf '%s\n' "$DB_PASSWORD" | lm source jdbc test --password-stdin --url jdbc:postgresql://erp-db:5432/erp2 --user postgres
+Error: API error 502: JDBC test failed (SQLSTATE 3D000): the source has no database of that name
+$ printf '%s\n' "$DB_PASSWORD" | lm source jdbc test --password-stdin --url jdbc:postgresql://erp-dbb:5432/erp --user postgres
+Error: API error 502: JDBC test failed (SQLSTATE 08001): host not resolved
+$ printf '%s\n' "$DB_PASSWORD" | lm source jdbc test --password-stdin --url jdbc:postgresql://erp-db:5439/erp --user postgres
+Error: API error 502: JDBC test failed (SQLSTATE 08001): connection failed
+```
 
 ### `discover`
 
@@ -866,6 +898,79 @@ Error: validation failed: 1 error(s)
 | No unknown key at the root of `spec` | WARNING | `spec.<key>` |
 | `metadata.scopes` declared | WARNING | `metadata.scopes` |
 
+## When you cancel a run
+
+`lm run cancel` ends the run, and the query on the database with it. Here the DBA looks before, then two seconds after:
+
+```
+$ psql -c "select pid, state, left(query,60) q from pg_stat_activity where query like '%total_by_day%' and pid<>pg_backend_pid()"
+ pid | state  |                              q                               
+-----+--------+--------------------------------------------------------------
+ 100 | active | SELECT "k" FROM "public"."total_by_day" ORDER BY "k" DESC LI
+(1 row)
+
+$ lm run cancel 34870658
+• cancellation requested — the run ends at once, or after the batch it is writing; re-read with: lm run get 34870658-42bf-42fb-bccf-19aaa9b360f9
+$ psql -c "select pid, state, left(query,60) q from pg_stat_activity where query like '%total_by_day%' and pid<>pg_backend_pid()"
+ pid | state | q 
+-----+-------+---
+(0 rows)
+```
+
+| Your source | The cancelled query |
+|---|---|
+| Oracle | stops at once |
+| PostgreSQL 14 and later, on Linux | stops within a second or two |
+| PostgreSQL 15 and later, on macOS, illumos or a BSD | stops once the DBA has run the command below |
+| any other PostgreSQL, or one that refuses the setting | runs to its end |
+
+```sql
+ALTER ROLE cmms_reader SET client_connection_check_interval = '1s';
+```
+
+`cmms_reader` is the hub's user on the source. If your DBA already set `client_connection_check_interval`, the hub keeps
+that value: `30s` stops the query within 30 seconds, `0` lets it run to its end.
+
+## When a column changes, or is no key
+
+### A date that gains a time
+
+`signed_on` was a `date`. The source made it a `timestamp`, and the next run stops before it writes:
+
+```
+$ lm run get e59ad84c
+ID        CONNECTOR       ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+e59ad84c  acme-contracts  contract  Failed  0   0    0        0             2027-01-01 11:13  2027-01-01 11:13  
+✖ run failed: column signed_on of connector.t_contract is a date since its first rows, and the source now gives it with a time, which would be lost: to retype it, delete the entities over this table, then `lm connector delete <connector> --force` (its rows go with it), apply the connector again and run it
+```
+
+The end of the message gives the steps, in order.
+
+### A key of another type
+
+The key of `order_state` is an `enum`. The run is refused:
+
+```
+$ lm run get bc92eb65
+ID        CONNECTOR    ENDPOINT     STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+bc92eb65  acme-states  order_state  Failed  0   0    0        0             2027-01-01 11:13  2027-01-01 11:13  
+✖ run failed: column state of public.order_state cannot be the key or the watermark: the hub cannot go on from a value of its type, state — read the table through a view that gives the column as text, or declare other columns
+```
+
+Create the view at the source, and name it in the manifest in place of the table:
+
+```sql
+CREATE VIEW v_order_state AS SELECT state::text AS state, n FROM order_state;
+```
+
+```
+$ lm run get 108da2be
+ID        CONNECTOR    ENDPOINT       STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+108da2be  acme-states  v_order_state  Completed  1   1    0        0             2027-01-01 11:13  2027-01-01 11:13  2027-01-01 11:13
+```
+
+`bytea`, `citext`, `inet` and `money` are refused the same way.
+
 ## Troubleshooting
 
 | Symptom | Cause | Gesture |
@@ -879,6 +984,9 @@ Error: validation failed: 1 error(s)
 | the hub log says the cursor was persisted by another configuration | `mode`, `watermark_column` or `pk_columns` changed | expected once; the table restarts and unchanged rows are skipped |
 | a deleted source row is still in the hub table | deletes are never propagated | delete the connector, then re-apply and run |
 | run `Failed`: `could not reach public.workorder (SQLSTATE 08001): host not resolved` | the hub cannot reach the source: an unknown host (`host not resolved`), nothing answering on the port (`connection failed`), or a network cut. The run stops there; the rows already written stay | check the source from where the hub runs. For a source retired on purpose, `lm connector pause NAME`: what it wrote stays readable |
+| run `Failed`: `could not open public.workorder (SQLSTATE 28P01): the source refused the user or the password` | the name or the password is wrong | correct `connection.user`, or the secret `password_env` names: `lm secret set <NAME>` |
+| run `Failed`: `could not open … (SQLSTATE …): the source refused the login` | the user may not connect, or not from the hub's address | ask the DBA to let this user in from the hub |
+| run `Failed`: `could not open … (SQLSTATE 3D000): the source has no database of that name` | the end of the `url` names a database the server does not have | correct `connection.url` |
 | a table is in `discover` but `add` refuses it | no primary key, or it is a view | declare `pk_columns` in a manifest |
 | `discover` lists nothing in a schema `test` shows | the wrong `--schema` (default `public`), or no `SELECT` grant on its tables | pass `--schema <name>`; grant `USAGE` on the schema and `SELECT` on its tables |
 | run `Failed`: `pk_columns (…) does not identify one row of …` | the declared `pk_columns` is not unique | declare the whole primary key — see [Per-table keys](#per-table-keys) |

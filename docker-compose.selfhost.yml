@@ -207,6 +207,7 @@ services:
       LUMNIK_SECRET_MASTER_KEY: ${LUMNIK_SECRET_MASTER_KEY:?set a strong key in .env — openssl rand -base64 32}
       LUMNIK_CRYPTO_SECRET_KEY: ${LUMNIK_CRYPTO_SECRET_KEY:?set a strong key in .env — openssl rand -base64 32}
       LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET: ${LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET:?set a strong secret in .env — openssl rand -base64 32}
+      LUMNIK_ENTITY_RESOLUTION_HMAC_KEY_ID: ${LUMNIK_ENTITY_RESOLUTION_HMAC_KEY_ID:-k1}
       # Kotlin scripts a connector manifest names as `script: hooks:<name>.kts` (docs/deploy.md): drop the
       # .kts files in deploy/selfhost/hooks/ — read-only in the hub, kept out of git, no restart needed.
       LUMNIK_HOOKS_DIR: /etc/lumnik/hooks

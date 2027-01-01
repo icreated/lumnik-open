@@ -104,6 +104,7 @@ class EntityResolutionPassConnectionHoldingIT {
     testPass.registry = registry;
     testPass.coverage = coverage;   // #748: runReplay snapshots and covers runs; the real store, on its own connections
     testPass.statistics = mock(CrosswalkStatistics.class);
+    testPass.witness = mock(ResolutionSecretWitness.class);
     testPass.batchSize = 500;
     testPass.adminDs = observingDataSource(adminDs, selectConnection);
     testPass.identities = identities;

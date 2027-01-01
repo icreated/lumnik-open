@@ -125,7 +125,7 @@ class AskToSqlAgentIT {
                 new SchemaCard.Table("connector.v_own_bags2547", "Own bags", List.of(
                     new SchemaCard.Column("bags", "numeric", "Bags", null, null, null, "sac"))))));
             Mockito.when(chatPort.chat(Mockito.anyString()))
-                .thenReturn("SELECT SUM(s.\"bags\") * 25 / SUM(o.\"bags\") AS kilos_per_bag "
+                .thenReturn("SELECT s.\"bags\" * 25 / o.\"bags\" AS kilos_per_bag "
                     + "FROM " + sharedView + " s, connector.v_own_bags2547 o")
                 .thenReturn("25 kg per bag.");
 

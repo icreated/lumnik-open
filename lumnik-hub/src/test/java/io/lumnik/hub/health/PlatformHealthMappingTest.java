@@ -7,9 +7,11 @@ import io.lumnik.hub.manifest.ModuleManifestRegistryFixture;
 import io.lumnik.hub.manifest.ModuleStatus;
 import io.lumnik.hub.search.SearchCapability;
 import io.lumnik.hub.search.SearchGate;
+import io.lumnik.hub.security.StoredKeys;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,11 +51,24 @@ class PlatformHealthMappingTest {
             .isEqualTo(new PlatformHealthResource.AskHealth("inactive", "readonly-role-check-failed"));
     }
 
+    /** #2884: a hub started with other keys is up, and says which are not the ones its data was stored with. */
+    @Test
+    void the_keys_that_are_not_the_right_ones_are_named() {
+        assertThat(PlatformHealthResource.keys(Optional.of(List.of()))).isEqualTo(new PlatformHealthResource.KeysHealth("ok", null));
+        assertThat(PlatformHealthResource.keys(Optional.of(List.of("LUMNIK_SECRET_MASTER_KEY"))))
+            .isEqualTo(new PlatformHealthResource.KeysHealth("wrong", List.of("LUMNIK_SECRET_MASTER_KEY")));
+        assertThat(PlatformHealthResource.keys(Optional.empty())).as("not asked: the rest of the health still answers")
+            .isEqualTo(new PlatformHealthResource.KeysHealth("unknown", null));
+    }
+
     @Test
     void the_door_lists_every_installed_module_including_the_inactive_one() {
         var door = new PlatformHealthResource();
         door.hardening = new ReadonlyHardening() {
             @Override public List<String> stillOpen() { return List.of(); } // no database here
+        };
+        door.keys = new StoredKeys() {
+            @Override public Optional<List<String>> wrong() { return Optional.of(List.of()); } // nor here
         };
         door.registry = ModuleManifestRegistryFixture.of(
             List.of(m("core", null), m("rag", List.of("llm"))), x -> true); // llm is not carried

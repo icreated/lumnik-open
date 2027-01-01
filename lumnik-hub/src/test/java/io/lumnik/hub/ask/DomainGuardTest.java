@@ -196,6 +196,28 @@ class DomainGuardTest {
     assertThat(guard.check("SELECT * FROM connector.v_a WHERE segment = 'PLATINUM'", card)).isPresent();
   }
 
+  /**
+   * #2883: the demo desk: the Entity declares the values of segment, and a source table of the same scope has a column of
+   * that name without any. A query that reads the Entity alone is judged on the Entity's.
+   */
+  @Test
+  void the_table_the_query_reads_gives_the_values() {
+    SchemaCard card = new SchemaCard("desk", List.of(
+        new SchemaCard.Table("connector.v_acmecustomer", "AcmeCustomer", List.of(
+            new SchemaCard.Column("segment", "text", "segment", null, null, List.of("GOLD", "SILVER", "BRONZE")))),
+        new SchemaCard.Table("connector.t_acme_desk_erp", "erp", List.of(new SchemaCard.Column("segment", "text", "segment")))));
+    String entity = "SELECT COUNT(*) FROM connector.v_acmecustomer ";
+    for (String where : List.of("WHERE segment = 'PLATINUM'", "WHERE \"segment\" <> 'PLATINUM'",
+        "WHERE segment IN ('GOLD','PLATINUM')", "WHERE segment IS DISTINCT FROM 'PLATINUM'", "c WHERE c.segment = 'PLATINUM'",
+        "WHERE v_acmecustomer.segment = 'PLATINUM'"))
+      assertThat(guard.check(entity + where, card)).as(where).map(DomainGuard.Violation::value).contains("PLATINUM");
+    assertThat(guard.check(entity + "WHERE segment = 'GOLD'", card)).isEmpty();
+    assertThat(guard.check("SELECT COUNT(*) FROM connector.t_acme_desk_erp WHERE segment = 'PLATINUM'", card))
+        .as("the source table declares no value").isEmpty();
+    assertThat(guard.check(entity + "v JOIN connector.t_acme_desk_erp e ON e.code = v.code WHERE segment = 'PLATINUM'", card))
+        .as("two tables read, two answers").isEmpty();
+  }
+
   @Test
   void fails_open_on_function_wrapped_column() {
     // lower(segment) = 'platinum' is ambiguous — we must NOT block it (better to miss than over-block).

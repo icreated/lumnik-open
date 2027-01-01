@@ -2,6 +2,7 @@ package io.lumnik.hub.process;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
+import io.lumnik.hub.sql.TemporalText;
 
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -51,7 +52,7 @@ public final class SourceRows {
     public static Map<String, Object> toMap(ResultSet rs) throws SQLException {
         ResultSetMetaData md = rs.getMetaData();
         Map<String, Object> out = new LinkedHashMap<>();
-        for (int i = 1; i <= md.getColumnCount(); i++) out.put(md.getColumnLabel(i), rs.getObject(i));
+        for (int i = 1; i <= md.getColumnCount(); i++) out.put(md.getColumnLabel(i), TemporalText.read(rs, i));
         return out;
     }
 }

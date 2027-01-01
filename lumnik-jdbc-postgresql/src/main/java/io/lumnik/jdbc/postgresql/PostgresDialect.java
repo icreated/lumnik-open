@@ -11,12 +11,16 @@ import org.postgresql.PGProperty;
 import org.postgresql.jdbc.SslMode;
 import org.postgresql.util.PSQLException;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.*;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 @ApplicationScoped
@@ -128,6 +132,20 @@ public class PostgresDialect implements JdbcDialect {
     p.put(PGProperty.SOCKET_FACTORY.getName(), KeepAliveSocketFactory.class.getName());
     read.ifPresent(r -> p.put(PGProperty.SOCKET_TIMEOUT.getName(), String.valueOf(r.toSeconds())));
     return p;
+  }
+
+  /**
+   * The server looks every second whether its client is still there (#2875): a query that sorts or aggregates sends nothing
+   * before its end, so a cancelled run, a stopped hub or a lost one left it running to that end, holding its locks. Since
+   * PostgreSQL 14, on Linux. A value somebody gave, for the server, the database or the user, stands, 0 too: only the
+   * server's own default is changed. By {@code SET}, which any user may, where {@code set_config} is a function its owner may
+   * have revoked.
+   */
+  @Override
+  public Optional<String> optionalSessionSql() {
+    return Optional.of("DO $$ BEGIN IF pg_catalog.version() ~* 'linux' AND EXISTS (SELECT 1 FROM pg_catalog.pg_settings "
+        + "WHERE name = 'client_connection_check_interval' AND source = 'default') "
+        + "THEN SET client_connection_check_interval = '1s'; END IF; END $$");
   }
 
   @Override
@@ -297,22 +315,60 @@ public class PostgresDialect implements JdbcDialect {
   /**
    * A {@code time} as a {@link LocalTime} and a {@code timetz} as an {@link OffsetTime}, every digit: pgJDBC's
    * {@code getObject} reads both as a {@code java.sql.Time}, to the millisecond, a timetz moved into the JVM's zone
-   * (#2601). pgJDBC reads 24:00 as {@code LocalTime.MAX}. The type is looked up only for a value the driver read as a
-   * {@code java.sql.Time}: every other cell is read once.
+   * (#2601). pgJDBC reads 24:00 as {@code LocalTime.MAX}. A {@code timestamp} as a {@link LocalDateTime}, its digits: the
+   * driver's {@code Timestamp} is in the JVM's zone (#2877).
    *
    * <p>An array and an {@code xml} as PostgreSQL writes them ({@code {a,b}}): the driver hands an object of its own,
-   * which no row can hold, and one such column made its whole table unreadable (#2723).
+   * which no row can hold, and one such column made its whole table unreadable (#2723). A {@code money} by
+   * {@link #money}: the driver cannot read one from 1,000 on (#2877).
    */
   @Override
   public Object readColumn(ResultSet rs, int index) throws SQLException {
-    Object value = rs.getObject(index);
-    if (value instanceof Array || value instanceof SQLXML) return rs.getString(index);
-    if (!(value instanceof Time)) return value;
     return switch (rs.getMetaData().getColumnTypeName(index)) {
+      case "money" -> money(rs.getString(index));
+      case "timestamp" -> timestamp(rs, index);
       case "time" -> rs.getObject(index, LocalTime.class);
       case "timetz" -> offsetTime(rs, index);
-      default -> value;
+      case null, default -> {
+        Object value = rs.getObject(index);
+        yield value instanceof Array || value instanceof SQLXML ? rs.getString(index) : value;
+      }
     };
+  }
+
+  /**
+   * The amount of a {@code money} PostgreSQL writes with two decimals, whatever its symbol and its separators ({@code
+   * -$1,234.50}, {@code 1 234,50 €}), as the driver reads one below 1,000: a {@code Double}, while that keeps every digit.
+   * The text of any other, a yen or a dinar: which separator is the decimals' cannot be told there. A source writes all of
+   * its amounts one way.
+   */
+  static Object money(String written) {
+    if (written == null || !TWO_DECIMALS.matcher(written).matches()) return written;
+    boolean negative = written.indexOf('-') >= 0 || written.indexOf('(') >= 0;
+    BigDecimal amount = new BigDecimal(new BigInteger((negative ? "-" : "") + NOT_A_DIGIT.matcher(written).replaceAll("")), 2);
+    double read = amount.doubleValue();
+    return BigDecimal.valueOf(read).compareTo(amount) == 0 ? (Object) read : amount;
+  }
+
+  private static final Pattern TWO_DECIMALS = Pattern.compile("\\D*\\d.*?[.,]\\d\\d\\D*");
+  private static final Pattern NOT_A_DIGIT = Pattern.compile("\\D");
+
+  /** An infinite one stays the driver's own, which the hub knows. */
+  private static Object timestamp(ResultSet rs, int index) throws SQLException {
+    LocalDateTime clock = rs.getObject(index, LocalDateTime.class);
+    return LocalDateTime.MAX.equals(clock) || LocalDateTime.MIN.equals(clock) ? rs.getObject(index) : clock;
+  }
+
+  /** What the hub keeps as text and PostgreSQL compares again as it sorts. A domain's type is the one beneath it. */
+  private static final Set<String> PAGEABLE = Set.of("int2", "int4", "int8", "smallserial", "serial", "bigserial", "oid", "numeric",
+      "float4", "float8", "bool", "text", "varchar", "bpchar", "char", "name", "date", "timestamp", "timestamptz", "time",
+      "timetz", "uuid");
+
+  @Override
+  public Optional<String> notPageable(ResultSetMetaData md, int index) throws SQLException {
+    String type = md.getColumnTypeName(index);
+    return PAGEABLE.contains(type) ? Optional.empty() : Optional.of("the hub cannot go on from a value of its type, " + type
+        + " — read the table through a view that gives the column as text, or declare other columns");
   }
 
   /**

@@ -89,7 +89,7 @@ func TestFriendlyAskError_anUnreadableAnswerIsNotAnUnreachablePlatform(t *testin
 	var out struct {
 		Answer int `json:"answer"`
 	}
-	err := client.ReadAnswer("POST /api/platform/rag/chat", []byte(`{"answer":"text"}`), &out)
+	err := client.ReadAnswer("POST /api/rag/chat", []byte(`{"answer":"text"}`), &out)
 
 	msg := friendlyAskError(err, "atelier")
 

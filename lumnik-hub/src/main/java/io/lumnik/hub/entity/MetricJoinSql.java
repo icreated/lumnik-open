@@ -16,6 +16,7 @@ import java.sql.Connection;
 import io.lumnik.hub.sql.JsonbSql;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,7 +91,7 @@ public final class MetricJoinSql {
 
     /**
      * What the apply of {@code m} requires, on the apply's transaction, after the Entity's own lock: no cycle through what
-     * it reads, no metric's values read through another Entity's view — asked of every Entity — then, for its own metric
+     * it reads, no metric's values, formula or span read through another Entity's view — asked of every Entity — then, for its own metric
      * joins, each metric's definition held shared until the commit (its write waits, against a delete or a re-apply), and per join a valid metric of the Entity's own owner that
      * {@link MetricJoiners#mismatch} finds nothing against, whose keys meet the Entity's columns.
      */
@@ -135,36 +136,64 @@ public final class MetricJoinSql {
 
     /**
      * An Entity built on another's view maps none of that Entity's metric values: read through it, they would follow no
-     * generation the reader can name (#2288, until a reader records it). Nor any of its formulas (#2300).
+     * generation the reader can name (#2288, until a reader records it). Nor any of its formulas (#2300) or of its spans
+     * (#2879), whose minutes move with the date their readings attest, a row changed or not.
      */
     static void refuseMetricValuesReadThrough(Connection c, EntityManifest m, long tenant) {
-        for (int i = 0; i < m.sources().size(); i++) {
-            EntityManifest.Source s = m.sources().get(i);
-            refuseMetricColumns(c, tenant, s.table(), s.map().keySet(), "sources[" + i + "]");
-        }
-        for (EntityManifest.Join j : m.joins()) {
-            List<String> read = new ArrayList<>(j.map().keySet());
-            read.add(j.to());
-            refuseMetricColumns(c, tenant, j.table(), read, "joins: table " + j.table());
+        for (ReadThrough read : readsThrough(c, m, tenant)) {
+            String at = read.at() + " maps '" + read.column() + "'";
+            String other = read.of().name();
+            Optional<String> metric = read.of().metricOf(read.column());
+            if (metric.isPresent())
+                throw new MetricJoinRefusedException(at + ", which " + other + " joins from metric " + metric.get()
+                    + ": an Entity does not read a metric's values through another yet");
+            // #2300: a formula follows a joined column's limits
+            if (read.of().formulaOf(read.column()).isPresent())
+                throw new MetricJoinRefusedException(at + ", a formula of " + other + ", computed when its row is read: an"
+                    + " Entity does not read another's formulas yet");
+            if (read.ofASpan())
+                throw new MetricJoinRefusedException(at + ", a span of " + other + ", which moves with the date its readings"
+                    + " attest: an Entity does not read another's spans yet");
         }
     }
 
-    private static void refuseMetricColumns(Connection c, long tenant, String table, Iterable<String> columns, String at) {
+    /**
+     * Whether one of {@code entities} reads another's span: applied before {@link #refuseMetricValuesReadThrough} refused
+     * it (#2879). A run of the readings that changed no row moves what it reads.
+     */
+    public static boolean readsAnothersSpan(Connection c, long tenant, Collection<String> entities) {
+        return entities.stream().map(e -> MetricJoiners.storedEntity(c, tenant, e)).flatMap(Optional::stream)
+            .anyMatch(m -> readsThrough(c, m, tenant).stream().anyMatch(ReadThrough::ofASpan));
+    }
+
+    /** A column that an Entity's source or lookup, {@code at}, reads in the view of another, {@code of}. */
+    private record ReadThrough(String at, String column, EntityManifest of) {
+
+        boolean ofASpan() {
+            return of.spanColumns().contains(column);
+        }
+    }
+
+    private static List<ReadThrough> readsThrough(Connection c, EntityManifest m, long tenant) {
+        List<ReadThrough> read = new ArrayList<>();
+        for (int i = 0; i < m.sources().size(); i++) {
+            EntityManifest.Source s = m.sources().get(i);
+            readsThrough(c, tenant, s.table(), s.map().keySet(), "sources[" + i + "]", read);
+        }
+        for (EntityManifest.Join j : m.joins()) {
+            List<String> columns = new ArrayList<>(j.map().keySet());
+            columns.add(j.to());
+            readsThrough(c, tenant, j.table(), columns, "joins: table " + j.table(), read);
+        }
+        return read;
+    }
+
+    private static void readsThrough(Connection c, long tenant, String table, Collection<String> columns, String at,
+                                     List<ReadThrough> read) {
         String entity = EntityViewCompiler.entityNameFromView(EntityViewCompiler.SCHEMA + "." + table);
         if (entity == null) return;
-        Optional<EntityManifest> read = MetricJoiners.storedEntity(c, tenant, entity);
-        if (read.isEmpty()) return;
-        for (String column : columns) {
-            Optional<String> metric = read.get().metricOf(column);
-            if (metric.isPresent())
-                throw new MetricJoinRefusedException(at + " maps '" + column + "', which " + read.get().name()
-                    + " joins from metric " + metric.get() + ": an Entity does not read a metric's values through another"
-                    + " yet");
-            // #2300: a formula follows a joined column's limits
-            if (read.get().formulaOf(column).isPresent())
-                throw new MetricJoinRefusedException(at + " maps '" + column + "', a formula of " + read.get().name()
-                    + ", computed when its row is read: an Entity does not read another's formulas yet");
-        }
+        MetricJoiners.storedEntity(c, tenant, entity)
+            .ifPresent(of -> columns.forEach(column -> read.add(new ReadThrough(at, column, of))));
     }
 
     /**

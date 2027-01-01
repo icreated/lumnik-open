@@ -253,14 +253,13 @@ Whose failure it is decides what the queue does:
 - Each attempt is a run, `Failed`, with its reason: the ledger shows every try.
 - The documents behind the one that failed wait, in order. **The pause is per Export:** the other
   Exports go on.
-- **When the hub stopped during the delivery**, the partner may already hold the file. The next attempt then compares
-  the file it finds with its own. The same bytes: the run ends `Completed`, that document was delivered. Other bytes, or a
-  server that lets nobody read the file back: `collision`. A file taken away in the meantime: it is tried again. It never
-  overwrites a file.
-- **A document that failed stays in sight** until it is delivered: while it waits for its next attempt, and when the next
-  documents leave.
-  `lm export list` and `lm status` count them: `1 document failed, not delivered since — lm export runs
-  carrier-parcels`.
+- **When the hub stopped during the delivery**, the partner may already hold the file. The next attempt looks, and never
+  overwrites it:
+    - the same file is there: the run ends `Completed`, the document was delivered;
+    - another one is there, or one your account may not read: `collision`;
+    - no file is there: it is sent.
+- **A document that failed stays in sight until it is delivered.** `lm export list` and `lm status` count them:
+  `1 document failed, not delivered since — lm export runs carrier-parcels`.
 - A failure the destination cannot classify counts as unreachable: the queue tries again, at most
   every hour, rather than stopping.
 
@@ -405,12 +404,10 @@ efc8b39b  Completed  entry    LD-0042 #3      2        2     147    2026-12-02 1
   already delivered, or one with an attempt in flight, says so first.
 - If you apply while an attempt runs and that attempt fails, the queue is not held. The next
   attempt uses the new definition at once.
-- `lm export list` says `paused` or `suspended`. `lm export status` adds the cause, the next attempt
+- `lm export list` says `paused` or `suspended`, or that the last run failed. `lm export status` adds the cause, the next attempt
   and how many deliveries wait; `-o yaml` carries them too. In the TUI, `:exports` has a STATE
   column, and `d` describes the queue.
-- `lm export list` also says when the last run of an export failed, and how many documents failed and were not
-  delivered since. `lm status` lists every export
-  that needs a hand, [under the vitals](lux.md#an-export-that-did-not-leave).
+- `lm status` lists every export that needs a hand, [under the vitals](lux.md#an-export-that-did-not-leave).
 
 ## Not in this version
 

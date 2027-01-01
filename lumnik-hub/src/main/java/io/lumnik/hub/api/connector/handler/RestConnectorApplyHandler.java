@@ -21,8 +21,10 @@ import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 
 @ApplicationScoped
@@ -99,13 +101,16 @@ public class RestConnectorApplyHandler implements ConnectorApplyHandler {
     private int applyEndpoints(Connector conn, long tenant, JsonNode endpoints, List<ValidationError> said) {
         if (!endpoints.isArray()) return 0;
         int applied = 0;
+        Set<String> named = new HashSet<>();
         for (int at = 0; at < endpoints.size(); at++) {
             JsonNode epNode = endpoints.get(at);
             String epName = epNode.path("id").asText();
             if (Text.blank(epName)) continue;
             said.addAll(upsertEndpoint(conn, tenant, epName, epNode, at));
+            named.add(epName);
             applied++;
         }
+        said.addAll(ApplyUpsert.stopUnnamed(epRepo, conn, named, "spec.endpoints"));
         return applied;
     }
 

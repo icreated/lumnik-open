@@ -30,6 +30,9 @@ type exportRow struct {
 // lastRunFanOut bounds the per-export last-run reads in flight at once.
 const lastRunFanOut = 8
 
+// exportRunsLimit is the runs of one export the page asks for, newest first.
+const exportRunsLimit = 50
+
 // Exports is :exports — the declared kind:Export manifests and their runs (#1131). Not built on
 // the Manifests page: its gestures are a run ledger (Enter: the runs, R: run now, ^R: retry a
 // failed run), not the stored-manifest doors Manifests offers, and the hub has no export delete
@@ -51,6 +54,8 @@ type Exports struct {
 	exportQueue *client.ExportQueue
 	allRuns     []client.ExportRun
 	runs        []client.ExportRun // what the / filter shows of allRuns
+	rowKeeper   keeper[exportRow]
+	runKeeper   keeper[client.ExportRun]
 	toast       func(string)
 	onError     func(string)
 	onEdit      func(kind string, yaml []byte)
@@ -111,7 +116,7 @@ func (p *Exports) ClearFilter() {
 func (p *Exports) Refresh() {
 	p.offLoop.run(p.app, func() func() {
 		if name := p.export; name != "" {
-			runs, err := p.client.ExportRuns(context.Background(), name, 50)
+			runs, err := p.client.ExportRuns(context.Background(), name, exportRunsLimit)
 			// The export's queue may have been paused, suspended or resumed since (#2234): a run's detail carries it,
 			// so the newest run's is read. With no run, no queue is held.
 			var queue *client.ExportQueue
@@ -135,10 +140,10 @@ func (p *Exports) Refresh() {
 					say(p.onError, fmt.Sprintf("runs of %s: %v", name, exportErr(err)))
 					return
 				}
-				prev := selectedKey(p.table, p.runs, exportRunKey)
+				p.runKeeper.hold(p.table, p.runs, exportRunKey)
 				p.allRuns = runs
 				p.render()
-				reselect(p.table, p.runs, exportRunKey, prev)
+				p.runKeeper.land(p.table, &p.runs, exportRunKey)
 			}
 		}
 		rows, err := p.listWithLastRun()
@@ -146,10 +151,12 @@ func (p *Exports) Refresh() {
 			if p.export != "" {
 				return
 			}
-			prev := selectedKey(p.table, p.items, exportRowKey)
+			p.rowKeeper.hold(p.table, p.items, exportRowKey)
 			p.all, p.listErr = rows, err
 			p.render()
-			reselect(p.table, p.items, exportRowKey, prev)
+			if err == nil {
+				p.rowKeeper.land(p.table, &p.items, exportRowKey)
+			}
 		}
 	})
 }
@@ -183,6 +190,9 @@ func (p *Exports) listWithLastRun() ([]exportRow, error) {
 	wg.Wait()
 	return rows, nil
 }
+
+// LetGo lets the next list drop a row that is gone (keeper): the user asked for a fresh page.
+func (p *Exports) LetGo() { p.rowKeeper.LetGo(); p.runKeeper.LetGo() }
 
 func exportRowKey(r exportRow) string        { return r.Name }
 func exportRunKey(r client.ExportRun) string { return r.ID }
@@ -271,7 +281,7 @@ func runAge(r *client.ExportRun) string {
 
 func (p *Exports) render() {
 	if p.export != "" {
-		p.table.SetTitle(" :exports › " + tview.Escape(p.export) + " runs ")
+		p.table.SetTitle(" :exports › " + tview.Escape(p.export) + " runs " + cutNote(len(p.allRuns), exportRunsLimit, p.q))
 		headerRow(p.table, []string{"run", "status", "trigger", "attempt", "when", "rows", "failure"})
 		p.runs = filterRows(p.allRuns, p.q, exportRunCells)
 		switch {

@@ -211,4 +211,14 @@ class SqlFiltersTest {
     }
   }
 
+
+    /** #2883: {@code IS [NOT] DISTINCT FROM} is {@code <>} and {@code =} that read an empty cell: the guards see its column. */
+    @Test
+    void isDistinctFromIsAFilterLikeAnyComparison() {
+        for (String sql : List.of("segment IS DISTINCT FROM 'GOLD'", "\"segment\" is not distinct from 'GOLD'"))
+            assertThat(SqlFilters.columnLiteralFilters(SqlLexer.tokenize(sql))).as(sql).singleElement()
+                .satisfies(f -> assertThat(f.values()).containsExactly("GOLD"));
+        assertThat(SqlFilters.columnLiteralFilters(SqlLexer.tokenize("a IS DISTINCT FROM b"))).isEmpty();
+        assertThat(SqlFilters.columnLiteralFilters(SqlLexer.tokenize("a IS NOT NULL"))).isEmpty();
+    }
 }

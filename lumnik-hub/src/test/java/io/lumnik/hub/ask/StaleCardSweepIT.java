@@ -105,6 +105,32 @@ class StaleCardSweepIT {
         assertThat(plafond().unit()).isEqualTo("EUR");
     }
 
+    /** #2882: the card as a hub before it kept what names one row of a table stored it, rebuilt with the match key. */
+    @Test
+    void anOldCardGetsItsKeys() {
+        store.save(T, "registry", new SchemaCard("ventes", cards.resolve(T, "ventes")));
+        Jdbc.update(adminDs, "StaleCardSweepIT.asStoredBeforeTheKeys", "UPDATE connector.schema_card SET card = "
+            + "jsonb_set(card, '{tables}', (SELECT jsonb_agg(tb - 'key') FROM jsonb_array_elements(card -> 'tables') tb)) "
+            + "WHERE tenant_id = ? AND scope = ?",
+            ps -> {
+                ps.setLong(1, T);
+                ps.setString(2, "ventes");
+            });
+        SchemaCardStore.Held entity = new SchemaCardStore.Held(T, "ventes");
+        assertThat(store.cardsWithoutAKey()).contains(entity);
+        assertThat(keyOfTheCommercial()).as("stored the old way").isEmpty();
+
+        sweep.sweep();
+
+        assertThat(store.cardsWithoutAKey()).doesNotContain(entity);
+        assertThat(keyOfTheCommercial()).containsExactly("matricule");
+    }
+
+    private List<String> keyOfTheCommercial() {
+        return store.load(T, "ventes").orElseThrow().tables().stream()
+            .filter(t -> t.name().equals("connector.v_efcommercial")).findFirst().orElseThrow().key();
+    }
+
     private SchemaCard.Column plafond() {
         return store.load(T, "ventes").orElseThrow().tables().stream()
             .filter(t -> t.name().equals("connector.v_efcommercial")).findFirst().orElseThrow().columns().stream()

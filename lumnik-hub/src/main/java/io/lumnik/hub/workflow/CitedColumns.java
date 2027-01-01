@@ -1,6 +1,7 @@
 package io.lumnik.hub.workflow;
 
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.sql.TemporalText;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -70,7 +71,7 @@ record CitedColumns(List<String> columns, List<String> expressions) {
     Map<String, Object> read(ResultSet rs, int first) throws SQLException {
         if (columns.isEmpty()) return Map.of();
         Map<String, Object> out = new LinkedHashMap<>();
-        for (int i = 0; i < columns.size(); i++) out.put(columns.get(i), rs.getObject(first + i));
+        for (int i = 0; i < columns.size(); i++) out.put(columns.get(i), TemporalText.read(rs, first + i));
         return out;
     }
 

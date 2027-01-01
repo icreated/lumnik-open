@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,5 +254,24 @@ func TestViewPageEmptyRowDescribe(t *testing.T) {
 	}
 	if _, ok := v.SelectedYank(); ok {
 		t.Error("empty row must yank as no-selection")
+	}
+}
+
+// #2885: a filter compares the stored figures while the cells show the tenant's: the title says in which unit, as lm view does.
+func TestViewPage_theTitleSaysTheUnitAFilterComparesIn(t *testing.T) {
+	var res client.ViewResult
+	if err := json.Unmarshal([]byte(`{"title":"Ventes","columns":[{"name":"kg","label":"Poids","unit":"kg"}],"rows":[["3000"]],
+		"display":[{"values":{"kg":6614},"units":{"kg":"lb"}}]}`), &res); err != nil {
+		t.Fatal(err)
+	}
+	v, _, _ := newTestViewPage("")
+	v.fill(&res)
+	if got := v.list.GetTitle(); strings.Contains(got, "stored") {
+		t.Errorf("no filter, title = %q", got)
+	}
+	v.filters = []string{"kg>1000"}
+	v.fill(&res)
+	if got := v.list.GetTitle(); !strings.Contains(got, "kg>1000 · filters compare the stored figures: kg in kg") {
+		t.Errorf("title = %q", got)
 	}
 }

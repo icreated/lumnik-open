@@ -96,8 +96,8 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
 - **When several tenants have scheduled connectors, one tenant takes at most 3 of the 4.** The last place is kept for the
   others. With the run queue on, queued manual runs take the same places, and every tenant with an enabled connector counts.
 - `lm run cancel <id>` stops a run: at once when it waits for its source, after the current batch when it is writing.
-  A refresh of a whole file is undone, up to its last step. Once PostgreSQL has committed it, the cancel is too late: the
-  run ends `Completed`, and its rows are there.
+  A refresh of a whole file is undone. If it was just ending, the cancel comes too late: the run says `Completed`, and its
+  rows are there.
 - A run that stays `Running` for too long: [A source that goes silent](#a-source-that-goes-silent).
 - Raising the limit, and queuing manual runs:
   [Turning on the run queue](../operations/upgrade.md#turning-on-the-run-queue).
@@ -114,8 +114,33 @@ Assumes a deployed hub and an authenticated `lm` — see [Quickstart](../quickst
   all 4 before it came: then cancel one of them.
 - **An SFTP server** that stops answering ends the run `Failed` after about 10 minutes.
 - **In every case**, `lm run cancel <id>` ends the run at once. What it was reading is thrown away, and the next run
-  starts where the last batch written ended. A slow query may still finish on the database: the hub only stops waiting
-  for it.
+  starts where the last batch written ended. On most
+  servers, the query stops on the database too: [JDBC](jdbc.md#when-you-cancel-a-run) says which.
+
+### Take a table out of the manifest
+
+Remove a table (JDBC) or an endpoint (REST) from the file and apply it again: no run reads it any more. The rows it wrote
+stay, and `lm apply` says it:
+
+```
+$ lm apply -f erp.yaml
+Applied connector "erp" — 1 endpoint
+! erp.yaml — 0 error(s), 1 warning(s)
+
+  WARN     spec.source.tables
+          orders is no longer in the manifest: no run reads it any more. The rows it wrote stay, and date their table from its last run
+          → to read it again, put it back in the manifest and apply it
+          → if you only renamed it, give it its old name back, or the table keeps that date
+
+$ lm connector run erp
+run scheduled: dce6f89d-8b13-4a24-9e80-5b992ebfe4b5
+```
+
+Put it back in the manifest and apply: it is read again, from where it stopped.
+
+**Do not only rename a table or an endpoint in the manifest.** For the hub, the old one left and another arrived. The rows
+still land, but `lm status` and each figure show the date of the old one's last run. Give it its old name back. To start
+over under the new name, delete the connector with its rows, then apply and run it.
 
 ### Freshness follows the schedule
 

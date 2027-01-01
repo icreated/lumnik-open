@@ -220,10 +220,15 @@ Error: API error 409: already delivered: /inbound/orders-by-week-4.csv
 
 ### When the partner's server fails
 
-As for an Export on a Workflow entry ([When the destination fails](exports-on-entry.md#when-the-destination-fails)): an unreachable server
-pauses the queue, and a refused configuration suspends it. A hub that stopped during the transfer pauses it too. The delivery waits at its head. When it
-leaves, it reads the newest result then, not the one that failed. `lm export retry <run>` reserves
-the current result again, and refuses while a delivery waits or a run is in flight.
+The queue behaves as for an Export on a Workflow entry
+([When the destination fails](exports-on-entry.md#when-the-destination-fails)):
+
+- **The server does not answer, or the hub stopped during the transfer:** the queue is paused, and tries again by itself.
+- **The server refuses the configuration:** the queue is suspended, until you apply the Export again or run
+  `lm export resume`.
+
+The delivery that waits sends the newest result when it leaves, not the one that failed. `lm export retry <run>` sends the
+current result. It is refused while a delivery waits or a run is in flight.
 
 ### What the partner can count on
 

@@ -29,11 +29,11 @@ Kafka and SCIM are in the Pro build only: see [The two editions](editions.md).
 
 ## What is not finished
 
-Known defect of v1.27.0. It stays here until it is fixed.
+Known defect of v1.28.0. It stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|
-| In the app, a number with decimals and more than 17 digits is rounded at the last one | `lm` shows it whole |
+| In the app, outside a view, a number with decimals and more than 17 digits is rounded at the last one | `lm` shows it whole |
 
 ## When `beta` goes away
 

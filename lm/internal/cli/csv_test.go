@@ -336,6 +336,46 @@ func TestCsvIngestCmd_keyNamesTheColumnThatIdentifiesARow(t *testing.T) {
 	}
 }
 
+// #2872: --encoding travels to the hub under its own field, on an upload as on a remote source; without it, no field.
+func TestCsvIngestCmd_encodingTravelsToTheHub(t *testing.T) {
+	csv := filepath.Join(t.TempDir(), "test.csv")
+	if err := os.WriteFile(csv, []byte("nom\nHur\x82\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want []string
+	}{
+		"upload":     {[]string{csv, "--encoding", "IBM850"}, []string{"IBM850"}},
+		"remote":     {[]string{"s3://bucket/x/", "--region", "eu-west-3", "--encoding", "IBM850"}, []string{"IBM850"}},
+		"none named": {[]string{csv}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Error(err)
+				}
+				got = r.MultipartForm.Value["encoding"]
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"tableName":"ext.test","rowsRead":1,"rowsWritten":1}`)
+			}))
+			defer srv.Close()
+			setupCfg(t, srv.URL)
+			root := NewRootCmd()
+			root.SetArgs(append([]string{"csv", "ingest"}, tc.args...))
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("encoding = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A hub older than --key loads the rows by their content and says nothing: the command must not read as a success.
 func TestCsvIngestCmd_failsWhenTheHubDidNotTakeTheKey(t *testing.T) {
 	csv := filepath.Join(t.TempDir(), "test.csv")

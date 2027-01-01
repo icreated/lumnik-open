@@ -612,12 +612,15 @@ public class ExportRunner {
             if (!asRead)
                 throw new ExportRunFailure(ExportFailureCode.DEFINITION, "entity " + definition.entity().name()
                     + " was applied while this run started: run it again");
-            return read(tenantId, definition, out, notSuspended);
+            return read(held, tenantId, definition, out, notSuspended);
         });
     }
 
-    /** The snapshot; {@code notSuspended} asked once the snapshot of a joined metric's result is taken (#2516). */
-    private SnapshotStats read(long tenantId, Definition definition, OutputStream out, Runnable notSuspended) {
+    /**
+     * The snapshot; {@code notSuspended} asked once the snapshot of a joined metric's result is taken (#2516). What it asks of
+     * the admin pool goes through {@code held}: a second connection, while every one is held by an export, is never had.
+     */
+    private SnapshotStats read(Connection held, long tenantId, Definition definition, OutputStream out, Runnable notSuspended) {
         ExportManifest manifest = definition.manifest();
         return TenantScope.get(tenantId, () ->
             QuarkusTransaction.requiringNew().timeout(timeoutSeconds).call(() -> {
@@ -628,7 +631,8 @@ public class ExportRunner {
                     TenantRlsScope.applyTo(c, tenantId);
                     // a joined metric with no result would leave its columns empty, said by nothing
                     Optional<String> none = EntitySnapshotStreamer.metricWithNoResult(c, tenantId, joined);
-                    if (none.isPresent()) throw ExportRunFailure.joinedMetricNotComputed(none.get());
+                    if (none.isPresent()) throw ExportRunFailure.joinedMetricNotComputed(
+                        MetricStore.withoutResult(held, tenantId, none.get()));
                     if (!joined.isEmpty()) notSuspended.run();   // after the snapshot: a result it holds, its suspension
                     return streamer.stream(c, definition.entity(), definition.shape(),
                         manifest.order(), manifest.format(), out);
@@ -689,7 +693,7 @@ public class ExportRunner {
                         case PAUSE -> LOG.warnf("Export %s: %s — its queue is paused, the head is tried again later",
                             row.name(), Throwables.causeChain(failed.cause()).stream()
                                 .anyMatch(ExportRunFailure.JoinedMetricNotComputed.class::isInstance)
-                                ? "a metric its entity joins has no result yet" : "its destination cannot be reached");
+                                ? "a metric its entity joins has no result" : "its destination cannot be reached");
                         case SUSPEND -> LOG.warnf("Export %s: its destination refuses the configuration — its queue is "
                             + "suspended until a re-apply or lm export resume", row.name());
                         case GO_ON -> { }

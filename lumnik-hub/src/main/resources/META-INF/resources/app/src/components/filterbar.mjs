@@ -1,6 +1,6 @@
 import { html, useState } from '../html.mjs';
 import { Refusal } from './refusal.mjs';
-import { kindOf, operatorsFor, inputTypeFor, buildFilter, chipLabel, resolveOp } from '../filters.mjs';
+import { kindOf, operatorsFor, inputTypeFor, buildFilter, chipLabel, filterUnit, resolveOp } from '../filters.mjs';
 
 // B5: a typed filter bar — pick a column (business label), an operator its kind offers, and a value
 // control matching the kind (text, number, date/time, or a selection from allowedValues). The
@@ -19,6 +19,8 @@ export function FilterBar({ columns, filters, onAdd, onRemove, refusal }) {
   const ops = operatorsFor(column);
   const activeOp = resolveOp(column, op);
   const type = inputTypeFor(kind);
+  const unit = filterUnit(column, activeOp);
+  const valueLabel = unit ? `Valeur ${unit}` : 'Valeur';
 
   function pickColumn(name) {
     setColName(name);
@@ -45,14 +47,15 @@ export function FilterBar({ columns, filters, onAdd, onRemove, refusal }) {
         </select>
         ${type === 'select'
           ? html`
-            <select aria-label="Valeur" value=${value} onChange=${e => setValue(e.target.value)}>
+            <select aria-label=${valueLabel} value=${value} onChange=${e => setValue(e.target.value)}>
               <option value="">—</option>
               ${column.allowedValues.map(v => html`<option value=${v}>${v}</option>`)}
             </select>`
           : html`
-            <input aria-label="Valeur" type=${type} value=${value}
+            <input aria-label=${valueLabel} type=${type} value=${value}
                    onInput=${e => setValue(e.target.value)}
                    onKeyDown=${e => { if (e.key === 'Enter') submit(); }} />`}
+        ${unit ? html`<span class="filterbar-unit">${unit}</span>` : null}
         <button onClick=${submit}>Ajouter</button>
       </div>
       ${filters.length ? html`

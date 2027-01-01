@@ -4,6 +4,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.audit.AuditRecorder;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -69,7 +70,7 @@ public class ViewDataReader {
                     int n = md.getColumnCount();
                     while (rs.next()) {
                         Map<String,Object> row = new LinkedHashMap<>();
-                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), Jdbc.cell(rs.getObject(i)));
+                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), Jdbc.cell(TemporalText.read(rs, i)));
                         out.add(row);
                     }
                 }
@@ -127,7 +128,7 @@ public class ViewDataReader {
                             if (!unmoved || rs.getObject(n + 1) == null) break;
                         }
                         Map<String,Object> row = new LinkedHashMap<>();
-                        for (int i = 1; i <= n; i++) row.put(names.get(i - 1), Jdbc.cell(rs.getObject(i)));
+                        for (int i = 1; i <= n; i++) row.put(names.get(i - 1), Jdbc.cell(TemporalText.read(rs, i)));
                         rows.add(row);
                         if (relationHasId) at.add(ViewCursor.Boundary.row(rs.getLong(n + 1), markOf(rs.getString(n + 2))));
                     }

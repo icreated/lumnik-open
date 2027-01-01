@@ -13,6 +13,7 @@ import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.export.format.ColumnFormatter;
+import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricManifestParser;
 import io.lumnik.hub.metric.MetricMaterializer;
 import io.lumnik.hub.metric.MetricRefreshStore;
@@ -261,6 +262,10 @@ class EntitySnapshotOnAMetricJoinIT {
             }
         });
         assertThat(joined).contains(METRIC);
+        assertThat(why()).isEqualTo("metric " + METRIC + " has no result yet");
+        execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'no column solde' WHERE name = '"
+            + METRIC + "'");
+        assertThat(why()).as("nothing will compute it (#2870)").isEqualTo("metric " + METRIC + " is invalid: no column solde");
         Optional<String> own = QuarkusTransaction.requiringNew().call(() -> {
             try (Connection c = readonlyDs.getConnection()) {
                 TenantRlsScope.applyTo(c, T);
@@ -280,6 +285,10 @@ class EntitySnapshotOnAMetricJoinIT {
             }
         });
         assertThat(none).isEmpty();
+    }
+
+    private String why() {
+        return Jdbc.transaction(adminDs, "why", (Jdbc.TxFunction<String>) c -> MetricStore.withoutResult(c, T, METRIC));
     }
 
     private static SnapshotShape shape(List<String> columns) {

@@ -43,11 +43,11 @@ export function createApi({ token, onAuthLost, fetchFn }) {
     try {
       return await fetchFn(path, init);
     } catch {
-      throw { kind: 'error', message: NETWORK_DOWN };
+      throw { kind: 'error', reason: 'network', message: NETWORK_DOWN };
     }
   }
 
-  async function json(path, { method = 'POST', json: jsonBody, yaml } = {}) {
+  async function json(path, { method = 'POST', json: jsonBody, yaml, decimals } = {}) {
     // #2036: the session hands out a token valid for this call, renewed first if it was about to expire; when it has
     // none to give, its error is this call's, and nothing reaches the hub.
     const headers = { 'Accept': 'application/json', 'Authorization': 'Bearer ' + await token() };
@@ -56,7 +56,7 @@ export function createApi({ token, onAuthLost, fetchFn }) {
     if (jsonBody !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(jsonBody); }
     const r = await doFetch(path, { method, headers, body });
     await handleResponse(r);
-    return parseJson(await r.text());
+    return parseJson(await r.text(), { decimals });
   }
 
   async function text(path, accept) {

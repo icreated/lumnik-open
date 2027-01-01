@@ -164,8 +164,8 @@ runs that write the entity's sources:
 - **The writers.** Each connector that writes a source table, and each endpoint of it whose runs
   wrote that table, the same as for [`data as of`](metrics.md#what-data-as-of-tells-you). A stuck
   endpoint holds the series over its own table only.
-- **An older export put back.** A source of one file holds what its last file holds. When that file is older than the
-  one before, the series stops at its date: a day it does not hold is absent, never a zero.
+- **An older export put back.** For a source of one file, the series then stops at that file's date. The days after it are
+  absent, never a zero.
 - **What each run attests.** A run that ends `Completed` says up to when it saw its source:
     - a database, an API or a topic: the run's start, whatever it returned. A run started on Sunday
       at 23:59 and ended on Monday has not seen Monday;
@@ -175,8 +175,8 @@ runs that write the entity's sources:
       an empty file: that run fails and attests nothing.
 - **What attests nothing.** A file already read: it only says the last delivery is still there. A
   run that finds no file. A `Partial`, `Failed` or `Cancelled` run. Each endpoint keeps what its
-  earlier runs attested. One exception, for a source of one file: a `Partial` run that puts an older export back takes the
-  coverage back too, since its rows are the table's.
+  earlier runs attested. One exception: an older export put back takes the coverage back, even when its run
+  is `Partial`.
 - **The oldest one.** Each endpoint keeps the newest instant its runs attested. The coverage is the
   oldest of those. One stuck feed holds it.
 

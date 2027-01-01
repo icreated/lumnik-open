@@ -32,7 +32,7 @@ import java.util.Set;
  */
 final class JoinedSumGuard {
 
-    private static final Set<String> ADDING = Set.of("sum", "avg");
+    static final Set<String> ADDING = Set.of("sum", "avg");
 
     private JoinedSumGuard() {}
 

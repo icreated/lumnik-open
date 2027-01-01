@@ -2,7 +2,10 @@ package io.lumnik.hub.export;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.export.destination.FileDestination;
+import io.lumnik.hub.export.destination.FileDestinationRegistry;
 import io.lumnik.hub.metric.MetricDefinitionLock;
+import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
@@ -13,14 +16,17 @@ import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.OutputStream;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -28,11 +34,21 @@ import java.util.concurrent.TimeUnit;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * #2516: an Export delivering a column its Entity joins from a metric delivers the measure's figure, in the measure's
@@ -87,6 +103,8 @@ class ExportJoinedUnitIT {
         + "apply it again once its receiver expects the new unit";
 
     @Inject @DataSource("admin") AgroalDataSource adminDs;
+    @InjectSpy MetricStore metrics;
+    @InjectSpy FileDestinationRegistry destinations;
 
     /** The invoices, the metric over them and the orders joining it, all applied as {@code tenant}; read by tenant 1. */
     private void joined(long tenant) throws Exception {
@@ -178,6 +196,34 @@ class ExportJoinedUnitIT {
             "export 'euj-out' is suspended: ".length()));
         given().headers(TestIdentity.tenantAndUser(1)).post("/api/exports/euj-out/runs").then().statusCode(409)
             .body("error", is(SUSPENDED));
+    }
+
+    /**
+     * #2870: the run of an export whose joined metric has no result says why, on the connection its lock already holds: with
+     * every one of the admin pool held by an export, a second one is never had, and the reason was lost with it.
+     */
+    @Test
+    void aRunOverAMetricWithNoResultSaysWhyWithoutASecondConnection() throws Exception {
+        joined(1L);
+        apply(1L, "/api/exports/apply", export("commande, echu")).statusCode(200);
+        execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'EujFacture has no column solde' "
+            + "WHERE name = 'euj_echu'");
+        FileDestination nowhere = mock(FileDestination.class);
+        when(nowhere.open()).thenReturn(OutputStream.nullOutputStream());
+        doReturn(nowhere).when(destinations).build(any());
+        clearInvocations(metrics);
+
+        given().headers(TestIdentity.tenantAndUser(1)).post("/api/exports/euj-out/runs").then().statusCode(202);
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> failure() != null);
+        assertThat(failure()).startsWith("metric euj_echu is invalid: EujFacture has no column solde");
+        verify(metrics, never()).find(anyLong(), eq("euj_echu"));
+    }
+
+    private String failure() {
+        return Jdbc.queryOne(adminDs, "ExportJoinedUnitIT.failure", "SELECT failure_reason FROM connector.export_run "
+            + "WHERE tenant_id = 1 AND export_name = 'euj-out' AND failure_reason IS NOT NULL", ps -> {},
+            rs -> rs.getString(1)).orElse(null);
     }
 
     /** Applied again, its receiver expecting the new unit: the suspension is lifted. */

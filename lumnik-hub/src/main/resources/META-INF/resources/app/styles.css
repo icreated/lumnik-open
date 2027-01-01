@@ -70,7 +70,7 @@ button.primary {
 .card:active { transform: scale(.98); }
 .card .top { display: flex; align-items: baseline; gap: 10px; }
 .card .title { font-size: 17px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
-.card .key { color: var(--accent); font-size: 13px; font-family: ui-monospace, monospace; }
+.card .key { color: var(--accent); font-size: 13px; font-family: ui-monospace, monospace; max-width: 45%; overflow-wrap: anywhere; }
 .cell-link {
   all: unset; box-sizing: border-box; cursor: pointer; color: var(--accent);
   text-decoration: underline; text-underline-offset: 2px; border-radius: 4px;
@@ -81,7 +81,7 @@ button.primary {
 .card .meta { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 6px 8px; }
 .chip {
   font-size: 12.5px; color: var(--dim);
-  background: #262238; border-radius: 8px; padding: 2px 9px;
+  background: #262238; border-radius: 8px; padding: 2px 9px; overflow-wrap: anywhere;
 }
 .chip b { color: var(--ink); font-weight: 550; }
 /* ---- filter bar (B5, fiches.mjs/filterbar.mjs) ---- */
@@ -95,6 +95,8 @@ button.primary {
   background: var(--lumen); color: #241c05; border: 0; border-radius: 12px;
   font-size: 14.5px; font-weight: 650; padding: 0 16px; cursor: pointer;
 }
+/* the unit the typed value is compared in (#2885) */
+.filterbar-unit { align-self: center; color: var(--dim); font-size: 14px; }
 .filterbar-chips { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px 8px; }
 .filterbar-chips .chip { cursor: pointer; }
 /* ---- view switch chip (B1, fiches.mjs — reopen the picker when an app has >1 views) ---- */
@@ -116,6 +118,7 @@ button.primary {
 }
 body.sheet-open #veil { opacity: 1; pointer-events: auto; }
 body.sheet-open #sheet { transform: translateY(0); }
+#sheet, .panel { overflow-wrap: anywhere; }   /* a key of 300 characters wraps there too (#2885) */
 #sheet .grab { width: 42px; height: 4px; border-radius: 2px; background: var(--edge); margin: 4px auto 14px; }
 #sheet h2 { margin: 0 0 2px; font-size: 20px; }
 #sheet .subkey { color: var(--accent); font-family: ui-monospace, monospace; font-size: 13px; margin-bottom: 14px; }

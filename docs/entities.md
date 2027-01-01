@@ -666,6 +666,18 @@ How a value reads and filters depends on the column's type:
 - `--filter due=2026-07-01` on a date column is equal as an instant: the day's midnight in the
   entity's [zone](entities-types.md#the-businesss-day), UTC without one. A view's filter is always UTC.
 - A [number column](entities-types.md) is equal by value: `--filter amount=1500.00` finds `1500`.
+- PostgreSQL's `infinity` (a contract with no end) and `NaN` (not a number) read and filter as they are written:
+
+    ```
+    $ lm entity get Contract
+    NO  SIGNED_ON   AMOUNT  VALID_TO              _CONFLICTS
+    1   2026-01-03  1500    infinity              {}
+    2   2026-02-10  NaN     2027-02-10T00:00:00Z  {}
+    $ lm entity get Contract --filter valid_to=infinity
+    NO  SIGNED_ON   AMOUNT  VALID_TO  _CONFLICTS
+    1   2026-01-03  1500    infinity  {}
+    ```
+
 - Every other column is text, and `--filter` matches it exactly.
 - A timestamp held as text reads in UTC, `2026-07-01 00:00:00+00`, whatever zone the hub runs in.
 

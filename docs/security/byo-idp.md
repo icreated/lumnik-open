@@ -153,9 +153,9 @@ A real customer IdP is then an `issuerUrl` swap. Leave `tokenIssuer` empty in re
 - lumnik knows a user by the issuer URL + the subject in the token.
 - Change the scheme (http → https), the hostname or the issuer path, and the issuer changes. The hub then refuses each
   user it created at their first login: `403`, `another account of this tenant already has this login`. Nothing is lost.
-- A user [SCIM](scim.md) created is not refused: they get a second, empty account. The hub does not guess that they are the
-  same person: another provider may give the same subject to someone else. **That includes a user you had deactivated:**
-  until you move the accounts as below, they can come back with a new one, if your provider still lets them sign in.
+- A user [SCIM](scim.md) created is not refused: they get a second, empty account. **That includes a user you had
+  deactivated:** until you move the accounts as below, they can come back with a new one, if your provider still lets them
+  sign in.
 - This bites on a move to TLS, a new hostname, or a restore onto another address.
 
 Moved anyway? Point the users at the new issuer, once, **before you create a SCIM token for it**: SCIM does not know they

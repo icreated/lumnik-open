@@ -108,7 +108,10 @@ class ConnectorExceptionReachInventoryTest {
       Map.entry("SftpReadFailedException", Verdict.NO_GLOBAL_MAPPER),
       // CsvFileConnectorType raises it at the end of a folder (#2856), and only a connector run gets there: ChunkExecutor
       // stores its authored words as the run's failure text. The one-shot door loads a folder without judging it
-      Map.entry("FolderNotJudgedException", Verdict.NO_GLOBAL_MAPPER));
+      Map.entry("FolderNotJudgedException", Verdict.NO_GLOBAL_MAPPER),
+      // JdbcUnreachable.refuse raises it for the login or the database's name a source refused (#2873), called by a run's
+      // start and its reader only: ChunkExecutor stores its authored words. The doors ask forDoor, a text, for their 502
+      Map.entry("SourceRefusedException", Verdict.NO_GLOBAL_MAPPER));
 
   /** {@code class X extends ConnectorException} — any modifiers, the name captured. */
   private static final Pattern SUBTYPE = Pattern.compile(

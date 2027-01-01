@@ -41,6 +41,7 @@ import static io.lumnik.hub.testsupport.EventItSupport.runInTxAsSystem;
 import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -163,7 +164,7 @@ class RowEventGateUnreadIT {
         UUID id = seed(dir.resolve("*.csv").toString(), name);
         IllegalStateException lookup = new IllegalStateException("registry reload failed");
         EntityProcessTargets broken = mock(EntityProcessTargets.class);
-        when(broken.keyColumns(anyLong(), anyString())).thenThrow(lookup);
+        when(broken.keyColumns(anyLong(), anyString(), any())).thenThrow(lookup);
         gate(noSubscription(), broken);   // whatever another test left subscribed: the Entity processes are asked
 
         RunStatus failed = run(id);

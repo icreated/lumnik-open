@@ -11,7 +11,9 @@ import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.entity.NewWriterScopes;
 import io.lumnik.hub.json.JsonNodes;
+import io.lumnik.hub.validator.ValidationError;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -153,5 +155,24 @@ public final class ApplyUpsert {
             repo.persist(ep);
         }
         return before;
+    }
+
+    /**
+     * Stops each endpoint of {@code conn} this apply did not name (#2874): it is read no more, its rows and its position
+     * stay, and an apply that names it again starts it again ({@link #endpoint}). One advisory each, at {@code path}, the
+     * manifest's list of them.
+     */
+    public static List<ValidationError> stopUnnamed(ConnectorEndpointRepository repo, Connector conn, Set<String> named,
+                                                    String path) {
+        List<ValidationError> stopped = new ArrayList<>();
+        for (ConnectorEndpoint ep : repo.listByConnector(conn.getId())) {
+            if (named.contains(ep.getName())) continue;
+            ep.setEnabled(false);
+            stopped.add(new ValidationError(path, ValidationError.Severity.WARNING, ep.getName() + " is no longer in the "
+                + "manifest: no run reads it any more. The rows it wrote stay, and date their table from its last run",
+                List.of("to read it again, put it back in the manifest and apply it",
+                    "if you only renamed it, give it its old name back, or the table keeps that date")));
+        }
+        return stopped;
     }
 }

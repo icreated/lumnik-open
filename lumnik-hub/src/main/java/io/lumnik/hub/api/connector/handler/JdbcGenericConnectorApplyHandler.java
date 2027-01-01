@@ -17,8 +17,10 @@ import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @ApplicationScoped
 @ConnectorTypeId("jdbc-generic")
@@ -46,6 +48,7 @@ public class JdbcGenericConnectorApplyHandler implements ConnectorApplyHandler {
             c -> buildConnectorConfig(c, spec));
 
         int applied = 0;
+        Set<String> named = new HashSet<>();
         List<ValidationError> said = new ArrayList<>();
         JsonNode defaults = spec.path(DEFAULTS);
         JsonNode tables = spec.path("source").path("tables");
@@ -59,9 +62,11 @@ public class JdbcGenericConnectorApplyHandler implements ConnectorApplyHandler {
                 Map<String, Object> epCfg = JSON.convertValue(merged, Map.class);
                 Map<String, Object> before = ApplyUpsert.endpoint(epRepo, conn, tenant, tableName, "GET", "/" + tableName, epCfg);
                 said.addAll(RowsUnderTheOldManifest.rename(adminDs, tenant, name, at, before, epCfg));
+                named.add(tableName);
                 applied++;
             }
         }
+        said.addAll(ApplyUpsert.stopUnnamed(epRepo, conn, named, "spec.source.tables"));
 
         return new ApplyResult(name, conn.getId(), applied, said);
     }

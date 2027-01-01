@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Discovery source for declared metrics (#2150). For a scope, one {@link SchemaCard.Table} per valid metric the tenant
@@ -47,6 +48,14 @@ public class MetricSchemaBuilder {
     @Inject
     @DataSource("admin")
     AgroalDataSource adminDs;
+
+    /** What {@link #entry} says of a metric's period: {@code month of order_date (Europe/Paris)}. */
+    private static final Pattern PERIOD = Pattern.compile("\\w+ of \\S+ \\(\\S+\\)");
+
+    /** Whether {@code column}, of a metric's table, is its period, each value the start of one: its name alone does not say so. */
+    static boolean isPeriod(SchemaCard.Column column) {
+        return column.description() != null && PERIOD.matcher(column.description()).matches() && column.description().startsWith(column.name() + " of ");
+    }
 
     /**
      * The valid metrics of this scope this tenant owns or shares in, as card tables; a blank or padded scope has none.
@@ -161,7 +170,8 @@ public class MetricSchemaBuilder {
             text.append(" per ").append(String.join(", ", dimensions.stream().map(SchemaCard.Column::name).toList()));
         return new SchemaCard.Table(cardTableName(name), Text.present(title) ? title : name, columns,
             text.toString().strip(), List.of(), Boolean.FALSE.equals(citation.grouped()), List.copyOf(measureNames),
-            distributions, List.copyOf(acrossNames), List.of(), composed);
+            distributions, List.copyOf(acrossNames), List.of(), composed, List.of(),
+            Boolean.TRUE.equals(citation.grouped()) ? dimensions.stream().map(SchemaCard.Column::name).toList() : List.of());
     }
 
     /**

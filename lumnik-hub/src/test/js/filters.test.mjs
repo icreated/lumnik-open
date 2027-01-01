@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kindOf, operatorsFor, resolveOp, inputTypeFor, buildFilter, chipLabel } from '../../main/resources/META-INF/resources/app/src/filters.mjs';
+import { kindOf, operatorsFor, resolveOp, inputTypeFor, buildFilter, chipLabel, filterUnit } from '../../main/resources/META-INF/resources/app/src/filters.mjs';
 
 const ORDERED = ['=', '>=', '<=', '>', '<'];
 const OPS_BY_KIND = { choice: ['='], text: ['~', '='], number: ORDERED, date: ORDERED, datetime: ORDERED };
@@ -77,4 +77,26 @@ test("inputTypeFor: an unknown kind degrades to a text box", () => assert.equal(
 test('an empty operator list degrades like a missing one — the bar never has nothing to offer', () => {
   assert.deepEqual(operatorsFor({ name: 'c', kind: 'number', operators: [] }).map(o => o.op), ['~', '=']);
   assert.equal(resolveOp({ name: 'c', operators: [] }, '>'), '~');
+});
+
+// #2885: figures shown in pounds, a filter that compares kilos: the stored unit is said beside the value
+test('filterUnit: the unit the filter compares in, nothing when there is none', () => {
+  assert.equal(filterUnit({ name: 'kg', unit: 'kg' }, '>'), 'kg');
+  assert.equal(filterUnit({ name: 'chlore', unit: '{chlore_unite}' }, '>'), '(unité de chaque ligne)');
+  assert.equal(filterUnit({ name: 'kg', unit: 'kg' }, '~'), null);   // a text looked for, no quantity
+  for (const unit of [undefined, null, '', '   ']) assert.equal(filterUnit({ name: 'n', unit }, '='), null, String(unit));
+});
+
+test('chipLabel: the stored unit, and a number as the cells write it; the filter itself is never touched', () => {
+  const cols = [{ name: 'code', kind: 'number' }, { ...col('kg', 'numeric', [], 'Poids'), unit: 'kg' },
+    { ...col('amount', 'numeric', [], 'Montant'), unit: '{currency}' }, col('year', 'numeric', [], 'Année'), col('city', 'text', [], 'Ville')];
+  assert.equal(chipLabel('kg>30', cols), 'Poids > 30 kg');
+  assert.equal(chipLabel('kg>=3000', cols), 'Poids ≥ 3\u202f000 kg');
+  assert.equal(chipLabel('kg=3.333', cols), 'Poids = 3,333 kg');
+  assert.equal(chipLabel('kg>1e-5', cols), 'Poids > 0,00001 kg');
+  assert.equal(chipLabel('kg~30', cols), 'Poids contient 30');
+  assert.equal(chipLabel('amount>50', cols), 'Montant > 50 (unité de chaque ligne)');
+  assert.equal(chipLabel('year=2026', cols), 'Année = 2026');
+  assert.equal(chipLabel('code=1234.5', cols), 'code = 1234.5');   // the key, as its cell
+  assert.equal(chipLabel('city=3.333', cols), 'Ville = 3.333');
 });

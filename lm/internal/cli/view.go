@@ -310,6 +310,9 @@ func emitList(out io.Writer, format string, res *client.ViewResult, filters []st
 	if res.Converted() {
 		fmt.Fprintf(out, "\n%s\n", displayNote)
 	}
+	if note := output.FilterNote(res, filters); note != "" {
+		fmt.Fprintf(out, "\n%s\n", note)
+	}
 	if res.Truncated {
 		fmt.Fprintf(out, "\nfirst %d rows shown; more match — narrow with --filter\n", len(res.Rows))
 	}

@@ -166,6 +166,15 @@ class UnsupportedNumbersTest {
             .isEmpty();
     }
 
+    /** #2883: the hub writes a denied date so; its year is still the query's. */
+    @Test
+    void the_year_of_a_date_the_query_leaves_out_is_backed() {
+        List<Map<String, Object>> rows = List.of(Map.of("n", 45L));
+        for (String test : List.of("<> '2026-01-01'", "IS DISTINCT FROM '2026-01-01'", "is not distinct from '2026-01-01'"))
+            assertThat(UnsupportedNumbers.in("45 commandes ne sont pas datées du 1er janvier 2026.", rows,
+                "SELECT COUNT(*) AS n FROM connector.v_commande WHERE \"date_commande\" " + test)).as(test).isEmpty();
+    }
+
     @Test
     void the_limit_and_the_offset_back_nothing() {
         // They bound how many rows came back; that count is the row count, already backed.

@@ -21,7 +21,7 @@ const (
 type chatSession struct {
 	corpus string
 	// scope is the scope tag this REPL is aimed at — the `scope` field of POST
-	// /api/platform/rag/chat. Empty hands the question back to the server, which
+	// /api/rag/chat. Empty hands the question back to the server, which
 	// falls back to the user's default (`lm scope set`), then to 'system'.
 	scope string
 	topK  int

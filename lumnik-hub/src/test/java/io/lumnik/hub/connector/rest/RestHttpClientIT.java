@@ -134,11 +134,13 @@ class RestHttpClientIT {
     /**
      * A Content-Length past the cap is refused at the first buffer, not read to the cap. The body
      * here is shorter than it declares: read on, the exchange would end in an I/O failure instead.
+     * Over HTTP/1.1: on HTTP/2 a length the body does not have is an error of the stream, which the test's server
+     * may reset before the client has read the answer's headers.
      */
     @Test
     void a_declared_length_past_the_cap_is_refused() {
         wm.stubFor(get("/declared").willReturn(ok("x".repeat(10)).withHeader("Content-Length", "2048")));
-        RestHttpClient capped = RestHttpClient.cappedAt(TestOutbound.ADDRESSES, 1024);
+        RestHttpClient capped = RestHttpClient.cappedAt(TestOutbound.ADDRESSES, 1024).speaking("1.1");
         ConnectorException tooLarge = assertThrows(ConnectorException.class,
             () -> capped.execute(RestRequest.get("http://localhost:" + wm.port() + "/declared")));
         assertTrue(tooLarge.getMessage().contains("larger than"), tooLarge.getMessage());

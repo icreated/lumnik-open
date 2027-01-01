@@ -9,10 +9,14 @@ import io.lumnik.hub.sql.SqlFailureText;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -48,7 +52,9 @@ class WriterFailureTextTest {
 
     private static ConnectorException removeFailingWith(SQLException driver) throws SQLException {
         RefreshStage sweeper = new RefreshStage();
-        sweeper.gate = mock(RowEventGate.class);   // asked before the transaction (#2576)
+        sweeper.gate = mock(RowEventGate.class);   // asked before the transaction (#2576): nobody listens
+        doAnswer(ask -> ask.<Function<RowEventGate.Emission, Object>>getArgument(2)
+            .apply(new RowEventGate.Emission(false, List.of(), List.of()))).when(sweeper.gate).told(any(), any(), any());
         sweeper.adminDs = mock(AgroalDataSource.class);
         when(sweeper.adminDs.getConnection()).thenThrow(driver);
         return catchThrowableOfType(ConnectorException.class,

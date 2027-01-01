@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -95,6 +96,14 @@ public final class Jdbc {
         } catch (SQLException e) {
             throw failure(label, e);
         }
+    }
+
+    /** SQLSTATE of a lock not had within its {@link #lockTimeout}. */
+    public static final String LOCK_NOT_AVAILABLE = "55P03";
+
+    /** How long this transaction waits for any one lock; past it, the statement fails with {@link #LOCK_NOT_AVAILABLE}. */
+    public static void lockTimeout(Connection c, String label, Duration atMost) {
+        update(c, label + " lock_timeout", "SET LOCAL lock_timeout = '" + atMost.toMillis() + "ms'", _ -> { });
     }
 
     /**

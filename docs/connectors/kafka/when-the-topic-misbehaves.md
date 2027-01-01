@@ -36,7 +36,7 @@ Resolution: open
 
 - `IN 1000 = OUT 857 + SKIPPED 143`, and the table holds 857 rows.
 - Each entry names `topic:partition:offset` and keeps the raw value, cut after 8 192 characters.
-- A message that holds the character `U+0000` in a text is dead-lettered too: PostgreSQL stores no such text.
+- A message with the character `U+0000` in a text is set aside too. Remove it in the producer.
 - A bad message is set aside once, and never read again.
 - A long run of them stops the run early, `Partial`. The next run continues after them.
 - The producer sent a fixed message? Once a run has read it, close the old entry:
@@ -68,6 +68,7 @@ The message names the field. The payload shows what the producer sent.
 | The dead letter says | Do this |
 |---|---|
 | `field 'credit_limit' holds a string, and its column takes numbers` | correct the producer. If the change is meant to stay, delete the connector, apply it again, run it |
+| `not UTF-8 text: a letter would be lost …` | the producer writes another encoding. Make it write UTF-8, then send the message again |
 | `a field has no name` | the message has an empty key, `"": …`. Correct the producer |
 | `field 'ctid' has a name PostgreSQL keeps for itself`, `field 'id' has a name the hub keeps` | rename the field in the producer |
 | `field '…' begins with the same 63 bytes as another` | the two names are too long to tell apart. Shorten one in the producer |

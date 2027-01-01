@@ -201,7 +201,8 @@ A hub table is named after its source. Two tenants that ingest the same source w
     Back up **`LUMNIK_SECRET_MASTER_KEY`** and **`LUMNIK_CRYPTO_SECRET_KEY`** somewhere safe,
     today: both live in `.env`, which the backup script does not copy. **Change one** and the
     secrets it protects become undecryptable. **Lose one** and they are unrecoverable. A key
-    change means re-entering every secret by hand.
+    change means re-entering every secret by hand. The hub's log and health
+    [name the key](../operations/backup-restore.md#started-with-other-keys) that is not the right one.
 
 | | |
 |---|---|
@@ -259,7 +260,7 @@ flowchart LR
 |---|---|---|
 | `docker compose` refuses to start: `required variable LUMNIK_SECRET_MASTER_KEY is missing a value` (or `LUMNIK_CRYPTO_SECRET_KEY`) | The key is missing from `.env` | `openssl rand -base64 32`, put it in `.env` — only on a fresh install; on an existing one, restore the original key |
 | Hub refuses to boot: `lumnik.secret.master-key is too short (< 16 chars)` | The key is under 16 characters | Same fix |
-| A secret fails at runtime: `reading secret <NAME> (tenant <id>) failed (SQLSTATE 39000)` | The master key changed or was lost since the secret was encrypted | Restore the original key from your backup; there is no re-encryption path |
+| A run or an export says `secret <NAME> cannot be read with this hub's LUMNIK_SECRET_MASTER_KEY` | The master key changed or was lost since the secret was stored | [Started with other keys](../operations/backup-restore.md#started-with-other-keys) |
 | A query as `lumnik_app` or `lumnik_readonly` returns zero rows, `lumnik_admin` shows the data | `app.current_tenant` was never set on that connection (a manual `psql` session) | `SET LOCAL app.current_tenant = '<id>'` inside a transaction, as in [the live check](index.md#verify-it-yourself-in-five-minutes) |
 
 ## See also

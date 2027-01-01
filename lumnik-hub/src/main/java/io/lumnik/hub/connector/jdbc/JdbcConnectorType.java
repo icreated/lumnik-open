@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import io.lumnik.common.json.Mappers;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.connector.mapping.writer.WallClockTimestamp;
 import io.lumnik.hub.connector.api.ConnectorType;
 import io.lumnik.hub.connector.api.ItemReader;
 import io.lumnik.hub.connector.api.ItemWriter;
@@ -11,7 +12,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.lumnik.hub.connector.api.types.*;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.KeyValueException;
-import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.jdbc.spi.JdbcDialect;
@@ -41,6 +41,7 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 
 import java.util.*;
@@ -206,7 +207,10 @@ public class JdbcConnectorType implements ConnectorType {
       List<Object> values = new ArrayList<>(keys.size());
       // Read as the rows are, every digit (#2607): a time key as the driver's java.sql.Time, to the millisecond,
       // was a ceiling below a row the table held.
-      if (rs.next()) for (int i = 1; i <= keys.size(); i++) values.add(w.dialect().readColumn(rs, i));
+      if (rs.next()) for (int i = 1; i <= keys.size(); i++) {
+        Object value = w.dialect().readColumn(rs, i);
+        values.add(value instanceof LocalDateTime clock ? WallClockTimestamp.digits(clock) : value);
+      }
       refuseUnusableKeys(conn, rs.getMetaData(), w, values, cursorIn);
       // An empty table has no ceiling, and needs none: the first chunk reads nothing and the run
       // completes. Returning a ceiling of NULLs would instead make every row unreadable.
@@ -218,8 +222,7 @@ public class JdbcConnectorType implements ConnectorType {
       // only buys a second connect timeout for the same sentence — #486's shape, on the other type
       // that measures a target. Everything else keeps the forgiving path: a probe that fails on
       // permissions or on a missing column says nothing certain about the reader's own query.
-      SourceUnreachableException unreachable = JdbcUnreachable.of(w.schema() + "." + w.table(), e);
-      if (unreachable != null) throw unreachable;
+      JdbcUnreachable.refuse(w.schema() + "." + w.table(), w.dialect(), e);
       if (e instanceof RuntimeException r) throw r;
       // A provider refusing a key's type (JdbcDialect.readColumn) names the column and the type: its words, as the
       // reader gives them.
@@ -240,6 +243,11 @@ public class JdbcConnectorType implements ConnectorType {
   private static void refuseUnusableKeys(Connection conn, ResultSetMetaData columns, Wiring w, List<Object> greatest,
                                          ConnectorCursor cursor) throws SQLException {
     String table = w.schema() + "." + w.table();
+    List<String> keys = w.keyColumns();
+    for (int i = 0; i < keys.size(); i++) {
+      Optional<String> why = w.dialect().notPageable(columns, i + 1);
+      if (why.isPresent()) throw KeyValueException.notPageable(table, keys.get(i), why.get());
+    }
     String watermark = JdbcChunkReader.cursorColumn(w.mode(), w.watermark());
     int first = watermark.isEmpty() ? 0 : 1;   // the watermark leads; a row without one is read, never resumed from (#1921)
     if (first == 1 && !greatest.isEmpty() && Infinity.after(greatest.getFirst())) {

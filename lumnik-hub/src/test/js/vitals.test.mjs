@@ -122,6 +122,12 @@ test('no date is said, never a blank; a zone the browser does not know is told i
     'Un fichier attendu n’est pas arrivé (prévu le 25 déc. à 06:00 UTC).');
 });
 
+test('a date of another year says it, by the clock the card is read at (#2885)', () => {
+  assert.match(card({ dataAsOf: '2024-12-29T09:00:00Z' }).asOf, /^Données du 29 déc\. 2024 à /);
+  assert.equal(card({ doubts: [{ code: 'run.failed', since: '2025-12-29T09:00:00Z', zone: 'UTC' }] }).doubts[0],
+    'La dernière lecture d’une source a échoué le 29 déc. 2025 à 09:00.');
+});
+
 test('nothing to read is no card', () => {
   assert.deepEqual(vitalCards(undefined), []);
   assert.deepEqual(vitalCards([]), []);

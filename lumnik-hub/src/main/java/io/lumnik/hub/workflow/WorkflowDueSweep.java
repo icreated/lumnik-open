@@ -9,6 +9,7 @@ import io.lumnik.hub.entity.TableScope;
 import io.lumnik.hub.event.DecisionOutbox;
 import io.lumnik.hub.event.DecisionOutbox.Decision;
 import io.lumnik.hub.event.OutboxKey;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -326,7 +327,7 @@ public class WorkflowDueSweep {
                 yield new Overdue(key, state, at, at.toString(), context);
             }
             case TIMESTAMP -> {
-                LocalDateTime t = due instanceof Timestamp ts ? ts.toLocalDateTime() : (LocalDateTime) due;
+                LocalDateTime t = due instanceof Timestamp ts ? TemporalText.clock(ts) : (LocalDateTime) due;
                 yield new Overdue(key, state, t.atZone(zone).toInstant(), t.toString(), context);
             }
         };

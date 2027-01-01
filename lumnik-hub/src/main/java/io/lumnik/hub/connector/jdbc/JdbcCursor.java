@@ -8,6 +8,7 @@ import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.hub.connector.mapping.Lookback;
 import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.mapping.writer.TimeOfDay;
+import io.lumnik.hub.connector.mapping.writer.WallClockTimestamp;
 
 import java.math.BigDecimal;
 import java.sql.Date;
@@ -16,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.time.ZoneId;
@@ -49,6 +51,8 @@ import java.util.UUID;
  * the source holds, or a row is skipped, read again, or the read refused. JSON carries a number, a string, a boolean.
  * Everything else is written as its text and its type:
  * <ul>
+ *   <li>a source time without a zone, a {@link WallClockTimestamp}, its own digits as a {@code localdatetime}: a hub started
+ *       again in another zone goes on from the same place (#2877). An earlier hub wrote it as a {@code timestamp};</li>
  *   <li>a {@code java.sql.Timestamp} or {@code Date}, its local digits, or {@code infinity}. A date is a {@code localdate}:
  *       a {@code date} was written by an earlier hub, whose text for {@code infinity} is a real day's too. There the position
  *       is not known, and the table is read again from the start, once (#2722);</li>
@@ -108,6 +112,8 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
   /** A date as an earlier hub wrote it. */
   private static final String DATE = "date";
   private static final String LOCAL_DATE = "localdate";
+  /** A time without a zone: the source's digits, which no zone moves. */
+  private static final String LOCAL_DATE_TIME = "localdatetime";
   private static final String TIME = "time";
   private static final String LOCAL_TIME = "localtime";
   private static final String OFFSET_TIME = "offsettime";
@@ -190,6 +196,10 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
     if (v instanceof Time time) {
       return put(node, name, LocalTime.ofInstant(Instant.ofEpochMilli(time.getTime()), ZoneId.systemDefault()));
     }
+    if (v instanceof WallClockTimestamp clock) {
+      node.put(name, clock.toLocalDateTime().toString());
+      return LOCAL_DATE_TIME;
+    }
     String type = switch (v) {
       case Timestamp t -> TIMESTAMP;
       case Date d -> LOCAL_DATE;
@@ -211,6 +221,7 @@ public record JdbcCursor(String col, Object value, Map<String, Object> pk, Passa
     try {
       return switch (type.asText()) {
         case TIMESTAMP -> Infinity.timestamp(text);
+        case LOCAL_DATE_TIME -> WallClockTimestamp.digits(LocalDateTime.parse(text));
         case DATE -> Infinity.dateStoredBefore(text);
         case LOCAL_DATE -> Infinity.date(text);
         case TIME -> Time.valueOf(text);

@@ -262,6 +262,8 @@ public final class UnsupportedNumbers {
         int operand = -1;
         if (comparison || SqlFilters.isKeyword(before, "between")) {
             operand = i - 2;
+        } else if (i > 4 && SqlFilters.isKeyword(before, "from") && SqlFilters.isKeyword(tokens.get(i - 2), "distinct")) {
+            operand = SqlFilters.isKeyword(tokens.get(i - 3), "not") ? i - 5 : i - 4;   // x IS [NOT] DISTINCT FROM (#2883)
         } else if (SqlFilters.isKeyword(before, "and")) {
             // `x BETWEEN [-]a AND [-]b`: the lower bound may carry its sign too.
             int lower = i - 2;

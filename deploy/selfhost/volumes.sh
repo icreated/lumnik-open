@@ -1,11 +1,18 @@
-# Sourced by up.sh (#1579). A volume freezes the passwords of the .env that created it — Postgres' superuser,
+# Sourced by up.sh and down.sh (#1579). A volume freezes the passwords of the .env that created it — Postgres' superuser,
 # Keycloak's admin. A fresh .env over surviving volumes brings the hub up and leaves the realm accounts locked,
 # behind a hint about .env when the cause is the volumes. Refuse before writing anything; never remove them.
 # Spec: scripts/check-selfhost-fresh-env.sh.
 
-# Compose's default project name: the folder's, lower-cased, kept to [a-z0-9_-].
+# The project Compose works on, as Compose says it: COMPOSE_PROJECT_NAME of the shell or of .env, else the folder's name
+# (#2881). The volumes' names start with it: a name guessed here would reach another stack's. Run from the repo root.
 compose_project() {
-  printf '%s' "${COMPOSE_PROJECT_NAME:-$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')}"
+  local name
+  name="$(docker compose -f docker-compose.selfhost.yml config --no-interpolate | sed -n 's/^name: *//p' | tr -d "\"'")" || name=""
+  if [[ -z "$name" ]]; then
+    echo "!! docker compose does not say this project's name — run: docker compose -f docker-compose.selfhost.yml config --no-interpolate" >&2
+    return 1
+  fi
+  printf '%s' "$name"
 }
 
 refuse_fresh_env_over_volumes() {

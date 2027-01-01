@@ -98,6 +98,12 @@ public class LeakGuard {
         return reads;
     }
 
+    /** The card's tables the query reads, as {@link #declaredReads} names them. */
+    static List<SchemaCard.Table> tablesRead(List<SqlLexer.Token> tokens, SchemaCard card) {
+        Set<String> reads = declaredReads(tokens, card);
+        return card.tables().stream().filter(t -> reads.contains(withSchema(t.name()))).toList();
+    }
+
     /** A card table's name with its schema, its case kept: a legacy card without a schema gets the hub's. */
     @SuppressWarnings("java:S2692")   // see qualified
     public static String withSchema(String table) {

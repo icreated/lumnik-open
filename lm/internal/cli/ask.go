@@ -79,24 +79,13 @@ func gestureFor(door string) string {
 // printDisputed names the records this answer filtered on while a source disagrees with another (#874),
 // before the SQL: it qualifies the answer itself.
 func printDisputed(out io.Writer, disputed []client.Disputed, truncated bool) {
-	if len(disputed) == 0 {
+	lines := output.DisputedLines(disputed, truncated, "lm conflicts list")
+	if len(lines) == 0 {
 		return
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "  disputed — a source disagrees on a value this answer filtered on:")
-	for _, d := range disputed {
-		verdict := "counted"
-		if !d.Counted {
-			verdict = "not counted"
-		}
-		var sources []string
-		for _, s := range d.Sources {
-			sources = append(sources, s.Src+": "+s.Display())
-		}
-		fmt.Fprintf(out, "    %s  %s = '%s'  %s  %s\n", d.Key, d.Column, d.Matched, verdict, strings.Join(sources, " · "))
-	}
-	if truncated {
-		fmt.Fprintln(out, "    … and more — lm conflicts list")
+	for _, l := range lines {
+		fmt.Fprintf(out, "  %s\n", l)
 	}
 }
 

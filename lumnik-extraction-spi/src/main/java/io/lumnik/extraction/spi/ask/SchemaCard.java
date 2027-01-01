@@ -59,11 +59,13 @@ public record SchemaCard(String scope, List<Table> tables) {
      * and on a card stored before the field existed. {@code composed} (#2300): an Entity's formulas, each computed on each
      * row from the columns it names, never added nor averaged over rows; empty on every other table, and on a card stored
      * before the field existed. {@code durations} (#2399): an Entity's durations, each a column of the row the chat reads
-     * as any number, never counted again from its two dates; empty on every other table.
+     * as any number, never counted again from its two dates; empty on every other table. {@code key} (#2882): the columns
+     * whose values name one row — an Entity's match key, a metric's groups; empty on every other table, on an Entity or a
+     * metric without them, and on a card stored before the field existed.
      */
     public record Table(String name, String label, List<Column> columns, String description, List<Point> points,
                         boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
-                        List<Joined> joined, List<Composed> composed, List<Duration> durations) {
+                        List<Joined> joined, List<Composed> composed, List<Duration> durations, List<String> key) {
         public Table {
             requireName(name, "table name");
             columns = requireList(columns, "columns");
@@ -74,6 +76,14 @@ public record SchemaCard(String scope, List<Table> tables) {
             joined = joined == null ? List.of() : List.copyOf(joined);
             composed = composed == null ? List.of() : List.copyOf(composed);
             durations = durations == null ? List.of() : List.copyOf(durations);
+            key = key == null ? List.of() : List.copyOf(key);
+        }
+
+        public Table(String name, String label, List<Column> columns, String description, List<Point> points,
+                     boolean oneRow, List<String> measures, List<Distribution> distributions, List<String> across,
+                     List<Joined> joined, List<Composed> composed, List<Duration> durations) {
+            this(name, label, columns, description, points, oneRow, measures, distributions, across, joined, composed,
+                durations, List.of());
         }
 
         public Table(String name, String label, List<Column> columns, String description, List<Point> points,

@@ -34,7 +34,7 @@ import java.util.stream.Stream;
  * hole: the model quotes, and this guard would have stopped seeing the filters it exists to check.
  *
  * <p>A bare {@code col} cannot be resolved to a specific table without parsing FROM/JOIN/aliases, so a
- * column NAME is only enforced when it has ONE consistent domain across the whole card. A name with
+ * column NAME is only enforced when it has ONE consistent domain across the tables the query reads. A name with
  * divergent domains across tables (or declared in one table and undeclared in another) is ambiguous and
  * never enforced — again, fail-open over over-blocking.
  */
@@ -62,10 +62,36 @@ public class DomainGuard {
      */
     public Optional<Violation> check(String sql, SchemaCard card) {
         if (sql == null || card == null) return Optional.empty();
-        Map<String, Set<String>> domainByName = enforceableDomains(card);
+        List<SqlLexer.Token> tokens = SqlLexer.tokenize(sql);
+        SchemaCard read = read(tokens, card);
+        Map<String, Set<String>> domainByName = enforceableDomains(read);
         if (domainByName.isEmpty()) return Optional.empty();
-        return firstOutOfDomainValue(sql, domainByName)
-            .map(v -> new Violation(v.column(), v.value(), v.allowed(), isClassLabel(card, v.column())));
+        return firstOutOfDomainValue(unqualified(tokens, card), domainByName)
+            .map(v -> new Violation(v.column(), v.value(), v.allowed(), isClassLabel(read, v.column())));
+    }
+
+    /**
+     * #2883: the card's tables the query reads, whose values alone judge it: a source table of the scope often keeps the
+     * column's name with no values declared. The whole card when the query names none of them as the card does.
+     */
+    private static SchemaCard read(List<SqlLexer.Token> tokens, SchemaCard card) {
+        List<SchemaCard.Table> read = LeakGuard.tablesRead(tokens, card);
+        return read.isEmpty() ? card : new SchemaCard(card.scope(), read);
+    }
+
+    /** The tokens without {@code c.} before a column when the query reads one table, {@code c}: every column is that table's. */
+    private static List<SqlLexer.Token> unqualified(List<SqlLexer.Token> tokens, SchemaCard card) {
+        List<SqlRelation> relations = SqlRelation.in(tokens).stream().filter(r -> r.on(card) != null).toList();
+        if (relations.size() != 1) return tokens;
+        List<SqlLexer.Token> out = new ArrayList<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            boolean qualifier = i + 2 < tokens.size() && SqlFilters.isPunct(tokens.get(i + 1), ".")
+                && tokens.get(i).kind() == SqlLexer.Kind.IDENT
+                && SqlRelation.identifier(tokens.get(i)).equals(relations.getFirst().qualifier());
+            if (qualifier) i++;
+            else out.add(tokens.get(i));
+        }
+        return out;
     }
 
     /**
@@ -85,7 +111,7 @@ public class DomainGuard {
     }
 
     /**
-     * Each column NAME resolved to its (consistent) domain across the whole card. A name seen with two
+     * Each column NAME resolved to its (consistent) domain across the tables of {@code card}. A name seen with two
      * different domains — or declared in one table and undeclared in another — is ambiguous for a bare
      * reference, so it is dropped and never enforced. Order preserved by insertion.
      */
@@ -113,13 +139,12 @@ public class DomainGuard {
      * Case-insensitive lookup that reports the DECLARED name (the old regex used {@code (?i)} and
      * reported the declared spelling).
      */
-    private static Optional<Violation> firstOutOfDomainValue(String sql, Map<String, Set<String>> domainByName) {
+    private static Optional<Violation> firstOutOfDomainValue(List<SqlLexer.Token> tokens, Map<String, Set<String>> domainByName) {
         Map<String, String> declaredByLower = new HashMap<>();
         for (String name : domainByName.keySet()) declaredByLower.put(name.toLowerCase(Locale.ROOT), name);
 
         // A number column's domain holds against a number too (#1338): only DECLARED domain columns are read, so a
         // number compared to an aggregate alias never reaches this loop.
-        List<SqlLexer.Token> tokens = SqlLexer.tokenize(sql);
         for (SqlFilters.Filter f : Stream.concat(SqlFilters.columnLiteralFilters(tokens).stream(),
                 SqlFilters.columnNumberFilters(tokens).stream()).toList()) {
             String declared = declaredByLower.get(f.column().toLowerCase(Locale.ROOT));

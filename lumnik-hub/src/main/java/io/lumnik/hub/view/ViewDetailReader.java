@@ -2,6 +2,7 @@ package io.lumnik.hub.view;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,7 +61,7 @@ public class ViewDetailReader {
                 ps.setString(ViewDataReader.bindFilters(ps, rv, List.of(first), liveTypes, 0) + 1, key);
             }, rs -> {
                 List<Object> values = new ArrayList<>(cols.size());
-                for (int i = 1; i <= cols.size(); i++) values.add(Jdbc.cell(rs.getObject(i)));
+                for (int i = 1; i <= cols.size(); i++) values.add(Jdbc.cell(TemporalText.read(rs, i)));
                 return new DetailRow(values, ledgerPresent ? rs.getString(cols.size() + 1) : null);
             });
             boolean one = rows.size() == 2 && key.equals(rows.get(0).values().get(0)) && !key.equals(rows.get(1).values().get(0));

@@ -30,8 +30,8 @@ The same chat lives behind two paths with different audiences:
 
 | Door | Path | Role |
 |---|---|---|
-| **User** | `POST /api/rag/chat` | `lm_user` — the PWA's door |
-| **Platform** | `POST /api/platform/rag/chat` + everything else under `/api/platform/rag/*` | `lm_integrator` — `lm`, scripts, tooling |
+| **User** | `POST /api/rag/chat` | `lm_user` — the PWA, `lm ask`, `lm chat` |
+| **Platform** | `POST /api/platform/rag/chat` + everything else under `/api/platform/rag/*` | `lm_integrator` — scripts, tooling, the other `lm` commands |
 
 Both answer the same way, with the same [scope binding](scopes.md#binding-users-to-scopes-opt-in)
 and [guards](../transparency/ask-honesty.md); only the role and the rate-limit bucket differ. An app

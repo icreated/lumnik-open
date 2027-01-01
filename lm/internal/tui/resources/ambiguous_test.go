@@ -16,6 +16,7 @@ import (
 
 func newTestAmbiguous(server string) *Ambiguous {
 	return &Ambiguous{
+		flex:    tview.NewFlex(),
 		table:   tview.NewTable(),
 		history: tview.NewTextView().SetDynamicColors(true),
 		sortCol: style.NewColumnSort([]string{"SOURCE", "OCCURRED_AT"}),

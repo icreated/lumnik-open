@@ -5,6 +5,7 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.json.JsonNodes;
+import io.lumnik.hub.sql.TemporalText;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.view.ViewDataReader;
 import io.quarkus.agroal.DataSource;
@@ -212,7 +213,7 @@ public class MetricReader {
                 for (int i = 1; i <= md.getColumnCount(); i++) labels.add(md.getColumnLabel(i));
                 while (rs.next()) {
                     Map<String, Object> row = new LinkedHashMap<>();
-                    for (int i = 1; i <= labels.size(); i++) row.put(labels.get(i - 1), Jdbc.cell(rs.getObject(i)));
+                    for (int i = 1; i <= labels.size(); i++) row.put(labels.get(i - 1), Jdbc.cell(TemporalText.read(rs, i)));
                     rows.add(row);
                 }
             }

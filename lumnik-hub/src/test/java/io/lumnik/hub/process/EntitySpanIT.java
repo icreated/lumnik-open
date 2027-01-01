@@ -9,7 +9,12 @@ import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
+import io.lumnik.hub.metric.MetricFreshness;
+import io.lumnik.hub.metric.MetricFreshness.Verdict;
+import io.lumnik.hub.metric.MetricMaterializer;
+import io.lumnik.hub.metric.MetricRefreshStore;
 import io.lumnik.hub.sql.TenantRlsScope;
+import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -19,6 +24,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -29,6 +36,7 @@ import java.util.UUID;
 
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.lumnik.hub.testsupport.EventItSupport.sweptByHand;
+import static io.lumnik.hub.testsupport.EventItSupport.scalar;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -97,6 +105,8 @@ class EntitySpanIT {
     @Inject RowBaseline baseline;
     @Inject @DataSource("readonly") AgroalDataSource readonlyDs;
     @Inject ProcessClockSweep sweep;
+    @Inject MetricMaterializer materializer;
+    @Inject MetricRefreshStore refreshes;
 
     private final ObjectMapper json = new ObjectMapper();
     private int hashes;
@@ -128,8 +138,9 @@ class EntitySpanIT {
         exec("DELETE FROM connector.connector WHERE id = '" + PLATFORM + "'");   // its endpoint and what it wrote with it
         exec("DELETE FROM core.process_fanout WHERE tenant_id = 1");
         exec("DELETE FROM core.event_outbox WHERE source = 'it-sp' OR event_type = 'decision.sp-exposed'");
-        exec("DELETE FROM connector.entity_manifest WHERE name IN ('splot', 'splottext')");   // shared
-        for (String v : List.of("splot", "splottext")) exec("DROP VIEW IF EXISTS connector.v_" + v);
+        MetricBuilds.drop(adminDs, "sp_hot");
+        exec("DELETE FROM connector.entity_manifest WHERE name IN ('spreport', 'splot', 'splottext')");   // shared
+        for (String v : List.of("spreport", "splot", "splottext")) exec("DROP VIEW IF EXISTS connector.v_" + v);
         exec("DELETE FROM connector.dynamic_table WHERE table_name IN ('t_sp_lots', 't_sp_readings', 't_sp_rooms')");
         TestTables.dropHeld(adminDs, "connector", "t_sp_lots", "t_sp_readings", "t_sp_rooms");
     }
@@ -308,6 +319,179 @@ class EntitySpanIT {
         baseline.runFor(process);
         assertThat(decided()).as("the next pass judges the lots again").containsExactly(
             "L-102: 2 min above 4 C, 2026-12-09T10:16:00Z to 2026-12-09T10:16:00Z");
+    }
+
+    /** An Entity on the lots' view, which reads their minutes as {@code hot} (#2879). */
+    private static final String REPORT = """
+        kind: Entity
+        name: SpReport
+        match: [lot]
+        scopes: [sp]
+        sources:
+          - table: v_splot
+            map: { lot: lot, exposed_minutes: hot }
+        """;
+
+    private static final String HOT = """
+        apiVersion: apps.lumnik.io/v1
+        kind: Metric
+        metadata: { name: sp_hot }
+        spec:
+          scope: sp
+          title: Hot minutes
+          materialize: true
+          source: { entity: SpReport }
+          measures: { minutes: { sum: hot, unit: min } }
+        """;
+
+    /** #2879: a span moves with the date its readings attest, which nothing beyond the Entity itself follows. */
+    @ParameterizedTest
+    @ValueSource(strings = {"exposed_minutes", "exposed_from", "exposed_to", "exposed_gap_minutes"})
+    void anotherEntityDoesNotReadASpanThroughThisOnesView(String column) {
+        apply(ENTITY, 200);
+        refused(REPORT.replace("exposed_minutes", column), "sources[0] maps '" + column + "', a span of SpLot");
+        refused("""
+            kind: Entity
+            name: SpReport
+            match: [room]
+            scopes: [sp]
+            sources:
+              - table: t_sp_rooms
+                map: { room: room, label: lot }
+            joins:
+              - table: v_splot
+                from: lot
+                to: lot
+                map: { %s: hot }
+            """.formatted(column), "joins: table v_splot maps '" + column + "', a span of SpLot");
+        apply(REPORT.replace("exposed_minutes: hot", "tolerance_minutes: hot"), 200);   // any other column reads through
+    }
+
+    private void refused(String yaml, String why) {
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(yaml).post("/api/entities/apply").then().statusCode(400)
+            .body("error", containsString(why)).body("error", containsString("an Entity does not read another's spans yet"));
+    }
+
+    /**
+     * #2879: an Entity applied before the refusal keeps its view, and a materialised metric over it is computed again when
+     * a run of the readings that brought no row moves the date they attest.
+     */
+    @Test
+    void aMetricOverASpanReadBeforeTheRefusalFollowsTheDateAttested() {
+        for (int i = 0; i < 4; i++) reading(READINGS[i][0], READINGS[i][1], READINGS[i][2]);   // up to 10:16, 6.5 °C
+        apply(ENTITY, 200);
+        attests("10:20");
+        readBeforeTheRefusal();
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "sp_hot");
+        assertThat(judged()).as("nothing new").isEqualTo(Verdict.NOTHING);
+
+        attests("10:40");   // no new row: the 10:16 reading now holds its fifteen minutes
+        assertThat(judged()).isEqualTo(Verdict.OWED);
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "sp_hot");
+        assertThat(judged()).as("computed once").isEqualTo(Verdict.NOTHING);
+
+        exec("UPDATE connector.entity_manifest SET yaml_text = replace(yaml_text, 'exposed_minutes: hot', "
+            + "'tolerance_minutes: hot') WHERE name = 'spreport'");
+        attests("10:50");
+        assertThat(judged()).as("reading no span of it, a run without a row owes nothing").isEqualTo(Verdict.ADVANCED);
+    }
+
+    /** {@code SpReport} as an earlier hub applied it, reading the lots' minutes, and the metric over it. */
+    private void readBeforeTheRefusal() {
+        apply(REPORT.replace("exposed_minutes: hot", "tolerance_minutes: hot"), 200);
+        exec("DROP VIEW connector.v_spreport");
+        exec("CREATE VIEW connector.v_spreport WITH (security_invoker = true) AS SELECT lot, exposed_minutes AS hot, "
+            + "'{}'::jsonb AS _conflicts FROM connector.v_splot");
+        exec("GRANT SELECT ON connector.v_spreport TO lumnik_app, lumnik_readonly");
+        exec("UPDATE connector.entity_manifest SET yaml_text = replace(yaml_text, 'tolerance_minutes: hot', "
+            + "'exposed_minutes: hot') WHERE name = 'spreport'");
+        given().config(YamlBody.CONFIG).headers(TestIdentity.tenantAndUser(DeploymentTenancy.HUBADMIN_TENANT))
+            .contentType("application/yaml").body(HOT).post("/api/metrics/apply").then().log().ifValidationFails()
+            .statusCode(200);
+    }
+
+    /**
+     * #2879: an earlier version moves the result's date to the readings' last run and leaves its figure behind: nothing would
+     * be new until the next run. Its metric is computed once, whichever version made the result: the earlier one, before the
+     * upgrade or while both run, or this one, before the earlier one moved its date. The Entity's manifest writes the other's
+     * view with an escape: what it reads is what it says once parsed.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aResultWhoseDateAnEarlierVersionMovedIsComputedOnce(boolean madeByTheEarlierVersion) {
+        for (int i = 0; i < 4; i++) reading(READINGS[i][0], READINGS[i][1], READINGS[i][2]);   // up to 10:16, 6.5 °C
+        apply(ENTITY, 200);
+        attests("10:20");
+        readBeforeTheRefusal();
+        exec("UPDATE connector.entity_manifest SET yaml_text = replace(yaml_text, 'v_splot', '\"v_sp\\u006cot\"') WHERE name = 'spreport'");
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "sp_hot");
+        assertThat(judged()).as("this version made it: nothing to ask").isEqualTo(Verdict.NOTHING);
+        if (madeByTheEarlierVersion) madeByAnEarlierVersion();
+        String before = published();
+        attests("10:40");
+        Jdbc.transaction(adminDs, "as the earlier version moves it", (Jdbc.TxBody) c -> {
+            MetricFreshness.Live live = MetricFreshness.live(c, 1L, "spreport").orElseThrow();
+            Jdbc.update(c, "advance", "UPDATE core.metric_generation SET watermark = ?::jsonb WHERE tenant_id = 1 "
+                + "AND metric = 'sp_hot' AND current", ps -> ps.setString(1, live.watermark().json()));   // no source dates the lots
+        });
+        assertThat(published()).as("its figure is behind").isEqualTo(before).isNotEqualTo(live());
+
+        assertThat(judged()).isEqualTo(Verdict.OWED);
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "sp_hot");
+
+        assertThat(published()).isEqualTo(live());
+        assertThat(judged()).as("once").isEqualTo(Verdict.NOTHING);
+    }
+
+    /** #2879: a result that reads no other Entity's span is asked once, and not computed again. */
+    @Test
+    void aResultOverNoOthersSpanIsLeftAsItIsAfterTheUpgrade() {
+        apply(ENTITY, 200);
+        attests("10:20");
+        readBeforeTheRefusal();
+        exec("UPDATE connector.entity_manifest SET yaml_text = replace(yaml_text, 'exposed_minutes: hot', 'tolerance_minutes: hot') "
+            + "WHERE name = 'spreport'");
+        MetricBuilds.publish(adminDs, refreshes, materializer, 1L, "sp_hot");
+        madeByAnEarlierVersion();
+
+        assertThat(judged()).isEqualTo(Verdict.NOTHING);
+        assertThat(scalar(adminDs, NOT_ASKED)).as("asked, and never again").isZero();
+        attests("10:50");
+        assertThat(judged()).as("its date moves by this version").isEqualTo(Verdict.ADVANCED);
+        assertThat(scalar(adminDs, NOT_ASKED)).as("which has nothing to ask of it").isZero();
+    }
+
+    private static final String NOT_ASKED = "SELECT count(*) FROM core.metric_generation WHERE metric = 'sp_hot' AND current "
+        + "AND span_asked IS DISTINCT FROM md5(watermark::text)";
+
+    /** As V175 finds a result, and as an earlier version makes one after it: it does not know the column. */
+    private void madeByAnEarlierVersion() {
+        exec("UPDATE core.metric_generation SET span_asked = NULL WHERE metric = 'sp_hot'");
+    }
+
+    private String published() {
+        return Jdbc.queryOne(adminDs, "published", "SELECT (measures->>'minutes')::numeric::text FROM core.metric_point p "
+            + "JOIN core.metric_generation g ON g.id = p.generation_id WHERE g.tenant_id = 1 AND g.metric = 'sp_hot' AND g.current",
+            ps -> { }, rs -> rs.getString(1)).orElseThrow();
+    }
+
+    /** What the Entity says now, read as its tenant: a read with none dates no reading. */
+    private String live() {
+        return Jdbc.transaction(adminDs, "live", (Jdbc.TxFunction<String>) c -> {
+            TenantRlsScope.applyToOwnTransaction(c, 1L);
+            return Jdbc.queryOne(c, "live", "SELECT sum(hot)::numeric::text FROM connector.v_spreport", ps -> { },
+                rs -> rs.getString(1)).orElseThrow();
+        });
+    }
+
+    private Verdict judged() {
+        return Jdbc.transaction(adminDs, "EntitySpanIT.judge", (Jdbc.TxFunction<Verdict>) c -> {
+            int version = Jdbc.queryOne(c, "version", "SELECT definition_version FROM core.metric_manifest WHERE name = "
+                + "'sp_hot'", ps -> { }, rs -> rs.getInt(1)).orElseThrow();
+            Jdbc.update(c, "nothing owed", "DELETE FROM core.metric_refresh WHERE metric = 'sp_hot'", ps -> { });
+            return MetricFreshness.judge(c, 1L, "sp_hot", version, MetricFreshness.live(c, 1L, "spreport").orElseThrow());
+        });
     }
 
     @Test

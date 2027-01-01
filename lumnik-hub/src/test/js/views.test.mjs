@@ -46,7 +46,7 @@ test('render(): no filters → no query string, POSTs the yaml body', async () =
   assert.deepEqual(result, { title: 'Stock', columns: [], rows: [] });
   assert.equal(api.jsonCalls.length, 1);
   assert.equal(api.jsonCalls[0].path, '/api/views/render');
-  assert.deepEqual(api.jsonCalls[0].opts, { yaml: 'title: Stock\n' });
+  assert.deepEqual(api.jsonCalls[0].opts, { yaml: 'title: Stock\n', decimals: true });
 });
 
 test('render(): 1 filter → ?filter=<encoded>', async () => {
@@ -88,7 +88,7 @@ test('detail(): POST /api/views/detail?key= with the key encoded and the yaml bo
   assert.deepEqual(result, { title: 'Fiche', key: 'C 200', fields: [] });
   assert.equal(api.jsonCalls.length, 1);
   assert.equal(api.jsonCalls[0].path, '/api/views/detail?key=C%20200');
-  assert.deepEqual(api.jsonCalls[0].opts, { yaml: 'title: Stock\n' });
+  assert.deepEqual(api.jsonCalls[0].opts, { yaml: 'title: Stock\n', decimals: true });
 });
 
 test('createViews exposes its scope — the honest-empty message builds from it', () => {
@@ -159,4 +159,15 @@ test('a read that fails says so, with its kind', async () => {
   s.opener.open('A');
   s.reads.A.reject(Object.assign(new Error('scope not granted'), { kind: 'scope' })); await landed();
   assert.deepEqual(s.last(), { status: 'error', kind: 'scope', message: 'scope not granted' });
+});
+
+test('the record writes its numbers by the kinds of the view\'s columns (#2885)', async () => {
+  const states = [];
+  const opener = createDetailOpener({
+    read: async (key) => ({ key, fields: [{ name: 'sku', value: key }, { name: 'price', value: '3.333', unit: 'EUR' }] }),
+    columns: () => [{ name: 'sku', kind: 'text' }, { name: 'price', kind: 'number', unit: 'EUR' }],
+    onState: (s) => states.push(s),
+  });
+  await opener.open('A');
+  assert.equal(states.at(-1).payload.fields[1].value, '3,333');
 });

@@ -340,9 +340,9 @@ cell:
 - `dd` is the day, `MM` the month, `yyyy` the year. **Lowercase `mm` means minutes**: the classic
   trap.
 - A format with a time (`HH:mm`) gives a timestamp. Without, a date.
-- **Do not mix dates and timestamps in one column.** The table shows each form alone in its column. Mixed,
-  the column may become text, or a date that loses the times, depending on which rows come first. Write
-  each form to a column of its own.
+- **Do not mix dates and timestamps in one column.** The table shows each form alone in its column. Mixed from
+  the first rows, the column is text. If the first rows hold dates only, a later row with a time stops the run, and the
+  message names the column. Write each form to a column of its own.
 
 #### Which time zone a time is in
 
@@ -397,7 +397,7 @@ cell:
 |---|---|
 | `1 234,56 €` | `1234.56` |
 | `(123)` | `-123` |
-| `(-5)` | *(empty)*, +1 `cell_errors`: the parentheses and the sign say it twice |
+| `(-5)` | *(empty)*, +1 `cell_errors`: it is marked negative twice |
 | `$1,234.50` with `decimal-separator: "."` | `1234.50` |
 | `1.234,56` | `1234.56`: the dot groups thousands |
 | `12.5` | *(empty)*, +1 `cell_errors`: the comma is declared, and this dot does not group thousands |

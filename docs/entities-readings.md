@@ -444,6 +444,8 @@ Error: API error 400: spans.exposed.when: 'temperature_c > max_c' is not a condi
 
 The others:
 
+- `sources[0] maps 'exposed_minutes', a span of ColdLot, …: an Entity does not read another's spans yet`:
+  declare the span on the entity that needs the minutes. A join on `v_coldlot` is refused the same way.
 - `spans.<name>.readings: '…' is another Entity's view — a span reads a table a connector writes`.
 - `spans.<name>.on: one column of the row, equal to one of the readings`, or `'…' is not a column
   the sources fuse`.

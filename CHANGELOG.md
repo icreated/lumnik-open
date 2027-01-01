@@ -7,6 +7,55 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.28.0 — 2027-01-01
+
+Fixes: the third part of what we found by playing the documentation on a real hub. A hub started with the wrong key says which one. A
+table taken out of a manifest is read no more. A cancelled run stops its query at the source. An answer is read in the encoding it
+names. Two database migrations. `lm` 1.24.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **Start the new version with the `.env` you have.** The hub remembers the secret it resolves customers with, and resolves nothing under
+  another one.
+- **Read the warnings of your next `lm apply`.** A table or an endpoint your manifest no longer names stops there. Its rows stay.
+- **If a date at the source now comes with a time,** the run stops and says how to change the table. The hours were lost until now.
+- **If a REST, XML or SOAP source answers in another encoding than UTF-8** without naming it, its runs now fail. Ask its owner to add the
+  `charset`.
+- **If an entity reads a span of another entity,** declare the span on the entity that needs it: its next `lm apply` is refused.
+- **With Helm, upgrade with `--reset-then-reuse-values`,** no longer `--reuse-values`. It needs Helm 3.14.
+- **If you wrote a JDBC provider,** implement `notPageable`.
+- **Install the new `lm` with the hub.**
+
+### Added
+- **`lm csv ingest --encoding`,** for a DOS file whose accents come out wrong.
+- **The hub names the key that is not the right one,** in its log at startup and in `GET /api/platform/health`.
+
+### Changed
+- **`down.sh` stops everything:** the TLS proxy, Search and the services of your own override files. `--volumes` resets the project named
+  in `.env`.
+- **A connector with every endpoint off** refuses a run asked by hand.
+- **A PostgreSQL source that goes down** is reported after up to 12 seconds, where it was 5.
+
+### Fixed
+- **A cancelled run stops its query** on PostgreSQL, within a second or two.
+- **A refused login, an unknown database and a violated `unique` index** say what is wrong.
+- **`money`, `citext`, `enum` and dates before Christ** are read. A key the hub cannot go on from is refused by its name.
+- **REST, XML and SOAP answers** are read in the encoding they name.
+- **`lm csv ingest`** says the columns it leaves out, and warns when it is not sure of the encoding. A new load under a name over 63
+  characters is refused.
+- **An entity with a `NaN` is readable.** `infinity`, old dates and times without a zone read as the database holds them.
+- **A first process applied while a run is writing** knows that run's rows.
+- **A process whose joined metric is invalid** says so, in `lm process list` and `lm status`.
+- **In the app,** a filter says the unit it compares in, numbers follow your locale with every digit, and a hub that is down is no longer
+  told as offline.
+- **In the TUI,** a key never acts on a row you did not choose, and a list that is cut says so.
+
+### Security
+- **`lm`** takes a version of `golang.org/x/text` that no longer loops on an invalid input.
+
+### Documentation
+- The pages on JDBC, REST, CSV and keys show each case with a real terminal.
+
 ## v1.27.0 — 2026-12-31
 
 Fixes: the second part of what we found by playing the documentation on a real hub. In a folder, the most recent file wins. What left

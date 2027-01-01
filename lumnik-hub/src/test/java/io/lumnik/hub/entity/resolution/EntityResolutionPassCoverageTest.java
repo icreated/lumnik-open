@@ -36,6 +36,7 @@ class EntityResolutionPassCoverageTest {
   final EntityRegistry registry = mock(EntityRegistry.class);
   final ResolutionCoverageStore coverage = mock(ResolutionCoverageStore.class);
   final EntityResolutionPass pass = spy(new EntityResolutionPass());
+  final ResolutionSecretWitness witness = mock(ResolutionSecretWitness.class);
   final EntityManifest alpha = resolution("Alpha", "t_cov748_alpha");
   final EntityManifest beta = resolution("Beta", "t_cov748_beta");
 
@@ -44,6 +45,7 @@ class EntityResolutionPassCoverageTest {
     pass.registry = registry;
     pass.coverage = coverage;
     pass.statistics = mock(CrosswalkStatistics.class);
+    pass.witness = witness;
   }
 
   private static EntityManifest resolution(String name, String table) {
@@ -73,6 +75,22 @@ class EntityResolutionPassCoverageTest {
     assertThatThrownBy(() -> pass.runIncremental(T, run)).hasMessage("boom");
 
     verify(coverage).cover(T, "alpha", List.of(run));
+  }
+
+  /** #2884: under another secret, no row of a resolved entity is decided and no run is covered: a replay takes them later. */
+  @Test
+  void underAnotherSecretNothingIsDecidedNorCovered() {
+    doReturn(List.of(alpha)).when(registry).all(T);
+    doReturn(alpha).when(registry).findReloadingIfMissing(T, "Alpha");
+    doThrow(new ResolutionSecretChangedException()).when(witness).require();
+
+    assertThatThrownBy(() -> pass.runIncremental(T, run)).isInstanceOf(ResolutionSecretChangedException.class);
+    assertThatThrownBy(() -> pass.runReplay(T, "Alpha")).isInstanceOf(ResolutionSecretChangedException.class);
+    assertThatThrownBy(() -> pass.runRetry(T, "Alpha")).isInstanceOf(ResolutionSecretChangedException.class);
+
+    verifyNoInteractions(coverage);
+    verify(pass, never()).resolveEntityIncremental(anyLong(), any(), any(), any());
+    verify(pass, never()).resolveEntityReplay(anyLong(), any());
   }
 
   @Test

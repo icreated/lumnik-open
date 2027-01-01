@@ -86,6 +86,19 @@ class JdbcNullKeyRunIT {
         });
     }
 
+    /** #2873: a password the source refuses: the run says so, and names no user. */
+    @Test
+    void a_refused_password_is_said_by_the_run() throws Exception {
+        UUID connector = connector("full", 500, "code");
+        execSql(ds, "UPDATE connector.connector SET config = jsonb_set(config, '{user}', '\"ghost_2873\"') WHERE id = '"
+            + connector + "'");
+
+        assertThat(run(connector)).isInstanceOf(RunStatus.Failed.class);
+
+        assertThat(error(connector)).isEqualTo("could not open public." + view + " (SQLSTATE 28P01): the source refused the "
+            + "user or the password");
+    }
+
     private RunStatus run(UUID connector) {
         return engine.runSync(connector, new RunTrigger.Manual(TENANT));
     }

@@ -17,8 +17,9 @@ import java.util.UUID;
 /**
  * Resolves the set of enabled endpoint ids the engine should run for a connector.
  *
- * <p>If the connector has at least one (enabled) endpoint, those ids are returned.
- * If it has none, a synthetic endpoint is created lazily — in its own new transaction —
+ * <p>If the connector has at least one (enabled) endpoint, those ids are returned; if every one it has is
+ * disabled, none: nothing of it is to run (#2874).
+ * If it never had one, a synthetic endpoint is created lazily — in its own new transaction —
  * via {@link FlatConnectorEndpointMigration#ensureSyntheticEndpoint(Connector)}, so a flat
  * connector created before the unified engine (or one whose startup migration was skipped
  * because it is table-less) becomes runnable on first trigger.
@@ -35,7 +36,7 @@ public class EndpointResolver {
     private static final Logger LOG = Logger.getLogger(EndpointResolver.class);
 
     /**
-     * Returns the enabled endpoint ids of a connector. If none exist, lazily creates ONE
+     * Returns the enabled endpoint ids of a connector. If it never had an endpoint, lazily creates ONE
      * synthetic endpoint and returns its id.
      *
      * <p>Both blocks run in their own {@code REQUIRES_NEW} transactions so the Agroal pool
@@ -54,14 +55,18 @@ public class EndpointResolver {
         if (!enabled.isEmpty()) {
             return enabled.stream().map(ConnectorEndpoint::getId).toList();
         }
-        // No endpoints — lazily create a synthetic one in its own transaction.
-        UUID syntheticId;
+        // No endpoint at all — lazily create a synthetic one in its own transaction.
         try {
-            syntheticId = QuarkusTransaction.requiringNew().call(() -> {
+            return QuarkusTransaction.requiringNew().call(() -> {
                 Connector c = connectors.findById(connectorId);
-                if (c == null) return null;
+                if (c == null) return List.of();
+                // read again: a concurrent first run may have created it since; those that are off stay off (#2874)
+                if (endpoints.count("connectorId", connectorId) > 0) {
+                    return endpoints.listByConnector(connectorId).stream().map(ConnectorEndpoint::getId).toList();
+                }
+                // one that arrived since the count is handed back as it is, off or gone too
                 ConnectorEndpoint ep = migration.ensureSyntheticEndpoint(c);
-                return ep.getId();
+                return ep.isEnabled() && ep.getDeletedAt() == null ? List.of(ep.getId()) : List.of();
             });
         } catch (RuntimeException e) {
             // #2107: a concurrent first run created it between our read and our insert; the unique name refused
@@ -71,7 +76,6 @@ public class EndpointResolver {
             return QuarkusTransaction.requiringNew().call(() -> endpoints.listByConnector(connectorId))
                 .stream().map(ConnectorEndpoint::getId).toList();
         }
-        return syntheticId == null ? List.of() : List.of(syntheticId);
     }
 
     private static boolean lostTheNameRace(Throwable e) {

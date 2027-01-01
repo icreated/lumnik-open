@@ -6,8 +6,10 @@ import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -30,6 +32,21 @@ class PaginationSupportTest {
         var json = M.readTree("{\"data\":[{\"id\":1},{\"id\":2}]}");
         List<Map<String, Object>> items = PaginationSupport.items(json, "$.data");
         assertEquals(2, items.size());
+    }
+
+    /** #2871: named by its type, never by its value; a null is a row the source does not show, kept for the writer to count. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"[{\"id\":1},2]|a number", "[\"SECRET-1\"]|a string", "[[1]]|a list", "[null,true]|a boolean"})
+    void items_refuses_a_row_that_is_no_object(String rows, String type) throws Exception {
+        var json = M.readTree("{\"data\":" + rows + "}");
+        assertEquals("pagination.response_path must read a list of objects: one of its items is " + type,
+            assertThrows(ConnectorException.class, () -> PaginationSupport.items(json, "$.data")).getMessage());
+    }
+
+    @Test
+    void items_keeps_a_null_and_an_answer_of_null_holds_nothing() throws Exception {
+        assertEquals(Arrays.asList(Map.of("id", 1), null), PaginationSupport.items(M.readTree("{\"data\":[{\"id\":1},null]}"), "$.data"));
+        assertTrue(PaginationSupport.firstPageRefusal(M.readTree("null"), "$.data").startsWith("pagination.response_path reads nothing"));
     }
 
     @Test

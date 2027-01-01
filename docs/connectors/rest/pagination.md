@@ -141,7 +141,7 @@ pagination:
 ```
 
 `page` stops at `total_pages_path`, `has_more_path` or `last_path` (whichever you declare), and
-on the first empty page. With `total_pages_path`, an empty page before the last one is a hole: the run
+on the first empty page. With `total_pages_path`, an empty page in the middle does not stop the run: it
 goes on, up to three empty pages in a row.
 
 **`offset`** — a row offset and a limit:
@@ -157,15 +157,29 @@ pagination:
   limit_param: limit
   limit: 500
   response_path: $.data
+  total_path: $.total               # optional, when the answer gives its total
 ```
 
-`offset` stops on an empty page, or once `total_path` rows are read. A short page does not stop it: many APIs cap
-`limit` without a word, and answer 50 rows for a limit of 100. The next request starts after the rows answered. So a run
-sends one more request than the pages it needs; `total_path` spares it when every page was full. A source that refuses
-that last request (HTTP 400, 404 or 416) ends the read too. So does one that answers its last, shorter page again. The run
-first asks further, a few rows at a time and never past a row it has not seen, as the source may hide rows between two pages;
-`total_path` spares these requests. `lm source rest test` says when the first
-page is short: `50 items for a limit of 100`.
+`offset` reads until an empty page. A short page does not end it, because many APIs answer fewer rows than you ask for.
+This one gives 50 rows for a limit of 100, and `lm source rest test` says it:
+
+```
+$ lm source rest test acme-partners
+ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
+partners  GET     200     50     ok — 50 items for a limit of 100: the source has no more, or it caps the limit — a run asks on until an empty page
+```
+
+The run then reads its 120 rows:
+
+```
+$ lm run get 315cb88b
+ID        CONNECTOR      ENDPOINT  STATUS     IN   OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+315cb88b  acme-partners  partners  Completed  120  120  0        0             2027-01-01 11:26  2027-01-01 11:26  2027-01-01 11:26
+```
+
+- **Declare `total_path` when the answer gives its total.** The read stops at the last row, and the run sends fewer requests.
+- Without it, the source's log shows one or more requests past the last row. If the source refuses them (HTTP 400, 404 or
+  416), the read ends there, and the run is `Completed`.
 
 Some APIs carry both in one parameter, `offset,count` — PrestaShop's `?limit=0,50`, MySQL's
 `LIMIT 0,50`. Name the same parameter twice: `offset_param: limit` and `limit_param: limit` send

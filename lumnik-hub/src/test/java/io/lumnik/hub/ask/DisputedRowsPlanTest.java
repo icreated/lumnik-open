@@ -80,6 +80,10 @@ class DisputedRowsPlanTest {
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city <> 'Lyon'",
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city != 'Lyon'",
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city NOT IN ('Lyon')",
+        // a negation as the hub writes it (#2883)
+        "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city IS DISTINCT FROM 'Lyon'",
+        "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE (city NOT IN ('Lyon') OR city IS NULL)",
+        "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE segment = 'GOLD' AND city IS DISTINCT FROM 'Lyon'",
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city > 'L'",
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE city LIKE 'Ly%'",
         "SELECT COUNT(*) FROM connector.v_dspcustomer WHERE lower(city) = 'lyon'",

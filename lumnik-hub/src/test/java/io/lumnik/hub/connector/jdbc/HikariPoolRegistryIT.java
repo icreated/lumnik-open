@@ -6,16 +6,24 @@ import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.postgresql.Driver;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.Optional;
+import java.util.Properties;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -76,6 +84,166 @@ class HikariPoolRegistryIT {
     assertNotEquals(k1, k2, "keys with different users must not be equal");
   }
 
+  /**
+   * #2875: a query that aggregates sends nothing before its end, two hundred seconds away here. The run that waits for it
+   * is cancelled: the interrupt closes its socket, and the database stops the query instead of finishing it for nobody.
+   */
+  @Test
+  void a_query_nobody_waits_for_any_more_is_stopped_by_the_database() throws Exception {
+    DataSource ds = registry.acquire(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 28L, PG_DIALECT);
+    Thread run = Thread.ofVirtual().start(() -> {
+      try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+        st.executeQuery("SELECT /* t2875 */ count(*) FROM (SELECT pg_sleep(0.01) FROM generate_series(1, 20000)) x");
+      } catch (SQLException cut) {
+        // the socket the interrupt closed
+      }
+    });
+    await().atMost(Duration.ofSeconds(20)).until(() -> running() == 1);
+
+    run.interrupt();
+
+    await().atMost(Duration.ofSeconds(10)).until(() -> running() == 0);
+  }
+
+  /** #2875: what the source's administrator set stands, off as well as another delay; the server's own default gives way. */
+  @ParameterizedTest
+  @CsvSource(nullValues = "-", value = {"-, 1s", "0, 0", "30s, 30s"})
+  void a_value_the_administrator_set_is_kept(String given, String kept) throws Exception {
+    try (PostgreSQLContainer<?> source = new PostgreSQLContainer<>("postgres:16-alpine")) {
+      if (given != null) source.withCommand("postgres", "-c", "client_connection_check_interval=" + given);
+      source.start();
+      DataSource ds = registry.acquire(source.getJdbcUrl(), source.getUsername(), source.getPassword(), 28L, PG_DIALECT);
+      try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+           ResultSet rs = st.executeQuery("SHOW client_connection_check_interval")) {
+        rs.next();
+        assertEquals(kept, rs.getString(1));
+      }
+    }
+  }
+
+  /**
+   * #2875: a source is read whatever its owner took away: the hub's own read-only role may not call set_config, and a
+   * hardened database may keep its users from any procedural language. The setting is had where it can be.
+   */
+  @ParameterizedTest
+  @CsvSource(delimiter = '|', value = {"EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean) | 1s",
+      "USAGE ON LANGUAGE plpgsql | 0"})
+  void a_source_whose_owner_took_a_right_away_is_still_read(String right, String interval) throws Exception {
+    String database = "hardened_" + Long.toHexString(System.nanoTime());
+    String url = PG.getJdbcUrl().replaceFirst("/source", "/" + database);
+    String user = "reader_" + database;
+    asOwner(PG.getJdbcUrl(), "CREATE DATABASE " + database);
+    asOwner(url, "CREATE ROLE " + user + " LOGIN PASSWORD 'p'", "REVOKE " + right + " FROM PUBLIC",
+        "CREATE TABLE orders (id int)", "INSERT INTO orders VALUES (7)", "GRANT SELECT ON orders TO " + user);
+
+    DataSource ds = registry.acquire(url, user, "p", 28L, PG_DIALECT);
+
+    try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+      try (ResultSet rs = st.executeQuery("SELECT id FROM orders")) {
+        rs.next();
+        assertEquals(7, rs.getInt(1));
+      }
+      try (ResultSet rs = st.executeQuery("SHOW client_connection_check_interval")) {
+        rs.next();
+        assertEquals(interval, rs.getString(1));
+      }
+      assertEquals(0, c.getNetworkTimeout(), "the bound of the setting is not the run's");
+    }
+  }
+
+  /**
+   * #2875: a source that leaves the optional setting without an answer, or ends the session over it, from the first
+   * connection or only later. That connection is lost: the source is read on another, with what its dialect requires, and
+   * is not asked again. (Later is the third connection: Hikari opens one to try the source, and closes it.)
+   */
+  @ParameterizedTest
+  @CsvSource({"pg_sleep(60), true, 1", "pg_sleep(60), false, 3",
+      "pg_terminate_backend(pg_backend_pid()), true, 1", "pg_terminate_backend(pg_backend_pid()), false, 3"})
+  void a_source_that_loses_the_connection_over_the_optional_setting_is_still_read(String loss, boolean fromTheStart, int asks) throws Exception {
+    String name = "lossy_" + Long.toHexString(System.nanoTime());
+    runAsAdmin("CREATE SEQUENCE " + name + "_asks");
+    runAsAdmin("CREATE TABLE " + name + " AS SELECT " + fromTheStart + " AS lossy");
+    DataSource ds = registry.acquire(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 28L,
+        lossy(name, loss, PG_DIALECT.driverClass()));
+
+    try (Connection first = ds.getConnection()) {
+      assertEquals("required", applicationName(first));
+      runAsAdmin("UPDATE " + name + " SET lossy = true");
+      try (Connection second = ds.getConnection(); Connection third = ds.getConnection()) {
+        assertEquals("required", applicationName(second));
+        assertEquals("required", applicationName(third));
+      }
+    }
+    try (Connection c = DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+         Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT last_value FROM " + name + "_asks")) {
+      rs.next();
+      assertEquals(asks, rs.getInt(1), "the pool remembers it, and does not ask again");
+    }
+  }
+
+  /**
+   * #2875: the borrow under way when the source stops answering has its connection too, however slow the source is to open
+   * one: four seconds here, of the five a borrow has where nothing optional is asked.
+   */
+  @Test
+  void the_borrow_under_way_outlasts_the_loss_on_a_source_slow_to_open() throws Exception {
+    String name = "slow_" + Long.toHexString(System.nanoTime());
+    runAsAdmin("CREATE SEQUENCE " + name + "_asks");
+    runAsAdmin("CREATE TABLE " + name + " AS SELECT false AS lossy");
+    DataSource ds = registry.acquire(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), 28L,
+        lossy(name, "pg_sleep(60)", SlowToOpen.class.getName()));
+    runAsAdmin("UPDATE " + name + " SET lossy = true");
+    SlowToOpen.delay = Duration.ofSeconds(4);
+    try (Connection c = ds.getConnection()) {
+      assertEquals("required", applicationName(c));
+    } finally {
+      SlowToOpen.delay = Duration.ZERO;
+    }
+  }
+
+  /** PostgreSQL's driver, for a source that takes its time to open a connection. */
+  public static final class SlowToOpen extends Driver {
+    static volatile Duration delay = Duration.ZERO;
+
+    @Override public Connection connect(String url, Properties info) throws SQLException {
+      try {
+        Thread.sleep(delay);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return super.connect(url, info);
+    }
+  }
+
+  /** A dialect with a required and an optional statement: the second loses the connection while the table {@code name} says so. */
+  private static PostgresDialect lossy(String name, String loss, String driver) {
+    return new PostgresDialect() {
+      @Override public String id() { return name; }
+      @Override public String driverClass() { return driver; }
+      @Override public Optional<String> sessionInitSql() { return Optional.of("SET application_name = 'required'"); }
+      @Override public Optional<String> optionalSessionSql() {
+        return Optional.of("DO $$ BEGIN PERFORM nextval('" + name + "_asks'); "
+            + "IF (SELECT lossy FROM " + name + ") THEN PERFORM " + loss + "; END IF; END $$");
+      }
+    };
+  }
+
+  private static void asOwner(String url, String... statements) throws SQLException {
+    try (Connection c = DriverManager.getConnection(url, PG.getUsername(), PG.getPassword()); Statement st = c.createStatement()) {
+      for (String sql : statements) st.execute(sql);
+    }
+  }
+
+  private static int running() throws SQLException {
+    try (Connection c = DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+         Statement st = c.createStatement();
+         ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' "
+             + "AND query LIKE '%t2875%' AND pid <> pg_backend_pid()")) {
+      rs.next();
+      return rs.getInt(1);
+    }
+  }
+
   /** A PostgreSQL provider that names itself and sets a session value, as another database's provider would. */
   private static PostgresDialect dialectNamed(String id, String applicationName) {
     return new PostgresDialect() {
@@ -87,7 +255,13 @@ class HikariPoolRegistryIT {
   }
 
   private static String applicationName(DataSource ds) throws Exception {
-    try (Connection c = ds.getConnection(); var st = c.createStatement(); var rs = st.executeQuery("SHOW application_name")) {
+    try (Connection c = ds.getConnection()) {
+      return applicationName(c);
+    }
+  }
+
+  private static String applicationName(Connection c) throws SQLException {
+    try (var st = c.createStatement(); var rs = st.executeQuery("SHOW application_name")) {
       rs.next();
       return rs.getString(1);
     }

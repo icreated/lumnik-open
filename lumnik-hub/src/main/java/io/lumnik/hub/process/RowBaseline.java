@@ -7,6 +7,8 @@ import io.lumnik.common.tenant.TenantContext;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.entity.EntityManifest;
 import io.lumnik.hub.entity.EntityViewCompiler;
+import io.lumnik.hub.event.RowEventGate;
+import io.lumnik.hub.metric.MetricWatermark;
 import io.lumnik.hub.process.RowEntry.Kept;
 import io.lumnik.hub.process.RowEntry.State;
 import io.lumnik.hub.process.RowWatchStore.Parked;
@@ -45,6 +47,8 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
  *   that finds another relation under the name than the one read (a table made again, an Entity's view rebuilt)
  *   starts over from the first row — a silent baseline with its subjects and parked rows forgotten, a deciding run
  *   (below) with both kept;</li>
+ *   <li><b>waits</b>, before its first page, for the writes already in flight on what it reads (#2876): they asked who
+ *   listens before the Process was there, and raise no event;</li>
  *   <li><b>pages</b> the table or the view in key order, judges each row with the Process's condition and writes
  *   {@code INSIDE} or {@code UNKNOWN} where nothing is kept yet; each page renews the lease, checks the token and keeps
  *   where its read stopped in one statement, so a long baseline never looks dead, a stale one writes nothing, and a
@@ -194,7 +198,8 @@ public class RowBaseline {
     void runFor(UUID process) {
         for (Optional<Claim> claim = claim(process); claim.isPresent(); claim = claim(process)) {
             try {
-                run(start(claim.get()));
+                Run r = start(claim.get());
+                if (writesOver(r)) run(r);
             } catch (RuntimeException e) {
                 failed(claim.get(), e);   // taken again once its lease runs out
             }
@@ -213,6 +218,7 @@ public class RowBaseline {
         if (claim.isEmpty()) return false;
         try {
             Run r = start(claim.get());
+            if (!writesOver(r)) return false;
             Step s = Step.MORE;
             for (int i = 0; i < pagesAtApply && s == Step.MORE; i++) s = page(r);
             if (s == Step.MORE) {
@@ -280,6 +286,33 @@ public class RowBaseline {
                 : "the table it watches no longer exists";
         return view ? "a match column of its Entity no longer exists — apply the Entity again"
             : "a column of the table it watches no longer exists";
+    }
+
+    /** How long a baseline waits, all its tables together, for the writes under way before it gives way to the others. */
+    private static final Duration PATIENCE = Duration.ofSeconds(1);
+
+    /** How long it then leaves them: more than it waits, or one long write would keep this worker from every other baseline. */
+    private static final Duration LEFT_ALONE = Duration.ofSeconds(5);
+
+    /**
+     * Whether every write that began before this silent baseline has ended, in each table it reads: such a write asked who
+     * listens before the Process was there, so its rows come with no event, and only this read can see them (#2876). When one
+     * has not, the claim is given back for a moment, unread. A claim that resumes has waited already.
+     */
+    private boolean writesOver(Run r) {
+        if (r.claim.after() != null || !(r.claim.mode() instanceof Mode.Silent)) return true;
+        Reading rd = r.reading;
+        String entity = EntityViewCompiler.entityNameFromView(rd.table());
+        List<String> read = entity == null ? List.of(rd.table()) : Jdbc.transaction(adminDs, "RowBaseline.tables", c -> {
+            return MetricWatermark.reads(c, rd.tenant(), entity).map(MetricWatermark.Reads::tables).orElse(List.of());
+        });
+        long deadline = System.nanoTime() + PATIENCE.toNanos();
+        if (read.stream().allMatch(table -> RowEventGate.writesOver(adminDs, rd.tenant(), table,
+                Duration.ofMillis(Math.max(1, (deadline - System.nanoTime()) / 1_000_000))))) return true;
+        Jdbc.transaction(adminDs, "RowBaseline.postpone", c -> {
+            RowWatchStore.postpone(c, rd.tenant(), r.claim.process(), r.claim.token(), LEFT_ALONE);
+        });
+        return false;
     }
 
     private void run(Run r) {

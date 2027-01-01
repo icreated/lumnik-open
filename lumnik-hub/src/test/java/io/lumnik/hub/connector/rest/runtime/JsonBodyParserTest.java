@@ -43,6 +43,17 @@ class JsonBodyParserTest {
         assertTrue(e.getMessage().contains("no Content-Type"), e::getMessage);
     }
 
+    /** #2871: the second document's rows were dropped, and the run Completed. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"data\":[{\"id\":1}]}{\"data\":[{\"id\":2}]}", "[{\"id\":1}]\n[{\"id\":2}]",
+        "{\"data\":[]}\nWarning: SECRET-1 in /srv/api.php"})
+    void text_after_the_json_value_is_refused(String body) {
+        ConnectorException e = assertThrows(ConnectorException.class,
+            () -> JsonBodyParser.INSTANCE.reparse(ok("application/json", body)));
+        assertEquals("the response holds text after its JSON value (Content-Type application/json): the hub reads one JSON"
+            + " document, and would lose what follows it", e.getMessage());
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"{\"items\":[]}", "[]", "{}", " { } ", "{\n}", "", "  "})

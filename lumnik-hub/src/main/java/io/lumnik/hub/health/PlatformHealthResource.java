@@ -7,6 +7,7 @@ import io.lumnik.hub.manifest.ModuleStatus;
 import io.lumnik.hub.manifest.ModuleManifestRegistry;
 import io.lumnik.hub.search.SearchCapability;
 import io.lumnik.hub.search.SearchGate;
+import io.lumnik.hub.security.StoredKeys;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
@@ -15,6 +16,7 @@ import jakarta.ws.rs.core.MediaType;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -26,6 +28,7 @@ public class PlatformHealthResource {
     @Inject ModuleManifestRegistry registry;
     @Inject SearchGate searchGate;
     @Inject ReadonlyHardening hardening;
+    @Inject StoredKeys keys;
 
     @GET
     public HealthResponse get() {
@@ -33,7 +36,13 @@ public class PlatformHealthResource {
         Map<String, ModuleHealth> modules = statuses.stream()
             .collect(Collectors.toMap(s -> s.manifest().id(), PlatformHealthResource::health));
         ModuleStatus rag = statuses.stream().filter(s -> "rag".equals(s.manifest().id())).findFirst().orElse(null);
-        return new HealthResponse("ok", modules, searchHealth(), ask(rag, hardening::stillOpen));
+        return new HealthResponse("ok", modules, searchHealth(), ask(rag, hardening::stillOpen), keys(keys.wrong()));
+    }
+
+    /** #2884: the keys that are not the ones the hub's data was stored with, by their environment names. */
+    static KeysHealth keys(Optional<List<String>> wrong) {
+        return wrong.map(keys -> keys.isEmpty() ? new KeysHealth("ok", null) : new KeysHealth("wrong", keys))
+            .orElse(new KeysHealth("unknown", null));
     }
 
     /**
@@ -67,7 +76,10 @@ public class PlatformHealthResource {
         };
     }
 
-    public record HealthResponse(String platform, Map<String, ModuleHealth> modules, SearchHealth search, AskHealth ask) {}
+    public record HealthResponse(String platform, Map<String, ModuleHealth> modules, SearchHealth search, AskHealth ask,
+                                 KeysHealth keys) {}
+
+    public record KeysHealth(String status, @JsonInclude(JsonInclude.Include.NON_NULL) List<String> wrong) {}
 
     public record ModuleHealth(String status, String version,
                                @JsonInclude(JsonInclude.Include.NON_NULL) String reason) {}

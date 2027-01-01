@@ -50,6 +50,10 @@ Global keys, from any page:
 - The header names the hub, the page, the session scope and the event stream: `[CONNECTING]` at
   startup, then `[LIVE✓]`, or `[RECONNECTING]` with the reason in the footer.
 - `:sources`, `:endpoints`, `:runs`, `:dlq` and `:inbox` update live; the cursor stays on your row.
+- **A grey row** has left the list: acked, closed or deleted. It stays under your cursor, so a key
+  never acts on another row. Move to the next row, or press `r`: the grey row goes.
+- **`200+` in a title**: the page is full, there may be more rows. `/` searches the rows on the page
+  only, and the title says so: `:inbox · 200+ · / searched only these 200`.
 - **Another hub:** `:context` (or `:ctx`) lists your contexts. `Enter` switches for this session
   only; `lm config use-context` sets the default.
 - **Session expired:** a window opens. `L` logs in again, as `lm login` does, and the TUI resumes.
@@ -88,9 +92,11 @@ Global keys, from any page:
 - `D` opens the run's dead letters in `:dlq`.
 
 **`:endpoints`** (REST and JDBC sources) shows each endpoint's `SCHEDULE`, `LAST_RUN` and `STATUS`:
-where to check "did it even fire?". `T` tests the endpoint, nothing written; `P` probes a path and
-drafts its fragment; `C` resets its cursor (asks first); `Del` purges its rows, when the type
-allows it — the question names the count. `D` opens the endpoint's dead letters in `:dlq`.
+where to check "did it even fire?". `C` resets its cursor (asks first); `Del` purges its rows, when
+the type allows it — the question names the count. `D` opens the endpoint's dead letters in `:dlq`.
+
+REST sources also show each endpoint's `METHOD` and `PATH`, and have two more keys: `T` tests the
+endpoint, nothing written; `P` probes a path and drafts its fragment.
 
 ### Stopping a run
 
@@ -158,9 +164,9 @@ endpoint and press `D`.
 
 Four pages answer "what needs me":
 
-- **`:inbox`** — the decisions your processes and workflows raised. `a` acks the selected one; it
-  leaves the list. `A` shows the acked ones too. `d` shows the selected decision as `lm inbox get`
-  does:
+- **`:inbox`** — the 200 latest decisions your processes and workflows raised. `a` acks the selected
+  one: it turns grey, and leaves the list once you move off it or press `r`. `A` shows the acked ones
+  too. `d` shows the selected decision as `lm inbox get` does:
 
   ```
    lumnik 2026 · lm @ selfhost (localhost:18080) · :inbox · scope: system · 00:34:00  [LIVE✓]
@@ -189,10 +195,15 @@ Four pages answer "what needs me":
 - A question continues the last one answered, as [`lm ask --previous`](lm-reference.md) does.
   "Et SUP-004 ?" is answered as the full question, shown in the headline after `understood as:`.
 - An answer that ran no SQL keeps the question it continues. Changing the scope starts over.
+- The page shows the SQL, the rows, then the answer with its `data as of` date and the
+  [disputed records](../transparency/ask-honesty.md), named as `lm ask` names them.
+- A long SQL or answer is cut to fit: the frame then says `more below`. `Tab` goes to the SQL, `Tab`
+  again to the answer; `↑` `↓` `PgUp` `PgDn` scroll, `Esc` goes back to the rows.
 
 | Key | Effect |
 |---|---|
 | `Enter` | run the question |
+| `Tab` | scroll the SQL, then the answer (`Esc` back to the rows) |
 | `y` | yank the generated SQL |
 | `e` | export the result rows to a CSV file |
 | `n` | new question — the next one stands alone |
@@ -218,6 +229,8 @@ root, `Enter` renders it:
 ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
  Enter: detail (_conflicts) · f: add filter · F: clear filters · g: generate (AI) · a: apply to hub · o: open
 ```
+
+A view shows at most 1,000 rows. When more match, the title ends with `1000+`: `f` narrows them.
 
 `Enter` on a row opens the record, with its conflicts:
 
@@ -324,7 +337,8 @@ What the pages show when a feature is absent:
 | `e` / `R` (or `^R`) / `^P` / `Del` / `t` | `:sources` | edit YAML in `$EDITOR` · run now · pause/resume · delete · edit tags (then offers to re-stamp the indexed chunks) |
 | `Enter` | `:sources` | REST / JDBC → its `:endpoints`; others → its `:runs` |
 | `Enter` / `Esc` | `:endpoints` | the endpoint's `:runs` · back to `:sources` |
-| `T` / `P` / `^P` / `C` / `Del` | `:endpoints` | test · probe · enable/disable · reset cursor · purge |
+| `T` / `P` | `:endpoints` of a REST source | test · probe |
+| `^P` / `C` / `Del` | `:endpoints` | enable/disable · reset cursor · purge |
 | `D` | `:sources` `:runs` `:endpoints` | the connector's, run's or endpoint's dead letters in `:dlq` |
 | `^R` / `^D` | `:dlq` | mark replayed, naming the run that carried it (Enter: the endpoint's latest `Completed` run; with no run, `^D` instead) · discard |
 | `R` / `Del` | `:dlq`, opened with `D` | every pending entry of that run, connector or endpoint, beyond the page too: mark them replayed, naming the run · discard them. Asks first, with how many |
@@ -346,7 +360,7 @@ What the pages show when a feature is absent:
 | `e` / `^P` / `Del` | `:processes` `:workflows` | edit the stored manifest · enable/disable · delete (asks first) |
 | `Enter` / `f` `F` / `g` / `a` / `o` / `r` | `:view` | record detail · add/clear filters · generate (AI) · apply to the hub · open another file · refresh |
 | `Enter` | `:scopes` | set the active scope (used by `:ask`) |
-| `Enter` / `y` / `e` / `n` | `:ask` | run · yank the SQL · export rows to CSV · new question |
+| `Enter` / `Tab` / `y` / `e` / `n` | `:ask` | run · scroll the SQL, then the answer · yank the SQL · export rows to CSV · new question |
 
 ## See also
 

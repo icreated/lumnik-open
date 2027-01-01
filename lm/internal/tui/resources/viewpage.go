@@ -9,6 +9,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/icreated/lumnik-open/lm/internal/client"
+	"github.com/icreated/lumnik-open/lm/internal/output"
 	"github.com/icreated/lumnik-open/lm/internal/editor"
 	"github.com/icreated/lumnik-open/lm/internal/tui/style"
 	"github.com/rivo/tview"
@@ -295,6 +296,12 @@ func (v *ViewPage) fill(res *client.ViewResult) {
 	title := tview.Escape(res.Title) // the hub's text, not markup (#2004)
 	if len(v.filters) > 0 {
 		title += " · " + tview.Escape(strings.Join(v.filters, " · "))
+		if note := output.FilterNote(res, v.filters); note != "" {
+			title += " · " + tview.Escape(note)
+		}
+	}
+	if res.Truncated { // the hub's row cap: more match than it sent
+		title += fmt.Sprintf(" · %d+", len(res.Rows))
 	}
 	v.list.SetTitle(" " + title + " ").SetBorder(true)
 	for c, col := range res.Columns {

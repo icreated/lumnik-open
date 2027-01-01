@@ -136,7 +136,7 @@ public class RowHasher {
 
   /** A wall-clock time read as UTC, as a UTC hub's pgJDBC built it, its sub-millisecond digits kept. */
   private static Instant wallClockInUtc(WallClockTimestamp t) {
-    return t.getTime() < JULIAN_UNTIL
+    return t.getTime() < JULIAN_UNTIL && !t.moved()   // moved, the JVM's fields are not the source's (#2877)
         ? Instant.ofEpochMilli(readInUtc(t.getTime(), TO_THE_MILLISECOND)).plusNanos(t.getNanos() % 1_000_000)
         : t.toLocalDateTime().toInstant(ZoneOffset.UTC);
   }

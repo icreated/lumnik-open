@@ -249,7 +249,7 @@ The total amount of open orders is 1960.75.
 LIMIT 500
 ```
 
-The `desk` context above is an integrator bound to `scope:desk`. `lm ask` needs `lm_integrator`.
+The `desk` context above is an integrator bound to `scope:desk`. `lm ask` needs only `lm_user`.
 
 ## A rate over the same rows
 

@@ -1,8 +1,10 @@
 package io.lumnik.hub.webhook;
 
+import io.lumnik.hub.secret.SecretUnreadableException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceException;
 import jakarta.transaction.Transactional;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
@@ -36,10 +38,14 @@ public class SecretCipher {
     @Transactional(Transactional.TxType.REQUIRED)
     public String decrypt(byte[] ciphertext) {
         if (ciphertext == null) return null;
-        Object result = em.createNativeQuery("SELECT public.pgp_sym_decrypt(cast(? as bytea), cast(? as text))")
-            .setParameter(1, ciphertext)
-            .setParameter(2, key)
-            .getSingleResult();
-        return (String) result;
+        try {
+            return (String) em.createNativeQuery("SELECT public.pgp_sym_decrypt(cast(? as bytea), cast(? as text))")
+                .setParameter(1, ciphertext)
+                .setParameter(2, key)
+                .getSingleResult();
+        } catch (PersistenceException e) {
+            if (SecretUnreadableException.causedBy(e)) throw SecretUnreadableException.credential();   // #2884
+            throw e;
+        }
     }
 }

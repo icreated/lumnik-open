@@ -88,7 +88,11 @@ The screens below are the desk app on a phone, against the demo desk.
 - A view opens on its first 50 rows. **Next ›** and **‹ Previous** move a page.
 - **Filters are built, not typed:** a column, an operator, a value. A text column offers
   *contient* (contains) and *=*; a number or a date also offers `<` and `>`; declared values use a list. Each filter is
-  a chip; tap it to remove it.
+  a chip; tap it to remove it. The unit beside the value is the stored one, and
+  [the filter compares in it](views.md#filter-grammar).
+- **Numbers are written in your [locale](../units.md#how-a-tenant-reads-figures-kind-units):** *9 999 999 999,99 EUR*
+  in French. Every decimal stored is shown: *77,00 EUR*, not *77 EUR*. The tooltip gives the number as stored.
+  Two are never rewritten: the first column, and a whole number with no unit. They may be a code or a year.
 - **Tap a row:** its record opens, ending with its conflicts and ambiguities — here, the city of P-1008: *Lyon*
   in the ERP, *Villeurbanne* in the CRM.
 - The data age is the time since what the oldest source of the rows shown attests: a file's time, or
@@ -116,6 +120,7 @@ The screens below are the desk app on a phone, against the demo desk.
   A decision on a row says each value it read, with its unit and when it was measured (« Valeurs
   lues »), then how recent its data was (« Données »):
   [What a decision on a row cites](processes.md#what-a-decision-on-a-row-cites).
+  A date of another year says its year: *29 déc. 2024 à 10:00*.
   A value just over its limit keeps its digits: *0,05004* for a limit of *0,05*. **✓ Traiter** is there too.
 - **Expliquer:** the model puts the decision into a sentence or two, from its evidence only, below the
   detail and marked as the model's. Shown when the hub has a model and says the decision is explainable: a
@@ -279,6 +284,10 @@ spec:
   ([Bring your own IdP](../security/byo-idp.md)).
 - Offline, the app reports that data will return with the network and offers **Retry**. It never
   shows stale rows: only the app shell is kept on the phone.
+- When the phone has the network and the hub is down, the app says « Le hub ne répond pas (502) », with the status it
+  got, and offers the same **Retry**.
+- An account without the `lm_user` role reads « Ton compte n'a pas accès à cette application »: grant the role, then the
+  user signs in again.
 
 ## See also
 

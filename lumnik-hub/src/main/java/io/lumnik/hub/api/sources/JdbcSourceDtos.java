@@ -1,5 +1,6 @@
 package io.lumnik.hub.api.sources;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.jdbc.TableDescriptor;
 
@@ -19,7 +20,9 @@ public class JdbcSourceDtos {
       return "TestRequest[url=" + url + USER_FIELD + user + ", password=***]";
     }
   }
-  public record TestResponse(boolean ok, String dialect, String version, long latencyMs, List<String> schemas) {}
+  /** {@code error}, why there was no connection, is there only then (#2873). */
+  public record TestResponse(boolean ok, String dialect, String version, long latencyMs, List<String> schemas,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String error) {}
 
   /** The source schema a request names; {@code public} when absent or blank. */
   static String schemaOrDefault(String schema) {

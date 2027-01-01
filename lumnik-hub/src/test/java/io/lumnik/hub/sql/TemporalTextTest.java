@@ -3,6 +3,7 @@ package io.lumnik.hub.sql;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.postgresql.PGStatement;
 import org.postgresql.util.PGobject;
 
 import java.sql.Date;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -99,6 +101,17 @@ class TemporalTextTest {
             assertThat(TemporalText.wire(Date.valueOf("2024-01-15"))).isEqualTo("2024-01-15");
         } finally {
             TimeZone.setDefault(hubZone);
+        }
+    }
+
+    /** #2878: the driver hands {@code infinity} as an instant of the year 292278994. */
+    @Test
+    void writesInfinityAsItself() {
+        for (var write : List.<Function<Object, Object>>of(TemporalText::render, TemporalText::wire, TemporalText::entityWire)) {
+            assertThat(write.apply(new Timestamp(PGStatement.DATE_POSITIVE_INFINITY))).isEqualTo("infinity");
+            assertThat(write.apply(new Timestamp(PGStatement.DATE_NEGATIVE_INFINITY))).isEqualTo("-infinity");
+            assertThat(write.apply(new Date(PGStatement.DATE_POSITIVE_INFINITY))).isEqualTo("infinity");
+            assertThat(write.apply(new Date(PGStatement.DATE_NEGATIVE_INFINITY))).isEqualTo("-infinity");
         }
     }
 

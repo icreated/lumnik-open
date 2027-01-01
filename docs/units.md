@@ -146,9 +146,10 @@ maximum of one column. A gap between two readings, or a sum of them, stays as st
 A figure the display converts is shown in the unit shown. The figure as stored stays at hand.
 
 - **The PWA** shows it with the unit shown, and the value as stored, with its unit, in the tooltip:
-  a metric's groups, a search hit, a record, a view and one record of a view. It writes every
-  number and date in the display's `locale`, and in `fr-FR` without one. Its words stay French,
-  and each date keeps its own time zone.
+  a metric's groups, a search hit, a record, a view and one record of a view. Numbers
+  and dates follow the display's `locale`, or `fr-FR` without one. Its words stay French, and each
+  date keeps its own time zone. Four things are written as stored: a view's first column, its
+  dates, a whole number with no unit, and a search hit that is not converted.
 - **`lm`** prints it in the unit shown, and says so under the table: `lm metric get`,
   `lm entity get` and `lm view` (a list or one record), and in the TUI the entities, the search
   hits and the views. `-o json` and `-o yaml` keep the stored figures, beside the display's.

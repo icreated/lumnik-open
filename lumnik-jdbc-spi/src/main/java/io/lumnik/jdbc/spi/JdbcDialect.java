@@ -66,6 +66,26 @@ public interface JdbcDialect {
     return Map.of();
   }
 
+  /** Why a database that answered did not open a connection: what an integrator corrects, never the driver's words. */
+  enum ConnectRefusal { CREDENTIALS, LOGIN, DATABASE, SETTINGS }
+
+  /**
+   * Whether {@code failure}, thrown while a connection was opened, is the database's refusal of the login, of the
+   * database's name, or of how the connection is asked for. Default: the SQLSTATEs PostgreSQL and its driver give; a provider whose driver tells them by its own error codes
+   * overrides it.
+   */
+  default Optional<ConnectRefusal> connectRefusal(SQLException failure) {
+    String state = failure.getSQLState();
+    if (state == null) return Optional.empty();
+    if (state.equals("28P01")) return Optional.of(ConnectRefusal.CREDENTIALS);
+    if (state.startsWith("28")) return Optional.of(ConnectRefusal.LOGIN);
+    return switch (state) {
+      case "3D000" -> Optional.of(ConnectRefusal.DATABASE);
+      case "08004" -> Optional.of(ConnectRefusal.SETTINGS);   // no password for a server that wants one, no SSL on one that has none
+      default -> Optional.empty();
+    };
+  }
+
   /** Quote an identifier for safe SQL composition. */
   String quoteIdentifier(String identifier);
 
@@ -90,6 +110,15 @@ public interface JdbcDialect {
   }
 
   /**
+   * A statement run on every new connection that the hub can do without: a source that refuses it, by a right its owner
+   * took away or a version that does not know it, or that does not answer it in time, is read all the same (#2875). One
+   * whose absence would change what a query means is {@link #sessionInitSql}'s. Default: none.
+   */
+  default Optional<String> optionalSessionSql() {
+    return Optional.empty();
+  }
+
+  /**
    * The value of column {@code index} (1-based) of the current row, as the reader hands it to the
    * writer. A value hook, not SQL — so unlike {@link #keyComparison} a default is safe: plain
    * {@code getObject}. A provider overrides it for types whose {@code getObject} is not a plain Java
@@ -102,10 +131,21 @@ public interface JdbcDialect {
    * built, its fraction of a second kept for the row hash and the stored text (#2601), and for a
    * key: its equality, the cursor and the binding (#2607). A plain {@code java.sql.Time} keeps
    * milliseconds only. The run's ceiling is read through this method too, so it is the rows' own value.
+   *
+   * <p>A wall-clock time ({@link #isWallClock}) is best read as a {@code LocalDateTime} (#2877): a {@code Timestamp} is
+   * built in the hub JVM's zone, which skips an hour in spring, and says nothing of an era.
    */
   default Object readColumn(ResultSet rs, int index) throws SQLException {
     return rs.getObject(index);
   }
+
+  /**
+   * Why a read cannot go on from a value of column {@code index}, or empty when it can (#2877): the hub keeps a key and a
+   * watermark as text and asks for the rows after it, so a type that does not compare with what was kept, or compares
+   * otherwise than it sorts, would fail each run or skip rows. Asked of each before the first page. No default: a provider that forgot it would have
+   * those failures back.
+   */
+  Optional<String> notPageable(ResultSetMetaData md, int index) throws SQLException;
 
   /**
    * Whether column {@code index} holds a wall-clock time — a date and time the source wrote with no

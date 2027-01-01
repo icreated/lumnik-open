@@ -36,6 +36,7 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.lumnik.testkit.auth.TestIdentity;
+import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.time.Instant;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -252,6 +254,54 @@ class MetricJoinWatchIT {
         assertThat(scalar(adminDs, "SELECT count(*) FROM core.metric_join_group WHERE metric = '" + METRIC + "'"))
             .isEqualTo(1);
         assertThat(baselineCause()).isEqualTo(MetricJoinWatch.FIRST_RESULT);
+    }
+
+    /**
+     * #2870: the joined metric is invalid, so its column is empty and nothing decides: the list says it, with the reason, as
+     * long as it lasts. A Process that only shows the column still decides, and is told what it will not show.
+     */
+    @Test
+    void anInvalidJoinedMetricIsSaidWhereTheProcessIsListed() {
+        owes(T, "C-1", "1500");
+        publish(T);
+        assertThat(listed()).isEqualTo("observing: null");
+        String why = "metric mjw_echu, joined by its entity, is invalid: MjwFacture has no column solde";
+
+        execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'MjwFacture has no column solde' "
+            + "WHERE name = '" + METRIC + "'");
+        assertThat(listed()).isEqualTo("suspended: " + why);
+
+        execSql(adminDs, "UPDATE core.process_manifest SET yaml_text = replace(yaml_text, 'echu > 1000', 'client = C-1') "
+            + "WHERE name = 'mjw-gros'");
+        assertThat(listed()).isEqualTo("observing: " + why);
+        execSql(adminDs, "UPDATE core.process_manifest SET yaml_text = replace(yaml_text, '{commande}: {echu}', '{commande}') "
+            + "WHERE name = 'mjw-gros'");
+        assertThat(listed()).as("it reads nothing of the metric").isEqualTo("observing: null");
+    }
+
+    /** #2870: the bands are read in order: one that is always unknown hides the others, one that may be false does not. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "echu > 1000 | client = C-1 | suspended",
+        "echu > 1000 | echu > 500 | suspended",
+        "client = C-1 | echu > 1000 | observing",
+        "echu > 1000\", \"client = C-2 | client = C-1 | observing",
+        "echu > 1000\", \"client = C-2 | echu > 500 | suspended"})
+    void aProcessWhoseBandsCanStillDecideIsNotSuspended(String first, String second, String state) {
+        execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'MjwFacture has no column solde' "
+            + "WHERE name = '" + METRIC + "'");
+        execSql(adminDs, "UPDATE core.process_manifest SET yaml_text = replace(replace(yaml_text, 'when: [ \"echu > 1000\" ]', "
+            + "'bands: [ { name: big, when: [ \"" + first + "\" ], message: \"{commande}\" }, { name: other, when: [ \"" + second
+            + "\" ], message: \"{commande}\" } ]\n  default: { name: none, message: \"{commande}\" }'), 'message: \"{commande}: {echu}\", ', '') WHERE name = 'mjw-gros'");
+
+        assertThat(listed()).isEqualTo(state + ": metric mjw_echu, joined by its entity, is invalid: MjwFacture has no column solde");
+    }
+
+    private String listed() {
+        JsonPath processes = given().header("X-Tenant-Id", String.valueOf(T)).get("/api/processes").then().statusCode(200)
+            .extract().jsonPath();
+        return processes.getString("find { it.name == 'mjw-gros' }.state") + ": "
+            + processes.getString("find { it.name == 'mjw-gros' }.reason");
     }
 
     /** The memory follows the publications while no Process is on: one applied later compares from the current result. */

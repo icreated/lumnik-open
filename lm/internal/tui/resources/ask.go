@@ -3,6 +3,7 @@ package resources
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -32,6 +33,7 @@ type Ask struct {
 	isFront  func() bool // true when :ask is the front page of a live app; gates the answer's focus
 	onError  func(string)
 	onToast  func(string)
+	onHints  func(string)
 }
 
 func NewAsk(app *tview.Application, c *client.Client, isFront func() bool, onError, onToast func(string)) *Ask {
@@ -50,8 +52,16 @@ func NewAsk(app *tview.Application, c *client.Client, isFront func() bool, onErr
 	})
 
 	a.headline = tview.NewTextView().SetDynamicColors(true).SetTextAlign(tview.AlignCenter)
-	a.sqlView = tview.NewTextView().SetDynamicColors(true)
+	a.sqlView = tview.NewTextView().SetDynamicColors(true).SetWordWrap(true)
 	a.answer = tview.NewTextView().SetDynamicColors(true).SetWordWrap(true)
+	for p, hints := range map[*tview.TextView]string{
+		a.sqlView: "↑↓ PgUp PgDn: scroll the SQL · Tab: the answer · Esc: the rows · y: yank SQL",
+		a.answer:  "↑↓ PgUp PgDn: scroll the answer · Tab, Esc: the rows · y: yank SQL",
+	} {
+		p.SetInputCapture(a.tableKeys)
+		p.SetFocusFunc(func() { say(a.onHints, hints) })
+		p.SetBlurFunc(func() { say(a.onHints, a.Hints()) })
+	}
 
 	a.table = newListTable()
 	style.ApplyTableSelection(a.table)
@@ -60,9 +70,16 @@ func NewAsk(app *tview.Application, c *client.Client, isFront func() bool, onErr
 	a.flex = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.input, 1, 0, true).
 		AddItem(a.headline, 1, 0, false).
-		AddItem(a.sqlView, 3, 0, false).
+		AddItem(a.sqlView, 1, 0, false).
 		AddItem(a.table, 0, 1, false).
-		AddItem(a.answer, 4, 0, false)
+		AddItem(a.answer, 1, 0, false)
+	a.flex.SetDrawFunc(func(screen tcell.Screen, x, y, w, h int) (int, int, int, int) {
+		ix, iy, iw, ih := a.flex.GetInnerRect() // the box's own: its layout set the rect just before this Draw
+		if more := a.fit(iw, ih-2); more != "" {
+			tview.Print(screen, " more below: "+more+" — Tab, then ↑↓ ", x+1, y+h-1, w-2, tview.AlignCenter, tview.Styles.TitleColor)
+		}
+		return ix, iy, iw, ih
+	})
 	style.ApplyChrome(a.flex.Box)
 	a.flex.SetTitle(" :ask ").SetBorder(true)
 
@@ -71,8 +88,31 @@ func NewAsk(app *tview.Application, c *client.Client, isFront func() bool, onErr
 
 func (a *Ask) View() tview.Primitive { return a.flex }
 
+// SetOnHints is wired by the App: the SQL and the answer have the scroll keys while Tab gives them the focus.
+func (a *Ask) SetOnHints(fn func(string)) { a.onHints = fn }
+
 func (a *Ask) Hints() string {
-	return "Enter: submit · Esc: leave the field · y: yank SQL · e: export CSV · n: new question · r: clear"
+	return "Enter: submit · Esc: leave the field · Tab: scroll the SQL, the answer · y: yank SQL · e: export CSV · n: new question · r: clear"
+}
+
+// fit shares height lines between the SQL, the rows and the answer: each text gets the lines it needs, the rows keep up
+// to a third, and two long texts split the rest. It names the texts still longer than their share, "" for none.
+func (a *Ask) fit(width, height int) string {
+	lines := func(v *tview.TextView) int { return max(1, len(tview.WordWrap(v.GetText(false), width))) }
+	sql, answer := lines(a.sqlView), lines(a.answer)
+	texts := max(2, height-min(a.table.GetRowCount(), height/3))
+	sqlHeight := min(sql, max(texts/2, texts-answer))
+	answerHeight := min(answer, texts-sqlHeight)
+	a.flex.ResizeItem(a.sqlView, sqlHeight, 0)
+	a.flex.ResizeItem(a.answer, answerHeight, 0)
+	var more []string
+	if sql > sqlHeight {
+		more = append(more, "the SQL")
+	}
+	if answer > answerHeight {
+		more = append(more, "the answer")
+	}
+	return strings.Join(more, " and ")
 }
 
 // SetScope is called by the App when switching to :ask so questions carry the
@@ -145,6 +185,7 @@ func continued(question, understoodAs string) string {
 // renderNotice shows a calm, full-page message (e.g. no discovered schema for a
 // REST/CSV scope) in place of results — never a raw error toast.
 func (a *Ask) renderNotice(msg string) {
+	a.answer.ScrollToBeginning()
 	msg = tview.Escape(msg) // server notice = data, not markup
 	a.last = nil
 	a.headline.SetText("")
@@ -170,6 +211,8 @@ func (a *Ask) focusIfFront(p tview.Primitive) {
 
 func (a *Ask) render(res *client.AskResult) {
 	a.last = res
+	a.sqlView.ScrollToBeginning()
+	a.answer.ScrollToBeginning()
 
 	// gold headline band
 	head := deriveHeadline(res.Answer, res.RowCount)
@@ -219,6 +262,9 @@ func (a *Ask) render(res *client.AskResult) {
 		}
 		answerText += "\n" + strings.Join(notes, "\n")
 	}
+	if disputed := output.DisputedLines(res.Disputed, res.DisputedTruncated, ":conflicts"); len(disputed) > 0 {
+		answerText += "\n\n" + strings.Join(disputed, "\n")
+	}
 	for _, g := range doorGestures(res.OtherDoors) {
 		answerText += "\n\n" + g
 	}
@@ -245,8 +291,18 @@ func doorGestures(doors []string) []string {
 	return out
 }
 
+// tableKeys are the keys of the rows, and of the two texts beside them.
 func (a *Ask) tableKeys(ev *tcell.EventKey) *tcell.EventKey {
 	switch {
+	case ev.Key() == tcell.KeyTab:
+		a.focusNext(1)
+		return nil
+	case ev.Key() == tcell.KeyBacktab:
+		a.focusNext(-1)
+		return nil
+	case ev.Key() == tcell.KeyEscape:
+		a.app.SetFocus(a.table)
+		return nil
 	case Typed(ev) == 'e':
 		a.exportCSV()
 		return nil
@@ -259,6 +315,13 @@ func (a *Ask) tableKeys(ev *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	return ev
+}
+
+// focusNext moves the keys by step around the rows, the SQL and the answer.
+func (a *Ask) focusNext(step int) {
+	ring := []tview.Primitive{a.table, a.sqlView, a.answer}
+	at := slices.IndexFunc(ring, func(p tview.Primitive) bool { return p.HasFocus() })
+	a.app.SetFocus(ring[(max(at, 0)+step+len(ring))%len(ring)])
 }
 
 func (a *Ask) exportCSV() {

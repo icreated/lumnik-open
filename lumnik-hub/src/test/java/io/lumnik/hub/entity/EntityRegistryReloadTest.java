@@ -27,7 +27,7 @@ class EntityRegistryReloadTest {
         Instance<EntityManifestParser> parser = mock(Instance.class);
         when(parser.get()).thenReturn(new EntityManifestParser());
         EntityRegistry registry = new EntityRegistry() {
-            @Override List<Row> readRows() { return rows; }
+            @Override Table readTable() { return new Table(rows, "v1"); }
         };
         registry.parserInstance = parser;
         return registry;
@@ -46,7 +46,7 @@ class EntityRegistryReloadTest {
     @Test
     void aFailureToReachTheTableIsNotAnAnswerOfNoSuchEntity() {
         EntityRegistry registry = new EntityRegistry() {
-            @Override List<Row> readRows() { throw new IllegalStateException("pool exhausted"); }
+            @Override Table readTable() { throw new IllegalStateException("pool exhausted"); }
         };
 
         assertThatThrownBy(() -> registry.findReloadingIfMissingHubwide("good")).isInstanceOf(IllegalStateException.class);
@@ -57,12 +57,11 @@ class EntityRegistryReloadTest {
     void theFallbackKeepsTheRowNameEqualToTheYamlName() {
         EntityRegistry registry = over(List.of(
             new EntityRegistry.Row("isogood", yaml("Other", "wrong"), null),
+            new EntityRegistry.Row("other", yaml("Other", "code"), null),
             new EntityRegistry.Row("broken", "kind: Entity\nname: [not closed", null)));
-        EntityManifest other = new EntityManifestParser().parse(yaml("Other", "code"));
-        registry.put(other, null);
 
         assertThat(registry.findReloadingIfMissingHubwide("isogood")).isNull();
-        assertThat(registry.findHubwide("other")).isSameAs(other);
+        assertThat(registry.findHubwide("other").match()).containsExactly("code");
     }
 
     /** #2050: a name held for another owner is re-read alone; an unreadable row is no Entity, never a 500. */
@@ -85,8 +84,7 @@ class EntityRegistryReloadTest {
         Instance<EntityManifestParser> parser = mock(Instance.class);
         when(parser.get()).thenReturn(new EntityManifestParser());
         EntityRegistry registry = new EntityRegistry() {
-            @Override List<Row> readRows() { return table; }
-            @Override String fingerprint() { return ""; }
+            @Override Table readTable() { return new Table(List.copyOf(table), "v1"); }
             @Override Optional<Row> readRow(String key) {
                 return table.stream().filter(r -> r.name().equals(key)).findFirst();
             }

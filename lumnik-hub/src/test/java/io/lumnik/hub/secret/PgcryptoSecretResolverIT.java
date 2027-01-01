@@ -253,6 +253,20 @@ class PgcryptoSecretResolverIT {
         assertEquals(1L, readEvents(name), "not marked as audited: this one records");
     }
 
+    /** #2884: a value stored with another master key: said with the key's name and what to do, never as a database code. */
+    @Test
+    void a_value_stored_with_another_key_is_said_with_the_keys_name() {
+        String name = "OTHER_KEY_" + Math.abs(System.nanoTime());
+        testSecrets.put(1L, name, "v1", List.of());
+        Jdbc.update(admin, "stored with another key", "UPDATE platform.secret SET value_encrypted = "
+            + "pgp_sym_encrypt('v1', 'the-key-of-the-old-env') WHERE tenant_id = 1 AND name = ?",
+            ps -> ps.setString(1, name));
+
+        var refused = assertThrows(SecretUnreadableException.class, () -> resolveAs(List.of(), name));
+        assertEquals("secret " + name + " cannot be read with this hub's LUMNIK_SECRET_MASTER_KEY: put back the key it was "
+            + "stored with, or set it again (lm secret set " + name + " -)", refused.getMessage());
+    }
+
     private void rotateBehindTheApi(String name, String value) {
         Jdbc.update(admin, "rotate behind the API",
             "UPDATE platform.secret SET value_encrypted = pgp_sym_encrypt(?, ?, 'cipher-algo=aes256') "

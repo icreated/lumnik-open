@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
 import io.lumnik.hub.connector.repository.ConnectorEndpointRepository;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
+import io.lumnik.hub.testsupport.JvmZone;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -124,6 +125,20 @@ class JdbcWatermarkLateChangeIT {
     /** records_in of each run, oldest first. */
     private List<String> read(UUID id) {
         return strings("SELECT records_in FROM connector.connector_run WHERE connector_id = '" + id + "' ORDER BY started_at");
+    }
+
+    /** #2877: 02:30 is an hour New York skips that night: read there as 03:30, it left out what changed at 02:45. */
+    @Test
+    void a_hub_started_again_in_another_zone_goes_on_from_the_same_time() throws Exception {
+        source("timestamp");
+        put(1, "2026-03-08 02:30", "a");
+        UUID id = connector("0s");
+        JvmZone.inZone("UTC", () -> run(id));
+        put(2, "2026-03-08 02:45", "b");
+
+        JvmZone.inZone("America/New_York", () -> run(id));
+
+        assertThat(hub()).containsExactly("1=a", "2=b");
     }
 
     @ParameterizedTest(name = "{0}")

@@ -61,7 +61,10 @@ public class EntityProcessTargets {
     /** The tenant's enabled processes whose Entity {@code matching} answers for: the servable ones are targets. */
     private List<Target> targets(long tenantId, Function<String, EntityManifest> matching) {
         List<Target> out = new ArrayList<>();
-        for (ProcessManifestStore.StoredProcess p : store.findEnabledOnEntityViews(tenantId)) {
+        List<ProcessManifestStore.StoredProcess> watching = store.findEnabledOnEntityViews(tenantId);
+        // an event is evaluated once: never on a definition another hub instance has replaced (#2876)
+        if (!watching.isEmpty()) entities.refreshIfChanged();
+        for (ProcessManifestStore.StoredProcess p : watching) {
             EntityManifest m = matching.apply(p.onTable());
             if (m == null) continue;
             if (!servable(m)) {
@@ -81,19 +84,34 @@ public class EntityProcessTargets {
     /**
      * What an enabled process of the tenant, on an Entity over {@code sourceTable}, knows a row of the table by: the columns
      * of the Entity's match key where it fuses the table, and the key it joins the table by, itself or through another
-     * Entity's view. Sorted; empty when none listens. The emission gate asks it for every table of every write batch, so it
-     * reads the views the processes name and no manifest.
+     * Entity's view. Sorted; empty when none listens. The emission gate asks it for every table of every write batch, with
+     * {@code views}, those the processes name ({@link ProcessManifestStore#enabledEntityViews}): it reads no manifest.
      */
-    public List<String> keyColumns(long tenantId, String sourceTable) {
+    public List<String> keyColumns(long tenantId, String sourceTable, List<String> views) {
+        return keyColumns(sourceTable, views, view -> entityOf(tenantId, view));
+    }
+
+    /**
+     * {@link #keyColumns} by the Entities this node knows now, one it does not know listening to nothing: memory only, for
+     * who already holds a connection, where {@link #entityOf} may take a second one to reload (#2576).
+     */
+    public List<String> knownKeyColumns(long tenantId, String sourceTable, List<String> views) {
+        return keyColumns(sourceTable, views, view -> {
+            String name = EntityViewCompiler.entityNameFromView(view);
+            return name == null ? null : entities.find(tenantId, name);
+        });
+    }
+
+    private static List<String> keyColumns(String sourceTable, List<String> views, Function<String, EntityManifest> entityOf) {
         Set<String> columns = new TreeSet<>();
-        for (String view : store.enabledEntityViews(tenantId)) {
-            EntityManifest m = entityOf(tenantId, view);
+        for (String view : views) {
+            EntityManifest m = entityOf.apply(view);
             if (m == null || !servable(m)) continue;
             addMatchKey(columns, m, sourceTable);
             for (EntityManifest.Join j : m.watchedJoins()) {
                 String joined = EntityViewCompiler.SCHEMA + "." + j.table();
                 if (sourceTable.equals(joined)) columns.add(j.to());
-                EntityManifest other = EntityViewCompiler.entityNameFromView(joined) == null ? null : entityOf(tenantId, joined);
+                EntityManifest other = EntityViewCompiler.entityNameFromView(joined) == null ? null : entityOf.apply(joined);
                 if (other != null && LookupReach.notThrough(other, j).isEmpty()) addMatchKey(columns, other, sourceTable);
             }
         }
@@ -106,6 +124,16 @@ public class EntityProcessTargets {
             if (!sourceTable.equals(s.fqn())) continue;
             m.match().stream().map(c -> EntityViewCompiler.sourceColumn(m, s, c)).filter(Objects::nonNull).forEach(columns::add);
         }
+    }
+
+    /** Whether this node holds the Entities as the table does, {@code stored} being its {@link EntityRegistry#fingerprint}. */
+    public boolean follows(String stored) {
+        return entities.follows(stored);
+    }
+
+    /** Reads the Entities again when this node is behind {@code stored}. On a connection of its own. */
+    public void follow(String stored) {
+        if (!entities.follows(stored)) entities.refreshIfChanged();
     }
 
     /** How long a name the registry could not find stays unasked: it reloads EVERY manifest to say so. */

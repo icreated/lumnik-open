@@ -28,7 +28,7 @@ type Conflicts struct {
 
 func NewConflicts(app *tview.Application, c *client.Client, onError func(string)) *Conflicts {
 	t := newListTable()
-	t.SetTitle(conflictsTitle(nil)).SetBorder(true)
+	t.SetTitle(conflictsTitle(0, nil)).SetBorder(true)
 	style.ApplyChrome(t.Box)
 	style.ApplyTableSelection(t)
 	cf := &Conflicts{
@@ -65,7 +65,7 @@ func (c *Conflicts) setHeader() {
 // whole screen froze that long on arrival (#1171).
 func (c *Conflicts) Refresh() {
 	c.offLoop.run(c.app, func() func() {
-		list, unread, err := c.client.ConflictList(200, "")
+		list, unread, err := c.client.ConflictList(listLimit, "")
 		return func() { c.renderList(list, unread, err) }
 	})
 }
@@ -76,15 +76,17 @@ func (c *Conflicts) renderList(list []client.Conflict, unread []string, err erro
 		return
 	}
 	relist(c.table, &c.items, list, conflictKey, func() { c.applySort(); c.render() }, c.onSelect)
-	c.table.SetTitle(conflictsTitle(unread))
+	c.table.SetTitle(conflictsTitle(len(list), unread))
 }
 
-// conflictsTitle says beside the rows which entities were not read (#2745), until a refresh reads them.
-func conflictsTitle(unread []string) string {
+// conflictsTitle says of the n rows listed that there may be more, and beside them which entities were not read (#2745),
+// until a refresh reads them.
+func conflictsTitle(n int, unread []string) string {
+	title := " :conflicts " + cutNote(n, listLimit, "")
 	if len(unread) == 0 {
-		return " :conflicts "
+		return title
 	}
-	return " :conflicts — unknown, not read: " + tview.Escape(strings.Join(unread, ", ")) + " "
+	return title + "— unknown, not read: " + tview.Escape(strings.Join(unread, ", ")) + " "
 }
 
 // conflictKey names a ledger row: one fused record of one entity.

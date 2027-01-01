@@ -27,6 +27,7 @@ import io.lumnik.hub.manifest.HubYaml;
 import io.lumnik.hub.metric.MetricDefinitionLock;
 import io.lumnik.hub.metric.MetricManifest;
 import io.lumnik.hub.metric.MetricStore;
+import io.lumnik.hub.metric.MetricStore.StoredMetric;
 import io.lumnik.hub.process.MetricProcessFit.Fits;
 import io.lumnik.hub.process.MetricProcessFit.Unfit;
 import io.lumnik.hub.process.ProcessManifestStore.StoredProcess;
@@ -56,6 +57,7 @@ import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -793,18 +795,41 @@ public class ProcessApplyResource {
             : store.rowPhases(tenant);
         Set<String> left = processes.stream().noneMatch(w -> w.process().onMetric() == null) ? Set.of()
             : store.outOfScope(tenant);
+        Map<String, StoredMetric> invalid = processes.stream().noneMatch(w -> onEntity(w.process())) ? Map.of()
+            : Jdbc.transaction(adminDs, "ProcessApplyResource.invalidMetrics", c -> {
+                return MetricStore.invalid(c, tenant);
+            });
+        Map<String, Optional<EntityManifest>> entities = new HashMap<>();   // each read once, however many Processes watch it
         List<ProcessInfo> out = processes.stream()
-                .map(w -> left.contains(w.process().name()) ? suspended(w.process())
-                    : w.process().onMetric() == null ? info(w.process(), phases.get(w.id()))
+                .map(w -> left.contains(w.process().name())
+                        ? suspended(w.process(), TableScope.left(w.process().scope(), w.process().onTable()))
+                    : w.process().onMetric() == null ? rowInfo(tenant, w.process(), phases.get(w.id()), invalid, entities)
                     : info(w.process(), watches.get(w.id())))
                 .toList();
         return Response.ok(out).build();
     }
 
-    /** An enabled row Process whose table left its scope (#2729): judged as it is listed, so it is never behind. */
-    private static ProcessInfo suspended(StoredProcess p) {
-        return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(), "suspended",
-            TableScope.left(p.scope(), p.onTable()));
+    /**
+     * An enabled row Process that decides nothing, whatever its watch says: its table left its scope (#2729), or its
+     * condition reads an invalid metric (#2870). Judged as it is listed, so it is never behind.
+     */
+    private static ProcessInfo suspended(StoredProcess p, String why) {
+        return new ProcessInfo(p.name(), p.onTable(), p.onMetric(), p.emitType(), p.enabled(), "suspended", why);
+    }
+
+    private static boolean onEntity(StoredProcess p) {
+        return p.enabled() && p.onMetric() == null && EntityViewCompiler.entityNameFromView(p.onTable()) != null;
+    }
+
+    private ProcessInfo rowInfo(long tenant, StoredProcess p, RowWatchStore.Phased phased, Map<String, StoredMetric> invalid,
+                                Map<String, Optional<EntityManifest>> entities) {
+        Optional<JoinedMetricInvalid> joined = invalid.isEmpty() || !onEntity(p) ? Optional.empty()
+            : entities.computeIfAbsent(p.onTable(), view -> matchIndexes.storedEntity(tenant, view))
+                .flatMap(entity -> JoinedMetricInvalid.of(p, entity, invalid));
+        if (joined.isEmpty()) return info(p, phased);
+        if (joined.get().decidesNothing()) return suspended(p, joined.get().reason());
+        return info(p, phased == null || phased.reason() != null ? phased
+            : new RowWatchStore.Phased(phased.phase(), joined.get().reason()));
     }
 
     private static ProcessInfo info(StoredProcess p, Watch w) {

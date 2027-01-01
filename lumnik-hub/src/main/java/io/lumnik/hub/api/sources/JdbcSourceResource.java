@@ -19,6 +19,7 @@ import io.lumnik.hub.connector.jdbc.HikariPoolRegistry;
 import io.lumnik.hub.connector.jdbc.JdbcConnectionConfig;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
 import io.lumnik.hub.connector.jdbc.JdbcConnectorType;
+import io.lumnik.hub.connector.jdbc.JdbcUnreachable;
 import io.lumnik.hub.connector.jdbc.SchemaIntrospector;
 import io.lumnik.hub.connector.jdbc.TableDescriptor;
 import io.lumnik.hub.connector.repository.ConnectorCredentialRepository;
@@ -90,16 +91,20 @@ public class JdbcSourceResource {
         }
       }
       long latency = System.currentTimeMillis() - start;
-      return Response.ok(new TestResponse(true, cc.dialectId(), dbVersion, latency, schemas)).build();
+      return Response.ok(new TestResponse(true, cc.dialectId(), dbVersion, latency, schemas, null)).build();
     } catch (ConfigValidationException refused) {
       // Where the hub may connect (#2002): the operator's decision, said in our words, not an unreachable source.
       return ApiErrors.status(400, refused.getMessage(), "ok", false).build();
     } catch (Exception e) {
       LOG.warnf("JDBC test failed for %s: %s", JdbcConnectionConfig.forDisplay(req.url()), e.getMessage());
-      return Response.status(502)
-          .entity(new TestResponse(false, cc.dialectId(), null, System.currentTimeMillis() - start, List.of()))
-          .build();
+      return Response.status(502).entity(new TestResponse(false, cc.dialectId(), null, System.currentTimeMillis() - start,
+          List.of(), whyNot("JDBC test", cc, e))).build();
     }
+  }
+
+  /** What a door says when the source gave it no answer (#2873). */
+  private String whyNot(String label, JdbcConnectionConfig cc, Exception e) {
+    return JdbcUnreachable.forDoor(label, dialectRegistry.resolve(cc.dialectId()), e);
   }
 
   // ── POST /discover ──────────────────────────────────────────────────────────
@@ -120,7 +125,7 @@ public class JdbcSourceResource {
       return ApiErrors.badRequest(refused.getMessage());
     } catch (Exception e) {
       LOG.errorf(e, "Discovery failed for %s/%s", JdbcConnectionConfig.forDisplay(req.url()), schema);
-      return ApiErrors.status(502, Jdbc.failureTextForReader("JDBC discovery", e)).build();
+      return ApiErrors.status(502, whyNot("JDBC discovery", cc, e)).build();
     }
   }
 
@@ -173,7 +178,8 @@ public class JdbcSourceResource {
       } catch (Exception e) {
         LOG.errorf(e, "Failed to describe table %s", tableReq.table());
         return ApiErrors.status(502,
-            "Failed processing table '" + tableReq.table() + "': " + Jdbc.failureTextForReader("describe", e)).build();
+            "Failed processing table '" + tableReq.table() + "': "
+                + whyNot("describe", cc, e)).build();
       }
     }
 

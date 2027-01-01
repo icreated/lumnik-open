@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createAuth, nextRenewalDelay, unavailableScreen, IDP_DOWN } from '../../main/resources/META-INF/resources/app/src/auth.mjs';
+import { createAuth, nextRenewalDelay, unavailableScreen, hubDown, IDP_DOWN } from '../../main/resources/META-INF/resources/app/src/auth.mjs';
+import { createApi } from '../../main/resources/META-INF/resources/app/src/api.mjs';
 
 const AUTH_MJS_PATH = fileURLToPath(
   new URL('../../main/resources/META-INF/resources/app/src/auth.mjs', import.meta.url),
@@ -548,8 +549,25 @@ test('fresh: Keycloak unreachable says it in the words of the screen', async () 
 test('unavailableScreen: the screen an unusable session leads to', () => {
   assert.equal(unavailableScreen({ kind: 'error', reason: 'idp' }), 'unreachable');
   assert.equal(unavailableScreen({ kind: 'error', reason: 'network' }), 'offline');
-  assert.equal(unavailableScreen({ kind: 'error', message: 'erreur 500' }), 'offline'); // the hub, not the session
   assert.equal(unavailableScreen({ kind: 'auth' }), null); // onAuthLost or onExpired has shown the login
+});
+
+test('unavailableScreen: a hub that answers is not "offline" (#2885): an error, or an account it does not let in', async () => {
+  const opening = async (fetchFn) => {
+    const api = createApi({ token: () => 't', onAuthLost: () => {}, fetchFn });
+    try { await api.json('/api/apps', { method: 'GET' }); } catch (e) { return unavailableScreen(e); }
+  };
+  const answers = (code, text = '') => async () => ({ ok: code < 400, status: code, json: async () => JSON.parse(text), text: async () => text });
+  assert.equal(await opening(async () => { throw new TypeError('Failed to fetch'); }), 'offline');
+  for (const code of [500, 502, 503, 504, 404]) assert.equal(await opening(answers(code)), 'down', String(code));
+  assert.equal(await opening(answers(200, '<html>')), 'down', 'a page that is not the hub');
+  assert.equal(await opening(answers(401)), null);
+  assert.equal(await opening(answers(403)), 'forbidden');
+});
+
+test('hubDown: the status when there is one', () => {
+  assert.equal(hubDown(502), 'Le hub ne répond pas (502) — réessaie dans un instant.');
+  for (const none of [undefined, null]) assert.equal(hubDown(none), 'Le hub ne répond pas — réessaie dans un instant.');
 });
 
 // ── #2036, PR review: fresh() never hands out nothing, never leaks a raw storage error ──────────────────────────

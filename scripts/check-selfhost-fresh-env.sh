@@ -3,8 +3,9 @@
 # compose project's volumes survive from an earlier install — their passwords were frozen by the .env that created
 # them, and new secrets would leave Keycloak's admin and the realm accounts locked behind a hint about .env.
 #
-# Hermetic: `docker` is a stub on PATH answering `volume ls` for one project; each case runs
-# refuse_fresh_env_over_volumes from a throwaway directory. Run from the repo root.
+# Hermetic: `docker` is a stub on PATH answering `volume ls` for one project, and handing `compose … config` to the real
+# Compose, which says the project's name and needs no daemon; each case runs refuse_fresh_env_over_volumes from a
+# throwaway directory. Run from the repo root.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,9 +13,13 @@ REPO="$PWD"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/selfhost-fresh-env.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+REAL_DOCKER="$(command -v docker)" || { echo "FAIL docker with Compose is needed to read a project's name"; exit 1; }
+export REAL_DOCKER
 mkdir -p "$TMP/bin" "$TMP/My.Lumnik-Open"
+cp docker-compose.selfhost.yml "$TMP/My.Lumnik-Open/"
 cat > "$TMP/bin/docker" <<'STUB'
 #!/bin/sh
+case "$*" in "compose "*" config "*) exec "$REAL_DOCKER" "$@" ;; esac
 [ -n "${STUB_DOWN:-}" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
 case "$*" in
   "volume ls -q --filter label=com.docker.compose.project=$STUB_PROJECT") printf '%b' "${STUB_VOLS:-}" ;;

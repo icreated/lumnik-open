@@ -2,6 +2,7 @@ package io.lumnik.hub.api.sources;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.testsupport.LogProbe;
+import io.lumnik.hub.testsupport.TestServers;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +10,7 @@ import jakarta.inject.Inject;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.Driver;
 import org.postgresql.util.PGPropertyUtil;
@@ -26,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,7 +79,8 @@ class JdbcSourceResourceIT {
         .when().post("/api/platform/sources/jdbc/test")
         .then().statusCode(200)
               .body("ok", is(true))
-              .body("dialect", is("postgres"));
+              .body("dialect", is("postgres"))
+              .body("$", not(hasKey("error")));
   }
 
   @Test
@@ -176,6 +180,48 @@ class JdbcSourceResourceIT {
       assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(25));
       acceptor.interrupt();
     }
+  }
+
+  /** #2873: each failure its answer, the same at each door: what to correct, never the driver's words. */
+  @ParameterizedTest
+  @CsvSource({
+      "test, password, JDBC test failed (SQLSTATE 28P01): the source refused the user or the password",
+      "test, database, JDBC test failed (SQLSTATE 3D000): the source has no database of that name",
+      "test, nothing, 'JDBC test failed (SQLSTATE 08004): the source refused the connection before any login: the password is missing, or the url asks for an SSL the source does not offer'",
+      "test, ssl, 'JDBC test failed (SQLSTATE 08004): the source refused the connection before any login: the password is missing, or the url asks for an SSL the source does not offer'",
+      "test, host, JDBC test failed (SQLSTATE 08001): host not resolved",
+      "test, port, JDBC test failed (SQLSTATE 08001): connection failed",
+      "discover, password, JDBC discovery failed (SQLSTATE 28P01): the source refused the user or the password",
+      "discover, database, JDBC discovery failed (SQLSTATE 3D000): the source has no database of that name",
+      "add, password, 'Failed processing table ''t'': describe failed (SQLSTATE 28P01): the source refused the user or the password'",
+      "add, port, 'Failed processing table ''t'': describe failed (SQLSTATE 08001): connection failed'"})
+  void each_door_says_why_there_is_no_connection(String door, String wrong, String said) throws Exception {
+    String url = switch (wrong) {
+      case "database" -> jdbcUrl.replace("/source", "/ghost_2873");
+      case "host" -> "jdbc:postgresql://ghost-2873.invalid:5432/source";
+      case "ssl" -> jdbcUrl + (jdbcUrl.contains("?") ? "&" : "?") + "sslmode=require";
+      case "port" -> "jdbc:postgresql://127.0.0.1:" + TestServers.closedPort() + "/source";
+      default -> jdbcUrl;
+    };
+    given().headers(TestIdentity.tenantAndUser(1))
+        .contentType(ContentType.JSON)
+        .body(Map.of("url", url, "user", Set.of("password", "nothing").contains(wrong) ? "u2873-" + door + wrong : "u",
+            "password", wrong.equals("password") ? "wrong" : wrong.equals("nothing") ? "" : "p", "schema", "public", "sourceName", "s2873",
+            "tables", List.of(Map.of("table", "t"))))
+        .when().post("/api/platform/sources/jdbc/" + door)
+        .then().statusCode(502).body("error", equalTo(said));
+  }
+
+  /** #2873: the reason is one field more: what was tried, and how long it took, are still told. */
+  @Test
+  void a_failed_test_still_says_the_dialect_and_the_time_it_took() {
+    given().headers(TestIdentity.tenantAndUser(1))
+        .contentType(ContentType.JSON)
+        .body(Map.of("url", jdbcUrl, "user", "u2873-shape", "password", "wrong"))
+        .when().post("/api/platform/sources/jdbc/test")
+        .then().statusCode(502).body("ok", is(false)).body("dialect", is("postgres"))
+              .body("latencyMs", greaterThanOrEqualTo(0)).body("$", hasKey("version")).body("schemas", empty())
+              .body("error", containsString("the source refused the user or the password"));
   }
 
   /** The driver's words for a refused login quote the user; the 502 names the SQLSTATE only (#1679). */

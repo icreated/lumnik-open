@@ -63,6 +63,7 @@ export function Fiches({ views, onCount, mapBackground }) {
   if (!detailOpener.current) {
     detailOpener.current = createDetailOpener({
       read: async (key) => views.detail(await loadYaml(mapView.current.name), key),
+      columns: () => pagerRef.current.getState().result?.columns,
       onState: setDetail,
     });
   }

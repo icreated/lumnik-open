@@ -210,8 +210,8 @@ class MetricCitationIT {
     /**
      * Over a metric of two groups (retail: 30 EUR in 2 orders; wholesale: 7 EUR in 2 orders, whose amounts are no value
      * of the metric), a number the metric does not hold is computed, runs and answers, and is not cited: a mean, a
-     * spread, a total over the groups, a total a join multiplies, an entity's own amount beside the metric. One of its
-     * own values is cited: the highest, or the first by an order.
+     * spread, a total over the groups, an entity's own amount beside the metric. A total a join multiplies is refused, and
+     * not cited. One of its own values is cited: the highest, or the first by an order.
      */
     @Test
     void aNumberTheGroupedMetricDoesNotHoldIsNotCited() {
@@ -232,8 +232,7 @@ class MetricCitationIT {
             assertThat((BigDecimal) row.get("avg")).isEqualByComparingTo("18.5"));
         assertThat(spread.rows()).singleElement().satisfies(row ->
             assertThat((BigDecimal) row.get("spread")).isEqualByComparingTo("23"));
-        assertThat(inflated.rows()).singleElement().satisfies(row ->
-            assertThat((BigDecimal) row.get("sum")).isEqualByComparingTo("148"));
+        assertThat(inflated.abstained()).as("each total counted once per order: refused (#2882)").isTrue();
         assertThat(amounts.rowCount()).isEqualTo(4);
         for (AskResult r : List.of(mean, mixed, outside, spread, inflated, amounts))
             assertThat(r.metrics()).as(r.sql()).isEmpty();

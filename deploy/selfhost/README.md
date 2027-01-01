@@ -76,7 +76,7 @@ Then point `lm` at the hub (server `http://localhost:8080`, OIDC `http://localho
 
 ```bash
 ./deploy/selfhost/logs.sh hub     # tail logs (omit the service name for all)
-./deploy/selfhost/down.sh         # stop the stack
+./deploy/selfhost/down.sh         # stop the stack, the TLS proxy and Search included
 ./deploy/selfhost/down.sh --volumes   # stop AND delete all data (full reset)
 ```
 

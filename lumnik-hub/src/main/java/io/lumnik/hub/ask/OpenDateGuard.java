@@ -48,13 +48,6 @@ final class OpenDateGuard {
 
     private static final Set<String> DATE_TYPES = Set.of("date", "timestamp", "timestamptz");
 
-    /** What stands before a whole operand: after any other token, only its end was read. */
-    private static final Set<String> BEFORE_OPERAND = Set.of("where", "and", "or", "not", "on", "having", "when", "select");
-
-    /** What may stand after a whole literal: a type of several words, {@code AT TIME ZONE} go on with it. */
-    private static final Set<String> AFTER_LITERAL = Set.of("and", "or", "group", "order", "having", "limit", "offset", "then",
-        "as", "union", "window", "fetch");
-
     private static final Pattern NEGATION = Pattern.compile("(?<![\\p{L}\\p{N}])(?:n'|(?:ne|pas|sans|aucune?|jamais|not|no|"
         + "never|without|none)(?![\\p{L}\\p{N}]))|n't\\b");
 
@@ -144,9 +137,9 @@ final class OpenDateGuard {
             } else {
                 Compared lower = i == 0 ? null : all.get(i - 1);   // a BETWEEN whose first literal is no day keeps its form
                 if (lower == null || !lower.between() || !lower.op().equals(">=") || lower.moved()) continue;
-                int operand = operand(t, lower.at() - 1);
+                int operand = SqlFilters.operand(t, lower.at() - 1);
                 int after = cast(t, c.literal() + 1);
-                if (operand < 0 || !ends(t, after) || bracketed(t, c)) continue;
+                if (operand < 0 || !SqlFilters.ends(t, after) || bracketed(t, c)) continue;
                 String column = sql.substring(t.get(operand).start(), t.get(lower.at() - 1).end());
                 edits.add(new Edit(t.get(operand).start(), t.get(operand).start(), "("));
                 edits.add(new Edit(t.get(lower.at()).start(), t.get(lower.at()).end(), ">="));
@@ -171,7 +164,7 @@ final class OpenDateGuard {
         if (read.opens().isEmpty()) return Optional.empty();
         Set<Bound> given = given(read, question);
         // « qui n'ont pas commandé depuis mars », « sauf ceux qui ont commandé »: NOT EXISTS is the answer
-        boolean leavesOut = negated(question) || LEAVES_OUT.matcher(QuestionWords.fold(question)).find();
+        boolean leavesOut = leavesOut(question);
         return compared(t).stream().anyMatch(c -> c.moved() || c.bounds().isEmpty() || !given.containsAll(c.bounds())
                 || c.sense() == Sense.UNREAD && !leavesOut)
             ? Optional.of(new Refusal(read.opens().getFirst())) : Optional.empty();
@@ -190,6 +183,11 @@ final class OpenDateGuard {
             given.add(new Bound(Side.BEFORE, date.next()));
         }
         return given;
+    }
+
+    /** Whether the question denies something, or leaves some rows out. */
+    static boolean leavesOut(String question) {
+        return negated(question) || LEAVES_OUT.matcher(QuestionWords.fold(question)).find();
     }
 
     private static boolean negated(String question) {
@@ -230,7 +228,7 @@ final class OpenDateGuard {
             Token token = t.get(end);
             if (SqlFilters.isPunct(token, "(")) end = Math.max(end, SqlFilters.matchingParen(t, end));
             else if (SqlFilters.isPunct(token, ")") || SqlFilters.isPunct(token, ",") || SqlFilters.isKeyword(token, "is")
-                || AFTER_LITERAL.stream().anyMatch(word -> SqlFilters.isKeyword(token, word))) break;
+                || SqlFilters.isAny(token, SqlFilters.AFTER_LITERAL)) break;
             end++;
         }
         return end - 1;
@@ -242,37 +240,9 @@ final class OpenDateGuard {
         return i;
     }
 
-    /** Whether nothing goes on at {@code i} with the literal before it. */
-    private static boolean ends(List<Token> t, int i) {
-        return i >= t.size() || SqlFilters.isPunct(t.get(i), ")") || SqlFilters.isPunct(t.get(i), ",")
-            || SqlFilters.isOp(t.get(i), ";") || AFTER_LITERAL.stream().anyMatch(word -> SqlFilters.isKeyword(t.get(i), word));
-    }
-
     /** Whether a bracket opens between the operator and its literal: what closes it may go on with a cast. */
     private static boolean bracketed(List<Token> t, Compared c) {
         return t.subList(c.at(), c.literal()).stream().anyMatch(token -> SqlFilters.isPunct(token, "("));
-    }
-
-    /** Where the operand that ends at {@code end} starts: a column, a call, either one cast; -1 when it is anything else. */
-    private static int operand(List<Token> t, int end) {
-        int i = end;
-        while (i >= 2 && SqlFilters.isOp(t.get(i - 1), "::")) i -= 2;
-        if (i >= 0 && SqlFilters.isPunct(t.get(i), ")")) {
-            int depth = 1;
-            while (depth > 0 && --i >= 0) {
-                if (SqlFilters.isPunct(t.get(i), ")")) depth++;
-                else if (SqlFilters.isPunct(t.get(i), "(")) depth--;
-            }
-            if (i > 0 && SqlFilters.calledFunction(t, i - 1) != null) i--;
-        } else if (i < 0 || t.get(i).kind() != Kind.IDENT || SqlFilters.isSyntaxWord(t.get(i))) {
-            return -1;
-        }
-        while (i >= 2 && SqlFilters.isPunct(t.get(i - 1), ".")) i -= 2;
-        if (i < 1) return -1;
-        Token before = t.get(i - 1);
-        boolean whole = SqlFilters.isPunct(before, "(") || SqlFilters.isPunct(before, ",")
-            || BEFORE_OPERAND.stream().anyMatch(word -> SqlFilters.isKeyword(before, word));
-        return whole ? i : -1;
     }
 
     private static String mirrored(String op) {

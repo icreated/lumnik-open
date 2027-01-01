@@ -191,14 +191,14 @@ public class HybridJsonbWriter {
         List<JsonPath> colPaths = paths(spec);
         String[] target = schemaAndTable(spec.table());
         String entity = target[0] + "." + target[1];
-        // Asked once per write, as the dynamic writer does: no subscription, no events, today's write (#1816).
-        RowEventGate.Emission emission = gate.emission(tenantId, entity);
         // What Search knows the rows by (#2863), asked as early for the same reason. An Entity reads connector tables only.
         RowKeys indexed = "connector".equals(target[0])
             ? searchMarks.rowKeys(tenantId, target[1], List.of("external_id")) : RowKeys.NONE;
         Consumer<Connection> beforeDdl = tx -> withinWriters(tx, spec, tenantId, connectorId, endpointId);
-        return underWriteLock(spec, beforeDdl, (c, schemaChanged) -> writeLocked(c, spec, schemaChanged, items, cells, systemContexts,
-            tenantId, connectorId, endpointId, uniqueKey, colPaths, entity, emission, indexed, alone));
+        // Asked once per write, as the dynamic writer does: no subscription, no events, today's write (#1816).
+        return gate.told(tenantId, entity, emission -> underWriteLock(spec, beforeDdl, (c, schemaChanged) -> writeLocked(c, spec,
+            schemaChanged, items, cells, systemContexts, tenantId, connectorId, endpointId, uniqueKey, colPaths, entity, emission,
+            indexed, alone)));
     }
 
     /**
@@ -405,6 +405,7 @@ public class HybridJsonbWriter {
         UUID runId = DynamicTableWriter.runIdOf(systemContexts);
         String sql = buildInsertSql(spec, 1);
         Written wrote = Jdbc.transaction(c, "HybridJsonbWriter.write " + spec.table(), tx -> {
+            gate.hold(tx, tenantId, entity, emission);
             if (alone) requireAlone(tx, spec, tenantId, connectorId);
             long unreadable = 0;
             long written = 0;
@@ -527,6 +528,7 @@ public class HybridJsonbWriter {
         String[] target = schemaAndTable(spec.table());
         // The label names the table, as the un-gated path's wrapper does: the SQLSTATE's message names none.
         long upserted = Jdbc.transaction(c, "HybridJsonbWriter.write " + spec.table(), tx -> {
+            gate.hold(tx, tenantId, entity, emission);
             if (alone) requireAlone(tx, spec, tenantId, connectorId);
             // The lock is the statement's effect; its one (void) row is read and dropped.
             Jdbc.queryOne(tx, "HybridJsonbWriter.rowEventsLock", "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",

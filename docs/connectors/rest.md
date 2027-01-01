@@ -18,6 +18,8 @@ A response must be JSON, except on a [SOAP](soap.md) endpoint. Any other body, s
 or an HTML page, fails the run with its Content-Type:
 `the response is not JSON (Content-Type application/xml)`. The run is never read as an empty page.
 
+The answer is in UTF-8, or names its encoding: see [Accents](#accents-the-encoding-of-an-answer).
+
 ## Quickstart
 
 !!! note "Every screen on this page reads a demo API that ships with the repo"
@@ -501,6 +503,21 @@ Error: 1 of 1 enabled endpoint(s) did not answer with readable data
 A document that declares a DTD or an entity is refused: lumnik never reads one. A body that is not
 XML is refused by its `Content-Type`; the body itself is never shown.
 
+## Accents: the encoding of an answer
+
+An API that answers in another encoding than UTF-8 has to say so. This one writes `Orléans` in `windows-1252` and does not.
+`lm source rest test` shows it before any run:
+
+```
+$ lm source rest test acme-suppliers
+ENDPOINT   METHOD  STATUS  ITEMS  VERDICT
+suppliers  GET     200     0      the answer is not in UTF-8 and names no encoding the hub knows: a letter would be lost — the source has to name it, as in Content-Type: application/json; charset=windows-1252
+Error: 1 of 1 enabled endpoint(s) did not answer with readable data
+```
+
+Ask the API's owner to add the `charset` to its `Content-Type`. Nothing changes in your manifest. An XML answer may name its
+encoding in its first line instead: `<?xml version="1.0" encoding="ISO-8859-1"?>`.
+
 ## Pagination
 
 Every endpoint declares how the source hands back its next page. Most APIs follow a named
@@ -615,10 +632,23 @@ Run 1 has no mark: it reads all 2 400 rows. Run 2 asks only for what changed sin
 margin ([below](#a-change-during-a-run)): 2 rows come back and replace their earlier version. The
 table still holds 2 400 rows.
 
-**A mark belongs to one request and one table.** Change what the request asks for (`base_url`, `method`,
-`path`, `query`, `body`, a header), the list read in the answer (`response_path`), the mark itself (`param`,
-`watermark_path`) or `target.table`, and the next run asks for everything. `lm apply` says so and names what changed. A new
-credential, page size or `lookback` changes none of these: the mark stays.
+**Change what an endpoint reads, and the next run reads everything.** `lm apply` tells you:
+
+```
+$ lm apply -f acme-partners.yaml
+Applied connector "acme-partners" — 1 endpoint
+! acme-partners.yaml — 0 error(s), 1 warning(s)
+
+  WARN     spec
+          endpoint partners: path changed since the last run — the next run reads the source from its start, and the rows already in the hub table stay
+          → To start from an empty table instead: lm connector delete acme-partners, then apply again
+```
+
+| You change | The next run |
+|---|---|
+| `base_url`, `method`, `path`, `query`, `body`, a header | reads everything |
+| `response_path`, `param`, `watermark_path`, `target.table` | reads everything |
+| a credential, the page size, `lookback` | goes on from the mark |
 
 - The mark advances only when the run completes, never page by page.
 - `lm endpoint reset-cursor acme-incremental/partners` clears it; the next run is a full read.
@@ -686,13 +716,17 @@ A new `promote` entry adds its column on the next run — see
 The connector retries what is worth retrying. It never reads an error body as data. Where the
 source publishes a count, it checks the run against it.
 
-Some sources answer an error with `200 OK` in the middle of a list. The run fails when a page after the first holds no
-list where `response_path` reads, and:
+Some sources answer an error with `200 OK`, in the middle of a list. The run fails, so that half a list never passes for a
+whole one:
 
-- the source had announced one more page (a page count, a row count or a flag); or
-- the page carries a field no page before it had, `error` for one.
+```
+$ lm run get f68811b8
+ID        CONNECTOR    ENDPOINT  STATUS  IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+f68811b8  acme-breaks  partners  Failed  0   0    0        0             2027-01-01 11:26  2027-01-01 11:26  
+✖ run failed: Endpoint 'partners': a page after the first holds no list where pagination.response_path reads, and a field no page had: error — it looks like an error answered in HTTP 200; refusing to report a partial extract as a complete one (if it is the source's last page, declare what says so: has_more_path or total_path)
+```
 
-Otherwise the list has ended: many sources drop the key on their last page.
+Run it again once the source is well. If your source simply ends its list that way, declare `has_more_path` or `total_path`.
 
 ### Retry, page cap, rate limit
 
@@ -809,8 +843,8 @@ pagination: { kind: link-header, response_path: $, total_header: X-Total-Count }
   `pagination.total_header must read a row count: a whole number from 0, or the total of a range
   (items 0-19/57)`. `lm source rest test` reads the header the way a run does.
 - `total_path` and `total_header` together are refused at `lm validate`: one witness per endpoint.
-- It checks the count only: the pages are read as without it. On `offset`, the read ends on an empty
-  page, so it costs one more request; `total_path` spares it.
+- It checks the count, and does not end the read. With `offset`, if the body gives the total too, prefer `total_path`:
+  the run sends fewer requests.
 
 ## CLI
 
@@ -1110,6 +1144,9 @@ change, unless you `lm endpoint reset-cursor` first.
 | Run failed on `pagination.response_path reads nothing on the first page` | the first response arrived, but nothing matched `response_path` | `lm source rest test <connector>` shows the same message as its verdict; check `response_path` against the body, or use the source's preset |
 | Run failed on `a page after the first holds no list where pagination.response_path reads` | the source answered an error with `200 OK`; the message names the field | ask the source what it means, then run again: a new run reads from the first page. If it is only the last page, declare what says so: `has_more_path` or `total_path` |
 | Run failed on `pagination.response_path must read a list` | `response_path` points at an object or a value, not at the rows | point it at the list itself |
+| Run failed on `pagination.response_path must read a list of objects: one of its items is a string` | the list holds plain values, `["S-1", "S-2"]`: they have no field to key a row on | point `response_path` at a list of objects, or ask the API for the detailed list |
+| Run failed on `the response holds text after its JSON value` | the source prints something after its JSON, often a warning | ask the source to answer the JSON alone |
+| Run completed with 1 in `DEAD-LETTERS`: `the source sent null where a row belongs` | the list holds a `null`. The other rows landed | nothing to fix in the manifest: tell the source |
 | Run completed, `IN` is 0 | `response_path` reads a list, and the list is empty | nothing to fix: the source holds no rows (for an incremental read, none changed) |
 | Run failed on `the source declared N rows` | `total_path` points at a number the run did not match | check the source; if `total_path` points at a page count or an estimate, see [The declared total](#the-declared-total-a-witness-on-the-count) |
 | Run failed on `the list changed while it was read, and again` | rows are added or deleted faster than the list is read | run it at a quieter hour (`window:`), or raise the page size so the read is shorter |

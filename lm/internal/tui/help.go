@@ -71,7 +71,7 @@ const helpBody = `[yellow]Global keys[white]
   r       refresh current resource
   d       describe panel (toggle)
   Tab     with the describe panel open: give it the keys to scroll (↑↓ PgUp PgDn) · Tab / Esc: back
-  /       filter the table to the rows holding a text (Esc clears)
+  /       filter the table to the rows holding a text (Esc clears) · 200+ in a title: there may be more rows
   y       yank the current row
   Esc     close modal / cancel input
 
@@ -149,11 +149,12 @@ const helpBody = `[yellow]Global keys[white]
                      o      open another file
   :ask            analytic chat — ask your data in natural language
                      Enter  run the question (text-to-SQL over the hub)
+                     Tab    scroll the SQL, then the answer (↑↓ PgUp PgDn) · Esc: back to the rows
                      y      yank the generated SQL (OSC52)
                      e      export result rows to CSV
                      n      new question
   :inbox          decisions waiting for you (decision.* events, live)
-                     a   ack the selected decision (idempotent)
+                     a   ack the selected decision — it stays, grey, until you move off it or press r
                      A   toggle disposed entries ([acked])
 
 [yellow]Workshop[white]
@@ -166,8 +167,8 @@ const helpBody = `[yellow]Global keys[white]
   :endpoints      a connector's endpoints (REST: one per spec entry · JDBC: one per table), live
                      Enter  jump to the endpoint's runs
                      D      the endpoint's dead letters in :dlq
-                     T      test the endpoint: the request a run would send, nothing written
-                     P      probe a path of the API and draft its endpoint fragment
+                     T      REST: test the endpoint: the request a run would send, nothing written
+                     P      REST: probe a path of the API and draft its endpoint fragment
                      ^P     enable / disable (toggle)
                      C      reset the cursor — the next run re-reads from the start (asks first)
                      Del    purge the rows the endpoint landed (the hub counts them first; asks only when there are some)

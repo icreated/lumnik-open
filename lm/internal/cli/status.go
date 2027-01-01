@@ -38,8 +38,8 @@ func newStatusCmd() *cobra.Command {
 		Use:   "status [RULE]",
 		Short: "Show what each declared rule concludes, and how far its data is attested",
 		Long: "Show the business verdict and the trust verdict of each rule, side by side. With RULE, show that rule and the " +
-			"path from it down to each source that lowers its trust. Without RULE, the exports that need a hand come " +
-			"below: they change no verdict.\n\n" +
+			"path from it down to each source that lowers its trust. Without RULE, the exports that need a hand and the " +
+			"suspended processes come below: they change no verdict.\n\n" +
 			"With --check, print one line and exit with the monitoring plugins' codes: 0 OK, 1 WARNING (a watch, or a " +
 			"verdict not confirmed), 2 CRITICAL, 3 UNKNOWN: a rule is unknown, no rule is declared, or the hub could not be asked.",
 		Args: underCheck(func(cmd *cobra.Command, args []string) error {
@@ -82,6 +82,7 @@ func newStatusCmd() *cobra.Command {
 				}
 			} else {
 				printExportsToSee(cmd, c)
+				printProcessesToSee(cmd, c)
 			}
 			return nil
 		}),
@@ -183,6 +184,28 @@ func printExportsToSee(cmd *cobra.Command, c *client.Client) {
 	if len(rows) > 0 {
 		fmt.Fprintln(cmd.OutOrStdout())
 		printTable(cmd.OutOrStdout(), "", []string{"EXPORT", "SOURCE", "STATE"}, rows)
+	}
+}
+
+// printProcessesToSee prints, under the exports, the processes that decide nothing until somebody acts (#2870), and nothing
+// when there is none. Listing them takes a role that reading the rules does not: refused, nothing is said.
+func printProcessesToSee(cmd *cobra.Command, c *client.Client) {
+	processes, err := c.ProcessList()
+	if err != nil {
+		if !client.Forbidden(err) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "! the processes could not be read: %v\n", err)
+		}
+		return
+	}
+	var rows [][]string
+	for _, p := range processes {
+		if p.Enabled && p.State == "suspended" {
+			rows = append(rows, []string{p.Name, p.On(), p.StateText()})
+		}
+	}
+	if len(rows) > 0 {
+		fmt.Fprintln(cmd.OutOrStdout())
+		printTable(cmd.OutOrStdout(), "", []string{"PROCESS", "ON", "STATE"}, rows)
 	}
 }
 

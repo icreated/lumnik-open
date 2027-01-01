@@ -4,9 +4,7 @@ import io.lumnik.hub.entity.resolution.FingerprintHmacKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import javax.crypto.Mac;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 
 /**
  * Seals and opens View page cursors with a key derived from the deployment's existing HMAC
@@ -35,13 +33,7 @@ public class ViewCursors {
     private byte[] key() {
         byte[] k = key;
         if (k == null) {
-            try {
-                Mac mac = Mac.getInstance("HmacSHA256");
-                mac.init(hmac.macKey());
-                k = mac.doFinal(LABEL.getBytes(StandardCharsets.UTF_8));
-            } catch (GeneralSecurityException e) {
-                throw new IllegalStateException("cannot derive the view cursor key", e);
-            }
+            k = hmac.mac(LABEL.getBytes(StandardCharsets.UTF_8));
             key = k;
         }
         return k;

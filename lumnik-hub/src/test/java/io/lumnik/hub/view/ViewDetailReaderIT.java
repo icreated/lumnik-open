@@ -119,9 +119,11 @@ class ViewDetailReaderIT {
         "bigint, 123456789012345678, 123456789012345678",
         "'double precision', 0.1, 0.1",
         // the last value of each is the key Fiches sends, as fiches-key.test.mjs reads it from the hub's answer
-        "numeric, 0.0000001, 1e-7",
-        "'numeric(20,10)', -0.0000001500, -1.5e-7",
+        "numeric, 0.0000001, 1E-7",
+        "'numeric(20,10)', -0.0000001500, -1.500E-7",
+        "numeric, 1e-40, 1E-40",
         "'double precision', 0.0000001, 1e-7",
+        "'double precision', 1e-40, 1e-40",
         "'double precision', 1e300, 1e+300",
         "'double precision', 1e21, 1e+21",
         "text, 'P-1       ', P-1",

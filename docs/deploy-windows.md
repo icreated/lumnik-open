@@ -106,7 +106,7 @@ This single command downloads and starts everything **inside Docker** — nothin
 else to install on your PC. The first run downloads the images: a few minutes,
 depending on your connection. Later runs take seconds.
 
-On a PC with an ARM processor, the Open image runs as it is, from version 1.26.0. The Pro
+On a PC with an ARM processor, the Open image runs as it is. The Pro
 image is `linux/amd64` only: run `./deploy/selfhost/up.sh --build` instead, which compiles
 lumnik for your machine. That first run takes 10 to 20 minutes.
 

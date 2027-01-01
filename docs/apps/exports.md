@@ -381,7 +381,12 @@ format:
 Pattern letters: `dd` day, `MM` month, `yyyy` year, `HH` hour (00–23), `mm` minutes, `ss`
 seconds. Capital **M** is the month, lowercase `mm` the minutes.
 
-A letter that would write a wrong date is refused when you apply, with the one to write:
+A letter that would write a wrong date is refused when you apply. The message gives the one to write:
+
+```
+$ lm export apply -f open-items-to-bank.yaml
+Error: API error 400: spec.columns[1].format[0].format-date: pattern: 'm' is the minutes — write MM for the month
+```
 
 | You wrote | What it is | Write |
 |---|---|---|
@@ -390,7 +395,8 @@ A letter that would write a wrong date is refused when you apply, with the one t
 | `hh` alone | the hour on twelve: 14:30 leaves as 02:30 | `HH`, or `hh:mm a` |
 | `dd/mm/yyyy`, `HH:MM` | the minutes for the month, the month for the minutes | `dd/MM/yyyy`, `HH:mm` |
 
-An Export stored with one of them fails its next run (`definition`) and says the same: correct it, and apply it again.
+An Export already in the hub with one of them fails at its next run (`definition`), with the same message. Correct it and
+apply it again.
 
 #### `format-number`: decimal comma, fixed decimals
 
@@ -607,9 +613,9 @@ It is a new run, `ATTEMPT 2`. It writes the whole file again, under the
 **same file name**. So:
 
 - A retry is always safe: it can never overwrite. At worst it ends in `collision`.
-- **After an `interrupted` run, the retry compares.** The lost run may have published its file. When the file there holds
-  the same bytes, the retry ends `Completed` and sends nothing. When it holds others, because the data changed since or the
-  file is somebody else's, it ends in `collision`. So it does when the account may not read the file back.
+- **After an `interrupted` run, the file may already be there.** The retry looks:
+    - the same file: the retry ends `Completed`, and nothing is sent twice;
+    - another one, or one your account may not read: it ends in `collision`. The data may have changed since.
 - **`collision` says that a file has this name, not that yours was delivered.** Compare the remote file's SHA-256 with a
   fresh one-shot (`lm entity export … -o - | sha256sum`, same columns and order). Then either leave it, or move it aside on
   the remote and retry.
@@ -646,10 +652,11 @@ With the run queue on ([Turning on the run queue](../operations/upgrade.md#turni
 
 ## Recovering from a crash
 
-A run whose hub died is closed as `Failed / interrupted` within a minute (at startup, and on every
-scheduler tick). Run `lm export retry`: it delivers, or finds [the file the lost run had published](#what-a-retry-does). An Export that [delivers on its own](exports-on-entry.md)
-needs no hand: its delivery waits again, and leaves about a minute later. The hub cannot clean up what the lost run
-left on the remote side:
+When the hub stops during a run, that run says `Failed`, `interrupted`, within a minute of the restart. Run
+`lm export retry`: it delivers, or finds [the file already there](#what-a-retry-does). An Export that
+[delivers on its own](exports-on-entry.md) needs nothing from you: it tries again about a minute later.
+
+The hub cannot remove what the lost run left on the remote side:
 
 - **SFTP.** A `<name>.<uuid>.part` file stays next to the target. It never takes the final
   name. Remove it by hand, or with a housekeeping job that deletes `*.part` files older than a day.

@@ -216,14 +216,14 @@ class CsvIngestKeyIT {
             + "AND attname = 'ville'")).as("nor does it leave a column in the other's table").isZero();
     }
 
-    /** PostgreSQL keeps 63 bytes of a name: two longer ones that begin the same are one table. */
+    /** PostgreSQL keeps 63 bytes of a name: a longer one that begins the same is this table. */
     @Test
     void aConnectorUnderALongerNameOfTheSameTableIsAnotherWriter() throws Exception {
         String kept = (name + "_" + "x".repeat(63)).substring(0, 63);
         CsvIngestResult rest = otherConnector();
         name = kept + "_rest";
         writeAsRest(rest, "A1", 99);
-        name = kept + "_csv";
+        name = kept;
 
         assertThatThrownBy(() -> ingest("code", "code,montant", "A1,10")).isInstanceOfSatisfying(
             WebApplicationException.class, e -> assertThat(e.getResponse().getStatus()).isEqualTo(409));

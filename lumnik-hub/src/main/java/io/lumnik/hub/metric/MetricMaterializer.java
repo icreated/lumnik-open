@@ -413,6 +413,7 @@ public class MetricMaterializer {
         ObjectNode windows = windows(c, v, coverage);
         String leftOut = LeftOut.stored(LeftOut.count(c, due.tenant(), v));   // #2720: in the points' own snapshot
         Jdbc.update(c, "MetricMaterializer.build count", "UPDATE core.metric_generation SET points = ?, joinable = true, "
+            + "span_asked = md5(watermark::text), "
             + "windows = ?::jsonb, left_out = ?::jsonb WHERE id = ?", ps -> {
                 ps.setInt(1, points);
                 ps.setString(2, windows == null ? null : windows.toString());

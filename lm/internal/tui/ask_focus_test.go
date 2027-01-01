@@ -18,7 +18,7 @@ func newAskHub(t *testing.T, status int, body string) (url string, asked chan st
 	asked, release = make(chan struct{}, 1), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path != "/api/platform/rag/chat" {
+		if r.URL.Path != "/api/rag/chat" {
 			_, _ = w.Write([]byte("[]"))
 			return
 		}

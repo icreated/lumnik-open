@@ -381,6 +381,29 @@ final class AskSentences {
     }
 
     /**
+     * #2882: a column of {@code one} added or averaged over rows a join to {@code many} may repeat; both empty when the
+     * tables of the query could not be read. {@code chosen}: the column chooses a figure written in the query.
+     */
+    static String multipliedSum(String lang, String column, String one, String many, boolean chosen) {
+        if (one.isEmpty() || many.isEmpty()) return pick(lang,
+            "I won't run this: it adds or averages '" + column + "' over joined tables, and nothing shows that each row is there only once. "
+                + "The total may count some rows several times. Ask for the list of the rows with their '" + column + "'.",
+            "Je n'exécuterai pas cette requête : elle additionne « " + column + " », ou en fait la moyenne, sur des tables jointes, et rien ne "
+                + "montre que chaque ligne n'y est qu'une fois. Le total risque de compter certaines lignes plusieurs fois. Demandez la "
+                + "liste des lignes avec leur « " + column + " ».");
+        return pick(lang,
+            "I won't run this: it adds or averages " + (chosen ? "a figure chosen by " : "") + "'" + column + "' of '" + one + "', joined to '" + many + "'. Nothing shows that a row of '"
+                + one + "' meets only one row of '" + many + "': the total may count some rows several times. Ask for the list of the rows of '"
+                + one + "' with their '" + column + "'. To get the total, bring '" + many + "' down to one row per row of '" + one
+                + "' first, or declare the key of '" + many + "' that the join uses.",
+            "Je n'exécuterai pas cette requête : elle additionne " + (chosen ? "un montant choisi selon " : "") + "« " + column + " » de « " + one + " », ou en fait la moyenne, après une jointure avec « "
+                + many + " ». Rien ne montre qu'une ligne de « " + one + " » n'y rencontre qu'une ligne de « " + many
+                + " » : le total risque de compter certaines lignes plusieurs fois. Demandez la liste des lignes de « " + one + " » avec leur « "
+                + column + " ». Pour avoir le total, ramenez d'abord « " + many + " » à une seule ligne par ligne de « " + one
+                + " », ou déclarez la clé de « " + many + " » que la jointure utilise.");
+    }
+
+    /**
      * #2300: an Entity's formula, added or averaged over rows — whatever the rows are. {@code metrics}: the titles of the
      * metrics it reads, offered as joinedSum offers its metric; none for a formula over the row alone, which reads none.
      */
@@ -455,6 +478,17 @@ final class AskSentences {
                 + "). A metric's labels are declared in its across.",
             "Je n'exécuterai pas cette requête : « " + quoted + " » n'est pas un label de " + column
                 + " (connus : " + known + "). Les labels d'une métrique se déclarent dans son across.");
+    }
+
+    /** #2883: the question denies, and the query only keeps values of {@code column} the question never named. */
+    static String deniedValue(String lang, String column, List<String> kept, List<String> known) {
+        String all = String.join(", ", known);
+        return pick(lang,
+            "I won't run this: the question says what is not, and the query only keeps the rows whose " + column + " is "
+                + String.join(" or ", kept) + ". Ask again with the value to leave out (known: " + all + ").",
+            "Je n'exécuterai pas cette requête : la question dit ce qui n'est pas, et la requête ne garde que les lignes dont "
+                + column + " vaut " + String.join(" ou ", kept) + ". Reposez la question avec la valeur à écarter (connues : "
+                + all + ").");
     }
 
     static String outOfDomainValue(String lang, String column, String value, List<String> allowed) {

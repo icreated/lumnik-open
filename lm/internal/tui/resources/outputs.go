@@ -23,6 +23,7 @@ type Outputs struct {
 	offLoop  offLoop
 	inFlight inFlight // the guard on ^R (#1147)
 	items    []client.Output
+	keeper[client.Output]
 	onError  func(string)
 	toast    func(string)
 	onSelect func()
@@ -59,7 +60,7 @@ func (o *Outputs) setHeader() {
 // Refresh lists off the event loop (offLoop), like every page since #1171.
 func (o *Outputs) Refresh() {
 	o.offLoop.run(o.app, func() func() {
-		list, err := o.client.OutputList(200)
+		list, err := o.client.OutputList(listLimit)
 		return func() { o.renderList(list, err) }
 	})
 }
@@ -69,7 +70,13 @@ func (o *Outputs) renderList(list []client.Output, err error) {
 		say(o.onError, fmt.Sprintf("outputs: %v", err))
 		return
 	}
-	relist(o.table, &o.items, list, outputKey, o.render, o.onSelect)
+	o.hold(o.table, o.items, outputKey)
+	o.items = list
+	o.table.SetTitle(" :outputs " + cutNote(len(list), listLimit, ""))
+	o.render()
+	if !o.land(o.table, &o.items, outputKey) && o.onSelect != nil {
+		o.onSelect()
+	}
 }
 
 func outputKey(it client.Output) string { return strconv.FormatInt(it.ID, 10) }

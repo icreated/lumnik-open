@@ -285,6 +285,18 @@ class PeriodCaptureIT {
             .hasMessage("not ready: metric pc_echu has no result yet");
     }
 
+    /** #2870: nothing will compute it: a close that says « not yet » would be waited for in vain. */
+    @Test
+    void anInvalidMetricSaysWhy() {
+        owes("C-1", "1500");
+        publish();
+        execSql(adminDs, "DELETE FROM core.metric_generation WHERE metric = '" + METRIC + "'");
+        execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'no column solde' WHERE name = '"
+            + METRIC + "'");
+        assertThatThrownBy(() -> close(rows("pc-q3"))).isInstanceOf(Refused.class)
+            .hasMessage("not ready: metric pc_echu is invalid: no column solde");
+    }
+
     @Test
     void aMissingDefinitionOrAMissingViewIsNotReady() {
         owes("C-1", "1500");

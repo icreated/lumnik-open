@@ -2,7 +2,7 @@
 // (m/index.html, ~L474), with `now` injected so tests can pin it instead of racing Date.now().
 
 import { DOOR_CONFLICTS } from './door-tokens.mjs';
-import { exactFigure, isExact } from './exact.mjs';
+import { exactFigure, isNumberText, plain } from './exact.mjs';
 import { dateFormat, numberFormat } from './locale.mjs';
 
 export function since(iso, now = Date.now()) {
@@ -12,21 +12,22 @@ export function since(iso, now = Date.now()) {
   return `il y a ${Math.round(s / 86400)} j`;
 }
 
-// "3 déc. à 07:00": in `zone` when given — a deadline is local to its expectation — else in the reader's own; null when
-// the date is absent or unreadable.
-export function when(iso, zone) {
+// "3 déc. à 07:00", "29 déc. 2024 à 10:00" when its year is not the reader's current one (#2885): in `zone` when given —
+// a deadline is local to its expectation — else in the reader's own; null when the date is absent or unreadable.
+export function when(iso, zone, now = Date.now()) {
   const t = new Date(iso);
   if (!iso || Number.isNaN(t.getTime())) return null;
   try {
-    return dayAndTime(t, zone);
+    return dayAndTime(t, zone, now);
   } catch {
     // a zone the hub reads and this browser does not (UTC+02:00): the date in UTC, and said so
-    return `${dayAndTime(t, 'UTC')} UTC`;
+    return `${dayAndTime(t, 'UTC', now)} UTC`;
   }
 }
 
-function dayAndTime(t, timeZone) {
-  const day = dateFormat({ day: 'numeric', month: 'short', timeZone }).format(t);
+function dayAndTime(t, timeZone, now) {
+  const thisYear = dateFormat({ year: 'numeric', timeZone }).format(t) === dateFormat({ year: 'numeric' }).format(now);
+  const day = dateFormat({ day: 'numeric', month: 'short', year: thisYear ? undefined : 'numeric', timeZone }).format(t);
   const time = dateFormat({ hour: '2-digit', minute: '2-digit', timeZone }).format(t);
   return `${day} à ${time}`;
 }
@@ -43,15 +44,16 @@ export function cell(v) {
 
 /** A figure the hub converted, in the tenant's locale: the hub rounded it, nothing is cut here. */
 export function figure(n) {
-  return isExact(n) ? exactFigure(n, numberFormat()) : numberFormat({ maximumFractionDigits: 20 }).format(n);
+  return isNumberText(n) ? exactFigure(n, numberFormat()) : numberFormat({ maximumFractionDigits: 20 }).format(n);
 }
 
 /** What `display` moves of `name`: `{value, unit}`, the figure converted and the unit shown; null when it moves none. */
 export function moved(display, name) {
   if (!display || !display.values || !display.units) return null;
-  const value = display.values[name];
+  const read = display.values[name];
+  const value = typeof read === 'string' ? plain(read) : read;
   const unit = display.units[name];
-  return (Number.isFinite(value) || isExact(value)) && typeof unit === 'string' && unit !== ''
+  return (Number.isFinite(value) || isNumberText(value)) && typeof unit === 'string' && unit !== ''
     ? { value, unit } : null;
 }
 
@@ -69,15 +71,31 @@ export function withUnit(value, unit) {
   return cell(value) + (unit && value !== null && value !== undefined ? ` ${unit}` : '');
 }
 
-/** What a converted figure's title says: the value as stored, written as `stored` says it. */
+/** What the title of a figure written otherwise says: the value as stored, written as `stored` says it. */
 export function storedTitle(stored) {
   return `stocké : ${stored}`;
 }
 
-/** A value as the app shows it, `{text, title}`: converted when `shown` moves it, the stored one in its title; else as stored. */
-export function shownCell(value, unit, shown) {
-  if (shown) return { text: `${figure(shown.value)} ${shown.unit}`, title: storedTitle(withUnit(value, unit)) };
-  return { text: withUnit(value, unit), title: null };
+/**
+ * A stored value as the app writes it, `{value, title}` (#2885): a number of a `kind: number` column in the tenant's
+ * locale, every digit kept, the exact one in its title. As stored, the rest: a whole number with no unit, which may be a
+ * code or a year, and what is no plain number (`1e30`, `NaN`).
+ */
+export function storedFigure(value, unit, kind) {
+  const text = plain(String(value));
+  if (kind !== 'number' || !isNumberText(text) || !(unit || text.includes('.'))) return { value, title: null };
+  const written = exactFigure(text, numberFormat());
+  return { value: written, title: written === text ? null : storedTitle(withUnit(text, unit)) };
+}
+
+/** The kind a column's cells are written by: none for the view's first column, a key the locale never touches (#2885). */
+export const cellKind = (columns, column) => (column === columns[0] ? null : column.kind);
+
+/** A value as the app shows it, `{text, title}`: converted when `shown` moves it, the stored one in its title; else its stored figure. */
+export function shownCell(value, unit, shown, kind) {
+  if (shown) return { text: `${figure(shown.value)} ${shown.unit}`, title: storedTitle(withUnit(plain(cell(value)), unit)) };
+  const stored = storedFigure(value, unit, kind);
+  return { text: withUnit(stored.value, unit), title: stored.title };
 }
 
 // A ledger value of null is an absent value (a lookup row with nothing to say), distinct from the

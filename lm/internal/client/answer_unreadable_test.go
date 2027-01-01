@@ -68,8 +68,8 @@ func TestAnAnswerLmCannotReadSaysTheRequestAndWhatToDo(t *testing.T) {
 			var out struct {
 				Answer string `json:"answer"`
 			}
-			return c.POST("/api/platform/rag/chat", map[string]any{"question": "q"}, &out)
-		}, "the hub's answer to POST /api/platform/rag/chat is empty: is the context's server the hub, " +
+			return c.POST("/api/rag/chat", map[string]any{"question": "q"}, &out)
+		}, "the hub's answer to POST /api/rag/chat is empty: is the context's server the hub, " +
 			"and not a proxy or a login page answering for it?"},
 		{"a search answer that goes on after its first value", `{"hits":[]} {"hits":[]}`, func(c *Client) error {
 			_, err := c.SearchQuery(SearchQueryParams{Text: "q"})

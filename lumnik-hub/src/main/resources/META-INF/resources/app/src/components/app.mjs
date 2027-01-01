@@ -3,7 +3,7 @@ import { urlKey, kcBase, redirectUri } from '../config.mjs';
 import {
   resolveCached, resolveFromRegistry, cacheRegistry, forgetRegistry, applyIdentity, applyTheme,
 } from '../appRegistry.mjs';
-import { createAuth, nextRenewalDelay, unavailableScreen, IDP_DOWN } from '../auth.mjs';
+import { createAuth, nextRenewalDelay, unavailableScreen, hubDown, IDP_DOWN, NO_ACCESS } from '../auth.mjs';
 import { createApi } from '../api.mjs';
 import { createViews } from '../views.mjs';
 import { setLocale } from '../locale.mjs';
@@ -17,10 +17,12 @@ import { TabBar } from './tabbar.mjs';
 // header comment: it must round-trip a tag the registry does not recognise, not rewrite it).
 const REDIRECT_KEY = urlKey(location.search);
 const EXPIRED_NOTE = 'Session expirée — reconnecte-toi.';
-// The two screens that offer a retry, and what each says (#2036: Keycloak down while online is not "offline").
+// The screens that offer a retry, and what each says (#2036: Keycloak down while online is not "offline"); one more,
+// 'down', says the status the hub's door answered (#2885).
 const UNAVAILABLE = {
   offline: 'Hors ligne — tes données reviendront avec le réseau.',
   unreachable: IDP_DOWN,
+  forbidden: NO_ACCESS,
 };
 
 // The conductor (A-series wiring): boots the session, drives the login/tabs screen switch,
@@ -32,8 +34,9 @@ export function App() {
   // (or refusal) corrects it. index.html already painted the SAME guess into the document
   // head before this component ever mounted — this is the in-app half of that identity.
   const [metier, setMetier] = useState(() => resolveCached(location.search));
-  const [screen, setScreen] = useState('boot'); // 'boot' | 'login' | 'offline' | 'unreachable' | 'refused' | 'tabs'
+  const [screen, setScreen] = useState('boot'); // 'boot' | 'login' | 'offline' | 'unreachable' | 'forbidden' | 'down' | 'refused' | 'tabs'
   const [note, setNote] = useState('');
+  const [hubStatus, setHubStatus] = useState(null); // what the hub's door answered, for 'down'
   // The app's effective tabs (tabs.mjs: what the hub offers ∩ what the app declares), known once
   // phase 2 has answered; `tab` is the id on screen, the first of them to begin with.
   const [tabs, setTabs] = useState([]);
@@ -120,13 +123,13 @@ export function App() {
       if (state === 'live') {
         scheduleRenewal();
         // Phase 2: the authoritative registry. A failure here (network blip, CORS, a 5xx)
-        // is 'offline' — the app cannot know its own scope, so it must not guess its way
+        // is a retry screen (unavailableScreen) — the app cannot know its own scope, so it must not guess its way
         // into tabs. A refusal (unknown tag, or out-of-scope — the server does not
         // distinguish the two) is 'refused', never a fallthrough to another app.
         let resolved, plan;
         try {
           // Both doors in phase 2: the landing tab needs to know what the hub offers BEFORE the first
-          // tabs paint, and a failure of either is 'offline' — the app cannot know its own shape.
+          // tabs paint, and a failure of either is a retry screen — the app cannot know its own shape.
           const [entries, me] = await Promise.all([
             apiRef.current.json('/api/apps', { method: 'GET' }),
             apiRef.current.json('/api/bff/v1/me', { method: 'GET' }),
@@ -156,6 +159,7 @@ export function App() {
           plan = { tabs, landing: landingTab(tabs) };
         } catch (e) {
           const next = unavailableScreen(e);
+          setHubStatus(e && e.status);
           if (next) setScreen(next); // an auth error: onAuthLost already set screen to 'login'
           return;
         }
@@ -207,6 +211,8 @@ export function App() {
     can: id => has(tabs, id), openTab: goTab, setCount, setBadge, chatLog, setChatLog, mapBackground, explains,
   };
 
+  const unavailable = screen === 'down' ? hubDown(hubStatus) : UNAVAILABLE[screen];
+
   return html`
     <header>
       <h1>${metier.title}</h1>
@@ -217,11 +223,11 @@ export function App() {
     </header>
     <main>
       ${screen === 'boot' ? html`<div class="center">…</div>` : null}
-      ${UNAVAILABLE[screen] ? html`<div class="center">
+      ${unavailable ? html`<div class="center">
         <span class="glyph">⚡</span>
-        <p>${UNAVAILABLE[screen]}</p>
+        <p>${unavailable}</p>
         <button class="primary" onClick=${() => location.reload()}>Réessayer</button>
-        ${screen === 'unreachable'
+        ${screen === 'unreachable' || screen === 'forbidden'
           ? html`<button onClick=${() => { auth.clear(); setNote(''); setScreen('login'); }}>Se reconnecter</button>`
           : null}
       </div>` : null}

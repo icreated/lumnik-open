@@ -2,6 +2,8 @@
 // composes the raw grammar string (`col=val`, `col~text`, `col>=v`…) from a column, an operator
 // the hub announced for it, and a value — it never validates a value and never reinterprets a
 // refusal. The grammar string is what crosses the API boundary, unchanged.
+import { cellKind, rowUnit, storedFigure, withUnit } from './format.mjs';
+
 export const WORDS = { '=': '=', '~': 'contient', '>=': '≥', '<=': '≤', '>': '>', '<': '<' };
 // Two-character operators first, so `amount>=10` is never read as `amount>` + `=10`.
 const OPS = Object.keys(WORDS).sort((a, b) => b.length - a.length);
@@ -39,13 +41,22 @@ export function buildFilter(column, op, value) {
   return v ? column.name + op + v : null;
 }
 
+/** The unit a filter compares in (#2885): the one the column is stored in, whatever its cells show; null when none. */
+export function filterUnit(column, op) {
+  if (op === '~' || typeof column.unit !== 'string' || column.unit.trim() === '') return null;
+  return rowUnit(column.unit) ?? '(unité de chaque ligne)';
+}
+
 // Display only: the raw string is what is stored and sent. Anything not recognised stays raw.
 export function chipLabel(raw, columns) {
   for (const c of columns) {
     if (!raw.startsWith(c.name)) continue;
     const rest = raw.slice(c.name.length);
     const op = OPS.find(o => rest.startsWith(o));
-    if (op) return `${c.label || c.name} ${WORDS[op]} ${rest.slice(op.length)}`;
+    if (!op) continue;
+    const unit = filterUnit(c, op);
+    const { value } = storedFigure(rest.slice(op.length), unit, cellKind(columns, c));   // as its cells
+    return `${c.label || c.name} ${WORDS[op]} ${withUnit(value, unit)}`;
   }
   return raw;
 }

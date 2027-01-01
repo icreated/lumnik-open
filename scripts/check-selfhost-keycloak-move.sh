@@ -23,6 +23,7 @@ case "$*" in
   *"--entrypoint /bin/sh"*"exit 3"*)
     case "${STUB_H2:-none}" in none) exit 3 ;; moved) exit 4 ;; new) exit 0 ;; esac ;;
   *"--entrypoint /bin/sh"*"> /d/moved-to-postgresql"*) ;;
+  "compose "*" config "*) echo "name: demo" ;;
   "compose "*" stop keycloak") ;;
   "run --rm --network none "*" export "*) [ -z "${STUB_EXPORT_FAIL:-}" ] || exit 1 ;;
   "compose "*" run --rm --no-deps "*" import "*) [ -z "${STUB_IMPORT_FAIL:-}" ] || exit 1 ;;

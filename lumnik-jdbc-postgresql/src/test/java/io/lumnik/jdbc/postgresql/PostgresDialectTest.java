@@ -10,6 +10,7 @@ import jdk.net.ExtendedSocketOptions;
 
 import java.net.Socket;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.ResultSetMetaData;
@@ -28,6 +29,23 @@ class PostgresDialectTest {
   @Test
   void id_is_postgres() {
     assertEquals("postgres", d.id());
+  }
+
+  /** #2877: an amount is a number however its server writes it; one whose decimals cannot be told stays its text. */
+  @ParameterizedTest
+  @CsvSource(delimiter = '|', value = {
+      "$12.50 | 12.5", "$1,234.50 | 1234.5", "-$1,234.50 | -1234.5", "($0.05) | -0.05", "1 234,50 € | 1234.5", "-1.234,50 € | -1234.5",
+      "₹12,34,567.00 | 1234567.0"})
+  void an_amount_with_two_decimals_is_a_number(String written, double amount) {
+    assertEquals(amount, PostgresDialect.money(written));
+  }
+
+  @Test
+  void an_amount_a_double_cannot_hold_keeps_its_digits_and_one_without_two_decimals_its_text() {
+    assertEquals(new BigDecimal("92233720368547758.07"), PostgresDialect.money("$92,233,720,368,547,758.07"));
+    assertEquals("￥1,234", PostgresDialect.money("￥1,234"));
+    assertEquals("￥12", PostgresDialect.money("￥12"));
+    assertNull(PostgresDialect.money(null));
   }
 
   @Test

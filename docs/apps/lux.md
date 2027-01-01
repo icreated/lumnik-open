@@ -232,7 +232,7 @@ RULE           BUSINESS  TRUST     CONFIRMED  DATA AS OF        REASON
 overdue-share  healthy   attested  yes        2026-12-28 06:30  accounting/default: an older export is back, of 2026-12-28 06:30 — it held one of 2026-12-29 06:30
 ```
 
-It is no doubt on the figure: put today's export again, and the reason goes.
+The figure is right for the file in place. Put today's export again, and the reason goes.
 
 ### The export did not come
 
@@ -354,6 +354,17 @@ exit 0
 - You see the exports of your scopes, whatever they send: not only those of the vitals above.
 - Only the last ended run counts. An export that delivers one file per document may have an older
   failed one: `lm export runs NAME` lists them.
+
+**A suspended process** is listed too, under the exports. It decides nothing, because a metric it reads is invalid or its
+table left its scope. The `STATE` column says why. You need the `lm_admin` role to see this table.
+
+```text
+$ lm status
+RULE  BUSINESS  TRUST  CONFIRMED  DATA AS OF  REASON
+
+PROCESS     ON                    STATE
+over-limit  connector.v_customer  suspended: metric open_by_customer, joined by its entity, is invalid: spec.measures.open.sum: Order has no column 'amt'
+```
 
 ## In a monitoring tool
 

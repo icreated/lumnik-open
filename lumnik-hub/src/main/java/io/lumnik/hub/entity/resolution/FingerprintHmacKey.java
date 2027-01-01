@@ -6,8 +6,10 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 
 /**
  * The active HMAC key used to fingerprint resolution rule keys (design doc §6) — an id (folded
@@ -68,7 +70,18 @@ public class FingerprintHmacKey {
     return keyId;
   }
 
-  public SecretKeySpec macKey() {
+  SecretKeySpec macKey() {
     return macKey;
+  }
+
+  /** {@code data} fingerprinted with the key. A fresh Mac per call: Mac is not thread-safe, only the key is shared. */
+  public byte[] mac(byte[] data) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(macKey);
+      return mac.doFinal(data);
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("HMAC fingerprint computation failed", e);
+    }
   }
 }

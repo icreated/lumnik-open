@@ -817,16 +817,16 @@ class RowBaselineIT {
 
     @Test
     void aBaselineLongerThanItsLeaseRenewsAndIsNeverReclaimed() throws Exception {
-        worker.lease = Duration.ofSeconds(2);
         worker.pageSize = 1;
         for (int i = 1; i <= 4; i++) row("O-" + i, "ACCEPTEE", "500", "r" + i);
         applyOnView();
         RowBaseline.Run run = started();
         Step s;
         do {
-            Thread.sleep(1_000);                   // each page within the lease, the whole run longer than it
-            assertThat(worker.claim(rbl())).as("renewed: never reclaimed").isEmpty();
+            // the lease has run out as this page ends, whatever the machine's speed: only the page's renewal keeps the claim
+            exec("UPDATE core.process_row_watch SET leased_until = now() - interval '1 second' WHERE process_id = '" + rbl() + "'");
             s = worker.page(run);
+            assertThat(worker.claim(rbl())).as("renewed: never reclaimed").isEmpty();
         } while (s == Step.MORE);
         assertThat(s).isEqualTo(Step.DONE);
         finish(run);

@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.util.DriverDataSource;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.outbound.OutboundAddress;
 import io.lumnik.hub.outbound.OutboundRefusedException;
@@ -10,7 +11,13 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
+import java.io.PrintWriter;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +30,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.sql.DataSource;
 
 import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 
@@ -49,8 +57,14 @@ import static io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP;
 @ApplicationScoped
 public class HikariPoolRegistry {
 
+  private static final Logger LOG = Logger.getLogger(HikariPoolRegistry.class);
+
   private static final int DEFAULT_POOL_SIZE = 5;
   private static final long IDLE_TIMEOUT_MS = 30_000L;
+  /** What a borrow waits for a connection, its opening included. */
+  private static final long BORROW_TIMEOUT_MS = 5_000L;
+  /** What a source has to answer {@link JdbcDialect#optionalSessionSql}. */
+  private static final int OPTIONAL_TIMEOUT_MS = 2_000;
   /**
    * The tenant a door's pool is keyed under — the test, discovery, the guided add, Ask's labels — rather than a run's
    * tenant. Its pool also bounds each read ({@link #DOOR_READ_TIMEOUT}).
@@ -215,9 +229,73 @@ public class HikariPoolRegistry {
     // its five sessions on the customer's database for ever. The price is a connect after a pause.
     cfg.setMinimumIdle(0);
     cfg.setIdleTimeout(IDLE_TIMEOUT_MS);
-    cfg.setConnectionTimeout(5_000L);
+    cfg.setConnectionTimeout(BORROW_TIMEOUT_MS);
     cfg.setPoolName("jdbc-src-" + Integer.toHexString(url.hashCode()) + "-" + user);
+    // the driver as Hikari would call it by itself, its connection then asked what the source may refuse
+    dialect.optionalSessionSql().ifPresent(sql -> {
+      cfg.setDataSource(new OptionalSession(
+          new DriverDataSource(url, dialect.driverClass(), cfg.getDataSourceProperties(), user, cfg.getPassword()), sql));
+      // a borrow under way outlasts a connection lost over it: one opening, the wait for the answer, another opening
+      cfg.setConnectionTimeout(BORROW_TIMEOUT_MS + OPTIONAL_TIMEOUT_MS + BORROW_TIMEOUT_MS);
+    });
     return new HikariDataSource(cfg);
+  }
+
+  /**
+   * Runs {@link JdbcDialect#optionalSessionSql} on each connection the driver opens. One whose source refuses it is used
+   * without; one lost over it is replaced, and its pool does not ask again.
+   */
+  private static final class OptionalSession implements DataSource {
+    private final DataSource driver;
+    private final String sql;
+    private volatile boolean lostOne;
+
+    OptionalSession(DataSource driver, String sql) {
+      this.driver = driver;
+      this.sql = sql;
+    }
+
+    @Override public Connection getConnection() throws SQLException {
+      return opened(driver::getConnection);
+    }
+
+    @Override public Connection getConnection(String user, String password) throws SQLException {
+      return opened(() -> driver.getConnection(user, password));
+    }
+
+    private Connection opened(Opening driver) throws SQLException {
+      Connection opened = driver.open();
+      if (lostOne || usableOnceAsked(opened)) return opened;
+      lostOne = true;
+      return driver.open();
+    }
+
+    /** False when the connection is lost: a driver closes the one whose answer did not come in time. */
+    private boolean usableOnceAsked(Connection opened) throws SQLException {
+      try (Statement st = opened.createStatement()) {
+        int before = opened.getNetworkTimeout();
+        opened.setNetworkTimeout(Runnable::run, OPTIONAL_TIMEOUT_MS);   // Hikari bounds what it runs here, and not this
+        try {
+          st.execute(sql);
+        } finally {
+          opened.setNetworkTimeout(Runnable::run, before);
+        }
+        return true;
+      } catch (SQLException refused) {
+        LOG.debugf("a source did not take an optional session setting (SQLSTATE %s): read without it", refused.getSQLState());
+        return !opened.isClosed();
+      }
+    }
+
+    private interface Opening { Connection open() throws SQLException; }
+
+    @Override public PrintWriter getLogWriter() throws SQLException { return driver.getLogWriter(); }
+    @Override public void setLogWriter(PrintWriter out) throws SQLException { driver.setLogWriter(out); }
+    @Override public void setLoginTimeout(int seconds) throws SQLException { driver.setLoginTimeout(seconds); }
+    @Override public int getLoginTimeout() throws SQLException { return driver.getLoginTimeout(); }
+    @Override public java.util.logging.Logger getParentLogger() throws SQLFeatureNotSupportedException { return driver.getParentLogger(); }
+    @Override public <T> T unwrap(Class<T> type) throws SQLException { return driver.unwrap(type); }
+    @Override public boolean isWrapperFor(Class<?> type) throws SQLException { return driver.isWrapperFor(type); }
   }
 
   /** Returns the number of cached pools. Package-visible for testing. */

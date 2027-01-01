@@ -76,8 +76,8 @@ b2198671  csv-local-simple  default   Completed  2   2    0        0            
   `• 1 file(s) unchanged since they were last read — not read again`.
 - **A file that changed is read again in full** — replaced in place, or grown. The third run
   says `IN 3`. This holds even when the new copy kept the file's size and date.
-- **Every file is read again after you apply a changed `mapping:`** or a changed place in `transport:` (host, path,
-  bucket…). `lm apply` names the place that changed.
+- **Every file is read again after you change `mapping:`**, or the place in `transport:` (host, path, bucket…). `lm apply`
+  tells you.
 - **The table deduplicates**: after three runs it holds 3 rows, not 5. Two lines with the same values are one row.
 - **A changed `mapping:` on a folder leaves the old rows in the table.** The next run adds the new version of each row beside
   the old one. `lm apply` warns you. To keep one of each:
@@ -184,13 +184,11 @@ cb56d3ce  orders-drop  default   Completed  0     0     0        0             2
 
     - Have the producer write under a name the glob does not match (`.tmp`), then rename it.
     - Archive a file only after its run is `Completed`.
-    - A file replaced while a run reads it fails that run, which names the file. The next run reads the new file from its
-      first row.
-    - A file that only grows is read on to its end. If lines are added just as the run meets that end, the run reads
-      them too, up to three times, before it goes on to the next file. A line that was cut in its middle lands once, whole. Lines added to a file the run has already left
-      are never read: write the file whole first. Under a mapping that uses
-      [`fill-down`](transformers.md#fill-down-a-value-written-once-for-the-rows-that-follow), any change to the file
-      asks for `lm endpoint reset-cursor`.
+    - Write each file whole first. Lines added once the run has left the file are never read.
+    - A file replaced while a run reads it fails that run, and the message names the file. The next run reads the new one
+      from its first row.
+    - With [`fill-down`](transformers.md#fill-down-a-value-written-once-for-the-rows-that-follow) in the mapping, run
+      `lm endpoint reset-cursor` after any change to a file.
 
 ### Which row wins in a folder
 
@@ -398,8 +396,12 @@ parser:
     ```
 
     The value then reads `Client: "never received", chased`. `escape` is one character, not the
-    delimiter or the quote, and not allowed with `lines: true`. It escapes the quote and itself: `\\` reads `\`. Before
-    anything else it stays: `C:\new\` lands as written. In quotes, write that last one twice: `"C:\new\\"`.
+    delimiter or the quote, and not allowed with `lines: true`. A path keeps its backslashes, except just before a quote:
+
+    | In the file | Lands as |
+    |---|---|
+    | `C:\new\` | `C:\new\` |
+    | `"C:\new\\"` | `C:\new\` |
 
 - **A header name is trimmed.** ` DATE_MAJ ` gives `DATE_MAJ`. Values keep their padding;
   `clean: { strip: true }` removes it.
@@ -786,10 +788,18 @@ refresh:
   whole, with the same guards. A row the new version no longer holds leaves the table.
 - A version already read is not read again: nothing is published, nothing removed. As for a local file, `lm run get`
   says `• 1 file(s) unchanged since they were last read — not read again`.
-- **An older export put back is read like any other version, and its date comes with it.** The table is the last file
-  accepted: `data as of` and the coverage go back to that file's, not to the newest one ever read. The same holds for
-  one local file. The hub says it on the run, `COVERAGE` `2026-12-28 06:30 (back from 2026-12-29 06:30)`, and
-  [in `lm status`](../apps/lux.md#an-older-export-was-put-back). Put the newer export again, and everything comes back.
+- **Put an older export back, and the table goes back to it**, with its date. One local file does the same. The run says
+  it under `COVERAGE`, and so does [`lm status`](../apps/lux.md#an-older-export-was-put-back):
+
+    ```
+    $ lm run get e37d6936
+    ID        CONNECTOR   ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+    e37d6936  open-items  default   Completed  9   9    0        0             2027-01-01 11:27  2027-01-01 11:27  2026-12-28 06:30 (back from 2026-12-29 06:30)
+    • 1 row(s) removed — the source no longer holds them
+    ```
+
+    A mistake? Put the newer export again and run the connector: its rows and its date come back.
+
 - Without `snapshot: true`, the same remote file only ever adds rows.
 - A snapshot is read over **sftp** only. An s3 source reads every object under its prefix, never one key: `lm
   validate` refuses `refresh.snapshot` there.
@@ -869,6 +879,9 @@ $ lm validate -f typo.yaml
   (`unique` defaults to false); a malformed entry fails validation. Each index starts with
   `tenant_id`, so `unique` means unique within your tenant: the table is shared with the other
   tenants that ingest under the same name.
+  In a drop folder, a corrected row is a second row: `unique` refuses it, and the run fails with
+  `two rows hold the same email, which target.indexes declares unique`. Declare it only on a file that is
+  [the whole table](#one-file-is-the-table-full-refresh).
 
     ```yaml
     target:

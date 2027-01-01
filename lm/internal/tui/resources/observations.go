@@ -59,7 +59,7 @@ func (o *Observations) setHeader() {
 // stats ride in the title: a refused stats call leaves the tape shown and says why.
 func (o *Observations) Refresh() {
 	o.offLoop.run(o.app, func() func() {
-		list, err := o.client.ObservationList(200, "")
+		list, err := o.client.ObservationList(listLimit, "")
 		stats, statsErr := o.client.ObservationStats()
 		return func() {
 			o.mu.Lock()
@@ -70,7 +70,7 @@ func (o *Observations) Refresh() {
 			}
 			o.items = list
 			o.render()
-			o.table.SetTitle(observationsTitle(stats))
+			o.table.SetTitle(observationsTitle(len(list), stats))
 			if statsErr != nil {
 				say(o.onError, fmt.Sprintf("observations stats: %v", statsErr))
 			}
@@ -78,9 +78,9 @@ func (o *Observations) Refresh() {
 	})
 }
 
-// observationsTitle is the page title with each workflow's numbers; the median detection is said
-// only when something is dormant — absent, not zero.
-func observationsTitle(stats []client.ObservationStatsRow) string {
+// observationsTitle is the page title: that the n rows listed may not be all, then each workflow's numbers; the median
+// detection is said only when something is dormant — absent, not zero.
+func observationsTitle(n int, stats []client.ObservationStatsRow) string {
 	parts := make([]string, 0, len(stats))
 	for _, s := range stats {
 		p := fmt.Sprintf("%s %d watched · %d dormant", tview.Escape(s.Workflow), s.Watched, s.Dormant)
@@ -89,10 +89,11 @@ func observationsTitle(stats []client.ObservationStatsRow) string {
 		}
 		parts = append(parts, p)
 	}
+	title := " :observations " + cutNote(n, listLimit, "")
 	if len(parts) == 0 {
-		return " :observations "
+		return title
 	}
-	return " :observations — " + strings.Join(parts, " | ") + " "
+	return title + "— " + strings.Join(parts, " | ") + " "
 }
 
 func (o *Observations) render() {

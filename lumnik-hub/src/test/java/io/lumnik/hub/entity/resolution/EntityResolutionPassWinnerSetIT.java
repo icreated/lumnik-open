@@ -185,6 +185,7 @@ class EntityResolutionPassWinnerSetIT {
     p.identities = identities;
     p.statistics = statistics;
     p.resolver = resolver;
+    p.witness = mock(ResolutionSecretWitness.class);
     return p;
   }
 

@@ -58,9 +58,9 @@ git clone https://github.com/icreated/lumnik-open.git && cd lumnik-open
   granted access.
 - **`up.sh --build` compiles the hub from source** instead of pulling it. It takes a few minutes, and
   needs only Docker.
-- **On an ARM machine** (a Mac with Apple silicon, AWS Graviton, Raspberry Pi), the Open image runs as it is, from
-  version 1.26.0. The Pro image, and an older Open one, are `linux/amd64` only: use `--build`. On a Mac,
-  `DOCKER_DEFAULT_PLATFORM=linux/amd64 ./deploy/selfhost/up.sh` runs them too, emulated and slower.
+- **On an ARM machine** (a Mac with Apple silicon, AWS Graviton, Raspberry Pi), the Open image runs as it is. The Pro
+  image is `linux/amd64` only: use `--build`. On a Mac, `DOCKER_DEFAULT_PLATFORM=linux/amd64 ./deploy/selfhost/up.sh` runs
+  it too, emulated and slower.
 
 Check what runs with `lm module list` ([The two editions](editions.md)).
 
@@ -127,7 +127,8 @@ It sets the `hubadmin` and `integrator` passwords in Keycloak and prints the URL
 </article>
 </div>
 
-Stop the stack: `deploy/selfhost/down.sh`. Follow its logs: `deploy/selfhost/logs.sh hub`.
+Stop the stack: `deploy/selfhost/down.sh`. The TLS proxy, Search and the services of your own override files stop too:
+start them again as you did the first time. Follow the logs: `deploy/selfhost/logs.sh hub`.
 Re-run `up.sh` with the same flags at any time: your data and `.env` are kept.
 
 !!! note "The bundled Keycloak"
@@ -152,8 +153,8 @@ Keycloak answers `Invalid parameter: redirect_uri`. It ends with:
   lumnik-spa: now signs in from https://erp.example.com/app/
 ```
 
-When the address changes, or the proxy goes, run it again too: it takes back the address it had added. The ones you added by
-hand in Keycloak stay.
+Run it again when the address changes, or when you remove the proxy: it takes back the address it had added. The ones you
+added by hand in Keycloak stay.
 
 - A public name gets a Let's Encrypt certificate by itself. Ports 80 and 443 must be reachable.
 - A LAN IP or `localhost` gets a local certificate, for testing.
@@ -222,7 +223,7 @@ Chat tab. The value is exactly `true` or `false`: anything else stops the hub at
 |---|---|
 | Self-host | `LUMNIK_AI_ENABLED=false` in `.env`, then re-run `up.sh` with the flags you installed with (`--build`, `--search`…) |
 | Helm (cloud edition), first install | `LUMNIK_AI_ENABLED=false ./deploy/helm/up.sh` (chart value `ai.enabled`) |
-| Helm (cloud edition), running cluster | `helm upgrade <release> deploy/helm/lumnik --reuse-values --set-string ai.enabled=false`, then `kubectl rollout restart deployment/<release>-hub` |
+| Helm (cloud edition), running cluster | `helm upgrade <release> deploy/helm/lumnik --reset-then-reuse-values --set-string ai.enabled=false`, then `kubectl rollout restart deployment/<release>-hub` |
 
 - Without `--build`, `up.sh` pulls the hub image. Pin `LUMNIK_VERSION` in `.env` first, or the
   switch is also an upgrade.

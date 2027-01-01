@@ -13,10 +13,6 @@ import (
 	"github.com/icreated/lumnik-open/lm/internal/types"
 )
 
-// restConnectorType is the only connector_type the REST engine drives; `graphql` and `soap` are
-// per-endpoint request shapes on it, not families of their own.
-const restConnectorType = "rest-generic"
-
 func newSourceRestCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rest",
@@ -47,7 +43,7 @@ func newSourceRestTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := requireRestConnector(conn, args[0], "`lm source rest test` pre-flights REST sources"); err != nil {
+			if err := output.RequireRestConnector(conn.TypeID, args[0], "`lm source rest test` pre-flights REST sources"); err != nil {
 				return err
 			}
 			eps, err := c.Endpoints(conn.ID)
@@ -100,18 +96,6 @@ func newSourceRestTestCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// requireRestConnector refuses a connector of another family BY NAME rather than by symptom: every
-// other family lacks the connection blocks the REST engine composes a request from, so walking on
-// would report "Unknown pagination kind: null" once per table and never mention the word jdbc.
-// Shared by the two commands that reach a REST source directly — test and probe.
-func requireRestConnector(conn types.Connector, named, gesture string) error {
-	if conn.TypeID == restConnectorType {
-		return nil
-	}
-	return fmt.Errorf("%q is not a %s connector (type: %q) — %s",
-		named, restConnectorType, conn.TypeID, gesture)
 }
 
 // preflightRow renders one verdict. A status of 0 means the request never got an answer at all
@@ -236,7 +220,7 @@ func newSourceRestProbeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := requireRestConnector(conn, args[0], "`lm source rest probe` samples a REST source"); err != nil {
+			if err := output.RequireRestConnector(conn.TypeID, args[0], "`lm source rest probe` samples a REST source"); err != nil {
 				return err
 			}
 			body, err := cli.RestProbe(conn.ID, endpoint)

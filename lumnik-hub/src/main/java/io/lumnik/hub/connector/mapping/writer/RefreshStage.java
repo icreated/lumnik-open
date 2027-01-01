@@ -207,16 +207,15 @@ public class RefreshStage {
   private static void analyse(Connection c, RunScope scope, String columns, Duration patience) {
     try {
       scope.stoppable(() -> cancelOn(c), () -> Jdbc.transaction(c, "RefreshStage.analyse", tx -> {
-        Jdbc.update(tx, "RefreshStage.analyse lock_timeout", "SET LOCAL lock_timeout = '" + patience.toMillis() + "ms'", ps -> { });
+        Jdbc.lockTimeout(tx, "RefreshStage.analyse", patience);
         return Jdbc.update(tx, "RefreshStage.analyse", "ANALYZE " + columns, ps -> { });
       }));
     } catch (RuntimeException e) {
-      if (!LOCK_NOT_AVAILABLE.equals(Jdbc.sqlStateOf(e))) throw e;
+      if (!Jdbc.LOCK_NOT_AVAILABLE.equals(Jdbc.sqlStateOf(e))) throw e;
       LOG.infof("another session holds %s: counted with the statistics there are", columns);
     }
   }
 
-  private static final String LOCK_NOT_AVAILABLE = "55P03";
   private static final String QUERY_CANCELED = "57014";
 
   /** Ends the statement {@code c} is at, in the database; one that cannot be reached leaves it to finish. */
@@ -237,21 +236,29 @@ public class RefreshStage {
    */
   public Published publish(MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
                            boolean sweep, RunScope scope) {
-    String tableName = live.schema() + "." + live.name();
     // Asked before the transaction, as the other writers ask it: a run holds its lock and ONE connection more (#897),
     // and a gate waiting for a third inside it ran out of slots and published the rows without events (#2576).
-    RowEventGate.Emission emission = gate.emission(tenantId, tableName);
+    return gate.told(tenantId, live.schema() + "." + live.name(),
+        emission -> publish(live, tenantId, source, runId, connectorId, sweep, scope, emission));
+  }
+
+  private Published publish(MappingTarget.Table live, long tenantId, String source, UUID runId, UUID connectorId,
+                            boolean sweep, RunScope scope, RowEventGate.Emission emission) {
+    String tableName = live.schema() + "." + live.name();
     Done done;
     try (Connection c = adminDs.getConnection()) {
       done = scope.stoppableWrite(() -> cancelOn(c), () -> Jdbc.transaction(c, "RefreshStage.publish",
-          tx -> publish(tx, live, tenantId, source, runId, connectorId, sweep, emission, scope)));
+          tx -> {
+            gate.hold(tx, tenantId, tableName, emission);
+            return publish(tx, live, tenantId, source, runId, connectorId, sweep, emission, scope);
+          }));
     } catch (RunCancelledException cancelled) {
       throw cancelled;
     } catch (RuntimeException | SQLException e) {
       // the database ended a statement, the COMMIT included, and undid them all
       if (scope.cancelRequested() && QUERY_CANCELED.equals(Jdbc.sqlStateOf(e))) throw new RunCancelledException();
       forget(live);   // the next chunk checks the stage against the live table again
-      throw new ConnectorException(Jdbc.failureText("RefreshStage.publish", e), e);
+      throw DynamicTableWriter.refused(live, tenantId, "RefreshStage.publish", e);
     }
     // After the commit, never inside it: the run's counts are memory, which a failed commit would not take back.
     stats.recordCounts(runId, tableName, Math.toIntExact(done.published().inserted()), Math.toIntExact(done.skipped()));

@@ -1,10 +1,13 @@
-import { test, afterEach } from 'node:test';
+import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDesk, listInbox, listOpen, treat, refuseTreat, openCount, decisionSections, getDecision, settle, groupOrder, explainDecision, explanationOf, offersExplanation, settleExplanation }
   from '../../main/resources/META-INF/resources/app/src/inbox.mjs';
 import { setLocale } from '../../main/resources/META-INF/resources/app/src/locale.mjs';
 
 afterEach(() => setLocale(null));
+
+// The decisions below are of 2026: a date says its year once that year is over (#2885), so the clock stands still here.
+mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-15T12:00:00Z') });
 
 const NNBSP = '\u202f'; // fr-FR's thousands separator, as metrics.test.mjs declares it
 

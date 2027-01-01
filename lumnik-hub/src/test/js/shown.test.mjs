@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { figure, moved, rowUnit, shownCell, storedTitle } from '../../main/resources/META-INF/resources/app/src/format.mjs';
+import { cellKind, figure, moved, rowUnit, shownCell, storedTitle } from '../../main/resources/META-INF/resources/app/src/format.mjs';
 import { hitView, recordToDetail } from '../../main/resources/META-INF/resources/app/src/search.mjs';
 import { viewCell, shownDetail, titleCell } from '../../main/resources/META-INF/resources/app/src/views.mjs';
 import { groupLine } from '../../main/resources/META-INF/resources/app/src/metrics.mjs';
@@ -121,3 +121,54 @@ test('a search hit whose title field the display moves: the heading reads conver
   assert.equal(plain.headingTitle, null);
 });
 
+
+// ── #2885: a number as stored is written in the locale too: "3.333 EUR" read as three thousand in German ─────────
+
+const number = (unit) => ({ name: 'n', kind: 'number', unit });
+const written = (value, unit) => viewCell({ n: value }, number(unit)).text;
+
+test('a stored number is written in the locale, every digit kept, the exact one in its title', () => {
+  assert.equal(written('9999999999.99'), `9${NNBSP}999${NNBSP}999${NNBSP}999,99`);
+  assert.equal(written(-1234567.8), `-1${NNBSP}234${NNBSP}567,8`);
+  assert.deepEqual(viewCell({ n: '1234.50' }, number('EUR')), { text: `1${NNBSP}234,50 EUR`, title: 'stocké : 1234.50 EUR' });
+  assert.deepEqual(viewCell({ n: 77 }, number('kg')), { text: '77 kg', title: null });
+  setLocale('de-DE');
+  assert.equal(written(3.333, 'EUR'), '3,333 EUR');
+  assert.equal(written('77.00'), '77,00');
+  assert.equal(written('-0.05'), '-0,05');
+  assert.equal(written('1234.12345678901234567890', 'kg'), '1.234,12345678901234567890 kg');
+  assert.equal(written('0.00000000000000000000001'), '0,00000000000000000000001');
+  setLocale('ar-EG');
+  assert.equal(written('1234.50', 'kg'), '\u0661\u066c\u0662\u0663\u0664\u066b\u0665\u0660 kg');   // its own digits, all of them
+});
+
+test('a whole number with no unit stays as stored: it may be a code or a year', () => {
+  for (const v of [2026, '2026', '1000231', '340123450000000018', 0, '-5']) assert.equal(written(v), String(v));
+  assert.equal(written('2721760', 'lb'), `2${NNBSP}721${NNBSP}760 lb`);
+  // a unit read per row: a row that says none has none
+  assert.equal(viewCell({ n: '1200' }, number('{u}')).text, '1200');
+  assert.equal(viewCell({ n: '1200', u: ' EUR ' }, number('{u}')).text, `1${NNBSP}200 EUR`);
+});
+
+test('what is no plain number stays as stored, and so does a number in a column of another kind', () => {
+  for (const v of ['1e-400', 1e-300, 1e30, '1.0E30', 'NaN', 'Infinity', '', '   ', ' 12.5 ', '1,5', 'n/a', '.5', true]) {
+    assert.deepEqual(viewCell({ n: v }, number()), { text: String(v), title: null }, String(v));
+  }
+  for (const v of [null, undefined]) assert.deepEqual(viewCell({ n: v }, number('kg')), { text: '—', title: null });
+  for (const kind of ['text', 'choice', 'date', undefined]) {
+    assert.deepEqual(viewCell({ n: '1234.5' }, { name: 'n', kind, unit: 'kg' }), { text: '1234.5 kg', title: null }, String(kind));
+  }
+});
+
+test('the key is shown as stored, in the table, on a card and in its record', () => {
+  const columns = [{ name: 'n', kind: 'number', unit: 'kg' }, { name: 'amount', kind: 'number', unit: 'EUR' }];
+  assert.deepEqual(viewCell({ n: '1234.5' }, columns[0], cellKind(columns, columns[0])), { text: '1234.5 kg', title: null });
+  assert.equal(titleCell({ n: '1234.5', amount: null }, columns).text, '1234.5');
+  assert.equal(titleCell({ n: '1234.5', amount: '3.333' }, columns).text, '3,333 EUR');
+  const { fields } = shownDetail({ fields: [{ name: 'n', value: '1234.5', unit: 'kg' }, { name: 'amount', value: '1234.5', unit: 'EUR' },
+    { name: 'gone', value: '1234.5' }, { name: 'n', value: null }] }, columns);
+  assert.deepEqual(fields[0], { name: 'n', value: '1234.5', unit: 'kg', title: null });
+  assert.deepEqual(fields[1], { name: 'amount', value: `1${NNBSP}234,5`, unit: 'EUR', title: 'stocké : 1234.5 EUR' });
+  assert.deepEqual(fields[2], { name: 'gone', value: '1234.5', title: null });
+  assert.equal(fields[3].value, null);
+});

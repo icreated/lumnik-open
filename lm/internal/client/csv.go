@@ -26,6 +26,24 @@ type CsvIngestOpts struct {
 	Tags       []string
 	Limit      int
 	Key        string // the column that identifies a row (#2755); empty: a row is its whole content
+	Encoding   string // the file's encoding (#2872); empty: the hub guesses it
+}
+
+// writeTo adds the options to an ingest's form, on an upload as on a remote source; one not given is no field.
+func (o CsvIngestOpts) writeTo(mw *multipart.Writer) {
+	field := func(name, value string) {
+		if value != "" {
+			_ = mw.WriteField(name, value)
+		}
+	}
+	field("name", o.Name)
+	field("scope", o.Scope)
+	field("key", o.Key)
+	field("encoding", o.Encoding)
+	field("tags", strings.Join(o.Tags, ","))
+	if o.Limit > 0 {
+		field("limit", strconv.Itoa(o.Limit))
+	}
 }
 
 // CsvIngestPromote names one column the ingest promoted to its own typed field
@@ -84,20 +102,7 @@ func (c *Client) CsvIngest(file *os.File, sourcePath string, opts CsvIngestOpts)
 		return nil, err
 	}
 
-	addField := func(name, value string) {
-		if value != "" {
-			_ = mw.WriteField(name, value)
-		}
-	}
-	addField("name", opts.Name)
-	addField("scope", opts.Scope)
-	addField("key", opts.Key)
-	if len(opts.Tags) > 0 {
-		addField("tags", strings.Join(opts.Tags, ","))
-	}
-	if opts.Limit > 0 {
-		addField("limit", strconv.Itoa(opts.Limit))
-	}
+	opts.writeTo(mw)
 	_ = mw.Close()
 
 	result, err := c.postCsv(&buf, mw.FormDataContentType())

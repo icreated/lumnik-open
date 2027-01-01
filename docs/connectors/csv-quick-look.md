@@ -25,6 +25,9 @@ A dormant connector is registered — see `lm connector list`.
 - Numbers and true/false become typed columns, when every row loaded holds one. Dates stay text, like `signup_date`
   above.
 - A value with a useless zero in front is a code: `01000` makes its column text, and keeps its zeros.
+- `id` and `data` are names the table keeps for itself. A column of the file with such a name does not become a column, and
+  the load says so. Its values stay readable: `data->>'id'`. Rename it in the file to get a column.
+- The name of the table holds 63 characters at most.
 - The file is askable at once in the scope you pass (Pro, AI on). Without `--scope`, it goes to
   `system`.
 - On lumnik Open, or with the AI off, the last lines read `A one-shot: no run recorded, nothing
@@ -59,6 +62,48 @@ lm csv ingest s3://acme-exports/billing/ --region eu-west-3 --suffix .csv
 - A folder holds several files: each lands in its own table, named after the file. `--name`
   takes one file only, and is refused on a folder. The summary lists each table with its rows
   and columns.
+
+## Wrong accents: `--encoding`
+
+The hub guesses the encoding of a file that is not in UTF-8. On an old DOS export it may guess wrong: `Huré` becomes `Hur‚`.
+The load warns you when it is not sure:
+
+```
+$ lm csv ingest ./suppliers.csv --scope demo
+Ingested ./suppliers.csv into ext.suppliers
+  • rows read:       2
+  • rows written:    2
+  • rows in table:   2
+  • promoted cols:   3
+      - no (bigint)
+      - name (text)
+      - city (text)
+  • warnings:
+      - the encoding was guessed as windows-1252 (confidence 41%): a DOS file reads so with wrong accents. If they are wrong, delete the load and load it again with its real encoding, as in --encoding IBM850
+
+A one-shot: no run recorded, nothing indexed for chat.
+The rows are in ext.suppliers, and a dormant connector is registered — see `lm connector list`.
+```
+
+Look at the rows. If the accents are wrong, delete the load with `lm connector delete suppliers`, then load the file again
+with its real encoding:
+
+```
+$ lm csv ingest ./suppliers.csv --scope demo --encoding IBM850
+Ingested ./suppliers.csv into ext.suppliers
+  • rows read:       2
+  • rows written:    2
+  • rows in table:   2
+  • promoted cols:   3
+      - no (bigint)
+      - name (text)
+      - city (text)
+
+A one-shot: no run recorded, nothing indexed for chat.
+The rows are in ext.suppliers, and a dormant connector is registered — see `lm connector list`.
+```
+
+`--encoding` takes any usual name: `IBM850` for a DOS export, `windows-1252`, `ISO-8859-15`, `UTF-8`.
 
 ## Load it again
 
@@ -134,6 +179,8 @@ To make it recurring, write a `csv-file` connector under **the registered name**
 | You see | Do this |
 |---|---|
 | `Error: API error 400: malformed CSV row at line 3 — Record has 3 values but only 2 columns are declared` | Fix line 3 of the file, load it again. |
+| `Error: API error 400: … has no character for the byte 0x90 at line 2 …` | The guess is wrong. Give the file's encoding: [`--encoding`](#wrong-accents-encoding). |
+| `Error: API error 400: the table ext.… cannot be made: its name has 71 characters …` | Give the load a shorter name with `--name`. |
 | `Error: API error 413 (request too large): the hub accepts a request body up to 10 MB …` | Put the file on SFTP or S3, and load it from there. |
 | `Error: no answer within 30m: the hub may still be loading the file …` | `lm data tables` shows the rows landed so far. Run the same command again later: it writes only the rows still missing. |
 | `Error: API error 409: the name 'articles' belongs to a configured connector …` | Pass another `--name`. |

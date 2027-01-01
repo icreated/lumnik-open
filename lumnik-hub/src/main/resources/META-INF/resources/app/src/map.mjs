@@ -18,7 +18,7 @@ export function splitRows(rows) {
   const unplaced = [];
   for (const row of rows || []) {
     const spot = row && row._map;
-    if (spot) placed.push({ row, lat: spot.lat, lon: spot.lon });
+    if (spot) placed.push({ row, lat: Number(spot.lat), lon: Number(spot.lon) });   // a view's decimals are read as text
     else unplaced.push(row);
   }
   return { placed, unplaced };

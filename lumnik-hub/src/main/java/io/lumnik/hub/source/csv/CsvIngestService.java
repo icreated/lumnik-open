@@ -131,7 +131,7 @@ public class CsvIngestService {
     }
 
     /**
-     * A row this one-shot door cannot take as written: the file is the installer's to fix, so the
+     * A row, or a load, this one-shot door cannot take as written: the file is the installer's to fix, so the
      * resource's {@code IllegalArgumentException} mapper answers a 400 naming its line (#1248). The
      * message never carries the file — on this door it is the hub's own upload temp path.
      */
@@ -235,7 +235,8 @@ public class CsvIngestService {
         // Honour caller's format hints, auto-detect the rest, then type the columns on every row to load (#2715): a value
         // past a sample would be empty in a column typed without it. The whole file is read: a malformed row refuses the
         // ingest before anything is written, its owner neither.
-        Config cfg = buildConfig(path, form);
+        EncodingDetector.Guess encoding = encodingOf(path, form);
+        Config cfg = buildConfig(path, form, encoding.charset());
         int limit = (form.limit != null && form.limit > 0) ? form.limit : Integer.MAX_VALUE;
         ColumnTypes read = typesOf(path, cfg, limit, columnTypes(tableName));
         List<PromotedColumn> inferred = read.columns();
@@ -258,7 +259,10 @@ public class CsvIngestService {
         ColumnTypes types = read.rows == 0 ? read : asMade(owned, read, tenantId, name, tableName, path, cfg, limit);
         Owner owner = types == read ? owned : QuarkusTransaction.requiringNew()
             .call(() -> retyped(owned, types, tenantId, name, tableName, callerFile));
-        List<String> warnings = new ArrayList<>(types.notHeld());
+        List<String> warnings = new ArrayList<>();
+        if (encoding.weak()) warnings.add(guessed(encoding));
+        warnings.addAll(types.leftInData());
+        warnings.addAll(types.notHeld());
         warnings.addAll(replaced);
         var target = new HybridJsonb(tableName, owner.uniqueKey(), owner.promoted(), owner.endpointId());
         // Written as the file holds it, but for a key the hub guessed: its rows are stored under the typed value (#2704).
@@ -463,6 +467,7 @@ public class CsvIngestService {
         // between this read and the write is closed by the guarded upsert below.
         PriorOneShot prior = findPrior(tenantId, name);
         boolean breath = prior != null;
+        if (!breath) requireOneTablePerName(name);
 
         // Stored columns keep their names and order; genuinely new columns append — the writer's schema
         // evolution adds them. Their TYPES are the table's, which may not be those the endpoint holds:
@@ -1218,10 +1223,36 @@ public class CsvIngestService {
 
     // ── Config ────────────────────────────────────────────────────────────────
 
-    private Config buildConfig(Path file, CsvIngestForm form) {
-        // The caller's encoding and delimiter, each detected when it is not given: a guess reads the whole file (#2712).
-        Charset enc = Text.present(form.encoding)
-            ? Charset.forName(form.encoding) : EncodingDetector.detect(file);
+    /** The caller's encoding, sure; else a guess, which reads the whole file (#2712) and says whether it is a weak one. */
+    private static EncodingDetector.Guess encodingOf(Path file, CsvIngestForm form) {
+        if (Text.blank(form.encoding)) return EncodingDetector.guess(file);
+        try {
+            return new EncodingDetector.Guess(Charset.forName(form.encoding.strip()), 100, false);
+        } catch (IllegalArgumentException unknown) {
+            throw new RefusedRow("the encoding given is not one the hub knows — name it as in UTF-8, windows-1252, ISO-8859-15 "
+                + "or IBM850");
+        }
+    }
+
+    /** Said as a connector's run says it, with this door's gesture. */
+    private static String guessed(EncodingDetector.Guess encoding) {
+        return "the encoding was guessed as " + encoding.charset().name() + " (confidence " + encoding.confidence() + "%): a DOS "
+            + "file reads so with wrong accents. If they are wrong, delete the load and load it again with its real encoding, as in "
+            + "--encoding IBM850";
+    }
+
+    /**
+     * PostgreSQL keeps 63 bytes of a name: past them, two names that begin alike are one table, and the rows of one load
+     * land among another's (#2872). A name here is ASCII, so a byte is a character. Asked of a new load only: one made
+     * before under a longer name is known by that name, its key with it, and another name would be another writer.
+     */
+    private static void requireOneTablePerName(String name) {
+        if (name.length() > SqlIdentifiers.MAX_NAME_BYTES) throw new RefusedRow("the table ext." + name + " cannot be made: its name has "
+            + name.length() + " characters and PostgreSQL keeps " + SqlIdentifiers.MAX_NAME_BYTES + " — give the load a shorter one with --name");
+    }
+
+    private Config buildConfig(Path file, CsvIngestForm form, Charset enc) {
+        // the caller's delimiter, detected when it is not given
         Config auto = CsvFileReader.autoDetect(file, enc);
         char delim = (form.delimiter != null && !form.delimiter.isEmpty())
             ? form.delimiter.charAt(0) : auto.delimiter();
@@ -1261,6 +1292,13 @@ public class CsvIngestService {
                 if (t != null) types.put(k, prev == null ? t : widerType(prev, t));
                 else types.putIfAbsent(k, null);
             });
+        }
+
+        /** One sentence per column of the file whose name the table has for a column of its own (#2872). */
+        List<String> leftInData() {
+            return types.keySet().stream().filter(k -> !promotable(k)).map(k -> "column '" + k + "' of the file is kept in data only "
+                + "(data->>'" + k.replace("'", "''") + "'): the table's own column " + k.toLowerCase(Locale.ROOT) + " is the hub's. "
+                + "Rename it in the file to have a column of it").toList();
         }
 
         /** One sentence per column of the table that does not hold every value given. */

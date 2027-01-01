@@ -98,7 +98,7 @@ function vitalCard(v, now) {
   const business = known(BUSINESS_WORDS, v.business) ? v.business : 'unknown';   // a newer hub's state: no answer here
   const trust = known(TRUST_WORDS, v.trust) ? v.trust : 'unknown';
   const tone = { critical: 'bad', watch: 'warn', healthy: v.confirmed === true ? 'ok' : 'quiet', unknown: 'quiet' };
-  const asOf = when(v.dataAsOf);
+  const asOf = when(v.dataAsOf, undefined, now);
   return {
     id: v.name,
     title: titleOf(v),
@@ -108,7 +108,7 @@ function vitalCard(v, now) {
     why: business === 'unknown' ? known(NO_ANSWER, v.reason) : null,
     doubts: [...new Set([...(v.doubts || []).map((d) => {
       const says = known(DOUBTS, d.code);
-      return says ? says(when(d.since, d.zone)) : UNKNOWN_DOUBT;
+      return says ? says(when(d.since, d.zone, now)) : UNKNOWN_DOUBT;
     }), ...(v.omitted > 0 ? [MORE_DOUBTS] : [])])],
     accepted: (v.accepted || []).map((a) => {
       const says = known(ACCEPTED, a.code);

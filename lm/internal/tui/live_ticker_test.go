@@ -98,7 +98,7 @@ func TestLiveTick_neverHoldsTheEventLoopOnTheHub(t *testing.T) {
 			t.Cleanup(func() { close(release) }) // runs first: unblock the hub, then stop the loop
 
 			if !onLoop(a, 2*time.Second, func() {
-				a.endpointsPage.SetFilter("c1", "") // :endpoints lists one connector's, as Enter on :sources leaves it
+				a.endpointsPage.SetFilter("c1", "", "") // :endpoints lists one connector's, as Enter on :sources leaves it
 				a.pages.SwitchToPage(page)
 			}) {
 				t.Fatal("the event loop never started")
@@ -407,7 +407,7 @@ func TestMutation_neverHoldsTheEventLoopOnTheHub(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 
 	if !onLoop(a, 2*time.Second, func() {
-		a.endpointsPage.SetFilter("c1", "")
+		a.endpointsPage.SetFilter("c1", "", "")
 		a.switchTo("endpoints")
 	}) {
 		t.Fatal("the event loop never started")

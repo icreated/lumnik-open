@@ -411,10 +411,10 @@ public class ProcessManifestStore {
                 ps -> { ps.setLong(1, tenantId); ps.setString(2, ENTITY_VIEW_LIKE); });
     }
 
-    /** The entity views the tenant's enabled processes listen on — no manifest read: the emission gate asks it per batch. */
-    public List<String> enabledEntityViews(long tenantId) {
-        return Jdbc.query(adminDs, "ProcessManifestStore.enabledEntityViews",
-                "SELECT DISTINCT on_table FROM core.process_manifest WHERE tenant_id = ? AND enabled AND on_table LIKE ?",
+    /** The entity views the tenant's enabled processes listen on, sorted — no manifest read: the emission gate asks it per batch. */
+    public static List<String> enabledEntityViews(Connection c, long tenantId) {
+        return Jdbc.query(c, "ProcessManifestStore.enabledEntityViews",
+                "SELECT DISTINCT on_table FROM core.process_manifest WHERE tenant_id = ? AND enabled AND on_table LIKE ? ORDER BY 1",
                 ps -> { ps.setLong(1, tenantId); ps.setString(2, ENTITY_VIEW_LIKE); }, rs -> rs.getString(1));
     }
 

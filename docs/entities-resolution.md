@@ -314,12 +314,26 @@ cascade:
     - `deploy/selfhost/up.sh` generates it. With Helm, set `secrets.entityResolutionHmacSecret`.
     - Keep it stable for as long as the entity holds resolved data, and back it up with your other
       secrets. **Rotating it in place is not supported.**
-    - If it changed by accident, put the old secret back **before** the next `lm entity resolve`.
-      Then nothing has moved.
-    - Once `lm entity resolve` has run under a new secret, every row an `exact` rule linked is
-      **ambiguous**, with no entity id. Pairs declared with `lm entity assert-same` keep their link.
-    - Nothing mends those rows: not a second resolve, not the old secret put back, not
-      `lm entity assert-same`. A new `LUMNIK_ENTITY_RESOLUTION_HMAC_KEY_ID` does not avoid it.
+    - **Under another secret, the hub resolves nothing.** Your customers stay as they are. The rows loaded meanwhile
+      wait, with no entity id. The hub's log says so at startup, `GET /api/platform/health` names the key under `keys`,
+      and the command refuses:
+
+        ```
+        $ lm entity resolve Customer
+        Error: API error 409: LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET is not the secret this database resolves customers with, so nothing is resolved: put the old secret back, restart the hub, then run lm entity resolve. If it is lost, see docs/entities-resolution.md#operating-it
+        ```
+
+    - **Do this:** put the old secret back, restart the hub, then run `lm entity resolve NAME` on each `resolution:`
+      entity. The rows that waited join their customers.
+    - **You lost the old secret?** Set a new `LUMNIK_ENTITY_RESOLUTION_HMAC_KEY_ID` (`k2`) with the new secret, in `.env`
+      or in Helm's `hub.extraEnv`. The hub resolves again. With no customer resolved yet, that is all.
+    - **With customers already resolved, this cannot be undone.** Every row an `exact` rule had linked becomes
+      **ambiguous**, with no entity id. Resolving again does not mend them, nor does `lm entity assert-same`, nor the old
+      secret. Only the pairs you had declared with `lm entity assert-same` keep their link.
+    - **Several hubs on one database share the secret.** The first one started decides: the others resolve nothing under
+      another secret.
+    - **After the upgrade to v1.28.0**, the hub takes the secret it starts with as the right one. So does a hub restored
+      from [an older backup](operations/backup-restore.md#started-with-other-keys): start it with the `.env` of that time.
     - Every open view page link stops working: it answers
       `this page link is no longer valid — reload the view from its first page`.
     - If the secret leaked and you must rotate anyway, plan it as a rebuild of that entity's links.

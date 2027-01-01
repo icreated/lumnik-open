@@ -17,9 +17,11 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * #1915: what rotating {@code LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET} does to rows that are already
@@ -167,21 +169,50 @@ class EntityResolutionHmacRotationIT {
     assertThat(before.get("e1")).isEqualTo(before.get("m1"));
   }
 
-  /** The reading in #1915, run: the secret alone changes, the key id stays, so rule_version is the
-   *  same — yet no stored fingerprint matches, and the guard against recycling a resolved link
-   *  turns every row ambiguous. A second replay does not mend it. */
+  /** #2884: the secret changes under the same key id — a new .env, a restore: nothing is resolved, so nothing moves.
+   *  A customer who came meanwhile joins its rows once the old secret is back. */
   @Test
-  void rotating_the_secret_alone_turns_every_resolved_row_ambiguous_and_a_second_replay_does_not_mend_it()
-      throws Exception {
+  void under_another_secret_nothing_is_resolved_and_the_old_one_back_resumes() throws Exception {
     long tenant = NEXT_TENANT.getAndIncrement();
     seed(tenant);
     pass.runReplay(tenant, "HmacRot1915");
-    assertThat(countState(crosswalk(tenant), "resolved")).isEqualTo(6);
+    Map<String, String> before = crosswalk(tenant);
+    assertThat(countState(before, "resolved")).isEqualTo(6);
 
     rotate(originalKeyId, ROTATED);
+    insertRow(ERP, tenant, "e4", "m1-moved@example.com");
+    insertRow(CRM, tenant, "m4", "m1-moved@example.com");
+    assertThatThrownBy(() -> pass.runReplay(tenant, "HmacRot1915")).isInstanceOf(ResolutionSecretChangedException.class)
+        .hasMessageContaining("LUMNIK_ENTITY_RESOLUTION_HMAC_SECRET");
+    assertThatThrownBy(() -> pass.runRetry(tenant, "HmacRot1915")).isInstanceOf(ResolutionSecretChangedException.class);
+    assertThatThrownBy(() -> pass.runIncremental(tenant, UUID.randomUUID()))
+        .isInstanceOf(ResolutionSecretChangedException.class);
+    assertThat(crosswalk(tenant)).as("nothing moved").isEqualTo(before);
 
-    assertEverySixRowsAmbiguousAndUnlinked(tenant, pass.runReplay(tenant, "HmacRot1915"));
-    assertEverySixRowsAmbiguousAndUnlinked(tenant, pass.runReplay(tenant, "HmacRot1915"));
+    rotate(originalKeyId, originalSecret);
+    pass.runReplay(tenant, "HmacRot1915");
+    Map<String, String> after = crosswalk(tenant);
+    assertThat(after).containsAllEntriesOf(before).hasSize(8);
+    assertThat(after.get("e4")).startsWith("resolved/").isEqualTo(after.get("m4"));
+  }
+
+  /** A hub that has no witness yet, upgraded with its right secret: it resolves as before, and keeps one. */
+  @Test
+  void a_hub_without_a_witness_resolves_and_keeps_one() throws Exception {
+    long tenant = NEXT_TENANT.getAndIncrement();
+    seed(tenant);
+    pass.runReplay(tenant, "HmacRot1915");
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+      st.execute("DELETE FROM platform.key_witness WHERE name = 'entity-resolution:" + originalKeyId + "'");
+    }
+    live.init();   // as a new start: nothing verified yet
+    assertThat(pass.runReplay(tenant, "HmacRot1915").resolved()).isEqualTo(6);
+    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+         ResultSet rs = st.executeQuery("SELECT count(*) FROM platform.key_witness WHERE name = 'entity-resolution:"
+             + originalKeyId + "'")) {
+      rs.next();
+      assertThat(rs.getInt(1)).isEqualTo(1);
+    }
   }
 
   @Test
@@ -245,7 +276,7 @@ class EntityResolutionHmacRotationIT {
         resolver.identityRefOf(tenant, ENTITY_TYPE, CRM, "m1").orElseThrow(), "it", "same customer");
     Map<String, String> before = crosswalk(tenant);
 
-    rotate(originalKeyId, ROTATED);
+    rotate("k2-" + originalKeyId, ROTATED);
     EntityResolutionPass.PassSummary summary = pass.runReplay(tenant, "HmacRot1915");
 
     Map<String, String> after = crosswalk(tenant);

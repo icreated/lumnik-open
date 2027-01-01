@@ -3,12 +3,15 @@ package io.lumnik.hub.connector.jdbc;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.pool.HikariPool.PoolInitializationException;
 import io.lumnik.hub.connector.api.types.ConnectorContext;
+import io.lumnik.hub.connector.exceptions.SourceRefusedException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.jdbc.dialect.JdbcDialectRegistry;
 import io.lumnik.hub.testsupport.TestOutbound;
 import io.lumnik.jdbc.postgresql.PostgresDialect;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.UnknownHostException;
 import java.sql.Connection;
@@ -117,12 +120,41 @@ class JdbcConnectorTypeUnreachableTest {
             .hasMessage(SENTENCE);
     }
 
+    /** #2873: the source answered and refused. Each says what to correct, at the run's target and in a chunk, once. */
+    @ParameterizedTest
+    @CsvSource({
+        "28P01, the source refused the user or the password",
+        "28000, 'the source refused the login: this user may not connect, or not from the hub''s address'",
+        "3D000, the source has no database of that name",
+        "08004, 'the source refused the connection before any login: the password is missing, or the url asks for an SSL the source does not offer'"})
+    void a_source_that_refuses_the_connection_says_why(String state, String why) {
+        SQLException refused = new SQLException("password authentication failed for user \"cmms_reader\"", state);
+        String said = "could not open public.workorder (SQLSTATE " + state + "): " + why;
+
+        assertThatThrownBy(() -> typeWhosePool(new PoolInitializationException(refused), null).runStart(ctx(), null))
+            .isInstanceOf(SourceRefusedException.class).hasMessage(said);
+        assertThatThrownBy(() -> typeWhosePool(null, refused).runStart(ctx(), null))
+            .isInstanceOf(SourceRefusedException.class).hasMessage(said);
+        assertThatThrownBy(() -> readerWhosePool(null, refused).read(500, null, ctx()))
+            .isInstanceOf(SourceRefusedException.class).hasMessage(said);
+    }
+
+    /** The driver has no cause to give: it gave up waiting under 08001, and any other state answered something. */
+    @ParameterizedTest
+    @CsvSource({"08001, the source gave no connection in time", "08P01, connection failed"})
+    void a_connection_that_failed_with_no_cause_is_still_said(String state, String why) {
+        JdbcConnectorType type = typeWhosePool(null, new SQLException("Connection attempt timed out.", state));
+
+        assertThatThrownBy(() -> type.runStart(ctx(), null)).isInstanceOf(SourceUnreachableException.class)
+            .hasMessage("could not reach public.workorder (SQLSTATE " + state + "): " + why);
+    }
+
     @Test
     void a_pool_start_failure_that_is_not_about_the_connection_is_left_as_it_was() {
-        PoolInitializationException wrongPassword = new PoolInitializationException(
-            new SQLException("password authentication failed", "28P01"));
-        JdbcConnectorType type = typeWhosePool(wrongPassword, null);
+        PoolInitializationException full = new PoolInitializationException(
+            new SQLException("sorry, too many clients already", "53300"));
+        JdbcConnectorType type = typeWhosePool(full, null);
 
-        assertThatThrownBy(() -> type.runStart(ctx(), null)).isSameAs(wrongPassword);
+        assertThatThrownBy(() -> type.runStart(ctx(), null)).isSameAs(full);
     }
 }

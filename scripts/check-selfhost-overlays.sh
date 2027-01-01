@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Executable specification of deploy/selfhost/overlays.sh: up.sh re-applies the overlays the running hub was
 # created with (TLS façade, Search, the WOW mount, any other -f file), read from the hub container's compose label,
-# instead of silently recreating hub/keycloak from the base file alone.
+# instead of silently recreating hub/keycloak from the base file alone. And of deploy/selfhost/down.sh: it stops the
+# overlays' services with the rest (#2881).
 #
 # Hermetic: `docker` is a stub on PATH that prints canned inspect/ps output; each case runs keep_running_overlays in
 # a throwaway directory and compares the resulting state. Run from the repo root.
@@ -130,5 +131,50 @@ if grep -q '^source deploy/selfhost/overlays.sh$' deploy/selfhost/up.sh && [ -n 
 else
   echo "FAIL up.sh does not source overlays.sh and call keep_running_overlays before its first 'up -d'"; fail=1
 fi
+
+# down.sh (#2881), run whole from a throwaway root: `docker` is replaced by a stub that writes its arguments down. Only
+# `compose … config` goes to the real Compose, which says the project's name and needs no daemon.
+REAL_DOCKER="$(command -v docker)" || { echo "FAIL docker with Compose is needed to read a project's name"; exit 1; }
+export REAL_DOCKER
+mkdir -p "$TMP/bin-down" "$TMP/mystack/deploy/selfhost"
+cp deploy/selfhost/down.sh deploy/selfhost/volumes.sh "$TMP/mystack/deploy/selfhost/"
+cp docker-compose.selfhost.yml "$TMP/mystack/"
+cat > "$TMP/bin-down/docker" <<'STUB'
+#!/bin/sh
+case "$*" in "compose "*" config "*) [ -z "${STUB_NO_NAME:-}" ] || exit 1; exec "$REAL_DOCKER" "$@" ;; esac
+echo "$*" >> "$DOCKER_LOG"
+exit "${STUB_RC:-0}"
+STUB
+chmod +x "$TMP/bin-down/docker"
+# down <name> <expected rc> <expected docker calls, one per line> <STUB_RC> [down.sh args ...]
+down() {
+  local name="$1" want_rc="$2" want="$3" stub_rc="$4" got rc=0; shift 4
+  : > "$TMP/docker.log"
+  env -u COMPOSE_PROJECT_NAME PATH="$TMP/bin-down:$PATH" DOCKER_LOG="$TMP/docker.log" STUB_RC="$stub_rc" \
+    bash "$TMP/mystack/deploy/selfhost/down.sh" "$@" >/dev/null 2>&1 || rc=$?
+  got="$(cat "$TMP/docker.log")"
+  if [ "$rc" = "$want_rc" ] && [ "$got" = "$want" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: rc=$rc (want $want_rc)"; echo "    got:  $got"; echo "    want: $want"; fail=1
+  fi
+}
+DOWN='compose --profile mailpit -f docker-compose.selfhost.yml down --remove-orphans'
+reset_of() { printf "volume rm $1_%s\n" selfhost_kc selfhost_pg opensearch-data opensearch-tls; }
+RESET="$(reset_of mystack)"
+
+down "down.sh without a .env touches nothing"             0 "" 0
+touch "$TMP/mystack/.env"
+down "down.sh stops the overlays' services too"           0 "$DOWN" 0
+down "down.sh passes its other flags on, and no volume"   0 "$DOWN --timeout 5" 0 --timeout 5
+down "down.sh --volumes also removes the search index"    0 "$DOWN --volumes
+$RESET" 0 --volumes
+down "down.sh -v does the same"                           0 "$DOWN -v
+$RESET" 0 -v
+down "a down that fails is not a success"                 1 "$DOWN --volumes" 1 --volumes
+STUB_NO_NAME=1 down "a project's name Compose does not say: nothing is touched" 1 "" 0 --volumes
+echo 'COMPOSE_PROJECT_NAME=atelier' > "$TMP/mystack/.env"
+down "the project named in .env only is the one reset"    0 "$DOWN --volumes
+$(reset_of atelier)" 0 --volumes
 
 exit "$fail"

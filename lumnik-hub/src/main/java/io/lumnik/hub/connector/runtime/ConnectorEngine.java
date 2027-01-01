@@ -12,6 +12,7 @@ import io.lumnik.hub.connector.domain.Connector;
 import io.lumnik.hub.connector.exceptions.KeyValueException;
 import io.lumnik.hub.connector.exceptions.RunCancelledException;
 import io.lumnik.hub.connector.exceptions.SourceCallException;
+import io.lumnik.hub.connector.exceptions.SourceRefusedException;
 import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.domain.ConnectorCursorEntity;
 import io.lumnik.hub.connector.domain.ConnectorEndpoint;
@@ -891,8 +892,8 @@ public class ConnectorEngine {
      * 60 s to say "reading unbounded" and 60 s more to fail, with 198 client WARN lines between
      * them (#486). It travels up to {@code runChunks}, which fails the run at once. So does
      * {@link SecretNotServedException} (#2015) — a jdbc or kafka target reads the connector's secrets —
-     * {@link OutboundRefusedException}, an address the hub refuses (#2002), and {@link KeyValueException}, a source
-     * row whose key no run can go on from (#2722): the read may not meet that row at all. A refusal is the run's answer, not a
+     * {@link OutboundRefusedException}, an address the hub refuses (#2002), {@link SourceRefusedException}, a login the
+     * source refuses (#2873), and {@link KeyValueException}, a source row whose key no run can go on from (#2722): the read may not meet that row at all. A refusal is the run's answer, not a
      * measure that could not be taken.
      */
     private RunStart runStartOf(ConnectorRun run, Connector c, ConnectorType type,
@@ -900,7 +901,7 @@ public class ConnectorEngine {
         try {
             return chunkExecutor.runStart(run, c, type, endpoint, cursor, scope);
         } catch (SourceUnreachableException | SecretNotServedException | OutboundRefusedException
-                 | KeyValueException answered) {
+                 | KeyValueException | SourceRefusedException answered) {
             throw answered;
         } catch (Exception e) {
             LOG.warnf(e, "run %s: could not measure the run's target, reading unbounded — %s: %s",
@@ -1175,9 +1176,9 @@ public class ConnectorEngine {
                 // TransientFailureException, and ChunkExecutor reads the same property the same way.
                 return failRun(runId, new ChunkResult.Failure(
                         unreachable.getMessage(), unreachable.getCause(), unreachable.isRetryable()));
-            } catch (SecretNotServedException | OutboundRefusedException | KeyValueException refused) {
-                // A secret it does not serve (#2015), an address the hub refuses (#2002), a key it cannot page on (#2722):
-                // final, said once.
+            } catch (SecretNotServedException | OutboundRefusedException | KeyValueException
+                     | SourceRefusedException refused) {
+                // final, said once: see runStartOf
                 return failRun(runId, new ChunkResult.Failure(refused.getMessage(), refused, false));
             }
             final RunBound bound = start.bound();

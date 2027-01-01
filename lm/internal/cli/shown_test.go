@@ -89,3 +89,45 @@ func TestViewDetail_showsTheTenantsDisplay(t *testing.T) {
 	assert.Contains(t, b.String(), "3 mg/L")
 	assert.Contains(t, b.String(), displayNote)
 }
+
+// #2885: `kg>3000` under figures shown in pounds found nothing and said nothing: the note names the unit compared.
+func TestViewRender_saysTheUnitAFilterComparesIn(t *testing.T) {
+	lb := &client.Shown{Values: map[string]any{"kg": json.Number("6614")}, Units: map[string]string{"kg": "lb"}}
+	columns := []client.ViewColumn{{Name: "sku", Label: "SKU"}, {Name: "kg", Label: "Poids", Unit: "kg"},
+		{Name: "len", Label: "Longueur", Unit: "m"}, {Name: "chlore", Label: "Chlore", Unit: "{chlore_unit}"}}
+	row := [][]string{{"A", "3000", "2", "3"}}
+	const inKg = "\nfilters compare the stored figures: kg in kg\n"
+	for _, c := range []struct {
+		name    string
+		filters []string
+		rows    [][]string
+		display []*client.Shown
+		want    string // "" when nothing is said
+	}{
+		{"shown in another unit", []string{"kg>3000"}, row, []*client.Shown{lb}, inKg},
+		{"no row left to tell", []string{"kg>3000"}, nil, nil, inKg},
+		{"a range says it once", []string{"kg>=1", " kg <= 3000 "}, row, []*client.Shown{lb}, inKg},
+		{"two columns, one line", []string{"kg>3", "len<9"}, nil, nil, "\nfilters compare the stored figures: kg in kg, len in m\n"},
+		{"a unit per row", []string{"chlore>3"}, nil, nil, "\nfilters compare the stored figures: chlore in each row's own unit\n"},
+		{"shown as stored", []string{"kg>3000"}, row, nil, ""},
+		{"another column is the one converted", []string{"len>1"}, row, []*client.Shown{lb}, ""},
+		{"no unit", []string{"sku=A>1"}, nil, nil, ""},
+		{"a text looked for", []string{"kg~3"}, row, []*client.Shown{lb}, ""},
+		{"no filter", nil, row, []*client.Shown{lb}, ""},
+		{"not a filter", []string{"", "   ", "kg"}, nil, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := &client.ViewResult{Columns: columns, Rows: c.rows, Display: c.display}
+			var b bytes.Buffer
+			require.NoError(t, emitList(&b, "table", res, c.filters))
+			if c.want == "" {
+				assert.NotContains(t, b.String(), "filters compare")
+			} else {
+				assert.Contains(t, b.String(), c.want)
+			}
+			b.Reset()
+			require.NoError(t, emitList(&b, "json", res, c.filters))
+			assert.NotContains(t, b.String(), "filters compare")
+		})
+	}
+}

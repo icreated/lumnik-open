@@ -20,7 +20,6 @@ import io.lumnik.hub.view.ViewFilter;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.Query;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
@@ -35,6 +34,8 @@ import jakarta.ws.rs.core.UriInfo;
 import org.hibernate.Session;
 import org.jboss.logging.Logger;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -120,14 +121,19 @@ public class EntityReadResource {
     // A column the sources could not type is text, and PostgreSQL writes a timestamp as text in the
     // session's zone, the hub JVM's; a date operand is read in it too: read in UTC, as a view does
     // (#1304, #1323).
-    em.unwrap(Session.class).doWork(TemporalText::utcSession);
-    Query q = em.createNativeQuery(selectSql(m, cols, extra, filters, filters.isEmpty() ? Map.of()
-        : em.unwrap(Session.class).doReturningWork(c -> EntityViewCompiler.viewColumnKinds(c, m.name()))));
-    for (int i = 0; i < filters.size(); i++) q.setParameter(i + 1, filters.get(i).value());
-    q.setMaxResults(Math.min(Math.max(limit, 1), 1000));
-    q.setFirstResult(Math.max(offset, 0));
-
-    List<Map<String, Object>> rows = toRows(q.getResultList(), cols, extra, !SourceUnits.perRow(m).isEmpty());
+    // Read as a view is, by the driver: Hibernate has no BigDecimal for a NaN, and refused the whole page (#2878).
+    boolean units = !SourceUnits.perRow(m).isEmpty();
+    List<Map<String, Object>> rows = em.unwrap(Session.class).doReturningWork(c -> {
+      TemporalText.utcSession(c);
+      String sql = selectSql(m, cols, extra, filters, filters.isEmpty() ? Map.of()
+          : EntityViewCompiler.viewColumnKinds(c, m.name())) + " LIMIT ? OFFSET ?";
+      return Jdbc.query(c, "EntityReadResource.read", sql, ps -> {
+        int at = 0;
+        for (ColumnFilter f : filters) ps.setString(++at, f.value());
+        ps.setInt(++at, Math.clamp(limit, 1, 1000));
+        ps.setInt(++at, Math.max(offset, 0));
+      }, rs -> row(rs, cols, extra, units));
+    });
     displayed(rows, m);
     recordRead(m); // the read actually happened — audit it. A refused (403/404) read never reaches here.
     return Response.ok(rows).build();
@@ -213,17 +219,17 @@ public class EntityReadResource {
         boolean day = ViewFilter.isDayOnly(f.value());
         if (day && kind == ColumnKind.DATE) {
           // a column every source gave as a date stays a date: no instant, so no zone
-          sql.append(quoteIdent(f.column())).append(" = CAST(?").append(i + 1).append(" AS date)");
+          sql.append(quoteIdent(f.column())).append(" = CAST(? AS date)");
         } else if (day) {
-          sql.append(quoteIdent(f.column())).append("::timestamptz = (CAST(?").append(i + 1)
-              .append(" AS date)::timestamp AT TIME ZONE ").append(quoteLiteral(m.sqlZone())).append(")");
+          sql.append(quoteIdent(f.column())).append("::timestamptz = (CAST(? AS date)::timestamp AT TIME ZONE ")
+              .append(quoteLiteral(m.sqlZone())).append(")");
         } else {
-          sql.append(quoteIdent(f.column())).append("::timestamptz = CAST(?").append(i + 1).append(" AS timestamptz)");
+          sql.append(quoteIdent(f.column())).append("::timestamptz = CAST(? AS timestamptz)");
         }
       } else if (kind.number() && ViewFilter.equalsAsNumber(f.value())) {
-        sql.append(quoteIdent(f.column())).append("::numeric = CAST(?").append(i + 1).append(" AS numeric)");
+        sql.append(quoteIdent(f.column())).append("::numeric = CAST(? AS numeric)");
       } else {
-        sql.append("rtrim(").append(quoteIdent(f.column())).append("::text) = rtrim(?").append(i + 1).append(")");
+        sql.append("rtrim(").append(quoteIdent(f.column())).append("::text) = rtrim(?)");
       }
     }
     for (int i = 0; i < cols.size(); i++) {
@@ -259,17 +265,15 @@ public class EntityReadResource {
           .ifPresent(shown -> row.put(DisplayUnits.DISPLAY, shown));
   }
 
-  private static List<Map<String, Object>> toRows(List<?> rows, List<String> cols, List<String> extra, boolean units) {
-    List<Map<String, Object>> out = new ArrayList<>();
-    for (Object r : rows) {
-      Object[] arr = (Object[]) r; // always >= 2 selected columns (canonical [+ identity] + _conflicts)
-      Map<String, Object> row = new LinkedHashMap<>();
-      for (int i = 0; i < cols.size(); i++) row.put(cols.get(i), TemporalText.entityWire(arr[i]));
-      for (int i = 0; i < extra.size(); i++) row.put(extra.get(i), arr[cols.size() + i]);
-      row.put("_conflicts", arr[cols.size() + extra.size()]); // JSON text, "{}" when no conflict
-      if (units) row.put(SourceUnits.UNITS, arr[cols.size() + extra.size() + 1]);   // JSON text, "{}" when every one converted
-      out.add(row);
-    }
-    return out;
+  /** The columns {@link #selectSql} selects, in its order. */
+  private static Map<String, Object> row(ResultSet rs, List<String> cols, List<String> extra, boolean units)
+      throws SQLException {
+    Map<String, Object> row = new LinkedHashMap<>();
+    int at = 0;
+    for (String col : cols) row.put(col, TemporalText.entityWire(Jdbc.cell(TemporalText.read(rs, ++at))));
+    for (String col : extra) row.put(col, rs.getString(++at));
+    row.put("_conflicts", rs.getString(++at)); // JSON text, "{}" when no conflict
+    if (units) row.put(SourceUnits.UNITS, rs.getString(++at));   // JSON text, "{}" when every one converted
+    return row;
   }
 }

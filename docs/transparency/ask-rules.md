@@ -137,6 +137,9 @@ reason over.
 
 > I won't run this: '`<value>`' is not a declared value of `<column>` (known: …). If it should exist, add it to the entity manifest.
 
+The values are those of the tables the query reads. When it reads two that share the column's name with different
+values, the name is not checked.
+
 **Do next:** if the value is legitimate, add it to the entity manifest's declared values and
 re-apply; if it was a typo, re-ask with a declared value.
 
@@ -299,7 +302,7 @@ A question pins a value in one of two ways; the SQL under the answer shows which
 | a name: a category, a status, a code | exact match | *« … de la catégorie Pompes ? »* → `"category_name" = 'Pompes'` (not `Pompes à chaleur`) |
 | a text column **contains** a text | anywhere in the value, any case | *« dont la description contient Badu »* → `"description" ILIKE '%Badu%'` |
 | both | the name exact, the text searched | *« … de la catégorie Pompes dont la description contient Badu »* |
-| a negation | the opposite set | *« qui ne contient pas Badu »* |
+| a negation | every other row, [empty cells included](#asking-for-what-is-not) | *« qui ne contient pas Badu »* → `("description" NOT ILIKE '%Badu%' OR "description" IS NULL)` |
 | another wording | left to the model: it may abstain or miss `BADU` | *« Quels articles mentionnent Badu ? »* names no column and abstains |
 
 - Search wordings name a text column (description, libellé, désignation, nom, texte, intitulé, titre,
@@ -312,6 +315,28 @@ A question pins a value in one of two ways; the SQL under the answer shows which
   text column.
 
 A count that looks too high on a named value: check the SQL for `=` (a name) or `ILIKE` (a search).
+
+## Asking for what is not
+
+*« Combien de clients ne sont pas à Lyon ? »* counts the customer whose city is empty too: they are not in Lyon.
+
+| You ask | The SQL |
+|---|---|
+| *« Combien de clients ne sont pas à Lyon ? »* | `"ville" IS DISTINCT FROM 'Lyon'` |
+| *« Les commandes dont la note ne contient pas pompe »* | `("note" NOT ILIKE '%pompe%' OR "note" IS NULL)` |
+| *« Combien de commandes ne sont pas livrées ? »* | `"statut" IS DISTINCT FROM 'LIVREE'`: every other status, and none |
+| *« Les clients dont la ville est renseignée et n'est pas Lyon »*, *« … d'une autre ville que Lyon »* | the empty cities stay out |
+
+- **The words:** *ne … pas*, *ne … plus*, *non*, *sauf*, *hors*; *not*, *n't*, *except*, *excluding*.
+- **A list of values has no empty one:** *« Les 3 villes qui ont le plus de clients, hors Lyon »* ranks cities, so the
+  customers without a city stay out.
+- **Left as the model wrote it:** a query with a `LEFT JOIN`, a comparison with a number, and a question that already
+  qualifies its rows with a word the entity does not declare (*« les commandes ouvertes qui ne sont pas livrées »*). Read
+  the SQL.
+- **Name the value as the entity declares it.** *"How many orders are not delivered?"* over `LIVREE`: the model may keep
+  one status of the four, and that query is refused:
+
+    > I won't run this: the question says what is not, and the query only keeps the rows whose statut is ANNULEE. Ask again with the value to leave out (known: EN_COURS, LIVREE, ANNULEE, FACTUREE).
 
 ## Asking which groups do not balance
 
@@ -333,6 +358,36 @@ A question can filter on a total. The hub then asks for one total per group, com
 - Two columns of one name both show: the second is `sum_2`, the third `sum_3`. A name the query already returns is
   skipped.
 
+## Asking for a total over rows that have others
+
+*« Quel est l'encours total des clients qui ont des commandes en cours ? »* One customer has two open orders. Their
+credit limit must count once, not twice. When lumnik cannot show that each row counts once, it gives no total:
+
+> I won't run this: it adds or averages 'encours' of 'Client', joined to 'Commande'. Nothing shows that a row of 'Client' meets only one row of 'Commande': the total may count some rows several times. Ask for the list of the rows of 'Client' with their 'encours'. To get the total, bring 'Commande' down to one row per row of 'Client' first, or declare the key of 'Commande' that the join uses.
+
+| The total you ask for | The answer |
+|---|---|
+| the orders of the GOLD customers | given: an order has one customer |
+| the lines, quantity × price of the article | given: a line has one article |
+| the credit limits of the customers who have open orders | may be refused: a customer can have several orders |
+| the orders of the customers who paid | may be refused: a customer can have several payments |
+| anything over two [connector](../connectors/index.md) tables (`t_…`) joined together | usually refused: these tables have no key |
+
+**What to do:**
+
+- **Ask for the list:** *« Quels clients ont des commandes en cours, avec leur encours ? »*
+- **You need this total often?** Declare it as a [metric](../apps/metrics.md). Ask then reads the figure.
+- **Declare the key.** lumnik knows two: the `match` of an [entity](../entities.md) and the `by` of a metric. A company
+  number that is unique, but declared nowhere, is not one.
+- **The table comes from a connector?** Make an entity of it, with its key in `match`.
+
+**Good to know:**
+
+- A right total can be refused too. lumnik gives one only when it can show that each row counts once.
+- An average follows the same rule. So does an amount you put in the question, *« 100 € par commande livrée »*: the
+  message then says "a figure chosen by 'statut' of 'Commande'".
+- A count is not checked. *« Combien de commandes ont un paiement ? »* may count an order twice: read the SQL.
+
 ## Asking which rows name something that does not exist
 
 A row can name a row of another list that the list does not hold: an order naming a deleted customer, a stop time
@@ -349,7 +404,7 @@ naming a removed stop. Ask for it in plain words. The hub keeps the rows whose r
   *orphelin*, an *identifiant inconnu*, *does not exist*, an *unknown id*, *orphan*.
 - *« statut inconnu »*, *« code postal inconnu »* are values, not missing rows: they read no such rule.
 - Both lists must be in the scope. A scope of one table abstains: there is nothing to check the reference against.
-- A row with no reference at all is not counted: it names nothing.
+- A row with no reference at all is not counted: it names nothing. The SQL says it: `IS NOT NULL`.
 
 ## Asking about a date
 

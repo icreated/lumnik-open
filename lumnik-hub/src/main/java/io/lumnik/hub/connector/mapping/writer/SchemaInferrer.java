@@ -164,7 +164,7 @@ public class SchemaInferrer {
   // INSERT ("column is numeric but expression is character varying"). JDBC getObject returns
   // java.sql.Timestamp/Date for temporal columns, BigDecimal for numerics, String for char.
 
-  private static boolean isTimestamp(Object v) {
+  static boolean isTimestamp(Object v) {
     return v instanceof Instant || v instanceof LocalDateTime
         || v instanceof OffsetDateTime || v instanceof ZonedDateTime
         || v instanceof Timestamp;

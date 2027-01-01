@@ -26,6 +26,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @ApplicationScoped
 public class RestProber {
@@ -100,7 +101,8 @@ public class RestProber {
         // The list is read by the run's own reader, so what the draft describes is what a run would read.
         List<Map<String, Object>> items = found.map(path -> PaginationSupport.items(resp.json(), path)).orElse(List.of());
         JsonNode firstItem = found.isEmpty() ? resp.json()   // no collection recognised: the document IS the record
-            : items.isEmpty() ? MAPPER.createObjectNode() : MAPPER.valueToTree(items.get(0));
+            : items.stream().filter(Objects::nonNull).findFirst().<JsonNode>map(MAPPER::valueToTree)
+                .orElseGet(MAPPER::createObjectNode);
         var uniqueKey = inference.inferUniqueKey(firstItem).orElse("$.id");
         var promotes = inference.inferPromotes(firstItem);
         return llm.augment(connectorName, endpointPath, pag, found.orElse(null), items.size(), uniqueKey, promotes);

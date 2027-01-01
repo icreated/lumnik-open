@@ -184,7 +184,7 @@ public class PeriodCapture {
         Map<String, StoredCitation> citations = new LinkedHashMap<>();
         for (EntityManifest.MetricJoin j : joins) {
             MetricReader.JoinedGeneration g = MetricReader.joinedGeneration(c, tenant, j.metric())
-                .orElseThrow(() -> notReady("metric " + j.metric() + " has no result yet"));
+                .orElseThrow(() -> notReady(MetricStore.withoutResult(c, tenant, j.metric())));
             StoredCitation citation = MetricStore.citationAt(c, tenant, j.metric(), g.definitionVersion())
                 .orElseThrow(() -> notReady("the definition of metric " + j.metric() + " (version "
                     + g.definitionVersion() + ") cannot be found"));
@@ -289,7 +289,7 @@ public class PeriodCapture {
         List<Subject> subjects = new ArrayList<>();
         try (PublishedPoints points = PublishedPoints.open(c, tenant, first.metric().name(),
             first.metric().definitionVersion())) {
-            if (points.generation() == null) throw notReady("metric " + first.metric().name() + " has no result yet");
+            if (points.generation() == null) throw notReady(MetricStore.withoutResult(c, tenant, first.metric().name()));
             Citation citation = MetricDecisionEvidence.citation(first.v());   // one for every point
             Map<String, Object> head = MetricDecisionEvidence.head(first.metric().name(), first.v().m().title(),
                 first.metric().definitionVersion(), points.generation().id(), text(points.asOf()),

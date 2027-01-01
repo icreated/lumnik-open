@@ -848,6 +848,7 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
         if (path == null || items.isEmpty()) return prior;
         String max = prior;
         for (Map<String, Object> item : items) {
+            if (item == null) continue;   // a row the source does not show (#2871)
             Object v = JsonPathExtractor.readParsed(item, path);
             if (v == null) continue;
             String s = String.valueOf(v);

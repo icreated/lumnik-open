@@ -37,13 +37,21 @@ const EARLY_MS = 30_000;       // a call renews a token that expires within this
 const MARGIN_MS = 5_000;       // a token with less left is not sent: it could die on its way to the hub
 const BACKOFF_MS = 60_000;     // after Keycloak was unavailable, no new request for this long
 
+export const NO_ACCESS = 'Ton compte n\'a pas accès à cette application — demande l\'accès à ton intégrateur.';
 export const IDP_DOWN = 'Le service de connexion ne répond pas — réessaie dans un instant.';
 
-// The screen an unusable session leads to (#2036): Keycloak down while online is not "offline". null for an auth
-// error: the login is already on screen.
+/** What the app says of a hub that does not answer as one (#2885): `status` is what came instead, none when unknown. */
+export function hubDown(status) {
+  return `Le hub ne répond pas${status ? ` (${status})` : ''} — réessaie dans un instant.`;
+}
+
+// The screen a failed opening leads to: Keycloak down while online is not "offline" (#2036), nor is a hub that answers
+// an error, or refuses this account (#2885). null for an auth error: the login is already on screen.
 export function unavailableScreen(e) {
   if (e && e.kind === 'auth') return null;
-  return e && e.reason === 'idp' ? 'unreachable' : 'offline';
+  if (e && e.reason === 'idp') return 'unreachable';
+  if (e && e.reason === 'network') return 'offline';
+  return e && e.status === 403 ? 'forbidden' : 'down';
 }
 
 function payload(jwt) {

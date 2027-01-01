@@ -70,7 +70,7 @@ public class SqlGuard {
     public String check(String raw) {
         if (raw == null || raw.isBlank()) throw new SqlRejectedException("empty SQL");
 
-        String sql = stripFencesAndTrailingSemicolon(raw);
+        String sql = bare(raw);
         List<SqlLexer.Token> tokens = SqlLexer.tokenize(sql);
         if (tokens.isEmpty()) throw new SqlRejectedException("empty SQL");
 
@@ -82,7 +82,9 @@ public class SqlGuard {
         return bound(sql, tokens);
     }
 
-    private static String stripFencesAndTrailingSemicolon(String raw) {
+    /** {@code raw} without the Markdown fence and the closing {@code ;} a model writes around its SQL; null stays null. */
+    public static String bare(String raw) {
+        if (raw == null) return null;
         String sql = raw.trim()
             .replaceAll("(?s)^```[a-zA-Z]*\\s*", "")
             .replaceAll("(?s)\\s*```$", "")

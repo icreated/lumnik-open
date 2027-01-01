@@ -36,12 +36,14 @@ Providers add up: several live in one image, and each connector picks its own.
 | `quoteIdentifier(id)` | Quote one identifier. The query builder never concatenates a raw name. |
 | `keyComparison(columns, comparison)` | The `>` (cursor) or `<=` (run ceiling) comparison over the quoted key columns, **and the bind plan**. No default. |
 | `limitClause(n)` | The row limit appended after `ORDER BY` (`LIMIT 100`, `FETCH FIRST 100 ROWS ONLY`, …). No default. |
+| `notPageable(metadata, index)` | Why a read cannot go on from a value of this column, or empty. The hub keeps a key and a watermark as text and asks for the rows after it: a type that compares otherwise than it sorts, or not at all with that text, would skip rows or fail each run. The run is refused with your words. No default. |
 | `defaultSkipPatterns()` | Table-name globs excluded from discovery when the request gives none. |
 | `unsupportedReason(column)` | Why this provider cannot read a column, or empty. Discovery lists the table with the column named; the guided add refuses it. Default: every column is readable. |
 | `readColumn(rs, index)` | The value of a cell. Default `getObject`; override for a LOB locator or a driver-specific timestamp class, and throw to refuse a type you cannot read. A time of day keeps its fraction of a second only when you read it as a `LocalTime` (no zone; `LocalTime.MAX` is 24:00) or an `OffsetTime`: a `java.sql.Time` keeps milliseconds. The run's ceiling is read through it too, so a key compares with its rows' own value. |
 | `readProperties()` | Driver properties `readColumn` needs to read every value whole, set on every connection. Default: none. PostgreSQL's reads a `timetz` in text, since pgJDBC cannot read one at 24:00 in its binary format. |
 | `isWallClock(metadata, index)` | Whether the column holds a date and time written with no time zone, which the hub then reads in the connection's `zone`, UTC without one. Default: the column's JDBC type is `TIMESTAMP`. Override it when your driver reports a zoned type under that same code. |
 | `sessionInitSql()` | A statement run on every new connection of this dialect's pool — for a database whose session settings (sort order, number format) change what a query means. Default: none. |
+| `optionalSessionSql()` | A statement run on every new connection that a source may refuse, or leave without an answer for 2 seconds: it is then read without it. PostgreSQL's stops the query of a cancelled run. A setting that changes what a query means belongs in `sessionInitSql()`. Default: none. |
 | introspection | `listTables`, `listViews` (no default: a provider that cannot list views throws `SQLException` saying so, never an empty list), `tableExists`, `listColumns`, `listPrimaryKey`, `listForeignKeys`, `estimateRowCount`, `inferWatermarkColumn`. |
 
 `keyComparison` and `limitClause` have no default so that a provider cannot compile while emitting

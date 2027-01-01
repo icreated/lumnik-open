@@ -15,25 +15,27 @@ import (
 
 // screenHas reports whether the screen, as last drawn after the loop's pending work, shows text.
 func screenHas(a *App, sim tcell.SimulationScreen, text string) bool {
-	drawn := make(chan struct{})
+	drawn := make(chan string, 1)
 	go a.tv.QueueUpdateDraw(func() {})
-	go a.tv.QueueUpdate(func() { close(drawn) }) // runs after the draw above: one loop, in order
+	go a.tv.QueueUpdate(func() { // on the loop, which alone draws the cells
+		cells, w, h := sim.GetContents()
+		var b strings.Builder
+		for i := range w * h {
+			if r := cells[i].Runes; len(r) > 0 {
+				b.WriteRune(r[0])
+			}
+			if (i+1)%w == 0 {
+				b.WriteByte('\n')
+			}
+		}
+		drawn <- b.String()
+	})
 	select {
-	case <-drawn:
+	case screen := <-drawn:
+		return strings.Contains(screen, text)
 	case <-time.After(time.Second):
 		return false
 	}
-	cells, w, h := sim.GetContents()
-	var b strings.Builder
-	for i := range w * h {
-		if r := cells[i].Runes; len(r) > 0 {
-			b.WriteRune(r[0])
-		}
-		if (i+1)%w == 0 {
-			b.WriteByte('\n')
-		}
-	}
-	return strings.Contains(b.String(), text)
 }
 
 // The inventory behind setRoot: a root set around it leaves overlaid wrong, and the global keys

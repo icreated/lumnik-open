@@ -99,6 +99,9 @@ func (m *MetricShown) Row(r int) *Shown {
 // perRowUnit is a unit read from each row: `{column}` names the column of the row that holds it.
 var perRowUnit = regexp.MustCompile(`^\{([^{}\s]+)\}$`)
 
+// PerRowUnit says a column's unit is read from each row.
+func PerRowUnit(written string) bool { return perRowUnit.MatchString(written) }
+
 // rowUnit is the unit a value is stored in: as written, or read from the row through cellOf; "" when none.
 func rowUnit(written string, cellOf func(string) string) string {
 	if m := perRowUnit.FindStringSubmatch(written); m != nil {

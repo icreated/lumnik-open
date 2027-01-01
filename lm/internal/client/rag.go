@@ -63,6 +63,9 @@ type RagCorpus struct {
 	ChunkCount int64  `json:"chunkCount"`
 }
 
+// chatDoor is the business door of ask and chat, open to lm_user (#2880); /api/platform/* is for integrators only.
+const chatDoor = "/api/rag/chat"
+
 // RagSearch runs a similarity search over corpus (or the default corpus when
 // empty) via POST /api/platform/rag/search, returning up to topK hits.
 func (c *Client) RagSearch(query string, topK int, corpus string) (*RagSearchResponse, error) {
@@ -78,7 +81,7 @@ func (c *Client) RagSearch(query string, topK int, corpus string) (*RagSearchRes
 }
 
 // RagChat asks a natural-language question over corpus (or the default corpus
-// when empty) via POST /api/platform/rag/chat, returning a cited answer.
+// when empty) via POST /api/rag/chat, returning a cited answer.
 //
 // Unscoped: the server answers from the caller's own default scope. It used to
 // build the same request body as RagChatScoped minus the one key — two functions
@@ -137,7 +140,7 @@ func (c *Client) SetMyScope(scope string) error {
 }
 
 // RagChatScoped asks a natural-language question restricted to one scope
-// via POST /api/platform/rag/chat, so the answer draws only from that scope's
+// via POST /api/rag/chat, so the answer draws only from that scope's
 // corpus.
 func (c *Client) RagChatScoped(question, corpus, scope string, topK int) (*RagChatResponse, error) {
 	body := map[string]any{"question": question, "topK": topK}
@@ -148,7 +151,7 @@ func (c *Client) RagChatScoped(question, corpus, scope string, topK int) (*RagCh
 		body["scope"] = scope
 	}
 	var out RagChatResponse
-	if err := c.POSTSlow("/api/platform/rag/chat", body, &out); err != nil {
+	if err := c.POSTSlow(chatDoor, body, &out); err != nil {
 		return nil, c.askAbsent(err)
 	}
 	return &out, nil

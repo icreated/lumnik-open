@@ -152,8 +152,7 @@ public class SchemaCardStore {
      * and are not asked: the table's kind is its name's prefix. Addresses only, as {@link #cardsListingAnyOrIn}.
      */
     public List<Held> cardsWithoutAFormula() {
-        return cardsWithout("SchemaCardStore.cardsWithoutAFormula", List.of(EntityViewCompiler.VIEW_PREFIX), "composed",
-            "formula");
+        return cardsWithout("SchemaCardStore.cardsWithoutAFormula", missing("composed", "formula"), EntityViewCompiler.VIEW_PREFIX);
     }
 
     /**
@@ -162,26 +161,34 @@ public class SchemaCardStore {
      * connector tables alone has no unit to gain: never rebuilt for it.
      */
     public List<Held> cardsWithoutAUnit() {
-        return cardsWithout("SchemaCardStore.cardsWithoutAUnit",
-            List.of(EntityViewCompiler.VIEW_PREFIX, MetricCompiler.VIEW_PREFIX), "columns", "unit");
+        return cardsWithout("SchemaCardStore.cardsWithoutAUnit", missing("columns", "unit"), EntityViewCompiler.VIEW_PREFIX,
+            MetricCompiler.VIEW_PREFIX);
     }
 
     /**
-     * The cards with a table named from one of {@code prefixes} one of whose {@code array} entries has no {@code key}: a
-     * card stored before that key was kept. A key written null is kept — an entry has it, saying nothing.
+     * #2882: the cards stored before a table kept the columns that name one of its rows, an Entity's or a metric's: every
+     * card written since carries the list (empty when it has none). As {@link #cardsWithoutAUnit} otherwise.
      */
-    private List<Held> cardsWithout(String name, List<String> prefixes, String array, String key) {
+    public List<Held> cardsWithoutAKey() {
+        return cardsWithout("SchemaCardStore.cardsWithoutAKey", "tb -> 'key' IS NULL", EntityViewCompiler.VIEW_PREFIX,
+            MetricCompiler.VIEW_PREFIX);
+    }
+
+    /** One of the table's {@code array} entries has no {@code key}. A key written null is there, saying nothing. */
+    private static String missing(String array, String key) {
+        return "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(tb -> '" + array + "', '[]'::jsonb)) x WHERE x -> '" + key
+            + "' IS NULL)";
+    }
+
+    /** The cards with a table {@code tb} named from one of {@code prefixes} that is {@code missing}: this class's own SQL. */
+    private List<Held> cardsWithout(String name, String missing, String... prefixes) {
         String sql = "SELECT c.tenant_id, c.scope FROM connector.schema_card c "
-                   + "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.card -> 'tables') tb, "
-                   + "                  jsonb_array_elements(COALESCE(tb -> ?, '[]'::jsonb)) x "
+                   + "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.card -> 'tables') tb "
                    + "              WHERE EXISTS (SELECT 1 FROM unnest(?::text[]) p WHERE starts_with(tb ->> 'name', p)) "
-                   + "                AND x -> ? IS NULL) "
+                   + "                AND " + missing + ") "
                    + "ORDER BY c.tenant_id, c.scope";
-        return Jdbc.query(adminDs, name, sql, ps -> {
-            ps.setString(1, array);
-            ps.setArray(2, ps.getConnection().createArrayOf("text", prefixes.toArray()));
-            ps.setString(3, key);
-        }, rs -> new Held(rs.getLong(1), rs.getString(2)));
+        return Jdbc.query(adminDs, name, sql, ps -> Jdbc.textArray(ps, 1, List.of(prefixes)),
+            rs -> new Held(rs.getLong(1), rs.getString(2)));
     }
 
     /**

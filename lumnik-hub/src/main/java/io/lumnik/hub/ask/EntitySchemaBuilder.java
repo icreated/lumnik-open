@@ -83,7 +83,8 @@ public class EntitySchemaBuilder {
                 // manifest could carry one the ladder's every rung was the technical name
                 // and a generated view was headed `acmecustomer` (#501).
                 return new SchemaCard.Table(cardTableName(name), or(m.label(), name), cols, m.description(),
-                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined, composed, durations);
+                    usablePoints(m, types), false, List.of(), List.of(), List.of(), joined, composed, durations,
+                    m.match());
             });
         } catch (SQLException e) {
             throw new RuntimeException(Jdbc.failureText("EntitySchemaBuilder.resolve", e), e);

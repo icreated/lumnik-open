@@ -18,7 +18,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 /**
@@ -52,10 +52,32 @@ public class EntityRegistry {
   /** An Entity, and the tenant it belongs to ({@code null}: shared). */
   private record Held(EntityManifest manifest, Long owner) {}
 
-  private final Map<String, Held> byName = new ConcurrentHashMap<>();
+  /**
+   * The Entities this node holds, with the fingerprint of the table they were read from: one object, so that nobody reads the
+   * one of a load and the other of another (#2876).
+   *
+   * @param fingerprint {@code null} when they are no longer the table as it was read: never read, or an apply made here since
+   * @param whole       false when a row could not be read, the definition this node had kept in its place
+   */
+  private record Copy(Map<String, Held> byName, String fingerprint, boolean whole) {
 
-  /** What the table looked like when this node last read it; {@code null} until it has. */
-  private final AtomicReference<String> seen = new AtomicReference<>();
+    /** This copy with one Entity put, or gone when {@code held} is null. */
+    Copy with(String key, Held held) {
+      Map<String, Held> changed = new HashMap<>(byName);
+      if (held == null) changed.remove(key);
+      else changed.put(key, held);
+      return new Copy(changed, null, false);
+    }
+  }
+
+  /** Replaced whole, under {@link #swapLock}, never changed in place: a reader sees one table or the other, never an empty one. */
+  private volatile Copy copy = new Copy(Map.of(), null, false);
+
+  /**
+   * Held by a load from its read of the table to its swap: the loads follow one another, so one that read earlier never
+   * replaces what a later one published.
+   */
+  private final ReentrantLock loading = new ReentrantLock();
 
   /**
    * Applies and deletes this node made, counted under {@link #swapLock}: a refresh that read before one and swapped
@@ -64,16 +86,13 @@ public class EntityRegistry {
   private long localWrites;
 
   /**
-   * Held for the in-memory mutations only (never a database read or a parse): the refresh's generation check and its
-   * swap, every other swap (the miss path's too), {@link #put} and {@link #remove}. A write landing between the check and the swap would otherwise be taken back.
+   * Held for the in-memory swaps only (never a database read or a parse): a load's check of {@link #localWrites} and its swap,
+   * {@link #put} and {@link #remove}. A write landing between the check and the swap would otherwise be taken back.
    */
   final Object swapLock = new Object();
 
   /** Test seam: runs after the refresh's generation check, inside the lock, before the swap. */
   Runnable afterCheck = () -> {};
-
-  /** The fingerprint whose unreadable row was last said, so a row that stays unreadable is said once, not every tick. */
-  private volatile String reported;
 
   @PostConstruct
   void load() {
@@ -84,11 +103,19 @@ public class EntityRegistry {
   /** One stored Entity as the table holds it: the key, the YAML not yet read, and its owner. */
   record Row(String name, String yaml, Long owner) {}
 
-  /** Every stored row, unparsed. A failure to reach the table is the server's and propagates; it is never "no such Entity". */
-  List<Row> readRows() {
-    return Jdbc.query(adminDsInstance.get(), "EntityRegistry.loadFromDb",
-        "SELECT name, yaml_text, owner_tenant_id FROM connector.entity_manifest",
-        ps -> {}, rs -> new Row(rs.getString("name"), rs.getString("yaml_text"), rs.getObject("owner_tenant_id", Long.class)));
+  /** The stored rows, unparsed, and their fingerprint ({@link #fingerprint}). */
+  record Table(List<Row> rows, String fingerprint) {}
+
+  /**
+   * The table, its rows and its fingerprint by one statement: of one moment. A failure to reach it is the server's and
+   * propagates; it is never "no such Entity".
+   */
+  Table readTable() {
+    record Read(Row row, String fingerprint) {}
+    List<Read> read = Jdbc.query(adminDsInstance.get(), "EntityRegistry.readTable",
+        "SELECT name, yaml_text, owner_tenant_id, (" + FINGERPRINT + ") FROM connector.entity_manifest", ps -> {},
+        rs -> new Read(new Row(rs.getString(1), rs.getString(2), rs.getObject(3, Long.class)), rs.getString(4)));
+    return new Table(read.stream().map(Read::row).toList(), read.isEmpty() ? "" : read.getFirst().fingerprint());
   }
 
   /** The row as an Entity; a row whose name is not its YAML's name is a data-integrity violation. */
@@ -100,25 +127,34 @@ public class EntityRegistry {
     return m;
   }
 
-  /** Reloads all manifests from the DB into a temp map, then swaps atomically. Package-private for testing. */
+  /** Reads every stored Entity at the start, where one that cannot be read is a failure. Package-private for testing. */
   void loadFromDb() {
-    String fingerprint = fingerprint();
-    publish(readRows());
-    seen.set(fingerprint);
+    load(true);
   }
 
   /**
    * How the stored Entities look right now, in one statement: a digest of every row's name, YAML and scopes. Of the
    * content, not of a timestamp: {@code updated_at} is the time a transaction BEGAN, so a re-apply that commits after a
-   * later-started one would leave a count and a latest write that did not move. Read BEFORE the rows, so a write that
-   * lands between the two is seen again on the next tick, never missed.
+   * later-started one would leave a count and a latest write that did not move.
    */
   String fingerprint() {
-    return Jdbc.queryOne(adminDsInstance.get(), "EntityRegistry.fingerprint",
-        "SELECT COALESCE(md5(string_agg(name || ':' || md5(yaml_text) || ':' || scopes::text || ':' "
-        + "|| COALESCE(owner_tenant_id::text, ''), '|' ORDER BY name)), '') "
-        + "FROM connector.entity_manifest",
-        ps -> {}, rs -> rs.getString(1)).orElse("");
+    return Jdbc.queryOne(adminDsInstance.get(), "EntityRegistry.fingerprint", FINGERPRINT, ps -> {}, rs -> rs.getString(1)).orElse("");
+  }
+
+  /** {@link #fingerprint()} on a connection the caller holds: what {@link #follows} is asked of. */
+  public static String fingerprint(Connection c) {
+    return Jdbc.queryOne(c, "EntityRegistry.fingerprint", FINGERPRINT, ps -> {}, rs -> rs.getString(1)).orElse("");
+  }
+
+  private static final String FINGERPRINT = "SELECT COALESCE(md5(string_agg(name || ':' || md5(yaml_text) || ':' || scopes::text "
+      + "|| ':' || COALESCE(owner_tenant_id::text, ''), '|' ORDER BY name)), '') FROM connector.entity_manifest";
+
+  /**
+   * Whether this node's copy was read from the table as {@code stored} says it is, a row it cannot read kept as it was. For
+   * who must not decide on a definition another node has replaced (#2876): it calls {@link #refreshIfChanged} when not.
+   */
+  public boolean follows(String stored) {
+    return stored.equals(copy.fingerprint());
   }
 
   /**
@@ -127,45 +163,69 @@ public class EntityRegistry {
    * the consumers that read them decide from this copy, so a source added elsewhere was not staged and its change was
    * missed for good. Each tick asks the table for its fingerprint and reads the rows only when it moved.
    *
-   * <p>A node is at most one tick behind, not zero: a change landing in that window on this node is still decided on the
-   * previous definition. A definition this node cannot read keeps the last one it could, and the next tick tries again
+   * <p>A node is at most one tick behind, not zero. Whoever stages an event or evaluates one asks first ({@link #follows},
+   * #2876); any other reader decides on the previous definition in that window. A definition this node cannot read keeps the last one it could, and the next tick tries again
    * (said once per change): a failure that was not the definition's own heals by itself.
    */
-  void refreshIfChanged() {
-    String fingerprint = fingerprint();
-    if (fingerprint.equals(seen.get())) return;
-    long writes;
-    synchronized (swapLock) {
-      writes = localWrites;
+  public void refreshIfChanged() {
+    String stored = fingerprint();
+    if (isWholeAt(stored)) return;
+    loading.lock();
+    try {
+      if (!isWholeAt(stored)) load(false);   // another load may just have read it
+    } finally {
+      loading.unlock();
     }
-    List<Row> rows = readRows();
-    Map<String, Held> temp = new LinkedHashMap<>();
-    boolean allRead = true;
-    for (Row row : rows) {
-      try {
-        EntityManifest m = parse(row);
-        temp.put(m.name().toLowerCase(Locale.ROOT), new Held(m, row.owner()));
-      } catch (RuntimeException unreadable) {
-        allRead = false;
-        if (!fingerprint.equals(reported)) {
-          LOG.errorf("EntityRegistry: the stored Entity '%s' cannot be read (%s) — keeping the definition this node has",
-              row.name(), describe(unreadable));
-        }
-        LOG.debug("EntityRegistry refresh failure", unreadable);
-        String key = row.name().toLowerCase(Locale.ROOT);   // the readable path's key, whatever the row's spelling
-        Held previous = byName.get(key);
-        if (previous != null) temp.put(key, previous);
+  }
+
+  private boolean isWholeAt(String stored) {
+    Copy held = copy;
+    return held.whole() && stored.equals(held.fingerprint());
+  }
+
+  /**
+   * Reads the table and publishes it, its content and its fingerprint together, one load at a time. A row that cannot be read
+   * keeps the definition this node has, said once per change of the table, or fails the load when {@code strict}.
+   *
+   * @return false when an apply or a delete landed on THIS node while the rows were read: they may be older than what it did,
+   *     and swapping them in would take it back. Nothing is published; the caller or the next tick reads again
+   */
+  private boolean load(boolean strict) {
+    loading.lock();
+    try {
+      long writes;
+      synchronized (swapLock) {
+        writes = localWrites;
       }
+      Table table = readTable();
+      Copy before = copy;
+      Map<String, Held> read = new HashMap<>();
+      boolean whole = true;
+      for (Row row : table.rows()) {
+        String key = row.name().toLowerCase(Locale.ROOT);
+        try {
+          read.put(key, new Held(parse(row), row.owner()));
+        } catch (RuntimeException unreadable) {
+          if (strict) throw unreadable;
+          whole = false;
+          if (!table.fingerprint().equals(before.fingerprint())) {
+            LOG.errorf("EntityRegistry: the stored Entity '%s' cannot be read (%s) — keeping the definition this node has",
+                row.name(), describe(unreadable));
+          }
+          LOG.debug("EntityRegistry load failure", unreadable);
+          Held kept = before.byName().get(key);
+          if (kept != null) read.put(key, kept);
+        }
+      }
+      synchronized (swapLock) {
+        if (writes != localWrites) return false;
+        afterCheck.run();
+        copy = new Copy(read, table.fingerprint(), whole);
+      }
+      return true;
+    } finally {
+      loading.unlock();
     }
-    // An apply or a delete on THIS node landed while the rows were read: they may be older than what it just did, and
-    // swapping them in would take it back. The next tick reads again.
-    synchronized (swapLock) {
-      if (writes != localWrites) return;
-      afterCheck.run();
-      swap(temp);
-    }
-    if (allRead) seen.set(fingerprint);
-    else reported = fingerprint;
   }
 
   @Scheduled(every = "${lumnik.entity.registry.refresh-every:3s}", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -179,34 +239,11 @@ public class EntityRegistry {
     }
   }
 
-  private void publish(List<Row> rows) {
-    Map<String, Held> temp = new LinkedHashMap<>();
-    for (Row row : rows) {
-      EntityManifest m = parse(row);
-      temp.put(m.name().toLowerCase(Locale.ROOT), new Held(m, row.owner()));
-    }
-    swap(temp);
-  }
-
-  /**
-   * Refresh WITHOUT ever publishing an empty map. clear()+putAll() exposes a transient
-   * "registry is empty" window to concurrent readers — harmless at @PostConstruct boot, but
-   * findReloadingIfMissing runs this on the request path, where that window is a false 404 /
-   * misclassification. Add-or-update every current row first, then prune the keys the DB no longer
-   * has: at no instant is a live entity absent from the map.
-   */
-  private void swap(Map<String, Held> current) {
-    synchronized (swapLock) {   // also from the miss path: its prune must not interleave with a put or a remove
-      byName.putAll(current);
-      byName.keySet().retainAll(current.keySet());
-    }
-  }
-
   /** An Entity this node just applied, and its owner ({@link ManifestOwner#of}). */
   public void put(EntityManifest m, Long owner) {
     synchronized (swapLock) {
       localWrites++;
-      byName.put(m.name().toLowerCase(Locale.ROOT), new Held(m, owner));
+      copy = copy.with(m.name().toLowerCase(Locale.ROOT), new Held(m, owner));
     }
   }
 
@@ -223,7 +260,7 @@ public class EntityRegistry {
   }
 
   private Held held(String name) {
-    return name == null ? null : byName.get(name.toLowerCase(Locale.ROOT));
+    return name == null ? null : copy.byName().get(name.toLowerCase(Locale.ROOT));
   }
 
   /**
@@ -233,7 +270,7 @@ public class EntityRegistry {
   public EntityManifest findReloadingIfMissing(long tenant, String name) {
     EntityManifest m = find(tenant, name);
     if (m != null) return m;
-    if (held(name) == null) reload(name);
+    if (held(name) == null) reload();
     else reloadOne(name);   // held for another owner: that row alone, not every manifest
     return find(tenant, name);
   }
@@ -249,33 +286,36 @@ public class EntityRegistry {
   private final Map<String, String> unreadableRows = new ConcurrentHashMap<>();
 
   /**
-   * Re-reads the one stored Entity of this name: as stored now, or gone. Read and parsed outside the lock, swapped in
-   * unless this node applied or deleted one meanwhile (as {@link #refreshIfChanged}); a row it cannot read keeps what it
-   * has, said once.
+   * Re-reads the one stored Entity of this name: as stored now, or gone. A load like the others, one at a time; put in unless
+   * this node applied or deleted one meanwhile. One that changed leaves this copy at no known state of the table, so the
+   * next who asks reads it whole. A row it cannot read keeps what it has, said once.
    */
   private void reloadOne(String name) {
     String key = name.toLowerCase(Locale.ROOT);
-    long writes;
-    synchronized (swapLock) {
-      writes = localWrites;
-    }
-    Optional<Row> row = readRow(key);
-    Held now = null;
-    if (row.isPresent()) {
-      try {
-        now = new Held(parse(row.get()), row.get().owner());
-      } catch (RuntimeException unreadable) {
-        if (!row.get().yaml().equals(unreadableRows.put(key, row.get().yaml()))) {
-          LOG.errorf("EntityRegistry: the stored Entity '%s' cannot be read (%s)", key, describe(unreadable));
-        }
-        LOG.debug("EntityRegistry single read failure", unreadable);
-        return;
+    loading.lock();
+    try {
+      long writes;
+      synchronized (swapLock) {
+        writes = localWrites;
       }
-    }
-    synchronized (swapLock) {
-      if (writes != localWrites) return;
-      if (now == null) byName.remove(key);
-      else byName.put(key, now);
+      Optional<Row> row = readRow(key);
+      Held now = null;
+      if (row.isPresent()) {
+        try {
+          now = new Held(parse(row.get()), row.get().owner());
+        } catch (RuntimeException unreadable) {
+          if (!row.get().yaml().equals(unreadableRows.put(key, row.get().yaml()))) {
+            LOG.errorf("EntityRegistry: the stored Entity '%s' cannot be read (%s)", key, describe(unreadable));
+          }
+          LOG.debug("EntityRegistry single read failure", unreadable);
+          return;
+        }
+      }
+      synchronized (swapLock) {
+        if (writes == localWrites && !Objects.equals(now, copy.byName().get(key))) copy = copy.with(key, now);
+      }
+    } finally {
+      loading.unlock();
     }
   }
 
@@ -286,35 +326,18 @@ public class EntityRegistry {
   public EntityManifest findReloadingIfMissingHubwide(String name) {
     EntityManifest m = findHubwide(name);
     if (m == null) {
-      reload(name);
+      reload();
       m = findHubwide(name);
     }
     return m;
   }
 
-  /** Re-reads every stored Entity; one this node cannot read leaves the others, and {@code name} is read on its own. */
-  private void reload(String name) {
-    List<Row> rows = readRows();   // a failure to reach the table propagates: it is not a miss
-    try {
-      publish(rows);
-    } catch (RuntimeException e) {
-      // The reload parses EVERY stored Entity: one unreadable row must not hide the Entity asked for. Said, then this
-      // one row — from the rows already read, so nothing here can turn a database failure into a miss — is read on its own,
-      // with the same name check.
-      LOG.errorf("EntityRegistry: the manifests cannot all be reloaded (%s) — reading '%s' on its own", describe(e), name);
-      LOG.debug("EntityRegistry reload failure", e);
-      String key = name.toLowerCase(Locale.ROOT);
-      for (Row row : rows) {
-        if (!row.name().equals(key)) continue;
-        try {
-          EntityManifest one = parse(row);
-          byName.put(key, new Held(one, row.owner()));
-        } catch (RuntimeException unreadable) {
-          LOG.errorf("EntityRegistry: the stored Entity '%s' cannot be read (%s)", key, describe(unreadable));
-          LOG.debug("EntityRegistry single read failure", unreadable);
-        }
-      }
-    }
+  /**
+   * Re-reads every stored Entity for a name this node does not hold. A failure to reach the table propagates: it is not a
+   * miss. Read again when an apply made here overtook it, or the name would be missed for that.
+   */
+  private void reload() {
+    for (int i = 0; i < 3 && !load(false); i++) LOG.debug("EntityRegistry: an apply made here overtook a load, read again");
   }
 
   /** The registry's own words for an invariant it broke (they name the row, never the YAML); only the kind for a parser's, which quote the text. */
@@ -367,13 +390,13 @@ public class EntityRegistry {
   public void remove(String name) {
     synchronized (swapLock) {
       localWrites++;
-      if (name != null) byName.remove(name.toLowerCase(Locale.ROOT));
+      if (name != null) copy = copy.with(name.toLowerCase(Locale.ROOT), null);
     }
   }
 
   /** Every manifest this tenant reads, sorted by name — deterministic iteration for the aggregate reads. */
   public List<EntityManifest> all(long tenant) {
-    return sorted(byName.values().stream().filter(h -> ManifestOwner.reads(tenant, h.owner())).map(Held::manifest));
+    return sorted(copy.byName().values().stream().filter(h -> ManifestOwner.reads(tenant, h.owner())).map(Held::manifest));
   }
 
   /**
@@ -384,7 +407,7 @@ public class EntityRegistry {
   public Set<String> columnsReadFrom(long tenant, String table) {
     Set<String> columns = new LinkedHashSet<>();
     Set<String> shared = new LinkedHashSet<>();
-    for (Held h : byName.values()) {
+    for (Held h : copy.byName().values()) {
       if (ManifestOwner.reads(tenant, h.owner())) (h.owner() == null ? shared : columns).addAll(h.manifest().columnsReadFrom(table));
     }
     if (!shared.isEmpty()) {
@@ -397,7 +420,7 @@ public class EntityRegistry {
 
   /** Every manifest, whoever owns it: the hub's own work only (see the class). */
   public List<EntityManifest> allHubwide() {
-    return sorted(byName.values().stream().map(Held::manifest));
+    return sorted(copy.byName().values().stream().map(Held::manifest));
   }
 
   private static List<EntityManifest> sorted(Stream<EntityManifest> manifests) {

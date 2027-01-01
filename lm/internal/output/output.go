@@ -37,6 +37,21 @@ func ConnectorDeleteTakes(takes types.DeleteTakes) string {
 	return strings.Join(append(parts, "its run history and RAG chunks"), ", ")
 }
 
+// RestConnectorType is the only connector_type the REST engine drives; `graphql` and `soap` are
+// per-endpoint request shapes on it, not families of their own.
+const RestConnectorType = "rest-generic"
+
+// RequireRestConnector refuses a connector of another family BY NAME rather than by symptom: every
+// other family lacks the connection blocks the REST engine composes a request from, so walking on
+// would report "Unknown pagination kind: null" once per table and never mention the word jdbc.
+// Shared by what reaches a REST source directly — test and probe, in lm and on the TUI's :endpoints.
+func RequireRestConnector(typeID, named, gesture string) error {
+	if typeID == RestConnectorType {
+		return nil
+	}
+	return fmt.Errorf("%q is not a %s connector (type: %q) — %s", named, RestConnectorType, typeID, gesture)
+}
+
 // MetricLines cites each measure a metric's answer read (#2150): "metric: <title> — <definition> (<unit>)", the unit
 // left out when it has none or a blank one; a metric read for its groups alone, by its title. A disputed metric says
 // so on each of its lines, "(disputed)"; where the records are is the conflicts door's gesture, said once by each
@@ -56,6 +71,32 @@ func MetricLines(m client.MetricCitation) []string {
 			line += " (" + Cell(*measure.Unit) + ")"
 		}
 		lines = append(lines, line+disputed)
+	}
+	return lines
+}
+
+// DisputedLines names the records an answer filtered on while a source disagrees with another (#874), as lm ask prints
+// them and the TUI's :ask shows them; nil when there is none. more is the surface's own gesture, said when the hub cut
+// the list.
+func DisputedLines(disputed []client.Disputed, truncated bool, more string) []string {
+	if len(disputed) == 0 {
+		return nil
+	}
+	lines := []string{"disputed — a source disagrees on a value this answer filtered on:"}
+	for _, d := range disputed {
+		verdict := "counted"
+		if !d.Counted {
+			verdict = "not counted"
+		}
+		var sources []string
+		for _, s := range d.Sources {
+			sources = append(sources, Cell(s.Src+": "+s.Display()))
+		}
+		lines = append(lines, fmt.Sprintf("  %s  %s = '%s'  %s  %s", Cell(d.Key), Cell(d.Column), Cell(d.Matched), verdict,
+			strings.Join(sources, " · ")))
+	}
+	if truncated {
+		lines = append(lines, "  … and more — "+more)
 	}
 	return lines
 }

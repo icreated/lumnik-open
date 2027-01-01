@@ -8,7 +8,6 @@ import io.lumnik.hub.connector.api.types.ReadResult;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.exceptions.KeyValueException;
-import io.lumnik.hub.connector.exceptions.SourceUnreachableException;
 import io.lumnik.hub.connector.mapping.Infinity;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.mapping.Lookback;
@@ -21,6 +20,7 @@ import java.sql.*;
 import java.sql.Date;
 import java.util.*;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.time.ZoneId;
@@ -183,6 +183,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
               // wall-clock time in the connection's zone (#1093, #1328). Same time and nanos, so the
               // cursor is unmoved.
               case Timestamp read when marked && !Infinity.is(read) -> WallClockTimestamp.of(read, zone);
+              case LocalDateTime clock -> WallClockTimestamp.of(clock, zone);
               // A time of day with every digit (#2601), the driver's java.sql.Time still; a key from its exact value (#2607).
               case LocalTime time -> TimeOfDay.of(time);
               case OffsetTime time -> TimeOfDay.of(time);
@@ -216,8 +217,7 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
       }
 
     } catch (SQLException | RuntimeException e) {
-      SourceUnreachableException unreachable = JdbcUnreachable.of(schema + "." + table, e);
-      if (unreachable != null) throw unreachable;
+      JdbcUnreachable.refuse(schema + "." + table, dialect, e);
       if (e instanceof RuntimeException r) throw r;
       // Families, so the table travels (#2683). A provider refusing a column type (JdbcDialect.readColumn) names the
       // column and the type: the run reads them as the root, class 0A.
@@ -296,7 +296,9 @@ public class JdbcChunkReader implements ItemReader<Map<String, Object>> {
       throws SQLException {
     for (int i = 0; i < plan.size(); i++) {
       Object v = keyValues.get(plan.get(i));
-      if (v instanceof Timestamp ts) {
+      if (v instanceof WallClockTimestamp clock) {
+        ps.setObject(firstIndex + i, clock.toLocalDateTime());   // a Timestamp of this JVM may ask from another time (#2877)
+      } else if (v instanceof Timestamp ts) {
         ps.setTimestamp(firstIndex + i, ts);
       } else {
         ps.setObject(firstIndex + i, v);

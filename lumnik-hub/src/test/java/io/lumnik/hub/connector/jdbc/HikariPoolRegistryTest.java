@@ -14,6 +14,7 @@ import java.sql.Driver;
 import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
@@ -317,6 +318,8 @@ class HikariPoolRegistryTest {
           case "getAutoCommit" -> true;
           case "getTransactionIsolation" -> Connection.TRANSACTION_READ_COMMITTED;
           case "isWrapperFor" -> false;
+          case "createStatement" -> Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[] {Statement.class},
+              (statement, called, with) -> called.getReturnType() == boolean.class ? false : null);   // the dialect's session settings
           case "hashCode" -> System.identityHashCode(proxy);
           case "equals" -> proxy == args[0];
           case "toString" -> "stub connection";

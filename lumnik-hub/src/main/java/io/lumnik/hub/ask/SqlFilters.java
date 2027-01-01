@@ -82,6 +82,69 @@ final class SqlFilters {
         return -1;
     }
 
+    /** The end of the casts written from {@code i}: {@code ::numeric(12, 2)}, {@code ::pg_catalog.text}; -1 for a broken one. */
+    static int castEnd(List<Token> t, int i, int to) {
+        while (i + 1 < to && isOp(t.get(i), "::")) {
+            i = lastPart(t, i + 1, to) + 1;
+            if (i == 0) return -1;
+            if (i < to && isPunct(t.get(i), "(")) i = matchingParen(t, i) + 1;
+            if (i == 0) return -1;
+        }
+        return i;
+    }
+
+    /** The last part of the name written at {@code from}, {@code c} in {@code a.b.c}; -1 when no name is there. */
+    static int lastPart(List<Token> t, int from, int to) {
+        if (from < 0 || from >= to || t.get(from).kind() != Kind.IDENT) return -1;
+        int i = from;
+        while (i + 2 < to && isPunct(t.get(i + 1), ".") && t.get(i + 2).kind() == Kind.IDENT) i += 2;
+        return i;
+    }
+
+    /** Past the column or the call written at {@code from}, its casts included; -1 when something else is there, or nothing after. */
+    static int operandEnd(List<Token> t, int from) {
+        int last = lastPart(t, from, t.size());
+        if (last < 0 || isSyntaxWord(t.get(from))) return -1;
+        int end = last + 1 < t.size() && isPunct(t.get(last + 1), "(") ? matchingParen(t, last + 1) + 1 : last + 1;
+        end = end == 0 ? -1 : castEnd(t, end, t.size());
+        return end < t.size() ? end : -1;
+    }
+
+    /** What stands before a whole operand: after any other token, only its end was read. */
+    static final Set<String> BEFORE_OPERAND = Set.of("where", "and", "or", "not", "on", "having", "when", "select");
+
+    /** What may stand after a whole literal: a type of several words, {@code AT TIME ZONE} go on with it. */
+    static final Set<String> AFTER_LITERAL = Set.of("and", "or", "group", "order", "having", "limit", "offset", "then",
+        "as", "union", "window", "fetch");
+
+    /** Where the operand that ends at {@code end} starts: a column, a call, either one cast; -1 when it is anything else. */
+    static int operand(List<Token> t, int end) {
+        int i = end;
+        while (i >= 2 && isOp(t.get(i - 1), "::")) i -= 2;
+        if (i >= 0 && isPunct(t.get(i), ")")) {
+            int depth = 1;
+            while (depth > 0 && --i >= 0) {
+                if (isPunct(t.get(i), ")")) depth++;
+                else if (isPunct(t.get(i), "(")) depth--;
+            }
+            if (i > 0 && calledFunction(t, i - 1) != null) i--;
+        } else if (i < 0 || t.get(i).kind() != Kind.IDENT || isSyntaxWord(t.get(i))) {
+            return -1;
+        }
+        while (i >= 2 && isPunct(t.get(i - 1), ".")) i -= 2;
+        if (i < 1) return -1;
+        Token before = t.get(i - 1);
+        boolean whole = isPunct(before, "(") || isPunct(before, ",")
+            || isAny(before, BEFORE_OPERAND);
+        return whole ? i : -1;
+    }
+
+    /** Whether nothing goes on at {@code i} with the literal before it. */
+    static boolean ends(List<Token> t, int i) {
+        return i >= t.size() || isPunct(t.get(i), ")") || isPunct(t.get(i), ",")
+            || isOp(t.get(i), ";") || isAny(t.get(i), AFTER_LITERAL);
+    }
+
     /** Every literal filter the domain guard can enforce. (S3776: a guard chain plus two shapes.) */
     static List<Filter> columnLiteralFilters(List<Token> tokens) {
         return filters(tokens, Kind.STRING);
@@ -160,7 +223,7 @@ final class SqlFilters {
         return prev == null || !(isPunct(prev, ".") || isOp(prev, "::"));
     }
 
-    /** {@code col = 'lit'} (or {@code <>}, {@code !=}), or {@code col IN ('a', 'b', …)} — literals of one kind. */
+    /** {@code col = 'lit'} (or {@code <>}, {@code !=}, {@code IS DISTINCT FROM}), or {@code col IN ('a', 'b', …)} — literals of one kind. */
     private static Optional<Filter> filterAt(List<Token> tokens, int i, Kind literal) {
         if (i + 1 >= tokens.size()) return Optional.empty();
         Token col = tokens.get(i);
@@ -180,6 +243,13 @@ final class SqlFilters {
                 && isPunct(tokens.get(i + 3), "(")) {
             return cleanList(tokens, i + 4, literal).map(values -> new Filter(col.text(), values, col.quoted()));
         }
+        // `col IS [NOT] DISTINCT FROM 'lit'`: `<>` and `=` that read an empty cell as a value (#2883)
+        int distinct = isKeyword(op, "is") && i + 2 < tokens.size() && isKeyword(tokens.get(i + 2), "not") ? i + 3 : i + 2;
+        if (isKeyword(op, "is") && distinct + 2 < tokens.size() && isKeyword(tokens.get(distinct), "distinct")
+                && isKeyword(tokens.get(distinct + 1), "from") && tokens.get(distinct + 2).kind() == literal) {
+            return Optional.ofNullable(valueOf(tokens.get(distinct + 2)))
+                .map(v -> new Filter(col.text(), List.of(v), col.quoted()));
+        }
         return Optional.empty();
     }
 
@@ -198,6 +268,11 @@ final class SqlFilters {
 
     static boolean isKeyword(Token t, String word) {
         return t.kind() == Kind.IDENT && !t.quoted() && t.text().equalsIgnoreCase(word);
+    }
+
+    /** One of {@code words}, written in lower case, as a bare word of the query. */
+    static boolean isAny(Token t, Set<String> words) {
+        return t.kind() == Kind.IDENT && !t.quoted() && words.contains(t.text().toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -245,7 +320,7 @@ final class SqlFilters {
 
     /** From the token after {@code (}, read {@code LIT (, LIT)* )} with every LIT of {@code literal}'s kind — the
      *  values, or empty if not a clean list (another kind, a mix, or unterminated). */
-    private static Optional<List<String>> cleanList(List<Token> tokens, int start, Kind literal) {
+    static Optional<List<String>> cleanList(List<Token> tokens, int start, Kind literal) {
         List<String> values = new ArrayList<>();
         int i = start;
         while (i < tokens.size()) {

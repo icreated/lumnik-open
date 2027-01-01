@@ -46,11 +46,13 @@ class EntityRegistryRefreshTest {
         }
 
         @Override String fingerprint() { return "v" + version; }
-        @Override List<Row> readRows() {
+        @Override Table readTable() {
             reads++;
+            String fingerprint = fingerprint();
             List<Row> rows = List.copyOf(table);
             duringRead.run();
-            return unreadable ? rows.stream().map(r -> new Row(r.name(), "kind: Entity\nname: [not closed", null)).toList() : rows;
+            return new Table(unreadable ? rows.stream().map(r -> new Row(r.name(), "kind: Entity\nname: [not closed", null)).toList()
+                : rows, fingerprint);
         }
     }
 
@@ -139,6 +141,48 @@ class EntityRegistryRefreshTest {
         node.refreshIfChanged();
 
         assertThat(node.findHubwide("orders").sources()).hasSize(2);
+    }
+
+    /**
+     * #2876: a load started by a miss read the former definition, and another instance's change was read by a refresh before
+     * that load had published. The refresh waits its turn, and the last to publish is the last to have read.
+     */
+    @Test
+    void aLoadThatReadTheFormerTableNeverReplacesALaterOne() throws Exception {
+        Node node = new Node();
+        node.write("orders", yaml("Orders", ""));
+        List<Thread> later = new ArrayList<>();
+        node.duringRead = () -> {
+            node.duringRead = () -> {};
+            node.write("orders", yaml("Orders", "  - table: t_b\n    map: { code: code }\n"));
+            Thread refresh = new Thread(node::refreshIfChanged);
+            later.add(refresh);
+            refresh.start();
+            long until = System.nanoTime() + 2_000_000_000L;   // over, or waiting for this load
+            while (refresh.isAlive() && refresh.getState() != Thread.State.WAITING && System.nanoTime() < until) Thread.onSpinWait();
+        };
+
+        node.findReloadingIfMissingHubwide("orders");
+        for (Thread t : later) t.join(5_000);
+
+        assertThat(node.follows(node.fingerprint())).isTrue();
+        assertThat(node.findHubwide("orders").sources()).as("what it says it follows is what it holds").hasSize(2);
+    }
+
+    /** #2876: after an apply made here, this copy is the table's at no known moment, even back to a former content. */
+    @Test
+    void anApplyMadeHereLeavesTheCopyAtNoKnownStateOfTheTable() {
+        Node node = new Node();
+        node.write("orders", yaml("Orders", ""));
+        node.refreshIfChanged();
+        assertThat(node.follows(node.fingerprint())).isTrue();
+
+        node.put(new EntityManifestParser().parse(yaml("Orders", "  - table: t_b\n    map: { code: code }\n")), null);
+        assertThat(node.follows(node.fingerprint())).as("the table never held it, or no longer does").isFalse();
+
+        node.refreshIfChanged();
+        assertThat(node.follows(node.fingerprint())).isTrue();
+        assertThat(node.findHubwide("orders").sources()).hasSize(1);
     }
 
     /** A refresh that read before an apply on this node and swapped after it must not take the apply back. */

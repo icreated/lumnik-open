@@ -49,10 +49,16 @@ public final class ResponseStatusGuard {
 
     private ResponseStatusGuard() {}
 
-    /** @throws TransientFailureException on a retryable status; {@link ConnectorException} otherwise. */
+    /**
+     * @throws TransientFailureException on a retryable status; {@link ConnectorException} otherwise, and for a success whose
+     *     text lost a letter ({@link RestResponse#requireReadable})
+     */
     public static void refuseNonSuccess(RestResponse resp) {
         int status = resp.status();
-        if (status / 100 == 2) return;
+        if (status / 100 == 2) {
+            resp.requireReadable();
+            return;
+        }
 
         if (status >= 300 && status < 400) {
             throw new ConnectorException("upstream returned a redirect (" + status + ") to "

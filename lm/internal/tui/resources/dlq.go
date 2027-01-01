@@ -21,6 +21,7 @@ type DLQ struct {
 	items  []types.DeadLetter
 	all    []types.DeadLetter // every letter the hub listed; items is what the / filter shows
 	textFilter
+	keeper[types.DeadLetter]
 	mu       sync.Mutex
 	app      *tview.Application
 	offLoop  offLoop
@@ -98,8 +99,14 @@ func (d *DLQ) setHeader() {
 // the page is in front (#1109).
 func (d *DLQ) Refresh() {
 	d.offLoop.run(d.app, func() func() {
-		list, err := d.client.DlqList(d.selection(), dlqPageCap)
-		return func() { d.renderList(list, err) }
+		sel := d.selection()
+		list, err := d.client.DlqList(sel, dlqPageCap)
+		return func() {
+			if d.selection() != sel {
+				return // another drill-down landed meanwhile: its own round brings its letters
+			}
+			d.renderList(list, err)
+		}
 	})
 }
 
@@ -110,16 +117,16 @@ func (d *DLQ) renderList(list []types.DeadLetter, err error) {
 		}
 		return
 	}
-	d.setTitle(len(list) >= dlqPageCap)
+	d.setTitle(len(list))
 	d.mu.Lock()
-	prev := selectedKey(d.table, d.items, dlqKey)
+	d.hold(d.table, d.items, dlqKey)
 	d.all = list
 	d.items = filterRows(list, d.q, func(it types.DeadLetter) []string {
 		return []string{it.ID, it.ConnectorLabel(), it.RunID, it.SkipReason, it.ErrorMessage}
 	})
 	d.applySort()
 	d.render()
-	reselect(d.table, d.items, dlqKey, prev)
+	d.land(d.table, &d.items, dlqKey)
 	d.mu.Unlock()
 	if d.onSelect != nil { // an open describe panel follows the fresh row
 		d.onSelect()
@@ -127,7 +134,11 @@ func (d *DLQ) renderList(list []types.DeadLetter, err error) {
 }
 
 // SetTextFilter narrows the table to the letters holding q (#1120); "" shows them all.
-func (d *DLQ) SetTextFilter(q string) { d.q = q; d.renderList(d.all, nil) }
+func (d *DLQ) SetTextFilter(q string) {
+	d.drop(d.table, d.items, dlqKey)
+	d.q = q
+	d.renderList(d.all, nil)
+}
 
 func dlqKey(it types.DeadLetter) string { return it.ID }
 
@@ -158,7 +169,7 @@ func (d *DLQ) setFilter(sel client.DlqSelection, endpointName string) {
 	d.all, d.items = nil, nil
 	d.render()
 	d.mu.Unlock()
-	d.setTitle(false)
+	d.setTitle(0)
 	d.Refresh()
 }
 
@@ -187,10 +198,9 @@ func (d *DLQ) drillDown() (kind, label string) {
 	return "", ""
 }
 
-// setTitle names the drill-down in force and, on a full page, that the queue goes on beyond it:
-// the hub serves at most dlqPageCap rows, and a page of exactly that many must not pass for the
-// whole queue.
-func (d *DLQ) setTitle(capped bool) {
+// setTitle names the drill-down in force and, on a full page of the n letters listed, that the queue may go on beyond
+// it: the hub serves at most dlqPageCap rows.
+func (d *DLQ) setTitle(n int) {
 	title := " :dlq "
 	switch kind, label := d.drillDown(); kind {
 	case "run":
@@ -200,10 +210,7 @@ func (d *DLQ) setTitle(capped bool) {
 	case "connector":
 		title = fmt.Sprintf(" :dlq [conn=%s] ", label)
 	}
-	if capped {
-		title += fmt.Sprintf("(first %d) ", dlqPageCap)
-	}
-	d.table.SetTitle(title)
+	d.table.SetTitle(title + cutNote(n, dlqPageCap, d.q))
 }
 
 func (d *DLQ) applySort() {

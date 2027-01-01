@@ -1,17 +1,22 @@
 package io.lumnik.hub.event;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.exceptions.AuthoredRunFailure;
 import io.lumnik.hub.connector.exceptions.TransientFailureException;
+import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.process.EntityProcessTargets;
+import io.lumnik.hub.process.ProcessManifestStore;
 import io.quarkus.agroal.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Emission gate for per-row data events: does ANY active subscription on this tenant
@@ -45,8 +50,66 @@ public class RowEventGate {
      *
      * @param leaving the columns a {@link #ROW_LEFT} carries, empty when no process listens on an Entity over the table
      */
-    public record Emission(boolean emits, List<String> carried, List<String> leaving) {
-        static final Emission NONE = new Emission(false, List.of(), List.of());
+    public record Emission(boolean emits, List<String> carried, List<String> leaving) {}
+
+    /** How often a write asks again when who listens keeps changing under it. */
+    private static final int ASKS = 5;
+
+    /**
+     * {@code write} with what a write to {@code table} stages, done again when who listens changed before its transaction
+     * ({@link #hold}): the rows of a write that answered « nobody » would land with no event, and a Process applied
+     * meanwhile would never see them (#2876).
+     */
+    public <T> T told(Long tenantId, String table, Function<Emission, T> write) {
+        for (int ask = 1; ; ask++) {
+            try {
+                return write.apply(emission(tenantId, table));
+            } catch (RuntimeException e) {
+                if (ask == ASKS || Throwables.causeChain(e).stream().noneMatch(ListenersChanged.class::isInstance)) throw e;
+            }
+        }
+    }
+
+    /**
+     * Called by the write {@link #told} runs, first thing in its transaction {@code tx}: who listens cannot change unseen
+     * any more until it ends. A Process takes its starting point under the same lock taken whole ({@link #writesOver}), so
+     * it waits for this write, whose rows it then reads; one that began before is seen here, and the write asks again.
+     */
+    public void hold(Connection tx, long tenantId, String table, Emission told) {
+        Jdbc.advisoryXactLockShared(tx, "RowEventGate.hold", listenersKey(tenantId, table));
+        // The Entities this node knows, never a reload: that takes a second connection while this one is held (#2576). Behind
+        // the table, another hub instance having applied one, they answer for what is no more: the write asks again.
+        Read now = read(tx, tenantId, table);
+        if (now.entities() != null && !entityTargets.follows(now.entities())
+            || !answer(now, entityTargets.knownKeyColumns(tenantId, table, now.views())).equals(told)) throw new ListenersChanged();
+    }
+
+    /**
+     * Whether every write to {@code table} that asked who listens before now has ended, waiting for them {@code patience} at
+     * most. Those that begin meanwhile wait too, as long.
+     */
+    public static boolean writesOver(AgroalDataSource admin, long tenantId, String table, Duration patience) {
+        try {
+            Jdbc.transaction(admin, "RowEventGate.writesOver", c -> {
+                Jdbc.lockTimeout(c, "RowEventGate.writesOver", patience);
+                Jdbc.advisoryXactLock(c, "RowEventGate.writesOver", listenersKey(tenantId, table));
+            });
+            return true;
+        } catch (RuntimeException e) {
+            if (Jdbc.LOCK_NOT_AVAILABLE.equals(Jdbc.sqlStateOf(e))) return false;
+            throw e;
+        }
+    }
+
+    private static String listenersKey(long tenantId, String table) {
+        return "row-listeners:" + table + ":" + tenantId;
+    }
+
+    /** Who listens to a table changed between the ask and the write (#2876): the write is undone, and asks again. */
+    static final class ListenersChanged extends TransientFailureException implements AuthoredRunFailure {
+        ListenersChanged() {
+            super("who listens to the table kept changing while the batch was written: no row of it was kept", null);
+        }
     }
 
     public boolean enabled(Long tenantId, String table) {
@@ -55,20 +118,35 @@ public class RowEventGate {
 
     public Emission emission(Long tenantId, String table) {
         try {
-            List<String> carried;
-            boolean subscribed;
+            Read read;
             try (Connection c = adminDs.getConnection()) {
-                carried = carried(c, tenantId, table);
-                subscribed = !carried.isEmpty() || subscribed(c, tenantId, table);
+                read = read(c, tenantId, table);
             }
-            // a process on an Entity wants the changes of the tables the Entity fuses (#1833)
-            List<String> leaving = entityTargets.keyColumns(tenantId, table);
-            return subscribed || !leaving.isEmpty() ? new Emission(true, carried, leaving) : Emission.NONE;
+            if (read.entities() != null) entityTargets.follow(read.entities());
+            return answer(read, entityTargets.keyColumns(tenantId, table, read.views()));
         } catch (Exception e) {
             // Could not tell is not "no" (#2627): that answer landed the rows without their events, which no later run
             // sends.
             throw unread(table, e);
         }
+    }
+
+    /**
+     * What the database says of who listens to a table; {@code views}, the Entity views the tenant's processes watch;
+     * {@code entities}, which definitions are stored ({@link EntityRegistry#fingerprint}), null when no process watches one.
+     */
+    private record Read(List<String> carried, boolean subscribed, List<String> views, String entities) {}
+
+    private static Read read(Connection c, long tenantId, String table) {
+        List<String> carried = carried(c, tenantId, table);
+        List<String> views = ProcessManifestStore.enabledEntityViews(c, tenantId);
+        return new Read(carried, !carried.isEmpty() || subscribed(c, tenantId, table), views,
+            views.isEmpty() ? null : EntityRegistry.fingerprint(c));
+    }
+
+    /** {@code leaving}: a process on an Entity wants the changes of the tables the Entity fuses (#1833). */
+    private static Emission answer(Read read, List<String> leaving) {
+        return new Emission(read.subscribed() || !leaving.isEmpty(), read.carried(), leaving);
     }
 
     /**

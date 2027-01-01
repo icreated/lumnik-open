@@ -7,7 +7,9 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.sql.ResultSetMetaData;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.stream.IntStream;
 
@@ -35,6 +37,7 @@ class JdbcQueryBuilderPlanTest {
     }
 
     @Override
+    public Optional<String> notPageable(ResultSetMetaData md, int index) { throw new UnsupportedOperationException(); }
     public String limitClause(int limit) { return "FETCH FIRST " + limit + " ROWS ONLY"; }
   }
 

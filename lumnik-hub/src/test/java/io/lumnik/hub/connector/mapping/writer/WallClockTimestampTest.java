@@ -3,14 +3,18 @@ package io.lumnik.hub.connector.mapping.writer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.jdbc.JdbcCursor;
+import io.lumnik.hub.connector.mapping.Lookback;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -23,8 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A source time without a zone, as the jdbc reader marks it (#1093). The mark must change nothing a
- * hub table already holds — the row hash (a new hash is a new row version) and the persisted
- * cursor text — and one thing only: a TIMESTAMPTZ column stores the wall-clock time as UTC, not as
+ * hub table already holds, the row hash (a new hash is a new row version), and one thing only: a TIMESTAMPTZ column stores the wall-clock time as UTC, not as
  * the hub JVM's zone. Run in New York so a UTC machine cannot hide the difference.
  */
 class WallClockTimestampTest {
@@ -60,12 +63,50 @@ class WallClockTimestampTest {
             .isEqualTo(hasher.hash(Map.of("t", readOnAUtcHub)));
     }
 
+    /** #2877: an hour New York skips, and a year before Christ: stored and hashed as the source wrote them, as on a UTC hub. */
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-03-08T02:30:00", "-4711-01-01T00:00:00"})
+    void a_clock_this_jvm_cannot_hold_is_stored_and_hashed_as_written(String written) {
+        LocalDateTime clock = LocalDateTime.parse(written);
+        WallClockTimestamp here = WallClockTimestamp.of(clock, ZoneOffset.UTC);
+        String hash = new RowHasher().hash(Map.of("t", here));
+
+        assertThat(here.moved()).isTrue();
+        assertThat(DynamicTableWriter.bindable(here, "TIMESTAMPTZ")).isEqualTo(clock.atOffset(ZoneOffset.UTC));
+        assertThat(hash).isNotEqualTo(new RowHasher().hash(Map.of("t", WallClockTimestamp.of(Timestamp.valueOf(here.toString()), ZoneOffset.UTC))));
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        assertThat(new RowHasher().hash(Map.of("t", WallClockTimestamp.of(clock, ZoneOffset.UTC)))).isEqualTo(hash);
+        assertThat(WallClockTimestamp.of(LocalDateTime.parse("2026-08-02T23:30:00"), ZoneOffset.UTC).moved()).isFalse();
+    }
+
+    /** #2877: the two are one Timestamp in New York that night: two rows whose keys they are were taken for one. */
     @Test
-    void the_persisted_cursor_is_the_one_a_plain_timestamp_wrote() {
-        Timestamp plain = asTheDriverReadsIt();
-        WallClockTimestamp marked = WallClockTimestamp.of(plain, ZoneOffset.UTC);
-        assertThat(new JdbcCursor("t", marked.toString(), Map.of("t", marked)).toConnectorCursor().value())
-            .isEqualTo(new JdbcCursor("t", plain.toString(), Map.of("t", plain)).toConnectorCursor().value());
+    void two_clocks_this_jvm_reads_as_one_time_are_two_keys() {
+        WallClockTimestamp skipped = WallClockTimestamp.digits(LocalDateTime.parse("2026-03-08T02:30:00"));
+        WallClockTimestamp real = WallClockTimestamp.digits(LocalDateTime.parse("2026-03-08T03:30:00"));
+
+        assertThat(skipped.getTime()).isEqualTo(real.getTime());
+        assertThat(skipped.compareTo(real)).isNegative();
+        assertThat(skipped).isNotEqualTo(real).isEqualTo(WallClockTimestamp.digits(LocalDateTime.parse("2026-03-08T02:30:00")));
+        assertThat(real).as("a plain Timestamp is still compared as one").isEqualTo(Timestamp.valueOf("2026-03-08 03:30:00"));
+    }
+
+    /** #2877: a position is the source's digits, whatever the zone of the hub that stores it and of the one that goes on. */
+    @ParameterizedTest
+    @CsvSource({"UTC, America/New_York, 2026-03-08T02:30:00", "America/New_York, UTC, 2026-03-08T02:30:00",
+        "Europe/Paris, America/New_York, 2026-08-02T23:30:00.123456"})
+    void a_position_stored_in_one_zone_is_the_same_in_another(String stored, String goesOn, String written) {
+        LocalDateTime clock = LocalDateTime.parse(written);
+        TimeZone.setDefault(TimeZone.getTimeZone(stored));
+        WallClockTimestamp read = WallClockTimestamp.of(clock, PARIS);
+        ConnectorCursor kept = new JdbcCursor("t", read, Map.of("t", read)).toConnectorCursor();
+
+        TimeZone.setDefault(TimeZone.getTimeZone(goesOn));
+        JdbcCursor back = JdbcCursor.fromConnectorCursor(kept);
+
+        assertThat(back.value()).isEqualTo(WallClockTimestamp.digits(clock));
+        assertThat(back.pk()).containsEntry("t", WallClockTimestamp.digits(clock));
+        assertThat(((WallClockTimestamp) Lookback.before(back.value(), Duration.ZERO)).toLocalDateTime()).isBeforeOrEqualTo(clock);
     }
 
     @Test
@@ -106,14 +147,6 @@ class WallClockTimestampTest {
         String paris = hasher.hash(Map.of("t", WallClockTimestamp.of(plain, PARIS)));
         assertThat(paris).isNotEqualTo(utc)
             .isEqualTo(hasher.hash(Map.of("t", WallClockTimestamp.of(plain, PARIS))));
-    }
-
-    @Test
-    void a_declared_zone_leaves_the_persisted_cursor_alone() {
-        Timestamp plain = asTheDriverReadsIt();
-        WallClockTimestamp marked = WallClockTimestamp.of(plain, PARIS);
-        assertThat(new JdbcCursor("t", marked.toString(), Map.of("t", marked)).toConnectorCursor().value())
-            .isEqualTo(new JdbcCursor("t", plain.toString(), Map.of("t", plain)).toConnectorCursor().value());
     }
 
     @Test

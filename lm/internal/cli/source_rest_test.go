@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/icreated/lumnik-open/lm/internal/output"
 )
 
 func TestSourceRestCmd_exists(t *testing.T) {
@@ -133,7 +135,7 @@ func preflightServer(t *testing.T, endpoints []map[string]any,
 	var tested []string
 
 	mux := http.NewServeMux()
-	connectorsRoute(mux, restConnectorType)
+	connectorsRoute(mux, output.RestConnectorType)
 	mux.HandleFunc("/api/platform/connectors/"+cid+"/endpoints", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(endpoints)
 	})

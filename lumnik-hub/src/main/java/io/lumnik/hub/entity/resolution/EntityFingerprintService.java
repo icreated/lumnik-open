@@ -4,8 +4,6 @@ import io.lumnik.common.text.Text;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import javax.crypto.Mac;
-import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -61,15 +59,6 @@ public class EntityFingerprintService {
       domain.add(normalized);
     }
 
-    byte[] encoded = LengthPrefixedEncoding.encode(domain);
-    try {
-      // A fresh Mac per call: Mac is not thread-safe, so it cannot be cached on this
-      // @ApplicationScoped bean. The key itself is cached — see FingerprintHmacKey.macKey().
-      Mac mac = Mac.getInstance("HmacSHA256");
-      mac.init(hmacKey.macKey());
-      return Optional.of(mac.doFinal(encoded));
-    } catch (GeneralSecurityException e) {
-      throw new IllegalStateException("HMAC fingerprint computation failed", e);
-    }
+    return Optional.of(hmacKey.mac(LengthPrefixedEncoding.encode(domain)));
   }
 }

@@ -1,6 +1,7 @@
 package io.lumnik.hub.webhook;
 
 import io.lumnik.common.tenant.TenantContext;
+import io.lumnik.hub.secret.SecretUnreadableException;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @QuarkusTest
 class SecretCipherIT {
@@ -51,6 +53,21 @@ class SecretCipherIT {
                 .setParameter(2, key)
                 .getSingleResult();
             assertThat(cipher.decrypt(legacy)).isEqualTo("legacy-secret");
+        });
+    }
+
+    /** #2884: said with the key's name, to a webhook's delivery and to a connector's run alike. */
+    @Test
+    void a_value_stored_with_another_key_is_said_with_the_keys_name() {
+        TenantContext.runAs(1L, () -> {
+            byte[] other = (byte[]) em.createNativeQuery(
+                    "SELECT public.pgp_sym_encrypt(cast(? as text), cast(? as text), 'cipher-algo=aes256')")
+                .setParameter(1, "token")
+                .setParameter(2, "the-key-of-the-old-env")
+                .getSingleResult();
+            assertThatThrownBy(() -> cipher.decrypt(other)).isInstanceOf(SecretUnreadableException.class)
+                .hasMessage("a stored password or token cannot be read with this hub's LUMNIK_CRYPTO_SECRET_KEY: put back the key "
+                    + "it was stored with, or enter it again");
         });
     }
 

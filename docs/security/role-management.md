@@ -35,6 +35,7 @@ flowchart LR
 | `lm connector …`, `lm run …`, `lm dlq …`, `lm endpoint …`, `lm csv ingest`, `lm apply -f` (connector) | `lm_integrator` |
 | `lm metric apply` and `delete`, `lm vital apply` and `rm`, `lm units apply` and `rm`, `lm period close`, `lm status` | `lm_integrator` |
 | `lm view apply`, `lm app apply`, `lm workflow …`, `lm search …` (but `query`), `lm export …`, `lm hook scripts`, `lm secret list` | `lm_integrator` |
+| `lm scopes`, `lm scope`, `lm scope set`, `lm rag search` | `lm_integrator` |
 | `lm entity apply`, `lm entity delete`, `lm entity resolve`, `lm entity assert-same`, `lm entity assert-distinct` | `lm_admin` |
 | `lm process …` (every subcommand, list included) | `lm_admin` |
 | `lm secret set`, `lm secret scope`, `lm secret rm` | `lm_integrator` **and** `lm_admin` |

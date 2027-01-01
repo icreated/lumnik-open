@@ -515,7 +515,8 @@ public class CsvFileReader {
   private static String undecodableSentence(CheckpointingReader.UndecodableByteException e, long line) {
     return e.charset().name() + " has no character for the byte " + e.hex() + " at line " + line
         + ": the file cannot be read past it. If " + e.charset().name()
-        + " is not the file's encoding, declare the right one in parser.encoding";
+        + " is not the file's encoding, declare the right one: parser.encoding in a connector, "
+        + "--encoding with lm csv ingest";
   }
 
   private static String columns(int declared) {

@@ -137,6 +137,36 @@ class ChangedManifestApplyIT {
         }
     }
 
+    /** #2874: what a manifest no longer names is read no more; its rows stay, and naming it again starts it again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc-generic", "rest-generic"})
+    void what_leaves_the_manifest_stops_running_and_is_said(String type) {
+        boolean jdbc = type.equals("jdbc-generic");
+        String one = jdbc ? jdbc("") : rest("$.id");
+        String second = jdbc ? "      - { schema: public, name: other, mode: full, pk_columns: [k] }\n"
+            : "    - id: other\n      method: GET\n      path: /other\n      pagination: { kind: none, response_path: \"$.items\" }\n"
+                + "      target: { kind: hybrid, table: " + hybrid + "_b, unique_key: \"$.id\" }\n";
+        assertThat(apply(one + second)).isEmpty();
+        assertThat(enabled("other")).isTrue();
+
+        assertThat(apply(one)).singleElement().asString()
+            .contains("other is no longer in the manifest: no run reads it any more", "The rows it wrote stay, and date their table from its last run");
+        assertThat(enabled("other")).isFalse();
+        assertThat(enabled(jdbc ? name : "rows")).isTrue();
+        assertThat(apply(one)).as("said once").isEmpty();
+
+        assertThat(apply(one + second)).isEmpty();
+        assertThat(enabled("other")).as("named again").isTrue();
+    }
+
+    private boolean enabled(String endpoint) {
+        return Jdbc.queryOne(adminDs, "enabled", "SELECT e.enabled FROM connector.connector_endpoint e JOIN connector.connector c "
+            + "ON c.id = e.connector_id WHERE c.name = ? AND e.name = ? AND e.deleted_at IS NULL", ps -> {
+                ps.setString(1, name);
+                ps.setString(2, endpoint);
+            }, rs -> rs.getBoolean(1)).orElseThrow();
+    }
+
     /** A new connector changed nothing: the rows of the table are another one's. */
     @Test
     void a_new_connector_over_anothers_table_is_not_told_its_mapping_changed() {

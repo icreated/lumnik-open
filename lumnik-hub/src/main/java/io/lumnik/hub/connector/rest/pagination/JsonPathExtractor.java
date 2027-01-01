@@ -24,7 +24,7 @@ public final class JsonPathExtractor {
 
     @SuppressWarnings("unchecked")
     public static <T> T read(JsonNode root, String path) {
-        if (path == null) return null;
+        if (path == null || root == null || root.isNull()) return null;   // an answer of null holds nothing (#2871)
         return readParsed(root.toString(), path);
     }
 
@@ -36,7 +36,7 @@ public final class JsonPathExtractor {
      */
     @SuppressWarnings("unchecked")
     public static <T> T readParsed(Object document, String path) {
-        if (path == null) return null;
+        if (path == null || document == null) return null;
         JsonPath jp = cache.get(path, JsonPath::compile);
         DocumentContext ctx = document instanceof String json
             ? JsonPath.using(CFG).parse(json)

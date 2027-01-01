@@ -2,9 +2,12 @@ package io.lumnik.hub.connector.mapping;
 
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 
+import io.lumnik.hub.connector.mapping.writer.WallClockTimestamp;
+
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,8 +53,12 @@ public final class Lookback {
         return switch (watermark) {
             case Timestamp t -> {
                 Duration by = rounded(t) ? back.plus(DAY) : back;
-                Timestamp digits = Timestamp.valueOf(t.toLocalDateTime().minus(by));
                 Timestamp instant = Timestamp.from(t.toInstant().minus(by));
+                if (t instanceof WallClockTimestamp clock) {   // the digits are the source's: bound as written, never read in a zone
+                    LocalDateTime digits = clock.toLocalDateTime().minus(by);
+                    yield WallClockTimestamp.digits(digits.isBefore(instant.toLocalDateTime()) ? digits : instant.toLocalDateTime());
+                }
+                Timestamp digits = Timestamp.valueOf(t.toLocalDateTime().minus(by));
                 yield digits.toLocalDateTime().isBefore(instant.toLocalDateTime()) ? digits : instant;
             }
             case Date d -> Date.valueOf(d.toLocalDate().atStartOfDay().minus(back).toLocalDate());

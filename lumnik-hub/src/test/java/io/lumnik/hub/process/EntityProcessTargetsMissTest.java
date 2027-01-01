@@ -18,6 +18,7 @@ class EntityProcessTargetsMissTest {
 
     private final AtomicInteger reloads = new AtomicInteger();
     private final AtomicLong now = new AtomicLong(1_000);
+    private static final List<String> VIEWS = List.of("connector.v_gone");
     private final EntityProcessTargets targets = new EntityProcessTargets();
 
     EntityProcessTargetsMissTest() {
@@ -28,16 +29,13 @@ class EntityProcessTargetsMissTest {
                 return null;
             }
         };
-        targets.store = new ProcessManifestStore() {
-            @Override public List<String> enabledEntityViews(long tenantId) { return List.of("connector.v_gone"); }
-        };
         targets.nowMillis = now::get;
     }
 
     @Test
     void aMissIsReloadedOnceNotOncePerTableOfEveryBatch() {
         for (int i = 0; i < 5; i++) {
-            assertThat(targets.keyColumns(1L, "connector.t_orders" + i)).isEmpty();
+            assertThat(targets.keyColumns(1L, "connector.t_orders" + i, VIEWS)).isEmpty();
         }
 
         assertThat(reloads.get()).as("one reload for five tables, each asked for as a source and as a lookup").isEqualTo(1);
@@ -45,10 +43,18 @@ class EntityProcessTargetsMissTest {
 
     @Test
     void theMissIsAskedAgainOnceItHasExpired() {
-        targets.keyColumns(1L, "connector.t_orders");
+        targets.keyColumns(1L, "connector.t_orders", VIEWS);
         now.addAndGet(EntityProcessTargets.MISS_MILLIS + 1);
-        targets.keyColumns(1L, "connector.t_orders");
+        targets.keyColumns(1L, "connector.t_orders", VIEWS);
 
         assertThat(reloads.get()).isEqualTo(2);
+    }
+
+    /** #2876: asked while a write holds its connection, a name it does not know is not looked for elsewhere. */
+    @Test
+    void whatThisNodeKnowsNeverReloads() {
+        assertThat(targets.knownKeyColumns(1L, "connector.t_orders", VIEWS)).isEmpty();
+
+        assertThat(reloads.get()).isZero();
     }
 }

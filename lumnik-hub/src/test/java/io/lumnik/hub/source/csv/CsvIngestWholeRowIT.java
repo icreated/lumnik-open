@@ -41,6 +41,17 @@ class CsvIngestWholeRowIT {
         return ingestFor(1L, scope, name, lines);
     }
 
+    private CsvIngestResult ingestByKey(String name, String key, String... lines) throws Exception {
+        Path csv = dir.resolve(name + ".csv");
+        Files.writeString(csv, String.join("\n", lines) + "\n");
+        CsvIngestForm form = new CsvIngestForm();
+        form.file = csv.toFile();
+        form.name = name;
+        form.scope = "whole";
+        form.key = key;
+        return TenantContext.callAsSystem(() -> service.execute(form, 1L));
+    }
+
     private CsvIngestResult ingestFor(long tenant, String scope, String name, String... lines) throws Exception {
         Path csv = dir.resolve(name + ".csv");
         Files.writeString(csv, String.join("\n", lines) + "\n");
@@ -115,6 +126,73 @@ class CsvIngestWholeRowIT {
 
         assertThat(counts(r)).containsExactly(2L, 2L, 2L);
         assertThat(rows("whole_id", "data->>'id'")).containsExactly("1", "2");
+    }
+
+    /** #2872: the table's {@code id} counts the hub's rows; somebody who reads it for the file's reads wrong figures. */
+    @Test
+    void a_column_the_hub_keeps_for_itself_is_said() throws Exception {
+        CsvIngestResult r = ingest("whole_said", "ID,data,client", "1042,x,C1");
+
+        assertThat(r.warnings()).containsExactly(
+            "column 'ID' of the file is kept in data only (data->>'ID'): the table's own column id is the hub's. "
+                + "Rename it in the file to have a column of it",
+            "column 'data' of the file is kept in data only (data->>'data'): the table's own column data is the hub's. "
+                + "Rename it in the file to have a column of it");
+        assertThat(ingest("whole_unsaid", "no,client", "1042,C1").warnings()).isEmpty();
+    }
+
+    /** #2872: PostgreSQL would cut both names to one, and mix January with February. */
+    @Test
+    void a_name_postgres_would_cut_is_refused_and_one_it_keeps_whole_is_not() throws Exception {
+        String longest = "a".repeat(63);
+        assertThat(ingest(longest, "no,montant", "1,100").tableName()).isEqualTo("ext." + longest);
+
+        assertThatThrownBy(() -> ingest(longest + "b", "no,montant", "1,7")).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("the table ext." + longest + "b cannot be made: its name has 64 characters and PostgreSQL keeps 63 — "
+                + "give the load a shorter one with --name");
+        assertThat(rows(longest, "montant::text")).containsExactly("100");
+    }
+
+    /** #2872: a load made before under a longer name keeps it: under another, it would lose its key and add its rows again. */
+    @Test
+    void a_load_made_before_under_a_longer_name_goes_on_by_its_key() throws Exception {
+        String kept = "b".repeat(63);
+        String before = kept + "_2026";
+        ingestByKey(kept, "no", "no,montant", "1,100", "2,200");
+        execSql(adminDs, "UPDATE connector.connector_endpoint SET name = '" + before + "', config = jsonb_set(config, "
+            + "'{target,table}', '\"ext." + before + "\"') WHERE name = '" + kept + "'");
+        execSql(adminDs, "UPDATE connector.connector SET name = '" + before + "' WHERE name = '" + kept + "'");
+
+        CsvIngestResult again = ingest(before, "no,montant", "1,150", "3,300");
+
+        assertThat(again.refreshed()).isTrue();
+        assertThat(rows(kept, "no || '=' || montant")).containsExactly("1=150", "2=200", "3=300");
+    }
+
+    /** #2872: a DOS export reads as windows-1252, its accents wrong: said, and right once its encoding is given. */
+    @Test
+    void a_guess_that_may_be_wrong_is_said_and_an_encoding_given_is_read() throws Exception {
+        CsvIngestResult guessed = ingestBytes("whole_dos", null);
+        assertThat(guessed.warnings()).singleElement().asString()
+            .startsWith("the encoding was guessed as windows-1252").contains("--encoding IBM850");
+
+        CsvIngestResult told = ingestBytes("whole_told", "IBM850");
+        assertThat(told.warnings()).isEmpty();
+        assertThat(rows("whole_told", "nom || ' ' || ville")).containsExactly("Huré Besançon", "Lefèvre Orléans");
+
+        assertThatThrownBy(() -> ingestBytes("whole_unknown", "latin nine")).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageStartingWith("the encoding given is not one the hub knows");
+    }
+
+    private CsvIngestResult ingestBytes(String name, String encoding) throws Exception {
+        Path csv = dir.resolve(name + ".csv");
+        Files.write(csv, "no,nom,ville\n1,Huré,Besançon\n2,Lefèvre,Orléans\n".getBytes("IBM850"));
+        CsvIngestForm form = new CsvIngestForm();
+        form.file = csv.toFile();
+        form.name = name;
+        form.scope = "whole";
+        form.encoding = encoding;
+        return TenantContext.callAsSystem(() -> service.execute(form, 1L));
     }
 
     /** Typed, the two postal codes are one number: known by what the file writes, they are two rows. */
